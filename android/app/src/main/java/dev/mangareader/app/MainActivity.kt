@@ -218,6 +218,13 @@ class MainActivity : Activity() {
         }
 
         nativeInit(this, filesDir.absolutePath, density)
+        nativeInitNpu(
+            applicationInfo.nativeLibraryDir,
+            NpuRuntime.npuDir(this).absolutePath,
+            NpuRuntime.cacheDir(this).absolutePath,
+            NpuRuntime.statusSummary(this),
+            NpuRuntime.isInstalled(this),
+        )
         onReloadExtensions()
         handleBackupIntent(intent)
     }
@@ -739,9 +746,30 @@ class MainActivity : Activity() {
         main.post { finish() }
     }
 
+    fun onInstallNpuRuntime() {
+        ioPool.execute {
+            val (ok, msg) = NpuRuntime.installFromMaven(this) { status ->
+                nativeToast(status)
+            }
+            nativeNpuUpdated(
+                if (ok) NpuRuntime.statusSummary(this) else msg,
+                NpuRuntime.isInstalled(this),
+            )
+            nativeToast(msg)
+        }
+    }
+
     // --- Native Rust JNI methods ---
 
     private external fun nativeInit(activity: MainActivity, dataDir: String, density: Float)
+    private external fun nativeInitNpu(
+        nativeLibDir: String,
+        npuLibDir: String,
+        cacheDir: String,
+        status: String,
+        ready: Boolean,
+    )
+    private external fun nativeNpuUpdated(status: String, ready: Boolean)
     private external fun nativeSurfaceReady(surface: Surface)
     private external fun nativeSurfaceDestroyed()
     private external fun nativeInsets(top: Int, bottom: Int)

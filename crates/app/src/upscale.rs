@@ -1,0 +1,709 @@
+//! Pure Rust XLSR 4x Super-Resolution Engine using LiteRT C API + Qualcomm QNN NPU Delegate.
+//!
+//! Dynamically loads `libtensorflowlite_jni.so` (LiteRT 1.4.2) and `libQnnTFLiteDelegate.so`
+//! (QNN 2.51.0) via `libc::dlopen`/`dlsym`, embeds Qualcomm AI Hub's official quantized `xlsr_w8a8.tflite`
+//! (46.5 KB, `128x128 -> 512x512`), and executes overlap-tiled 4x upscaling directly on the
+//! Snapdragon Hexagon HTP NPU (with automatic LiteRT XNNPACK CPU fallback).
+
+#![allow(non_camel_case_types, non_snake_case, dead_code)]
+
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_int, c_void};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
+static XLSR_W8A8_MODEL: &[u8] = include_bytes!("../assets/xlsr_w8a8.tflite");
+
+const TILE: usize = 128;
+const OVERLAP: usize = 8;
+const STRIDE: usize = TILE - 2 * OVERLAP; // 112
+const SCALE: usize = 4;
+const OUT_TILE: usize = TILE * SCALE; // 512
+
+const K_TFLITE_OK: c_int = 0;
+const K_TFLITE_UINT8: c_int = 3;
+
+const K_QNN_BACKEND_HTP: c_int = 2;
+const K_QNN_HTP_BURST: c_int = 2;
+const K_QNN_HTP_PERF_CTRL_AUTO: c_int = 1;
+const K_QNN_HTP_PRECISION_QUANTIZED: c_int = 0;
+const K_QNN_HTP_OPT_FOR_INFERENCE: c_int = 0;
+const K_QNN_LOG_ERROR: c_int = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteQnnDelegateGpuBackendOptions {
+    precision: c_int,
+    performance_mode: c_int,
+    kernel_repo_dir: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteQnnDelegateHtpBackendOptions {
+    performance_mode: c_int,
+    perf_ctrl_strategy: c_int,
+    precision: c_int,
+    pd_session: c_int,
+    optimization_strategy: c_int,
+    use_conv_hmx: u8,
+    use_fold_relu: u8,
+    vtcm_size: u32,
+    num_hvx_threads: u32,
+    device_id: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteQnnDelegateDspBackendOptions {
+    performance_mode: c_int,
+    perf_ctrl_strategy: c_int,
+    pd_session: c_int,
+    encoding: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteQnnDelegateIrBackendOptions {
+    output_path: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteQnnDelegateOpPackageOptions {
+    num_op_package_infos: c_int,
+    op_package_infos: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteQnnDelegateSkipOption {
+    skip_delegate_ops: *const c_int,
+    skip_delegate_ops_nr: u32,
+    skip_delegate_node_ids: *const c_int,
+    skip_delegate_node_ids_nr: u32,
+}
+
+/// Byte-exact `aarch64-linux-android` mirror of `TfLiteQnnDelegateOptions` (192 bytes, align 8).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct TfLiteQnnDelegateOptions {
+    backend_type: c_int,
+    library_path: *const c_char,
+    skel_library_dir: *const c_char,
+    gpu_options: TfLiteQnnDelegateGpuBackendOptions,
+    htp_options: TfLiteQnnDelegateHtpBackendOptions,
+    dsp_options: TfLiteQnnDelegateDspBackendOptions,
+    ir_options: TfLiteQnnDelegateIrBackendOptions,
+    log_level: c_int,
+    profiling: c_int,
+    op_package_options: TfLiteQnnDelegateOpPackageOptions,
+    tensor_dump_output_path: *const c_char,
+    cache_dir: *const c_char,
+    model_token: *const c_char,
+    skip_options: TfLiteQnnDelegateSkipOption,
+    graph_priority: c_int,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct RuntimeConfig {
+    pub native_lib_dir: String,
+    pub npu_lib_dir: String,
+    pub cache_dir: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpscaleBackend {
+    Unavailable,
+    LiteRtCpu,
+    QualcommQnnNpu,
+}
+
+struct LiteRtFns {
+    _lib: *mut c_void,
+    model_create: unsafe extern "C" fn(*const c_void, usize) -> *mut c_void,
+    model_delete: unsafe extern "C" fn(*mut c_void),
+    options_create: unsafe extern "C" fn() -> *mut c_void,
+    options_delete: unsafe extern "C" fn(*mut c_void),
+    options_set_num_threads: unsafe extern "C" fn(*mut c_void, i32),
+    options_add_delegate: unsafe extern "C" fn(*mut c_void, *mut c_void),
+    interpreter_create: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void,
+    interpreter_delete: unsafe extern "C" fn(*mut c_void),
+    allocate_tensors: unsafe extern "C" fn(*mut c_void) -> c_int,
+    invoke: unsafe extern "C" fn(*mut c_void) -> c_int,
+    get_input_tensor: unsafe extern "C" fn(*mut c_void, i32) -> *mut c_void,
+    get_output_tensor: unsafe extern "C" fn(*const c_void, i32) -> *const c_void,
+    tensor_type: unsafe extern "C" fn(*const c_void) -> c_int,
+    tensor_byte_size: unsafe extern "C" fn(*const c_void) -> usize,
+    tensor_copy_from: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> c_int,
+    tensor_copy_to: unsafe extern "C" fn(*const c_void, *mut c_void, usize) -> c_int,
+}
+
+struct Engine {
+    cfg: RuntimeConfig,
+    fns: Option<LiteRtFns>,
+    model: *mut c_void,
+    interpreter: *mut c_void,
+    qnn_delegate: *mut c_void,
+    qnn_delete: Option<unsafe extern "C" fn(*mut c_void)>,
+    backend: UpscaleBackend,
+    // Keep C strings alive while QNN delegate is active
+    _keep_alive: Vec<CString>,
+    in_buf: Vec<u8>,
+    out_buf: Vec<u8>,
+    in_is_f32: bool,
+    status_detail: String,
+}
+
+unsafe impl Send for Engine {}
+
+impl Engine {
+    fn empty(cfg: RuntimeConfig) -> Self {
+        Self {
+            cfg,
+            fns: None,
+            model: std::ptr::null_mut(),
+            interpreter: std::ptr::null_mut(),
+            qnn_delegate: std::ptr::null_mut(),
+            qnn_delete: None,
+            backend: UpscaleBackend::Unavailable,
+            _keep_alive: Vec::new(),
+            in_buf: vec![0u8; TILE * TILE * 3],
+            out_buf: vec![0u8; OUT_TILE * OUT_TILE * 3],
+            in_is_f32: false,
+            status_detail: "Not initialized".into(),
+        }
+    }
+
+    fn teardown_interpreter(&mut self) {
+        if let Some(ref fns) = self.fns {
+            unsafe {
+                if !self.interpreter.is_null() {
+                    (fns.interpreter_delete)(self.interpreter);
+                    self.interpreter = std::ptr::null_mut();
+                }
+                if !self.qnn_delegate.is_null() {
+                    if let Some(del) = self.qnn_delete {
+                        del(self.qnn_delegate);
+                    }
+                    self.qnn_delegate = std::ptr::null_mut();
+                }
+                if !self.model.is_null() {
+                    (fns.model_delete)(self.model);
+                    self.model = std::ptr::null_mut();
+                }
+            }
+        }
+        self._keep_alive.clear();
+        self.backend = UpscaleBackend::Unavailable;
+    }
+
+    fn ensure_loaded(&mut self) -> Result<(), String> {
+        if !self.interpreter.is_null() {
+            return Ok(());
+        }
+        if self.fns.is_none() {
+            self.fns = Some(load_litert_fns(&self.cfg.native_lib_dir)?);
+        }
+        let fns = self.fns.as_ref().unwrap();
+        let model = unsafe {
+            (fns.model_create)(XLSR_W8A8_MODEL.as_ptr().cast(), XLSR_W8A8_MODEL.len())
+        };
+        if model.is_null() {
+            self.status_detail = "Failed to load embedded xlsr_w8a8.tflite".into();
+            return Err(self.status_detail.clone());
+        }
+        self.model = model;
+
+        // Try Qualcomm QNN Hexagon HTP NPU first if QNN HTP libs are installed on disk!
+        if let Some((del, del_fn, keep)) = try_create_qnn_delegate(&self.cfg) {
+            let opts = unsafe { (fns.options_create)() };
+            unsafe { (fns.options_add_delegate)(opts, del) };
+            let interp = unsafe { (fns.interpreter_create)(self.model, opts) };
+            unsafe { (fns.options_delete)(opts) };
+            if !interp.is_null() && unsafe { (fns.allocate_tensors)(interp) } == K_TFLITE_OK {
+                self.interpreter = interp;
+                self.qnn_delegate = del;
+                self.qnn_delete = Some(del_fn);
+                self._keep_alive = keep;
+                self.backend = UpscaleBackend::QualcommQnnNpu;
+                self.configure_tensor_buffers();
+                self.status_detail = "Qualcomm QNN HTP NPU active".into();
+                log::info!("XLSR 4x Upscaler initialized on Qualcomm QNN HTP NPU!");
+                return Ok(());
+            }
+            if !interp.is_null() {
+                unsafe { (fns.interpreter_delete)(interp) };
+            }
+            unsafe { del_fn(del) };
+            log::warn!("QNN HTP delegate init failed — falling back to LiteRT XNNPACK CPU");
+        }
+
+        // Universal fallback: LiteRT 4-thread CPU XNNPACK
+        let opts = unsafe { (fns.options_create)() };
+        unsafe { (fns.options_set_num_threads)(opts, 4) };
+        let interp = unsafe { (fns.interpreter_create)(self.model, opts) };
+        unsafe { (fns.options_delete)(opts) };
+        if interp.is_null() || unsafe { (fns.allocate_tensors)(interp) } != K_TFLITE_OK {
+            if !interp.is_null() {
+                unsafe { (fns.interpreter_delete)(interp) };
+            }
+            self.teardown_interpreter();
+            self.status_detail = "LiteRT interpreter creation failed".into();
+            return Err(self.status_detail.clone());
+        }
+        self.interpreter = interp;
+        self.backend = UpscaleBackend::LiteRtCpu;
+        self.configure_tensor_buffers();
+        self.status_detail = "LiteRT CPU active".into();
+        log::info!("XLSR 4x Upscaler initialized on LiteRT CPU");
+        Ok(())
+    }
+
+    fn configure_tensor_buffers(&mut self) {
+        let Some(ref fns) = self.fns else { return };
+        if self.interpreter.is_null() {
+            return;
+        }
+        unsafe {
+            let in_t = (fns.get_input_tensor)(self.interpreter, 0);
+            let ty = (fns.tensor_type)(in_t);
+            let in_bytes = (fns.tensor_byte_size)(in_t);
+            let out_t = (fns.get_output_tensor)(self.interpreter, 0);
+            let out_bytes = (fns.tensor_byte_size)(out_t);
+            self.in_is_f32 = ty != K_TFLITE_UINT8;
+            if in_bytes > self.in_buf.len() {
+                self.in_buf.resize(in_bytes, 0);
+            }
+            if out_bytes > self.out_buf.len() {
+                self.out_buf.resize(out_bytes, 0);
+            }
+            log::info!("XLSR tensors configured: type={ty}, in={in_bytes}B, out={out_bytes}B");
+        }
+    }
+
+    fn upscale_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+        if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
+            return None;
+        }
+        // Pages that are already 2K+ native resolution don't benefit from 4x upscaling.
+        if w.max(h) >= 2000 {
+            return None;
+        }
+        if let Err(e) = self.ensure_loaded() {
+            log::warn!("Upscaler unavailable: {e}");
+            return None;
+        }
+
+        // Pre-fit pages taller/wider than 1024 so 4x output stays <= 4096 (safe GL texture limit).
+        let (src_w, src_h, owned_src);
+        let src: &[u8] = if w.max(h) > 1024 {
+            let s = 1024.0 / w.max(h) as f32;
+            let nw = ((w as f32 * s).round() as u32).max(1);
+            let nh = ((h as f32 * s).round() as u32).max(1);
+            owned_src = resize_rgba_bilinear(rgba, w, h, nw, nh);
+            src_w = nw;
+            src_h = nh;
+            &owned_src
+        } else {
+            src_w = w;
+            src_h = h;
+            rgba
+        };
+
+        let tx_starts = tile_starts(src_w as usize);
+        let ty_starts = tile_starts(src_h as usize);
+        let tile_count = tx_starts.len() * ty_starts.len();
+
+        let ow = src_w as usize * SCALE;
+        let oh = src_h as usize * SCALE;
+        let mut out_rgba = vec![255u8; ow * oh * 4];
+        let t0 = Instant::now();
+
+        let fns = self.fns.as_ref()?;
+        let in_t = unsafe { (fns.get_input_tensor)(self.interpreter, 0) };
+        let out_t = unsafe { (fns.get_output_tensor)(self.interpreter, 0) };
+        if in_t.is_null() || out_t.is_null() {
+            return None;
+        }
+
+        for &ty in &ty_starts {
+            for &tx in &tx_starts {
+                for y in 0..TILE {
+                    let sy = (ty + y).min(src_h as usize - 1);
+                    let row_off = sy * src_w as usize;
+                    for x in 0..TILE {
+                        let sx = (tx + x).min(src_w as usize - 1);
+                        let si = (row_off + sx) * 4;
+                        let di = (y * TILE + x) * 3;
+                        self.in_buf[di] = src[si];
+                        self.in_buf[di + 1] = src[si + 1];
+                        self.in_buf[di + 2] = src[si + 2];
+                    }
+                }
+
+                let rc_in = unsafe {
+                    (fns.tensor_copy_from)(
+                        in_t,
+                        self.in_buf.as_ptr().cast(),
+                        TILE * TILE * 3,
+                    )
+                };
+                if rc_in != K_TFLITE_OK {
+                    return None;
+                }
+                if unsafe { (fns.invoke)(self.interpreter) } != K_TFLITE_OK {
+                    return None;
+                }
+                let rc_out = unsafe {
+                    (fns.tensor_copy_to)(
+                        out_t,
+                        self.out_buf.as_mut_ptr().cast(),
+                        OUT_TILE * OUT_TILE * 3,
+                    )
+                };
+                if rc_out != K_TFLITE_OK {
+                    return None;
+                }
+
+                let x0 = if tx > 0 { tx + OVERLAP } else { 0 };
+                let y0 = if ty > 0 { ty + OVERLAP } else { 0 };
+                let x1 = (tx + TILE).min(src_w as usize);
+                let y1 = (ty + TILE).min(src_h as usize);
+
+                for oy in (y0 * SCALE)..(y1 * SCALE) {
+                    let tile_y = oy - ty * SCALE;
+                    let src_row = tile_y * OUT_TILE;
+                    let dst_row = oy * ow;
+                    for ox in (x0 * SCALE)..(x1 * SCALE) {
+                        let tile_x = ox - tx * SCALE;
+                        let si = (src_row + tile_x) * 3;
+                        let di = (dst_row + ox) * 4;
+                        out_rgba[di] = self.out_buf[si];
+                        out_rgba[di + 1] = self.out_buf[si + 1];
+                        out_rgba[di + 2] = self.out_buf[si + 2];
+                        out_rgba[di + 3] = 255;
+                    }
+                }
+            }
+        }
+
+        let elapsed = t0.elapsed().as_secs_f32() * 1000.0;
+        log::info!(
+            "XLSR {:?}: {}x{} -> {}x{} in {:.1}ms ({} tiles, {:.2}ms/tile)",
+            self.backend,
+            w,
+            h,
+            ow,
+            oh,
+            elapsed,
+            tile_count,
+            elapsed / tile_count.max(1) as f32
+        );
+        Some((ow as u32, oh as u32, out_rgba))
+    }
+}
+
+static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
+
+pub fn init_paths(native_lib_dir: String, npu_lib_dir: String, cache_dir: String) {
+    let cfg = RuntimeConfig { native_lib_dir, npu_lib_dir, cache_dir };
+    if let Some(m) = ENGINE.get() {
+        if let Ok(mut eng) = m.lock() {
+            eng.teardown_interpreter();
+            eng.cfg = cfg;
+            let _ = eng.ensure_loaded();
+        }
+        return;
+    }
+    let _ = ENGINE.set(Mutex::new(Engine::empty(cfg)));
+}
+
+pub fn reload_backend() -> UpscaleBackend {
+    let Some(m) = ENGINE.get() else {
+        return UpscaleBackend::Unavailable;
+    };
+    let Ok(mut eng) = m.lock() else {
+        return UpscaleBackend::Unavailable;
+    };
+    eng.teardown_interpreter();
+    let _ = eng.ensure_loaded();
+    eng.backend
+}
+
+pub fn active_backend() -> UpscaleBackend {
+    let Some(m) = ENGINE.get() else {
+        return UpscaleBackend::Unavailable;
+    };
+    let Ok(mut eng) = m.lock() else {
+        return UpscaleBackend::Unavailable;
+    };
+    if eng.backend == UpscaleBackend::Unavailable {
+        let _ = eng.ensure_loaded();
+    }
+    eng.backend
+}
+
+pub fn upscale_page_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let m = ENGINE.get()?;
+    let mut eng = m.lock().ok()?;
+    eng.upscale_rgba(w, h, rgba)
+}
+
+fn tile_starts(n: usize) -> Vec<usize> {
+    if n <= TILE {
+        return vec![0];
+    }
+    let mut out = Vec::new();
+    let mut x = 0usize;
+    loop {
+        if x + TILE >= n {
+            out.push(n - TILE);
+            break;
+        }
+        out.push(x);
+        x += STRIDE;
+    }
+    out
+}
+
+fn resize_rgba_bilinear(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+    let mut dst = vec![255u8; (dw * dh * 4) as usize];
+    let sx_scale = sw as f32 / dw as f32;
+    let sy_scale = sh as f32 / dh as f32;
+    for y in 0..dh {
+        let fy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = fy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        for x in 0..dw {
+            let fx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = fx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            let i00 = ((y0 * sw + x0) * 4) as usize;
+            let i10 = ((y0 * sw + x1) * 4) as usize;
+            let i01 = ((y1 * sw + x0) * 4) as usize;
+            let i11 = ((y1 * sw + x1) * 4) as usize;
+            let di = ((y * dw + x) * 4) as usize;
+            for c in 0..3 {
+                let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
+                let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
+                dst[di + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            }
+            dst[di + 3] = 255;
+        }
+    }
+    dst
+}
+
+fn dlopen_path(path: &str, flags: c_int) -> *mut c_void {
+    let Ok(c) = CString::new(path) else {
+        return std::ptr::null_mut();
+    };
+    unsafe { libc::dlopen(c.as_ptr(), flags) }
+}
+
+unsafe fn dlsym_fn<T: Copy>(lib: *mut c_void, name: &str) -> Result<T, String> {
+    let c = CString::new(name).map_err(|_| name.to_string())?;
+    let sym = unsafe { libc::dlsym(lib, c.as_ptr()) };
+    if sym.is_null() {
+        let err = unsafe {
+            let p = libc::dlerror();
+            if p.is_null() { "null".into() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
+        };
+        return Err(format!("missing symbol {name}: {err}"));
+    }
+    Ok(unsafe { std::mem::transmute_copy(&sym) })
+}
+
+fn load_litert_fns(native_lib_dir: &str) -> Result<LiteRtFns, String> {
+    let candidates = [
+        if native_lib_dir.is_empty() {
+            String::new()
+        } else {
+            format!("{native_lib_dir}/libtensorflowlite_jni.so")
+        },
+        "libtensorflowlite_jni.so".into(),
+    ];
+    let mut lib = std::ptr::null_mut();
+    for path in &candidates {
+        if !path.is_empty() {
+            lib = dlopen_path(path, libc::RTLD_NOW | libc::RTLD_LOCAL);
+            if !lib.is_null() {
+                break;
+            }
+        }
+    }
+    if lib.is_null() {
+        return Err("libtensorflowlite_jni.so could not be loaded".into());
+    }
+    unsafe {
+        Ok(LiteRtFns {
+            _lib: lib,
+            model_create: dlsym_fn(lib, "TfLiteModelCreate")?,
+            model_delete: dlsym_fn(lib, "TfLiteModelDelete")?,
+            options_create: dlsym_fn(lib, "TfLiteInterpreterOptionsCreate")?,
+            options_delete: dlsym_fn(lib, "TfLiteInterpreterOptionsDelete")?,
+            options_set_num_threads: dlsym_fn(lib, "TfLiteInterpreterOptionsSetNumThreads")?,
+            options_add_delegate: dlsym_fn(lib, "TfLiteInterpreterOptionsAddDelegate")?,
+            interpreter_create: dlsym_fn(lib, "TfLiteInterpreterCreate")?,
+            interpreter_delete: dlsym_fn(lib, "TfLiteInterpreterDelete")?,
+            allocate_tensors: dlsym_fn(lib, "TfLiteInterpreterAllocateTensors")?,
+            invoke: dlsym_fn(lib, "TfLiteInterpreterInvoke")?,
+            get_input_tensor: dlsym_fn(lib, "TfLiteInterpreterGetInputTensor")?,
+            get_output_tensor: dlsym_fn(lib, "TfLiteInterpreterGetOutputTensor")?,
+            tensor_type: dlsym_fn(lib, "TfLiteTensorType")?,
+            tensor_byte_size: dlsym_fn(lib, "TfLiteTensorByteSize")?,
+            tensor_copy_from: dlsym_fn(lib, "TfLiteTensorCopyFromBuffer")?,
+            tensor_copy_to: dlsym_fn(lib, "TfLiteTensorCopyToBuffer")?,
+        })
+    }
+}
+
+fn try_create_qnn_delegate(
+    cfg: &RuntimeConfig,
+) -> Option<(
+    *mut c_void,
+    unsafe extern "C" fn(*mut c_void),
+    Vec<CString>,
+)> {
+    // Require QNN HTP runtime either in npu_lib_dir or native_lib_dir
+    let qnn_dir = [cfg.npu_lib_dir.as_str(), cfg.native_lib_dir.as_str()]
+        .into_iter()
+        .find(|d| !d.is_empty() && Path::new(d).join("libQnnHtp.so").is_file())?;
+
+    // Expose extracted Qualcomm Skel/Stub/Prepare libraries to CDSP & dynamic linker before QNN opens
+    let adsp = format!("{qnn_dir};/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp");
+    let ld = format!(
+        "{qnn_dir}:{}:/vendor/lib64:/system/lib64",
+        cfg.native_lib_dir
+    );
+    if let (Ok(k), Ok(v)) = (CString::new("ADSP_LIBRARY_PATH"), CString::new(adsp)) {
+        unsafe { libc::setenv(k.as_ptr(), v.as_ptr(), 1) };
+    }
+    if let (Ok(k), Ok(v)) = (CString::new("LD_LIBRARY_PATH"), CString::new(ld)) {
+        unsafe { libc::setenv(k.as_ptr(), v.as_ptr(), 1) };
+    }
+
+    // Preload QNN shared objects with RTLD_GLOBAL so libQnnTFLiteDelegate finds them immediately
+    for name in ["libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtp.so"] {
+        let p = format!("{qnn_dir}/{name}");
+        if Path::new(&p).is_file() {
+            let h = dlopen_path(&p, libc::RTLD_NOW | libc::RTLD_GLOBAL);
+            if h.is_null() {
+                let err = unsafe {
+                    let ptr = libc::dlerror();
+                    if ptr.is_null() { "unknown".into() } else { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+                };
+                log::warn!("QNN preload {p} failed: {err}");
+            }
+        }
+    }
+
+    let del_path = if !cfg.native_lib_dir.is_empty()
+        && Path::new(&cfg.native_lib_dir).join("libQnnTFLiteDelegate.so").is_file()
+    {
+        format!("{}/libQnnTFLiteDelegate.so", cfg.native_lib_dir)
+    } else {
+        "libQnnTFLiteDelegate.so".into()
+    };
+    let lib = dlopen_path(&del_path, libc::RTLD_NOW | libc::RTLD_LOCAL);
+    if lib.is_null() {
+        log::warn!("libQnnTFLiteDelegate.so not loaded from {del_path}");
+        return None;
+    }
+
+    let opts_default: unsafe extern "C" fn() -> TfLiteQnnDelegateOptions =
+        unsafe { dlsym_fn(lib, "TfLiteQnnDelegateOptionsDefault") }.ok()?;
+    let create_fn: unsafe extern "C" fn(*const TfLiteQnnDelegateOptions) -> *mut c_void =
+        unsafe { dlsym_fn(lib, "TfLiteQnnDelegateCreate") }.ok()?;
+    let delete_fn: unsafe extern "C" fn(*mut c_void) =
+        unsafe { dlsym_fn(lib, "TfLiteQnnDelegateDelete") }.ok()?;
+
+    let mut opts = unsafe { opts_default() };
+    let mut keep = Vec::new();
+
+    let htp_so = CString::new(format!("{qnn_dir}/libQnnHtp.so")).ok()?;
+    let skel_dir = CString::new(qnn_dir).ok()?;
+    let cache_dir = CString::new(cfg.cache_dir.as_str()).ok()?;
+    let token = CString::new("xlsr_w8a8_v067").ok()?;
+
+    opts.backend_type = K_QNN_BACKEND_HTP;
+    opts.library_path = htp_so.as_ptr();
+    opts.skel_library_dir = skel_dir.as_ptr();
+    opts.htp_options.performance_mode = K_QNN_HTP_BURST;
+    opts.htp_options.perf_ctrl_strategy = K_QNN_HTP_PERF_CTRL_AUTO;
+    opts.htp_options.precision = K_QNN_HTP_PRECISION_QUANTIZED;
+    opts.htp_options.optimization_strategy = K_QNN_HTP_OPT_FOR_INFERENCE;
+    opts.htp_options.use_conv_hmx = 1;
+    opts.htp_options.use_fold_relu = 1;
+    opts.log_level = K_QNN_LOG_ERROR;
+    if !cfg.cache_dir.is_empty() {
+        let _ = std::fs::create_dir_all(&cfg.cache_dir);
+        opts.cache_dir = cache_dir.as_ptr();
+        opts.model_token = token.as_ptr();
+    }
+
+    keep.push(htp_so);
+    keep.push(skel_dir);
+    keep.push(cache_dir);
+    keep.push(token);
+
+    let delegate = unsafe { create_fn(&opts) };
+    if delegate.is_null() {
+        log::warn!("TfLiteQnnDelegateCreate returned null (check ADSP_LIBRARY_PATH / VxxSkel)");
+        return None;
+    }
+    Some((delegate, delete_fn, keep))
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    use std::mem::{align_of, offset_of, size_of};
+    assert!(size_of::<TfLiteQnnDelegateHtpBackendOptions>() == 36);
+    assert!(size_of::<TfLiteQnnDelegateOptions>() == 192);
+    assert!(align_of::<TfLiteQnnDelegateOptions>() == 8);
+    assert!(offset_of!(TfLiteQnnDelegateOptions, backend_type) == 0);
+    assert!(offset_of!(TfLiteQnnDelegateOptions, library_path) == 8);
+    assert!(offset_of!(TfLiteQnnDelegateOptions, skel_library_dir) == 16);
+    assert!(offset_of!(TfLiteQnnDelegateOptions, htp_options) == 40);
+    assert!(offset_of!(TfLiteQnnDelegateOptions, cache_dir) == 136);
+    assert!(offset_of!(TfLiteQnnDelegateOptions, model_token) == 144);
+    assert!(offset_of!(TfLiteQnnDelegateOptions, graph_priority) == 184);
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn qnn_delegate_options_matches_aarch64_c_abi() {
+        assert_eq!(size_of::<TfLiteQnnDelegateHtpBackendOptions>(), 36);
+        assert_eq!(size_of::<TfLiteQnnDelegateOptions>(), 192);
+        assert_eq!(align_of::<TfLiteQnnDelegateOptions>(), 8);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, backend_type), 0);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, library_path), 8);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, skel_library_dir), 16);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, gpu_options), 24);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, htp_options), 40);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, dsp_options), 76);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, ir_options), 96);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, log_level), 104);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, cache_dir), 136);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, model_token), 144);
+        assert_eq!(offset_of!(TfLiteQnnDelegateOptions, graph_priority), 184);
+    }
+
+    #[test]
+    fn xlsr_tile_starts_cover_edges_with_overlap() {
+        assert_eq!(tile_starts(100), vec![0]);
+        assert_eq!(tile_starts(128), vec![0]);
+        let s = tile_starts(300);
+        assert_eq!(*s.first().unwrap(), 0);
+        assert_eq!(*s.last().unwrap(), 300 - 128);
+        assert_eq!(XLSR_W8A8_MODEL.len(), 47608);
+    }
+}

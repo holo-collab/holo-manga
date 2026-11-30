@@ -36,6 +36,7 @@ android {
         freeCompilerArgs += listOf("-Xcontext-parameters")
     }
     packaging {
+        jniLibs { useLegacyPackaging = true }
         resources {
             excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
@@ -43,6 +44,10 @@ android {
 }
 
 dependencies {
+    // Qualcomm XLSR 4x Super-Resolution (LiteRT C API + QNN NPU Delegate loaded in pure Rust)
+    implementation("com.google.ai.edge.litert:litert:1.4.2")
+    implementation("com.qualcomm.qti:qnn-litert-delegate:2.51.0")
+
     // Mihon / Tachiyomi extension binary-compatible host dependencies
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")

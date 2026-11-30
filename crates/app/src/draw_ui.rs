@@ -1940,6 +1940,18 @@ fn draw_settings_sub(
             ("Default reading mode", st.settings.default_reader_mode.label().into(), RowKind::Value(st.settings.default_reader_mode.label().into())),
             ("Auto dual-page on unfold", "Show 2 pages side-by-side when unfolded / tablet".into(), RowKind::Toggle(st.settings.auto_dual_page)),
             ("Keep screen on", "Prevent sleep while reading".into(), RowKind::Toggle(st.settings.keep_screen_on)),
+            ("AI Upscaler (XLSR 4x)", "Pure Rust LiteRT 4x super-resolution on pages < 2000px".into(), RowKind::Toggle(st.settings.npu_upscale)),
+            (
+                "Qualcomm NPU Runtime",
+                st.npu_status_text.clone(),
+                RowKind::Action(if st.npu_installing {
+                    "WAIT..."
+                } else if st.npu_ready {
+                    "READY"
+                } else {
+                    "INSTALL"
+                }),
+            ),
         ],
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repo(s) · tap to manage", st.repos.len()), RowKind::Action(">")),
@@ -2161,14 +2173,39 @@ fn draw_reader_screen(
             let ty = st.top_ins + 34.0 * d;
             draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(HOLO));
             let ch_title = reader.chapter().map(|c| c.name.as_str()).unwrap_or(&reader.manga.title);
-            r.text(gl, batch, ch_title, 52.0 * d, ty, 15.0 * d, w - 184.0 * d, Rgba::hex(WHITE), Weight::Bold);
             let mlbl = if dual_active {
                 if reader.mode == ReaderMode::Ltr { "Dual (LTR)" } else { "Dual (RTL)" }
             } else {
                 reader.mode.label()
             };
             let mw = r.measure(mlbl, 12.0 * d, 120.0 * d, Weight::Bold);
-            batch.rect(Rect::new(w - mw - 24.0 * d, st.top_ins + 14.0 * d, mw + 14.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 4.0 * d);
+            let mode_left = w - mw - 24.0 * d;
+
+            let npu_lbl = if st.settings.npu_upscale {
+                if st.npu_ready { "NPU 4x" } else { "AI 4x" }
+            } else {
+                "4x OFF"
+            };
+            let nw = r.measure(npu_lbl, 12.0 * d, 80.0 * d, Weight::Bold);
+            let npu_w = nw + 14.0 * d;
+            let npu_left = mode_left - npu_w - 8.0 * d;
+            let npu_bg = if st.settings.npu_upscale {
+                Rgba::hex(if st.npu_ready { GREEN } else { HOLO }).with_alpha(0.26)
+            } else {
+                Rgba::hex(0x404040).with_alpha(0.45)
+            };
+            let npu_fg = if st.settings.npu_upscale {
+                Rgba::hex(if st.npu_ready { GREEN } else { HOLO })
+            } else {
+                Rgba::hex(SUB)
+            };
+            batch.rect(Rect::new(npu_left, st.top_ins + 14.0 * d, npu_w, 28.0 * d), npu_bg, 4.0 * d);
+            r.text(gl, batch, npu_lbl, npu_left + 7.0 * d, ty - 1.0 * d, 12.0 * d, nw + 4.0 * d, npu_fg, Weight::Bold);
+
+            let title_max_w = (npu_left - 60.0 * d).max(40.0 * d);
+            r.text(gl, batch, ch_title, 52.0 * d, ty, 15.0 * d, title_max_w, Rgba::hex(WHITE), Weight::Bold);
+
+            batch.rect(Rect::new(mode_left, st.top_ins + 14.0 * d, mw + 14.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 4.0 * d);
             r.text(gl, batch, mlbl, w - mw - 17.0 * d, ty - 1.0 * d, 12.0 * d, mw + 4.0 * d, Rgba::hex(HOLO), Weight::Bold);
 
             let bot_h = 74.0 * d + st.bot_ins;

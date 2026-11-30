@@ -352,6 +352,7 @@ pub struct AppSettings {
     pub keep_screen_on: bool,
     pub auto_dual_page: bool,
     pub dedup_chapters: bool,
+    pub npu_upscale: bool,
 }
 
 impl Default for AppSettings {
@@ -371,6 +372,7 @@ impl Default for AppSettings {
             keep_screen_on: true,
             auto_dual_page: true,
             dedup_chapters: false,
+            npu_upscale: false,
         }
     }
 }

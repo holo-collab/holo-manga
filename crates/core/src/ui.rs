@@ -231,6 +231,7 @@ pub enum AppCmd {
     PickBackupToCreate,
     ClearCoverCache,
     SetKeepScreenOn(bool),
+    InstallNpuRuntime,
     CopyToClipboard {
         label: String,
         text: String,
@@ -392,6 +393,11 @@ pub struct AppState {
     /// Manga IDs that currently have at least one downloaded chapter on disk
     pub downloaded_manga_ids: HashSet<i64>,
 
+    // Qualcomm QNN NPU / LiteRT runtime state
+    pub npu_status_text: String,
+    pub npu_ready: bool,
+    pub npu_installing: bool,
+
     // Scrolling & Touch
     pub scroll_y: f32,
     pub max_scroll: f32,
@@ -470,6 +476,9 @@ impl AppState {
             requested_covers: HashSet::new(),
             downloading_chapters: HashMap::new(),
             downloaded_manga_ids: HashSet::new(),
+            npu_status_text: "LiteRT CPU 4x".into(),
+            npu_ready: false,
+            npu_installing: false,
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
@@ -2485,6 +2494,20 @@ impl AppState {
                             self.settings.keep_screen_on = !self.settings.keep_screen_on;
                             let _ = db.save_settings(&self.settings);
                         }
+                        3 => {
+                            self.toggle_npu_upscale(db);
+                        }
+                        4 => {
+                            if self.npu_installing {
+                                self.toast("Downloading Qualcomm QNN NPU runtime...");
+                            } else if self.npu_ready {
+                                self.toast(format!("NPU Ready: {}", self.npu_status_text));
+                            } else {
+                                self.npu_installing = true;
+                                self.toast("Downloading Qualcomm QNN NPU runtime...");
+                                self.cmds.push(AppCmd::InstallNpuRuntime);
+                            }
+                        }
                         _ => {}
                     },
                     SettingsSection::Browse => match idx {
@@ -3033,6 +3056,24 @@ impl AppState {
         }
     }
 
+    pub fn toggle_npu_upscale(&mut self, db: &MangaDb) {
+        self.settings.npu_upscale = !self.settings.npu_upscale;
+        let _ = db.save_settings(&self.settings);
+        if let Some(r) = self.reader.as_mut() {
+            r.requested_pages.clear();
+            self.queue_reader_preloads();
+        }
+        if self.settings.npu_upscale {
+            if self.npu_ready {
+                self.toast("XLSR 4x AI Upscaler ON (Qualcomm NPU)");
+            } else {
+                self.toast("XLSR 4x AI Upscaler ON (CPU XNNPACK; install NPU in Settings)");
+            }
+        } else {
+            self.toast("XLSR 4x AI Upscaler OFF");
+        }
+    }
+
     fn handle_reader_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         let d = self.density;
         let top_bar_h = self.top_ins + 54.0 * d;
@@ -3042,8 +3083,10 @@ impl AppState {
         if hud && y < top_bar_h {
             if x < 56.0 * d {
                 self.handle_back(db);
-            } else if x > self.width - 124.0 * d {
+            } else if x > self.width - 110.0 * d {
                 self.reader_cycle_mode(db);
+            } else if x > self.width - 196.0 * d {
+                self.toggle_npu_upscale(db);
             }
             return;
         }
