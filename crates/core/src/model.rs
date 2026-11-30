@@ -350,6 +350,7 @@ pub struct AppSettings {
     pub incognito_mode: bool,
     pub downloaded_only: bool,
     pub keep_screen_on: bool,
+    pub auto_dual_page: bool,
 }
 
 impl Default for AppSettings {
@@ -367,6 +368,7 @@ impl Default for AppSettings {
             incognito_mode: false,
             downloaded_only: false,
             keep_screen_on: true,
+            auto_dual_page: true,
         }
     }
 }

@@ -215,6 +215,14 @@ pub enum AppCmd {
     PickBackupToCreate,
     ClearCoverCache,
     SetKeepScreenOn(bool),
+    CopyToClipboard {
+        label: String,
+        text: String,
+    },
+    ShowSelectableText {
+        title: String,
+        body: String,
+    },
     ExitApp,
 }
 
@@ -230,6 +238,7 @@ pub struct ReaderState {
     pub chapter_idx: usize,
     pub pages: Vec<PageInfo>,
     pub current_page: usize,
+    pub open_at_end: bool,
     pub mode: ReaderMode,
     pub hud_visible: bool,
     pub loading_pages: bool,
@@ -348,6 +357,11 @@ pub struct AppState {
     pub detail_manga: Option<MangaItem>,
     pub detail_chapters: Vec<ChapterItem>,
     pub detail_chapters_asc: bool,
+    pub detail_unread_only: bool,
+    pub detail_desc_expanded: bool,
+    pub detail_desc_bottom_y: f32,
+    pub detail_ch_hdr_y: f32,
+    pub detail_genre_chips: Vec<(Rect, String)>,
     pub detail_loading: bool,
     pub detail_error: Option<String>,
 
@@ -424,6 +438,11 @@ impl AppState {
             detail_manga: None,
             detail_chapters: Vec::new(),
             detail_chapters_asc: false,
+            detail_unread_only: false,
+            detail_desc_expanded: false,
+            detail_desc_bottom_y: 316.0,
+            detail_ch_hdr_y: 356.0,
+            detail_genre_chips: Vec::new(),
             detail_loading: false,
             detail_error: None,
             reader: None,
@@ -709,7 +728,7 @@ impl AppState {
             hint: hint.to_string(),
             top_px: (self.top_ins + 4.0 * d).round() as i32,
             height_px: (46.0 * d).round() as i32,
-            left_px: (48.0 * d).round() as i32,
+            left_px: (self.content_left() + 48.0 * d).round() as i32,
             right_px: (48.0 * d).round() as i32,
         });
     }
@@ -794,11 +813,139 @@ impl AppState {
         }
     }
 
+    /// Returns all installed sources matching NSFW + language filters (ignoring `source_query`),
+    /// so Global Search & Migrate Search show ALL installed extensions without an artificial cap.
+    pub fn all_searchable_sources(&self) -> Vec<SourceInfo> {
+        let lang = self.source_lang_filter.as_str();
+        let mut out: Vec<SourceInfo> = self
+            .sources
+            .iter()
+            .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
+            .filter(|s| {
+                if s.is_local || lang == "ALL" {
+                    true
+                } else if lang == "EN" {
+                    s.lang.eq_ignore_ascii_case("en") || s.lang.eq_ignore_ascii_case("all")
+                } else {
+                    s.lang.eq_ignore_ascii_case(lang)
+                }
+            })
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            let rank = |s: &SourceInfo| -> u8 {
+                if s.is_local {
+                    0
+                } else if s.lang.eq_ignore_ascii_case("en") {
+                    1
+                } else if s.lang.eq_ignore_ascii_case("all") {
+                    2
+                } else {
+                    3
+                }
+            };
+            rank(a).cmp(&rank(b)).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        out
+    }
+
+    pub fn copy_text(&mut self, label: &str, text: &str) {
+        let clean = text.trim();
+        if clean.is_empty() {
+            return;
+        }
+        self.cmds.push(AppCmd::CopyToClipboard {
+            label: label.to_string(),
+            text: clean.to_string(),
+        });
+        self.toast(format!("Copied {label}"));
+    }
+
+    pub fn open_detail_select_text(&mut self) {
+        let Some(m) = self.detail_manga.as_ref() else { return };
+        let mut body = String::new();
+        body.push_str(&m.title);
+        if !m.author.trim().is_empty() {
+            body.push_str("\n\nAuthor: ");
+            body.push_str(m.author.trim());
+        }
+        if !m.artist.trim().is_empty() && m.artist.trim() != m.author.trim() {
+            body.push_str("\nArtist: ");
+            body.push_str(m.artist.trim());
+        }
+        body.push_str("\nSource: ");
+        body.push_str(&self.source_display_name(m.source_id));
+        if !m.genre.trim().is_empty() {
+            body.push_str("\nGenres: ");
+            body.push_str(m.genre.trim());
+        }
+        if !m.description.trim().is_empty() {
+            body.push_str("\n\n");
+            body.push_str(m.description.trim());
+        }
+        self.cmds.push(AppCmd::ShowSelectableText {
+            title: "Select & Copy Text".into(),
+            body,
+        });
+    }
+
+    pub fn detail_is_two_pane(&self) -> bool {
+        self.is_unfolded_wide()
+    }
+
+    pub fn detail_left_pane_w(&self) -> f32 {
+        (self.width * 0.42).clamp(320.0 * self.density, 440.0 * self.density)
+    }
+
+    pub fn visible_detail_chapters(&self) -> Vec<ChapterItem> {
+        let mut list: Vec<ChapterItem> = self
+            .detail_chapters
+            .iter()
+            .filter(|c| !self.detail_unread_only || !c.read)
+            .cloned()
+            .collect();
+        if self.detail_chapters_asc {
+            list.reverse();
+        }
+        list
+    }
+
+    /// Round-robin interleaves library updates across different sources so `updatePool`
+    /// updates up to 6 distinct websites in parallel while respecting per-source rate limits.
+    pub fn queue_library_sync(&mut self) -> usize {
+        let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let mut by_source: HashMap<i64, Vec<String>> = HashMap::new();
+        for m in self.visible_library() {
+            if installed.contains(&m.source_id) {
+                by_source.entry(m.source_id).or_default().push(m.url);
+            }
+        }
+        let mut queues: Vec<(i64, std::collections::VecDeque<String>)> = by_source
+            .into_iter()
+            .map(|(sid, urls)| (sid, urls.into()))
+            .collect();
+        let mut count = 0usize;
+        loop {
+            let mut progressed = false;
+            for (sid, q) in &mut queues {
+                if let Some(url) = q.pop_front() {
+                    self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url });
+                    count += 1;
+                    progressed = true;
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        count
+    }
+
     pub fn start_global_search(&mut self, query: String) {
         self.close_inline_search();
         self.global_query = query.clone();
         self.global_results.clear();
-        let targets: Vec<SourceInfo> = self.filtered_sources().into_iter().take(8).collect();
+        let targets: Vec<SourceInfo> = self.all_searchable_sources();
         for src in &targets {
             self.global_results.push((src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase()), true, Vec::new()));
             self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
@@ -822,13 +969,12 @@ impl AppState {
         self.migrate_results.clear();
         let old_sid = self.migrate_manga.as_ref().map(|m| m.source_id).unwrap_or(-1);
         let targets: Vec<SourceInfo> = self
-            .filtered_sources()
+            .all_searchable_sources()
             .into_iter()
             .filter(|s| s.id != old_sid && !s.is_local)
-            .take(8)
             .collect();
         if targets.is_empty() {
-            self.toast("Install at least one target extension in Browse -> Extensions");
+            self.toast("No matching target extensions — tap LANG: ALL or install extensions");
             return;
         }
         for src in &targets {
@@ -843,17 +989,39 @@ impl AppState {
     }
 
     pub fn on_global_search_loaded(&mut self, source_id: i64, items: Vec<MangaItem>) {
+        let sort_groups = |groups: &mut Vec<(i64, String, bool, Vec<MangaItem>)>| {
+            groups.sort_by_key(|(_, name, loading, list)| {
+                let bucket = if !list.is_empty() {
+                    0u8
+                } else if *loading {
+                    1u8
+                } else {
+                    2u8
+                };
+                (bucket, name.to_lowercase())
+            });
+        };
+        let mut hit_global = false;
         for (sid, _, loading, list) in &mut self.global_results {
             if *sid == source_id {
                 *loading = false;
                 *list = items.clone();
+                hit_global = true;
             }
         }
+        if hit_global {
+            sort_groups(&mut self.global_results);
+        }
+        let mut hit_migrate = false;
         for (sid, _, loading, list) in &mut self.migrate_results {
             if *sid == source_id {
                 *loading = false;
                 *list = items.clone();
+                hit_migrate = true;
             }
+        }
+        if hit_migrate {
+            sort_groups(&mut self.migrate_results);
         }
     }
 
@@ -879,24 +1047,60 @@ impl AppState {
         56.0 * self.density
     }
 
-    pub fn bottom_bar_top(&self) -> f32 {
-        self.height - self.bot_ins - self.tab_bar_height()
-    }
-
     pub fn is_unfolded_wide(&self) -> bool {
         (self.width / self.density.max(1.0)) >= 580.0
     }
 
-    /// True when the reader should display a 2-page spread automatically:
+    /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
+    pub fn use_nav_rail(&self) -> bool {
+        matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide()
+    }
+
+    pub fn nav_rail_width(&self) -> f32 {
+        if self.use_nav_rail() {
+            80.0 * self.density
+        } else {
+            0.0
+        }
+    }
+
+    /// Returns `(start_y, item_h)` for the 5 vertically centered navigation rail tabs.
+    pub fn nav_rail_layout(&self) -> (f32, f32) {
+        let d = self.density;
+        let item_h = 72.0 * d;
+        let total_h = item_h * MainTab::ALL.len() as f32;
+        let avail_h = (self.height - self.top_ins - self.bot_ins).max(total_h);
+        let start_y = self.top_ins + ((avail_h - total_h) * 0.5).max(12.0 * d);
+        (start_y, item_h)
+    }
+
+    pub fn content_left(&self) -> f32 {
+        self.nav_rail_width()
+    }
+
+    pub fn content_width(&self) -> f32 {
+        (self.width - self.nav_rail_width()).max(1.0)
+    }
+
+    pub fn bottom_bar_top(&self) -> f32 {
+        if self.use_nav_rail() {
+            self.height - self.bot_ins
+        } else {
+            self.height - self.bot_ins - self.tab_bar_height()
+        }
+    }
+
+    /// True when the reader should display a 2-page spread:
     /// - Explicitly in `ReaderMode::DualPage`, OR
-    /// - Automatically whenever the phone is unfolded (`>= 580 dp` wide) in Paged RTL/LTR mode!
+    /// - Automatically when `settings.auto_dual_page` is enabled and unfolded (`>= 580 dp` wide) in Paged RTL/LTR mode!
     /// Returns `false` if the current page itself is already a wide double-page spread (`w > h * 1.15`).
     pub fn is_dual_page_active(&self) -> bool {
         let Some(r) = self.reader.as_ref() else { return false };
         if r.mode == ReaderMode::Webtoon {
             return false;
         }
-        let wide_enough = r.mode == ReaderMode::DualPage || self.is_unfolded_wide();
+        let wide_enough = r.mode == ReaderMode::DualPage
+            || (self.settings.auto_dual_page && self.is_unfolded_wide());
         if !wide_enough {
             return false;
         }
@@ -910,7 +1114,7 @@ impl AppState {
 
     pub fn grid_cols(&self) -> usize {
         let base = self.settings.library_columns.clamp(2, 5) as usize;
-        let dp_w = self.width / self.density;
+        let dp_w = self.content_width() / self.density;
         if dp_w >= 600.0 {
             (base + 2).min(6)
         } else {
@@ -1049,6 +1253,8 @@ impl AppState {
         let manga_url = saved.url.clone();
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
+        self.detail_desc_expanded = false;
+        self.detail_unread_only = false;
         self.detail_loading = true;
         self.detail_error = None;
         self.push_screen(Screen::MangaDetail);
@@ -1148,6 +1354,7 @@ impl AppState {
             chapter_idx,
             pages: Vec::new(),
             current_page: start_page,
+            open_at_end: false,
             mode,
             hud_visible: true,
             loading_pages: true,
@@ -1178,6 +1385,10 @@ impl AppState {
         now_ms: i64,
         db: &MangaDb,
     ) {
+        let dual_when_loaded = self.reader.as_ref().is_some_and(|r| {
+            r.mode != ReaderMode::Webtoon
+                && (r.mode == ReaderMode::DualPage || (self.settings.auto_dual_page && self.is_unfolded_wide()))
+        });
         let Some(r) = self.reader.as_mut() else { return };
         if r.manga.source_id != source_id || r.chapter().map(|c| c.url.as_str()) != Some(chapter_url) {
             return;
@@ -1185,8 +1396,16 @@ impl AppState {
         r.loading_pages = false;
         r.error = error;
         r.pages = pages;
-        if !r.pages.is_empty() && r.current_page >= r.pages.len() {
-            r.current_page = 0;
+        if !r.pages.is_empty() {
+            if r.open_at_end {
+                r.open_at_end = false;
+                let last = r.pages.len() - 1;
+                r.current_page = if dual_when_loaded { last & !1 } else { last };
+            } else if r.current_page >= r.pages.len() {
+                r.current_page = 0;
+            }
+        } else {
+            r.open_at_end = false;
         }
         r.requested_pages.clear();
         r.page_sizes.clear();
@@ -1200,8 +1419,8 @@ impl AppState {
             return;
         }
         let cur = r.current_page;
-        let lo = cur.saturating_sub(2);
-        let hi = (cur + 4).min(r.pages.len() - 1);
+        let lo = cur.saturating_sub(3);
+        let hi = (cur + 5).min(r.pages.len() - 1);
         let source_id = r.manga.source_id;
         let mut to_fetch = Vec::new();
         for idx in lo..=hi {
@@ -1240,11 +1459,14 @@ impl AppState {
         }
     }
 
-    pub fn reader_step_page(&mut self, delta: isize, now_ms: i64, db: &MangaDb) {
+    /// Steps the reader page by `delta * (2 if dual else 1)`.
+    /// Returns `true` ONLY when `current_page` actually changed within the same chapter
+    /// (so swipe animations glide cleanly for page turns, and rubber-band back at chapter/manga boundaries!).
+    pub fn reader_step_page(&mut self, delta: isize, now_ms: i64, db: &MangaDb) -> bool {
         let step = if self.is_dual_page_active() { 2 } else { 1 };
-        let Some(r) = self.reader.as_mut() else { return };
+        let Some(r) = self.reader.as_mut() else { return false };
         if r.pages.is_empty() {
-            return;
+            return false;
         }
         let cur = r.current_page as isize;
         let next = cur + delta * step;
@@ -1256,14 +1478,15 @@ impl AppState {
                 r.pan_y = 0.0;
                 self.save_reader_progress(now_ms, db);
                 self.queue_reader_preloads();
-                return;
+                return true;
             }
-            self.reader_switch_chapter(1, now_ms, db);
-            return;
+            // Swiping back from page 1 opens the PREVIOUS chapter at its LAST page for continuous reading!
+            self.reader_switch_chapter_at(1, true, now_ms, db);
+            return false;
         }
         if next >= r.pages.len() as isize {
-            self.reader_switch_chapter(-1, now_ms, db);
-            return;
+            self.reader_switch_chapter_at(-1, false, now_ms, db);
+            return false;
         }
         r.current_page = next as usize;
         r.zoom = 1.0;
@@ -1271,9 +1494,14 @@ impl AppState {
         r.pan_y = 0.0;
         self.save_reader_progress(now_ms, db);
         self.queue_reader_preloads();
+        true
     }
 
     pub fn reader_switch_chapter(&mut self, delta_idx: isize, now_ms: i64, db: &MangaDb) {
+        self.reader_switch_chapter_at(delta_idx, false, now_ms, db);
+    }
+
+    pub fn reader_switch_chapter_at(&mut self, delta_idx: isize, open_at_end: bool, now_ms: i64, db: &MangaDb) {
         let (source_id, next_url, next_name) = {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
@@ -1284,6 +1512,7 @@ impl AppState {
             }
             r.chapter_idx = target as usize;
             r.current_page = 0;
+            r.open_at_end = open_at_end;
             r.pages.clear();
             r.page_sizes.clear();
             r.requested_pages.clear();
@@ -1473,12 +1702,26 @@ impl AppState {
                         } else if r.mode == ReaderMode::Webtoon {
                             r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
                         } else if self.touch.moved {
-                            // 1:1 live horizontal page drag under the finger!
-                            r.page_drag_x = (x - self.touch.start_x).clamp(-self.width, self.width);
+                            // 1:1 live horizontal page drag under the finger, with gentle rubber-band resistance at edges!
+                            let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
+                            let is_rtl = r.mode != ReaderMode::Ltr;
+                            let step = if r.mode == ReaderMode::DualPage || (self.settings.auto_dual_page && (self.width / self.density.max(1.0)) >= 580.0) { 2usize } else { 1usize };
+                            let at_end = r.pages.is_empty() || r.current_page + step >= r.pages.len();
+                            let at_start = r.current_page == 0;
+                            let no_next_ch = r.chapter_idx == 0;
+                            let no_prev_ch = r.chapter_idx + 1 >= r.chapters.len();
+                            let blocked_right = if is_rtl { at_end && no_next_ch } else { at_start && no_prev_ch };
+                            let blocked_left = if is_rtl { at_start && no_prev_ch } else { at_end && no_next_ch };
+                            if (raw > 0.0 && blocked_right) || (raw < 0.0 && blocked_left) {
+                                raw *= 0.28;
+                            }
+                            r.page_drag_x = raw;
                         }
                     }
                 } else if self.touch.moved {
-                    self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
+                    if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
+                        self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
+                    }
                 }
             }
             2 => {
@@ -1502,7 +1745,7 @@ impl AppState {
                             let vel_thresh = 360.0 * self.density;
                             let swiped_right = drag > dist_thresh || (vx > vel_thresh && drag > 12.0 * self.density);
                             let swiped_left = drag < -dist_thresh || (vx < -vel_thresh && drag < -12.0 * self.density);
-                            let is_rtl = r.mode == ReaderMode::Rtl;
+                            let is_rtl = r.mode != ReaderMode::Ltr;
                             if swiped_right {
                                 Some((if is_rtl { 1isize } else { -1isize }, drag))
                             } else if swiped_left {
@@ -1513,14 +1756,15 @@ impl AppState {
                         });
                         if let Some((delta, prev_drag)) = flip {
                             let step_w = self.width + 16.0 * self.density;
-                            self.reader_step_page(delta, now_ms as i64, db);
-                            if let Some(r) = self.reader.as_mut() {
-                                // Smoothly glide the newly arrived page from its dragged edge to center!
-                                r.page_drag_x = if prev_drag > 0.0 {
-                                    prev_drag - step_w
-                                } else {
-                                    prev_drag + step_w
-                                };
+                            if self.reader_step_page(delta, now_ms as i64, db) {
+                                if let Some(r) = self.reader.as_mut() {
+                                    // Smoothly glide the newly arrived page from its dragged edge to center!
+                                    r.page_drag_x = if prev_drag > 0.0 {
+                                        prev_drag - step_w
+                                    } else {
+                                        prev_drag + step_w
+                                    };
+                                }
                             }
                         } else if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
@@ -1559,18 +1803,31 @@ impl AppState {
             return;
         }
 
-        // Bottom 5-tab bar on Main screens
-        if matches!(self.screen, Screen::Main(_)) && y >= self.bottom_bar_top() {
+        // Unfolded Left Navigation Rail OR Folded Bottom 5-tab bar on Main screens
+        if self.use_nav_rail() && x < self.nav_rail_width() {
+            let (start_y, item_h) = self.nav_rail_layout();
+            if y >= start_y && y < start_y + item_h * MainTab::ALL.len() as f32 {
+                let idx = ((y - start_y) / item_h).floor() as usize;
+                if let Some(&tab) = MainTab::ALL.get(idx) {
+                    self.switch_main_tab(tab, db);
+                }
+            }
+            return;
+        }
+        if matches!(self.screen, Screen::Main(_)) && !self.use_nav_rail() && y >= self.bottom_bar_top() {
             let tab_w = self.width / MainTab::ALL.len() as f32;
             let idx = ((x / tab_w).floor() as usize).min(MainTab::ALL.len() - 1);
             self.switch_main_tab(MainTab::ALL[idx], db);
             return;
         }
 
+        let cx = self.content_left();
+        let cw = self.content_width();
+
         // Header interactions (including inline search back/clear!)
         if y < hb {
             if self.search_active {
-                if x < 48.0 * d {
+                if x < cx + 48.0 * d {
                     self.close_inline_search();
                 } else if x > self.width - 48.0 * d {
                     self.on_inline_search_changed(String::new());
@@ -1585,47 +1842,30 @@ impl AppState {
             }
             match self.screen {
                 Screen::Main(MainTab::Library) => {
-                    if x > self.width - 56.0 * d {
-                        // Sync / update all library manga
-                        let items: Vec<(i64, String)> = self
-                            .library
-                            .iter()
-                            .filter(|m| self.sources.iter().any(|s| s.id == m.source_id))
-                            .map(|m| (m.source_id, m.url.clone()))
-                            .take(40)
-                            .collect();
-                        let n = items.len();
-                        for (sid, url) in items {
-                            self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url });
-                        }
+                    if x > self.width - 54.0 * d {
+                        let n = self.queue_library_sync();
                         self.toast(if n > 0 {
-                            format!("Updating {n} installed-source manga...")
+                            format!("Syncing {n} manga across sources (6x parallel, rate-limited)...")
                         } else {
                             "Install matching extensions to sync updates".into()
                         });
-                    } else if x > self.width - 112.0 * d {
+                    } else if x > self.width - 106.0 * d {
                         // Mihon Filter / Sort / Display sheet
                         self.lib_sheet_open = true;
-                    } else if x > self.width - 166.0 * d {
+                    } else if x > self.width - 158.0 * d {
                         // Live inline Library search!
                         let cur = self.library_query.clone();
                         self.open_inline_search(cur, "Search library...");
                     }
                 }
                 Screen::Main(MainTab::Updates) => {
-                    if x > self.width - 64.0 * d {
-                        let items: Vec<(i64, String)> = self
-                            .library
-                            .iter()
-                            .filter(|m| self.sources.iter().any(|s| s.id == m.source_id))
-                            .map(|m| (m.source_id, m.url.clone()))
-                            .take(40)
-                            .collect();
-                        let n = items.len();
-                        for (sid, url) in items {
-                            self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url });
-                        }
-                        self.toast(format!("Checking {n} manga for updates..."));
+                    if x > self.width - 56.0 * d {
+                        let n = self.queue_library_sync();
+                        self.toast(if n > 0 {
+                            format!("Checking {n} manga for updates...")
+                        } else {
+                            "Install matching extensions to check updates".into()
+                        });
                     }
                 }
                 Screen::Main(MainTab::History) => {
@@ -1683,15 +1923,37 @@ impl AppState {
                     }
                 }
                 Screen::GlobalSearch => {
-                    if x > self.width - 68.0 * d {
+                    if x > self.width - 60.0 * d {
                         let cur = self.global_query.clone();
                         self.open_inline_search(cur, "Global search...");
+                    } else if x > self.width - 138.0 * d {
+                        self.source_lang_filter = match self.source_lang_filter.as_str() {
+                            "EN" => "ALL",
+                            "ALL" => "JA",
+                            "JA" => "ID",
+                            _ => "EN",
+                        }
+                        .into();
+                        let q = self.global_query.clone();
+                        self.start_global_search(q);
+                        self.toast(format!("Searching {} sources ({})", self.global_results.len(), self.source_lang_filter));
                     }
                 }
                 Screen::MigrateSearch => {
-                    if x > self.width - 68.0 * d {
+                    if x > self.width - 60.0 * d {
                         let cur = self.migrate_query.clone();
                         self.open_inline_search(cur, "Search migration target...");
+                    } else if x > self.width - 138.0 * d {
+                        self.source_lang_filter = match self.source_lang_filter.as_str() {
+                            "EN" => "ALL",
+                            "ALL" => "JA",
+                            "JA" => "ID",
+                            _ => "EN",
+                        }
+                        .into();
+                        let q = self.migrate_query.clone();
+                        self.run_migrate_search(q);
+                        self.toast(format!("Searching {} sources ({})", self.migrate_results.len(), self.source_lang_filter));
                     }
                 }
                 Screen::MangaDetail => {
@@ -1748,8 +2010,8 @@ impl AppState {
                     let cat_h = 38.0 * d;
                     if y < content_top + cat_h {
                         let total_tabs = self.categories.len() + 2; // All, Default, ...cats
-                        let tab_w = (self.width / total_tabs.min(5) as f32).max(64.0 * d);
-                        let idx = (x / tab_w).floor() as usize;
+                        let tab_w = (cw / total_tabs.min(5) as f32).max(64.0 * d);
+                        let idx = ((x - cx).max(0.0) / tab_w).floor() as usize;
                         if idx == 0 {
                             self.active_category = None;
                         } else if idx == 1 {
@@ -1768,7 +2030,7 @@ impl AppState {
                     let view_h = (self.bottom_bar_top() - content_top).max(1.0);
                     let btn_y = content_top + view_h * 0.40 + 64.0 * d;
                     if y >= btn_y && y <= btn_y + 44.0 * d {
-                        if x < self.width * 0.5 {
+                        if x < cx + cw * 0.5 {
                             self.browse_subtab = BrowseSubTab::Sources;
                             self.switch_main_tab(MainTab::Browse, db);
                         } else {
@@ -1833,8 +2095,8 @@ impl AppState {
                 // Mihon 3-subtab strip: SOURCES | EXTENSIONS | MIGRATE
                 let sub_h = 42.0 * d;
                 if y < hb + sub_h {
-                    let third = self.width / 3.0;
-                    let idx = ((x / third).floor() as usize).min(2);
+                    let third = cw / 3.0;
+                    let idx = (((x - cx).max(0.0) / third).floor() as usize).min(2);
                     let next = BrowseSubTab::ALL[idx];
                     if self.browse_subtab != next {
                         self.close_inline_search();
@@ -2033,6 +2295,15 @@ impl AppState {
                             let _ = db.save_settings(&self.settings);
                         }
                         1 => {
+                            self.settings.auto_dual_page = !self.settings.auto_dual_page;
+                            let _ = db.save_settings(&self.settings);
+                            self.toast(if self.settings.auto_dual_page {
+                                "Auto dual-page on unfold enabled"
+                            } else {
+                                "Auto dual-page on unfold disabled"
+                            });
+                        }
+                        2 => {
                             self.settings.keep_screen_on = !self.settings.keep_screen_on;
                             let _ = db.save_settings(&self.settings);
                         }
@@ -2215,55 +2486,135 @@ impl AppState {
                     return;
                 }
 
-                let rel_y = y - hb + self.scroll_y;
-                // Action row: In Library | Migrate | WebView (3 Mihon action buttons!)
-                let btn_top = 180.0 * d;
-                let btn_bot = 232.0 * d;
-                if rel_y >= btn_top && rel_y <= btn_bot {
-                    let third = self.width / 3.0;
-                    if x < third {
-                        self.toggle_detail_library(db);
-                    } else if x < third * 2.0 {
+                let two_pane = self.detail_is_two_pane();
+                let left_w = if two_pane { self.detail_left_pane_w() } else { self.width };
+                let in_info_pane = !two_pane || x < left_w;
+
+                if in_info_pane {
+                    let info_y = if two_pane { y - hb } else { y - hb + self.scroll_y };
+
+                    // Copyable Title & Author right of cover (x >= 124dp)
+                    if info_y >= 10.0 * d && info_y < 166.0 * d && x >= 124.0 * d {
                         if let Some(m) = self.detail_manga.clone() {
-                            self.start_migrate_for_manga(m);
-                        }
-                    } else if let Some(m) = self.detail_manga.as_ref() {
-                        if let Some(src) = self.sources.iter().find(|s| s.id == m.source_id) {
-                            let full_url = if m.url.starts_with("http") {
-                                m.url.clone()
+                            if info_y < 86.0 * d {
+                                self.copy_text("title", &m.title);
+                            } else if info_y < 120.0 * d && !m.author.is_empty() {
+                                self.copy_text("author", &m.author);
                             } else {
-                                format!("{}{}", src.base_url.trim_end_matches('/'), m.url)
-                            };
-                            self.cmds.push(AppCmd::OpenWebView {
-                                url: full_url,
-                                title: m.title.clone(),
-                            });
-                        } else {
-                            self.toast("Extension not installed for WebView");
+                                self.copy_text("title", &m.title);
+                            }
                         }
+                        return;
                     }
-                    return;
-                }
-                let ch_hdr_top = 310.0 * d;
-                let ch_top = 350.0 * d;
-                if rel_y >= ch_hdr_top && rel_y < ch_top {
-                    if x > self.width - 110.0 * d {
-                        self.detail_chapters_asc = !self.detail_chapters_asc;
+
+                    // 4-Icon Mihon Action Bar: In library | Migrate | WebView | Copy
+                    let act_top = 178.0 * d;
+                    let act_bot = 240.0 * d;
+                    if info_y >= act_top && info_y <= act_bot {
+                        let quarter = left_w / 4.0;
+                        let col = ((x / quarter).floor() as usize).min(3);
+                        match col {
+                            0 => self.toggle_detail_library(db),
+                            1 => {
+                                if let Some(m) = self.detail_manga.clone() {
+                                    self.start_migrate_for_manga(m);
+                                }
+                            }
+                            2 => {
+                                if let Some(m) = self.detail_manga.as_ref() {
+                                    if let Some(src) = self.sources.iter().find(|s| s.id == m.source_id) {
+                                        let full_url = if m.url.starts_with("http") {
+                                            m.url.clone()
+                                        } else {
+                                            format!("{}{}", src.base_url.trim_end_matches('/'), m.url)
+                                        };
+                                        self.cmds.push(AppCmd::OpenWebView {
+                                            url: full_url,
+                                            title: m.title.clone(),
+                                        });
+                                    } else {
+                                        self.toast("Extension not installed for WebView");
+                                    }
+                                }
+                            }
+                            _ => {
+                                self.open_detail_select_text();
+                            }
+                        }
+                        return;
                     }
-                    return;
-                }
-                let ch_h = 58.0 * d;
-                if rel_y >= ch_top {
-                    let row = ((rel_y - ch_top) / ch_h) as usize;
-                    if row < self.detail_chapters.len() {
-                        let actual_idx = if self.detail_chapters_asc {
-                            self.detail_chapters.len() - 1 - row
+
+                    // Interactive Genre Chips (1:1 Mihon — tap any genre to search!)
+                    if let Some((_, tag)) = self
+                        .detail_genre_chips
+                        .iter()
+                        .find(|(r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
+                        .cloned()
+                    {
+                        if !self.all_searchable_sources().is_empty() {
+                            self.toast(format!("Searching genre: {tag}"));
+                            self.start_global_search(tag);
                         } else {
-                            row
-                        };
+                            self.library_query = tag.clone();
+                            self.switch_main_tab(MainTab::Library, db);
+                            self.toast(format!("Filtered library by \"{tag}\""));
+                        }
+                        return;
+                    }
+
+                    // Description / Synopsis (tap pill to select/copy partial text, or tap body to expand/collapse!)
+                    let desc_top = 244.0 * d;
+                    let desc_bot = self.detail_desc_bottom_y.max(desc_top + 48.0 * d);
+                    if info_y >= desc_top && info_y <= desc_bot {
                         if let Some(m) = self.detail_manga.clone() {
-                            let chs = self.detail_chapters.clone();
-                            self.open_reader(m, chs, actual_idx);
+                            if !m.description.trim().is_empty() {
+                                if two_pane || x > left_w - 130.0 * d {
+                                    self.open_detail_select_text();
+                                } else {
+                                    self.detail_desc_expanded = !self.detail_desc_expanded;
+                                }
+                            }
+                        }
+                        return;
+                    }
+                    if two_pane {
+                        return;
+                    }
+                }
+
+                // Chapters Pane (Right pane on unfolded Fold, or below info on folded phone)
+                let (ch_hdr_top, ch_top, ch_rel_y) = if two_pane {
+                    (0.0f32, 48.0 * d, y - hb)
+                } else {
+                    let hdr = self.detail_ch_hdr_y.max(320.0 * d);
+                    (hdr, hdr + 48.0 * d, y - hb + self.scroll_y)
+                };
+
+                if ch_rel_y >= ch_hdr_top && ch_rel_y < ch_top {
+                    if x > self.width - 82.0 * d {
+                        self.detail_chapters_asc = !self.detail_chapters_asc;
+                    } else if x > self.width - 156.0 * d {
+                        self.detail_unread_only = !self.detail_unread_only;
+                        self.scroll_y = 0.0;
+                    }
+                    return;
+                }
+
+                let list_y = if two_pane {
+                    (y - (hb + ch_top)) + self.scroll_y
+                } else {
+                    ch_rel_y - ch_top
+                };
+                let ch_h = 60.0 * d;
+                if list_y >= 0.0 {
+                    let row = (list_y / ch_h) as usize;
+                    let visible = self.visible_detail_chapters();
+                    if let Some(target_ch) = visible.get(row) {
+                        if let Some(actual_idx) = self.detail_chapters.iter().position(|c| c.id == target_ch.id && c.url == target_ch.url) {
+                            if let Some(m) = self.detail_manga.clone() {
+                                let chs = self.detail_chapters.clone();
+                                self.open_reader(m, chs, actual_idx);
+                            }
                         }
                     }
                 }
@@ -2425,8 +2776,10 @@ impl AppState {
         let chips_top = cur_y + 8.0 * d;
         let chips_bot = chips_top + 34.0 * d;
         if rel_y >= chips_top && rel_y <= chips_bot {
-            let chip_w = (self.width - 32.0 * d) / EXT_LANG_CHIPS.len() as f32;
-            let cidx = (((x - 16.0 * d) / chip_w).floor() as usize).min(EXT_LANG_CHIPS.len() - 1);
+            let cx = self.content_left();
+            let cw = self.content_width();
+            let chip_w = (cw - 32.0 * d) / EXT_LANG_CHIPS.len() as f32;
+            let cidx = ((((x - cx) - 16.0 * d) / chip_w).floor().max(0.0) as usize).min(EXT_LANG_CHIPS.len() - 1);
             self.ext_lang_filter = EXT_LANG_CHIPS[cidx].to_string();
             self.scroll_y = 0.0;
             return;
@@ -2548,12 +2901,14 @@ impl AppState {
         let cols = self.grid_cols();
         let pad = 10.0 * d;
         let gap = 10.0 * d;
-        let card_w = ((self.width - pad * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0);
+        let cx = self.content_left();
+        let cw = self.content_width();
+        let card_w = ((cw - pad * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0);
         let cover_h = card_w * 1.48;
         let cell_h = if comfortable { cover_h + 36.0 * d } else { cover_h };
         let col = idx % cols;
         let row = idx / cols;
-        let x = pad + col as f32 * (card_w + gap);
+        let x = cx + pad + col as f32 * (card_w + gap);
         let y = grid_top + pad + row as f32 * (cell_h + gap) - self.scroll_y;
         Rect::new(x, y, card_w, cover_h)
     }

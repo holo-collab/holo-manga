@@ -724,6 +724,26 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetKeepScreenOn(on) => {
                 env.call_method(obj, jni_str!("onSetKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
+            AppCmd::CopyToClipboard { label, text } => {
+                let jl = env.new_string(&label)?;
+                let jt = env.new_string(&text)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onCopyToClipboard"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Object(&jl), JValue::Object(&jt)],
+                )?;
+            }
+            AppCmd::ShowSelectableText { title, body } => {
+                let jt = env.new_string(&title)?;
+                let jb = env.new_string(&body)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onShowSelectableText"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Object(&jt), JValue::Object(&jb)],
+                )?;
+            }
             AppCmd::ExitApp => {
                 env.call_method(obj, jni_str!("onExitApp"), jni_sig!("()V"), &[])?;
             }

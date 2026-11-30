@@ -652,6 +652,7 @@ impl MangaDb {
                         "incognito_mode" => s.incognito_mode = row.1 == "1",
                         "downloaded_only" => s.downloaded_only = row.1 == "1",
                         "keep_screen_on" => s.keep_screen_on = row.1 == "1",
+                        "auto_dual_page" => s.auto_dual_page = row.1 == "1",
                         _ => {}
                     }
                 }
@@ -674,6 +675,7 @@ impl MangaDb {
             ("incognito_mode", if s.incognito_mode { "1" } else { "0" }.to_string()),
             ("downloaded_only", if s.downloaded_only { "1" } else { "0" }.to_string()),
             ("keep_screen_on", if s.keep_screen_on { "1" } else { "0" }.to_string()),
+            ("auto_dual_page", if s.auto_dual_page { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

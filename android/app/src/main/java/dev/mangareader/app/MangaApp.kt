@@ -27,16 +27,16 @@ class MangaApp : Application() {
             ignoreUnknownKeys = true
             explicitNulls = false
         }
-        val protoBuf = ProtoBuf
+        val protoBuf: ProtoBuf = ProtoBuf { }
 
         Injekt.importModule(object : InjektModule {
             override fun InjektRegistrar.registerInjectables() {
                 addSingleton<Application>(app)
                 addSingleton<Context>(app)
-                addSingleton(networkHelper)
-                addSingleton(jsEngine)
-                addSingleton(json)
-                addSingleton(protoBuf)
+                addSingleton<NetworkHelper>(networkHelper)
+                addSingleton<JavaScriptEngine>(jsEngine)
+                addSingleton<Json>(json)
+                addSingleton<ProtoBuf>(protoBuf)
             }
         })
     }

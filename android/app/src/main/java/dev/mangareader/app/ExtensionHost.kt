@@ -195,49 +195,85 @@ class ExtensionHost(private val context: Context) {
     }
 
     private val mangaUpdateLocks = ConcurrentHashMap<String, Any>()
+    // Safe per-source rate-limit guards:
+    // - Updates: max 1 concurrent request per source + 250ms polite spacing (up to 6 different sources in parallel!)
+    // - Reader pages: max 3 concurrent image fetches per source (3x faster dual-page/preload without hitting 429s)
+    private val sourceUpdatePermits = ConcurrentHashMap<Long, java.util.concurrent.Semaphore>()
+    private val sourceLastUpdateMs = ConcurrentHashMap<Long, Long>()
+    private val sourcePagePermits = ConcurrentHashMap<Long, java.util.concurrent.Semaphore>()
 
     private fun mangaLock(sourceId: Long, mangaUrl: String): Any =
         mangaUpdateLocks.computeIfAbsent("$sourceId:$mangaUrl") { Any() }
 
+    private inline fun <T> withSourceUpdatePermit(sourceId: Long, block: () -> T): T {
+        val sem = sourceUpdatePermits.computeIfAbsent(sourceId) { java.util.concurrent.Semaphore(1, true) }
+        sem.acquire()
+        try {
+            val prev = sourceLastUpdateMs[sourceId] ?: 0L
+            val waitMs = 250L - (System.currentTimeMillis() - prev)
+            if (waitMs > 0L) {
+                try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
+            }
+            return block()
+        } finally {
+            sourceLastUpdateMs[sourceId] = System.currentTimeMillis()
+            sem.release()
+        }
+    }
+
+    private inline fun <T> withSourcePagePermit(sourceId: Long, block: () -> T): T {
+        val sem = sourcePagePermits.computeIfAbsent(sourceId) { java.util.concurrent.Semaphore(3, true) }
+        sem.acquire()
+        try {
+            return block()
+        } finally {
+            sem.release()
+        }
+    }
+
     fun fetchMangaDetails(sourceId: Long, mangaUrl: String): Pair<String, String> {
         val loaded = sources[sourceId] ?: return Pair("{}", "Source not found")
-        return synchronized(mangaLock(sourceId, mangaUrl)) {
-            try {
-                val req = SManga.create().apply {
-                    url = mangaUrl
-                    title = ""
+        return withSourceUpdatePermit(sourceId) {
+            synchronized(mangaLock(sourceId, mangaUrl)) {
+                try {
+                    val req = SManga.create().apply {
+                        url = mangaUrl
+                        title = ""
+                    }
+                    val details = kotlinx.coroutines.runBlocking {
+                        loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = true, fetchChapters = false).manga
+                    }
+                    if (details.url.isEmpty()) details.url = mangaUrl
+                    Pair(mangaToJson(sourceId, details).toString(), "")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
+                    Pair("{}", friendlyError(t))
                 }
-                val details = kotlinx.coroutines.runBlocking {
-                    loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = true, fetchChapters = false).manga
-                }
-                if (details.url.isEmpty()) details.url = mangaUrl
-                Pair(mangaToJson(sourceId, details).toString(), "")
-            } catch (t: Throwable) {
-                Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
-                Pair("{}", friendlyError(t))
             }
         }
     }
 
     fun fetchChapters(sourceId: Long, mangaUrl: String): Pair<String, String> {
         val loaded = sources[sourceId] ?: return Pair("[]", "Source not found")
-        return synchronized(mangaLock(sourceId, mangaUrl)) {
-            try {
-                val req = SManga.create().apply {
-                    url = mangaUrl
-                    title = ""
+        return withSourceUpdatePermit(sourceId) {
+            synchronized(mangaLock(sourceId, mangaUrl)) {
+                try {
+                    val req = SManga.create().apply {
+                        url = mangaUrl
+                        title = ""
+                    }
+                    val list = kotlinx.coroutines.runBlocking {
+                        loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                    }
+                    val arr = JSONArray()
+                    for (ch in list) {
+                        arr.put(chapterToJson(ch))
+                    }
+                    Pair(arr.toString(), "")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "fetchChapters($sourceId) failed", t)
+                    Pair("[]", friendlyError(t))
                 }
-                val list = kotlinx.coroutines.runBlocking {
-                    loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
-                }
-                val arr = JSONArray()
-                for (ch in list) {
-                    arr.put(chapterToJson(ch))
-                }
-                Pair(arr.toString(), "")
-            } catch (t: Throwable) {
-                Log.e(TAG, "fetchChapters($sourceId) failed", t)
-                Pair("[]", friendlyError(t))
             }
         }
     }
@@ -278,28 +314,30 @@ class ExtensionHost(private val context: Context) {
     ): Triple<Int, Int, ByteArray>? {
         val loaded = sources[sourceId]
         val http = loaded?.source as? HttpSource
-        return try {
-            val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
-            if (p.imageUrl.isNullOrEmpty() && http != null) {
-                p.imageUrl = kotlinx.coroutines.runBlocking { http.getImageUrl(p) }
-            }
-            val finalUrl = p.imageUrl ?: return null
-            val bytes = if (http != null) {
-                kotlinx.coroutines.runBlocking { http.getImage(p) }.use { resp ->
-                    if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                    resp.body.bytes()
+        return withSourcePagePermit(sourceId) {
+            try {
+                val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
+                if (p.imageUrl.isNullOrEmpty() && http != null) {
+                    p.imageUrl = kotlinx.coroutines.runBlocking { http.getImageUrl(p) }
                 }
-            } else {
-                val req = Request.Builder().url(finalUrl).build()
-                network.client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                    resp.body.bytes()
+                val finalUrl = p.imageUrl ?: return@withSourcePagePermit null
+                val bytes = if (http != null) {
+                    kotlinx.coroutines.runBlocking { http.getImage(p) }.use { resp ->
+                        if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                        resp.body.bytes()
+                    }
+                } else {
+                    val req = Request.Builder().url(finalUrl).build()
+                    network.client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                        resp.body.bytes()
+                    }
                 }
+                decodeBytesToRgba(bytes, maxDim)
+            } catch (t: Throwable) {
+                Log.e(TAG, "fetchPageImageRgba($sourceId, #$pageIndex) failed: ${t.message}")
+                null
             }
-            decodeBytesToRgba(bytes, maxDim)
-        } catch (t: Throwable) {
-            Log.e(TAG, "fetchPageImageRgba($sourceId, #$pageIndex) failed: ${t.message}")
-            null
         }
     }
 

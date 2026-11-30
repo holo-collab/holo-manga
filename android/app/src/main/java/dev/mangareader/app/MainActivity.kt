@@ -2,6 +2,8 @@ package dev.mangareader.app
 
 import android.app.Activity
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
@@ -57,7 +59,12 @@ class MainActivity : Activity() {
     }
 
     private val main = Handler(Looper.getMainLooper())
+    // Dedicated pools so reading pages NEVER waits behind covers or library sync,
+    // while ExtensionHost enforces safe per-source rate limits (1/source updates, 3/source pages).
     private val ioPool = Executors.newFixedThreadPool(4)
+    private val pagePool = Executors.newFixedThreadPool(4)
+    private val updatePool = Executors.newFixedThreadPool(6)
+    private val searchPool = Executors.newFixedThreadPool(6)
     private lateinit var extHost: ExtensionHost
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var inlineSearch: EditText
@@ -203,6 +210,9 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         nativeSurfaceDestroyed()
         ioPool.shutdownNow()
+        pagePool.shutdownNow()
+        updatePool.shutdownNow()
+        searchPool.shutdownNow()
         super.onDestroy()
     }
 
@@ -263,35 +273,35 @@ class MainActivity : Activity() {
     }
 
     fun onFetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int) {
-        ioPool.execute {
+        searchPool.execute {
             val (json, hasNext, err) = extHost.fetchSourceFeed(sourceId, feedKind, query, page)
             nativeSourceFeedLoaded(sourceId, page, json, hasNext, err)
         }
     }
 
     fun onFetchMangaDetails(sourceId: Long, mangaUrl: String) {
-        ioPool.execute {
+        updatePool.execute {
             val (json, err) = extHost.fetchMangaDetails(sourceId, mangaUrl)
             nativeMangaDetailsLoaded(json, err)
         }
     }
 
     fun onFetchChapters(sourceId: Long, mangaUrl: String) {
-        ioPool.execute {
+        updatePool.execute {
             val (json, err) = extHost.fetchChapters(sourceId, mangaUrl)
             nativeChaptersLoaded(sourceId, mangaUrl, json, err)
         }
     }
 
     fun onFetchPageList(sourceId: Long, chapterUrl: String) {
-        ioPool.execute {
+        pagePool.execute {
             val (json, err) = extHost.fetchPageList(sourceId, chapterUrl)
             nativePageListLoaded(sourceId, chapterUrl, json, err)
         }
     }
 
     fun onFetchPageImage(sourceId: Long, pageKey: String, pageIndex: Int, pageUrl: String, imageUrl: String) {
-        ioPool.execute {
+        pagePool.execute {
             val img = extHost.fetchPageImageRgba(sourceId, pageIndex, pageUrl, imageUrl)
             if (img != null) {
                 nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
@@ -467,9 +477,108 @@ class MainActivity : Activity() {
     }
 
     fun onFetchGlobalSearch(sourceId: Long, query: String) {
-        ioPool.execute {
+        searchPool.execute {
             val (json, _, _) = extHost.fetchSourceFeed(sourceId, 2, query, 1)
             nativeGlobalSearchLoaded(sourceId, json)
+        }
+    }
+
+    fun onCopyToClipboard(label: String, text: String) {
+        main.post {
+            try {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    fun onShowSelectableText(title: String, body: String) {
+        main.post {
+            val d = resources.displayMetrics.density
+            val dlg = Dialog(this)
+            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+            dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = GradientDrawable().apply {
+                    setColor(Color.parseColor("#141414"))
+                    cornerRadius = 4 * d
+                    setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#33B5E5"))
+                }
+                minimumWidth = (330 * d).toInt()
+            }
+            val tvTitle = TextView(this).apply {
+                text = title
+                setTextColor(Color.parseColor("#33B5E5"))
+                textSize = 17f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (10 * d).toInt())
+            }
+            val tvHint = TextView(this).apply {
+                text = "Long-press & drag handles to copy any part of the text"
+                setTextColor(Color.parseColor("#8A8A8A"))
+                textSize = 11.5f
+                setPadding((18 * d).toInt(), 0, (18 * d).toInt(), (10 * d).toInt())
+            }
+            box.addView(tvTitle)
+            box.addView(tvHint)
+            box.addView(
+                View(this).apply { setBackgroundColor(Color.parseColor("#33B5E5")) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (2 * d).toInt())
+            )
+            val scroll = android.widget.ScrollView(this).apply {
+                isVerticalScrollBarEnabled = true
+            }
+            val tvBody = TextView(this).apply {
+                text = body
+                setTextColor(Color.parseColor("#F5F5F5"))
+                setHighlightColor(Color.parseColor("#6633B5E5"))
+                textSize = 14.5f
+                setLineSpacing(3 * d, 1.0f)
+                setTextIsSelectable(true)
+                setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (14 * d).toInt())
+            }
+            scroll.addView(tvBody)
+            box.addView(
+                scroll,
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (340 * d).toInt())
+            )
+            box.addView(
+                View(this).apply { setBackgroundColor(Color.parseColor("#2A2A2A")) },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, d.toInt().coerceAtLeast(1))
+            )
+            val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val bCopy = TextView(this).apply {
+                text = "COPY ALL"
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#33B5E5"))
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setOnClickListener {
+                    onCopyToClipboard("manga info", body)
+                    nativeToast("Copied all text")
+                    dlg.dismiss()
+                }
+            }
+            val bClose = TextView(this).apply {
+                text = "CLOSE"
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#CCCCCC"))
+                textSize = 13.5f
+                typeface = Typeface.DEFAULT_BOLD
+                setOnClickListener { dlg.dismiss() }
+            }
+            btns.addView(bCopy, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f))
+            btns.addView(
+                View(this).apply { setBackgroundColor(Color.parseColor("#2A2A2A")) },
+                LinearLayout.LayoutParams(d.toInt().coerceAtLeast(1), (46 * d).toInt())
+            )
+            btns.addView(bClose, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f))
+            box.addView(btns)
+            dlg.setContentView(box)
+            dlg.show()
         }
     }
 
