@@ -221,7 +221,7 @@ pub enum AppCmd {
 pub const PROMPT_ADD_REPO: i32 = 1;
 pub const PROMPT_ADD_CATEGORY: i32 = 2;
 
-pub const EXT_LANG_CHIPS: [&str; 5] = ["ALL", "EN", "JA", "ID", "INST"];
+pub const EXT_LANG_CHIPS: [&str; 6] = ["NEED", "EN", "ALL", "JA", "ID", "INST"];
 
 #[derive(Clone, Debug)]
 pub struct ReaderState {
@@ -237,6 +237,8 @@ pub struct ReaderState {
     pub zoom: f32,
     pub pan_x: f32,
     pub pan_y: f32,
+    /// Live horizontal drag / settle offset in px for 120Hz ViewPager-style page swiping.
+    pub page_drag_x: f32,
     pub strip_scroll: f32,
     pub strip_max_scroll: f32,
     pub strip_vel: f32,
@@ -275,6 +277,7 @@ pub struct TouchTracker {
     pub last_y: f32,
     pub moved: bool,
     pub last_ms: u64,
+    pub vel_x: f32,
     pub vel_y: f32,
     pub last_tap_ms: u64,
     pub last_tap_x: f32,
@@ -540,17 +543,105 @@ impl AppState {
         out
     }
 
+    /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
+    pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
+        let mut by_pkg: HashMap<String, RepoExtension> = self
+            .repo_extensions
+            .drain(..)
+            .map(|e| (e.pkg.clone(), e))
+            .collect();
+        for ext in incoming {
+            match by_pkg.get(&ext.pkg) {
+                Some(old) if old.code > ext.code => {}
+                _ => {
+                    by_pkg.insert(ext.pkg.clone(), ext);
+                }
+            }
+        }
+        self.repo_extensions = by_pkg.into_values().collect();
+        self.sync_installed_flags();
+    }
+
+    pub fn sync_installed_flags(&mut self) {
+        let installed_pkgs: HashSet<&str> = self.sources.iter().map(|s| s.pkg_name.as_str()).collect();
+        let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        for ext in &mut self.repo_extensions {
+            let pkg_match = installed_pkgs.contains(ext.pkg.as_str());
+            let sid_match = !ext.source_ids.is_empty() && ext.source_ids.iter().any(|id| installed_sids.contains(id));
+            if pkg_match || sid_match {
+                if ext.installed_code == 0 {
+                    ext.installed_code = ext.code.max(1);
+                }
+            }
+        }
+    }
+
+    /// Returns how many Library manga need this uninstalled extension (matched by exact 64-bit source_id).
+    pub fn needed_manga_count(&self, ext: &RepoExtension) -> usize {
+        if ext.installed_code > 0 || ext.source_ids.is_empty() {
+            return 0;
+        }
+        let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let ext_sids: HashSet<i64> = ext
+            .source_ids
+            .iter()
+            .copied()
+            .filter(|id| !installed_sids.contains(id))
+            .collect();
+        if ext_sids.is_empty() {
+            return 0;
+        }
+        self.library.iter().filter(|m| ext_sids.contains(&m.source_id)).count()
+    }
+
+    /// All uninstalled extensions from configured repos needed by Library manga, sorted by manga count desc.
+    pub fn missing_extensions(&self) -> Vec<(RepoExtension, usize)> {
+        let mut out: Vec<(RepoExtension, usize)> = self
+            .repo_extensions
+            .iter()
+            .filter_map(|e| {
+                let cnt = self.needed_manga_count(e);
+                (cnt > 0).then(|| (e.clone(), cnt))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.name.to_lowercase().cmp(&b.0.name.to_lowercase())));
+        out
+    }
+
+    pub fn extension_apk_url(ext: &RepoExtension) -> String {
+        if ext.apk.starts_with("http://") || ext.apk.starts_with("https://") {
+            ext.apk.clone()
+        } else {
+            format!("{}/apk/{}", ext.repo_base_url.trim_end_matches('/'), ext.apk)
+        }
+    }
+
+    pub fn install_all_missing_extensions(&mut self) {
+        let missing = self.missing_extensions();
+        if missing.is_empty() {
+            self.toast("All library extensions are already installed");
+            return;
+        }
+        let n = missing.len();
+        for (ext, _) in missing {
+            let apk_url = Self::extension_apk_url(&ext);
+            self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+        }
+        self.toast(format!("Installing {n} missing extensions..."));
+    }
+
     pub fn filtered_repo_extensions(&self) -> Vec<RepoExtension> {
         let q = self.ext_query.trim().to_ascii_lowercase();
         let lang = self.ext_lang_filter.as_str();
-        let mut out: Vec<RepoExtension> = self
+        let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
-            .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0)
+            .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0 || self.needed_manga_count(e) > 0)
             .filter(|e| match lang {
+                "NEED" => self.needed_manga_count(e) > 0,
                 "ALL" => true,
                 "INST" => e.installed_code > 0,
-                "EN" => e.lang.eq_ignore_ascii_case("en") || e.lang.eq_ignore_ascii_case("all"),
+                "EN" => e.lang.eq_ignore_ascii_case("en") || e.lang.eq_ignore_ascii_case("all") || self.needed_manga_count(e) > 0,
                 other => e.lang.eq_ignore_ascii_case(other),
             })
             .filter(|e| {
@@ -559,14 +650,18 @@ impl AppState {
                     || e.pkg.to_ascii_lowercase().contains(&q)
                     || e.lang.to_ascii_lowercase().contains(&q)
             })
-            .cloned()
+            .map(|e| (e.clone(), self.needed_manga_count(e)))
             .collect();
-        out.sort_by(|a, b| {
-            let a_inst = a.installed_code > 0;
-            let b_inst = b.installed_code > 0;
-            b_inst.cmp(&a_inst).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        out.sort_by(|(a, a_need), (b, b_need)| {
+            let a_is_need = *a_need > 0;
+            let b_is_need = *b_need > 0;
+            b_is_need
+                .cmp(&a_is_need)
+                .then_with(|| b_need.cmp(a_need))
+                .then_with(|| (b.installed_code > 0).cmp(&(a.installed_code > 0)))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-        out
+        out.into_iter().map(|(e, _)| e).collect()
     }
 
     /// Groups current library manga by source for **Browse → MIGRATE** (1:1 Mihon).
@@ -786,6 +881,31 @@ impl AppState {
 
     pub fn bottom_bar_top(&self) -> f32 {
         self.height - self.bot_ins - self.tab_bar_height()
+    }
+
+    pub fn is_unfolded_wide(&self) -> bool {
+        (self.width / self.density.max(1.0)) >= 580.0
+    }
+
+    /// True when the reader should display a 2-page spread automatically:
+    /// - Explicitly in `ReaderMode::DualPage`, OR
+    /// - Automatically whenever the phone is unfolded (`>= 580 dp` wide) in Paged RTL/LTR mode!
+    /// Returns `false` if the current page itself is already a wide double-page spread (`w > h * 1.15`).
+    pub fn is_dual_page_active(&self) -> bool {
+        let Some(r) = self.reader.as_ref() else { return false };
+        if r.mode == ReaderMode::Webtoon {
+            return false;
+        }
+        let wide_enough = r.mode == ReaderMode::DualPage || self.is_unfolded_wide();
+        if !wide_enough {
+            return false;
+        }
+        if let Some(&(pw, ph)) = r.page_sizes.get(&r.current_page) {
+            if pw as f32 > ph.max(1) as f32 * 1.15 {
+                return false;
+            }
+        }
+        true
     }
 
     pub fn grid_cols(&self) -> usize {
@@ -1035,6 +1155,7 @@ impl AppState {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
+            page_drag_x: 0.0,
             strip_scroll: 0.0,
             strip_max_scroll: 0.0,
             strip_vel: 0.0,
@@ -1079,8 +1200,8 @@ impl AppState {
             return;
         }
         let cur = r.current_page;
-        let lo = cur.saturating_sub(1);
-        let hi = (cur + 3).min(r.pages.len() - 1);
+        let lo = cur.saturating_sub(2);
+        let hi = (cur + 4).min(r.pages.len() - 1);
         let source_id = r.manga.source_id;
         let mut to_fetch = Vec::new();
         for idx in lo..=hi {
@@ -1120,14 +1241,23 @@ impl AppState {
     }
 
     pub fn reader_step_page(&mut self, delta: isize, now_ms: i64, db: &MangaDb) {
+        let step = if self.is_dual_page_active() { 2 } else { 1 };
         let Some(r) = self.reader.as_mut() else { return };
         if r.pages.is_empty() {
             return;
         }
-        let step = if r.mode == ReaderMode::DualPage && self.width > self.height { 2 } else { 1 };
         let cur = r.current_page as isize;
         let next = cur + delta * step;
         if next < 0 {
+            if cur > 0 && delta < 0 {
+                r.current_page = 0;
+                r.zoom = 1.0;
+                r.pan_x = 0.0;
+                r.pan_y = 0.0;
+                self.save_reader_progress(now_ms, db);
+                self.queue_reader_preloads();
+                return;
+            }
             self.reader_switch_chapter(1, now_ms, db);
             return;
         }
@@ -1160,6 +1290,7 @@ impl AppState {
             r.zoom = 1.0;
             r.pan_x = 0.0;
             r.pan_y = 0.0;
+            r.page_drag_x = 0.0;
             r.strip_scroll = 0.0;
             r.loading_pages = true;
             r.error = None;
@@ -1236,18 +1367,27 @@ impl AppState {
             if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 12.0 {
                 return true;
             }
+            if !self.touch.active && r.page_drag_x.abs() > 0.8 {
+                return true;
+            }
         }
         self.fling_vel.abs() > 12.0
     }
 
     pub fn step_scroll(&mut self) {
         let now = Instant::now();
-        let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.05);
+        let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.033);
         self.last_frame = now;
         if let Some(r) = self.reader.as_mut() {
+            if !self.touch.active && r.page_drag_x.abs() > 0.8 {
+                r.page_drag_x *= (-18.0 * dt).exp();
+                if r.page_drag_x.abs() <= 0.8 {
+                    r.page_drag_x = 0.0;
+                }
+            }
             if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 12.0 && !self.touch.active {
                 r.strip_scroll = (r.strip_scroll - r.strip_vel * dt).clamp(0.0, r.strip_max_scroll.max(0.0));
-                r.strip_vel *= (-4.5 * dt).exp();
+                r.strip_vel *= (-3.2 * dt).exp();
                 if r.strip_scroll <= 0.0 || r.strip_scroll >= r.strip_max_scroll {
                     r.strip_vel = 0.0;
                 }
@@ -1258,7 +1398,7 @@ impl AppState {
         }
         if self.fling_vel.abs() > 12.0 && !self.touch.active {
             self.scroll_y = (self.scroll_y - self.fling_vel * dt).clamp(0.0, self.max_scroll.max(0.0));
-            self.fling_vel *= (-4.8 * dt).exp();
+            self.fling_vel *= (-3.0 * dt).exp();
             if self.scroll_y <= 0.0 || self.scroll_y >= self.max_scroll {
                 self.fling_vel = 0.0;
             }
@@ -1285,9 +1425,10 @@ impl AppState {
     }
 
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
-        let slop = 14.0 * self.density;
+        let slop = 10.0 * self.density;
         match kind {
             0 => {
+                self.last_frame = Instant::now();
                 self.touch.active = true;
                 self.touch.start_x = x;
                 self.touch.start_y = y;
@@ -1295,10 +1436,12 @@ impl AppState {
                 self.touch.last_y = y;
                 self.touch.moved = false;
                 self.touch.last_ms = now_ms;
+                self.touch.vel_x = 0.0;
                 self.touch.vel_y = 0.0;
                 self.fling_vel = 0.0;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_vel = 0.0;
+                    r.page_drag_x = 0.0;
                 }
             }
             1 => {
@@ -1311,11 +1454,14 @@ impl AppState {
                     self.touch.moved = true;
                 }
                 let dt = ((now_ms.saturating_sub(self.touch.last_ms)) as f32 / 1000.0).max(0.004);
+                let inst_vx = dx / dt;
                 let inst_vy = dy / dt;
-                self.touch.vel_y = self.touch.vel_y * 0.65 + inst_vy * 0.35;
+                self.touch.vel_x = self.touch.vel_x * 0.45 + inst_vx * 0.55;
+                self.touch.vel_y = self.touch.vel_y * 0.45 + inst_vy * 0.55;
                 self.touch.last_x = x;
                 self.touch.last_y = y;
                 self.touch.last_ms = now_ms;
+                self.last_frame = Instant::now();
 
                 if self.screen == Screen::Reader {
                     if let Some(r) = self.reader.as_mut() {
@@ -1326,6 +1472,9 @@ impl AppState {
                             r.pan_y = (r.pan_y + dy).clamp(-max_py, max_py);
                         } else if r.mode == ReaderMode::Webtoon {
                             r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
+                        } else if self.touch.moved {
+                            // 1:1 live horizontal page drag under the finger!
+                            r.page_drag_x = (x - self.touch.start_x).clamp(-self.width, self.width);
                         }
                     }
                 } else if self.touch.moved {
@@ -1337,27 +1486,45 @@ impl AppState {
                     return;
                 }
                 self.touch.active = false;
+                self.last_frame = Instant::now();
                 if self.pinching {
                     return;
                 }
-                if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_some() == false {
+                if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_none() {
                     if self.screen == Screen::Reader {
-                        if let Some(r) = self.reader.as_mut() {
+                        let flip = self.reader.as_ref().and_then(|r| {
+                            if r.mode == ReaderMode::Webtoon || r.zoom > 1.01 {
+                                return None;
+                            }
+                            let drag = r.page_drag_x;
+                            let vx = self.touch.vel_x;
+                            let dist_thresh = self.width * 0.14;
+                            let vel_thresh = 360.0 * self.density;
+                            let swiped_right = drag > dist_thresh || (vx > vel_thresh && drag > 12.0 * self.density);
+                            let swiped_left = drag < -dist_thresh || (vx < -vel_thresh && drag < -12.0 * self.density);
+                            let is_rtl = r.mode == ReaderMode::Rtl;
+                            if swiped_right {
+                                Some((if is_rtl { 1isize } else { -1isize }, drag))
+                            } else if swiped_left {
+                                Some((if is_rtl { -1isize } else { 1isize }, drag))
+                            } else {
+                                None
+                            }
+                        });
+                        if let Some((delta, prev_drag)) = flip {
+                            let step_w = self.width + 16.0 * self.density;
+                            self.reader_step_page(delta, now_ms as i64, db);
+                            if let Some(r) = self.reader.as_mut() {
+                                // Smoothly glide the newly arrived page from its dragged edge to center!
+                                r.page_drag_x = if prev_drag > 0.0 {
+                                    prev_drag - step_w
+                                } else {
+                                    prev_drag + step_w
+                                };
+                            }
+                        } else if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
                                 r.strip_vel = self.touch.vel_y;
-                            } else if r.zoom <= 1.01 {
-                                let total_dx = x - self.touch.start_x;
-                                if total_dx.abs() > 72.0 * self.density {
-                                    let is_rtl = r.mode == ReaderMode::Rtl;
-                                    let delta = if total_dx < 0.0 {
-                                        if is_rtl { -1 } else { 1 }
-                                    } else if is_rtl {
-                                        1
-                                    } else {
-                                        -1
-                                    };
-                                    self.reader_step_page(delta, now_ms as i64, db);
-                                }
                             }
                         }
                     } else {
@@ -1727,7 +1894,7 @@ impl AppState {
                         }
                     }
                     BrowseSubTab::Extensions => {
-                        self.handle_extensions_tap(x, y, content_top, db);
+                        self.handle_extensions_tap(x, y, content_top, false, db);
                     }
                     BrowseSubTab::Migrate => {
                         let list = self.migrate_sources();
@@ -2102,7 +2269,7 @@ impl AppState {
                 }
             }
             Screen::Extensions => {
-                self.handle_extensions_tap(x, y, hb, db);
+                self.handle_extensions_tap(x, y, hb, true, db);
             }
             Screen::Reader => {}
         }
@@ -2217,36 +2384,45 @@ impl AppState {
         }
     }
 
-    fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32, db: &MangaDb) {
+    fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32, show_repos: bool, db: &MangaDb) {
         let d = self.density;
         let rel_y = y - top + self.scroll_y;
-        let repos_start = 36.0 * d;
-        let repos_end = repos_start + (self.repos.len().max(1) as f32) * 48.0 * d;
-        if rel_y < repos_end {
-            if self.repos.is_empty() {
-                self.cmds.push(AppCmd::ShowTextPrompt {
-                    kind: PROMPT_ADD_REPO,
-                    title: "Add Extension Repo".into(),
-                    hint: "https://.../index.pb or index.min.json".into(),
-                    initial: String::new(),
-                });
-            } else if rel_y >= repos_start {
-                let ridx = ((rel_y - repos_start) / (48.0 * d)) as usize;
-                if let Some(repo) = self.repos.get(ridx).cloned() {
-                    if x > self.width - 56.0 * d {
-                        let _ = db.remove_repo(repo.id);
-                        self.repos = db.list_repos().unwrap_or_default();
-                        self.repo_extensions.clear();
-                        self.toast("Repository removed");
-                    } else {
-                        self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                        self.toast("Refreshing repository...");
+        let mut cur_y = 0.0f32;
+
+        if show_repos || self.repos.is_empty() {
+            let repos_start = if show_repos { 36.0 * d } else { 10.0 * d };
+            let repos_end = repos_start + (self.repos.len().max(1) as f32) * 48.0 * d;
+            if rel_y < repos_end {
+                if self.repos.is_empty() {
+                    self.cmds.push(AppCmd::ShowTextPrompt {
+                        kind: PROMPT_ADD_REPO,
+                        title: "Add Extension Repo".into(),
+                        hint: "https://.../index.pb or index.min.json".into(),
+                        initial: String::new(),
+                    });
+                } else if rel_y >= repos_start {
+                    let ridx = ((rel_y - repos_start) / (48.0 * d)) as usize;
+                    if let Some(repo) = self.repos.get(ridx).cloned() {
+                        if x > self.width - 56.0 * d {
+                            let _ = db.remove_repo(repo.id);
+                            self.repos = db.list_repos().unwrap_or_default();
+                            self.repo_extensions.clear();
+                            for r in self.repos.clone() {
+                                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: r.url });
+                            }
+                            self.toast("Repository removed");
+                        } else {
+                            self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                            self.toast("Refreshing repository...");
+                        }
                     }
                 }
+                return;
             }
-            return;
+            cur_y = repos_end;
         }
-        let chips_top = repos_end + 8.0 * d;
+
+        let chips_top = cur_y + 8.0 * d;
         let chips_bot = chips_top + 34.0 * d;
         if rel_y >= chips_top && rel_y <= chips_bot {
             let chip_w = (self.width - 32.0 * d) / EXT_LANG_CHIPS.len() as f32;
@@ -2255,7 +2431,24 @@ impl AppState {
             self.scroll_y = 0.0;
             return;
         }
-        let list_start = chips_bot + 32.0 * d;
+        cur_y = chips_bot;
+
+        let missing = self.missing_extensions();
+        if !missing.is_empty() {
+            let banner_top = cur_y + 8.0 * d;
+            let banner_bot = banner_top + 56.0 * d;
+            if rel_y >= banner_top && rel_y <= banner_bot {
+                if x > self.width - 134.0 * d {
+                    self.install_all_missing_extensions();
+                } else {
+                    self.ext_lang_filter = "NEED".into();
+                    self.scroll_y = 0.0;
+                }
+                return;
+            }
+            cur_y = banner_bot;
+        }
+        let list_start = cur_y + 32.0 * d;
         if rel_y < list_start {
             if !self.ext_query.is_empty() && x > self.width - 90.0 * d {
                 self.ext_query.clear();
@@ -2268,11 +2461,7 @@ impl AppState {
         let idx = (ext_y / row_h) as usize;
         let filtered = self.filtered_repo_extensions();
         if let Some(ext) = filtered.get(idx).cloned() {
-            let apk_url = if ext.apk.starts_with("http://") || ext.apk.starts_with("https://") {
-                ext.apk.clone()
-            } else {
-                format!("{}/apk/{}", ext.repo_base_url.trim_end_matches('/'), ext.apk)
-            };
+            let apk_url = Self::extension_apk_url(&ext);
             self.toast(format!("Installing {}...", ext.name));
             self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
         }

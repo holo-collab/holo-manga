@@ -209,6 +209,8 @@ pub struct RepoExtension {
     pub nsfw: i32,
     pub repo_base_url: String,
     pub installed_code: i64,
+    #[serde(default)]
+    pub source_ids: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

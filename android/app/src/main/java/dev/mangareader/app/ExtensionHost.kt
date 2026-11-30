@@ -391,6 +391,14 @@ class ExtensionHost(private val context: Context) {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val pkg = o.optString("pkg", "")
+                val sids = JSONArray()
+                val srcs = o.optJSONArray("sources")
+                if (srcs != null) {
+                    for (j in 0 until srcs.length()) {
+                        val idStr = srcs.optJSONObject(j)?.optString("id", "") ?: ""
+                        idStr.toLongOrNull()?.let { sids.put(it) }
+                    }
+                }
                 out.put(JSONObject().apply {
                     put("name", o.optString("name", "").removePrefix("Tachiyomi: "))
                     put("pkg", pkg)
@@ -401,6 +409,7 @@ class ExtensionHost(private val context: Context) {
                     put("nsfw", o.optInt("nsfw", 0))
                     put("repo_base_url", baseUrl)
                     put("installed_code", installedVersions[pkg] ?: 0L)
+                    put("source_ids", sids)
                 })
             }
             Pair(out.toString(), "")
@@ -488,6 +497,7 @@ class ExtensionHost(private val context: Context) {
                         var version = ""
                         var rating = 1L
                         val langs = LinkedHashSet<String>()
+                        val sourceIds = JSONArray()
 
                         forEachField(data, extS, extE) { fn, wt, v, s, e ->
                             when (fn) {
@@ -504,8 +514,10 @@ class ExtensionHost(private val context: Context) {
                                 6 -> if (wt == 2) version = String(data, s, e - s, Charsets.UTF_8)
                                 7 -> if (wt == 0) rating = v
                                 8 -> if (wt == 2) {
-                                    forEachField(data, s, e) { sfn, swt, _, ss, se ->
-                                        if (sfn == 3 && swt == 2) {
+                                    forEachField(data, s, e) { sfn, swt, sv, ss, se ->
+                                        if (sfn == 1 && swt == 0 && sv != 0L) {
+                                            sourceIds.put(sv)
+                                        } else if (sfn == 3 && swt == 2) {
                                             langs.add(String(data, ss, se - ss, Charsets.UTF_8))
                                         }
                                     }
@@ -531,6 +543,7 @@ class ExtensionHost(private val context: Context) {
                                 put("nsfw", if (rating >= 3L) 1 else 0)
                                 put("repo_base_url", baseUrl)
                                 put("installed_code", installedVersions[pkg] ?: 0L)
+                                put("source_ids", sourceIds)
                             })
                         }
                     }

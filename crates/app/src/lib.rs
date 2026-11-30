@@ -165,6 +165,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let opened = MangaDb::open(&data_dir.join("manga.db"))
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    // Pre-fetch configured repo indexes in background if Library exists so missing extensions highlight immediately
+                    if !state.library.is_empty() {
+                        for repo in state.repos.clone() {
+                            state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                        }
+                    }
                     db = Some(opened);
                     dirty = true;
                 }
@@ -244,6 +250,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         );
                     }
                     state.sources = list;
+                    state.sync_installed_flags();
                     dirty = true;
                 }
                 Msg::SourceFeedLoaded { source_id, page, items_json, has_next, error } => {
@@ -304,7 +311,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.toast(format!("Repo error: {error}"));
                     } else {
                         let list: Vec<RepoExtension> = serde_json::from_str(&json).unwrap_or_default();
-                        state.repo_extensions = list;
+                        state.merge_repo_extensions(list);
                     }
                     dirty = true;
                 }
@@ -334,9 +341,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 state.load_from_db(d);
                                 covers.uploaded.clear();
                                 state.requested_covers.clear();
+                                state.repo_extensions.clear();
+                                for repo in state.repos.clone() {
+                                    state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                                }
                                 state.toast(format!(
-                                    "Restored {} manga, {} chapters, {} repos",
-                                    stats.manga_count, stats.chapter_count, stats.repo_count
+                                    "Restored {} manga ({} repos) — check Browse > Extensions",
+                                    stats.manga_count, stats.repo_count
                                 ));
                                 log::info!(
                                     "Restored .tachibk: {} manga, {} chapters, {} cats, {} repos, {} history",
