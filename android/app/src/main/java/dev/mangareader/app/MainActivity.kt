@@ -74,6 +74,7 @@ class MainActivity : Activity() {
     private var suppressSearchCallback = false
     private var pendingBackupSaveUri: Uri? = null
     private var pinching = false
+    private var wasMultiTouch = false
     private var velocityTracker: VelocityTracker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -84,16 +85,17 @@ class MainActivity : Activity() {
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 pinching = true
-                nativePinch(0, 1.0f)
+                wasMultiTouch = true
+                nativePinch(0, 1.0f, detector.focusX, detector.focusY)
                 return true
             }
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                nativePinch(1, detector.scaleFactor)
+                nativePinch(1, detector.scaleFactor, detector.focusX, detector.focusY)
                 return true
             }
             override fun onScaleEnd(detector: ScaleGestureDetector) {
                 pinching = false
-                nativePinch(2, 1.0f)
+                nativePinch(2, 1.0f, detector.focusX, detector.focusY)
             }
         })
 
@@ -118,6 +120,9 @@ class MainActivity : Activity() {
         val surfaceView = object : SurfaceView(this) {
             override fun onTouchEvent(ev: MotionEvent): Boolean {
                 scaleDetector.onTouchEvent(ev)
+                if (ev.pointerCount > 1) {
+                    wasMultiTouch = true
+                }
                 if (pinching || ev.pointerCount > 1) {
                     velocityTracker?.recycle()
                     velocityTracker = null
@@ -125,17 +130,32 @@ class MainActivity : Activity() {
                 }
                 when (ev.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        wasMultiTouch = false
                         velocityTracker?.recycle()
                         velocityTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
                         nativeTouch(0, ev.x, ev.y)
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
+                        if (wasMultiTouch) {
+                            wasMultiTouch = false
+                            velocityTracker?.recycle()
+                            velocityTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
+                            nativeTouch(4, ev.x, ev.y)
+                            return true
+                        }
                         velocityTracker?.addMovement(ev)
                         nativeTouch(1, ev.x, ev.y)
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
+                        if (wasMultiTouch) {
+                            wasMultiTouch = false
+                            velocityTracker?.recycle()
+                            velocityTracker = null
+                            nativeTouch(3, ev.x, ev.y)
+                            return true
+                        }
                         val vt = velocityTracker
                         var vx = 0f
                         var vy = 0f
@@ -775,7 +795,7 @@ class MainActivity : Activity() {
     private external fun nativeInsets(top: Int, bottom: Int)
     private external fun nativeTouch(kind: Int, x: Float, y: Float)
     private external fun nativeTouchUp(x: Float, y: Float, vx: Float, vy: Float)
-    private external fun nativePinch(phase: Int, scale: Float)
+    private external fun nativePinch(phase: Int, scale: Float, focusX: Float, focusY: Float)
     private external fun nativeBack()
     private external fun nativeSourcesLoaded(json: String)
     private external fun nativeSourceFeedLoaded(sourceId: Long, page: Int, itemsJson: String, hasNext: Boolean, error: String)

@@ -1940,7 +1940,16 @@ fn draw_settings_sub(
             ("Default reading mode", st.settings.default_reader_mode.label().into(), RowKind::Value(st.settings.default_reader_mode.label().into())),
             ("Auto dual-page on unfold", "Show 2 pages side-by-side when unfolded / tablet".into(), RowKind::Toggle(st.settings.auto_dual_page)),
             ("Keep screen on", "Prevent sleep while reading".into(), RowKind::Toggle(st.settings.keep_screen_on)),
-            ("AI Upscaler (XLSR 4x)", "Pure Rust LiteRT 4x super-resolution on pages < 2000px".into(), RowKind::Toggle(st.settings.npu_upscale)),
+            ("AI Upscaler (4x)", "Pure Rust LiteRT 4x super-resolution (online & downloaded)".into(), RowKind::Toggle(st.settings.npu_upscale)),
+            (
+                "Upscaler model",
+                if st.settings.npu_model_realesrgan {
+                    "Real-ESRGAN General x4v3 (sharper manga ink & text)".into()
+                } else {
+                    "XLSR w8a8 (lightweight fast 4x)".into()
+                },
+                RowKind::Value(if st.settings.npu_model_realesrgan { "Real-ESRGAN".into() } else { "XLSR".into() }),
+            ),
             (
                 "Qualcomm NPU Runtime",
                 st.npu_status_text.clone(),

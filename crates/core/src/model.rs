@@ -353,6 +353,7 @@ pub struct AppSettings {
     pub auto_dual_page: bool,
     pub dedup_chapters: bool,
     pub npu_upscale: bool,
+    pub npu_model_realesrgan: bool,
 }
 
 impl Default for AppSettings {
@@ -373,6 +374,7 @@ impl Default for AppSettings {
             auto_dual_page: true,
             dedup_chapters: false,
             npu_upscale: false,
+            npu_model_realesrgan: true,
         }
     }
 }

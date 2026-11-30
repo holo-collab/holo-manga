@@ -675,6 +675,7 @@ impl MangaDb {
                         "auto_dual_page" => s.auto_dual_page = row.1 == "1",
                         "dedup_chapters" => s.dedup_chapters = row.1 == "1",
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
+                        "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
                         _ => {}
                     }
                 }
@@ -700,6 +701,7 @@ impl MangaDb {
             ("auto_dual_page", if s.auto_dual_page { "1" } else { "0" }.to_string()),
             ("dedup_chapters", if s.dedup_chapters { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
+            ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

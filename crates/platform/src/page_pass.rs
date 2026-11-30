@@ -100,6 +100,8 @@ impl PagePass {
                     glow::UNSIGNED_BYTE,
                     glow::PixelUnpackData::Slice(Some(&rgba[..(w * h * 4) as usize])),
                 );
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+                gl.generate_mipmap(glow::TEXTURE_2D);
                 gl.bind_texture(glow::TEXTURE_2D, None);
             }
             existing.w = w;
@@ -125,7 +127,7 @@ impl PagePass {
         let tex = unsafe {
             let tex = gl.create_texture().expect("page tex");
             gl.bind_texture(glow::TEXTURE_2D, Some(tex));
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
@@ -141,6 +143,7 @@ impl PagePass {
                 glow::UNSIGNED_BYTE,
                 glow::PixelUnpackData::Slice(Some(&rgba[..(w * h * 4) as usize])),
             );
+            gl.generate_mipmap(glow::TEXTURE_2D);
             gl.bind_texture(glow::TEXTURE_2D, None);
             tex
         };

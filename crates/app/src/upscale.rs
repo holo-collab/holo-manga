@@ -13,6 +13,7 @@ use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
+static REAL_ESRGAN_W8A8_MODEL: &[u8] = include_bytes!("../assets/real_esrgan_general_x4v3_w8a8.tflite");
 static XLSR_W8A8_MODEL: &[u8] = include_bytes!("../assets/xlsr_w8a8.tflite");
 
 const TILE: usize = 128;
@@ -120,6 +121,13 @@ pub enum UpscaleBackend {
     QualcommQnnNpu,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteQuantizationParams {
+    scale: f32,
+    zero_point: i32,
+}
+
 struct LiteRtFns {
     _lib: *mut c_void,
     model_create: unsafe extern "C" fn(*const c_void, usize) -> *mut c_void,
@@ -136,6 +144,7 @@ struct LiteRtFns {
     get_output_tensor: unsafe extern "C" fn(*const c_void, i32) -> *const c_void,
     tensor_type: unsafe extern "C" fn(*const c_void) -> c_int,
     tensor_byte_size: unsafe extern "C" fn(*const c_void) -> usize,
+    tensor_quant_params: unsafe extern "C" fn(*const c_void) -> TfLiteQuantizationParams,
     tensor_copy_from: unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> c_int,
     tensor_copy_to: unsafe extern "C" fn(*const c_void, *mut c_void, usize) -> c_int,
 }
@@ -148,10 +157,13 @@ struct Engine {
     qnn_delegate: *mut c_void,
     qnn_delete: Option<unsafe extern "C" fn(*mut c_void)>,
     backend: UpscaleBackend,
+    desired_realesrgan: bool,
+    loaded_realesrgan: bool,
     // Keep C strings alive while QNN delegate is active
     _keep_alive: Vec<CString>,
     in_buf: Vec<u8>,
     out_buf: Vec<u8>,
+    out_lut: [u8; 256],
     in_is_f32: bool,
     status_detail: String,
 }
@@ -160,6 +172,10 @@ unsafe impl Send for Engine {}
 
 impl Engine {
     fn empty(cfg: RuntimeConfig) -> Self {
+        let mut lut = [0u8; 256];
+        for (i, slot) in lut.iter_mut().enumerate() {
+            *slot = i as u8;
+        }
         Self {
             cfg,
             fns: None,
@@ -168,9 +184,12 @@ impl Engine {
             qnn_delegate: std::ptr::null_mut(),
             qnn_delete: None,
             backend: UpscaleBackend::Unavailable,
+            desired_realesrgan: true,
+            loaded_realesrgan: true,
             _keep_alive: Vec::new(),
             in_buf: vec![0u8; TILE * TILE * 3],
             out_buf: vec![0u8; OUT_TILE * OUT_TILE * 3],
+            out_lut: lut,
             in_is_f32: false,
             status_detail: "Not initialized".into(),
         }
@@ -200,24 +219,33 @@ impl Engine {
     }
 
     fn ensure_loaded(&mut self) -> Result<(), String> {
-        if !self.interpreter.is_null() {
+        if !self.interpreter.is_null() && self.loaded_realesrgan == self.desired_realesrgan {
             return Ok(());
+        }
+        if !self.interpreter.is_null() {
+            self.teardown_interpreter();
         }
         if self.fns.is_none() {
             self.fns = Some(load_litert_fns(&self.cfg.native_lib_dir)?);
         }
+        let use_realesrgan = self.desired_realesrgan;
+        let model_bytes = if use_realesrgan { REAL_ESRGAN_W8A8_MODEL } else { XLSR_W8A8_MODEL };
+        let model_name = if use_realesrgan { "Real-ESRGAN-General-x4v3" } else { "XLSR" };
+        let token_str = if use_realesrgan { "realesrgan_general_x4v3_v067" } else { "xlsr_w8a8_v067" };
+
         let fns = self.fns.as_ref().unwrap();
         let model = unsafe {
-            (fns.model_create)(XLSR_W8A8_MODEL.as_ptr().cast(), XLSR_W8A8_MODEL.len())
+            (fns.model_create)(model_bytes.as_ptr().cast(), model_bytes.len())
         };
         if model.is_null() {
-            self.status_detail = "Failed to load embedded xlsr_w8a8.tflite".into();
+            self.status_detail = format!("Failed to load embedded {model_name}");
             return Err(self.status_detail.clone());
         }
         self.model = model;
+        self.loaded_realesrgan = use_realesrgan;
 
         // Try Qualcomm QNN Hexagon HTP NPU first if QNN HTP libs are installed on disk!
-        if let Some((del, del_fn, keep)) = try_create_qnn_delegate(&self.cfg) {
+        if let Some((del, del_fn, keep)) = try_create_qnn_delegate(&self.cfg, token_str) {
             let opts = unsafe { (fns.options_create)() };
             unsafe { (fns.options_add_delegate)(opts, del) };
             let interp = unsafe { (fns.interpreter_create)(self.model, opts) };
@@ -229,8 +257,8 @@ impl Engine {
                 self._keep_alive = keep;
                 self.backend = UpscaleBackend::QualcommQnnNpu;
                 self.configure_tensor_buffers();
-                self.status_detail = "Qualcomm QNN HTP NPU active".into();
-                log::info!("XLSR 4x Upscaler initialized on Qualcomm QNN HTP NPU!");
+                self.status_detail = format!("Qualcomm QNN HTP NPU ({model_name}) active");
+                log::info!("{model_name} 4x Upscaler initialized on Qualcomm QNN HTP NPU!");
                 return Ok(());
             }
             if !interp.is_null() {
@@ -256,8 +284,8 @@ impl Engine {
         self.interpreter = interp;
         self.backend = UpscaleBackend::LiteRtCpu;
         self.configure_tensor_buffers();
-        self.status_detail = "LiteRT CPU active".into();
-        log::info!("XLSR 4x Upscaler initialized on LiteRT CPU");
+        self.status_detail = format!("LiteRT CPU ({model_name}) active");
+        log::info!("{model_name} 4x Upscaler initialized on LiteRT CPU");
         Ok(())
     }
 
@@ -272,6 +300,7 @@ impl Engine {
             let in_bytes = (fns.tensor_byte_size)(in_t);
             let out_t = (fns.get_output_tensor)(self.interpreter, 0);
             let out_bytes = (fns.tensor_byte_size)(out_t);
+            let qp = (fns.tensor_quant_params)(out_t);
             self.in_is_f32 = ty != K_TFLITE_UINT8;
             if in_bytes > self.in_buf.len() {
                 self.in_buf.resize(in_bytes, 0);
@@ -279,27 +308,43 @@ impl Engine {
             if out_bytes > self.out_buf.len() {
                 self.out_buf.resize(out_bytes, 0);
             }
-            log::info!("XLSR tensors configured: type={ty}, in={in_bytes}B, out={out_bytes}B");
+            if qp.scale > 0.0 {
+                for i in 0..256usize {
+                    self.out_lut[i] = ((i as f32 - qp.zero_point as f32) * qp.scale * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            } else {
+                for i in 0..256usize {
+                    self.out_lut[i] = i as u8;
+                }
+            }
+            log::info!(
+                "SR tensors configured: type={ty}, in={in_bytes}B, out={out_bytes}B, out_scale={:.6}, out_zp={}",
+                qp.scale,
+                qp.zero_point
+            );
         }
     }
 
-    fn upscale_rgba(&mut self, w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    fn upscale_rgba(&mut self, w: u32, h: u32, rgba: &[u8], use_realesrgan: bool) -> Option<(u32, u32, Vec<u8>)> {
         if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
             return None;
         }
-        // Pages that are already 2K+ native resolution don't benefit from 4x upscaling.
-        if w.max(h) >= 2000 {
+        if w.max(h) >= 2600 {
             return None;
         }
+        self.desired_realesrgan = use_realesrgan;
         if let Err(e) = self.ensure_loaded() {
             log::warn!("Upscaler unavailable: {e}");
             return None;
         }
 
-        // Pre-fit pages taller/wider than 1024 so 4x output stays <= 4096 (safe GL texture limit).
+        // Preserve full native pixels up to 1536px (so 836x1200/1080x1536 manga pages are NEVER blurred first!);
+        // only fit giant >1536px inputs so 4x output stays within <= 6144px OpenGL texture limits.
         let (src_w, src_h, owned_src);
-        let src: &[u8] = if w.max(h) > 1024 {
-            let s = 1024.0 / w.max(h) as f32;
+        let src: &[u8] = if w.max(h) > 1536 {
+            let s = 1536.0 / w.max(h) as f32;
             let nw = ((w as f32 * s).round() as u32).max(1);
             let nh = ((h as f32 * s).round() as u32).max(1);
             owned_src = resize_rgba_bilinear(rgba, w, h, nw, nh);
@@ -380,9 +425,9 @@ impl Engine {
                         let tile_x = ox - tx * SCALE;
                         let si = (src_row + tile_x) * 3;
                         let di = (dst_row + ox) * 4;
-                        out_rgba[di] = self.out_buf[si];
-                        out_rgba[di + 1] = self.out_buf[si + 1];
-                        out_rgba[di + 2] = self.out_buf[si + 2];
+                        out_rgba[di] = self.out_lut[self.out_buf[si] as usize];
+                        out_rgba[di + 1] = self.out_lut[self.out_buf[si + 1] as usize];
+                        out_rgba[di + 2] = self.out_lut[self.out_buf[si + 2] as usize];
                         out_rgba[di + 3] = 255;
                     }
                 }
@@ -390,8 +435,10 @@ impl Engine {
         }
 
         let elapsed = t0.elapsed().as_secs_f32() * 1000.0;
+        let model_tag = if self.loaded_realesrgan { "RealESRGAN" } else { "XLSR" };
         log::info!(
-            "XLSR {:?}: {}x{} -> {}x{} in {:.1}ms ({} tiles, {:.2}ms/tile)",
+            "{} {:?}: {}x{} -> {}x{} in {:.1}ms ({} tiles, {:.2}ms/tile)",
+            model_tag,
             self.backend,
             w,
             h,
@@ -445,10 +492,10 @@ pub fn active_backend() -> UpscaleBackend {
     eng.backend
 }
 
-pub fn upscale_page_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub fn upscale_page_rgba(w: u32, h: u32, rgba: &[u8], use_realesrgan: bool) -> Option<(u32, u32, Vec<u8>)> {
     let m = ENGINE.get()?;
     let mut eng = m.lock().ok()?;
-    eng.upscale_rgba(w, h, rgba)
+    eng.upscale_rgba(w, h, rgba, use_realesrgan)
 }
 
 fn tile_starts(n: usize) -> Vec<usize> {
@@ -556,6 +603,7 @@ fn load_litert_fns(native_lib_dir: &str) -> Result<LiteRtFns, String> {
             get_output_tensor: dlsym_fn(lib, "TfLiteInterpreterGetOutputTensor")?,
             tensor_type: dlsym_fn(lib, "TfLiteTensorType")?,
             tensor_byte_size: dlsym_fn(lib, "TfLiteTensorByteSize")?,
+            tensor_quant_params: dlsym_fn(lib, "TfLiteTensorQuantizationParams")?,
             tensor_copy_from: dlsym_fn(lib, "TfLiteTensorCopyFromBuffer")?,
             tensor_copy_to: dlsym_fn(lib, "TfLiteTensorCopyToBuffer")?,
         })
@@ -564,6 +612,7 @@ fn load_litert_fns(native_lib_dir: &str) -> Result<LiteRtFns, String> {
 
 fn try_create_qnn_delegate(
     cfg: &RuntimeConfig,
+    token_str: &str,
 ) -> Option<(
     *mut c_void,
     unsafe extern "C" fn(*mut c_void),
@@ -628,7 +677,7 @@ fn try_create_qnn_delegate(
     let htp_so = CString::new(format!("{qnn_dir}/libQnnHtp.so")).ok()?;
     let skel_dir = CString::new(qnn_dir).ok()?;
     let cache_dir = CString::new(cfg.cache_dir.as_str()).ok()?;
-    let token = CString::new("xlsr_w8a8_v067").ok()?;
+    let token = CString::new(token_str).ok()?;
 
     opts.backend_type = K_QNN_BACKEND_HTP;
     opts.library_path = htp_so.as_ptr();

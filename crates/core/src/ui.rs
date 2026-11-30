@@ -1811,20 +1811,111 @@ impl AppState {
         }
     }
 
-    pub fn on_pinch(&mut self, phase: i32, scale: f32) {
+    fn reader_pan_bounds(&self) -> (f32, f32, f32) {
+        let Some(r) = self.reader.as_ref() else {
+            return (0.0, 0.0, 0.0);
+        };
+        if r.zoom <= 1.01 {
+            return (0.0, 0.0, 0.0);
+        }
+        let w = self.width;
+        let h = self.height;
+        if r.mode == ReaderMode::Webtoon {
+            return (-w * (r.zoom - 1.0) * 0.5, w * (r.zoom - 1.0) * 0.5, 0.0);
+        }
+        if self.is_dual_page_active() {
+            let half_w = w * 0.5;
+            let i0 = r.current_page;
+            let i1 = i0 + 1;
+            let is_rtl = r.mode != ReaderMode::Ltr;
+            let next_is_wide = r
+                .page_sizes
+                .get(&i1)
+                .is_some_and(|&(pw, ph)| pw as f32 > ph.max(1) as f32 * 1.15);
+            let slot_size = |idx: usize| -> Option<(f32, f32)> {
+                if idx >= r.pages.len() || (idx == i1 && next_is_wide) {
+                    return None;
+                }
+                let (pw, ph) = r
+                    .page_sizes
+                    .get(&idx)
+                    .copied()
+                    .unwrap_or((half_w.max(1.0) as u32, h.max(1.0) as u32));
+                let scale = (half_w / pw.max(1) as f32).min(h / ph.max(1) as f32) * r.zoom;
+                Some((pw as f32 * scale, ph as f32 * scale))
+            };
+            let (left_idx, right_idx) = if is_rtl { (i1, i0) } else { (i0, i1) };
+            let left_sz = slot_size(left_idx);
+            let right_sz = slot_size(right_idx);
+            let max_px = match (left_sz, right_sz) {
+                (Some((dw_l, _)), _) => (dw_l - half_w).max(0.0),
+                (None, Some(_)) => half_w * 0.5,
+                (None, None) => w * (r.zoom - 1.0) * 0.5,
+            };
+            let min_px = match (left_sz, right_sz) {
+                (_, Some((dw_r, _))) => -(dw_r - half_w).max(0.0),
+                (Some(_), None) => -half_w * 0.5,
+                (None, None) => -w * (r.zoom - 1.0) * 0.5,
+            };
+            let max_dh = left_sz
+                .map(|(_, dh)| dh)
+                .unwrap_or(0.0)
+                .max(right_sz.map(|(_, dh)| dh).unwrap_or(0.0));
+            let max_py = ((max_dh - h) * 0.5).max(0.0);
+            (min_px.min(max_px), max_px.max(min_px), max_py)
+        } else {
+            let (pw, ph) = r
+                .page_sizes
+                .get(&r.current_page)
+                .copied()
+                .unwrap_or((w.max(1.0) as u32, h.max(1.0) as u32));
+            let scale = (w / pw.max(1) as f32).min(h / ph.max(1) as f32) * r.zoom;
+            let dw = pw as f32 * scale;
+            let dh = ph as f32 * scale;
+            let max_px = ((dw - w) * 0.5).max(0.0);
+            let max_py = ((dh - h) * 0.5).max(0.0);
+            (-max_px, max_px, max_py)
+        }
+    }
+
+    fn clamp_reader_pan(&mut self) {
+        let (min_px, max_px, max_py) = self.reader_pan_bounds();
+        if let Some(r) = self.reader.as_mut() {
+            if r.zoom <= 1.01 {
+                r.pan_x = 0.0;
+                r.pan_y = 0.0;
+            } else {
+                r.pan_x = r.pan_x.clamp(min_px, max_px);
+                r.pan_y = r.pan_y.clamp(-max_py, max_py);
+            }
+        }
+    }
+
+    pub fn on_pinch(&mut self, phase: i32, scale: f32, fx: f32, fy: f32) {
+        let cx = self.width * 0.5;
+        let cy = self.height * 0.5;
         let Some(r) = self.reader.as_mut() else { return };
         if phase == 0 {
             self.pinching = true;
             self.pinch_base_zoom = r.zoom;
         } else if phase == 1 && self.pinching {
-            r.zoom = (self.pinch_base_zoom * scale).clamp(1.0, 4.0);
-            if r.zoom <= 1.02 {
+            let factor = if scale.is_finite() { scale.clamp(0.5, 2.0) } else { 1.0 };
+            let old = r.zoom.max(0.01);
+            let new = (old * factor).clamp(1.0, 4.0);
+            let ratio = new / old;
+            r.pan_x = (fx - cx) * (1.0 - ratio) + r.pan_x * ratio;
+            r.pan_y = (fy - cy) * (1.0 - ratio) + r.pan_y * ratio;
+            r.zoom = new;
+            self.clamp_reader_pan();
+        } else if phase == 2 {
+            self.pinching = false;
+            if r.zoom <= 1.03 {
                 r.zoom = 1.0;
                 r.pan_x = 0.0;
                 r.pan_y = 0.0;
+            } else {
+                self.clamp_reader_pan();
             }
-        } else if phase == 2 {
-            self.pinching = false;
         }
     }
 
@@ -1884,19 +1975,24 @@ impl AppState {
                 self.last_frame = Instant::now();
 
                 if self.screen == Screen::Reader {
+                    let dual = self.is_dual_page_active();
+                    let mut zoomed_pan = false;
                     if let Some(r) = self.reader.as_mut() {
                         if r.zoom > 1.01 {
-                            let max_px = self.width * (r.zoom - 1.0) * 0.5;
-                            let max_py = self.height * (r.zoom - 1.0) * 0.5;
-                            r.pan_x = (r.pan_x + dx).clamp(-max_px, max_px);
-                            r.pan_y = (r.pan_y + dy).clamp(-max_py, max_py);
+                            zoomed_pan = true;
+                            r.pan_x += dx;
+                            if r.mode == ReaderMode::Webtoon {
+                                r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
+                            } else {
+                                r.pan_y += dy;
+                            }
                         } else if r.mode == ReaderMode::Webtoon {
                             r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
                         } else if self.touch.moved {
                             // 1:1 live horizontal page drag under the finger, with gentle rubber-band resistance at edges!
                             let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
                             let is_rtl = r.mode != ReaderMode::Ltr;
-                            let step = if r.mode == ReaderMode::DualPage || (self.settings.auto_dual_page && (self.width / self.density.max(1.0)) >= 580.0) { 2usize } else { 1usize };
+                            let step = if dual { 2usize } else { 1usize };
                             let at_end = r.pages.is_empty() || r.current_page + step >= r.pages.len();
                             let at_start = r.current_page == 0;
                             let no_next_ch = r.chapter_idx == 0;
@@ -1908,6 +2004,9 @@ impl AppState {
                             }
                             r.page_drag_x = raw;
                         }
+                    }
+                    if zoomed_pan {
+                        self.clamp_reader_pan();
                     }
                 } else if self.touch.moved {
                     if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
@@ -1976,6 +2075,18 @@ impl AppState {
                     return;
                 }
                 self.handle_tap(x, y, now_ms, db);
+            }
+            4 => {
+                self.last_frame = Instant::now();
+                self.touch.active = true;
+                self.touch.start_x = x;
+                self.touch.start_y = y;
+                self.touch.last_x = x;
+                self.touch.last_y = y;
+                self.touch.moved = true;
+                self.touch.last_ms = now_ms;
+                self.touch.vel_x = 0.0;
+                self.touch.vel_y = 0.0;
             }
             _ => {
                 self.touch.active = false;
@@ -2498,6 +2609,15 @@ impl AppState {
                             self.toggle_npu_upscale(db);
                         }
                         4 => {
+                            self.settings.npu_model_realesrgan = !self.settings.npu_model_realesrgan;
+                            let _ = db.save_settings(&self.settings);
+                            self.toast(if self.settings.npu_model_realesrgan {
+                                "Model: Real-ESRGAN General x4v3"
+                            } else {
+                                "Model: XLSR 4x"
+                            });
+                        }
+                        5 => {
                             if self.npu_installing {
                                 self.toast("Downloading Qualcomm QNN NPU runtime...");
                             } else if self.npu_ready {
@@ -3119,22 +3239,32 @@ impl AppState {
         self.touch.last_tap_x = x;
         self.touch.last_tap_y = y;
         if is_double {
-            if let Some(r) = self.reader.as_mut() {
+            let zoomed_out = if let Some(r) = self.reader.as_mut() {
                 if r.zoom > 1.1 {
                     r.zoom = 1.0;
                     r.pan_x = 0.0;
                     r.pan_y = 0.0;
+                    true
                 } else {
                     r.zoom = 2.0;
-                    r.pan_x = (self.width * 0.5 - x).clamp(-self.width * 0.5, self.width * 0.5);
-                    r.pan_y = (self.height * 0.5 - y).clamp(-self.height * 0.5, self.height * 0.5);
+                    r.pan_x = self.width * 0.5 - x;
+                    r.pan_y = self.height * 0.5 - y;
+                    false
                 }
+            } else {
+                true
+            };
+            if !zoomed_out {
+                self.clamp_reader_pan();
             }
             return;
         }
 
-        let Some(mode) = self.reader.as_ref().map(|r| r.mode) else { return };
-        if mode == ReaderMode::Webtoon {
+        let (mode, is_zoomed) = match self.reader.as_ref() {
+            Some(r) => (r.mode, r.zoom > 1.01),
+            None => return,
+        };
+        if is_zoomed || mode == ReaderMode::Webtoon {
             if let Some(r) = self.reader.as_mut() {
                 r.hud_visible = !r.hud_visible;
             }
@@ -3432,6 +3562,75 @@ mod tests {
             AppCmd::LoadDownloadedPages { downloaded_path, .. } if downloaded_path == tmp_dir.to_str().unwrap()
         )));
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn dual_page_pinch_zoom_and_pan_work() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(3.0);
+        st.width = 2504.0;
+        st.height = 2256.0;
+        let m = db
+            .upsert_manga(&MangaItem {
+                source_id: 99,
+                url: "/dual".into(),
+                title: "Dual Test".into(),
+                in_library: true,
+                ..Default::default()
+            })
+            .unwrap();
+        db.sync_chapters(
+            m.id,
+            &[ChapterItem { url: "/c/1".into(), name: "Ch 1".into(), ..Default::default() }],
+            100,
+        )
+        .unwrap();
+        let chs = db.list_chapters(m.id).unwrap();
+        st.open_reader(m, chs, 0);
+        st.on_page_list_loaded(
+            99,
+            "/c/1",
+            vec![
+                PageInfo { index: 0, url: "p0".into(), image_url: "i0".into() },
+                PageInfo { index: 1, url: "p1".into(), image_url: "i1".into() },
+                PageInfo { index: 2, url: "p2".into(), image_url: "i2".into() },
+            ],
+            None,
+            200,
+            &db,
+        );
+        {
+            let r = st.reader.as_mut().unwrap();
+            r.page_sizes.insert(0, (836, 1200));
+            r.page_sizes.insert(1, (836, 1200));
+            r.hud_visible = false;
+        }
+        assert!(st.is_dual_page_active());
+
+        // Simulate incremental Android ScaleGestureDetector factors zooming in on right page
+        st.on_pinch(0, 1.0, 1800.0, 600.0);
+        for _ in 0..8 {
+            st.on_pinch(1, 1.09, 1800.0, 600.0);
+        }
+        st.on_pinch(2, 1.0, 1800.0, 600.0);
+
+        let r = st.reader.as_ref().unwrap();
+        assert!(r.zoom > 1.9, "expected accumulated zoom > 1.9, got {}", r.zoom);
+        assert!(r.pan_x < 0.0, "expected focal zoom on right page to pan left, got {}", r.pan_x);
+
+        // Single-tap on outer edge while zoomed must NOT turn the page
+        st.on_touch(0, 100.0, 1000.0, 400, &db);
+        st.on_touch(2, 100.0, 1000.0, 450, &db);
+        assert_eq!(st.reader.as_ref().unwrap().current_page, 0);
+
+        // Double-tap anywhere while zoomed zooms cleanly back out to 1.0
+        st.on_touch(0, 100.0, 1000.0, 520, &db);
+        st.on_touch(2, 100.0, 1000.0, 560, &db);
+        let r = st.reader.as_ref().unwrap();
+        assert_eq!(r.zoom, 1.0);
+        assert_eq!(r.pan_x, 0.0);
+        assert_eq!(r.pan_y, 0.0);
+        assert_eq!(r.current_page, 0);
     }
 }
 

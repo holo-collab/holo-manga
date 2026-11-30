@@ -40,7 +40,7 @@ enum Msg {
     Insets { top: f32, bottom: f32 },
     Touch { kind: i32, x: f32, y: f32 },
     TouchUp { x: f32, y: f32, vx: f32, vy: f32 },
-    Pinch { phase: i32, scale: f32 },
+    Pinch { phase: i32, scale: f32, fx: f32, fy: f32 },
     Back,
     SourcesLoaded(String),
     SourceFeedLoaded {
@@ -158,22 +158,30 @@ enum UpscaleJob {
         w: u32,
         h: u32,
         rgba: Vec<u8>,
+        use_realesrgan: bool,
     },
     Reload,
 }
 
 static UPSCALE_QUEUE: OnceLock<Arc<(Mutex<VecDeque<UpscaleJob>>, Condvar)>> = OnceLock::new();
 
-fn enqueue_upscale(job: UpscaleJob) {
+fn enqueue_upscale(job: UpscaleJob, priority: bool) {
     if let Some(q) = UPSCALE_QUEUE.get() {
         let (lock, cvar) = &**q;
         let mut guard = lock.lock().unwrap();
-        if matches!(job, UpscaleJob::Page { .. }) {
-            while guard.len() >= 6 {
-                guard.pop_front();
+        if let UpscaleJob::Page { ref page_key, .. } = job {
+            if guard.iter().any(|j| matches!(j, UpscaleJob::Page { page_key: k, .. } if k == page_key)) {
+                return;
+            }
+            while guard.len() >= 24 {
+                guard.pop_back();
             }
         }
-        guard.push_back(job);
+        if priority {
+            guard.push_front(job);
+        } else {
+            guard.push_back(job);
+        }
         cvar.notify_one();
     }
 }
@@ -204,8 +212,8 @@ fn spawn_worker() {
                         let backend = upscale::reload_backend();
                         log::info!("XLSR 4x backend reloaded: {:?}", backend);
                     }
-                    Some(UpscaleJob::Page { page_key, page_index, w, h, rgba }) => {
-                        if let Some((ow, oh, up)) = upscale::upscale_page_rgba(w, h, &rgba) {
+                    Some(UpscaleJob::Page { page_key, page_index, w, h, rgba, use_realesrgan }) => {
+                        if let Some((ow, oh, up)) = upscale::upscale_page_rgba(w, h, &rgba, use_realesrgan) {
                             send(Msg::PageUpscaled { page_key, page_index, w: ow, h: oh, rgba: up });
                         }
                     }
@@ -312,8 +320,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
-                Msg::Pinch { phase, scale } => {
-                    state.on_pinch(phase, scale);
+                Msg::Pinch { phase, scale, fx, fy } => {
+                    state.on_pinch(phase, scale, fx, fy);
                     dirty = true;
                 }
                 Msg::Back => {
@@ -387,11 +395,23 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
                         pp.upload_rgba(g.gl(), page_key.clone(), w, h, &rgba);
                     }
+                    let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
                     if let Some(r) = state.reader.as_mut() {
                         r.page_sizes.insert(page_index as usize, (w, h));
                     }
-                    if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2000 {
-                        enqueue_upscale(UpscaleJob::Page { page_key, page_index, w, h, rgba });
+                    if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 {
+                        let prio = (page_index - cur_pg).abs() <= 2;
+                        enqueue_upscale(
+                            UpscaleJob::Page {
+                                page_key,
+                                page_index,
+                                w,
+                                h,
+                                rgba,
+                                use_realesrgan: state.settings.npu_model_realesrgan,
+                            },
+                            prio,
+                        );
                     }
                     dirty = true;
                 }
@@ -505,7 +525,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.npu_ready = ready;
                     state.npu_status_text = status;
                     if ready {
-                        enqueue_upscale(UpscaleJob::Reload);
+                        enqueue_upscale(UpscaleJob::Reload, true);
                     }
                     dirty = true;
                 }
@@ -1037,8 +1057,10 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePinch(
     _cls: JClass<'_>,
     phase: jint,
     scale: jfloat,
+    fx: jfloat,
+    fy: jfloat,
 ) {
-    send(Msg::Pinch { phase, scale });
+    send(Msg::Pinch { phase, scale, fx, fy });
 }
 
 #[unsafe(no_mangle)]
