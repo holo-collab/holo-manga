@@ -38,6 +38,7 @@ enum Msg {
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
     Touch { kind: i32, x: f32, y: f32 },
+    TouchUp { x: f32, y: f32, vx: f32, vy: f32 },
     Pinch { phase: i32, scale: f32 },
     Back,
     SourcesLoaded(String),
@@ -214,6 +215,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::Touch { kind, x, y } => {
                     if let Some(d) = db.as_ref() {
                         state.on_touch(kind, x, y, now_ms() as u64, d);
+                        dirty = true;
+                    }
+                }
+                Msg::TouchUp { x, y, vx, vy } => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_touch_up_with_vel(x, y, vx, vy, now_ms() as u64, d);
                         dirty = true;
                     }
                 }
@@ -831,6 +838,18 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTouch(
     y: jfloat,
 ) {
     send(Msg::Touch { kind, x, y });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTouchUp(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    x: jfloat,
+    y: jfloat,
+    vx: jfloat,
+    vy: jfloat,
+) {
+    send(Msg::TouchUp { x, y, vx, vy });
 }
 
 #[unsafe(no_mangle)]

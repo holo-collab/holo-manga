@@ -22,7 +22,9 @@ import android.view.ScaleGestureDetector
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
@@ -71,6 +73,7 @@ class MainActivity : Activity() {
     private var suppressSearchCallback = false
     private var pendingBackupSaveUri: Uri? = null
     private var pinching = false
+    private var velocityTracker: VelocityTracker? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,20 +113,48 @@ class MainActivity : Activity() {
             }
         }
 
+        val maxFlingVel = ViewConfiguration.get(this).scaledMaximumFlingVelocity.toFloat()
         val surfaceView = object : SurfaceView(this) {
             override fun onTouchEvent(ev: MotionEvent): Boolean {
                 scaleDetector.onTouchEvent(ev)
-                if (pinching || ev.pointerCount > 1) return true
-                val kind = when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> 0
-                    MotionEvent.ACTION_MOVE -> 1
-                    MotionEvent.ACTION_UP -> 2
-                    MotionEvent.ACTION_CANCEL -> 3
-                    else -> -1
-                }
-                if (kind >= 0) {
-                    nativeTouch(kind, ev.x, ev.y)
+                if (pinching || ev.pointerCount > 1) {
+                    velocityTracker?.recycle()
+                    velocityTracker = null
                     return true
+                }
+                when (ev.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        velocityTracker?.recycle()
+                        velocityTracker = VelocityTracker.obtain().also { it.addMovement(ev) }
+                        nativeTouch(0, ev.x, ev.y)
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        velocityTracker?.addMovement(ev)
+                        nativeTouch(1, ev.x, ev.y)
+                        return true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val vt = velocityTracker
+                        var vx = 0f
+                        var vy = 0f
+                        if (vt != null) {
+                            vt.addMovement(ev)
+                            vt.computeCurrentVelocity(1000, maxFlingVel)
+                            vx = vt.xVelocity
+                            vy = vt.yVelocity
+                            vt.recycle()
+                            velocityTracker = null
+                        }
+                        nativeTouchUp(ev.x, ev.y, vx, vy)
+                        return true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        velocityTracker?.recycle()
+                        velocityTracker = null
+                        nativeTouch(3, ev.x, ev.y)
+                        return true
+                    }
                 }
                 return super.onTouchEvent(ev)
             }
@@ -700,6 +731,7 @@ class MainActivity : Activity() {
     private external fun nativeSurfaceDestroyed()
     private external fun nativeInsets(top: Int, bottom: Int)
     private external fun nativeTouch(kind: Int, x: Float, y: Float)
+    private external fun nativeTouchUp(x: Float, y: Float, vx: Float, vy: Float)
     private external fun nativePinch(phase: Int, scale: Float)
     private external fun nativeBack()
     private external fun nativeSourcesLoaded(json: String)

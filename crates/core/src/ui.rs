@@ -288,6 +288,7 @@ pub struct TouchTracker {
     pub last_ms: u64,
     pub vel_x: f32,
     pub vel_y: f32,
+    pub prev_fling_vel: f32,
     pub last_tap_ms: u64,
     pub last_tap_x: f32,
     pub last_tap_y: f32,
@@ -1614,9 +1615,10 @@ impl AppState {
                     r.page_drag_x = 0.0;
                 }
             }
-            if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 12.0 && !self.touch.active {
+            if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 14.0 && !self.touch.active {
                 r.strip_scroll = (r.strip_scroll - r.strip_vel * dt).clamp(0.0, r.strip_max_scroll.max(0.0));
-                r.strip_vel *= (-3.2 * dt).exp();
+                // Match Android OverScroller / Compose SplineBasedDecay glide (~2x farther & silkier than -3.2)
+                r.strip_vel *= (-1.55 * dt).exp();
                 if r.strip_scroll <= 0.0 || r.strip_scroll >= r.strip_max_scroll {
                     r.strip_vel = 0.0;
                 }
@@ -1625,9 +1627,11 @@ impl AppState {
             }
             return;
         }
-        if self.fling_vel.abs() > 12.0 && !self.touch.active {
+        if self.fling_vel.abs() > 14.0 && !self.touch.active {
             self.scroll_y = (self.scroll_y - self.fling_vel * dt).clamp(0.0, self.max_scroll.max(0.0));
-            self.fling_vel *= (-3.0 * dt).exp();
+            // Android OverScroller / Mihon Compose spline-like decay curve: longer effortless glide per flick!
+            let decay = if self.fling_vel.abs() > 2400.0 * self.density { 1.35 } else { 1.65 };
+            self.fling_vel *= (-decay * dt).exp();
             if self.scroll_y <= 0.0 || self.scroll_y >= self.max_scroll {
                 self.fling_vel = 0.0;
             }
@@ -1653,6 +1657,16 @@ impl AppState {
         }
     }
 
+    pub fn on_touch_up_with_vel(&mut self, x: f32, y: f32, vx: f32, vy: f32, now_ms: u64, db: &MangaDb) {
+        if vx.is_finite() {
+            self.touch.vel_x = vx;
+        }
+        if vy.is_finite() {
+            self.touch.vel_y = vy;
+        }
+        self.on_touch(2, x, y, now_ms, db);
+    }
+
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         let slop = 10.0 * self.density;
         match kind {
@@ -1667,6 +1681,12 @@ impl AppState {
                 self.touch.last_ms = now_ms;
                 self.touch.vel_x = 0.0;
                 self.touch.vel_y = 0.0;
+                // Preserve running momentum for rapid consecutive flicks in the same direction (like Android RecyclerView/Mihon!)
+                self.touch.prev_fling_vel = if self.screen == Screen::Reader {
+                    self.reader.as_ref().map(|r| r.strip_vel).unwrap_or(0.0)
+                } else {
+                    self.fling_vel
+                };
                 self.fling_vel = 0.0;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_vel = 0.0;
@@ -1768,11 +1788,19 @@ impl AppState {
                             }
                         } else if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
-                                r.strip_vel = self.touch.vel_y;
+                                let mut v = self.touch.vel_y * 1.15;
+                                if v.signum() == self.touch.prev_fling_vel.signum() && self.touch.prev_fling_vel.abs() > 300.0 {
+                                    v += self.touch.prev_fling_vel * 0.70;
+                                }
+                                r.strip_vel = v.clamp(-28000.0, 28000.0);
                             }
                         }
                     } else {
-                        self.fling_vel = self.touch.vel_y;
+                        let mut v = self.touch.vel_y * 1.15;
+                        if v.signum() == self.touch.prev_fling_vel.signum() && self.touch.prev_fling_vel.abs() > 300.0 {
+                            v += self.touch.prev_fling_vel * 0.70;
+                        }
+                        self.fling_vel = v.clamp(-28000.0, 28000.0);
                     }
                     return;
                 }
