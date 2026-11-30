@@ -83,7 +83,7 @@ pub fn draw_app(
                 .as_ref()
                 .map(|m| m.title.clone())
                 .unwrap_or_else(|| "Manga".into());
-            draw_sub_header(gl, r, batch, st, &title, &["WEB"]);
+            draw_sub_header(gl, r, batch, st, &title, &["DL +5"]);
         }
         Screen::Extensions => {
             let hb = st.header_bottom();
@@ -496,6 +496,20 @@ fn draw_copy_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
 fn draw_person_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.circle(cx, cy - 2.6 * d, 2.4 * d, col);
     batch.rect(Rect::new(cx - 4.2 * d, cy + 1.0 * d, 8.4 * d, 3.6 * d), col, 2.0 * d);
+}
+
+fn draw_check_circle_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    batch.rect(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col.with_alpha(0.18), 10.5 * d);
+    batch.outline(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
+    // Crisp Dark Holo checkmark
+    for step in 0..4 {
+        let s = step as f32 * 1.1 * d;
+        batch.rect(Rect::new(cx - 5.2 * d + s, cy - 0.3 * d + s, 2.1 * d, 2.1 * d), col, 0.5 * d);
+    }
+    for step in 0..7 {
+        let s = step as f32 * 1.15 * d;
+        batch.rect(Rect::new(cx - 2.0 * d + s, cy + 2.8 * d - s, 2.1 * d, 2.1 * d), col, 0.5 * d);
+    }
 }
 
 fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: Rgba) {
@@ -1613,9 +1627,16 @@ fn draw_manga_detail(
         }
         let tc = if ch.read { Rgba::hex(DIM) } else { Rgba::hex(WHITE) };
         let nx = if ch.read { ch_x + 16.0 * d } else { ch_x + 28.0 * d };
-        r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, 14.0 * d, st.width - nx - 16.0 * d, tc, Weight::Bold);
+        let text_max_w = (st.width - nx - 64.0 * d).max(60.0);
+        r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, 14.0 * d, text_max_w, tc, Weight::Bold);
         let mut sub = String::new();
+        if !ch.downloaded_path.is_empty() {
+            sub.push_str("Downloaded");
+        }
         if !ch.scanlator.is_empty() {
+            if !sub.is_empty() {
+                sub.push_str("  ·  ");
+            }
             sub.push_str(&ch.scanlator);
         }
         if ch.last_page_read > 0 && !ch.read {
@@ -1625,7 +1646,26 @@ fn draw_manga_detail(
             sub.push_str(&format!("Page {}", ch.last_page_read + 1));
         }
         if !sub.is_empty() {
-            r.text(gl, batch, &sub, nx, cy + 47.0 * d, 11.5 * d, st.width - nx - 16.0 * d, Rgba::hex(SUB), Weight::Regular);
+            let sub_col = if !ch.downloaded_path.is_empty() { Rgba::hex(GREEN) } else { Rgba::hex(SUB) };
+            r.text(gl, batch, &sub, nx, cy + 47.0 * d, 11.5 * d, text_max_w, sub_col, Weight::Regular);
+        }
+
+        let btn_cx = st.width - 30.0 * d;
+        let btn_cy = cy + ch_h * 0.5;
+        if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
+            let pct_lbl = if total > 0 { format!("{done}/{total}") } else { "...".to_string() };
+            batch.rect(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.20), 4.0 * d);
+            batch.outline(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
+            let plw = r.measure(&pct_lbl, 10.0 * d, 40.0 * d, Weight::Bold);
+            r.text(gl, batch, &pct_lbl, st.width - 54.0 * d + (44.0 * d - plw) * 0.5, cy + 33.0 * d, 10.0 * d, 40.0 * d, Rgba::hex(HOLO), Weight::Bold);
+            if total > 0 {
+                let frac = (done as f32 / total as f32).clamp(0.05, 1.0);
+                batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - 3.0 * d, (ch_w - 32.0 * d) * frac, 2.5 * d), Rgba::hex(HOLO), 0.0);
+            }
+        } else if !ch.downloaded_path.is_empty() {
+            draw_check_circle_icon(batch, btn_cx, btn_cy, d, Rgba::hex(GREEN));
+        } else {
+            draw_menu_icon(batch, btn_cx, btn_cy, d, MenuIcon::Download, Rgba::hex(SUB));
         }
     }
 
@@ -1917,6 +1957,7 @@ fn draw_settings_sub(
             ),
             ("Clear cover cache", "Free disk & GPU thumbnail cache".into(), RowKind::Action("CLEAR")),
             ("Clear reading history", format!("{} history entries", st.history.len()), RowKind::Action("CLEAR")),
+            ("Clear downloaded chapters", format!("{} manga with offline downloads", st.downloaded_manga_ids.len()), RowKind::Action("CLEAR")),
         ],
         SettingsSection::About => vec![
             ("Holo Manga (manga-reader-rs)", "v0.1.0 · Pure Rust GPU UI + Mihon 1.6 Extension Host".into(), RowKind::Action("")),

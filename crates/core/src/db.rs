@@ -508,6 +508,26 @@ impl MangaDb {
         Ok(())
     }
 
+    pub fn list_downloaded_manga_ids(&self) -> std::collections::HashSet<i64> {
+        let mut out = std::collections::HashSet::new();
+        if let Ok(mut stmt) = self
+            .conn
+            .prepare("SELECT DISTINCT manga_id FROM chapters WHERE downloaded_path != ''")
+        {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
+                for id in rows.flatten() {
+                    out.insert(id);
+                }
+            }
+        }
+        out
+    }
+
+    pub fn clear_all_downloaded_paths(&self) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE chapters SET downloaded_path = '' WHERE downloaded_path != ''", [])?;
+        Ok(())
+    }
+
     pub fn list_history(&self, limit: usize) -> rusqlite::Result<Vec<HistoryEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,

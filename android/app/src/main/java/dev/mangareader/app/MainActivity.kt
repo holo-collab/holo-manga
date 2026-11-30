@@ -67,6 +67,7 @@ class MainActivity : Activity() {
     private val pagePool = Executors.newFixedThreadPool(4)
     private val updatePool = Executors.newFixedThreadPool(6)
     private val searchPool = Executors.newFixedThreadPool(6)
+    private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var inlineSearch: EditText
@@ -244,6 +245,7 @@ class MainActivity : Activity() {
         pagePool.shutdownNow()
         updatePool.shutdownNow()
         searchPool.shutdownNow()
+        downloadPool.shutdownNow()
         super.onDestroy()
     }
 
@@ -713,6 +715,19 @@ class MainActivity : Activity() {
         ioPool.execute { extHost.clearCoverCache() }
     }
 
+    fun onDownloadChapter(sourceId: Long, mangaId: Long, chapterId: Long, chapterUrl: String, chapterName: String) {
+        downloadPool.execute {
+            val (localDir, err) = extHost.downloadChapter(sourceId, mangaId, chapterId, chapterUrl) { done, total ->
+                nativeChapterDownloadProgress(chapterId, done, total)
+            }
+            nativeChapterDownloadDone(chapterId, localDir, err)
+        }
+    }
+
+    fun onClearAllDownloads() {
+        ioPool.execute { extHost.clearAllDownloads() }
+    }
+
     fun onSetKeepScreenOn(on: Boolean) {
         main.post {
             if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -749,5 +764,7 @@ class MainActivity : Activity() {
     private external fun nativeRestoreBackup(path: String)
     private external fun nativeCreateBackup(path: String)
     private external fun nativeLocalDirPicked(path: String)
+    private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
+    private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)
     private external fun nativeToast(msg: String)
 }

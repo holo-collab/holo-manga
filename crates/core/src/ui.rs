@@ -172,6 +172,22 @@ pub enum AppCmd {
         source_id: i64,
         chapter_url: String,
     },
+    LoadDownloadedPages {
+        source_id: i64,
+        chapter_url: String,
+        downloaded_path: String,
+    },
+    DownloadChapter {
+        source_id: i64,
+        manga_id: i64,
+        chapter_id: i64,
+        chapter_url: String,
+        chapter_name: String,
+    },
+    DeleteDownloadedChapter {
+        downloaded_path: String,
+    },
+    ClearAllDownloads,
     FetchPageImage {
         source_id: i64,
         page_key: String,
@@ -369,8 +385,12 @@ pub struct AppState {
     // Active Reader state
     pub reader: Option<ReaderState>,
 
-    // Cover fetch dedupe
+    // Cover fetch dedupe & chapter downloads
     pub requested_covers: HashSet<String>,
+    /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
+    pub downloading_chapters: HashMap<i64, (i32, i32)>,
+    /// Manga IDs that currently have at least one downloaded chapter on disk
+    pub downloaded_manga_ids: HashSet<i64>,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -448,6 +468,8 @@ impl AppState {
             detail_error: None,
             reader: None,
             requested_covers: HashSet::new(),
+            downloading_chapters: HashMap::new(),
+            downloaded_manga_ids: HashSet::new(),
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
@@ -469,6 +491,7 @@ impl AppState {
         self.history = db.list_history(120).unwrap_or_default();
         self.repos = db.list_repos().unwrap_or_default();
         self.backup_source_names = db.list_source_names();
+        self.downloaded_manga_ids = db.list_downloaded_manga_ids();
     }
 
     pub fn source_display_name(&self, source_id: i64) -> String {
@@ -504,6 +527,7 @@ impl AppState {
             .filter(|m| !self.library_filter.unread_only || m.unread_count > 0)
             .filter(|m| !self.library_filter.started_only || m.has_started)
             .filter(|m| !self.library_filter.completed_only || m.status == 2 || m.status == 4)
+            .filter(|m| !self.settings.downloaded_only || self.downloaded_manga_ids.contains(&m.id))
             .cloned()
             .collect();
 
@@ -1355,6 +1379,7 @@ impl AppState {
         let start_page = ch.last_page_read.max(0) as usize;
         let source_id = manga.source_id;
         let ch_url = ch.url.clone();
+        let dl_path = ch.downloaded_path.clone();
         self.reader = Some(ReaderState {
             manga,
             chapters,
@@ -1380,7 +1405,130 @@ impl AppState {
         if self.settings.keep_screen_on {
             self.cmds.push(AppCmd::SetKeepScreenOn(true));
         }
-        self.cmds.push(AppCmd::FetchPageList { source_id, chapter_url: ch_url });
+        if !dl_path.is_empty() && std::path::Path::new(&dl_path).is_dir() {
+            self.cmds.push(AppCmd::LoadDownloadedPages {
+                source_id,
+                chapter_url: ch_url,
+                downloaded_path: dl_path,
+            });
+        } else {
+            self.cmds.push(AppCmd::FetchPageList { source_id, chapter_url: ch_url });
+        }
+    }
+
+    pub fn queue_chapter_download(&mut self, ch: &ChapterItem) {
+        if ch.id <= 0 || !ch.downloaded_path.is_empty() || self.downloading_chapters.contains_key(&ch.id) {
+            return;
+        }
+        let Some(m) = self.detail_manga.as_ref() else { return };
+        if m.source_id == LOCAL_SOURCE_ID {
+            self.toast("Local chapters are already on device");
+            return;
+        }
+        if !self.sources.iter().any(|s| s.id == m.source_id) {
+            self.toast("Extension not installed");
+            return;
+        }
+        self.downloading_chapters.insert(ch.id, (0, 0));
+        self.cmds.push(AppCmd::DownloadChapter {
+            source_id: m.source_id,
+            manga_id: m.id,
+            chapter_id: ch.id,
+            chapter_url: ch.url.clone(),
+            chapter_name: ch.name.clone(),
+        });
+        self.toast(format!("Downloading {}...", ch.name));
+    }
+
+    pub fn queue_batch_download_unread(&mut self) {
+        let Some(m) = self.detail_manga.as_ref() else { return };
+        if m.source_id == LOCAL_SOURCE_ID {
+            self.toast("Local chapters are already on device");
+            return;
+        }
+        if !self.sources.iter().any(|s| s.id == m.source_id) {
+            self.toast("Extension not installed");
+            return;
+        }
+        let source_id = m.source_id;
+        let manga_id = m.id;
+        let targets: Vec<ChapterItem> = self
+            .deduped_detail_chapters()
+            .into_iter()
+            .rev()
+            .filter(|c| c.id > 0 && !c.read && c.downloaded_path.is_empty() && !self.downloading_chapters.contains_key(&c.id))
+            .take(5)
+            .collect();
+        if targets.is_empty() {
+            self.toast("No unread chapters left to download");
+            return;
+        }
+        let n = targets.len();
+        for ch in targets {
+            self.downloading_chapters.insert(ch.id, (0, 0));
+            self.cmds.push(AppCmd::DownloadChapter {
+                source_id,
+                manga_id,
+                chapter_id: ch.id,
+                chapter_url: ch.url,
+                chapter_name: ch.name,
+            });
+        }
+        self.toast(format!("Downloading {n} unread chapters..."));
+    }
+
+    pub fn delete_chapter_download(&mut self, ch: &ChapterItem, db: &MangaDb) {
+        if ch.downloaded_path.is_empty() {
+            return;
+        }
+        self.cmds.push(AppCmd::DeleteDownloadedChapter {
+            downloaded_path: ch.downloaded_path.clone(),
+        });
+        let _ = db.set_chapter_downloaded(ch.id, "");
+        for dc in &mut self.detail_chapters {
+            if dc.id == ch.id {
+                dc.downloaded_path.clear();
+            }
+        }
+        if let Some(r) = self.reader.as_mut() {
+            for rc in &mut r.chapters {
+                if rc.id == ch.id {
+                    rc.downloaded_path.clear();
+                }
+            }
+        }
+        self.downloaded_manga_ids = db.list_downloaded_manga_ids();
+        self.toast(format!("Deleted download: {}", ch.name));
+    }
+
+    pub fn on_chapter_download_progress(&mut self, chapter_id: i64, done: i32, total: i32) {
+        self.downloading_chapters.insert(chapter_id, (done, total));
+    }
+
+    pub fn on_chapter_download_done(&mut self, chapter_id: i64, local_dir: String, error: Option<String>, db: &MangaDb) {
+        self.downloading_chapters.remove(&chapter_id);
+        if let Some(err) = error {
+            self.toast(format!("Download failed: {err}"));
+            return;
+        }
+        let _ = db.set_chapter_downloaded(chapter_id, &local_dir);
+        self.downloaded_manga_ids = db.list_downloaded_manga_ids();
+        for dc in &mut self.detail_chapters {
+            if dc.id == chapter_id {
+                dc.downloaded_path = local_dir.clone();
+            }
+        }
+        if let Some(m) = self.detail_manga.as_ref() {
+            self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
+        }
+        if let Some(r) = self.reader.as_mut() {
+            for rc in &mut r.chapters {
+                if rc.id == chapter_id {
+                    rc.downloaded_path = local_dir.clone();
+                }
+            }
+        }
+        self.toast("Chapter downloaded for offline reading");
     }
 
     pub fn on_page_list_loaded(
@@ -1509,7 +1657,7 @@ impl AppState {
     }
 
     pub fn reader_switch_chapter_at(&mut self, delta_idx: isize, open_at_end: bool, now_ms: i64, db: &MangaDb) {
-        let (source_id, next_url, next_name) = {
+        let (source_id, next_url, next_name, dl_path) = {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
@@ -1531,11 +1679,19 @@ impl AppState {
             r.loading_pages = true;
             r.error = None;
             let ch = &r.chapters[r.chapter_idx];
-            (r.manga.source_id, ch.url.clone(), ch.name.clone())
+            (r.manga.source_id, ch.url.clone(), ch.name.clone(), ch.downloaded_path.clone())
         };
         self.toast(next_name);
         self.save_reader_progress(now_ms, db);
-        self.cmds.push(AppCmd::FetchPageList { source_id, chapter_url: next_url });
+        if !dl_path.is_empty() && std::path::Path::new(&dl_path).is_dir() {
+            self.cmds.push(AppCmd::LoadDownloadedPages {
+                source_id,
+                chapter_url: next_url,
+                downloaded_path: dl_path,
+            });
+        } else {
+            self.cmds.push(AppCmd::FetchPageList { source_id, chapter_url: next_url });
+        }
     }
 
     pub fn reader_cycle_mode(&mut self, db: &MangaDb) {
@@ -1991,20 +2147,8 @@ impl AppState {
                     }
                 }
                 Screen::MangaDetail => {
-                    if x > self.width - 80.0 * d {
-                        if let Some(m) = self.detail_manga.as_ref() {
-                            if let Some(src) = self.sources.iter().find(|s| s.id == m.source_id) {
-                                let full_url = if m.url.starts_with("http") {
-                                    m.url.clone()
-                                } else {
-                                    format!("{}{}", src.base_url.trim_end_matches('/'), m.url)
-                                };
-                                self.cmds.push(AppCmd::OpenWebView {
-                                    url: full_url,
-                                    title: m.title.clone(),
-                                });
-                            }
-                        }
+                    if x > self.width - 88.0 * d {
+                        self.queue_batch_download_unread();
                     }
                 }
                 Screen::Extensions => {
@@ -2383,6 +2527,15 @@ impl AppState {
                             self.history.clear();
                             self.toast("Reading history cleared");
                         }
+                        5 => {
+                            let _ = db.clear_all_downloaded_paths();
+                            self.downloaded_manga_ids.clear();
+                            for dc in &mut self.detail_chapters {
+                                dc.downloaded_path.clear();
+                            }
+                            self.cmds.push(AppCmd::ClearAllDownloads);
+                            self.toast("Downloaded chapters cleared");
+                        }
                         _ => {}
                     },
                     SettingsSection::About => {}
@@ -2655,11 +2808,25 @@ impl AppState {
                 if list_y >= 0.0 {
                     let row = (list_y / ch_h) as usize;
                     let visible = self.visible_detail_chapters();
-                    if let Some(target_ch) = visible.get(row) {
-                        let reader_chs = self.deduped_detail_chapters();
-                        if let Some(actual_idx) = reader_chs.iter().position(|c| c.id == target_ch.id && c.url == target_ch.url) {
-                            if let Some(m) = self.detail_manga.clone() {
-                                self.open_reader(m, reader_chs, actual_idx);
+                    if let Some(target_ch) = visible.get(row).cloned() {
+                        if x > self.width - 58.0 * d {
+                            if !target_ch.downloaded_path.is_empty() {
+                                self.delete_chapter_download(&target_ch, db);
+                            } else if let Some(&(done, total)) = self.downloading_chapters.get(&target_ch.id) {
+                                if total > 0 {
+                                    self.toast(format!("Downloading {} ({done}/{total})...", target_ch.name));
+                                } else {
+                                    self.toast(format!("Downloading {}...", target_ch.name));
+                                }
+                            } else {
+                                self.queue_chapter_download(&target_ch);
+                            }
+                        } else {
+                            let reader_chs = self.deduped_detail_chapters();
+                            if let Some(actual_idx) = reader_chs.iter().position(|c| c.id == target_ch.id && c.url == target_ch.url) {
+                                if let Some(m) = self.detail_manga.clone() {
+                                    self.open_reader(m, reader_chs, actual_idx);
+                                }
                             }
                         }
                     }
@@ -3171,6 +3338,57 @@ mod tests {
         assert_eq!(vol_dedup.len(), 2);
         assert_eq!(vol_dedup[0].name.contains("106"), true);
         assert_eq!(vol_dedup[1].name.contains("105"), true);
+    }
+
+    #[test]
+    fn downloaded_chapters_filter_library_and_open_offline() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let m1 = db
+            .upsert_manga(&MangaItem {
+                source_id: 99,
+                url: "/dl-manga".into(),
+                title: "Downloaded Title".into(),
+                in_library: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let m2 = db
+            .upsert_manga(&MangaItem {
+                source_id: 99,
+                url: "/online-manga".into(),
+                title: "Online Only".into(),
+                in_library: true,
+                ..Default::default()
+            })
+            .unwrap();
+        db.sync_chapters(
+            m1.id,
+            &[ChapterItem { url: "/c1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }],
+            100,
+        )
+        .unwrap();
+        let ch = db.list_chapters(m1.id).unwrap().pop().unwrap();
+        let tmp_dir = std::env::temp_dir().join(format!("holo_dl_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        db.set_chapter_downloaded(ch.id, tmp_dir.to_str().unwrap()).unwrap();
+
+        let mut st = AppState::new(3.0);
+        st.load_from_db(&db);
+        assert!(st.downloaded_manga_ids.contains(&m1.id));
+        assert!(!st.downloaded_manga_ids.contains(&m2.id));
+
+        st.settings.downloaded_only = true;
+        let vis = st.visible_library();
+        assert_eq!(vis.len(), 1);
+        assert_eq!(vis[0].id, m1.id);
+
+        let chs = db.list_chapters(m1.id).unwrap();
+        st.open_reader(m1, chs, 0);
+        assert!(st.cmds.iter().any(|c| matches!(
+            c,
+            AppCmd::LoadDownloadedPages { downloaded_path, .. } if downloaded_path == tmp_dir.to_str().unwrap()
+        )));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
 

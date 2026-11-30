@@ -92,6 +92,16 @@ enum Msg {
     RestoreBackup(String),
     CreateBackup(String),
     LocalDirPicked(String),
+    ChapterDownloadProgress {
+        chapter_id: i64,
+        done: i32,
+        total: i32,
+    },
+    ChapterDownloadDone {
+        chapter_id: i64,
+        local_dir: String,
+        error: String,
+    },
     Toast(String),
 }
 
@@ -392,6 +402,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
+                Msg::ChapterDownloadProgress { chapter_id, done, total } => {
+                    state.on_chapter_download_progress(chapter_id, done, total);
+                    dirty = true;
+                }
+                Msg::ChapterDownloadDone { chapter_id, local_dir, error } => {
+                    if let Some(d) = db.as_ref() {
+                        let err = (!error.is_empty()).then_some(error);
+                        state.on_chapter_download_done(chapter_id, local_dir, err, d);
+                        dirty = true;
+                    }
+                }
                 Msg::Toast(msg) => {
                     state.toast(msg);
                     dirty = true;
@@ -503,7 +524,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             true
         }
         AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
-            if *source_id == LOCAL_SOURCE_ID =>
+            if *source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") =>
         {
             let key = page_key.clone();
             let idx = *page_index;
@@ -512,6 +533,29 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
                 if let Ok((w, h, rgba)) = local::decode_local_image(&uri, 2400) {
                     send(Msg::PageImageLoaded { page_key: key, page_index: idx, w, h, rgba });
                 }
+            });
+            true
+        }
+        AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path } => {
+            let sid = *source_id;
+            let url = chapter_url.clone();
+            let dl = downloaded_path.clone();
+            thread::spawn(move || {
+                let pages = local::list_local_pages(Path::new(&dl));
+                let json = serde_json::to_string(&pages).unwrap_or_else(|_| "[]".into());
+                send(Msg::PageListLoaded {
+                    source_id: sid,
+                    chapter_url: url,
+                    pages_json: json,
+                    error: String::new(),
+                });
+            });
+            true
+        }
+        AppCmd::DeleteDownloadedChapter { downloaded_path } => {
+            let dl = downloaded_path.clone();
+            thread::spawn(move || {
+                let _ = std::fs::remove_dir_all(Path::new(&dl));
             });
             true
         }
@@ -630,6 +674,26 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     jni_sig!("(JLjava/lang/String;)V"),
                     &[JValue::Long(source_id), JValue::Object(&ju)],
                 )?;
+            }
+            AppCmd::LoadDownloadedPages { .. } | AppCmd::DeleteDownloadedChapter { .. } => {}
+            AppCmd::DownloadChapter { source_id, manga_id, chapter_id, chapter_url, chapter_name } => {
+                let ju = env.new_string(&chapter_url)?;
+                let jn = env.new_string(&chapter_name)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onDownloadChapter"),
+                    jni_sig!("(JJJLjava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Long(source_id),
+                        JValue::Long(manga_id),
+                        JValue::Long(chapter_id),
+                        JValue::Object(&ju),
+                        JValue::Object(&jn),
+                    ],
+                )?;
+            }
+            AppCmd::ClearAllDownloads => {
+                env.call_method(obj, jni_str!("onClearAllDownloads"), jni_sig!("()V"), &[])?;
             }
             AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
                 let jk = env.new_string(&page_key)?;
@@ -1119,6 +1183,35 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCreateBackup(
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::CreateBackup(jstr(env, &path)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeChapterDownloadProgress(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    chapter_id: jlong,
+    done: jint,
+    total: jint,
+) {
+    send(Msg::ChapterDownloadProgress { chapter_id, done, total });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeChapterDownloadDone(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    chapter_id: jlong,
+    local_dir: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::ChapterDownloadDone {
+            chapter_id,
+            local_dir: jstr(env, &local_dir),
+            error: jstr(env, &error),
+        });
         Ok(())
     });
 }

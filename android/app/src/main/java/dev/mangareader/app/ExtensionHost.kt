@@ -343,6 +343,111 @@ class ExtensionHost(private val context: Context) {
 
     private fun coverCacheDir(): File = File(context.cacheDir, "covers").apply { mkdirs() }
 
+    private fun downloadsRootDir(): File = File(context.filesDir, "downloads").apply { mkdirs() }
+
+    fun clearAllDownloads() {
+        downloadsRootDir().deleteRecursively()
+    }
+
+    /**
+     * Downloads every page of a chapter through the extension's own HttpSource client into
+     * `filesDir/downloads/s{sourceId}/m{mangaId}/c{chapterId}/0000.{jpg,png,webp}` atomically.
+     */
+    fun downloadChapter(
+        sourceId: Long,
+        mangaId: Long,
+        chapterId: Long,
+        chapterUrl: String,
+        onProgress: (Int, Int) -> Unit,
+    ): Pair<String, String> {
+        val loaded = sources[sourceId] ?: return Pair("", "Source not found")
+        val http = loaded.source as? HttpSource
+        val finalDir = File(downloadsRootDir(), "s$sourceId/m$mangaId/c$chapterId")
+        val parent = finalDir.parentFile ?: downloadsRootDir()
+        parent.mkdirs()
+        val partDir = File(parent, "c${chapterId}.part")
+        return try {
+            partDir.deleteRecursively()
+            partDir.mkdirs()
+
+            val req = SChapter.create().apply {
+                url = chapterUrl
+                name = ""
+            }
+            val pages = kotlinx.coroutines.runBlocking { loaded.source.getPageList(req) }
+            if (pages.isEmpty()) {
+                partDir.deleteRecursively()
+                return Pair("", "No pages returned")
+            }
+            onProgress(0, pages.size)
+
+            for ((idx, page) in pages.withIndex()) {
+                val p = Page(idx, page.url, page.imageUrl)
+                val rawBytes = withSourcePagePermit(sourceId) {
+                    if (p.imageUrl.isNullOrEmpty() && http != null) {
+                        p.imageUrl = kotlinx.coroutines.runBlocking { http.getImageUrl(p) }
+                    }
+                    val finalUrl = p.imageUrl ?: throw RuntimeException("Missing image URL for page ${idx + 1}")
+                    if (http != null) {
+                        kotlinx.coroutines.runBlocking { http.getImage(p) }.use { resp ->
+                            if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                            resp.body.bytes()
+                        }
+                    } else {
+                        val imgReq = Request.Builder().url(finalUrl).build()
+                        network.client.newCall(imgReq).execute().use { resp ->
+                            if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                            resp.body.bytes()
+                        }
+                    }
+                }
+
+                val ext = detectImageExt(rawBytes)
+                val (outBytes, outExt) = if (ext != null) {
+                    rawBytes to ext
+                } else {
+                    val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size)
+                        ?: throw RuntimeException("Unsupported image on page ${idx + 1}")
+                    val baos = java.io.ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, baos)
+                    bmp.recycle()
+                    baos.toByteArray() to "jpg"
+                }
+
+                val outFile = File(partDir, String.format(java.util.Locale.US, "%04d.%s", idx, outExt))
+                outFile.writeBytes(outBytes)
+                onProgress(idx + 1, pages.size)
+            }
+
+            if (finalDir.exists()) finalDir.deleteRecursively()
+            if (!partDir.renameTo(finalDir)) {
+                partDir.copyRecursively(finalDir, overwrite = true)
+                partDir.deleteRecursively()
+            }
+            Pair(finalDir.absolutePath, "")
+        } catch (t: Throwable) {
+            partDir.deleteRecursively()
+            Log.e(TAG, "downloadChapter($sourceId, ch=$chapterId) failed", t)
+            Pair("", friendlyError(t))
+        }
+    }
+
+    private fun detectImageExt(bytes: ByteArray): String? {
+        if (bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()) {
+            return "jpg"
+        }
+        if (bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte()) {
+            return "png"
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 0x52.toByte() && bytes[1] == 0x49.toByte() && bytes[2] == 0x46.toByte() && bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() && bytes[9] == 0x45.toByte() && bytes[10] == 0x42.toByte() && bytes[11] == 0x50.toByte()
+        ) {
+            return "webp"
+        }
+        return null
+    }
+
     fun clearCoverCache() {
         coverCacheDir().listFiles()?.forEach { it.delete() }
     }
