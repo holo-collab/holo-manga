@@ -1632,24 +1632,37 @@ fn draw_manga_detail(
     // Draw Chapters Header bar (pinned at top of right pane on unfolded Fold!)
     batch.rect(Rect::new(ch_x, ch_hdr_screen_y, ch_w, 48.0 * d), Rgba::hex(BG), 0.0);
     batch.rect(Rect::new(ch_x, ch_hdr_screen_y + 47.0 * d, ch_w, d), Rgba::hex(DIV), 0.0);
+    let dedup_count = if st.settings.dedup_chapters {
+        st.deduped_detail_chapters().len()
+    } else {
+        st.detail_chapters.len()
+    };
     let sec_title = if st.detail_loading && st.detail_chapters.is_empty() {
         "Loading chapters...".to_string()
     } else if st.detail_unread_only {
         format!("{} unread", visible_chs.len())
     } else {
-        format!("{} chapters", st.detail_chapters.len())
+        format!("{dedup_count} chapters")
     };
-    r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, 14.5 * d, ch_w - 170.0 * d, Rgba::hex(WHITE), Weight::Bold);
+    r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, 14.5 * d, (ch_w - 220.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
+
+    let dedup_col = if st.settings.dedup_chapters { HOLO } else { SUB };
+    let dx = st.width - 198.0 * d;
+    batch.rect(Rect::new(dx, ch_hdr_screen_y + 11.0 * d, 54.0 * d, 26.0 * d), Rgba::hex(dedup_col).with_alpha(if st.settings.dedup_chapters { 0.22 } else { 0.10 }), 3.0 * d);
+    let dlw = r.measure("DEDUP", 10.0 * d, 50.0 * d, Weight::Bold);
+    r.text(gl, batch, "DEDUP", dx + (54.0 * d - dlw) * 0.5, ch_hdr_screen_y + 28.0 * d, 10.0 * d, 50.0 * d, Rgba::hex(dedup_col), Weight::Bold);
 
     let filt_col = if st.detail_unread_only { HOLO } else { SUB };
-    batch.rect(Rect::new(st.width - 150.0 * d, ch_hdr_screen_y + 11.0 * d, 62.0 * d, 26.0 * d), Rgba::hex(filt_col).with_alpha(if st.detail_unread_only { 0.22 } else { 0.10 }), 3.0 * d);
-    let flw = r.measure("UNREAD", 10.5 * d, 58.0 * d, Weight::Bold);
-    r.text(gl, batch, "UNREAD", st.width - 150.0 * d + (62.0 * d - flw) * 0.5, ch_hdr_screen_y + 28.0 * d, 10.5 * d, 58.0 * d, Rgba::hex(filt_col), Weight::Bold);
+    let fx = st.width - 138.0 * d;
+    batch.rect(Rect::new(fx, ch_hdr_screen_y + 11.0 * d, 58.0 * d, 26.0 * d), Rgba::hex(filt_col).with_alpha(if st.detail_unread_only { 0.22 } else { 0.10 }), 3.0 * d);
+    let flw = r.measure("UNREAD", 10.0 * d, 54.0 * d, Weight::Bold);
+    r.text(gl, batch, "UNREAD", fx + (58.0 * d - flw) * 0.5, ch_hdr_screen_y + 28.0 * d, 10.0 * d, 54.0 * d, Rgba::hex(filt_col), Weight::Bold);
 
     let sort_lbl = if st.detail_chapters_asc { "OLDEST" } else { "NEWEST" };
-    batch.rect(Rect::new(st.width - 80.0 * d, ch_hdr_screen_y + 11.0 * d, 64.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.16), 3.0 * d);
-    let slw = r.measure(sort_lbl, 10.5 * d, 60.0 * d, Weight::Bold);
-    r.text(gl, batch, sort_lbl, st.width - 80.0 * d + (64.0 * d - slw) * 0.5, ch_hdr_screen_y + 28.0 * d, 10.5 * d, 60.0 * d, Rgba::hex(HOLO), Weight::Bold);
+    let sx = st.width - 74.0 * d;
+    batch.rect(Rect::new(sx, ch_hdr_screen_y + 11.0 * d, 60.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.16), 3.0 * d);
+    let slw = r.measure(sort_lbl, 10.0 * d, 56.0 * d, Weight::Bold);
+    r.text(gl, batch, sort_lbl, sx + (60.0 * d - slw) * 0.5, ch_hdr_screen_y + 28.0 * d, 10.0 * d, 56.0 * d, Rgba::hex(HOLO), Weight::Bold);
 
     // Floating Dark Holo RESUME / START Action Button
     if !st.detail_chapters.is_empty() {

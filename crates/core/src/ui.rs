@@ -898,12 +898,18 @@ impl AppState {
         (self.width * 0.42).clamp(320.0 * self.density, 440.0 * self.density)
     }
 
+    pub fn deduped_detail_chapters(&self) -> Vec<ChapterItem> {
+        if !self.settings.dedup_chapters {
+            return self.detail_chapters.clone();
+        }
+        deduplicate_chapters(&self.detail_chapters)
+    }
+
     pub fn visible_detail_chapters(&self) -> Vec<ChapterItem> {
-        let mut list: Vec<ChapterItem> = self
-            .detail_chapters
-            .iter()
+        let base = self.deduped_detail_chapters();
+        let mut list: Vec<ChapterItem> = base
+            .into_iter()
             .filter(|c| !self.detail_unread_only || !c.read)
-            .cloned()
             .collect();
         if self.detail_chapters_asc {
             list.reverse();
@@ -2503,12 +2509,8 @@ impl AppState {
                     && y <= fab_y + fab_h
                 {
                     if let Some(m) = self.detail_manga.clone() {
-                        let target = self
-                            .detail_chapters
-                            .iter()
-                            .rposition(|c| !c.read)
-                            .unwrap_or(0);
-                        let chs = self.detail_chapters.clone();
+                        let chs = self.deduped_detail_chapters();
+                        let target = chs.iter().rposition(|c| !c.read).unwrap_or(0);
                         self.open_reader(m, chs, target);
                     }
                     return;
@@ -2619,11 +2621,27 @@ impl AppState {
                 };
 
                 if ch_rel_y >= ch_hdr_top && ch_rel_y < ch_top {
-                    if x > self.width - 82.0 * d {
+                    if x > self.width - 78.0 * d {
                         self.detail_chapters_asc = !self.detail_chapters_asc;
-                    } else if x > self.width - 156.0 * d {
+                    } else if x > self.width - 142.0 * d {
                         self.detail_unread_only = !self.detail_unread_only;
                         self.scroll_y = 0.0;
+                    } else if x > self.width - 204.0 * d {
+                        self.settings.dedup_chapters = !self.settings.dedup_chapters;
+                        let _ = db.save_settings(&self.settings);
+                        self.scroll_y = 0.0;
+                        if self.settings.dedup_chapters {
+                            let raw = self.detail_chapters.len();
+                            let deduped = self.deduped_detail_chapters().len();
+                            let hidden = raw.saturating_sub(deduped);
+                            if hidden > 0 {
+                                self.toast(format!("Deduplicated: {raw} -> {deduped} chapters (hid {hidden})"));
+                            } else {
+                                self.toast("Deduplicate on (no duplicate chapters)");
+                            }
+                        } else {
+                            self.toast(format!("Showing all {} chapters", self.detail_chapters.len()));
+                        }
                     }
                     return;
                 }
@@ -2638,10 +2656,10 @@ impl AppState {
                     let row = (list_y / ch_h) as usize;
                     let visible = self.visible_detail_chapters();
                     if let Some(target_ch) = visible.get(row) {
-                        if let Some(actual_idx) = self.detail_chapters.iter().position(|c| c.id == target_ch.id && c.url == target_ch.url) {
+                        let reader_chs = self.deduped_detail_chapters();
+                        if let Some(actual_idx) = reader_chs.iter().position(|c| c.id == target_ch.id && c.url == target_ch.url) {
                             if let Some(m) = self.detail_manga.clone() {
-                                let chs = self.detail_chapters.clone();
-                                self.open_reader(m, chs, actual_idx);
+                                self.open_reader(m, reader_chs, actual_idx);
                             }
                         }
                     }
@@ -3091,4 +3109,147 @@ mod tests {
         assert_eq!(lib.len(), 1);
         assert_eq!(lib[0].source_id, 2);
     }
+
+    #[test]
+    fn deduplicate_chapters_collapses_scanlators_and_preserves_progress() {
+        let chs = vec![
+            ChapterItem {
+                id: 1,
+                url: "/c2-a".into(),
+                name: "Ch. 2".into(),
+                scanlator: "Group A".into(),
+                chapter_number: 2.0,
+                date_upload: 100,
+                read: false,
+                ..Default::default()
+            },
+            ChapterItem {
+                id: 2,
+                url: "/c2-b".into(),
+                name: "Chapter 2".into(),
+                scanlator: "Group B".into(),
+                chapter_number: 2.0,
+                date_upload: 200,
+                read: true,
+                last_page_read: 18,
+                ..Default::default()
+            },
+            ChapterItem {
+                id: 3,
+                url: "/c1-a".into(),
+                name: "Ch. 1".into(),
+                scanlator: "Group A".into(),
+                chapter_number: 1.0,
+                date_upload: 50,
+                read: false,
+                ..Default::default()
+            },
+            ChapterItem {
+                id: 4,
+                url: "/c1-b".into(),
+                name: "Ch. 1".into(),
+                scanlator: "Group B".into(),
+                chapter_number: 1.0,
+                date_upload: 90,
+                read: false,
+                ..Default::default()
+            },
+        ];
+        let deduped = deduplicate_chapters(&chs);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].id, 2);
+        assert!(deduped[0].read);
+        assert_eq!(deduped[1].id, 4);
+
+        // Ensure "Vol.12 Ch.106" vs "Vol.12 Ch.105" with chapter_number = -1.0 parses Ch.106/105 (NOT Vol.12!)
+        let vol_chs = vec![
+            ChapterItem { id: 10, url: "/106a".into(), name: "Vol.12 Ch.106".into(), scanlator: "Group A".into(), chapter_number: -1.0, ..Default::default() },
+            ChapterItem { id: 11, url: "/106b".into(), name: "Vol.12 Ch.106 - Finale".into(), scanlator: "Group B".into(), chapter_number: -1.0, ..Default::default() },
+            ChapterItem { id: 12, url: "/105a".into(), name: "Vol.12 Ch.105".into(), scanlator: "Group A".into(), chapter_number: -1.0, ..Default::default() },
+        ];
+        let vol_dedup = deduplicate_chapters(&vol_chs);
+        assert_eq!(vol_dedup.len(), 2);
+        assert_eq!(vol_dedup[0].name.contains("106"), true);
+        assert_eq!(vol_dedup[1].name.contains("105"), true);
+    }
+}
+
+fn parse_leading_number(s: &str) -> Option<f32> {
+    let trimmed = s.trim_start_matches(|c: char| !c.is_ascii_digit());
+    let end = trimmed
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(trimmed.len());
+    let tok = trimmed[..end].trim_end_matches('.');
+    if tok.is_empty() {
+        return None;
+    }
+    tok.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
+fn chapter_dedup_key(ch: &ChapterItem) -> Option<i64> {
+    if ch.chapter_number >= 0.0 && ch.chapter_number.is_finite() {
+        return Some((ch.chapter_number * 100.0).round() as i64);
+    }
+    let lower = ch.name.to_ascii_lowercase();
+    // Prefer explicit chapter markers so "Vol.12 Ch.106" extracts 106 (never 12!)
+    for marker in ["chapter", "ch.", "ch ", "episode", "ep.", "ep ", "#"] {
+        if let Some(pos) = lower.find(marker) {
+            let after = &lower[pos + marker.len()..];
+            if let Some(v) = parse_leading_number(after) {
+                return Some((v * 100.0).round() as i64);
+            }
+        }
+    }
+    // Fallback: skip any "vol.N" / "volume N" prefix before extracting a bare number
+    let mut scan = lower.as_str();
+    for vmark in ["volume", "vol.", "vol "] {
+        if let Some(pos) = scan.find(vmark) {
+            let after = scan[pos + vmark.len()..].trim_start();
+            let skip = after
+                .find(|c: char| !c.is_ascii_digit() && c != '.')
+                .unwrap_or(after.len());
+            scan = &after[skip..];
+            break;
+        }
+    }
+    parse_leading_number(scan).map(|v| (v * 100.0).round() as i64)
+}
+
+/// Collapses duplicate chapters uploaded by multiple scanlation groups into a single chapter per
+/// chapter number, preserving original chapter order and preferring read/in-progress or newest releases.
+pub fn deduplicate_chapters(chapters: &[ChapterItem]) -> Vec<ChapterItem> {
+    let mut out: Vec<ChapterItem> = Vec::with_capacity(chapters.len());
+    let mut seen: HashMap<i64, usize> = HashMap::new();
+    for ch in chapters {
+        let Some(key) = chapter_dedup_key(ch) else {
+            out.push(ch.clone());
+            continue;
+        };
+        if let Some(&idx) = seen.get(&key) {
+            let existing = &mut out[idx];
+            let any_read = existing.read || ch.read;
+            let best_page = existing.last_page_read.max(ch.last_page_read);
+            let cur_prio = (
+                existing.read,
+                existing.last_page_read,
+                !existing.scanlator.trim().is_empty(),
+                existing.date_upload,
+            );
+            let new_prio = (
+                ch.read,
+                ch.last_page_read,
+                !ch.scanlator.trim().is_empty(),
+                ch.date_upload,
+            );
+            if new_prio > cur_prio {
+                *existing = ch.clone();
+            }
+            existing.read = any_read;
+            existing.last_page_read = best_page;
+        } else {
+            seen.insert(key, out.len());
+            out.push(ch.clone());
+        }
+    }
+    out
 }

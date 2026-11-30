@@ -351,6 +351,7 @@ pub struct AppSettings {
     pub downloaded_only: bool,
     pub keep_screen_on: bool,
     pub auto_dual_page: bool,
+    pub dedup_chapters: bool,
 }
 
 impl Default for AppSettings {
@@ -369,6 +370,7 @@ impl Default for AppSettings {
             downloaded_only: false,
             keep_screen_on: true,
             auto_dual_page: true,
+            dedup_chapters: false,
         }
     }
 }
