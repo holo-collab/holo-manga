@@ -12,6 +12,7 @@ use crate::model::{
     LibraryDisplay, LibraryFilter, LibrarySort, MangaItem, MigrateSourceSummary, PageInfo,
     ReaderMode, RepoExtension, SourceInfo, UpdateEntry,
 };
+use crate::security::{self, VaultKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MainTab {
@@ -135,6 +136,7 @@ pub enum BrowseFeed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Screen {
     Main(MainTab),
+    PrivateLibrary,
     SourceBrowse,
     GlobalSearch,
     MangaDetail,
@@ -227,11 +229,31 @@ pub enum AppCmd {
         right_px: i32,
     },
     PickLocalFolder,
-    PickBackupToRestore,
-    PickBackupToCreate,
+    PickBackupToRestore {
+        preset_private: bool,
+    },
+    PickBackupToCreate {
+        is_private: bool,
+    },
     ClearCoverCache,
     SetKeepScreenOn(bool),
     InstallNpuRuntime,
+    PromptPrivateSetup {
+        error: String,
+    },
+    PromptPrivateUnlock {
+        has_bio: bool,
+        error: String,
+    },
+    PromptPrivateChangePwd {
+        error: String,
+    },
+    EnrollPrivateBiometric {
+        master_key: Vec<u8>,
+    },
+    UnlockPrivateBiometric,
+    ClearPrivateBiometric,
+    SetSecureScreen(bool),
     CopyToClipboard {
         label: String,
         text: String,
@@ -241,6 +263,16 @@ pub enum AppCmd {
         body: String,
     },
     ExitApp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PendingPrivateAction {
+    OpenPrivateLibrary,
+    ToggleMangaPrivate(i64),
+    RestoreBackup(String),
+    CreateBackup(String),
+    PickPrivateBackupCreate,
+    PickPrivateBackupRestore,
 }
 
 pub const PROMPT_ADD_REPO: i32 = 1;
@@ -407,6 +439,18 @@ pub struct AppState {
     pub pinching: bool,
     pub pinch_base_zoom: f32,
 
+    // Private Library & Holo Security Vault
+    pub private_vault_exists: bool,
+    pub private_unlocked: bool,
+    pub private_has_bio: bool,
+    pub private_can_bio: bool,
+    pub private_count: usize,
+    pub private_library: Vec<MangaItem>,
+    pub private_query: String,
+    pub private_master_key: Option<VaultKey>,
+    pub pending_private_action: Option<PendingPrivateAction>,
+    pub last_secure_screen: bool,
+
     // Toast
     pub toast_msg: String,
     pub toast_until: Option<Instant>,
@@ -486,6 +530,16 @@ impl AppState {
             last_frame: Instant::now(),
             pinching: false,
             pinch_base_zoom: 1.0,
+            private_vault_exists: false,
+            private_unlocked: false,
+            private_has_bio: false,
+            private_can_bio: false,
+            private_count: 0,
+            private_library: Vec::new(),
+            private_query: String::new(),
+            private_master_key: None,
+            pending_private_action: None,
+            last_secure_screen: false,
             toast_msg: String::new(),
             toast_until: None,
             cmds: Vec::new(),
@@ -501,6 +555,13 @@ impl AppState {
         self.repos = db.list_repos().unwrap_or_default();
         self.backup_source_names = db.list_source_names();
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
+        self.private_vault_exists = security::has_vault(db);
+        self.private_count = db.count_private_library();
+        if self.private_unlocked {
+            self.private_library = db.list_private_library("").unwrap_or_default();
+        } else {
+            self.private_library.clear();
+        }
     }
 
     pub fn source_display_name(&self, source_id: i64) -> String {
@@ -519,11 +580,26 @@ impl AppState {
     /// Returns the Library items filtered by active category, search query, Mihon filter sheet,
     /// and sorted by the user's chosen `LibrarySort` + direction!
     pub fn visible_library(&self) -> Vec<MangaItem> {
-        let q = self.library_query.trim().to_ascii_lowercase();
-        let mut out: Vec<MangaItem> = self
-            .library
+        self.filter_and_sort_manga(&self.library, self.active_category, &self.library_query)
+    }
+
+    pub fn visible_private_library(&self) -> Vec<MangaItem> {
+        if !self.private_unlocked {
+            return Vec::new();
+        }
+        self.filter_and_sort_manga(&self.private_library, None, &self.private_query)
+    }
+
+    fn filter_and_sort_manga(
+        &self,
+        items: &[MangaItem],
+        category: Option<i64>,
+        query: &str,
+    ) -> Vec<MangaItem> {
+        let q = query.trim().to_ascii_lowercase();
+        let mut out: Vec<MangaItem> = items
             .iter()
-            .filter(|m| match self.active_category {
+            .filter(|m| match category {
                 None => true,
                 Some(cid) => m.category_id == cid,
             })
@@ -554,6 +630,256 @@ impl AppState {
             directed.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
         });
         out
+    }
+
+    pub fn should_secure_screen(&self) -> bool {
+        self.screen == Screen::PrivateLibrary
+            || (self.screen == Screen::MangaDetail
+                && self.detail_manga.as_ref().is_some_and(|m| m.is_private))
+            || (self.screen == Screen::Reader
+                && self.reader.as_ref().is_some_and(|r| r.manga.is_private))
+    }
+
+    pub fn refresh_secure_screen(&mut self) {
+        let now = self.should_secure_screen();
+        if now != self.last_secure_screen {
+            self.last_secure_screen = now;
+            self.cmds.push(AppCmd::SetSecureScreen(now));
+        }
+    }
+
+    pub fn request_private_unlock(&mut self, action: PendingPrivateAction) {
+        if self.private_unlocked {
+            self.pending_private_action = Some(action);
+            return;
+        }
+        self.pending_private_action = Some(action);
+        if !self.private_vault_exists {
+            self.cmds.push(AppCmd::PromptPrivateSetup { error: String::new() });
+        } else if self.private_has_bio {
+            self.cmds.push(AppCmd::UnlockPrivateBiometric);
+        } else {
+            self.cmds.push(AppCmd::PromptPrivateUnlock {
+                has_bio: false,
+                error: String::new(),
+            });
+        }
+    }
+
+    pub fn on_private_password_submit(&mut self, kind: i32, p1: String, p2: String, db: &MangaDb) {
+        match kind {
+            1 => {
+                // Setup new password
+                match security::setup_vault(db, &p1) {
+                    Ok(mk) => {
+                        let enroll_bytes = if self.private_can_bio {
+                            Some(mk.as_bytes().to_vec())
+                        } else {
+                            None
+                        };
+                        self.private_vault_exists = true;
+                        self.private_unlocked = true;
+                        self.private_master_key = Some(mk);
+                        self.private_library = db.list_private_library("").unwrap_or_default();
+                        self.private_count = self.private_library.len();
+                        self.toast("Private Library password created");
+                        if let Some(bytes) = enroll_bytes {
+                            self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
+                        }
+                        self.execute_pending_private_action(db);
+                    }
+                    Err(err) => {
+                        self.cmds.push(AppCmd::PromptPrivateSetup { error: err });
+                    }
+                }
+            }
+            2 => {
+                // Unlock with password
+                match security::unlock_with_password(db, &p1) {
+                    Ok(mk) => {
+                        self.private_unlocked = true;
+                        self.private_master_key = Some(mk);
+                        self.private_library = db.list_private_library("").unwrap_or_default();
+                        self.private_count = self.private_library.len();
+                        self.execute_pending_private_action(db);
+                    }
+                    Err(err) => {
+                        self.cmds.push(AppCmd::PromptPrivateUnlock {
+                            has_bio: self.private_has_bio,
+                            error: err,
+                        });
+                    }
+                }
+            }
+            3 => {
+                // Change password
+                match security::change_password(db, &p1, &p2) {
+                    Ok(mk) => {
+                        let enroll_bytes = if self.private_has_bio && self.private_can_bio {
+                            Some(mk.as_bytes().to_vec())
+                        } else {
+                            None
+                        };
+                        self.private_master_key = Some(mk);
+                        self.toast("Private Library password updated");
+                        if let Some(bytes) = enroll_bytes {
+                            self.cmds.push(AppCmd::EnrollPrivateBiometric { master_key: bytes });
+                        }
+                    }
+                    Err(err) => {
+                        self.cmds.push(AppCmd::PromptPrivateChangePwd { error: err });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_private_bio_result(&mut self, kind: i32, key32: Option<Vec<u8>>, err: String, db: &MangaDb) {
+        match kind {
+            1 => {
+                self.private_has_bio = true;
+                self.toast("Fingerprint unlock enabled for Private Library");
+            }
+            2 => {
+                if let Some(raw) = key32.filter(|v| v.len() == 32) {
+                    let mut arr = [0u8; 32];
+                    arr.copy_from_slice(&raw);
+                    match security::unlock_with_master_key(db, &arr) {
+                        Ok(mk) => {
+                            self.private_unlocked = true;
+                            self.private_master_key = Some(mk);
+                            self.private_library = db.list_private_library("").unwrap_or_default();
+                            self.private_count = self.private_library.len();
+                            self.execute_pending_private_action(db);
+                            return;
+                        }
+                        Err(e) => {
+                            self.cmds.push(AppCmd::PromptPrivateUnlock {
+                                has_bio: false,
+                                error: e,
+                            });
+                            return;
+                        }
+                    }
+                }
+                self.cmds.push(AppCmd::PromptPrivateUnlock {
+                    has_bio: self.private_has_bio,
+                    error: "Fingerprint unlock failed".into(),
+                });
+            }
+            3 => {
+                self.cmds.push(AppCmd::PromptPrivateUnlock {
+                    has_bio: self.private_has_bio,
+                    error: err,
+                });
+            }
+            _ => {
+                self.pending_private_action = None;
+                if !err.is_empty() {
+                    self.toast(err);
+                }
+            }
+        }
+    }
+
+    pub fn execute_pending_private_action(&mut self, db: &MangaDb) {
+        let Some(action) = self.pending_private_action.take() else {
+            return;
+        };
+        if !self.private_unlocked {
+            self.request_private_unlock(action);
+            return;
+        }
+        match action {
+            PendingPrivateAction::OpenPrivateLibrary => {
+                self.private_library = db.list_private_library("").unwrap_or_default();
+                self.private_count = self.private_library.len();
+                self.push_screen(Screen::PrivateLibrary);
+            }
+            PendingPrivateAction::ToggleMangaPrivate(manga_id) => {
+                if self.detail_manga.as_ref().is_some_and(|m| m.id == manga_id) {
+                    self.apply_toggle_detail_private(db);
+                }
+            }
+            PendingPrivateAction::PickPrivateBackupCreate => {
+                self.cmds.push(AppCmd::PickBackupToCreate { is_private: true });
+            }
+            PendingPrivateAction::PickPrivateBackupRestore => {
+                self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
+            }
+            PendingPrivateAction::RestoreBackup(_) | PendingPrivateAction::CreateBackup(_) => {
+                // Handled in crates/app/src/lib.rs where backup I/O runs
+                self.pending_private_action = Some(action);
+            }
+        }
+    }
+
+    pub fn lock_private_library(&mut self, db: &MangaDb) {
+        self.private_master_key = None;
+        self.private_unlocked = false;
+        self.private_library.clear();
+        self.private_query.clear();
+        self.pending_private_action = None;
+        self.private_count = db.count_private_library();
+
+        let reading_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
+        if reading_private {
+            self.reader = None;
+            self.cmds.push(AppCmd::SetKeepScreenOn(false));
+        }
+        let detail_private = self.detail_manga.as_ref().is_some_and(|m| m.is_private);
+        if detail_private {
+            self.detail_manga = None;
+            self.detail_chapters.clear();
+        }
+        self.back_stack.retain(|s| {
+            !matches!(s, Screen::PrivateLibrary)
+                && !(detail_private && matches!(s, Screen::MangaDetail))
+        });
+        if self.screen == Screen::PrivateLibrary
+            || (reading_private && self.screen == Screen::Reader)
+            || (detail_private && self.screen == Screen::MangaDetail)
+        {
+            self.close_inline_search();
+            self.lib_sheet_open = false;
+            self.screen = Screen::Main(MainTab::Library);
+            self.scroll_y = 0.0;
+        }
+        self.refresh_secure_screen();
+    }
+
+    fn apply_toggle_detail_private(&mut self, db: &MangaDb) {
+        let Some(m) = self.detail_manga.as_mut() else { return };
+        let next_private = !(m.in_library && m.is_private);
+        if db.set_manga_private(m.id, true, next_private).is_ok() {
+            m.in_library = true;
+            m.is_private = next_private;
+            self.library = db.list_library(None, "").unwrap_or_default();
+            self.history = db.list_history(120).unwrap_or_default();
+            self.updates = db.list_updates(120).unwrap_or_default();
+            self.private_count = db.count_private_library();
+            if self.private_unlocked {
+                self.private_library = db.list_private_library("").unwrap_or_default();
+            }
+            self.refresh_secure_screen();
+            self.toast(if next_private {
+                "Moved to Private Library (hidden from history)"
+            } else {
+                "Moved to Normal Library"
+            });
+        }
+    }
+
+    pub fn refresh_detail_manga(&mut self) {
+        let Some(m) = self.detail_manga.as_ref() else { return };
+        let sid = m.source_id;
+        let url = m.url.clone();
+        self.detail_loading = true;
+        self.detail_error = None;
+        self.cmds.push(AppCmd::FetchMangaDetails { source_id: sid, manga_url: url.clone() });
+        self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url });
+        self.toast("Refreshing details & chapters...");
     }
 
     pub fn filtered_sources(&self) -> Vec<SourceInfo> {
@@ -787,6 +1113,10 @@ impl AppState {
         match self.screen {
             Screen::Main(MainTab::Library) => {
                 self.library_query = text;
+                self.scroll_y = 0.0;
+            }
+            Screen::PrivateLibrary => {
+                self.private_query = text;
                 self.scroll_y = 0.0;
             }
             Screen::Main(MainTab::Browse) => match self.browse_subtab {
@@ -1175,6 +1505,7 @@ impl AppState {
             self.scroll_y = 0.0;
             self.fling_vel = 0.0;
         }
+        self.refresh_secure_screen();
     }
 
     pub fn switch_main_tab(&mut self, tab: MainTab, db: &MangaDb) {
@@ -1202,8 +1533,12 @@ impl AppState {
                     }
                 }
             }
-            MainTab::More => {}
+            MainTab::More => {
+                self.private_vault_exists = security::has_vault(db);
+                self.private_count = db.count_private_library();
+            }
         }
+        self.refresh_secure_screen();
     }
 
     pub fn open_source(&mut self, source: SourceInfo) {
@@ -1279,7 +1614,8 @@ impl AppState {
         for mut m in items {
             if let Ok(Some(saved)) = db.get_manga_by_source_url(m.source_id, &m.url) {
                 m.id = saved.id;
-                m.in_library = saved.in_library;
+                m.is_private = saved.is_private;
+                m.in_library = saved.in_library && (!saved.is_private || self.private_unlocked);
                 m.unread_count = saved.unread_count;
             }
             self.browse_items.push(m);
@@ -1289,17 +1625,24 @@ impl AppState {
     pub fn open_manga_detail(&mut self, manga: MangaItem, db: &MangaDb) {
         let saved = db.upsert_manga(&manga).unwrap_or(manga);
         let chapters = db.list_chapters(saved.id).unwrap_or_default();
+        let is_priv = saved.is_private;
         let source_id = saved.source_id;
         let manga_url = saved.url.clone();
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
-        self.detail_loading = true;
+        self.detail_loading = !is_priv;
         self.detail_error = None;
         self.push_screen(Screen::MangaDetail);
-        self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
-        self.cmds.push(AppCmd::FetchChapters { source_id, manga_url });
+        if is_priv {
+            if self.detail_chapters.is_empty() {
+                self.toast("Private manga — tap Refresh to fetch chapters");
+            }
+        } else {
+            self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
+            self.cmds.push(AppCmd::FetchChapters { source_id, manga_url });
+        }
     }
 
     pub fn on_manga_details_loaded(&mut self, manga: MangaItem, error: Option<String>, db: &MangaDb) {
@@ -1342,6 +1685,10 @@ impl AppState {
                 ) {
                     Ok(migrated) => {
                         self.library = db.list_library(None, "").unwrap_or_default();
+                        if self.private_unlocked {
+                            self.private_library = db.list_private_library("").unwrap_or_default();
+                        }
+                        self.private_count = db.count_private_library();
                         self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
                         self.handle_back(db);
                     }
@@ -1363,6 +1710,10 @@ impl AppState {
                 self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
             }
             self.library = db.list_library(None, "").unwrap_or_default();
+            if self.private_unlocked {
+                self.private_library = db.list_private_library("").unwrap_or_default();
+            }
+            self.private_count = db.count_private_library();
         }
     }
 
@@ -1373,7 +1724,15 @@ impl AppState {
         if db.set_in_library(m.id, next, cat).is_ok() {
             m.in_library = next;
             m.category_id = cat;
+            if !next {
+                m.is_private = false;
+            }
             self.library = db.list_library(None, "").unwrap_or_default();
+            if self.private_unlocked {
+                self.private_library = db.list_private_library("").unwrap_or_default();
+            }
+            self.private_count = db.count_private_library();
+            self.refresh_secure_screen();
             self.toast(if next { "Added to Library" } else { "Removed from Library" });
         }
     }
@@ -1604,10 +1963,11 @@ impl AppState {
     }
 
     pub fn save_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
-        if self.settings.incognito_mode {
+        let Some(r) = self.reader.as_mut() else { return };
+        if self.settings.incognito_mode && !r.manga.is_private {
             return;
         }
-        let Some(r) = self.reader.as_mut() else { return };
+        let record_history = !r.manga.is_private && !self.settings.incognito_mode;
         let total = r.pages.len() as i32;
         let cur = r.current_page as i32;
         let mark_read = total > 0 && cur >= total - 1;
@@ -1619,7 +1979,7 @@ impl AppState {
             if mark_read {
                 ch.read = true;
             }
-            let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms);
+            let _ = db.update_chapter_progress(ch.id, r.manga.id, cur, total, mark_read, now_ms, record_history);
         }
     }
 
@@ -1748,12 +2108,17 @@ impl AppState {
                 self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());
             }
             self.library = db.list_library(None, "").unwrap_or_default();
+            if self.private_unlocked {
+                self.private_library = db.list_private_library("").unwrap_or_default();
+            }
+            self.private_count = db.count_private_library();
             self.history = db.list_history(120).unwrap_or_default();
         }
         if let Some(prev) = self.back_stack.pop() {
             self.screen = prev;
             self.scroll_y = 0.0;
             self.fling_vel = 0.0;
+            self.refresh_secure_screen();
             return;
         }
         if !matches!(self.screen, Screen::Main(MainTab::Library)) {
@@ -2266,9 +2631,22 @@ impl AppState {
                         self.toast(format!("Searching {} sources ({})", self.migrate_results.len(), self.source_lang_filter));
                     }
                 }
+                Screen::PrivateLibrary => {
+                    if x > self.width - 84.0 * d {
+                        self.lock_private_library(db);
+                        self.toast("Private Library locked");
+                    } else if x > self.width - 130.0 * d {
+                        self.lib_sheet_open = true;
+                    } else if x > self.width - 178.0 * d {
+                        let cur = self.private_query.clone();
+                        self.open_inline_search(cur, "Search private library...");
+                    }
+                }
                 Screen::MangaDetail => {
                     if x > self.width - 88.0 * d {
                         self.queue_batch_download_unread();
+                    } else if x > self.width - 136.0 * d {
+                        self.refresh_detail_manga();
                     }
                 }
                 Screen::Extensions => {
@@ -2332,12 +2710,71 @@ impl AppState {
                             self.browse_subtab = BrowseSubTab::Sources;
                             self.switch_main_tab(MainTab::Browse, db);
                         } else {
-                            self.cmds.push(AppCmd::PickBackupToRestore);
+                            self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false });
                         }
                     }
                     return;
                 }
 
+                if self.settings.library_display == LibraryDisplay::List {
+                    let row_h = 68.0 * d;
+                    let rel_y = y - content_top + self.scroll_y;
+                    if rel_y >= 0.0 {
+                        let idx = (rel_y / row_h) as usize;
+                        if let Some(m) = visible.get(idx).cloned() {
+                            self.open_manga_detail(m, db);
+                        }
+                    }
+                } else {
+                    let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+                    if let Some(idx) = self.hit_manga_grid(x, y, content_top, visible.len(), comfortable) {
+                        let m = visible[idx].clone();
+                        self.open_manga_detail(m, db);
+                    }
+                }
+            }
+            Screen::PrivateLibrary => {
+                if !self.private_unlocked {
+                    self.lock_private_library(db);
+                    return;
+                }
+                let strip_h = 40.0 * d;
+                if y < hb + strip_h {
+                    let q_w = self.width / 4.0;
+                    let col = ((x / q_w).floor() as usize).min(3);
+                    match col {
+                        0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: true }),
+                        1 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true }),
+                        2 => {
+                            if self.private_has_bio {
+                                self.cmds.push(AppCmd::ClearPrivateBiometric);
+                                self.private_has_bio = false;
+                                self.toast("Fingerprint unlock disabled");
+                            } else if self.private_can_bio {
+                                if let Some(mk) = self.private_master_key.as_ref() {
+                                    self.cmds.push(AppCmd::EnrollPrivateBiometric {
+                                        master_key: mk.as_bytes().to_vec(),
+                                    });
+                                }
+                            } else {
+                                self.toast("Fingerprint hardware unavailable");
+                            }
+                        }
+                        _ => self.cmds.push(AppCmd::PromptPrivateChangePwd { error: String::new() }),
+                    }
+                    return;
+                }
+
+                let content_top = hb + strip_h;
+                let visible = self.visible_private_library();
+                if visible.is_empty() && self.private_library.is_empty() {
+                    let view_h = (self.height - self.bot_ins - content_top).max(1.0);
+                    let btn_y = content_top + view_h * 0.40 + 64.0 * d;
+                    if y >= btn_y && y <= btn_y + 44.0 * d {
+                        self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
+                    }
+                    return;
+                }
                 if self.settings.library_display == LibraryDisplay::List {
                     let row_h = 68.0 * d;
                     let rel_y = y - content_top + self.scroll_y;
@@ -2498,26 +2935,38 @@ impl AppState {
                         return;
                     }
                     cur += row_h + 12.0 * d; // divider gap
-                    // Row 2: Categories
+                    // Row 2: Private Library (Holo Security)
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        if self.private_unlocked {
+                            self.private_library = db.list_private_library("").unwrap_or_default();
+                            self.private_count = self.private_library.len();
+                            self.push_screen(Screen::PrivateLibrary);
+                        } else {
+                            self.request_private_unlock(PendingPrivateAction::OpenPrivateLibrary);
+                        }
+                        return;
+                    }
+                    cur += row_h + 12.0 * d; // divider gap
+                    // Row 3: Categories
                     if rel_y >= cur && rel_y < cur + row_h {
                         self.categories = db.list_categories().unwrap_or_default();
                         self.push_screen(Screen::Categories);
                         return;
                     }
                     cur += row_h;
-                    // Row 3: Data and storage (Backup & Restore)
+                    // Row 4: Data and storage (Backup & Restore)
                     if rel_y >= cur && rel_y < cur + row_h {
                         self.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
                         return;
                     }
                     cur += row_h + 12.0 * d; // divider gap
-                    // Row 4: Settings
+                    // Row 5: Settings
                     if rel_y >= cur && rel_y < cur + row_h {
                         self.push_screen(Screen::Settings);
                         return;
                     }
                     cur += row_h;
-                    // Row 5: About
+                    // Row 6: About
                     if rel_y >= cur && rel_y < cur + row_h {
                         self.push_screen(Screen::SettingsSub(SettingsSection::About));
                     }
@@ -2657,20 +3106,27 @@ impl AppState {
                         _ => {}
                     },
                     SettingsSection::DataStorage => match idx {
-                        0 => self.cmds.push(AppCmd::PickBackupToCreate),
-                        1 => self.cmds.push(AppCmd::PickBackupToRestore),
-                        2 => self.cmds.push(AppCmd::PickLocalFolder),
-                        3 => {
+                        0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
+                        1 => {
+                            if self.private_unlocked {
+                                self.cmds.push(AppCmd::PickBackupToCreate { is_private: true });
+                            } else {
+                                self.request_private_unlock(PendingPrivateAction::PickPrivateBackupCreate);
+                            }
+                        }
+                        2 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false }),
+                        3 => self.cmds.push(AppCmd::PickLocalFolder),
+                        4 => {
                             self.requested_covers.clear();
                             self.cmds.push(AppCmd::ClearCoverCache);
                             self.toast("Cover cache cleared");
                         }
-                        4 => {
+                        5 => {
                             let _ = db.clear_history();
                             self.history.clear();
                             self.toast("Reading history cleared");
                         }
-                        5 => {
+                        6 => {
                             let _ = db.clear_all_downloaded_paths();
                             self.downloaded_manga_ids.clear();
                             for dc in &mut self.detail_chapters {
@@ -2833,20 +3289,29 @@ impl AppState {
                         return;
                     }
 
-                    // 4-Icon Mihon Action Bar: In library | Migrate | WebView | Copy
+                    // 5-Icon Mihon Action Bar: In library | Private | Migrate | WebView | Copy
                     let act_top = 178.0 * d;
                     let act_bot = 240.0 * d;
                     if info_y >= act_top && info_y <= act_bot {
-                        let quarter = left_w / 4.0;
-                        let col = ((x / quarter).floor() as usize).min(3);
+                        let fifth = left_w / 5.0;
+                        let col = ((x / fifth).floor() as usize).min(4);
                         match col {
                             0 => self.toggle_detail_library(db),
                             1 => {
+                                if let Some(id) = self.detail_manga.as_ref().map(|m| m.id) {
+                                    if self.private_unlocked {
+                                        self.apply_toggle_detail_private(db);
+                                    } else {
+                                        self.request_private_unlock(PendingPrivateAction::ToggleMangaPrivate(id));
+                                    }
+                                }
+                            }
+                            2 => {
                                 if let Some(m) = self.detail_manga.clone() {
                                     self.start_migrate_for_manga(m);
                                 }
                             }
-                            2 => {
+                            3 => {
                                 if let Some(m) = self.detail_manga.as_ref() {
                                     if let Some(src) = self.sources.iter().find(|s| s.id == m.source_id) {
                                         let full_url = if m.url.starts_with("http") {
@@ -3631,6 +4096,85 @@ mod tests {
         assert_eq!(r.pan_x, 0.0);
         assert_eq!(r.pan_y, 0.0);
         assert_eq!(r.current_page, 0);
+    }
+
+    #[test]
+    fn private_library_lock_unlock_manual_refresh_and_no_history() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(3.0);
+        st.load_from_db(&db);
+        assert!(!st.private_vault_exists);
+
+        // Request Private Library before vault setup -> prompts setup
+        st.request_private_unlock(PendingPrivateAction::OpenPrivateLibrary);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PromptPrivateSetup { .. })));
+        st.cmds.clear();
+
+        // Create password -> unlocks and opens PrivateLibrary with FLAG_SECURE
+        st.on_private_password_submit(1, "pass1234".into(), "".into(), &db);
+        assert!(st.private_vault_exists);
+        assert!(st.private_unlocked);
+        assert_eq!(st.screen, Screen::PrivateLibrary);
+        assert!(st.last_secure_screen);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetSecureScreen(true))));
+
+        // Add private manga and verify it stays isolated from normal library & global sync
+        let pm = db
+            .upsert_manga(&MangaItem {
+                source_id: 99,
+                url: "/priv/1".into(),
+                title: "Private Title".into(),
+                in_library: true,
+                is_private: true,
+                ..Default::default()
+            })
+            .unwrap();
+        db.sync_chapters(
+            pm.id,
+            &[ChapterItem { url: "/pc/1".into(), name: "Ch 1".into(), ..Default::default() }],
+            100,
+        )
+        .unwrap();
+        st.load_from_db(&db);
+        assert!(st.library.is_empty());
+        assert_eq!(st.private_library.len(), 1);
+        assert_eq!(st.queue_library_sync(), 0);
+
+        // Opening private manga detail must NOT auto-fetch; manual refresh DOES fetch
+        st.cmds.clear();
+        st.open_manga_detail(pm.clone(), &db);
+        assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+        st.refresh_detail_manga();
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { source_id: 99, .. })));
+
+        // Reading private manga saves chapter progress without adding history
+        let chs = db.list_chapters(pm.id).unwrap();
+        st.open_reader(pm.clone(), chs, 0);
+        st.on_page_list_loaded(
+            99,
+            "/pc/1",
+            vec![
+                PageInfo { index: 0, url: "p0".into(), image_url: "i0".into() },
+                PageInfo { index: 1, url: "p1".into(), image_url: "i1".into() },
+            ],
+            None,
+            200,
+            &db,
+        );
+        st.save_reader_progress(500, &db);
+        assert!(db.list_history(10).unwrap().is_empty());
+
+        // Locking clears in-memory private state, exits private screens, and clears FLAG_SECURE
+        st.cmds.clear();
+        st.lock_private_library(&db);
+        assert!(!st.private_unlocked);
+        assert!(st.private_library.is_empty());
+        assert!(st.private_master_key.is_none());
+        assert!(st.reader.is_none());
+        assert!(st.detail_manga.is_none());
+        assert_eq!(st.screen, Screen::Main(MainTab::Library));
+        assert!(!st.last_secure_screen);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetSecureScreen(false))));
     }
 }
 

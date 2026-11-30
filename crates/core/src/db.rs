@@ -64,6 +64,7 @@ impl MangaDb {
                 status INTEGER NOT NULL DEFAULT 0,
                 thumbnail_url TEXT NOT NULL DEFAULT '',
                 in_library INTEGER NOT NULL DEFAULT 0,
+                is_private INTEGER NOT NULL DEFAULT 0,
                 category_id INTEGER NOT NULL DEFAULT 0,
                 reader_mode TEXT,
                 last_updated INTEGER NOT NULL DEFAULT 0,
@@ -119,13 +120,14 @@ impl MangaDb {
         )?;
         // Upgrade existing DBs cleanly if `date_added` column did not exist yet.
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN date_added INTEGER NOT NULL DEFAULT 0", []);
+        let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0", []);
         Ok(())
     }
 
     pub fn upsert_manga(&self, m: &MangaItem) -> rusqlite::Result<MangaItem> {
         self.conn.execute(
-            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, category_id, reader_mode)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, reader_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
              ON CONFLICT(source_id, url) DO UPDATE SET
                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE manga.title END,
                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE manga.author END,
@@ -145,6 +147,7 @@ impl MangaDb {
                 m.status,
                 m.thumbnail_url,
                 if m.in_library { 1 } else { 0 },
+                if m.is_private { 1 } else { 0 },
                 m.category_id,
                 m.reader_mode,
             ],
@@ -163,7 +166,8 @@ impl MangaDb {
                         m.date_added,
                         COALESCE((SELECT MAX(h.last_read_ms) FROM history h WHERE h.manga_id = m.id), 0),
                         COALESCE(MAX(c.date_upload), 0),
-                        COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0)
+                        COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0),
+                        m.is_private
                  FROM manga m
                  LEFT JOIN chapters c ON c.manga_id = m.id
                  WHERE m.id = ?1
@@ -184,7 +188,8 @@ impl MangaDb {
                         m.date_added,
                         COALESCE((SELECT MAX(h.last_read_ms) FROM history h WHERE h.manga_id = m.id), 0),
                         COALESCE(MAX(c.date_upload), 0),
-                        COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0)
+                        COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0),
+                        m.is_private
                  FROM manga m
                  LEFT JOIN chapters c ON c.manga_id = m.id
                  WHERE m.source_id = ?1 AND m.url = ?2
@@ -198,11 +203,36 @@ impl MangaDb {
     pub fn set_in_library(&self, manga_id: i64, in_library: bool, category_id: i64) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE manga SET in_library = ?1, category_id = ?2,
+             is_private = CASE WHEN ?1 = 0 THEN 0 ELSE is_private END,
              date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN strftime('%s','now') * 1000 ELSE date_added END
              WHERE id = ?3",
             params![if in_library { 1 } else { 0 }, category_id, manga_id],
         )?;
         Ok(())
+    }
+
+    pub fn set_manga_private(&self, manga_id: i64, in_library: bool, is_private: bool) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE manga SET in_library = ?1, is_private = ?2,
+             date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN strftime('%s','now') * 1000 ELSE date_added END
+             WHERE id = ?3",
+            params![if in_library { 1 } else { 0 }, if is_private { 1 } else { 0 }, manga_id],
+        )?;
+        if is_private {
+            let _ = self.conn.execute("DELETE FROM history WHERE manga_id = ?1", params![manga_id]);
+        }
+        Ok(())
+    }
+
+    pub fn count_private_library(&self) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM manga WHERE in_library = 1 AND is_private = 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
     }
 
     pub fn set_manga_category(&self, manga_id: i64, category_id: i64) -> rusqlite::Result<()> {
@@ -222,6 +252,20 @@ impl MangaDb {
     }
 
     pub fn list_library(&self, category_id: Option<i64>, query: &str) -> rusqlite::Result<Vec<MangaItem>> {
+        self.list_library_filtered(false, category_id, query)
+    }
+
+    pub fn list_private_library(&self, query: &str) -> rusqlite::Result<Vec<MangaItem>> {
+        self.list_library_filtered(true, None, query)
+    }
+
+    pub fn list_library_filtered(
+        &self,
+        is_private: bool,
+        category_id: Option<i64>,
+        query: &str,
+    ) -> rusqlite::Result<Vec<MangaItem>> {
+        let priv_i = if is_private { 1i32 } else { 0i32 };
         let q = format!("%{}%", query.trim().to_lowercase());
         let sql_with_cat = "
             WITH ch_agg AS (
@@ -245,11 +289,12 @@ impl MangaDb {
                    m.date_added,
                    COALESCE(h.max_read, 0),
                    COALESCE(c.max_upload, 0),
-                   COALESCE(c.started, 0)
+                   COALESCE(c.started, 0),
+                   m.is_private
             FROM manga m
             LEFT JOIN ch_agg c ON c.manga_id = m.id
             LEFT JOIN h_agg h ON h.manga_id = m.id
-            WHERE m.in_library = 1 AND m.category_id = ?1 AND LOWER(m.title) LIKE ?2
+            WHERE m.in_library = 1 AND m.is_private = ?1 AND m.category_id = ?2 AND LOWER(m.title) LIKE ?3
             ORDER BY LOWER(m.title) ASC";
         let sql_all = "
             WITH ch_agg AS (
@@ -273,11 +318,12 @@ impl MangaDb {
                    m.date_added,
                    COALESCE(h.max_read, 0),
                    COALESCE(c.max_upload, 0),
-                   COALESCE(c.started, 0)
+                   COALESCE(c.started, 0),
+                   m.is_private
             FROM manga m
             LEFT JOIN ch_agg c ON c.manga_id = m.id
             LEFT JOIN h_agg h ON h.manga_id = m.id
-            WHERE m.in_library = 1 AND LOWER(m.title) LIKE ?1
+            WHERE m.in_library = 1 AND m.is_private = ?1 AND LOWER(m.title) LIKE ?2
             ORDER BY LOWER(m.title) ASC";
         let mut stmt = if category_id.is_some() {
             self.conn.prepare(sql_with_cat)?
@@ -285,9 +331,9 @@ impl MangaDb {
             self.conn.prepare(sql_all)?
         };
         let rows = if let Some(cid) = category_id {
-            stmt.query_map(params![cid, q], row_to_manga)?
+            stmt.query_map(params![priv_i, cid, q], row_to_manga)?
         } else {
-            stmt.query_map(params![q], row_to_manga)?
+            stmt.query_map(params![priv_i, q], row_to_manga)?
         };
         let mut out = Vec::new();
         for r in rows {
@@ -341,6 +387,8 @@ impl MangaDb {
 
         let mut target = new_manga.clone();
         target.in_library = true;
+        let is_priv = old_manga.as_ref().is_some_and(|om| om.is_private);
+        target.is_private = is_priv;
         if let Some(ref om) = old_manga {
             if migrate_categories {
                 target.category_id = om.category_id;
@@ -349,6 +397,9 @@ impl MangaDb {
         }
         let saved = self.upsert_manga(&target)?;
         self.set_in_library(saved.id, true, target.category_id)?;
+        if is_priv {
+            let _ = self.set_manga_private(saved.id, true, true);
+        }
         if let Some(ref om) = old_manga {
             if om.date_added > 0 {
                 let _ = self.conn.execute(
@@ -478,17 +529,21 @@ impl MangaDb {
         total_pages: i32,
         mark_read: bool,
         now_ms: i64,
+        record_history: bool,
     ) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE chapters SET last_page_read = ?1, total_pages = CASE WHEN ?2 > 0 THEN ?2 ELSE total_pages END,
              read = CASE WHEN ?3 != 0 THEN 1 ELSE read END WHERE id = ?4",
             params![page, total_pages, if mark_read { 1 } else { 0 }, chapter_id],
         )?;
-        self.conn.execute(
-            "INSERT INTO history (chapter_id, manga_id, last_read_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT(chapter_id) DO UPDATE SET last_read_ms = excluded.last_read_ms",
-            params![chapter_id, manga_id, now_ms],
-        )?;
+        if record_history {
+            self.conn.execute(
+                "INSERT INTO history (chapter_id, manga_id, last_read_ms)
+                 SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM manga WHERE id = ?2 AND is_private != 0)
+                 ON CONFLICT(chapter_id) DO UPDATE SET last_read_ms = excluded.last_read_ms",
+                params![chapter_id, manga_id, now_ms],
+            )?;
+        }
         Ok(())
     }
 
@@ -535,6 +590,7 @@ impl MangaDb {
              FROM history h
              JOIN chapters c ON c.id = h.chapter_id
              JOIN manga m ON m.id = h.manga_id
+             WHERE m.is_private = 0
              ORDER BY h.last_read_ms DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -569,7 +625,7 @@ impl MangaDb {
                     c.id, c.url, c.name, c.date_fetch, c.read
              FROM chapters c
              JOIN manga m ON m.id = c.manga_id
-             WHERE m.in_library = 1
+             WHERE m.in_library = 1 AND m.is_private = 0
              ORDER BY c.date_fetch DESC, c.source_order ASC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64], |r| {
@@ -647,6 +703,22 @@ impl MangaDb {
 
     pub fn remove_repo(&self, id: i64) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM repos WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn get_setting(&self, key: &str) -> Option<String> {
+        self.conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            params![key, value],
+        )?;
         Ok(())
     }
 
@@ -733,6 +805,7 @@ fn row_to_manga(r: &rusqlite::Row<'_>) -> rusqlite::Result<MangaItem> {
         last_read_ms: r.get(16)?,
         latest_upload_ms: r.get(17)?,
         has_started: r.get::<_, i32>(18)? != 0,
+        is_private: r.get::<_, i32>(19)? != 0,
     })
 }
 
@@ -765,7 +838,7 @@ mod tests {
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].name, "Ch 2");
 
-        db.update_chapter_progress(list[1].id, m.id, 14, 18, true, 2000).unwrap();
+        db.update_chapter_progress(list[1].id, m.id, 14, 18, true, 2000, true).unwrap();
         let lib = db.list_library(None, "").unwrap();
         assert_eq!(lib.len(), 1);
         assert_eq!(lib[0].unread_count, 1);
@@ -782,5 +855,50 @@ mod tests {
         let loaded = db.load_settings();
         assert_eq!(loaded.default_reader_mode, ReaderMode::Webtoon);
         assert_eq!(loaded.library_columns, 4);
+    }
+
+    #[test]
+    fn private_manga_isolated_from_library_updates_and_history() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let norm = db
+            .upsert_manga(&MangaItem {
+                source_id: 1,
+                url: "/norm".into(),
+                title: "Normal".into(),
+                in_library: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let priv_m = db
+            .upsert_manga(&MangaItem {
+                source_id: 2,
+                url: "/secret".into(),
+                title: "Secret".into(),
+                in_library: true,
+                is_private: true,
+                ..Default::default()
+            })
+            .unwrap();
+        db.sync_chapters(priv_m.id, &[ChapterItem { url: "/c1".into(), name: "Ch 1".into(), ..Default::default() }], 500).unwrap();
+        let chs = db.list_chapters(priv_m.id).unwrap();
+        db.update_chapter_progress(chs[0].id, priv_m.id, 5, 10, true, 900, true).unwrap();
+
+        assert_eq!(db.list_library(None, "").unwrap().len(), 1);
+        assert_eq!(db.list_private_library("").unwrap().len(), 1);
+        assert_eq!(db.count_private_library(), 1);
+        assert!(db.list_updates(20).unwrap().is_empty());
+        assert!(db.list_history(20).unwrap().is_empty());
+        let saved_chs = db.list_chapters(priv_m.id).unwrap();
+        assert!(saved_chs[0].read);
+        assert_eq!(saved_chs[0].last_page_read, 5);
+
+        // Moving normal manga to private wipes prior history
+        db.sync_chapters(norm.id, &[ChapterItem { url: "/nc1".into(), name: "Ch 1".into(), ..Default::default() }], 600).unwrap();
+        let nchs = db.list_chapters(norm.id).unwrap();
+        db.update_chapter_progress(nchs[0].id, norm.id, 3, 10, false, 1000, true).unwrap();
+        assert_eq!(db.list_history(20).unwrap().len(), 1);
+        db.set_manga_private(norm.id, true, true).unwrap();
+        assert!(db.list_history(20).unwrap().is_empty());
+        assert_eq!(db.count_private_library(), 2);
     }
 }

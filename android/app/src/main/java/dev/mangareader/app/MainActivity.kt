@@ -5,16 +5,24 @@ import android.app.Dialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.security.keystore.KeyProperties
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
@@ -39,10 +47,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import eu.kanade.tachiyomi.network.DEFAULT_USER_AGENT
 import java.io.File
+import java.security.KeyStore
 import java.text.SimpleDateFormat
+import java.util.Arrays
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Thin Android host for Holo Manga (`manga-reader-rs`):
@@ -58,6 +72,8 @@ class MainActivity : Activity() {
         private const val REQ_PICK_FOLDER = 301
         private const val REQ_RESTORE_BACKUP = 302
         private const val REQ_CREATE_BACKUP = 303
+        private const val VAULT_BIO_ALIAS = "holo_manga_private_bio_key_v1"
+        private const val VAULT_BIO_FILE = "private_bio.bin"
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -73,6 +89,11 @@ class MainActivity : Activity() {
     private lateinit var inlineSearch: EditText
     private var suppressSearchCallback = false
     private var pendingBackupSaveUri: Uri? = null
+    private var pendingBackupPrivate = false
+    private var presetRestorePrivate = false
+    private var biometricPromptActive = false
+    private var pickingDocument = false
+    private var secureScreenActive = false
     private var pinching = false
     private var wasMultiTouch = false
     private var velocityTracker: VelocityTracker? = null
@@ -238,6 +259,7 @@ class MainActivity : Activity() {
         }
 
         nativeInit(this, filesDir.absolutePath, density)
+        nativePrivateCapabilities(canUseBiometrics(), hasPrivateBiometric())
         nativeInitNpu(
             applicationInfo.nativeLibraryDir,
             NpuRuntime.npuDir(this).absolutePath,
@@ -254,10 +276,22 @@ class MainActivity : Activity() {
         if (intent != null) handleBackupIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        pickingDocument = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!biometricPromptActive && !pickingDocument && !isChangingConfigurations) {
+            nativeLockPrivateLibrary()
+        }
+    }
+
     private fun handleBackupIntent(intent: Intent) {
         val path = intent.getStringExtra("restore_backup")
         if (!path.isNullOrBlank() && File(path).isFile) {
-            ioPool.execute { nativeRestoreBackup(path) }
+            main.post { showRestoreDestinationDialog(path) }
         }
     }
 
@@ -279,6 +313,7 @@ class MainActivity : Activity() {
     @Deprecated("Handled for SAF pickers")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        pickingDocument = false
         if (resultCode != RESULT_OK) return
         val uri = data?.data ?: return
         when (requestCode) {
@@ -289,14 +324,19 @@ class MainActivity : Activity() {
                 }
             }
             REQ_RESTORE_BACKUP -> {
+                val toPrivate = presetRestorePrivate
                 ioPool.execute {
                     try {
                         val tmp = File(cacheDir, "restore_import.tachibk")
                         contentResolver.openInputStream(uri)?.use { inp ->
                             tmp.outputStream().use { out -> inp.copyTo(out) }
                         }
-                        nativeToast("Restoring .tachibk backup...")
-                        nativeRestoreBackup(tmp.absolutePath)
+                        if (toPrivate) {
+                            nativeToast("Restoring into Private Library...")
+                            nativeRestoreBackup(tmp.absolutePath, true)
+                        } else {
+                            main.post { showRestoreDestinationDialog(tmp.absolutePath) }
+                        }
                     } catch (t: Throwable) {
                         nativeToast("Restore failed: ${t.message}")
                     }
@@ -304,10 +344,11 @@ class MainActivity : Activity() {
             }
             REQ_CREATE_BACKUP -> {
                 pendingBackupSaveUri = uri
-                val tmp = File(cacheDir, "export_backup.tachibk")
+                val isPrivate = pendingBackupPrivate
+                val tmp = File(cacheDir, if (isPrivate) "export_private_backup.tachibk" else "export_backup.tachibk")
                 ioPool.execute {
-                    nativeToast("Creating .tachibk backup...")
-                    nativeCreateBackup(tmp.absolutePath)
+                    nativeToast(if (isPrivate) "Creating private .tachibk backup..." else "Creating .tachibk backup...")
+                    nativeCreateBackup(tmp.absolutePath, isPrivate)
                 }
             }
         }
@@ -681,18 +722,22 @@ class MainActivity : Activity() {
     fun onPickLocalFolder() {
         main.post {
             try {
+                pickingDocument = true
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
                 @Suppress("DEPRECATION")
                 startActivityForResult(intent, REQ_PICK_FOLDER)
             } catch (_: Throwable) {
+                pickingDocument = false
                 nativeToast("Cannot open folder picker")
             }
         }
     }
 
-    fun onPickBackupToRestore() {
+    fun onPickBackupToRestore(presetPrivate: Boolean) {
+        presetRestorePrivate = presetPrivate
         main.post {
             try {
+                pickingDocument = true
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
@@ -700,23 +745,28 @@ class MainActivity : Activity() {
                 @Suppress("DEPRECATION")
                 startActivityForResult(intent, REQ_RESTORE_BACKUP)
             } catch (_: Throwable) {
+                pickingDocument = false
                 nativeToast("Cannot open file picker")
             }
         }
     }
 
-    fun onPickBackupToCreate() {
+    fun onPickBackupToCreate(isPrivate: Boolean) {
+        pendingBackupPrivate = isPrivate
         main.post {
             try {
+                pickingDocument = true
                 val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+                val prefix = if (isPrivate) "holo_manga_private_" else "holo_manga_"
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "application/octet-stream"
-                    putExtra(Intent.EXTRA_TITLE, "holo_manga_$stamp.tachibk")
+                    putExtra(Intent.EXTRA_TITLE, "$prefix$stamp.tachibk")
                 }
                 @Suppress("DEPRECATION")
                 startActivityForResult(intent, REQ_CREATE_BACKUP)
             } catch (_: Throwable) {
+                pickingDocument = false
                 nativeToast("Cannot open backup save picker")
             }
         }
@@ -779,9 +829,468 @@ class MainActivity : Activity() {
         }
     }
 
+    // --- Holo Security Private Library: Hardware TEE BiometricPrompt, FLAG_SECURE & Dark Holo Dialogs ---
+
+    fun onSetSecureScreen(secure: Boolean) {
+        secureScreenActive = secure
+        main.post {
+            if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    fun canUseBiometrics(): Boolean {
+        if (Build.VERSION.SDK_INT < 28) return false
+        if (Build.VERSION.SDK_INT >= 30) {
+            val bm = getSystemService(BiometricManager::class.java)
+            return bm != null && bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+                BiometricManager.BIOMETRIC_SUCCESS
+        }
+        @Suppress("DEPRECATION")
+        return packageManager.hasSystemFeature(PackageManager.FEATURE_FINGERPRINT)
+    }
+
+    fun hasPrivateBiometric(): Boolean =
+        canUseBiometrics() && File(filesDir, VAULT_BIO_FILE).isFile
+
+    fun onClearPrivateBiometric() {
+        val f = File(filesDir, VAULT_BIO_FILE)
+        if (f.exists()) f.delete()
+        try {
+            val ks = KeyStore.getInstance("AndroidKeyStore")
+            ks.load(null)
+            if (ks.containsAlias(VAULT_BIO_ALIAS)) ks.deleteEntry(VAULT_BIO_ALIAS)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun getOrCreateBioKey(recreate: Boolean): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore")
+        ks.load(null)
+        if (recreate && ks.containsAlias(VAULT_BIO_ALIAS)) {
+            ks.deleteEntry(VAULT_BIO_ALIAS)
+        }
+        if (ks.containsAlias(VAULT_BIO_ALIAS)) {
+            return ks.getKey(VAULT_BIO_ALIAS, null) as SecretKey
+        }
+        val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        val spec = KeyGenParameterSpec.Builder(
+            VAULT_BIO_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+        if (Build.VERSION.SDK_INT >= 30) {
+            spec.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        }
+        kg.init(spec.build())
+        return kg.generateKey()
+    }
+
+    fun onEnrollPrivateBiometric(masterKey32: ByteArray?) {
+        if (Build.VERSION.SDK_INT < 28 || masterKey32 == null || masterKey32.size != 32 || !canUseBiometrics()) {
+            nativePrivateBioResult(0, null, "")
+            return
+        }
+        val keyCopy = masterKey32.copyOf(32)
+        main.post {
+            try {
+                val sk = getOrCreateBioKey(true)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, sk)
+
+                val prompt = BiometricPrompt.Builder(this)
+                    .setTitle("Enable Fingerprint Unlock")
+                    .setSubtitle("Lock your Private Library key in hardware TEE")
+                    .setNegativeButton("Skip", mainExecutor) { _, _ ->
+                        Arrays.fill(keyCopy, 0.toByte())
+                        biometricPromptActive = false
+                        nativePrivateBioResult(0, null, "")
+                    }
+                    .build()
+                biometricPromptActive = true
+                prompt.authenticate(
+                    BiometricPrompt.CryptoObject(cipher),
+                    CancellationSignal(),
+                    mainExecutor,
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(res: BiometricPrompt.AuthenticationResult) {
+                            biometricPromptActive = false
+                            try {
+                                val c = res.cryptoObject?.cipher ?: throw IllegalStateException("Missing cipher")
+                                val iv = c.iv
+                                val ct = c.doFinal(keyCopy)
+                                val tmp = File(filesDir, "$VAULT_BIO_FILE.tmp")
+                                val dst = File(filesDir, VAULT_BIO_FILE)
+                                tmp.outputStream().use { fos ->
+                                    fos.write(iv.size)
+                                    fos.write(iv)
+                                    fos.write(ct)
+                                }
+                                tmp.renameTo(dst)
+                                nativePrivateBioResult(1, null, "")
+                            } catch (_: Exception) {
+                                nativePrivateBioResult(0, null, "Fingerprint setup failed")
+                            } finally {
+                                Arrays.fill(keyCopy, 0.toByte())
+                            }
+                        }
+
+                        override fun onAuthenticationError(code: Int, err: CharSequence?) {
+                            biometricPromptActive = false
+                            Arrays.fill(keyCopy, 0.toByte())
+                            nativePrivateBioResult(0, null, err?.toString() ?: "")
+                        }
+                    },
+                )
+            } catch (_: Exception) {
+                biometricPromptActive = false
+                Arrays.fill(keyCopy, 0.toByte())
+                nativePrivateBioResult(0, null, "")
+            }
+        }
+    }
+
+    fun onUnlockPrivateBiometric() {
+        if (Build.VERSION.SDK_INT < 28 || !hasPrivateBiometric()) {
+            nativePrivateBioResult(3, null, "")
+            return
+        }
+        main.post {
+            try {
+                val f = File(filesDir, VAULT_BIO_FILE)
+                val all = f.readBytes()
+                if (all.size < 1 + 12 + 32 + 16) {
+                    onClearPrivateBiometric()
+                    nativePrivateBioResult(3, null, "")
+                    return@post
+                }
+                val ivLen = all[0].toInt() and 0xFF
+                val iv = all.copyOfRange(1, 1 + ivLen)
+                val ct = all.copyOfRange(1 + ivLen, all.size)
+
+                val ks = KeyStore.getInstance("AndroidKeyStore")
+                ks.load(null)
+                val sk = ks.getKey(VAULT_BIO_ALIAS, null) as? SecretKey
+                if (sk == null) {
+                    onClearPrivateBiometric()
+                    nativePrivateBioResult(3, null, "")
+                    return@post
+                }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, sk, GCMParameterSpec(128, iv))
+
+                val prompt = BiometricPrompt.Builder(this)
+                    .setTitle("Unlock Private Library")
+                    .setSubtitle("Scan your fingerprint to access private manga")
+                    .setNegativeButton("Use Password", mainExecutor) { _, _ ->
+                        biometricPromptActive = false
+                        nativePrivateBioResult(3, null, "")
+                    }
+                    .build()
+                biometricPromptActive = true
+                prompt.authenticate(
+                    BiometricPrompt.CryptoObject(cipher),
+                    CancellationSignal(),
+                    mainExecutor,
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(res: BiometricPrompt.AuthenticationResult) {
+                            biometricPromptActive = false
+                            var raw: ByteArray? = null
+                            try {
+                                val c = res.cryptoObject?.cipher ?: throw IllegalStateException("Missing cipher")
+                                raw = c.doFinal(ct)
+                                nativePrivateBioResult(2, raw, "")
+                            } catch (_: Exception) {
+                                nativePrivateBioResult(3, null, "Unlock with password")
+                            } finally {
+                                if (raw != null) Arrays.fill(raw, 0.toByte())
+                            }
+                        }
+
+                        override fun onAuthenticationError(code: Int, err: CharSequence?) {
+                            biometricPromptActive = false
+                            if (code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                                code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                            ) {
+                                nativePrivateBioResult(0, null, "")
+                            } else {
+                                nativePrivateBioResult(3, null, err?.toString() ?: "")
+                            }
+                        }
+                    },
+                )
+            } catch (_: KeyPermanentlyInvalidatedException) {
+                biometricPromptActive = false
+                onClearPrivateBiometric()
+                nativePrivateBioResult(3, null, "Biometrics changed — enter password")
+            } catch (_: Exception) {
+                biometricPromptActive = false
+                nativePrivateBioResult(3, null, "")
+            }
+        }
+    }
+
+    private fun makeHoloPwdField(hint: String): EditText {
+        val d = resources.displayMetrics.density
+        return EditText(this).apply {
+            this.hint = hint
+            setHintTextColor(Color.parseColor("#707070"))
+            setTextColor(Color.parseColor("#F5F5F5"))
+            textSize = 15.5f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#1D1D1D"))
+                cornerRadius = 2 * d
+                setStroke((1 * d).toInt().coerceAtLeast(1), Color.parseColor("#333333"))
+            }
+            setPadding((14 * d).toInt(), (11 * d).toInt(), (14 * d).toInt(), (11 * d).toInt())
+        }
+    }
+
+    private fun showHoloDialog(
+        titleText: String,
+        bodyViews: List<View>,
+        buttons: List<Triple<String, Int, () -> Unit>>,
+        secure: Boolean = true,
+    ): Dialog {
+        val d = resources.displayMetrics.density
+        val dlg = Dialog(this)
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        if (secure) {
+            dlg.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141414"))
+                cornerRadius = 3 * d
+                setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#33B5E5"))
+            }
+            minimumWidth = (316 * d).toInt()
+        }
+        val tvTitle = TextView(this).apply {
+            text = titleText
+            setTextColor(Color.parseColor("#33B5E5"))
+            textSize = 16.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding((18 * d).toInt(), (15 * d).toInt(), (18 * d).toInt(), (12 * d).toInt())
+        }
+        root.addView(tvTitle)
+        root.addView(
+            View(this).apply { setBackgroundColor(Color.parseColor("#33B5E5")) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (2 * d).toInt().coerceAtLeast(1)),
+        )
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (14 * d).toInt())
+        }
+        for ((i, v) in bodyViews.withIndex()) {
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            if (i > 0) lp.topMargin = (10 * d).toInt()
+            body.addView(v, lp)
+        }
+        root.addView(body)
+
+        root.addView(
+            View(this).apply { setBackgroundColor(Color.parseColor("#2A2A2A")) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, d.toInt().coerceAtLeast(1)),
+        )
+        val btnBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for ((i, spec) in buttons.withIndex()) {
+            if (i > 0) {
+                btnBar.addView(
+                    View(this).apply { setBackgroundColor(Color.parseColor("#2A2A2A")) },
+                    LinearLayout.LayoutParams(d.toInt().coerceAtLeast(1), (46 * d).toInt()),
+                )
+            }
+            val tv = TextView(this).apply {
+                text = spec.first
+                gravity = Gravity.CENTER
+                setTextColor(spec.second)
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setOnClickListener { spec.third() }
+            }
+            btnBar.addView(tv, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f))
+        }
+        root.addView(btnBar)
+        dlg.setContentView(root)
+        dlg.show()
+        return dlg
+    }
+
+    fun onPromptPrivateSetup(errorMsg: String) {
+        main.post {
+            val sub = TextView(this).apply {
+                text = "Lock TachiyomiSY / adult library behind password & fingerprint (separated from history)"
+                setTextColor(Color.parseColor("#B0B0B0"))
+                textSize = 13f
+            }
+            val p1 = makeHoloPwdField("Password (min 4 chars)")
+            val p2 = makeHoloPwdField("Confirm password")
+            val err = TextView(this).apply {
+                text = errorMsg
+                setTextColor(Color.parseColor("#FF4444"))
+                textSize = 12f
+                visibility = if (errorMsg.isEmpty()) View.GONE else View.VISIBLE
+            }
+            val ref = arrayOfNulls<Dialog>(1)
+            ref[0] = showHoloDialog(
+                "Set Up Private Library",
+                listOf(sub, p1, p2, err),
+                listOf(
+                    Triple("CANCEL", Color.parseColor("#AAAAAA")) {
+                        ref[0]?.dismiss()
+                        nativePrivateBioResult(0, null, "")
+                    },
+                    Triple("CREATE LOCK", Color.parseColor("#33B5E5")) {
+                        val a = p1.text.toString()
+                        val b = p2.text.toString()
+                        if (a.length < 4) {
+                            err.text = "Password must be at least 4 characters"
+                            err.visibility = View.VISIBLE
+                        } else if (a != b) {
+                            err.text = "Passwords do not match"
+                            err.visibility = View.VISIBLE
+                        } else {
+                            ref[0]?.dismiss()
+                            ioPool.execute { nativePrivatePasswordSubmit(1, a, "") }
+                        }
+                    },
+                ),
+            )
+            ref[0]?.setOnCancelListener { nativePrivateBioResult(0, null, "") }
+        }
+    }
+
+    fun onPromptPrivateUnlock(hasBio: Boolean, errorMsg: String) {
+        main.post {
+            val sub = TextView(this).apply {
+                text = "Enter Private Library password"
+                setTextColor(Color.parseColor("#B0B0B0"))
+                textSize = 13f
+            }
+            val p1 = makeHoloPwdField("Password")
+            val err = TextView(this).apply {
+                text = errorMsg
+                setTextColor(Color.parseColor("#FF4444"))
+                textSize = 12f
+                visibility = if (errorMsg.isEmpty()) View.GONE else View.VISIBLE
+            }
+            val ref = arrayOfNulls<Dialog>(1)
+            val btns = mutableListOf(
+                Triple("CANCEL", Color.parseColor("#AAAAAA")) {
+                    ref[0]?.dismiss()
+                    nativePrivateBioResult(0, null, "")
+                },
+            )
+            if (hasBio && hasPrivateBiometric()) {
+                btns.add(
+                    Triple("FINGERPRINT", Color.parseColor("#99CC00")) {
+                        ref[0]?.dismiss()
+                        onUnlockPrivateBiometric()
+                    },
+                )
+            }
+            btns.add(
+                Triple("UNLOCK", Color.parseColor("#33B5E5")) {
+                    val a = p1.text.toString()
+                    if (a.isEmpty()) {
+                        err.text = "Enter password"
+                        err.visibility = View.VISIBLE
+                    } else {
+                        ref[0]?.dismiss()
+                        ioPool.execute { nativePrivatePasswordSubmit(2, a, "") }
+                    }
+                },
+            )
+            ref[0] = showHoloDialog("Unlock Private Library", listOf(sub, p1, err), btns)
+            ref[0]?.setOnCancelListener { nativePrivateBioResult(0, null, "") }
+        }
+    }
+
+    fun onPromptPrivateChangePwd(errorMsg: String) {
+        main.post {
+            val pOld = makeHoloPwdField("Current password")
+            val p1 = makeHoloPwdField("New password (min 4 chars)")
+            val p2 = makeHoloPwdField("Confirm new password")
+            val err = TextView(this).apply {
+                text = errorMsg
+                setTextColor(Color.parseColor("#FF4444"))
+                textSize = 12f
+                visibility = if (errorMsg.isEmpty()) View.GONE else View.VISIBLE
+            }
+            val ref = arrayOfNulls<Dialog>(1)
+            ref[0] = showHoloDialog(
+                "Change Private Password",
+                listOf(pOld, p1, p2, err),
+                listOf(
+                    Triple("CANCEL", Color.parseColor("#AAAAAA")) { ref[0]?.dismiss() },
+                    Triple("UPDATE", Color.parseColor("#33B5E5")) {
+                        val o = pOld.text.toString()
+                        val a = p1.text.toString()
+                        val b = p2.text.toString()
+                        if (a.length < 4) {
+                            err.text = "New password must be at least 4 characters"
+                            err.visibility = View.VISIBLE
+                        } else if (a != b) {
+                            err.text = "Passwords do not match"
+                            err.visibility = View.VISIBLE
+                        } else {
+                            ref[0]?.dismiss()
+                            ioPool.execute { nativePrivatePasswordSubmit(3, o, a) }
+                        }
+                    },
+                ),
+            )
+        }
+    }
+
+    private fun showRestoreDestinationDialog(tmpPath: String) {
+        val msg = TextView(this).apply {
+            text = "Choose where to restore the manga in this .tachibk backup:"
+            setTextColor(Color.parseColor("#D8D8D8"))
+            textSize = 14f
+        }
+        val ref = arrayOfNulls<Dialog>(1)
+        ref[0] = showHoloDialog(
+            "Restore Backup Destination",
+            listOf(msg),
+            listOf(
+                Triple("CANCEL", Color.parseColor("#AAAAAA")) { ref[0]?.dismiss() },
+                Triple("NORMAL LIBRARY", Color.parseColor("#33B5E5")) {
+                    ref[0]?.dismiss()
+                    ioPool.execute {
+                        nativeToast("Restoring into Normal Library...")
+                        nativeRestoreBackup(tmpPath, false)
+                    }
+                },
+                Triple("PRIVATE LIBRARY", Color.parseColor("#99CC00")) {
+                    ref[0]?.dismiss()
+                    ioPool.execute {
+                        nativeRestoreBackup(tmpPath, true)
+                    }
+                },
+            ),
+            secure = false,
+        )
+    }
+
     // --- Native Rust JNI methods ---
 
     private external fun nativeInit(activity: MainActivity, dataDir: String, density: Float)
+    private external fun nativePrivateCapabilities(canBio: Boolean, hasBio: Boolean)
+    private external fun nativePrivatePasswordSubmit(kind: Int, p1: String, p2: String)
+    private external fun nativePrivateBioResult(kind: Int, key32: ByteArray?, err: String)
+    private external fun nativeLockPrivateLibrary()
     private external fun nativeInitNpu(
         nativeLibDir: String,
         npuLibDir: String,
@@ -809,8 +1318,8 @@ class MainActivity : Activity() {
     private external fun nativePromptResult(kind: Int, text: String)
     private external fun nativeInlineSearchChanged(text: String)
     private external fun nativeInlineSearchSubmit(text: String)
-    private external fun nativeRestoreBackup(path: String)
-    private external fun nativeCreateBackup(path: String)
+    private external fun nativeRestoreBackup(path: String, toPrivate: Boolean)
+    private external fun nativeCreateBackup(path: String, isPrivate: Boolean)
     private external fun nativeLocalDirPicked(path: String)
     private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
     private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)

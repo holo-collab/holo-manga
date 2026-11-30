@@ -62,6 +62,12 @@ pub fn draw_app(
             draw_main_header(gl, r, batch, st, tab);
             draw_navigation(gl, r, batch, st, tab);
         }
+        Screen::PrivateLibrary => {
+            draw_private_library(gl, r, batch, st, covers);
+            if st.lib_sheet_open {
+                draw_lib_sheet(gl, r, batch, st);
+            }
+        }
         Screen::SourceBrowse => {
             draw_source_browse(gl, r, batch, st, covers);
             let title = st
@@ -83,7 +89,16 @@ pub fn draw_app(
                 .as_ref()
                 .map(|m| m.title.clone())
                 .unwrap_or_else(|| "Manga".into());
-            draw_sub_header(gl, r, batch, st, &title, &["DL +5"]);
+            draw_sub_header(gl, r, batch, st, &title, &["", "DL +5"]);
+            let d = st.density;
+            draw_sync_icon(
+                batch,
+                st.width - 108.0 * d,
+                st.top_ins + 27.0 * d,
+                d,
+                Rgba::hex(HOLO),
+                Rgba::hex(BAR),
+            );
         }
         Screen::Extensions => {
             let hb = st.header_bottom();
@@ -184,6 +199,7 @@ fn draw_sync_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba, bg: Rg
 enum MenuIcon {
     Download,
     Incognito,
+    Lock,
     Categories,
     Storage,
     Settings,
@@ -212,6 +228,14 @@ fn draw_menu_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, kind: MenuIcon, c
             batch.outline(Rect::new(cx - 8.2 * d, cy + 1.0 * d, 6.8 * d, 6.8 * d), col, 3.4 * d, 1.7 * d);
             batch.outline(Rect::new(cx + 1.4 * d, cy + 1.0 * d, 6.8 * d, 6.8 * d), col, 3.4 * d, 1.7 * d);
             batch.rect(Rect::new(cx - 1.6 * d, cy + 3.4 * d, 3.2 * d, 1.8 * d), col, 0.5 * d);
+        }
+        MenuIcon::Lock => {
+            // Crisp Dark Holo padlock: shackle arch + rectangular lock body + keyhole
+            batch.outline(Rect::new(cx - 4.8 * d, cy - 8.5 * d, 9.6 * d, 9.5 * d), col, 4.8 * d, 1.8 * d);
+            batch.rect(Rect::new(cx - 7.5 * d, cy - 1.5 * d, 15.0 * d, 10.5 * d), Rgba::hex(BG), 2.0 * d);
+            batch.outline(Rect::new(cx - 7.5 * d, cy - 1.5 * d, 15.0 * d, 10.5 * d), col, 2.0 * d, 1.8 * d);
+            batch.circle(cx, cy + 3.0 * d, 1.6 * d, col);
+            batch.rect(Rect::new(cx - 0.9 * d, cy + 3.8 * d, 1.8 * d, 2.8 * d), col, 0.4 * d);
         }
         MenuIcon::Categories => {
             // Tag / stacked category tabs
@@ -948,7 +972,7 @@ fn draw_main_content(
             // 1:1 Mihon More tab in clean Dark Holo style!
             let header_h = 92.0 * d;
             let row_h = 58.0 * d;
-            let total_h = header_h + row_h * 6.0 + 48.0 * d;
+            let total_h = header_h + row_h * 7.0 + 60.0 * d;
             st.max_scroll = (total_h - view_h).max(0.0);
 
             let mut y = hb - st.scroll_y;
@@ -972,6 +996,22 @@ fn draw_main_content(
             batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
             y += 12.0 * d;
 
+            // Private Library (Holo Security Vault)
+            let priv_sub = if !st.private_vault_exists {
+                "Set up password & fingerprint lock".to_string()
+            } else if st.private_unlocked {
+                format!("Unlocked · {} private manga", st.private_library.len())
+            } else if st.private_has_bio {
+                "Locked · Fingerprint & Password".to_string()
+            } else {
+                "Locked · Password protected".to_string()
+            };
+            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Lock, "Private Library", &priv_sub);
+            y += row_h;
+
+            batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
+            y += 12.0 * d;
+
             // Categories
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Categories, "Categories", &format!("{} custom categories", st.categories.len()));
             y += row_h;
@@ -988,6 +1028,93 @@ fn draw_main_content(
             // About
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::About, "About", "Holo Manga 0.1.0 · Rust GPU + Mihon");
         }
+    }
+}
+
+fn draw_private_library(
+    gl: &glow::Context,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &mut AppState,
+    covers: &CoverStore,
+) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let strip_h = 40.0 * d;
+    let content_top = hb + strip_h;
+    let view_h = (st.height - st.bot_ins - content_top).max(1.0);
+    let visible = st.visible_private_library();
+
+    if visible.is_empty() && st.private_library.is_empty() {
+        st.max_scroll = 0.0;
+        let msg = "Private Library is empty";
+        let sub = "Restore a TachiyomiSY / Mihon .tachibk backup or tap Private on any manga";
+        let mw = r.measure(msg, 17.0 * d, st.width - 32.0 * d, Weight::Bold);
+        let sw = r.measure(sub, 12.5 * d, st.width - 36.0 * d, Weight::Regular);
+        let cy = content_top + view_h * 0.40;
+        r.text(gl, batch, msg, (st.width - mw) * 0.5, cy, 17.0 * d, st.width - 32.0 * d, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, sub, (st.width - sw) * 0.5, cy + 26.0 * d, 12.5 * d, st.width - 36.0 * d, Rgba::hex(SUB), Weight::Regular);
+
+        let btn_w = (st.width - 64.0 * d).min(240.0 * d);
+        let bx = (st.width - btn_w) * 0.5;
+        let by = cy + 64.0 * d;
+        batch.rect(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(HOLO).with_alpha(0.24), 4.0 * d);
+        batch.outline(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
+        let blbl = "RESTORE BACKUP";
+        let blw = r.measure(blbl, 13.0 * d, btn_w, Weight::Bold);
+        r.text(gl, batch, blbl, bx + (btn_w - blw) * 0.5, by + 27.0 * d, 13.0 * d, btn_w, Rgba::hex(HOLO), Weight::Bold);
+    } else if st.settings.library_display == LibraryDisplay::List {
+        draw_manga_list(gl, r, batch, st, covers, &visible, content_top, view_h);
+    } else {
+        let comfortable = st.settings.library_display == LibraryDisplay::ComfortableGrid;
+        draw_manga_grid(gl, r, batch, st, covers, &visible, content_top, view_h, false, comfortable);
+    }
+
+    // 4-action security & backup bar pinned directly beneath header
+    batch.rect(Rect::new(0.0, hb, st.width, strip_h), Rgba::hex(0x111111), 0.0);
+    batch.rect(Rect::new(0.0, hb + strip_h - d, st.width, d), Rgba::hex(DIV), 0.0);
+    let q_w = st.width / 4.0;
+    let bio_lbl = if st.private_has_bio { "BIO ON" } else { "FINGERPRINT" };
+    let labels = [
+        ("BACKUP", HOLO),
+        ("RESTORE", HOLO),
+        (bio_lbl, if st.private_has_bio { GREEN } else { SUB }),
+        ("PASSWORD", SUB),
+    ];
+    for (i, (lbl, col)) in labels.iter().enumerate() {
+        let bx = i as f32 * q_w + 6.0 * d;
+        let bw = q_w - 12.0 * d;
+        batch.rect(Rect::new(bx, hb + 6.0 * d, bw, 28.0 * d), Rgba::hex(*col).with_alpha(0.15), 3.0 * d);
+        let lw = r.measure(lbl, 10.5 * d, bw - 8.0 * d, Weight::Bold);
+        r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, hb + 24.0 * d, 10.5 * d, bw - 8.0 * d, Rgba::hex(*col), Weight::Bold);
+    }
+
+    // Top bar header (drawn last so it covers scrolling cards cleanly)
+    if st.search_active {
+        draw_inline_search_header(gl, r, batch, st);
+    } else {
+        batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(BAR), 0.0);
+        batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(HOLO), 0.0);
+        let cy = st.top_ins + 27.0 * d;
+        let ty = st.top_ins + 34.0 * d;
+        draw_back_arrow(batch, 24.0 * d, cy, d, Rgba::hex(HOLO));
+        let tw = r.text(gl, batch, "Private", 52.0 * d, ty, 18.0 * d, (st.width - 240.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
+        let cnt = visible.len().to_string();
+        let cw_pill = (r.measure(&cnt, 11.0 * d, 56.0 * d, Weight::Bold) + 14.0 * d).max(24.0 * d);
+        let px = 52.0 * d + tw + 8.0 * d;
+        batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 10.0 * d);
+        r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, 11.0 * d, cw_pill, Rgba::hex(HOLO), Weight::Bold);
+
+        let scol = if st.private_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
+        draw_search_icon(batch, st.width - 154.0 * d, cy, d, scol);
+        let fcol = if st.library_filter.any_active() { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
+        draw_filter_icon(batch, st.width - 108.0 * d, cy, d, fcol);
+
+        let lx = st.width - 80.0 * d;
+        let lw_box = 66.0 * d;
+        batch.rect(Rect::new(lx, st.top_ins + 14.0 * d, lw_box, 26.0 * d), Rgba::hex(RED).with_alpha(0.22), 3.0 * d);
+        let ltw = r.measure("LOCK", 11.0 * d, lw_box, Weight::Bold);
+        r.text(gl, batch, "LOCK", lx + (lw_box - ltw) * 0.5, st.top_ins + 31.0 * d, 11.0 * d, lw_box, Rgba::hex(RED), Weight::Bold);
     }
 }
 
@@ -1511,27 +1638,33 @@ fn draw_manga_detail(
     meta_y += 18.0 * d;
     r.text(gl, batch, "Tap title or author to copy", tx, meta_y, 10.0 * d, tw, Rgba::hex(DIM), Weight::Regular);
 
-    // 1:1 Mihon 4-Icon Action Bar: In library | Migrate | WebView | Copy
+    // 5-Icon Dark Holo Action Bar: In library | Private | Migrate | WebView | Copy
     let act_y = info_y0 + 180.0 * d;
     let act_h = 58.0 * d;
-    let q_w = left_w / 4.0;
+    let q_w = left_w / 5.0;
     let lib_col = if m.in_library { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
     draw_heart_icon(batch, q_w * 0.5, act_y + 20.0 * d, d, lib_col, m.in_library);
     let lib_lbl = if m.in_library { "In library" } else { "Add" };
-    let llw = r.measure(lib_lbl, 11.0 * d, q_w - 6.0 * d, Weight::Bold);
-    r.text(gl, batch, lib_lbl, (q_w - llw) * 0.5, act_y + 46.0 * d, 11.0 * d, q_w - 6.0 * d, lib_col, Weight::Bold);
+    let llw = r.measure(lib_lbl, 10.5 * d, q_w - 4.0 * d, Weight::Bold);
+    r.text(gl, batch, lib_lbl, (q_w - llw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, lib_col, Weight::Bold);
 
-    draw_migrate_icon(batch, q_w * 1.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
-    let mlw = r.measure("Migrate", 11.0 * d, q_w - 6.0 * d, Weight::Bold);
-    r.text(gl, batch, "Migrate", q_w + (q_w - mlw) * 0.5, act_y + 46.0 * d, 11.0 * d, q_w - 6.0 * d, Rgba::hex(SUB), Weight::Bold);
+    let is_priv = m.in_library && m.is_private;
+    let priv_col = if is_priv { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
+    draw_menu_icon(batch, q_w * 1.5, act_y + 20.0 * d, d, MenuIcon::Lock, priv_col);
+    let plw = r.measure("Private", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
+    r.text(gl, batch, "Private", q_w + (q_w - plw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, priv_col, Weight::Bold);
 
-    draw_globe_icon(batch, q_w * 2.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
-    let wlw = r.measure("WebView", 11.0 * d, q_w - 6.0 * d, Weight::Bold);
-    r.text(gl, batch, "WebView", q_w * 2.0 + (q_w - wlw) * 0.5, act_y + 46.0 * d, 11.0 * d, q_w - 6.0 * d, Rgba::hex(SUB), Weight::Bold);
+    draw_migrate_icon(batch, q_w * 2.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
+    let mlw = r.measure("Migrate", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
+    r.text(gl, batch, "Migrate", q_w * 2.0 + (q_w - mlw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, Rgba::hex(SUB), Weight::Bold);
 
-    draw_copy_icon(batch, q_w * 3.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
-    let clw = r.measure("Copy", 11.0 * d, q_w - 6.0 * d, Weight::Bold);
-    r.text(gl, batch, "Copy", q_w * 3.0 + (q_w - clw) * 0.5, act_y + 46.0 * d, 11.0 * d, q_w - 6.0 * d, Rgba::hex(SUB), Weight::Bold);
+    draw_globe_icon(batch, q_w * 3.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
+    let wlw = r.measure("WebView", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
+    r.text(gl, batch, "WebView", q_w * 3.0 + (q_w - wlw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, Rgba::hex(SUB), Weight::Bold);
+
+    draw_copy_icon(batch, q_w * 4.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
+    let clw = r.measure("Copy", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
+    r.text(gl, batch, "Copy", q_w * 4.0 + (q_w - clw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, Rgba::hex(SUB), Weight::Bold);
 
     batch.rect(Rect::new(16.0 * d, act_y + act_h, left_w - 32.0 * d, d), Rgba::hex(0x1E1E1E), 0.0);
 
@@ -1969,8 +2102,9 @@ fn draw_settings_sub(
             ("Reload Mihon extensions", format!("{} sources currently loaded", st.sources.len()), RowKind::Action("RELOAD")),
         ],
         SettingsSection::DataStorage => vec![
-            ("Create backup", "Export Library, Chapters, History & Repos (.tachibk)".into(), RowKind::Action("EXPORT")),
-            ("Restore backup", "Import a Mihon / Tachiyomi .tachibk backup file".into(), RowKind::Action("IMPORT")),
+            ("Create backup", "Export Normal Library, Chapters, History & Repos (.tachibk)".into(), RowKind::Action("EXPORT")),
+            ("Create private backup", "Export Private Library .tachibk (separated from Normal)".into(), RowKind::Action("EXPORT")),
+            ("Restore backup", "Import .tachibk into Normal or Private Library".into(), RowKind::Action("IMPORT")),
             (
                 "Local manga folder",
                 if st.settings.local_dir.is_empty() { "Tap to choose CBZ / ZIP / folder path".into() } else { st.settings.local_dir.clone() },

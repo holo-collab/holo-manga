@@ -184,13 +184,22 @@ fn parse_manga(buf: &[u8]) -> PbManga {
 }
 
 /// Restores a real Mihon / Tachiyomi `.tachibk` (or `.proto.gz`) backup file directly into SQLite
-/// inside a single atomic transaction.
+/// inside a single atomic transaction (Normal Library).
 pub fn restore_tachibk_file(db: &mut MangaDb, path: &Path) -> Result<BackupStats, String> {
+    restore_tachibk_file_to(db, path, false)
+}
+
+/// Restores a `.tachibk` backup file into either Normal (`to_private = false`) or Private (`to_private = true`) Library.
+pub fn restore_tachibk_file_to(db: &mut MangaDb, path: &Path, to_private: bool) -> Result<BackupStats, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Cannot read backup: {e}"))?;
-    restore_tachibk_bytes(db, &bytes)
+    restore_tachibk_bytes_to(db, &bytes, to_private)
 }
 
 pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats, String> {
+    restore_tachibk_bytes_to(db, raw, false)
+}
+
+pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) -> Result<BackupStats, String> {
     let pb = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
         let mut dec = GzDecoder::new(raw);
         let mut out = Vec::new();
@@ -291,8 +300,8 @@ pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats
     {
         let mut upsert_manga = tx
             .prepare_cached(
-                "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, category_id, date_added)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, date_added)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
                  ON CONFLICT(source_id, url) DO UPDATE SET
                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE manga.title END,
                    author = CASE WHEN excluded.author != '' THEN excluded.author ELSE manga.author END,
@@ -302,6 +311,7 @@ pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats
                    status = CASE WHEN excluded.status != 0 THEN excluded.status ELSE manga.status END,
                    thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE manga.thumbnail_url END,
                    in_library = MAX(manga.in_library, excluded.in_library),
+                   is_private = CASE WHEN excluded.is_private != 0 THEN 1 ELSE manga.is_private END,
                    category_id = CASE WHEN excluded.category_id != 0 THEN excluded.category_id ELSE manga.category_id END,
                    date_added = CASE WHEN excluded.date_added != 0 THEN excluded.date_added ELSE manga.date_added END",
             )
@@ -338,6 +348,7 @@ pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats
                 .and_then(|ord| cat_order_to_id.get(ord).copied())
                 .unwrap_or(0);
             let genre = m.genres.join(", ");
+            let in_lib = if m.favorite || to_private { 1 } else { 0 };
             upsert_manga
                 .execute(params![
                     m.source_id,
@@ -349,7 +360,8 @@ pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats
                     genre,
                     m.status,
                     m.thumbnail_url,
-                    if m.favorite { 1 } else { 0 },
+                    in_lib,
+                    if to_private { 1 } else { 0 },
                     cat_id,
                     m.date_added,
                 ])
@@ -357,6 +369,9 @@ pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats
             let manga_id: i64 = get_manga_id
                 .query_row(params![m.source_id, m.url], |r| r.get(0))
                 .map_err(|e| e.to_string())?;
+            if to_private {
+                let _ = tx.execute("DELETE FROM history WHERE manga_id = ?1", params![manga_id]);
+            }
             stats.manga_count += 1;
 
             for (i, ch) in m.chapters.iter().enumerate() {
@@ -381,13 +396,15 @@ pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats
                 stats.chapter_count += 1;
             }
 
-            for h in &m.history {
-                if h.url.is_empty() || h.last_read <= 0 {
-                    continue;
-                }
-                if let Ok(ch_id) = get_ch_id.query_row(params![manga_id, h.url], |r| r.get::<_, i64>(0)) {
-                    let _ = upsert_hist.execute(params![ch_id, manga_id, h.last_read]);
-                    stats.history_count += 1;
+            if !to_private {
+                for h in &m.history {
+                    if h.url.is_empty() || h.last_read <= 0 {
+                        continue;
+                    }
+                    if let Ok(ch_id) = get_ch_id.query_row(params![manga_id, h.url], |r| r.get::<_, i64>(0)) {
+                        let _ = upsert_hist.execute(params![ch_id, manga_id, h.last_read]);
+                        stats.history_count += 1;
+                    }
                 }
             }
         }
@@ -438,13 +455,17 @@ fn write_i64(out: &mut Vec<u8>, fn_num: u32, v: i64) {
     }
 }
 
-/// Exports the full Library, Chapters, Categories, History, Source Names, and Extension Repos
+/// Exports either the Normal (`is_private = false`) or Private (`is_private = true`) Library
 /// into a valid Mihon-compatible gzip-protobuf `.tachibk` file.
 pub fn create_tachibk_file(db: &MangaDb, path: &Path) -> Result<BackupStats, String> {
+    create_tachibk_file_filtered(db, path, false)
+}
+
+pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool) -> Result<BackupStats, String> {
     let mut pb = Vec::with_capacity(64 * 1024);
     let mut stats = BackupStats::default();
 
-    let cats = db.list_categories().map_err(|e| e.to_string())?;
+    let cats = if is_private { Vec::new() } else { db.list_categories().map_err(|e| e.to_string())? };
     let mut cat_id_to_order = HashMap::new();
     for (idx, c) in cats.iter().enumerate() {
         let ord = idx as i64;
@@ -456,8 +477,8 @@ pub fn create_tachibk_file(db: &MangaDb, path: &Path) -> Result<BackupStats, Str
         stats.category_count += 1;
     }
 
-    let library = db.list_library(None, "").map_err(|e| e.to_string())?;
-    let history = db.list_history(5000).unwrap_or_default();
+    let library = db.list_library_filtered(is_private, None, "").map_err(|e| e.to_string())?;
+    let history = if is_private { Vec::new() } else { db.list_history(5000).unwrap_or_default() };
     let mut hist_by_manga: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
     for h in history {
         hist_by_manga.entry(h.manga_id).or_default().push((h.chapter_url, h.last_read_ms));
@@ -572,7 +593,7 @@ mod tests {
         )
         .unwrap();
         let chs = db1.list_chapters(m.id).unwrap();
-        db1.update_chapter_progress(chs[0].id, m.id, 12, 20, true, 9000).unwrap();
+        db1.update_chapter_progress(chs[0].id, m.id, 12, 20, true, 9000, true).unwrap();
         db1.add_repo("https://example.com/index.pb", "TestRepo").unwrap();
 
         let tmp = std::env::temp_dir().join("holo_manga_test.tachibk");
@@ -590,5 +611,68 @@ mod tests {
         assert_eq!(lib.len(), 1);
         assert_eq!(lib[0].title, "Berserk");
         assert_eq!(lib[0].unread_count, 0);
+    }
+
+    #[test]
+    fn separated_private_backup_and_restore_isolate_libraries() {
+        let mut db1 = MangaDb::open_in_memory().unwrap();
+        let norm = db1
+            .upsert_manga(&crate::model::MangaItem {
+                source_id: 1,
+                url: "/norm".into(),
+                title: "Normal Manga".into(),
+                in_library: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let priv_m = db1
+            .upsert_manga(&crate::model::MangaItem {
+                source_id: 2,
+                url: "/priv".into(),
+                title: "Private SY Manga".into(),
+                in_library: true,
+                is_private: true,
+                ..Default::default()
+            })
+            .unwrap();
+        db1.sync_chapters(
+            priv_m.id,
+            &[crate::model::ChapterItem {
+                url: "/pc/1".into(),
+                name: "Ch 1".into(),
+                chapter_number: 1.0,
+                ..Default::default()
+            }],
+            500,
+        )
+        .unwrap();
+        let pchs = db1.list_chapters(priv_m.id).unwrap();
+        db1.update_chapter_progress(pchs[0].id, priv_m.id, 7, 15, true, 9000, false).unwrap();
+        assert_eq!(db1.list_history(10).unwrap().len(), 0);
+        let _ = norm;
+
+        let p_normal = std::env::temp_dir().join("holo_test_norm.tachibk");
+        let p_priv = std::env::temp_dir().join("holo_test_priv.tachibk");
+        let c_norm = create_tachibk_file_filtered(&db1, &p_normal, false).unwrap();
+        let c_priv = create_tachibk_file_filtered(&db1, &p_priv, true).unwrap();
+        assert_eq!(c_norm.manga_count, 1);
+        assert_eq!(c_priv.manga_count, 1);
+
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file_to(&mut db2, &p_normal, false).unwrap();
+        restore_tachibk_file_to(&mut db2, &p_priv, true).unwrap();
+        let _ = std::fs::remove_file(&p_normal);
+        let _ = std::fs::remove_file(&p_priv);
+
+        let norm_lib = db2.list_library(None, "").unwrap();
+        let priv_lib = db2.list_private_library("").unwrap();
+        assert_eq!(norm_lib.len(), 1);
+        assert_eq!(norm_lib[0].title, "Normal Manga");
+        assert!(!norm_lib[0].is_private);
+        assert_eq!(priv_lib.len(), 1);
+        assert_eq!(priv_lib[0].title, "Private SY Manga");
+        assert!(priv_lib[0].is_private);
+        assert_eq!(priv_lib[0].unread_count, 0);
+        assert_eq!(db2.list_history(10).unwrap().len(), 0);
     }
 }

@@ -88,6 +88,8 @@ pub struct MangaItem {
     #[serde(default)]
     pub in_library: bool,
     #[serde(default)]
+    pub is_private: bool,
+    #[serde(default)]
     pub category_id: i64,
     #[serde(default)]
     pub unread_count: i32,

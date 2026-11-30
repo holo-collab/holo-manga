@@ -23,7 +23,7 @@ use manga_core::local;
 use manga_core::model::{
     ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo,
 };
-use manga_core::ui::{AppCmd, AppState, BrowseFeed};
+use manga_core::ui::{AppCmd, AppState, BrowseFeed, PendingPrivateAction};
 use manga_draw::batch::Batch;
 use manga_platform::gl_surface::GlSurface;
 use manga_platform::page_pass::PagePass;
@@ -90,8 +90,29 @@ enum Msg {
         source_id: i64,
         items_json: String,
     },
-    RestoreBackup(String),
-    CreateBackup(String),
+    RestoreBackup {
+        path: String,
+        to_private: bool,
+    },
+    CreateBackup {
+        path: String,
+        is_private: bool,
+    },
+    PrivateCapabilities {
+        can_bio: bool,
+        has_bio: bool,
+    },
+    PrivatePasswordSubmit {
+        kind: i32,
+        p1: String,
+        p2: String,
+    },
+    PrivateBioResult {
+        kind: i32,
+        key32: Option<Vec<u8>>,
+        err: String,
+    },
+    LockPrivateLibrary,
     LocalDirPicked(String),
     ChapterDownloadProgress {
         chapter_id: i64,
@@ -452,46 +473,51 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_global_search_loaded(source_id, items);
                     dirty = true;
                 }
-                Msg::RestoreBackup(path) => {
+                Msg::RestoreBackup { path, to_private } => {
                     if let Some(d) = db.as_mut() {
-                        match backup::restore_tachibk_file(d, Path::new(&path)) {
-                            Ok(stats) => {
-                                state.load_from_db(d);
-                                covers.uploaded.clear();
-                                state.requested_covers.clear();
-                                state.repo_extensions.clear();
-                                for repo in state.repos.clone() {
-                                    state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                                }
-                                state.toast(format!(
-                                    "Restored {} manga ({} repos) — check Browse > Extensions",
-                                    stats.manga_count, stats.repo_count
-                                ));
-                                log::info!(
-                                    "Restored .tachibk: {} manga, {} chapters, {} cats, {} repos, {} history",
-                                    stats.manga_count, stats.chapter_count, stats.category_count, stats.repo_count, stats.history_count
-                                );
-                            }
-                            Err(e) => {
-                                log::error!("Restore failed: {e}");
-                                state.toast(format!("Restore failed: {e}"));
-                            }
+                        if to_private && !state.private_unlocked {
+                            state.request_private_unlock(PendingPrivateAction::RestoreBackup(path));
+                        } else {
+                            run_restore_backup(&mut state, d, &mut covers, &path, to_private);
                         }
                         dirty = true;
                     }
                 }
-                Msg::CreateBackup(path) => {
+                Msg::CreateBackup { path, is_private } => {
                     if let Some(d) = db.as_ref() {
-                        match backup::create_tachibk_file(d, Path::new(&path)) {
-                            Ok(stats) => {
-                                if let Some(act) = activity.as_ref() {
-                                    notify_backup_created(act, &path);
-                                }
-                                state.toast(format!("Backup created ({} manga)", stats.manga_count));
-                            }
-                            Err(e) => {
-                                log::error!("Backup failed: {e}");
-                                state.toast(format!("Backup failed: {e}"));
+                        if is_private && !state.private_unlocked {
+                            state.request_private_unlock(PendingPrivateAction::CreateBackup(path));
+                        } else {
+                            run_create_backup(&mut state, d, activity.as_ref(), &path, is_private);
+                        }
+                        dirty = true;
+                    }
+                }
+                Msg::PrivateCapabilities { can_bio, has_bio } => {
+                    state.private_can_bio = can_bio;
+                    state.private_has_bio = has_bio;
+                    dirty = true;
+                }
+                Msg::PrivatePasswordSubmit { kind, p1, p2 } => {
+                    if let Some(d) = db.as_mut() {
+                        state.on_private_password_submit(kind, p1, p2, d);
+                        run_pending_private_backup_io(&mut state, d, &mut covers, activity.as_ref());
+                        dirty = true;
+                    }
+                }
+                Msg::PrivateBioResult { kind, key32, err } => {
+                    if let Some(d) = db.as_mut() {
+                        state.on_private_bio_result(kind, key32, err, d);
+                        run_pending_private_backup_io(&mut state, d, &mut covers, activity.as_ref());
+                        dirty = true;
+                    }
+                }
+                Msg::LockPrivateLibrary => {
+                    if let Some(d) = db.as_ref() {
+                        state.lock_private_library(d);
+                        if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                            if state.reader.is_none() {
+                                pp.clear_all(g.gl());
                             }
                         }
                         dirty = true;
@@ -915,11 +941,21 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::PickLocalFolder => {
                 env.call_method(obj, jni_str!("onPickLocalFolder"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::PickBackupToRestore => {
-                env.call_method(obj, jni_str!("onPickBackupToRestore"), jni_sig!("()V"), &[])?;
+            AppCmd::PickBackupToRestore { preset_private } => {
+                env.call_method(
+                    obj,
+                    jni_str!("onPickBackupToRestore"),
+                    jni_sig!("(Z)V"),
+                    &[JValue::Bool(preset_private)],
+                )?;
             }
-            AppCmd::PickBackupToCreate => {
-                env.call_method(obj, jni_str!("onPickBackupToCreate"), jni_sig!("()V"), &[])?;
+            AppCmd::PickBackupToCreate { is_private } => {
+                env.call_method(
+                    obj,
+                    jni_str!("onPickBackupToCreate"),
+                    jni_sig!("(Z)V"),
+                    &[JValue::Bool(is_private)],
+                )?;
             }
             AppCmd::ClearCoverCache => {
                 env.call_method(obj, jni_str!("onClearCoverCache"), jni_sig!("()V"), &[])?;
@@ -929,6 +965,51 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::InstallNpuRuntime => {
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::PromptPrivateSetup { error } => {
+                let je = env.new_string(&error)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onPromptPrivateSetup"),
+                    jni_sig!("(Ljava/lang/String;)V"),
+                    &[JValue::Object(&je)],
+                )?;
+            }
+            AppCmd::PromptPrivateUnlock { has_bio, error } => {
+                let je = env.new_string(&error)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onPromptPrivateUnlock"),
+                    jni_sig!("(ZLjava/lang/String;)V"),
+                    &[JValue::Bool(has_bio), JValue::Object(&je)],
+                )?;
+            }
+            AppCmd::PromptPrivateChangePwd { error } => {
+                let je = env.new_string(&error)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onPromptPrivateChangePwd"),
+                    jni_sig!("(Ljava/lang/String;)V"),
+                    &[JValue::Object(&je)],
+                )?;
+            }
+            AppCmd::EnrollPrivateBiometric { master_key } => {
+                let jarr = env.byte_array_from_slice(&master_key)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onEnrollPrivateBiometric"),
+                    jni_sig!("([B)V"),
+                    &[JValue::Object(&jarr)],
+                )?;
+            }
+            AppCmd::UnlockPrivateBiometric => {
+                env.call_method(obj, jni_str!("onUnlockPrivateBiometric"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::ClearPrivateBiometric => {
+                env.call_method(obj, jni_str!("onClearPrivateBiometric"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::SetSecureScreen(secure) => {
+                env.call_method(obj, jni_str!("onSetSecureScreen"), jni_sig!("(Z)V"), &[JValue::Bool(secure)])?;
             }
             AppCmd::CopyToClipboard { label, text } => {
                 let jl = env.new_string(&label)?;
@@ -956,6 +1037,92 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
         }
         Ok(())
     });
+}
+
+fn run_restore_backup(
+    state: &mut AppState,
+    db: &mut MangaDb,
+    covers: &mut CoverStore,
+    path: &str,
+    to_private: bool,
+) {
+    match backup::restore_tachibk_file_to(db, Path::new(path), to_private) {
+        Ok(stats) => {
+            state.load_from_db(db);
+            covers.uploaded.clear();
+            state.requested_covers.clear();
+            state.repo_extensions.clear();
+            for repo in state.repos.clone() {
+                state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+            }
+            if to_private {
+                state.toast(format!(
+                    "Restored {} manga into Private Library ({} repos)",
+                    stats.manga_count, stats.repo_count
+                ));
+            } else {
+                state.toast(format!(
+                    "Restored {} manga ({} repos) — check Browse > Extensions",
+                    stats.manga_count, stats.repo_count
+                ));
+            }
+            log::info!(
+                "Restored .tachibk (private={}): {} manga, {} chapters, {} cats, {} repos, {} history",
+                to_private, stats.manga_count, stats.chapter_count, stats.category_count, stats.repo_count, stats.history_count
+            );
+        }
+        Err(e) => {
+            log::error!("Restore failed: {e}");
+            state.toast(format!("Restore failed: {e}"));
+        }
+    }
+}
+
+fn run_create_backup(
+    state: &mut AppState,
+    db: &MangaDb,
+    activity: Option<&Global<JObject<'static>>>,
+    path: &str,
+    is_private: bool,
+) {
+    match backup::create_tachibk_file_filtered(db, Path::new(path), is_private) {
+        Ok(stats) => {
+            if let Some(act) = activity {
+                notify_backup_created(act, path);
+            }
+            state.toast(if is_private {
+                format!("Private backup created ({} manga)", stats.manga_count)
+            } else {
+                format!("Backup created ({} manga)", stats.manga_count)
+            });
+        }
+        Err(e) => {
+            log::error!("Backup failed: {e}");
+            state.toast(format!("Backup failed: {e}"));
+        }
+    }
+}
+
+fn run_pending_private_backup_io(
+    state: &mut AppState,
+    db: &mut MangaDb,
+    covers: &mut CoverStore,
+    activity: Option<&Global<JObject<'static>>>,
+) {
+    if !state.private_unlocked {
+        return;
+    }
+    match state.pending_private_action.clone() {
+        Some(PendingPrivateAction::RestoreBackup(path)) => {
+            state.pending_private_action = None;
+            run_restore_backup(state, db, covers, &path, true);
+        }
+        Some(PendingPrivateAction::CreateBackup(path)) => {
+            state.pending_private_action = None;
+            run_create_backup(state, db, activity, &path, true);
+        }
+        _ => {}
+    }
 }
 
 fn notify_backup_created(activity: &Global<JObject<'static>>, path: &str) {
@@ -1305,9 +1472,13 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeRestoreBackup
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
     path: JString<'_>,
+    to_private: jboolean,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::RestoreBackup(jstr(env, &path)));
+        send(Msg::RestoreBackup {
+            path: jstr(env, &path),
+            to_private,
+        });
         Ok(())
     });
 }
@@ -1317,11 +1488,74 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCreateBackup(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
     path: JString<'_>,
+    is_private: jboolean,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::CreateBackup(jstr(env, &path)));
+        send(Msg::CreateBackup {
+            path: jstr(env, &path),
+            is_private,
+        });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePrivateCapabilities(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    can_bio: jboolean,
+    has_bio: jboolean,
+) {
+    send(Msg::PrivateCapabilities { can_bio, has_bio });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePrivatePasswordSubmit(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    kind: jint,
+    p1: JString<'_>,
+    p2: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::PrivatePasswordSubmit {
+            kind,
+            p1: jstr(env, &p1),
+            p2: jstr(env, &p2),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePrivateBioResult(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    kind: jint,
+    key32: JByteArray<'_>,
+    err: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let bytes = if key32.is_null() {
+            None
+        } else {
+            env.convert_byte_array(&key32).ok()
+        };
+        send(Msg::PrivateBioResult {
+            kind,
+            key32: bytes,
+            err: jstr(env, &err),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLockPrivateLibrary(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::LockPrivateLibrary);
 }
 
 #[unsafe(no_mangle)]
