@@ -1,0 +1,19 @@
+[workspace]
+members = [
+    "crates/core",
+    "crates/draw",
+    "crates/platform",
+    "crates/app",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

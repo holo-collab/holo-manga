@@ -1,0 +1,903 @@
+//! Android JNI + OpenGL ES 3.0 entrypoint for Holo Manga (`dev.mangareader.app`).
+
+#![cfg(target_os = "android")]
+
+mod draw_ui;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use jni::objects::{Global, JByteArray, JClass, JObject, JString, JValue};
+use jni::sys::{jboolean, jfloat, jint, jlong};
+use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
+use ndk_sys::ANativeWindow;
+
+use draw_ui::CoverStore;
+use manga_core::db::MangaDb;
+use manga_core::local;
+use manga_core::model::{
+    ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo,
+};
+use manga_core::ui::{AppCmd, AppState, BrowseFeed};
+use manga_draw::batch::Batch;
+use manga_platform::gl_surface::GlSurface;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+
+enum Msg {
+    Init {
+        data_dir: PathBuf,
+        density: f32,
+        activity: Global<JObject<'static>>,
+    },
+    SurfaceReady(usize),
+    SurfaceDestroyed,
+    Insets { top: f32, bottom: f32 },
+    Touch { kind: i32, x: f32, y: f32 },
+    Pinch { phase: i32, scale: f32 },
+    Back,
+    SourcesLoaded(String),
+    SourceFeedLoaded {
+        source_id: i64,
+        page: i32,
+        items_json: String,
+        has_next: bool,
+        error: String,
+    },
+    MangaDetailsLoaded {
+        manga_json: String,
+        error: String,
+    },
+    ChaptersLoaded {
+        source_id: i64,
+        manga_url: String,
+        chapters_json: String,
+        error: String,
+    },
+    PageListLoaded {
+        source_id: i64,
+        chapter_url: String,
+        pages_json: String,
+        error: String,
+    },
+    PageImageLoaded {
+        page_key: String,
+        page_index: i32,
+        w: u32,
+        h: u32,
+        rgba: Vec<u8>,
+    },
+    CoverLoaded {
+        cover_key: String,
+        w: u32,
+        h: u32,
+        rgba: Vec<u8>,
+    },
+    RepoIndexLoaded {
+        json: String,
+        error: String,
+    },
+    PromptResult { kind: i32, text: String },
+    LocalDirPicked(String),
+    Toast(String),
+}
+
+struct Engine {
+    queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>,
+}
+
+static ENGINE: OnceLock<Engine> = OnceLock::new();
+static JVM: OnceLock<JavaVM> = OnceLock::new();
+
+fn send(msg: Msg) {
+    if let Some(eng) = ENGINE.get() {
+        let (lock, cvar) = &*eng.queue;
+        let mut q = lock.lock().unwrap();
+        q.push_back(msg);
+        cvar.notify_one();
+    }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn jstr(_env: &mut jni::Env<'_>, s: &JString<'_>) -> String {
+    s.to_string()
+}
+
+fn spawn_worker() {
+    let queue = Arc::new((Mutex::new(VecDeque::<Msg>::new()), Condvar::new()));
+    let q_clone = Arc::clone(&queue);
+    let _ = ENGINE.set(Engine { queue });
+
+    thread::Builder::new()
+        .name("holo-manga-gl".into())
+        .spawn(move || worker_loop(q_clone))
+        .expect("spawn holo-manga-gl");
+}
+
+fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
+    let mut state = AppState::new(3.0);
+    let mut db: Option<MangaDb> = None;
+    let mut activity: Option<Global<JObject<'static>>> = None;
+    let mut gfx: Option<GlSurface> = None;
+    let mut renderer: Option<Renderer> = None;
+    let mut page_pass: Option<PagePass> = None;
+    let mut batch = Batch::new();
+    let mut covers = CoverStore::new();
+    let mut dirty = false;
+
+    loop {
+        let msgs: Vec<Msg> = {
+            let (lock, cvar) = &*queue;
+            let mut q = lock.lock().unwrap();
+            while q.is_empty() && !dirty && !state.needs_scroll_frame() && state.active_toast().is_none() {
+                q = cvar.wait(q).unwrap();
+            }
+            if q.is_empty() && !dirty && !state.needs_scroll_frame() {
+                let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(120)).unwrap();
+                q = q2;
+            }
+            q.drain(..).collect()
+        };
+
+        for msg in msgs {
+            match msg {
+                Msg::Init { data_dir, density, activity: act } => {
+                    state.density = density.max(1.0);
+                    activity = Some(act);
+                    let opened = MangaDb::open(&data_dir.join("manga.db"))
+                        .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
+                    state.load_from_db(&opened);
+                    db = Some(opened);
+                    dirty = true;
+                }
+                Msg::SurfaceReady(win_ptr) => {
+                    let ptr = win_ptr as *mut ANativeWindow;
+                    if !ptr.is_null() {
+                        let res = unsafe {
+                            match gfx.as_mut() {
+                                Some(g) => g.resume(ptr),
+                                None => GlSurface::new(ptr).map(|g| gfx = Some(g)),
+                            }
+                        };
+                        if let Err(e) = res {
+                            log::error!("GlSurface error: {e}");
+                        }
+                        if let Some(g) = gfx.as_ref().filter(|g| g.has_surface()) {
+                            let (w, h) = g.size();
+                            state.width = w.max(1) as f32;
+                            state.height = h.max(1) as f32;
+                            if renderer.is_none() {
+                                renderer = Some(Renderer::new(g.gl(), RendererConfig::GALLERY));
+                            }
+                            if page_pass.is_none() {
+                                page_pass = Some(PagePass::new(g.gl()));
+                            }
+                        }
+                        unsafe { ndk_sys::ANativeWindow_release(ptr) };
+                        dirty = true;
+                    }
+                }
+                Msg::SurfaceDestroyed => {
+                    if let Some(g) = gfx.as_mut() {
+                        g.suspend();
+                    }
+                }
+                Msg::Insets { top, bottom } => {
+                    state.top_ins = top;
+                    state.bot_ins = bottom;
+                    dirty = true;
+                }
+                Msg::Touch { kind, x, y } => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_touch(kind, x, y, now_ms() as u64, d);
+                        dirty = true;
+                    }
+                }
+                Msg::Pinch { phase, scale } => {
+                    state.on_pinch(phase, scale);
+                    dirty = true;
+                }
+                Msg::Back => {
+                    if let Some(d) = db.as_ref() {
+                        state.handle_back(d);
+                        if state.reader.is_none() {
+                            if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                                pp.clear_all(g.gl());
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+                Msg::SourcesLoaded(json) => {
+                    let mut list: Vec<SourceInfo> = serde_json::from_str(&json).unwrap_or_default();
+                    if !state.settings.local_dir.is_empty() {
+                        list.insert(
+                            0,
+                            SourceInfo {
+                                id: LOCAL_SOURCE_ID,
+                                name: "Local source".into(),
+                                lang: "local".into(),
+                                pkg_name: "local".into(),
+                                supports_latest: false,
+                                is_nsfw: false,
+                                is_local: true,
+                                base_url: String::new(),
+                            },
+                        );
+                    }
+                    state.sources = list;
+                    dirty = true;
+                }
+                Msg::SourceFeedLoaded { source_id, page, items_json, has_next, error } => {
+                    if let Some(d) = db.as_ref() {
+                        let items: Vec<MangaItem> = serde_json::from_str(&items_json).unwrap_or_default();
+                        let err = (!error.is_empty()).then_some(error);
+                        state.on_source_feed_loaded(source_id, page, items, has_next, err, d);
+                        dirty = true;
+                    }
+                }
+                Msg::MangaDetailsLoaded { manga_json, error } => {
+                    if let Some(d) = db.as_ref() {
+                        let err = (!error.is_empty()).then_some(error);
+                        if err.is_some() {
+                            state.on_manga_details_loaded(MangaItem::default(), err, d);
+                        } else if let Ok(m) = serde_json::from_str::<MangaItem>(&manga_json) {
+                            state.on_manga_details_loaded(m, None, d);
+                        }
+                        dirty = true;
+                    }
+                }
+                Msg::ChaptersLoaded { source_id, manga_url, chapters_json, error } => {
+                    if let Some(d) = db.as_ref() {
+                        let chapters: Vec<ChapterItem> = serde_json::from_str(&chapters_json).unwrap_or_default();
+                        let err = (!error.is_empty()).then_some(error);
+                        state.on_chapters_loaded(source_id, &manga_url, chapters, err, now_ms(), d);
+                        dirty = true;
+                    }
+                }
+                Msg::PageListLoaded { source_id, chapter_url, pages_json, error } => {
+                    if let Some(d) = db.as_ref() {
+                        let pages: Vec<PageInfo> = serde_json::from_str(&pages_json).unwrap_or_default();
+                        let err = (!error.is_empty()).then_some(error);
+                        state.on_page_list_loaded(source_id, &chapter_url, pages, err, now_ms(), d);
+                        dirty = true;
+                    }
+                }
+                Msg::PageImageLoaded { page_key, page_index, w, h, rgba } => {
+                    if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
+                        pp.upload_rgba(g.gl(), page_key, w, h, &rgba);
+                    }
+                    if let Some(r) = state.reader.as_mut() {
+                        r.page_sizes.insert(page_index as usize, (w, h));
+                    }
+                    dirty = true;
+                }
+                Msg::CoverLoaded { cover_key, w, h, rgba } => {
+                    if let (Some(g), Some(rend)) = (gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
+                        // Scale cover into a square 192x192 slot for the GPU cover atlas
+                        let sq = fit_cover_square(&rgba, w, h, 192);
+                        rend.icon(g.gl(), &cover_key, &sq, 192, 192);
+                        covers.uploaded.insert(cover_key, (w, h));
+                    }
+                    dirty = true;
+                }
+                Msg::RepoIndexLoaded { json, error } => {
+                    if !error.is_empty() {
+                        state.toast(format!("Repo error: {error}"));
+                    } else {
+                        let list: Vec<RepoExtension> = serde_json::from_str(&json).unwrap_or_default();
+                        state.repo_extensions = list;
+                    }
+                    dirty = true;
+                }
+                Msg::PromptResult { kind, text } => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_prompt_result(kind, text, d);
+                        dirty = true;
+                    }
+                }
+                Msg::LocalDirPicked(path) => {
+                    if let Some(d) = db.as_ref() {
+                        state.set_local_dir(path, d);
+                        dirty = true;
+                    }
+                }
+                Msg::Toast(msg) => {
+                    state.toast(msg);
+                    dirty = true;
+                }
+            }
+        }
+
+        if let Some(until) = state.toast_until {
+            if std::time::Instant::now() >= until {
+                state.toast_until = None;
+                state.toast_msg.clear();
+                dirty = true;
+            }
+        }
+
+        // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
+        flush_cmds(&mut state, activity.as_ref());
+
+        if state.needs_scroll_frame() {
+            state.step_scroll();
+            dirty = true;
+        }
+
+        if dirty {
+            let mut want_more = false;
+            if let (Some(g), Some(rend), Some(pp)) = (
+                gfx.as_ref().filter(|g| g.has_surface()),
+                renderer.as_mut(),
+                page_pass.as_mut(),
+            ) {
+                let (w, h) = g.size();
+                state.width = w.max(1) as f32;
+                state.height = h.max(1) as f32;
+                draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state, &covers);
+                let _ = g.swap();
+                want_more = rend.wants_redraw();
+            }
+            // Dispatch any cover / reader page fetches queued during draw_app immediately!
+            flush_cmds(&mut state, activity.as_ref());
+            dirty = want_more;
+        }
+    }
+}
+
+fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
+    if state.cmds.is_empty() {
+        return;
+    }
+    let cmds: Vec<AppCmd> = state.cmds.drain(..).collect();
+    for cmd in cmds {
+        if handle_local_cmd(&cmd, state) {
+            continue;
+        }
+        if let Some(act) = activity {
+            dispatch_jni_cmd(act, cmd);
+        }
+    }
+}
+
+/// Executes Local Source (`source_id == 0`) commands directly in Rust on a background thread.
+fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
+    match cmd {
+        AppCmd::FetchSourceFeed { source_id, query, .. } if *source_id == LOCAL_SOURCE_ID => {
+            let root = PathBuf::from(&state.settings.local_dir);
+            let q = query.trim().to_ascii_lowercase();
+            thread::spawn(move || {
+                let mut items = local::scan_local_manga(&root);
+                if !q.is_empty() {
+                    items.retain(|m| m.title.to_ascii_lowercase().contains(&q));
+                }
+                let json = serde_json::to_string(&items).unwrap_or_else(|_| "[]".into());
+                send(Msg::SourceFeedLoaded {
+                    source_id: LOCAL_SOURCE_ID,
+                    page: 1,
+                    items_json: json,
+                    has_next: false,
+                    error: String::new(),
+                });
+            });
+            true
+        }
+        AppCmd::FetchMangaDetails { source_id, .. } if *source_id == LOCAL_SOURCE_ID => true,
+        AppCmd::FetchChapters { source_id, manga_url } if *source_id == LOCAL_SOURCE_ID => {
+            let url = manga_url.clone();
+            thread::spawn(move || {
+                let chs = local::scan_local_chapters(Path::new(&url));
+                let json = serde_json::to_string(&chs).unwrap_or_else(|_| "[]".into());
+                send(Msg::ChaptersLoaded {
+                    source_id: LOCAL_SOURCE_ID,
+                    manga_url: url,
+                    chapters_json: json,
+                    error: String::new(),
+                });
+            });
+            true
+        }
+        AppCmd::FetchPageList { source_id, chapter_url } if *source_id == LOCAL_SOURCE_ID => {
+            let url = chapter_url.clone();
+            thread::spawn(move || {
+                let pages = local::list_local_pages(Path::new(&url));
+                let json = serde_json::to_string(&pages).unwrap_or_else(|_| "[]".into());
+                send(Msg::PageListLoaded {
+                    source_id: LOCAL_SOURCE_ID,
+                    chapter_url: url,
+                    pages_json: json,
+                    error: String::new(),
+                });
+            });
+            true
+        }
+        AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
+            if *source_id == LOCAL_SOURCE_ID =>
+        {
+            let key = page_key.clone();
+            let idx = *page_index;
+            let uri = image_url.clone();
+            thread::spawn(move || {
+                if let Ok((w, h, rgba)) = local::decode_local_image(&uri, 2400) {
+                    send(Msg::PageImageLoaded { page_key: key, page_index: idx, w, h, rgba });
+                }
+            });
+            true
+        }
+        AppCmd::FetchCoverImage { source_id, cover_key, url } if *source_id == LOCAL_SOURCE_ID => {
+            let key = cover_key.clone();
+            let uri = url.clone();
+            thread::spawn(move || {
+                if let Ok((w, h, rgba)) = local::decode_local_image(&uri, 360) {
+                    send(Msg::CoverLoaded { cover_key: key, w, h, rgba });
+                }
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Center-crops any cover image to a `1 : 1.48` manga portrait aspect ratio and
+/// bilinear-samples it into a `size x size` RGBA slot so drawing on a `1 : 1.48` card
+/// preserves exact natural proportions with zero stretching or letterboxing.
+fn fit_cover_square(src: &[u8], sw: u32, sh: u32, size: u32) -> Vec<u8> {
+    let mut dst = vec![0u8; (size * size * 4) as usize];
+    if sw == 0 || sh == 0 || src.len() < (sw * sh * 4) as usize {
+        return dst;
+    }
+    let target_aspect = 1.0f32 / 1.48f32;
+    let src_aspect = sw as f32 / sh as f32;
+    let (crop_w, crop_h) = if src_aspect > target_aspect {
+        (sh as f32 * target_aspect, sh as f32)
+    } else {
+        (sw as f32, sw as f32 / target_aspect)
+    };
+    let ox = (sw as f32 - crop_w) * 0.5;
+    let oy = (sh as f32 - crop_h) * 0.5;
+    let max_x = (sw - 1) as f32;
+    let max_y = (sh - 1) as f32;
+    for y in 0..size {
+        let fy = (oy + ((y as f32 + 0.5) / size as f32) * crop_h - 0.5).clamp(0.0, max_y);
+        let y0 = fy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        for x in 0..size {
+            let fx = (ox + ((x as f32 + 0.5) / size as f32) * crop_w - 0.5).clamp(0.0, max_x);
+            let x0 = fx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            let i00 = ((y0 * sw + x0) * 4) as usize;
+            let i10 = ((y0 * sw + x1) * 4) as usize;
+            let i01 = ((y1 * sw + x0) * 4) as usize;
+            let i11 = ((y1 * sw + x1) * 4) as usize;
+            let di = ((y * size + x) * 4) as usize;
+            for c in 0..4 {
+                let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
+                let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
+                dst[di + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    dst
+}
+
+fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let obj = activity.as_obj();
+        match cmd {
+            AppCmd::ReloadExtensions => {
+                env.call_method(obj, jni_str!("onReloadExtensions"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::FetchSourceFeed { source_id, feed, query, page } => {
+                let kind = match feed {
+                    BrowseFeed::Popular => 0,
+                    BrowseFeed::Latest => 1,
+                    BrowseFeed::Search => 2,
+                };
+                let jq = env.new_string(&query)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchSourceFeed"),
+                    jni_sig!("(JILjava/lang/String;I)V"),
+                    &[JValue::Long(source_id), JValue::Int(kind), JValue::Object(&jq), JValue::Int(page)],
+                )?;
+            }
+            AppCmd::FetchMangaDetails { source_id, manga_url } => {
+                let ju = env.new_string(&manga_url)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchMangaDetails"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&ju)],
+                )?;
+            }
+            AppCmd::FetchChapters { source_id, manga_url } => {
+                let ju = env.new_string(&manga_url)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchChapters"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&ju)],
+                )?;
+            }
+            AppCmd::FetchPageList { source_id, chapter_url } => {
+                let ju = env.new_string(&chapter_url)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchPageList"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&ju)],
+                )?;
+            }
+            AppCmd::FetchPageImage { source_id, page_key, page_index, page_url, image_url } => {
+                let jk = env.new_string(&page_key)?;
+                let jp = env.new_string(&page_url)?;
+                let ji = env.new_string(&image_url)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchPageImage"),
+                    jni_sig!("(JLjava/lang/String;ILjava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Long(source_id),
+                        JValue::Object(&jk),
+                        JValue::Int(page_index),
+                        JValue::Object(&jp),
+                        JValue::Object(&ji),
+                    ],
+                )?;
+            }
+            AppCmd::FetchCoverImage { source_id, cover_key, url } => {
+                let jk = env.new_string(&cover_key)?;
+                let ju = env.new_string(&url)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchCoverImage"),
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&jk), JValue::Object(&ju)],
+                )?;
+            }
+            AppCmd::OpenWebView { url, title } => {
+                let ju = env.new_string(&url)?;
+                let jt = env.new_string(&title)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onOpenWebView"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Object(&ju), JValue::Object(&jt)],
+                )?;
+            }
+            AppCmd::FetchRepoIndex { repo_url } => {
+                let ju = env.new_string(&repo_url)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchRepoIndex"),
+                    jni_sig!("(Ljava/lang/String;)V"),
+                    &[JValue::Object(&ju)],
+                )?;
+            }
+            AppCmd::InstallExtension { apk_url, pkg_name } => {
+                let ju = env.new_string(&apk_url)?;
+                let jp = env.new_string(&pkg_name)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onInstallExtension"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Object(&ju), JValue::Object(&jp)],
+                )?;
+            }
+            AppCmd::ShowTextPrompt { kind, title, hint, initial } => {
+                let jt = env.new_string(&title)?;
+                let jh = env.new_string(&hint)?;
+                let ji = env.new_string(&initial)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onShowTextPrompt"),
+                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Int(kind), JValue::Object(&jt), JValue::Object(&jh), JValue::Object(&ji)],
+                )?;
+            }
+            AppCmd::ShowInlineSearch { .. } => {}
+            AppCmd::PickLocalFolder => {
+                env.call_method(obj, jni_str!("onPickLocalFolder"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::SetKeepScreenOn(on) => {
+                env.call_method(obj, jni_str!("onSetKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
+            }
+            AppCmd::ExitApp => {
+                env.call_method(obj, jni_str!("onExitApp"), jni_sig!("()V"), &[])?;
+            }
+        }
+        Ok(())
+    });
+}
+
+// --- JNI Exports ---
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInit(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    activity: JObject<'_>,
+    data_dir: JString<'_>,
+    density: jfloat,
+) {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("HoloManga"),
+    );
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let vm = env.get_java_vm()?;
+        let _ = JVM.set(vm);
+        let global = env.new_global_ref(&activity)?;
+        let dir = PathBuf::from(jstr(env, &data_dir));
+        if ENGINE.get().is_none() {
+            spawn_worker();
+        }
+        send(Msg::Init { data_dir: dir, density, activity: global });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSurfaceReady(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    surface: JObject<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let win = unsafe { ndk_sys::ANativeWindow_fromSurface(env.get_raw().cast(), surface.as_raw().cast()) };
+        if !win.is_null() {
+            send(Msg::SurfaceReady(win as usize));
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSurfaceDestroyed(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::SurfaceDestroyed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInsets(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    top: jint,
+    bottom: jint,
+) {
+    send(Msg::Insets { top: top.max(0) as f32, bottom: bottom.max(0) as f32 });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTouch(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    kind: jint,
+    x: jfloat,
+    y: jfloat,
+) {
+    send(Msg::Touch { kind, x, y });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePinch(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    phase: jint,
+    scale: jfloat,
+) {
+    send(Msg::Pinch { phase, scale });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeBack(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::Back);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSourcesLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::SourcesLoaded(jstr(env, &json)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSourceFeedLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    source_id: jlong,
+    page: jint,
+    items_json: JString<'_>,
+    has_next: jboolean,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::SourceFeedLoaded {
+            source_id,
+            page,
+            items_json: jstr(env, &items_json),
+            has_next,
+            error: jstr(env, &error),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeMangaDetailsLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    manga_json: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::MangaDetailsLoaded {
+            manga_json: jstr(env, &manga_json),
+            error: jstr(env, &error),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeChaptersLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    source_id: jlong,
+    manga_url: JString<'_>,
+    chapters_json: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::ChaptersLoaded {
+            source_id,
+            manga_url: jstr(env, &manga_url),
+            chapters_json: jstr(env, &chapters_json),
+            error: jstr(env, &error),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageListLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    source_id: jlong,
+    chapter_url: JString<'_>,
+    pages_json: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::PageListLoaded {
+            source_id,
+            chapter_url: jstr(env, &chapter_url),
+            pages_json: jstr(env, &pages_json),
+            error: jstr(env, &error),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageImageLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    page_key: JString<'_>,
+    page_index: jint,
+    w: jint,
+    h: jint,
+    rgba: JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let key = jstr(env, &page_key);
+        let bytes = env.convert_byte_array(&rgba)?;
+        send(Msg::PageImageLoaded {
+            page_key: key,
+            page_index,
+            w: w.max(0) as u32,
+            h: h.max(0) as u32,
+            rgba: bytes,
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCoverLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    cover_key: JString<'_>,
+    w: jint,
+    h: jint,
+    rgba: JByteArray<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let key = jstr(env, &cover_key);
+        let bytes = env.convert_byte_array(&rgba)?;
+        send(Msg::CoverLoaded {
+            cover_key: key,
+            w: w.max(0) as u32,
+            h: h.max(0) as u32,
+            rgba: bytes,
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeRepoIndexLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::RepoIndexLoaded {
+            json: jstr(env, &json),
+            error: jstr(env, &error),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePromptResult(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    kind: jint,
+    text: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::PromptResult { kind, text: jstr(env, &text) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLocalDirPicked(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    path: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::LocalDirPicked(jstr(env, &path)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeToast(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    msg: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::Toast(jstr(env, &msg)));
+        Ok(())
+    });
+}

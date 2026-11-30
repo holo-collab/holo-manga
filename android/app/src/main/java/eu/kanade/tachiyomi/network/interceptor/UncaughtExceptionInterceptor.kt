@@ -1,0 +1,22 @@
+package eu.kanade.tachiyomi.network.interceptor
+
+import okhttp3.Interceptor
+import okhttp3.Response
+import java.io.IOException
+
+/**
+ * Matches Mihon's `eu.kanade.tachiyomi.network.interceptor.UncaughtExceptionInterceptor`
+ * which extensions like MangaDex check for in `network.client.interceptors`.
+ */
+class UncaughtExceptionInterceptor : Interceptor {
+    override fun intercept(chain: Interceptor.Chain): Response {
+        return try {
+            chain.proceed(chain.request())
+        } catch (e: Exception) {
+            if (e is IOException) {
+                throw e
+            }
+            throw IOException(e)
+        }
+    }
+}

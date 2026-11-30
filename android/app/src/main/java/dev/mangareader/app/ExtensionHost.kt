@@ -1,0 +1,612 @@
+package dev.mangareader.app
+
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import android.util.Log
+import dalvik.system.PathClassLoader
+import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.source.CatalogueSource
+import eu.kanade.tachiyomi.source.Source
+import eu.kanade.tachiyomi.source.SourceFactory
+import eu.kanade.tachiyomi.source.model.FilterList
+import eu.kanade.tachiyomi.source.model.Page
+import eu.kanade.tachiyomi.source.model.SChapter
+import eu.kanade.tachiyomi.source.model.SManga
+import eu.kanade.tachiyomi.source.online.HttpSource
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import uy.kohesive.injekt.Injekt
+import uy.kohesive.injekt.api.get
+import java.io.File
+import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Loads real Mihon / Tachiyomi extension APKs (both system-installed and private `.ext` files)
+ * and executes source queries + image fetches on background IO threads.
+ */
+class ExtensionHost(private val context: Context) {
+    companion object {
+        private const val TAG = "HoloMangaExt"
+        private const val EXTENSION_FEATURE = "tachiyomi.extension"
+        private const val META_CLASS = "tachiyomi.extension.class"
+        private const val META_NSFW = "tachiyomi.extension.nsfw"
+        private const val PRIVATE_EXT_SUFFIX = ".ext"
+    }
+
+    data class LoadedSource(
+        val source: Source,
+        val pkgName: String,
+        val isNsfw: Boolean,
+    )
+
+    private val sources = ConcurrentHashMap<Long, LoadedSource>()
+    private val installedVersions = ConcurrentHashMap<String, Long>()
+    private val network: NetworkHelper get() = Injekt.get()
+
+    private fun privateExtDir(): File = File(context.filesDir, "exts").apply { mkdirs() }
+
+    /**
+     * Discovers and instantiates all installed Tachiyomi / Mihon extensions (system APKs + private `.ext`).
+     * Returns a JSON array describing all loaded sources for Rust.
+     */
+    fun reloadExtensions(): String {
+        sources.clear()
+        installedVersions.clear()
+
+        val pm = context.packageManager
+        val flags = PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA
+
+        val candidates = LinkedHashMap<String, Pair<PackageInfo, String>>()
+
+        // 1. System-installed extension APKs
+        try {
+            @Suppress("DEPRECATION")
+            val pkgs = if (Build.VERSION.SDK_INT >= 33) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                pm.getInstalledPackages(flags)
+            }
+            for (pi in pkgs) {
+                if (isExtension(pi)) {
+                    val apkPath = pi.applicationInfo?.sourceDir ?: continue
+                    candidates[pi.packageName] = pi to apkPath
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed scanning installed packages", t)
+        }
+
+        // 2. Private `.ext` extensions downloaded directly from repos into filesDir/exts/
+        val extDir = privateExtDir()
+        extDir.listFiles()?.filter { it.isFile && it.name.endsWith(PRIVATE_EXT_SUFFIX) }?.forEach { f ->
+            try {
+                // Android 14+ requires dynamically loaded DEX files to be read-only
+                f.setWritable(false, false)
+                @Suppress("DEPRECATION")
+                val pi = if (Build.VERSION.SDK_INT >= 33) {
+                    pm.getPackageArchiveInfo(f.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+                } else {
+                    pm.getPackageArchiveInfo(f.absolutePath, flags)
+                }
+                if (pi != null && isExtension(pi)) {
+                    val existing = candidates[pi.packageName]
+                    val newVer = versionCodeOf(pi)
+                    if (existing == null || newVer > versionCodeOf(existing.first)) {
+                        candidates[pi.packageName] = pi to f.absolutePath
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Skipping private ext ${f.name}: ${t.message}")
+            }
+        }
+
+        for ((pkg, pair) in candidates) {
+            val (pi, apkPath) = pair
+            installedVersions[pkg] = versionCodeOf(pi)
+            loadExtensionPackage(pi, apkPath)
+        }
+
+        val arr = JSONArray()
+        val sorted = sources.values.sortedWith(
+            compareBy<LoadedSource>({ it.source.lang.lowercase() }, { it.source.name.lowercase() })
+        )
+        for (ls in sorted) {
+            val s = ls.source
+            val cat = s as? CatalogueSource
+            val http = s as? HttpSource
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("name", s.name)
+                put("lang", s.lang)
+                put("pkg_name", ls.pkgName)
+                put("supports_latest", cat?.supportsLatest ?: false)
+                put("is_nsfw", ls.isNsfw)
+                put("is_local", false)
+                put("base_url", http?.baseUrl ?: "")
+            })
+        }
+        Log.i(TAG, "Loaded ${sources.size} Mihon sources from ${candidates.size} extension APKs")
+        return arr.toString()
+    }
+
+    private fun isExtension(pi: PackageInfo): Boolean {
+        return pi.reqFeatures?.any { it.name == EXTENSION_FEATURE } == true
+    }
+
+    private fun versionCodeOf(pi: PackageInfo): Long {
+        return if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+    }
+
+    private fun loadExtensionPackage(pi: PackageInfo, apkPath: String) {
+        val meta = pi.applicationInfo?.metaData ?: return
+        val classNames = meta.getString(META_CLASS)?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
+        val isNsfw = meta.getInt(META_NSFW, 0) == 1
+        val libDir = pi.applicationInfo?.nativeLibraryDir
+        try {
+            val loader = PathClassLoader(apkPath, libDir, context.classLoader)
+            for (rawClass in classNames) {
+                val fqcn = if (rawClass.startsWith(".")) pi.packageName + rawClass else rawClass
+                try {
+                    val obj = Class.forName(fqcn, false, loader).getDeclaredConstructor().newInstance()
+                    when (obj) {
+                        is Source -> sources[obj.id] = LoadedSource(obj, pi.packageName, isNsfw)
+                        is SourceFactory -> {
+                            for (s in obj.createSources()) {
+                                sources[s.id] = LoadedSource(s, pi.packageName, isNsfw)
+                            }
+                        }
+                        else -> Log.w(TAG, "Unknown extension class type: $fqcn")
+                    }
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Failed instantiating $fqcn (${pi.packageName}): ${t.javaClass.simpleName}: ${t.message}")
+                }
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed creating ClassLoader for ${pi.packageName}: ${t.message}")
+        }
+    }
+
+    fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int): Triple<String, Boolean, String> {
+        val loaded = sources[sourceId] ?: return Triple("[]", false, "Source not found")
+        val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
+        return try {
+            val mp = kotlinx.coroutines.runBlocking {
+                when (feedKind) {
+                    0 -> cat.getPopularManga(page)
+                    1 -> cat.getLatestUpdates(page)
+                    else -> cat.getSearchManga(page, query, cat.getFilterList())
+                }
+            }
+            val arr = JSONArray()
+            for (m in mp.mangas) {
+                arr.put(mangaToJson(sourceId, m))
+            }
+            Triple(arr.toString(), mp.hasNextPage, "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "fetchSourceFeed($sourceId) failed", t)
+            Triple("[]", false, friendlyError(t))
+        }
+    }
+
+    private val mangaUpdateLocks = ConcurrentHashMap<String, Any>()
+
+    private fun mangaLock(sourceId: Long, mangaUrl: String): Any =
+        mangaUpdateLocks.computeIfAbsent("$sourceId:$mangaUrl") { Any() }
+
+    fun fetchMangaDetails(sourceId: Long, mangaUrl: String): Pair<String, String> {
+        val loaded = sources[sourceId] ?: return Pair("{}", "Source not found")
+        return synchronized(mangaLock(sourceId, mangaUrl)) {
+            try {
+                val req = SManga.create().apply {
+                    url = mangaUrl
+                    title = ""
+                }
+                val details = kotlinx.coroutines.runBlocking {
+                    loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = true, fetchChapters = false).manga
+                }
+                if (details.url.isEmpty()) details.url = mangaUrl
+                Pair(mangaToJson(sourceId, details).toString(), "")
+            } catch (t: Throwable) {
+                Log.e(TAG, "fetchMangaDetails($sourceId) failed", t)
+                Pair("{}", friendlyError(t))
+            }
+        }
+    }
+
+    fun fetchChapters(sourceId: Long, mangaUrl: String): Pair<String, String> {
+        val loaded = sources[sourceId] ?: return Pair("[]", "Source not found")
+        return synchronized(mangaLock(sourceId, mangaUrl)) {
+            try {
+                val req = SManga.create().apply {
+                    url = mangaUrl
+                    title = ""
+                }
+                val list = kotlinx.coroutines.runBlocking {
+                    loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                }
+                val arr = JSONArray()
+                for (ch in list) {
+                    arr.put(chapterToJson(ch))
+                }
+                Pair(arr.toString(), "")
+            } catch (t: Throwable) {
+                Log.e(TAG, "fetchChapters($sourceId) failed", t)
+                Pair("[]", friendlyError(t))
+            }
+        }
+    }
+
+    fun fetchPageList(sourceId: Long, chapterUrl: String): Pair<String, String> {
+        val loaded = sources[sourceId] ?: return Pair("[]", "Source not found")
+        return try {
+            val req = SChapter.create().apply {
+                url = chapterUrl
+                name = ""
+            }
+            val pages = kotlinx.coroutines.runBlocking { loaded.source.getPageList(req) }
+            val arr = JSONArray()
+            for (p in pages) {
+                arr.put(JSONObject().apply {
+                    put("index", p.index)
+                    put("url", p.url)
+                    put("image_url", p.imageUrl ?: "")
+                })
+            }
+            Pair(arr.toString(), "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "fetchPageList($sourceId) failed", t)
+            Pair("[]", friendlyError(t))
+        }
+    }
+
+    /**
+     * Fetches a page image through the extension's own HttpSource client (preserving custom headers,
+     * Referer, Cloudflare cookies, and any tile-descrambling OkHttp interceptor!) and decodes to RGBA8.
+     */
+    fun fetchPageImageRgba(
+        sourceId: Long,
+        pageIndex: Int,
+        pageUrl: String,
+        imageUrl: String,
+        maxDim: Int = 2400,
+    ): Triple<Int, Int, ByteArray>? {
+        val loaded = sources[sourceId]
+        val http = loaded?.source as? HttpSource
+        return try {
+            val p = Page(pageIndex, pageUrl, imageUrl.ifEmpty { null })
+            if (p.imageUrl.isNullOrEmpty() && http != null) {
+                p.imageUrl = kotlinx.coroutines.runBlocking { http.getImageUrl(p) }
+            }
+            val finalUrl = p.imageUrl ?: return null
+            val bytes = if (http != null) {
+                kotlinx.coroutines.runBlocking { http.getImage(p) }.use { resp ->
+                    if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                    resp.body.bytes()
+                }
+            } else {
+                val req = Request.Builder().url(finalUrl).build()
+                network.client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                    resp.body.bytes()
+                }
+            }
+            decodeBytesToRgba(bytes, maxDim)
+        } catch (t: Throwable) {
+            Log.e(TAG, "fetchPageImageRgba($sourceId, #$pageIndex) failed: ${t.message}")
+            null
+        }
+    }
+
+    fun fetchCoverRgba(sourceId: Long, coverUrl: String): Triple<Int, Int, ByteArray>? {
+        if (coverUrl.isBlank()) return null
+        val http = sources[sourceId]?.source as? HttpSource
+        return try {
+            val reqBuilder = Request.Builder().url(coverUrl)
+            if (http != null) {
+                reqBuilder.headers(http.headers)
+            }
+            val client = http?.client ?: network.client
+            val bytes = client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                resp.body.bytes()
+            }
+            decodeBytesToRgba(bytes, 360)
+        } catch (t: Throwable) {
+            Log.w(TAG, "fetchCoverRgba failed ($coverUrl): ${t.message}")
+            null
+        }
+    }
+
+    /**
+     * Fetches a Mihon / Keiyoushi extension repository (`index.pb` gzip-protobuf or legacy `index.min.json`).
+     * If `index.min.json` only returns the Keiyoushi "Outdated App" stub, automatically falls back to `index.pb`.
+     */
+    fun fetchRepoIndex(repoUrl: String): Pair<String, String> {
+        return try {
+            val clean = repoUrl.trim().trimEnd('/')
+            val initialUrl = when {
+                clean.endsWith(".pb") || clean.endsWith(".json") -> clean
+                else -> "$clean/index.pb"
+            }
+            val baseUrl = initialUrl.substringBeforeLast('/')
+
+            fun download(url: String): ByteArray {
+                return network.client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+                    if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                    resp.body.bytes()
+                }
+            }
+
+            var bytes = try {
+                download(initialUrl)
+            } catch (e: Throwable) {
+                if (initialUrl.endsWith("/index.pb")) {
+                    download("$baseUrl/index.min.json")
+                } else {
+                    throw e
+                }
+            }
+
+            // Gzip magic 0x1F 0x8B or `.pb` -> Mihon 0.20.1+ protobuf index
+            val isPb = initialUrl.endsWith(".pb") || (bytes.size >= 2 && bytes[0] == 0x1F.toByte() && bytes[1] == 0x8B.toByte())
+            if (isPb) {
+                val out = parseIndexPb(bytes, baseUrl)
+                Log.i(TAG, "Parsed index.pb: ${out.length()} extensions from $initialUrl")
+                return Pair(out.toString(), "")
+            }
+
+            // Legacy JSON index — detect Keiyoushi's "Outdated App" stub and auto-upgrade to index.pb!
+            val raw = String(bytes, Charsets.UTF_8)
+            val arr = JSONArray(raw)
+            if (arr.length() <= 3 && raw.contains("Outdated App", ignoreCase = true)) {
+                val pbUrl = "$baseUrl/index.pb"
+                Log.i(TAG, "Detected legacy index.min.json stub, auto-upgrading to $pbUrl")
+                bytes = download(pbUrl)
+                val out = parseIndexPb(bytes, baseUrl)
+                Log.i(TAG, "Parsed upgraded index.pb: ${out.length()} extensions")
+                return Pair(out.toString(), "")
+            }
+
+            val out = JSONArray()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val pkg = o.optString("pkg", "")
+                out.put(JSONObject().apply {
+                    put("name", o.optString("name", "").removePrefix("Tachiyomi: "))
+                    put("pkg", pkg)
+                    put("apk", o.optString("apk", ""))
+                    put("lang", o.optString("lang", ""))
+                    put("code", o.optLong("code", 0))
+                    put("version", o.optString("version", ""))
+                    put("nsfw", o.optInt("nsfw", 0))
+                    put("repo_base_url", baseUrl)
+                    put("installed_code", installedVersions[pkg] ?: 0L)
+                })
+            }
+            Pair(out.toString(), "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "fetchRepoIndex failed", t)
+            Pair("[]", friendlyError(t))
+        }
+    }
+
+    /**
+     * Native wire-format decoder for Mihon 0.20.1+ gzip-compressed `index.pb`.
+     * Top-level field 101 holds repeated field 1 (Extension):
+     *   1: name, 2: pkg, 3: downloads{1: apkUrl, 2: iconUrl}, 5: code, 6: version,
+     *   7: rating (1=safe, 2=suggestive, 3=nsfw), 8: repeated source{3: lang}
+     */
+    private fun parseIndexPb(rawBytes: ByteArray, baseUrl: String): JSONArray {
+        val data = if (rawBytes.size >= 2 && rawBytes[0] == 0x1F.toByte() && rawBytes[1] == 0x8B.toByte()) {
+            java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(rawBytes)).use { it.readBytes() }
+        } else {
+            rawBytes
+        }
+        val out = JSONArray()
+
+        fun forEachField(buf: ByteArray, start: Int, end: Int, onField: (Int, Int, Long, Int, Int) -> Unit) {
+            var i = start
+            while (i < end) {
+                var tag = 0L
+                var shift = 0
+                while (i < end) {
+                    val b = buf[i++].toInt() and 0xFF
+                    tag = tag or ((b and 0x7F).toLong() shl shift)
+                    if ((b and 0x80) == 0) break
+                    shift += 7
+                }
+                val fn = (tag ushr 3).toInt()
+                val wt = (tag and 7L).toInt()
+                when (wt) {
+                    0 -> {
+                        var v = 0L
+                        var s = 0
+                        while (i < end) {
+                            val b = buf[i++].toInt() and 0xFF
+                            v = v or ((b and 0x7F).toLong() shl s)
+                            if ((b and 0x80) == 0) break
+                            s += 7
+                        }
+                        onField(fn, wt, v, 0, 0)
+                    }
+                    1 -> {
+                        if (i + 8 > end) return
+                        onField(fn, wt, 0L, i, i + 8)
+                        i += 8
+                    }
+                    2 -> {
+                        var len = 0
+                        var s = 0
+                        while (i < end) {
+                            val b = buf[i++].toInt() and 0xFF
+                            len = len or ((b and 0x7F) shl s)
+                            if ((b and 0x80) == 0) break
+                            s += 7
+                        }
+                        val next = (i + len).coerceAtMost(end)
+                        onField(fn, wt, 0L, i, next)
+                        i = next
+                    }
+                    5 -> {
+                        if (i + 4 > end) return
+                        onField(fn, wt, 0L, i, i + 4)
+                        i += 4
+                    }
+                    else -> return
+                }
+            }
+        }
+
+        forEachField(data, 0, data.size) { topFn, topWt, _, topS, topE ->
+            if (topFn == 101 && topWt == 2) {
+                forEachField(data, topS, topE) { listFn, listWt, _, extS, extE ->
+                    if (listFn == 1 && listWt == 2) {
+                        var name = ""
+                        var pkg = ""
+                        var apkUrl = ""
+                        var code = 0L
+                        var version = ""
+                        var rating = 1L
+                        val langs = LinkedHashSet<String>()
+
+                        forEachField(data, extS, extE) { fn, wt, v, s, e ->
+                            when (fn) {
+                                1 -> if (wt == 2) name = String(data, s, e - s, Charsets.UTF_8)
+                                2 -> if (wt == 2) pkg = String(data, s, e - s, Charsets.UTF_8)
+                                3 -> if (wt == 2) {
+                                    forEachField(data, s, e) { dfn, dwt, _, ds, de ->
+                                        if (dfn == 1 && dwt == 2) {
+                                            apkUrl = String(data, ds, de - ds, Charsets.UTF_8)
+                                        }
+                                    }
+                                }
+                                5 -> if (wt == 0) code = v
+                                6 -> if (wt == 2) version = String(data, s, e - s, Charsets.UTF_8)
+                                7 -> if (wt == 0) rating = v
+                                8 -> if (wt == 2) {
+                                    forEachField(data, s, e) { sfn, swt, _, ss, se ->
+                                        if (sfn == 3 && swt == 2) {
+                                            langs.add(String(data, ss, se - ss, Charsets.UTF_8))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (pkg.isNotEmpty() && apkUrl.isNotEmpty()) {
+                            val primaryLang = when {
+                                langs.isEmpty() -> "all"
+                                langs.size == 1 -> langs.first()
+                                langs.contains("all") -> "all"
+                                langs.contains("en") -> "en"
+                                else -> langs.first()
+                            }
+                            out.put(JSONObject().apply {
+                                put("name", name.removePrefix("Tachiyomi: "))
+                                put("pkg", pkg)
+                                put("apk", apkUrl)
+                                put("lang", primaryLang)
+                                put("code", code)
+                                put("version", version)
+                                put("nsfw", if (rating >= 3L) 1 else 0)
+                                put("repo_base_url", baseUrl)
+                                put("installed_code", installedVersions[pkg] ?: 0L)
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Downloads an extension APK directly as a private read-only `.ext` in `filesDir/exts/`
+     * (no system package installer prompt needed!) and immediately reloads extensions.
+     */
+    fun installPrivateExtension(apkUrl: String, pkgName: String): Pair<Boolean, String> {
+        return try {
+            val bytes = network.client.newCall(Request.Builder().url(apkUrl).build()).execute().use { resp ->
+                if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
+                resp.body.bytes()
+            }
+            val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
+            if (target.exists()) {
+                target.setWritable(true, false)
+                target.delete()
+            }
+            target.writeBytes(bytes)
+            // Android 14+ requires dynamically loaded DEX files to be read-only
+            target.setWritable(false, false)
+            Pair(true, "Installed $pkgName")
+        } catch (t: Throwable) {
+            Log.e(TAG, "installPrivateExtension($pkgName) failed", t)
+            Pair(false, friendlyError(t))
+        }
+    }
+
+    private fun decodeBytesToRgba(bytes: ByteArray, maxDim: Int): Triple<Int, Int, ByteArray>? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+
+        var sample = 1
+        while (maxDim > 0 && (rawW / sample > maxDim || rawH / sample > maxDim)) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val bmp = if (decoded.config != Bitmap.Config.ARGB_8888) {
+            decoded.copy(Bitmap.Config.ARGB_8888, false).also { decoded.recycle() }
+        } else {
+            decoded
+        }
+        val w = bmp.width
+        val h = bmp.height
+        val buf = ByteBuffer.allocate(w * h * 4)
+        bmp.copyPixelsToBuffer(buf)
+        bmp.recycle()
+        return Triple(w, h, buf.array())
+    }
+
+    private fun mangaToJson(sourceId: Long, m: SManga): JSONObject = JSONObject().apply {
+        put("source_id", sourceId)
+        put("url", m.url)
+        put("title", m.title)
+        put("author", m.author ?: "")
+        put("artist", m.artist ?: "")
+        put("description", m.description ?: "")
+        put("genre", m.genre ?: "")
+        put("status", m.status)
+        put("thumbnail_url", m.thumbnail_url ?: "")
+    }
+
+    private fun chapterToJson(c: SChapter): JSONObject = JSONObject().apply {
+        put("url", c.url)
+        put("name", c.name)
+        put("scanlator", c.scanlator ?: "")
+        put("chapter_number", c.chapter_number.toDouble())
+        put("date_upload", c.date_upload)
+    }
+
+    private fun friendlyError(t: Throwable): String {
+        val msg = t.message ?: t.javaClass.simpleName
+        return if (msg.contains("403") || msg.contains("503") || msg.contains("Cloudflare", true)) {
+            "$msg — tap WebView to solve Cloudflare"
+        } else {
+            msg
+        }
+    }
+}
