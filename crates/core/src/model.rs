@@ -95,6 +95,14 @@ pub struct MangaItem {
     pub total_chapters: i32,
     #[serde(default)]
     pub reader_mode: Option<String>,
+    #[serde(default)]
+    pub date_added: i64,
+    #[serde(default)]
+    pub last_read_ms: i64,
+    #[serde(default)]
+    pub latest_upload_ms: i64,
+    #[serde(default)]
+    pub has_started: bool,
 }
 
 impl MangaItem {
@@ -203,12 +211,143 @@ pub struct RepoExtension {
     pub installed_code: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibrarySort {
+    Alphabetical,
+    LastRead,
+    UnreadCount,
+    TotalChapters,
+    LatestChapter,
+    DateAdded,
+}
+
+impl LibrarySort {
+    pub const ALL: [LibrarySort; 6] = [
+        LibrarySort::Alphabetical,
+        LibrarySort::LastRead,
+        LibrarySort::UnreadCount,
+        LibrarySort::TotalChapters,
+        LibrarySort::LatestChapter,
+        LibrarySort::DateAdded,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LibrarySort::Alphabetical => "Alphabetically",
+            LibrarySort::LastRead => "Last read",
+            LibrarySort::UnreadCount => "Unread count",
+            LibrarySort::TotalChapters => "Total chapters",
+            LibrarySort::LatestChapter => "Latest chapter",
+            LibrarySort::DateAdded => "Date added",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LibrarySort::Alphabetical => "alpha",
+            LibrarySort::LastRead => "last_read",
+            LibrarySort::UnreadCount => "unread",
+            LibrarySort::TotalChapters => "total",
+            LibrarySort::LatestChapter => "latest",
+            LibrarySort::DateAdded => "date_added",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "last_read" => LibrarySort::LastRead,
+            "unread" => LibrarySort::UnreadCount,
+            "total" => LibrarySort::TotalChapters,
+            "latest" => LibrarySort::LatestChapter,
+            "date_added" => LibrarySort::DateAdded,
+            _ => LibrarySort::Alphabetical,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryDisplay {
+    CompactGrid,
+    ComfortableGrid,
+    List,
+}
+
+impl LibraryDisplay {
+    pub const ALL: [LibraryDisplay; 3] = [
+        LibraryDisplay::CompactGrid,
+        LibraryDisplay::ComfortableGrid,
+        LibraryDisplay::List,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LibraryDisplay::CompactGrid => "Compact grid",
+            LibraryDisplay::ComfortableGrid => "Comfortable grid",
+            LibraryDisplay::List => "List",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LibraryDisplay::CompactGrid => "compact",
+            LibraryDisplay::ComfortableGrid => "comfortable",
+            LibraryDisplay::List => "list",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "comfortable" => LibraryDisplay::ComfortableGrid,
+            "list" => LibraryDisplay::List,
+            _ => LibraryDisplay::CompactGrid,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LibraryFilter {
+    pub unread_only: bool,
+    pub started_only: bool,
+    pub completed_only: bool,
+}
+
+impl LibraryFilter {
+    pub fn any_active(self) -> bool {
+        self.unread_only || self.started_only || self.completed_only
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MigrateSourceSummary {
+    pub source_id: i64,
+    pub name: String,
+    pub manga_count: usize,
+    pub is_installed: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BackupStats {
+    pub manga_count: usize,
+    pub chapter_count: usize,
+    pub category_count: usize,
+    pub repo_count: usize,
+    pub history_count: usize,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
     pub default_reader_mode: ReaderMode,
     pub show_nsfw_sources: bool,
     pub local_dir: String,
     pub library_columns: u32,
+    pub library_sort: LibrarySort,
+    pub library_sort_asc: bool,
+    pub library_display: LibraryDisplay,
+    pub show_unread_badges: bool,
+    pub show_category_tabs: bool,
+    pub incognito_mode: bool,
+    pub downloaded_only: bool,
+    pub keep_screen_on: bool,
 }
 
 impl Default for AppSettings {
@@ -218,6 +357,14 @@ impl Default for AppSettings {
             show_nsfw_sources: true,
             local_dir: String::new(),
             library_columns: 3,
+            library_sort: LibrarySort::Alphabetical,
+            library_sort_asc: true,
+            library_display: LibraryDisplay::CompactGrid,
+            show_unread_badges: true,
+            show_category_tabs: true,
+            incognito_mode: false,
+            downloaded_only: false,
+            keep_screen_on: true,
         }
     }
 }

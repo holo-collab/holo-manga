@@ -7,10 +7,13 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -21,6 +24,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -29,6 +34,10 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import eu.kanade.tachiyomi.network.DEFAULT_USER_AGENT
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 /**
@@ -43,12 +52,17 @@ class MainActivity : Activity() {
             System.loadLibrary("mangareader")
         }
         private const val REQ_PICK_FOLDER = 301
+        private const val REQ_RESTORE_BACKUP = 302
+        private const val REQ_CREATE_BACKUP = 303
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val ioPool = Executors.newFixedThreadPool(4)
     private lateinit var extHost: ExtensionHost
     private lateinit var scaleDetector: ScaleGestureDetector
+    private lateinit var inlineSearch: EditText
+    private var suppressSearchCallback = false
+    private var pendingBackupSaveUri: Uri? = null
     private var pinching = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -122,6 +136,40 @@ class MainActivity : Activity() {
             surfaceView,
             FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         )
+
+        // Seamless Dark Holo inline live-search EditText positioned directly over the action bar
+        inlineSearch = EditText(this).apply {
+            visibility = View.GONE
+            setSingleLine(true)
+            setTextColor(Color.parseColor("#F5F5F5"))
+            setHintTextColor(Color.parseColor("#7A7A7A"))
+            textSize = 16f
+            background = null
+            imeOptions = EditorInfo.IME_ACTION_SEARCH or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            setPadding((4 * density).toInt(), 0, (4 * density).toInt(), 0)
+            gravity = Gravity.CENTER_VERTICAL
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (!suppressSearchCallback) {
+                        nativeInlineSearchChanged(s?.toString() ?: "")
+                    }
+                }
+            })
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                    val q = text?.toString() ?: ""
+                    val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(windowToken, 0)
+                    nativeInlineSearchSubmit(q)
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        root.addView(inlineSearch, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (46 * density).toInt()))
         setContentView(root)
 
         if (Build.VERSION.SDK_INT >= 33) {
@@ -132,6 +180,19 @@ class MainActivity : Activity() {
 
         nativeInit(this, filesDir.absolutePath, density)
         onReloadExtensions()
+        handleBackupIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent != null) handleBackupIntent(intent)
+    }
+
+    private fun handleBackupIntent(intent: Intent) {
+        val path = intent.getStringExtra("restore_backup")
+        if (!path.isNullOrBlank() && File(path).isFile) {
+            ioPool.execute { nativeRestoreBackup(path) }
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -145,14 +206,39 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    @Deprecated("Handled for SAF folder picker")
+    @Deprecated("Handled for SAF pickers")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK) {
-            val uri = data?.data ?: return
-            val path = resolveTreePath(uri.path ?: "")
-            if (path.isNotEmpty()) {
-                nativeLocalDirPicked(path)
+        if (resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        when (requestCode) {
+            REQ_PICK_FOLDER -> {
+                val path = resolveTreePath(uri.path ?: "")
+                if (path.isNotEmpty()) {
+                    nativeLocalDirPicked(path)
+                }
+            }
+            REQ_RESTORE_BACKUP -> {
+                ioPool.execute {
+                    try {
+                        val tmp = File(cacheDir, "restore_import.tachibk")
+                        contentResolver.openInputStream(uri)?.use { inp ->
+                            tmp.outputStream().use { out -> inp.copyTo(out) }
+                        }
+                        nativeToast("Restoring .tachibk backup...")
+                        nativeRestoreBackup(tmp.absolutePath)
+                    } catch (t: Throwable) {
+                        nativeToast("Restore failed: ${t.message}")
+                    }
+                }
+            }
+            REQ_CREATE_BACKUP -> {
+                pendingBackupSaveUri = uri
+                val tmp = File(cacheDir, "export_backup.tachibk")
+                ioPool.execute {
+                    nativeToast("Creating .tachibk backup...")
+                    nativeCreateBackup(tmp.absolutePath)
+                }
             }
         }
     }
@@ -380,6 +466,49 @@ class MainActivity : Activity() {
         }
     }
 
+    fun onFetchGlobalSearch(sourceId: Long, query: String) {
+        ioPool.execute {
+            val (json, _, _) = extHost.fetchSourceFeed(sourceId, 2, query, 1)
+            nativeGlobalSearchLoaded(sourceId, json)
+        }
+    }
+
+    fun onShowInlineSearch(
+        show: Boolean,
+        initial: String,
+        hint: String,
+        topPx: Int,
+        heightPx: Int,
+        leftPx: Int,
+        rightPx: Int,
+    ) {
+        main.post {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            if (show) {
+                val lp = inlineSearch.layoutParams as FrameLayout.LayoutParams
+                lp.topMargin = topPx
+                lp.height = heightPx
+                lp.leftMargin = leftPx
+                lp.rightMargin = rightPx
+                inlineSearch.layoutParams = lp
+                inlineSearch.hint = hint
+                suppressSearchCallback = true
+                if (inlineSearch.text.toString() != initial) {
+                    inlineSearch.setText(initial)
+                    inlineSearch.setSelection(initial.length)
+                }
+                suppressSearchCallback = false
+                inlineSearch.visibility = View.VISIBLE
+                inlineSearch.requestFocus()
+                imm?.showSoftInput(inlineSearch, InputMethodManager.SHOW_IMPLICIT)
+            } else {
+                imm?.hideSoftInputFromWindow(inlineSearch.windowToken, 0)
+                inlineSearch.clearFocus()
+                inlineSearch.visibility = View.GONE
+            }
+        }
+    }
+
     fun onPickLocalFolder() {
         main.post {
             try {
@@ -390,6 +519,58 @@ class MainActivity : Activity() {
                 nativeToast("Cannot open folder picker")
             }
         }
+    }
+
+    fun onPickBackupToRestore() {
+        main.post {
+            try {
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_RESTORE_BACKUP)
+            } catch (_: Throwable) {
+                nativeToast("Cannot open file picker")
+            }
+        }
+    }
+
+    fun onPickBackupToCreate() {
+        main.post {
+            try {
+                val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm", Locale.US).format(Date())
+                val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_TITLE, "holo_manga_$stamp.tachibk")
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_CREATE_BACKUP)
+            } catch (_: Throwable) {
+                nativeToast("Cannot open backup save picker")
+            }
+        }
+    }
+
+    fun onBackupCreated(tempPath: String) {
+        val uri = pendingBackupSaveUri ?: return
+        pendingBackupSaveUri = null
+        ioPool.execute {
+            try {
+                val src = File(tempPath)
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    src.inputStream().use { inp -> inp.copyTo(out) }
+                }
+                src.delete()
+            } catch (t: Throwable) {
+                nativeToast("Failed saving backup: ${t.message}")
+            }
+        }
+    }
+
+    fun onClearCoverCache() {
+        ioPool.execute { extHost.clearCoverCache() }
     }
 
     fun onSetKeepScreenOn(on: Boolean) {
@@ -414,6 +595,7 @@ class MainActivity : Activity() {
     private external fun nativeBack()
     private external fun nativeSourcesLoaded(json: String)
     private external fun nativeSourceFeedLoaded(sourceId: Long, page: Int, itemsJson: String, hasNext: Boolean, error: String)
+    private external fun nativeGlobalSearchLoaded(sourceId: Long, itemsJson: String)
     private external fun nativeMangaDetailsLoaded(mangaJson: String, error: String)
     private external fun nativeChaptersLoaded(sourceId: Long, mangaUrl: String, chaptersJson: String, error: String)
     private external fun nativePageListLoaded(sourceId: Long, chapterUrl: String, pagesJson: String, error: String)
@@ -421,6 +603,10 @@ class MainActivity : Activity() {
     private external fun nativeCoverLoaded(coverKey: String, w: Int, h: Int, rgba: ByteArray)
     private external fun nativeRepoIndexLoaded(json: String, error: String)
     private external fun nativePromptResult(kind: Int, text: String)
+    private external fun nativeInlineSearchChanged(text: String)
+    private external fun nativeInlineSearchSubmit(text: String)
+    private external fun nativeRestoreBackup(path: String)
+    private external fun nativeCreateBackup(path: String)
     private external fun nativeLocalDirPicked(path: String)
     private external fun nativeToast(msg: String)
 }

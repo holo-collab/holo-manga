@@ -16,6 +16,7 @@ use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use ndk_sys::ANativeWindow;
 
 use draw_ui::CoverStore;
+use manga_core::backup;
 use manga_core::db::MangaDb;
 use manga_core::local;
 use manga_core::model::{
@@ -81,6 +82,14 @@ enum Msg {
         error: String,
     },
     PromptResult { kind: i32, text: String },
+    InlineSearchChanged(String),
+    InlineSearchSubmit(String),
+    GlobalSearchLoaded {
+        source_id: i64,
+        items_json: String,
+    },
+    RestoreBackup(String),
+    CreateBackup(String),
     LocalDirPicked(String),
     Toast(String),
 }
@@ -305,6 +314,60 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
+                Msg::InlineSearchChanged(text) => {
+                    state.on_inline_search_changed(text);
+                    dirty = true;
+                }
+                Msg::InlineSearchSubmit(text) => {
+                    state.on_inline_search_submit(text);
+                    dirty = true;
+                }
+                Msg::GlobalSearchLoaded { source_id, items_json } => {
+                    let items: Vec<MangaItem> = serde_json::from_str(&items_json).unwrap_or_default();
+                    state.on_global_search_loaded(source_id, items);
+                    dirty = true;
+                }
+                Msg::RestoreBackup(path) => {
+                    if let Some(d) = db.as_mut() {
+                        match backup::restore_tachibk_file(d, Path::new(&path)) {
+                            Ok(stats) => {
+                                state.load_from_db(d);
+                                covers.uploaded.clear();
+                                state.requested_covers.clear();
+                                state.toast(format!(
+                                    "Restored {} manga, {} chapters, {} repos",
+                                    stats.manga_count, stats.chapter_count, stats.repo_count
+                                ));
+                                log::info!(
+                                    "Restored .tachibk: {} manga, {} chapters, {} cats, {} repos, {} history",
+                                    stats.manga_count, stats.chapter_count, stats.category_count, stats.repo_count, stats.history_count
+                                );
+                            }
+                            Err(e) => {
+                                log::error!("Restore failed: {e}");
+                                state.toast(format!("Restore failed: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
+                Msg::CreateBackup(path) => {
+                    if let Some(d) = db.as_ref() {
+                        match backup::create_tachibk_file(d, Path::new(&path)) {
+                            Ok(stats) => {
+                                if let Some(act) = activity.as_ref() {
+                                    notify_backup_created(act, &path);
+                                }
+                                state.toast(format!("Backup created ({} manga)", stats.manga_count));
+                            }
+                            Err(e) => {
+                                log::error!("Backup failed: {e}");
+                                state.toast(format!("Backup failed: {e}"));
+                            }
+                        }
+                        dirty = true;
+                    }
+                }
                 Msg::LocalDirPicked(path) => {
                     if let Some(d) = db.as_ref() {
                         state.set_local_dir(path, d);
@@ -514,6 +577,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Long(source_id), JValue::Int(kind), JValue::Object(&jq), JValue::Int(page)],
                 )?;
             }
+            AppCmd::FetchGlobalSearch { source_id, query } => {
+                let jq = env.new_string(&query)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchGlobalSearch"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&jq)],
+                )?;
+            }
             AppCmd::FetchMangaDetails { source_id, manga_url } => {
                 let ju = env.new_string(&manga_url)?;
                 env.call_method(
@@ -608,9 +680,35 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Int(kind), JValue::Object(&jt), JValue::Object(&jh), JValue::Object(&ji)],
                 )?;
             }
-            AppCmd::ShowInlineSearch { .. } => {}
+            AppCmd::ShowInlineSearch { show, initial, hint, top_px, height_px, left_px, right_px } => {
+                let ji = env.new_string(&initial)?;
+                let jh = env.new_string(&hint)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onShowInlineSearch"),
+                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;IIII)V"),
+                    &[
+                        JValue::Bool(show),
+                        JValue::Object(&ji),
+                        JValue::Object(&jh),
+                        JValue::Int(top_px),
+                        JValue::Int(height_px),
+                        JValue::Int(left_px),
+                        JValue::Int(right_px),
+                    ],
+                )?;
+            }
             AppCmd::PickLocalFolder => {
                 env.call_method(obj, jni_str!("onPickLocalFolder"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::PickBackupToRestore => {
+                env.call_method(obj, jni_str!("onPickBackupToRestore"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::PickBackupToCreate => {
+                env.call_method(obj, jni_str!("onPickBackupToCreate"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::ClearCoverCache => {
+                env.call_method(obj, jni_str!("onClearCoverCache"), jni_sig!("()V"), &[])?;
             }
             AppCmd::SetKeepScreenOn(on) => {
                 env.call_method(obj, jni_str!("onSetKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
@@ -619,6 +717,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 env.call_method(obj, jni_str!("onExitApp"), jni_sig!("()V"), &[])?;
             }
         }
+        Ok(())
+    });
+}
+
+fn notify_backup_created(activity: &Global<JObject<'static>>, path: &str) {
+    let Some(vm) = JVM.get() else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let jp = env.new_string(path)?;
+        env.call_method(activity.as_obj(), jni_str!("onBackupCreated"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jp)])?;
         Ok(())
     });
 }
@@ -898,6 +1005,70 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeToast(
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::Toast(jstr(env, &msg)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInlineSearchChanged(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    text: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::InlineSearchChanged(jstr(env, &text)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInlineSearchSubmit(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    text: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::InlineSearchSubmit(jstr(env, &text)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeGlobalSearchLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    source_id: jlong,
+    items_json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::GlobalSearchLoaded {
+            source_id,
+            items_json: jstr(env, &items_json),
+        });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeRestoreBackup(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    path: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::RestoreBackup(jstr(env, &path)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCreateBackup(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    path: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::CreateBackup(jstr(env, &path)));
         Ok(())
     });
 }

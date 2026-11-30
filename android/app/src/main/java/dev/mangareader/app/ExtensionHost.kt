@@ -303,18 +303,32 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
+    private fun coverCacheDir(): File = File(context.cacheDir, "covers").apply { mkdirs() }
+
+    fun clearCoverCache() {
+        coverCacheDir().listFiles()?.forEach { it.delete() }
+    }
+
     fun fetchCoverRgba(sourceId: Long, coverUrl: String): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
         val http = sources[sourceId]?.source as? HttpSource
         return try {
-            val reqBuilder = Request.Builder().url(coverUrl)
-            if (http != null) {
-                reqBuilder.headers(http.headers)
-            }
-            val client = http?.client ?: network.client
-            val bytes = client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                resp.body.bytes()
+            val hash = coverUrl.hashCode().toUInt().toString(16) + "_" + coverUrl.length
+            val cacheFile = File(coverCacheDir(), hash)
+            val bytes = if (cacheFile.isFile && cacheFile.length() > 64) {
+                cacheFile.readBytes()
+            } else {
+                val reqBuilder = Request.Builder().url(coverUrl)
+                if (http != null) {
+                    reqBuilder.headers(http.headers)
+                }
+                val client = http?.client ?: network.client
+                val downloaded = client.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) return null
+                    resp.body.bytes()
+                }
+                runCatching { cacheFile.writeBytes(downloaded) }
+                downloaded
             }
             decodeBytesToRgba(bytes, 360)
         } catch (t: Throwable) {

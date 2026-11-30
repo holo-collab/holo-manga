@@ -1,0 +1,594 @@
+//! Pure-Rust Mihon / Tachiyomi `.tachibk` (gzip-compressed Protobuf) backup restore & export.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::Path;
+
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use rusqlite::params;
+
+use crate::db::MangaDb;
+use crate::model::BackupStats;
+
+#[derive(Default)]
+struct PbChapter {
+    url: String,
+    name: String,
+    scanlator: String,
+    read: bool,
+    last_page_read: i32,
+    date_fetch: i64,
+    date_upload: i64,
+    chapter_number: f32,
+    source_order: i64,
+}
+
+#[derive(Default)]
+struct PbHistory {
+    url: String,
+    last_read: i64,
+}
+
+#[derive(Default)]
+struct PbManga {
+    source_id: i64,
+    url: String,
+    title: String,
+    artist: String,
+    author: String,
+    description: String,
+    genres: Vec<String>,
+    status: i32,
+    thumbnail_url: String,
+    date_added: i64,
+    favorite: bool,
+    categories: Vec<i64>,
+    chapters: Vec<PbChapter>,
+    history: Vec<PbHistory>,
+}
+
+struct PbCategory {
+    name: String,
+    order: i64,
+}
+
+struct PbSource {
+    source_id: i64,
+    name: String,
+}
+
+struct PbRepo {
+    url: String,
+    name: String,
+}
+
+// --- Protobuf wire reader ---
+
+fn read_varint(buf: &[u8], pos: &mut usize) -> Option<u64> {
+    let mut val = 0u64;
+    let mut shift = 0u32;
+    while *pos < buf.len() {
+        let b = buf[*pos];
+        *pos += 1;
+        val |= ((b & 0x7F) as u64) << shift;
+        if (b & 0x80) == 0 {
+            return Some(val);
+        }
+        shift += 7;
+        if shift >= 64 {
+            return None;
+        }
+    }
+    None
+}
+
+fn for_each_field<'a, F: FnMut(u32, u8, u64, &'a [u8])>(buf: &'a [u8], mut f: F) {
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let Some(tag) = read_varint(buf, &mut pos) else { break };
+        let fn_num = (tag >> 3) as u32;
+        let wt = (tag & 7) as u8;
+        match wt {
+            0 => {
+                let Some(v) = read_varint(buf, &mut pos) else { break };
+                f(fn_num, wt, v, &[]);
+            }
+            1 => {
+                if pos + 8 > buf.len() {
+                    break;
+                }
+                let slice = &buf[pos..pos + 8];
+                pos += 8;
+                f(fn_num, wt, 0, slice);
+            }
+            2 => {
+                let Some(len) = read_varint(buf, &mut pos) else { break };
+                let end = pos.saturating_add(len as usize).min(buf.len());
+                let slice = &buf[pos..end];
+                pos = end;
+                f(fn_num, wt, 0, slice);
+            }
+            5 => {
+                if pos + 4 > buf.len() {
+                    break;
+                }
+                let slice = &buf[pos..pos + 4];
+                pos += 4;
+                f(fn_num, wt, 0, slice);
+            }
+            _ => break,
+        }
+    }
+}
+
+fn as_str(b: &[u8]) -> String {
+    String::from_utf8_lossy(b).into_owned()
+}
+
+fn parse_chapter(buf: &[u8]) -> PbChapter {
+    let mut ch = PbChapter { chapter_number: -1.0, ..Default::default() };
+    for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
+        (1, 2) => ch.url = as_str(b),
+        (2, 2) => ch.name = as_str(b),
+        (3, 2) => ch.scanlator = as_str(b),
+        (4, 0) => ch.read = v != 0,
+        (6, 0) => ch.last_page_read = v as i32,
+        (7, 0) => ch.date_fetch = v as i64,
+        (8, 0) => ch.date_upload = v as i64,
+        (9, 5) if b.len() == 4 => ch.chapter_number = f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        (10, 0) => ch.source_order = v as i64,
+        _ => {}
+    });
+    ch
+}
+
+fn parse_history(buf: &[u8]) -> PbHistory {
+    let mut h = PbHistory::default();
+    for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
+        (1, 2) => h.url = as_str(b),
+        (2, 0) => h.last_read = v as i64,
+        _ => {}
+    });
+    h
+}
+
+fn parse_manga(buf: &[u8]) -> PbManga {
+    let mut m = PbManga { favorite: true, ..Default::default() };
+    for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
+        (1, 0) => m.source_id = v as i64,
+        (2, 2) => m.url = as_str(b),
+        (3, 2) => m.title = as_str(b),
+        (4, 2) => m.artist = as_str(b),
+        (5, 2) => m.author = as_str(b),
+        (6, 2) => m.description = as_str(b),
+        (7, 2) => m.genres.push(as_str(b)),
+        (8, 0) => m.status = v as i32,
+        (9, 2) => m.thumbnail_url = as_str(b),
+        (13, 0) => m.date_added = v as i64,
+        (16, 2) => m.chapters.push(parse_chapter(b)),
+        (17, 0) => m.categories.push(v as i64),
+        (17, 2) => {
+            // Packed repeated varint categories
+            let mut p = 0usize;
+            while let Some(c) = read_varint(b, &mut p) {
+                m.categories.push(c as i64);
+            }
+        }
+        (100, 0) => m.favorite = v != 0,
+        (104, 2) => m.history.push(parse_history(b)),
+        _ => {}
+    });
+    m
+}
+
+/// Restores a real Mihon / Tachiyomi `.tachibk` (or `.proto.gz`) backup file directly into SQLite
+/// inside a single atomic transaction.
+pub fn restore_tachibk_file(db: &mut MangaDb, path: &Path) -> Result<BackupStats, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Cannot read backup: {e}"))?;
+    restore_tachibk_bytes(db, &bytes)
+}
+
+pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats, String> {
+    let pb = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+        let mut dec = GzDecoder::new(raw);
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out)
+            .map_err(|e| format!("Invalid gzip backup: {e}"))?;
+        out
+    } else {
+        raw.to_vec()
+    };
+
+    let mut mangas = Vec::new();
+    let mut categories = Vec::new();
+    let mut sources = Vec::new();
+    let mut repos = Vec::new();
+
+    for_each_field(&pb, |fn_num, wt, _, b| match (fn_num, wt) {
+        (1, 2) => {
+            let m = parse_manga(b);
+            if !m.url.is_empty() && !m.title.is_empty() {
+                mangas.push(m);
+            }
+        }
+        (2, 2) => {
+            let mut name = String::new();
+            let mut order = 0i64;
+            for_each_field(b, |cfn, cwt, cv, cb| match (cfn, cwt) {
+                (1, 2) => name = as_str(cb),
+                (2, 0) => order = cv as i64,
+                _ => {}
+            });
+            if !name.is_empty() {
+                categories.push(PbCategory { name, order });
+            }
+        }
+        (101, 2) => {
+            let mut name = String::new();
+            let mut source_id = 0i64;
+            for_each_field(b, |sfn, swt, sv, sb| match (sfn, swt) {
+                (1, 2) => name = as_str(sb),
+                (2, 0) => source_id = sv as i64,
+                _ => {}
+            });
+            if !name.is_empty() && source_id != 0 {
+                sources.push(PbSource { source_id, name });
+            }
+        }
+        (106, 2) => {
+            let mut url = String::new();
+            let mut name = String::new();
+            for_each_field(b, |rfn, rwt, _, rb| match (rfn, rwt) {
+                (1, 2) => url = as_str(rb),
+                (2, 2) => name = as_str(rb),
+                _ => {}
+            });
+            if !url.is_empty() {
+                repos.push(PbRepo { url, name });
+            }
+        }
+        _ => {}
+    });
+
+    let mut stats = BackupStats::default();
+    let tx = db.conn_mut().transaction().map_err(|e| e.to_string())?;
+
+    // 1. Categories: map backup `order` -> DB `id`
+    let mut cat_order_to_id: HashMap<i64, i64> = HashMap::new();
+    for cat in &categories {
+        tx.execute(
+            "INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?1, ?2)",
+            params![cat.name, cat.order as i32],
+        )
+        .map_err(|e| e.to_string())?;
+        if let Ok(id) = tx.query_row("SELECT id FROM categories WHERE name = ?1", params![cat.name], |r| r.get::<_, i64>(0)) {
+            cat_order_to_id.insert(cat.order, id);
+            stats.category_count += 1;
+        }
+    }
+
+    // 2. Source names (so Browse -> Migrate & Manga Detail show real names even before installing extensions)
+    for src in &sources {
+        let _ = tx.execute(
+            "INSERT OR REPLACE INTO backup_sources (source_id, name) VALUES (?1, ?2)",
+            params![src.source_id, src.name],
+        );
+    }
+
+    // 3. Extension repos
+    for repo in &repos {
+        let clean = repo.url.trim().trim_end_matches('/');
+        let _ = tx.execute(
+            "INSERT OR REPLACE INTO repos (url, name) VALUES (?1, ?2)",
+            params![clean, repo.name],
+        );
+        stats.repo_count += 1;
+    }
+
+    // 4. Manga + Chapters + History
+    {
+        let mut upsert_manga = tx
+            .prepare_cached(
+                "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, category_id, date_added)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(source_id, url) DO UPDATE SET
+                   title = CASE WHEN excluded.title != '' THEN excluded.title ELSE manga.title END,
+                   author = CASE WHEN excluded.author != '' THEN excluded.author ELSE manga.author END,
+                   artist = CASE WHEN excluded.artist != '' THEN excluded.artist ELSE manga.artist END,
+                   description = CASE WHEN excluded.description != '' THEN excluded.description ELSE manga.description END,
+                   genre = CASE WHEN excluded.genre != '' THEN excluded.genre ELSE manga.genre END,
+                   status = CASE WHEN excluded.status != 0 THEN excluded.status ELSE manga.status END,
+                   thumbnail_url = CASE WHEN excluded.thumbnail_url != '' THEN excluded.thumbnail_url ELSE manga.thumbnail_url END,
+                   in_library = MAX(manga.in_library, excluded.in_library),
+                   category_id = CASE WHEN excluded.category_id != 0 THEN excluded.category_id ELSE manga.category_id END,
+                   date_added = CASE WHEN excluded.date_added != 0 THEN excluded.date_added ELSE manga.date_added END",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut get_manga_id = tx
+            .prepare_cached("SELECT id FROM manga WHERE source_id = ?1 AND url = ?2")
+            .map_err(|e| e.to_string())?;
+        let mut upsert_chapter = tx
+            .prepare_cached(
+                "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, read, last_page_read, source_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                 ON CONFLICT(manga_id, url) DO UPDATE SET
+                   read = MAX(chapters.read, excluded.read),
+                   last_page_read = MAX(chapters.last_page_read, excluded.last_page_read),
+                   chapter_number = excluded.chapter_number,
+                   date_upload = excluded.date_upload,
+                   source_order = excluded.source_order",
+            )
+            .map_err(|e| e.to_string())?;
+        let mut get_ch_id = tx
+            .prepare_cached("SELECT id FROM chapters WHERE manga_id = ?1 AND url = ?2")
+            .map_err(|e| e.to_string())?;
+        let mut upsert_hist = tx
+            .prepare_cached(
+                "INSERT INTO history (chapter_id, manga_id, last_read_ms) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(chapter_id) DO UPDATE SET last_read_ms = MAX(history.last_read_ms, excluded.last_read_ms)",
+            )
+            .map_err(|e| e.to_string())?;
+
+        for m in &mangas {
+            let cat_id = m
+                .categories
+                .first()
+                .and_then(|ord| cat_order_to_id.get(ord).copied())
+                .unwrap_or(0);
+            let genre = m.genres.join(", ");
+            upsert_manga
+                .execute(params![
+                    m.source_id,
+                    m.url,
+                    m.title,
+                    m.author,
+                    m.artist,
+                    m.description,
+                    genre,
+                    m.status,
+                    m.thumbnail_url,
+                    if m.favorite { 1 } else { 0 },
+                    cat_id,
+                    m.date_added,
+                ])
+                .map_err(|e| e.to_string())?;
+            let manga_id: i64 = get_manga_id
+                .query_row(params![m.source_id, m.url], |r| r.get(0))
+                .map_err(|e| e.to_string())?;
+            stats.manga_count += 1;
+
+            for (i, ch) in m.chapters.iter().enumerate() {
+                if ch.url.is_empty() {
+                    continue;
+                }
+                let ord = if ch.source_order != 0 { ch.source_order } else { i as i64 };
+                upsert_chapter
+                    .execute(params![
+                        manga_id,
+                        ch.url,
+                        ch.name,
+                        ch.scanlator,
+                        ch.chapter_number,
+                        ch.date_upload,
+                        ch.date_fetch,
+                        if ch.read { 1 } else { 0 },
+                        ch.last_page_read,
+                        ord,
+                    ])
+                    .map_err(|e| e.to_string())?;
+                stats.chapter_count += 1;
+            }
+
+            for h in &m.history {
+                if h.url.is_empty() || h.last_read <= 0 {
+                    continue;
+                }
+                if let Ok(ch_id) = get_ch_id.query_row(params![manga_id, h.url], |r| r.get::<_, i64>(0)) {
+                    let _ = upsert_hist.execute(params![ch_id, manga_id, h.last_read]);
+                    stats.history_count += 1;
+                }
+            }
+        }
+    }
+
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(stats)
+}
+
+// --- Protobuf wire writer (Create valid Mihon `.tachibk` backup) ---
+
+fn write_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        out.push(b);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+fn write_tag(out: &mut Vec<u8>, fn_num: u32, wt: u8) {
+    write_varint(out, ((fn_num as u64) << 3) | (wt as u64));
+}
+
+fn write_str(out: &mut Vec<u8>, fn_num: u32, s: &str) {
+    if !s.is_empty() {
+        write_tag(out, fn_num, 2);
+        write_varint(out, s.len() as u64);
+        out.extend_from_slice(s.as_bytes());
+    }
+}
+
+fn write_bytes(out: &mut Vec<u8>, fn_num: u32, b: &[u8]) {
+    write_tag(out, fn_num, 2);
+    write_varint(out, b.len() as u64);
+    out.extend_from_slice(b);
+}
+
+fn write_i64(out: &mut Vec<u8>, fn_num: u32, v: i64) {
+    if v != 0 {
+        write_tag(out, fn_num, 0);
+        write_varint(out, v as u64);
+    }
+}
+
+/// Exports the full Library, Chapters, Categories, History, Source Names, and Extension Repos
+/// into a valid Mihon-compatible gzip-protobuf `.tachibk` file.
+pub fn create_tachibk_file(db: &MangaDb, path: &Path) -> Result<BackupStats, String> {
+    let mut pb = Vec::with_capacity(64 * 1024);
+    let mut stats = BackupStats::default();
+
+    let cats = db.list_categories().map_err(|e| e.to_string())?;
+    let mut cat_id_to_order = HashMap::new();
+    for (idx, c) in cats.iter().enumerate() {
+        let ord = idx as i64;
+        cat_id_to_order.insert(c.id, ord);
+        let mut cb = Vec::new();
+        write_str(&mut cb, 1, &c.name);
+        write_i64(&mut cb, 2, ord);
+        write_bytes(&mut pb, 2, &cb);
+        stats.category_count += 1;
+    }
+
+    let library = db.list_library(None, "").map_err(|e| e.to_string())?;
+    let history = db.list_history(5000).unwrap_or_default();
+    let mut hist_by_manga: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
+    for h in history {
+        hist_by_manga.entry(h.manga_id).or_default().push((h.chapter_url, h.last_read_ms));
+    }
+
+    for m in &library {
+        let mut mb = Vec::new();
+        write_i64(&mut mb, 1, m.source_id);
+        write_str(&mut mb, 2, &m.url);
+        write_str(&mut mb, 3, &m.title);
+        write_str(&mut mb, 4, &m.artist);
+        write_str(&mut mb, 5, &m.author);
+        write_str(&mut mb, 6, &m.description);
+        for g in m.genre.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            write_str(&mut mb, 7, g);
+        }
+        write_i64(&mut mb, 8, m.status as i64);
+        write_str(&mut mb, 9, &m.thumbnail_url);
+        write_i64(&mut mb, 13, m.date_added);
+        write_i64(&mut mb, 100, 1);
+
+        if let Some(&ord) = cat_id_to_order.get(&m.category_id) {
+            write_tag(&mut mb, 17, 0);
+            write_varint(&mut mb, ord as u64);
+        }
+
+        let chs = db.list_chapters(m.id).unwrap_or_default();
+        for (ci, ch) in chs.iter().enumerate() {
+            let mut chb = Vec::new();
+            write_str(&mut chb, 1, &ch.url);
+            write_str(&mut chb, 2, &ch.name);
+            write_str(&mut chb, 3, &ch.scanlator);
+            if ch.read {
+                write_i64(&mut chb, 4, 1);
+            }
+            write_i64(&mut chb, 6, ch.last_page_read as i64);
+            write_i64(&mut chb, 8, ch.date_upload);
+            if ch.chapter_number >= 0.0 {
+                write_tag(&mut chb, 9, 5);
+                chb.extend_from_slice(&ch.chapter_number.to_le_bytes());
+            }
+            write_i64(&mut chb, 10, ci as i64);
+            write_bytes(&mut mb, 16, &chb);
+            stats.chapter_count += 1;
+        }
+
+        if let Some(hlist) = hist_by_manga.get(&m.id) {
+            for (url, ts) in hlist {
+                let mut hb = Vec::new();
+                write_str(&mut hb, 1, url);
+                write_i64(&mut hb, 2, *ts);
+                write_bytes(&mut mb, 104, &hb);
+                stats.history_count += 1;
+            }
+        }
+
+        write_bytes(&mut pb, 1, &mb);
+        stats.manga_count += 1;
+    }
+
+    for (sid, name) in db.list_source_names() {
+        let mut sb = Vec::new();
+        write_str(&mut sb, 1, &name);
+        write_i64(&mut sb, 2, sid);
+        write_bytes(&mut pb, 101, &sb);
+    }
+
+    for repo in db.list_repos().unwrap_or_default() {
+        let mut rb = Vec::new();
+        write_str(&mut rb, 1, &repo.url);
+        write_str(&mut rb, 2, &repo.name);
+        write_bytes(&mut pb, 106, &rb);
+        stats.repo_count += 1;
+    }
+
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&pb).map_err(|e| e.to_string())?;
+    let gz = enc.finish().map_err(|e| e.to_string())?;
+    std::fs::write(path, gz).map_err(|e| format!("Cannot write backup: {e}"))?;
+    Ok(stats)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_create_and_restore_round_trip() {
+        let mut db1 = MangaDb::open_in_memory().unwrap();
+        let cat_id = db1.add_category("Reading").unwrap();
+        let m = db1
+            .upsert_manga(&crate::model::MangaItem {
+                source_id: 777,
+                url: "/m/berserk".into(),
+                title: "Berserk".into(),
+                author: "Kentaro Miura".into(),
+                genre: "Action, Fantasy".into(),
+                in_library: true,
+                category_id: cat_id,
+                ..Default::default()
+            })
+            .unwrap();
+        db1.sync_chapters(
+            m.id,
+            &[crate::model::ChapterItem {
+                url: "/c/1".into(),
+                name: "Ch. 1".into(),
+                chapter_number: 1.0,
+                ..Default::default()
+            }],
+            500,
+        )
+        .unwrap();
+        let chs = db1.list_chapters(m.id).unwrap();
+        db1.update_chapter_progress(chs[0].id, m.id, 12, 20, true, 9000).unwrap();
+        db1.add_repo("https://example.com/index.pb", "TestRepo").unwrap();
+
+        let tmp = std::env::temp_dir().join("holo_manga_test.tachibk");
+        let created = create_tachibk_file(&db1, &tmp).unwrap();
+        assert_eq!(created.manga_count, 1);
+        assert_eq!(created.chapter_count, 1);
+
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        let restored = restore_tachibk_file(&mut db2, &tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(restored.manga_count, 1);
+        assert_eq!(restored.chapter_count, 1);
+        assert_eq!(restored.repo_count, 1);
+        let lib = db2.list_library(None, "").unwrap();
+        assert_eq!(lib.len(), 1);
+        assert_eq!(lib[0].title, "Berserk");
+        assert_eq!(lib[0].unread_count, 0);
+    }
+}

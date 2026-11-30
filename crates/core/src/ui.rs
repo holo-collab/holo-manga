@@ -1,4 +1,4 @@
-//! Complete UI and Reader state machine for Holo Manga (`manga-reader-rs`).
+//! Complete 1:1 Mihon UI & Reader state machine for Holo Manga (`manga-reader-rs`).
 //! Pure Rust and fully host-testable; emits `AppCmd` actions executed by the Android host.
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,8 @@ use manga_draw::Rect;
 
 use crate::db::MangaDb;
 use crate::model::{
-    AppSettings, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID, MangaItem, PageInfo,
+    AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
+    LibraryDisplay, LibraryFilter, LibrarySort, MangaItem, MigrateSourceSummary, PageInfo,
     ReaderMode, RepoExtension, SourceInfo, UpdateEntry,
 };
 
@@ -45,6 +46,83 @@ impl MainTab {
 pub enum BrowseSubTab {
     Sources,
     Extensions,
+    Migrate,
+}
+
+impl BrowseSubTab {
+    pub const ALL: [BrowseSubTab; 3] = [
+        BrowseSubTab::Sources,
+        BrowseSubTab::Extensions,
+        BrowseSubTab::Migrate,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BrowseSubTab::Sources => "SOURCES",
+            BrowseSubTab::Extensions => "EXTENSIONS",
+            BrowseSubTab::Migrate => "MIGRATE",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibSheetTab {
+    Filter,
+    Sort,
+    Display,
+}
+
+impl LibSheetTab {
+    pub const ALL: [LibSheetTab; 3] = [LibSheetTab::Filter, LibSheetTab::Sort, LibSheetTab::Display];
+    pub fn label(self) -> &'static str {
+        match self {
+            LibSheetTab::Filter => "FILTER",
+            LibSheetTab::Sort => "SORT",
+            LibSheetTab::Display => "DISPLAY",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    Appearance,
+    Library,
+    Reader,
+    Browse,
+    DataStorage,
+    About,
+}
+
+impl SettingsSection {
+    pub const HUB: [SettingsSection; 5] = [
+        SettingsSection::Appearance,
+        SettingsSection::Library,
+        SettingsSection::Reader,
+        SettingsSection::Browse,
+        SettingsSection::DataStorage,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Appearance",
+            SettingsSection::Library => "Library",
+            SettingsSection::Reader => "Reader",
+            SettingsSection::Browse => "Browse",
+            SettingsSection::DataStorage => "Data and storage",
+            SettingsSection::About => "About",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            SettingsSection::Appearance => "Display mode, grid columns, badges",
+            SettingsSection::Library => "Categories, default sort, category tabs",
+            SettingsSection::Reader => "Reading mode, keep screen on",
+            SettingsSection::Browse => "Extension repos, 18+ sources, language",
+            SettingsSection::DataStorage => "Create & restore .tachibk backup, local folder, cache",
+            SettingsSection::About => "Holo Manga version & engine details",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,10 +136,15 @@ pub enum BrowseFeed {
 pub enum Screen {
     Main(MainTab),
     SourceBrowse,
+    GlobalSearch,
     MangaDetail,
     Reader,
     Extensions,
+    Categories,
+    MigrateSource,
+    MigrateSearch,
     Settings,
+    SettingsSub(SettingsSection),
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +155,10 @@ pub enum AppCmd {
         feed: BrowseFeed,
         query: String,
         page: i32,
+    },
+    FetchGlobalSearch {
+        source_id: i64,
+        query: String,
     },
     FetchMangaDetails {
         source_id: i64,
@@ -117,20 +204,22 @@ pub enum AppCmd {
     ShowInlineSearch {
         show: bool,
         initial: String,
+        hint: String,
         top_px: i32,
         height_px: i32,
         left_px: i32,
         right_px: i32,
     },
     PickLocalFolder,
+    PickBackupToRestore,
+    PickBackupToCreate,
+    ClearCoverCache,
     SetKeepScreenOn(bool),
     ExitApp,
 }
 
 pub const PROMPT_ADD_REPO: i32 = 1;
-pub const PROMPT_SOURCE_SEARCH: i32 = 2;
-pub const PROMPT_EXT_SEARCH: i32 = 3;
-pub const PROMPT_LIB_SEARCH: i32 = 4;
+pub const PROMPT_ADD_CATEGORY: i32 = 2;
 
 pub const EXT_LANG_CHIPS: [&str; 5] = ["ALL", "EN", "JA", "ID", "INST"];
 
@@ -148,13 +237,10 @@ pub struct ReaderState {
     pub zoom: f32,
     pub pan_x: f32,
     pub pan_y: f32,
-    /// Vertical scroll offset in Webtoon mode (px).
     pub strip_scroll: f32,
     pub strip_max_scroll: f32,
     pub strip_vel: f32,
-    /// Known decoded page dimensions `(w, h)` by page index.
     pub page_sizes: HashMap<usize, (u32, u32)>,
-    /// Page keys already requested this chapter to avoid duplicate fetches.
     pub requested_pages: HashSet<String>,
 }
 
@@ -169,7 +255,18 @@ impl ReaderState {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
+pub struct MigrateConfirmState {
+    pub old_manga: MangaItem,
+    pub new_manga: MangaItem,
+    pub new_source_name: String,
+    pub migrate_chapters: bool,
+    pub migrate_categories: bool,
+    pub delete_old: bool,
+    pub migrating: bool,
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct TouchTracker {
     pub active: bool,
     pub start_x: f32,
@@ -184,24 +281,6 @@ pub struct TouchTracker {
     pub last_tap_y: f32,
 }
 
-impl Default for TouchTracker {
-    fn default() -> Self {
-        Self {
-            active: false,
-            start_x: 0.0,
-            start_y: 0.0,
-            last_x: 0.0,
-            last_y: 0.0,
-            moved: false,
-            last_ms: 0,
-            vel_y: 0.0,
-            last_tap_ms: 0,
-            last_tap_x: 0.0,
-            last_tap_y: 0.0,
-        }
-    }
-}
-
 pub struct AppState {
     pub width: f32,
     pub height: f32,
@@ -213,19 +292,32 @@ pub struct AppState {
     pub back_stack: Vec<Screen>,
     pub settings: AppSettings,
 
-    // Main data
+    // Inline top-bar live search (Mihon UX — no modal popups!)
+    pub search_active: bool,
+    pub search_text: String,
+
+    // Library + Categories + Filter/Sort/Display Sheet
     pub library: Vec<MangaItem>,
+    pub categories: Vec<Category>,
+    /// `None` = All, `Some(0)` = Default (uncategorized), `Some(id)` = specific category
+    pub active_category: Option<i64>,
     pub library_query: String,
+    pub library_filter: LibraryFilter,
+    pub lib_sheet_open: bool,
+    pub lib_sheet_tab: LibSheetTab,
+
+    // Updates, History, Sources, Extensions
     pub updates: Vec<UpdateEntry>,
     pub history: Vec<HistoryEntry>,
     pub sources: Vec<SourceInfo>,
+    pub backup_source_names: HashMap<i64, String>,
     pub repos: Vec<ExtensionRepo>,
     pub repo_extensions: Vec<RepoExtension>,
     pub ext_query: String,
     pub ext_lang_filter: String,
     pub browse_subtab: BrowseSubTab,
     pub source_lang_filter: String,
-    pub detail_chapters_asc: bool,
+    pub source_query: String,
 
     // Active Source Browse state
     pub active_source: Option<SourceInfo>,
@@ -237,9 +329,22 @@ pub struct AppState {
     pub browse_items: Vec<MangaItem>,
     pub browse_error: Option<String>,
 
+    // Global Search state (source_id -> (source_name, loading, items))
+    pub global_query: String,
+    pub global_results: Vec<(i64, String, bool, Vec<MangaItem>)>,
+
+    // Migration state (1:1 Mihon Browse -> Migrate)
+    pub migrate_source_id: i64,
+    pub migrate_source_name: String,
+    pub migrate_manga: Option<MangaItem>,
+    pub migrate_query: String,
+    pub migrate_results: Vec<(i64, String, bool, Vec<MangaItem>)>,
+    pub migrate_confirm: Option<MigrateConfirmState>,
+
     // Active Manga Detail state
     pub detail_manga: Option<MangaItem>,
     pub detail_chapters: Vec<ChapterItem>,
+    pub detail_chapters_asc: bool,
     pub detail_loading: bool,
     pub detail_error: Option<String>,
 
@@ -277,18 +382,26 @@ impl AppState {
             screen: Screen::Main(MainTab::Library),
             back_stack: Vec::new(),
             settings: AppSettings::default(),
+            search_active: false,
+            search_text: String::new(),
             library: Vec::new(),
+            categories: Vec::new(),
+            active_category: None,
             library_query: String::new(),
+            library_filter: LibraryFilter::default(),
+            lib_sheet_open: false,
+            lib_sheet_tab: LibSheetTab::Sort,
             updates: Vec::new(),
             history: Vec::new(),
             sources: Vec::new(),
+            backup_source_names: HashMap::new(),
             repos: Vec::new(),
             repo_extensions: Vec::new(),
             ext_query: String::new(),
             ext_lang_filter: "EN".into(),
             browse_subtab: BrowseSubTab::Sources,
             source_lang_filter: "EN".into(),
-            detail_chapters_asc: false,
+            source_query: String::new(),
             active_source: None,
             browse_feed: BrowseFeed::Popular,
             browse_query: String::new(),
@@ -297,8 +410,17 @@ impl AppState {
             browse_loading: false,
             browse_items: Vec::new(),
             browse_error: None,
+            global_query: String::new(),
+            global_results: Vec::new(),
+            migrate_source_id: 0,
+            migrate_source_name: String::new(),
+            migrate_manga: None,
+            migrate_query: String::new(),
+            migrate_results: Vec::new(),
+            migrate_confirm: None,
             detail_manga: None,
             detail_chapters: Vec::new(),
+            detail_chapters_asc: false,
             detail_loading: false,
             detail_error: None,
             reader: None,
@@ -318,19 +440,79 @@ impl AppState {
 
     pub fn load_from_db(&mut self, db: &MangaDb) {
         self.settings = db.load_settings();
-        self.library = db.list_library(None, &self.library_query).unwrap_or_default();
-        self.updates = db.list_updates(100).unwrap_or_default();
-        self.history = db.list_history(100).unwrap_or_default();
+        self.categories = db.list_categories().unwrap_or_default();
+        self.library = db.list_library(None, "").unwrap_or_default();
+        self.updates = db.list_updates(120).unwrap_or_default();
+        self.history = db.list_history(120).unwrap_or_default();
         self.repos = db.list_repos().unwrap_or_default();
+        self.backup_source_names = db.list_source_names();
+    }
+
+    pub fn source_display_name(&self, source_id: i64) -> String {
+        if source_id == LOCAL_SOURCE_ID {
+            return "Local source".into();
+        }
+        if let Some(s) = self.sources.iter().find(|s| s.id == source_id) {
+            return format!("{} ({})", s.name, s.lang.to_ascii_uppercase());
+        }
+        if let Some(name) = self.backup_source_names.get(&source_id) {
+            return name.clone();
+        }
+        format!("Source {source_id}")
+    }
+
+    /// Returns the Library items filtered by active category, search query, Mihon filter sheet,
+    /// and sorted by the user's chosen `LibrarySort` + direction!
+    pub fn visible_library(&self) -> Vec<MangaItem> {
+        let q = self.library_query.trim().to_ascii_lowercase();
+        let mut out: Vec<MangaItem> = self
+            .library
+            .iter()
+            .filter(|m| match self.active_category {
+                None => true,
+                Some(cid) => m.category_id == cid,
+            })
+            .filter(|m| {
+                q.is_empty()
+                    || m.title.to_ascii_lowercase().contains(&q)
+                    || m.author.to_ascii_lowercase().contains(&q)
+                    || m.genre.to_ascii_lowercase().contains(&q)
+            })
+            .filter(|m| !self.library_filter.unread_only || m.unread_count > 0)
+            .filter(|m| !self.library_filter.started_only || m.has_started)
+            .filter(|m| !self.library_filter.completed_only || m.status == 2 || m.status == 4)
+            .cloned()
+            .collect();
+
+        let asc = self.settings.library_sort_asc;
+        out.sort_by(|a, b| {
+            let ord = match self.settings.library_sort {
+                LibrarySort::Alphabetical => a.title.to_lowercase().cmp(&b.title.to_lowercase()),
+                LibrarySort::LastRead => a.last_read_ms.cmp(&b.last_read_ms),
+                LibrarySort::UnreadCount => a.unread_count.cmp(&b.unread_count),
+                LibrarySort::TotalChapters => a.total_chapters.cmp(&b.total_chapters),
+                LibrarySort::LatestChapter => a.latest_upload_ms.cmp(&b.latest_upload_ms),
+                LibrarySort::DateAdded => a.date_added.cmp(&b.date_added),
+            };
+            let directed = if asc { ord } else { ord.reverse() };
+            directed.then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+        });
+        out
     }
 
     pub fn filtered_sources(&self) -> Vec<SourceInfo> {
         let lang = self.source_lang_filter.as_str();
+        let q = self.source_query.trim().to_ascii_lowercase();
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
             .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
             .filter(|s| {
+                if !q.is_empty() {
+                    return s.name.to_ascii_lowercase().contains(&q)
+                        || s.lang.to_ascii_lowercase().contains(&q)
+                        || s.base_url.to_ascii_lowercase().contains(&q);
+                }
                 if s.is_local || lang == "ALL" {
                     true
                 } else if lang == "EN" {
@@ -342,7 +524,6 @@ impl AppState {
             .cloned()
             .collect();
         out.sort_by(|a, b| {
-            // Put EN before ALL, local at top/bottom cleanly
             let rank = |s: &SourceInfo| -> u8 {
                 if s.is_local {
                     0
@@ -388,6 +569,199 @@ impl AppState {
         out
     }
 
+    /// Groups current library manga by source for **Browse → MIGRATE** (1:1 Mihon).
+    pub fn migrate_sources(&self) -> Vec<MigrateSourceSummary> {
+        let mut counts: HashMap<i64, usize> = HashMap::new();
+        for m in &self.library {
+            *counts.entry(m.source_id).or_insert(0) += 1;
+        }
+        let mut out: Vec<MigrateSourceSummary> = counts
+            .into_iter()
+            .map(|(sid, cnt)| {
+                let installed = sid == LOCAL_SOURCE_ID || self.sources.iter().any(|s| s.id == sid);
+                MigrateSourceSummary {
+                    source_id: sid,
+                    name: self.source_display_name(sid),
+                    manga_count: cnt,
+                    is_installed: installed,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.manga_count.cmp(&a.manga_count).then_with(|| a.name.cmp(&b.name)));
+        out
+    }
+
+    pub fn migrate_source_mangas(&self) -> Vec<MangaItem> {
+        let mut out: Vec<MangaItem> = self
+            .library
+            .iter()
+            .filter(|m| m.source_id == self.migrate_source_id)
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        out
+    }
+
+    // --- Inline live search bar (zero modal popups!) ---
+
+    pub fn open_inline_search(&mut self, initial: String, hint: &str) {
+        let d = self.density;
+        self.search_active = true;
+        self.search_text = initial.clone();
+        self.cmds.push(AppCmd::ShowInlineSearch {
+            show: true,
+            initial,
+            hint: hint.to_string(),
+            top_px: (self.top_ins + 4.0 * d).round() as i32,
+            height_px: (46.0 * d).round() as i32,
+            left_px: (48.0 * d).round() as i32,
+            right_px: (48.0 * d).round() as i32,
+        });
+    }
+
+    pub fn close_inline_search(&mut self) {
+        if self.search_active {
+            self.search_active = false;
+            self.cmds.push(AppCmd::ShowInlineSearch {
+                show: false,
+                initial: String::new(),
+                hint: String::new(),
+                top_px: 0,
+                height_px: 0,
+                left_px: 0,
+                right_px: 0,
+            });
+        }
+    }
+
+    pub fn on_inline_search_changed(&mut self, text: String) {
+        self.search_text = text.clone();
+        match self.screen {
+            Screen::Main(MainTab::Library) => {
+                self.library_query = text;
+                self.scroll_y = 0.0;
+            }
+            Screen::Main(MainTab::Browse) => match self.browse_subtab {
+                BrowseSubTab::Sources => {
+                    self.source_query = text;
+                    self.scroll_y = 0.0;
+                }
+                BrowseSubTab::Extensions => {
+                    self.ext_query = text;
+                    self.scroll_y = 0.0;
+                }
+                BrowseSubTab::Migrate => {}
+            },
+            Screen::Extensions => {
+                self.ext_query = text;
+                self.scroll_y = 0.0;
+            }
+            Screen::SourceBrowse => {
+                self.browse_query = text;
+            }
+            Screen::GlobalSearch => {
+                self.global_query = text;
+            }
+            Screen::MigrateSearch => {
+                self.migrate_query = text;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn on_inline_search_submit(&mut self, text: String) {
+        let q = text.trim().to_string();
+        self.on_inline_search_changed(q.clone());
+        match self.screen {
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => {
+                if !q.is_empty() {
+                    self.start_global_search(q);
+                }
+            }
+            Screen::SourceBrowse => {
+                if !q.is_empty() {
+                    self.set_browse_feed(BrowseFeed::Search, q);
+                } else {
+                    self.set_browse_feed(BrowseFeed::Popular, String::new());
+                }
+            }
+            Screen::GlobalSearch => {
+                if !q.is_empty() {
+                    self.start_global_search(q);
+                }
+            }
+            Screen::MigrateSearch => {
+                if !q.is_empty() {
+                    self.run_migrate_search(q);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn start_global_search(&mut self, query: String) {
+        self.close_inline_search();
+        self.global_query = query.clone();
+        self.global_results.clear();
+        let targets: Vec<SourceInfo> = self.filtered_sources().into_iter().take(8).collect();
+        for src in &targets {
+            self.global_results.push((src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase()), true, Vec::new()));
+            self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
+        }
+        if self.screen != Screen::GlobalSearch {
+            self.push_screen(Screen::GlobalSearch);
+        }
+    }
+
+    pub fn start_migrate_for_manga(&mut self, manga: MangaItem) {
+        self.close_inline_search();
+        let q = manga.title.clone();
+        self.migrate_manga = Some(manga);
+        self.migrate_confirm = None;
+        self.push_screen(Screen::MigrateSearch);
+        self.run_migrate_search(q);
+    }
+
+    pub fn run_migrate_search(&mut self, query: String) {
+        self.migrate_query = query.clone();
+        self.migrate_results.clear();
+        let old_sid = self.migrate_manga.as_ref().map(|m| m.source_id).unwrap_or(-1);
+        let targets: Vec<SourceInfo> = self
+            .filtered_sources()
+            .into_iter()
+            .filter(|s| s.id != old_sid && !s.is_local)
+            .take(8)
+            .collect();
+        if targets.is_empty() {
+            self.toast("Install at least one target extension in Browse -> Extensions");
+            return;
+        }
+        for src in &targets {
+            self.migrate_results.push((
+                src.id,
+                format!("{} ({})", src.name, src.lang.to_ascii_uppercase()),
+                true,
+                Vec::new(),
+            ));
+            self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
+        }
+    }
+
+    pub fn on_global_search_loaded(&mut self, source_id: i64, items: Vec<MangaItem>) {
+        for (sid, _, loading, list) in &mut self.global_results {
+            if *sid == source_id {
+                *loading = false;
+                *list = items.clone();
+            }
+        }
+        for (sid, _, loading, list) in &mut self.migrate_results {
+            if *sid == source_id {
+                *loading = false;
+                *list = items.clone();
+            }
+        }
+    }
+
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toast_msg = msg.into();
         self.toast_until = Some(Instant::now() + Duration::from_secs(3));
@@ -416,7 +790,6 @@ impl AppState {
 
     pub fn grid_cols(&self) -> usize {
         let base = self.settings.library_columns.clamp(2, 5) as usize;
-        // On wide screens (e.g. unfolded Galaxy Z Fold / tablet), expand columns automatically.
         let dp_w = self.width / self.density;
         if dp_w >= 600.0 {
             (base + 2).min(6)
@@ -425,7 +798,13 @@ impl AppState {
         }
     }
 
+    pub fn has_category_tabs(&self) -> bool {
+        self.settings.show_category_tabs && !self.categories.is_empty()
+    }
+
     pub fn push_screen(&mut self, next: Screen) {
+        self.close_inline_search();
+        self.lib_sheet_open = false;
         if self.screen != next {
             self.back_stack.push(self.screen.clone());
             self.screen = next;
@@ -435,19 +814,22 @@ impl AppState {
     }
 
     pub fn switch_main_tab(&mut self, tab: MainTab, db: &MangaDb) {
+        self.close_inline_search();
+        self.lib_sheet_open = false;
         self.back_stack.clear();
         self.screen = Screen::Main(tab);
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;
         match tab {
             MainTab::Library => {
-                self.library = db.list_library(None, &self.library_query).unwrap_or_default();
+                self.categories = db.list_categories().unwrap_or_default();
+                self.library = db.list_library(None, "").unwrap_or_default();
             }
             MainTab::Updates => {
-                self.updates = db.list_updates(100).unwrap_or_default();
+                self.updates = db.list_updates(120).unwrap_or_default();
             }
             MainTab::History => {
-                self.history = db.list_history(100).unwrap_or_default();
+                self.history = db.list_history(120).unwrap_or_default();
             }
             MainTab::Browse => {
                 if self.browse_subtab == BrowseSubTab::Extensions && self.repo_extensions.is_empty() {
@@ -530,28 +912,28 @@ impl AppState {
         if page <= 1 {
             self.browse_items.clear();
         }
-        for mut item in items {
-            if let Ok(Some(saved)) = db.get_manga_by_source_url(item.source_id, &item.url) {
-                item.id = saved.id;
-                item.in_library = saved.in_library;
-                item.unread_count = saved.unread_count;
+        for mut m in items {
+            if let Ok(Some(saved)) = db.get_manga_by_source_url(m.source_id, &m.url) {
+                m.id = saved.id;
+                m.in_library = saved.in_library;
+                m.unread_count = saved.unread_count;
             }
-            self.browse_items.push(item);
+            self.browse_items.push(m);
         }
     }
 
     pub fn open_manga_detail(&mut self, manga: MangaItem, db: &MangaDb) {
-        let persisted = db.upsert_manga(&manga).unwrap_or(manga);
-        let chapters = db.list_chapters(persisted.id).unwrap_or_default();
-        let source_id = persisted.source_id;
-        let url = persisted.url.clone();
-        self.detail_manga = Some(persisted);
+        let saved = db.upsert_manga(&manga).unwrap_or(manga);
+        let chapters = db.list_chapters(saved.id).unwrap_or_default();
+        let source_id = saved.source_id;
+        let manga_url = saved.url.clone();
+        self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
         self.detail_loading = true;
         self.detail_error = None;
         self.push_screen(Screen::MangaDetail);
-        self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: url.clone() });
-        self.cmds.push(AppCmd::FetchChapters { source_id, manga_url: url });
+        self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
+        self.cmds.push(AppCmd::FetchChapters { source_id, manga_url });
     }
 
     pub fn on_manga_details_loaded(&mut self, manga: MangaItem, error: Option<String>, db: &MangaDb) {
@@ -560,11 +942,7 @@ impl AppState {
             return;
         }
         if let Ok(saved) = db.upsert_manga(&manga) {
-            if self
-                .detail_manga
-                .as_ref()
-                .is_some_and(|m| m.source_id == saved.source_id && m.url == saved.url)
-            {
+            if self.detail_manga.as_ref().is_some_and(|d| d.source_id == saved.source_id && d.url == saved.url) {
                 self.detail_manga = Some(saved);
             }
         }
@@ -579,32 +957,57 @@ impl AppState {
         now_ms: i64,
         db: &MangaDb,
     ) {
-        let is_current = self
-            .detail_manga
-            .as_ref()
-            .is_some_and(|m| m.source_id == source_id && m.url == manga_url);
-        if is_current {
-            self.detail_loading = false;
-            if let Some(err) = error {
-                self.detail_error = Some(err);
+        // Check if this chapter fetch was for an active Migration!
+        if let Some(mc) = self.migrate_confirm.clone() {
+            if mc.migrating && mc.new_manga.source_id == source_id && mc.new_manga.url == manga_url {
+                self.migrate_confirm = None;
+                if let Some(err) = error {
+                    self.toast(format!("Migration failed: {err}"));
+                    return;
+                }
+                match db.migrate_manga(
+                    mc.old_manga.id,
+                    &mc.new_manga,
+                    &chapters,
+                    mc.migrate_chapters,
+                    mc.migrate_categories,
+                    mc.delete_old,
+                    now_ms,
+                ) {
+                    Ok(migrated) => {
+                        self.library = db.list_library(None, "").unwrap_or_default();
+                        self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
+                        self.handle_back(db);
+                    }
+                    Err(e) => self.toast(format!("Migration error: {e}")),
+                }
                 return;
             }
         }
+
+        self.detail_loading = false;
+        if let Some(err) = error {
+            self.detail_error = Some(err);
+            return;
+        }
         if let Ok(Some(saved)) = db.get_manga_by_source_url(source_id, manga_url) {
             let _ = db.sync_chapters(saved.id, &chapters, now_ms);
-            if is_current {
+            if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
                 self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
             }
+            self.library = db.list_library(None, "").unwrap_or_default();
         }
     }
 
     pub fn toggle_detail_library(&mut self, db: &MangaDb) {
         let Some(m) = self.detail_manga.as_mut() else { return };
         let next = !m.in_library;
-        if db.set_in_library(m.id, next, m.category_id).is_ok() {
+        let cat = if next { self.active_category.unwrap_or(0) } else { 0 };
+        if db.set_in_library(m.id, next, cat).is_ok() {
             m.in_library = next;
-            self.library = db.list_library(None, &self.library_query).unwrap_or_default();
+            m.category_id = cat;
+            self.library = db.list_library(None, "").unwrap_or_default();
             self.toast(if next { "Added to Library" } else { "Removed from Library" });
         }
     }
@@ -639,7 +1042,9 @@ impl AppState {
             requested_pages: HashSet::new(),
         });
         self.push_screen(Screen::Reader);
-        self.cmds.push(AppCmd::SetKeepScreenOn(true));
+        if self.settings.keep_screen_on {
+            self.cmds.push(AppCmd::SetKeepScreenOn(true));
+        }
         self.cmds.push(AppCmd::FetchPageList { source_id, chapter_url: ch_url });
     }
 
@@ -695,6 +1100,9 @@ impl AppState {
     }
 
     pub fn save_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
+        if self.settings.incognito_mode {
+            return;
+        }
         let Some(r) = self.reader.as_mut() else { return };
         let total = r.pages.len() as i32;
         let cur = r.current_page as i32;
@@ -735,8 +1143,6 @@ impl AppState {
         self.queue_reader_preloads();
     }
 
-    /// Note: chapters are stored newest-first (`source_order` 0 = latest), so
-    /// "next chapter" is `chapter_idx - 1` (`delta_idx = -1`) and "previous" is `+1`.
     pub fn reader_switch_chapter(&mut self, delta_idx: isize, now_ms: i64, db: &MangaDb) {
         let (source_id, next_url, next_name) = {
             let Some(r) = self.reader.as_mut() else { return };
@@ -790,16 +1196,27 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        if self.search_active {
+            self.close_inline_search();
+            return;
+        }
+        if self.lib_sheet_open {
+            self.lib_sheet_open = false;
+            return;
+        }
+        if self.migrate_confirm.is_some() {
+            self.migrate_confirm = None;
+            return;
+        }
         if self.screen == Screen::Reader {
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
             self.reader = None;
-            // Refresh detail chapters so read progress shows immediately.
             if let Some(m) = self.detail_manga.as_ref() {
                 self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());
             }
-            self.library = db.list_library(None, &self.library_query).unwrap_or_default();
-            self.history = db.list_history(100).unwrap_or_default();
+            self.library = db.list_library(None, "").unwrap_or_default();
+            self.history = db.list_history(120).unwrap_or_default();
         }
         if let Some(prev) = self.back_stack.pop() {
             self.screen = prev;
@@ -867,7 +1284,6 @@ impl AppState {
         }
     }
 
-    /// Unified touch handler for all screens.
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         let slop = 14.0 * self.density;
         match kind {
@@ -886,7 +1302,7 @@ impl AppState {
                 }
             }
             1 => {
-                if !self.touch.active || self.pinching {
+                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() {
                     return;
                 }
                 let dx = x - self.touch.last_x;
@@ -924,7 +1340,7 @@ impl AppState {
                 if self.pinching {
                     return;
                 }
-                if self.touch.moved {
+                if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_some() == false {
                     if self.screen == Screen::Reader {
                         if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
@@ -933,7 +1349,6 @@ impl AppState {
                                 let total_dx = x - self.touch.start_x;
                                 if total_dx.abs() > 72.0 * self.density {
                                     let is_rtl = r.mode == ReaderMode::Rtl;
-                                    // Swipe left (total_dx < 0): next in LTR, prev in RTL
                                     let delta = if total_dx < 0.0 {
                                         if is_rtl { -1 } else { 1 }
                                     } else if is_rtl {
@@ -962,13 +1377,22 @@ impl AppState {
         let d = self.density;
         let hb = self.header_bottom();
 
-        // Reader screen has its own full-screen tap zones & HUD controls
         if self.screen == Screen::Reader {
             self.handle_reader_tap(x, y, now_ms, db);
             return;
         }
 
-        // Bottom 4-tab bar on Main screens
+        // Modal bottom sheets first (Mihon Filter/Sort/Display sheet & Migration Confirm sheet)
+        if self.lib_sheet_open {
+            self.handle_lib_sheet_tap(x, y, db);
+            return;
+        }
+        if self.migrate_confirm.is_some() {
+            self.handle_migrate_confirm_tap(x, y);
+            return;
+        }
+
+        // Bottom 5-tab bar on Main screens
         if matches!(self.screen, Screen::Main(_)) && y >= self.bottom_bar_top() {
             let tab_w = self.width / MainTab::ALL.len() as f32;
             let idx = ((x / tab_w).floor() as usize).min(MainTab::ALL.len() - 1);
@@ -976,41 +1400,49 @@ impl AppState {
             return;
         }
 
-        // Header interactions
+        // Header interactions (including inline search back/clear!)
         if y < hb {
-            if !matches!(self.screen, Screen::Main(_)) && x < 56.0 * d {
+            if self.search_active {
+                if x < 48.0 * d {
+                    self.close_inline_search();
+                } else if x > self.width - 48.0 * d {
+                    self.on_inline_search_changed(String::new());
+                    let hint = "Search...";
+                    self.open_inline_search(String::new(), hint);
+                }
+                return;
+            }
+            if !matches!(self.screen, Screen::Main(_)) && x < 54.0 * d {
                 self.handle_back(db);
                 return;
             }
             match self.screen {
                 Screen::Main(MainTab::Library) => {
-                    if x > self.width - 60.0 * d {
-                        // Refresh all library manga chapters
+                    if x > self.width - 56.0 * d {
+                        // Sync / update all library manga
                         let items: Vec<(i64, String)> = self
                             .library
                             .iter()
+                            .filter(|m| self.sources.iter().any(|s| s.id == m.source_id))
                             .map(|m| (m.source_id, m.url.clone()))
+                            .take(40)
                             .collect();
                         let n = items.len();
                         for (sid, url) in items {
                             self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url });
                         }
-                        self.toast(format!("Updating {n} manga..."));
-                    } else if x > self.width - 114.0 * d {
-                        self.settings.library_columns = match self.settings.library_columns {
-                            2 => 3,
-                            3 => 4,
-                            _ => 2,
-                        };
-                        let _ = db.save_settings(&self.settings);
-                        self.toast(format!("Grid: {} columns", self.settings.library_columns));
-                    } else if x > self.width - 172.0 * d {
-                        self.cmds.push(AppCmd::ShowTextPrompt {
-                            kind: PROMPT_LIB_SEARCH,
-                            title: "Filter Library".into(),
-                            hint: "Title (leave blank to clear)...".into(),
-                            initial: self.library_query.clone(),
+                        self.toast(if n > 0 {
+                            format!("Updating {n} installed-source manga...")
+                        } else {
+                            "Install matching extensions to sync updates".into()
                         });
+                    } else if x > self.width - 112.0 * d {
+                        // Mihon Filter / Sort / Display sheet
+                        self.lib_sheet_open = true;
+                    } else if x > self.width - 166.0 * d {
+                        // Live inline Library search!
+                        let cur = self.library_query.clone();
+                        self.open_inline_search(cur, "Search library...");
                     }
                 }
                 Screen::Main(MainTab::Updates) => {
@@ -1018,7 +1450,9 @@ impl AppState {
                         let items: Vec<(i64, String)> = self
                             .library
                             .iter()
+                            .filter(|m| self.sources.iter().any(|s| s.id == m.source_id))
                             .map(|m| (m.source_id, m.url.clone()))
+                            .take(40)
                             .collect();
                         let n = items.len();
                         for (sid, url) in items {
@@ -1027,9 +1461,16 @@ impl AppState {
                         self.toast(format!("Checking {n} manga for updates..."));
                     }
                 }
+                Screen::Main(MainTab::History) => {
+                    if x > self.width - 86.0 * d {
+                        let _ = db.clear_history();
+                        self.history.clear();
+                        self.toast("History cleared");
+                    }
+                }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
                     BrowseSubTab::Sources => {
-                        if x > self.width - 88.0 * d {
+                        if x > self.width - 84.0 * d {
                             self.source_lang_filter = match self.source_lang_filter.as_str() {
                                 "EN" => "ALL",
                                 "ALL" => "JA",
@@ -1039,6 +1480,9 @@ impl AppState {
                             .into();
                             self.scroll_y = 0.0;
                             self.toast(format!("Sources language: {}", self.source_lang_filter));
+                        } else if x > self.width - 140.0 * d {
+                            let cur = self.source_query.clone();
+                            self.open_inline_search(cur, "Filter sources or Global Search...");
                         }
                     }
                     BrowseSubTab::Extensions => {
@@ -1049,35 +1493,18 @@ impl AppState {
                                 hint: "https://.../index.pb or index.min.json".into(),
                                 initial: String::new(),
                             });
-                        } else if x > self.width - 148.0 * d {
-                            self.cmds.push(AppCmd::ShowTextPrompt {
-                                kind: PROMPT_EXT_SEARCH,
-                                title: "Search Extensions".into(),
-                                hint: "MangaDex, MANGA Plus, en...".into(),
-                                initial: self.ext_query.clone(),
-                            });
+                        } else if x > self.width - 134.0 * d {
+                            let cur = self.ext_query.clone();
+                            self.open_inline_search(cur, "Search 1,700+ extensions...");
                         }
                     }
+                    BrowseSubTab::Migrate => {}
                 },
-                Screen::Main(MainTab::History) => {
-                    if x > self.width - 90.0 * d {
-                        let _ = db.clear_history();
-                        self.history.clear();
-                        self.toast("History cleared");
-                    }
-                }
-                Screen::Main(MainTab::More) => {}
                 Screen::SourceBrowse => {
-                    if x > self.width - 64.0 * d {
-                        // Search prompt
-                        self.cmds.push(AppCmd::ShowTextPrompt {
-                            kind: PROMPT_SOURCE_SEARCH,
-                            title: "Search Source".into(),
-                            hint: "Manga title...".into(),
-                            initial: self.browse_query.clone(),
-                        });
-                    } else if x > self.width - 136.0 * d {
-                        // Open source in WebView (Cloudflare bypass)
+                    if x > self.width - 60.0 * d {
+                        let cur = self.browse_query.clone();
+                        self.open_inline_search(cur, "Search source...");
+                    } else if x > self.width - 128.0 * d {
                         if let Some(src) = self.active_source.as_ref() {
                             if !src.base_url.is_empty() {
                                 self.cmds.push(AppCmd::OpenWebView {
@@ -1086,6 +1513,18 @@ impl AppState {
                                 });
                             }
                         }
+                    }
+                }
+                Screen::GlobalSearch => {
+                    if x > self.width - 68.0 * d {
+                        let cur = self.global_query.clone();
+                        self.open_inline_search(cur, "Global search...");
+                    }
+                }
+                Screen::MigrateSearch => {
+                    if x > self.width - 68.0 * d {
+                        let cur = self.migrate_query.clone();
+                        self.open_inline_search(cur, "Search migration target...");
                     }
                 }
                 Screen::MangaDetail => {
@@ -1113,12 +1552,18 @@ impl AppState {
                             hint: "https://.../index.pb or index.min.json".into(),
                             initial: String::new(),
                         });
-                    } else if x > self.width - 148.0 * d {
+                    } else if x > self.width - 134.0 * d {
+                        let cur = self.ext_query.clone();
+                        self.open_inline_search(cur, "Search extensions...");
+                    }
+                }
+                Screen::Categories => {
+                    if x > self.width - 80.0 * d {
                         self.cmds.push(AppCmd::ShowTextPrompt {
-                            kind: PROMPT_EXT_SEARCH,
-                            title: "Search Extensions".into(),
-                            hint: "MangaDex, MANGA Plus, en...".into(),
-                            initial: self.ext_query.clone(),
+                            kind: PROMPT_ADD_CATEGORY,
+                            title: "Add Category".into(),
+                            hint: "Category name (e.g. Reading)...".into(),
+                            initial: String::new(),
                         });
                     }
                 }
@@ -1130,33 +1575,57 @@ impl AppState {
         // Body tap dispatch per screen
         match self.screen.clone() {
             Screen::Main(MainTab::Library) => {
-                if self.library.is_empty() && self.library_query.is_empty() {
-                    let view_h = (self.bottom_bar_top() - hb).max(1.0);
-                    let btn_y = hb + view_h * 0.42 + 64.0 * d;
+                let mut content_top = hb;
+                // Category tabs strip if categories exist
+                if self.has_category_tabs() {
+                    let cat_h = 38.0 * d;
+                    if y < content_top + cat_h {
+                        let total_tabs = self.categories.len() + 2; // All, Default, ...cats
+                        let tab_w = (self.width / total_tabs.min(5) as f32).max(64.0 * d);
+                        let idx = (x / tab_w).floor() as usize;
+                        if idx == 0 {
+                            self.active_category = None;
+                        } else if idx == 1 {
+                            self.active_category = Some(0);
+                        } else if let Some(cat) = self.categories.get(idx - 2) {
+                            self.active_category = Some(cat.id);
+                        }
+                        self.scroll_y = 0.0;
+                        return;
+                    }
+                    content_top += cat_h;
+                }
+
+                let visible = self.visible_library();
+                if visible.is_empty() && self.library.is_empty() {
+                    let view_h = (self.bottom_bar_top() - content_top).max(1.0);
+                    let btn_y = content_top + view_h * 0.40 + 64.0 * d;
                     if y >= btn_y && y <= btn_y + 44.0 * d {
                         if x < self.width * 0.5 {
                             self.browse_subtab = BrowseSubTab::Sources;
                             self.switch_main_tab(MainTab::Browse, db);
                         } else {
-                            self.browse_subtab = BrowseSubTab::Extensions;
-                            self.switch_main_tab(MainTab::Browse, db);
+                            self.cmds.push(AppCmd::PickBackupToRestore);
                         }
                     }
                     return;
                 }
-                let mut grid_top = hb;
-                if !self.library_query.is_empty() {
-                    let bar_h = 36.0 * d;
-                    if y < hb + bar_h {
-                        self.library_query.clear();
-                        self.library = db.list_library(None, "").unwrap_or_default();
-                        return;
+
+                if self.settings.library_display == LibraryDisplay::List {
+                    let row_h = 68.0 * d;
+                    let rel_y = y - content_top + self.scroll_y;
+                    if rel_y >= 0.0 {
+                        let idx = (rel_y / row_h) as usize;
+                        if let Some(m) = visible.get(idx).cloned() {
+                            self.open_manga_detail(m, db);
+                        }
                     }
-                    grid_top += bar_h;
-                }
-                if let Some(idx) = self.hit_manga_grid(x, y, grid_top, self.library.len()) {
-                    let m = self.library[idx].clone();
-                    self.open_manga_detail(m, db);
+                } else {
+                    let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+                    if let Some(idx) = self.hit_manga_grid(x, y, content_top, visible.len(), comfortable) {
+                        let m = visible[idx].clone();
+                        self.open_manga_detail(m, db);
+                    }
                 }
             }
             Screen::Main(MainTab::Updates) => {
@@ -1194,15 +1663,14 @@ impl AppState {
                 }
             }
             Screen::Main(MainTab::Browse) => {
-                // Mihon 2-subtab strip directly below action bar: SOURCES | EXTENSIONS
+                // Mihon 3-subtab strip: SOURCES | EXTENSIONS | MIGRATE
                 let sub_h = 42.0 * d;
                 if y < hb + sub_h {
-                    let next = if x < self.width * 0.5 {
-                        BrowseSubTab::Sources
-                    } else {
-                        BrowseSubTab::Extensions
-                    };
+                    let third = self.width / 3.0;
+                    let idx = ((x / third).floor() as usize).min(2);
+                    let next = BrowseSubTab::ALL[idx];
                     if self.browse_subtab != next {
+                        self.close_inline_search();
                         self.browse_subtab = next;
                         self.scroll_y = 0.0;
                         self.fling_vel = 0.0;
@@ -1217,10 +1685,20 @@ impl AppState {
                 let content_top = hb + sub_h;
                 match self.browse_subtab {
                     BrowseSubTab::Sources => {
-                        let visible_sources = self.filtered_sources();
                         let rel_y = y - content_top + self.scroll_y;
+                        let mut offset = 0.0f32;
+                        if !self.source_query.trim().is_empty() {
+                            let g_h = 48.0 * d;
+                            if rel_y >= 0.0 && rel_y < g_h {
+                                let q = self.source_query.trim().to_string();
+                                self.start_global_search(q);
+                                return;
+                            }
+                            offset += g_h;
+                        }
+                        let visible_sources = self.filtered_sources();
                         if visible_sources.is_empty() {
-                            let card_top = 16.0 * d;
+                            let card_top = offset + 16.0 * d;
                             let card_h = 74.0 * d;
                             if rel_y >= card_top && rel_y < card_top + card_h {
                                 self.browse_subtab = BrowseSubTab::Extensions;
@@ -1237,8 +1715,8 @@ impl AppState {
                         }
                         let sec_h = 30.0 * d;
                         let row_h = 64.0 * d;
-                        if rel_y >= sec_h {
-                            let idx = ((rel_y - sec_h) / row_h) as usize;
+                        if rel_y >= offset + sec_h {
+                            let idx = ((rel_y - offset - sec_h) / row_h) as usize;
                             if let Some(src) = visible_sources.get(idx).cloned() {
                                 if src.supports_latest && x > self.width - 84.0 * d {
                                     self.open_source_with_feed(src, BrowseFeed::Latest);
@@ -1251,17 +1729,98 @@ impl AppState {
                     BrowseSubTab::Extensions => {
                         self.handle_extensions_tap(x, y, content_top, db);
                     }
+                    BrowseSubTab::Migrate => {
+                        let list = self.migrate_sources();
+                        let sec_h = 34.0 * d;
+                        let row_h = 64.0 * d;
+                        let rel_y = y - content_top + self.scroll_y;
+                        if rel_y >= sec_h {
+                            let idx = ((rel_y - sec_h) / row_h) as usize;
+                            if let Some(ms) = list.get(idx) {
+                                self.migrate_source_id = ms.source_id;
+                                self.migrate_source_name = ms.name.clone();
+                                self.push_screen(Screen::MigrateSource);
+                            }
+                        }
+                    }
                 }
             }
             Screen::Main(MainTab::More) => {
+                // 1:1 Mihon More screen layout!
                 let rel_y = y - hb + self.scroll_y;
-                let banner_h = 84.0 * d;
-                let row_h = 62.0 * d;
-                if rel_y >= banner_h {
-                    let idx = ((rel_y - banner_h) / row_h) as usize;
-                    match idx {
+                let header_h = 92.0 * d;
+                let row_h = 58.0 * d;
+                if rel_y >= header_h {
+                    let mut cur = header_h;
+                    // Row 0: Downloaded only
+                    if rel_y < cur + row_h {
+                        self.settings.downloaded_only = !self.settings.downloaded_only;
+                        let _ = db.save_settings(&self.settings);
+                        return;
+                    }
+                    cur += row_h;
+                    // Row 1: Incognito mode
+                    if rel_y < cur + row_h {
+                        self.settings.incognito_mode = !self.settings.incognito_mode;
+                        let _ = db.save_settings(&self.settings);
+                        self.toast(if self.settings.incognito_mode {
+                            "Incognito mode enabled (history paused)"
+                        } else {
+                            "Incognito mode disabled"
+                        });
+                        return;
+                    }
+                    cur += row_h + 12.0 * d; // divider gap
+                    // Row 2: Categories
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        self.categories = db.list_categories().unwrap_or_default();
+                        self.push_screen(Screen::Categories);
+                        return;
+                    }
+                    cur += row_h;
+                    // Row 3: Data and storage (Backup & Restore)
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        self.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
+                        return;
+                    }
+                    cur += row_h + 12.0 * d; // divider gap
+                    // Row 4: Settings
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        self.push_screen(Screen::Settings);
+                        return;
+                    }
+                    cur += row_h;
+                    // Row 5: About
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        self.push_screen(Screen::SettingsSub(SettingsSection::About));
+                    }
+                }
+            }
+            Screen::Settings => {
+                let row_h = 68.0 * d;
+                let rel_y = y - hb + self.scroll_y;
+                if rel_y >= 0.0 {
+                    let idx = (rel_y / row_h) as usize;
+                    if let Some(&sec) = SettingsSection::HUB.get(idx) {
+                        self.push_screen(Screen::SettingsSub(sec));
+                    }
+                }
+            }
+            Screen::SettingsSub(sec) => {
+                let row_h = 68.0 * d;
+                let rel_y = y - hb + self.scroll_y;
+                if rel_y < 0.0 {
+                    return;
+                }
+                let idx = (rel_y / row_h) as usize;
+                match sec {
+                    SettingsSection::Appearance => match idx {
                         0 => {
-                            self.settings.default_reader_mode = self.settings.default_reader_mode.next();
+                            self.settings.library_display = match self.settings.library_display {
+                                LibraryDisplay::CompactGrid => LibraryDisplay::ComfortableGrid,
+                                LibraryDisplay::ComfortableGrid => LibraryDisplay::List,
+                                LibraryDisplay::List => LibraryDisplay::CompactGrid,
+                            };
                             let _ = db.save_settings(&self.settings);
                         }
                         1 => {
@@ -1273,33 +1832,173 @@ impl AppState {
                             let _ = db.save_settings(&self.settings);
                         }
                         2 => {
-                            self.settings.show_nsfw_sources = !self.settings.show_nsfw_sources;
+                            self.settings.show_unread_badges = !self.settings.show_unread_badges;
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        _ => {}
+                    },
+                    SettingsSection::Library => match idx {
+                        0 => {
+                            self.categories = db.list_categories().unwrap_or_default();
+                            self.push_screen(Screen::Categories);
+                        }
+                        1 => {
+                            let cur = LibrarySort::ALL
+                                .iter()
+                                .position(|&s| s == self.settings.library_sort)
+                                .unwrap_or(0);
+                            self.settings.library_sort = LibrarySort::ALL[(cur + 1) % LibrarySort::ALL.len()];
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        2 => {
+                            self.settings.library_sort_asc = !self.settings.library_sort_asc;
                             let _ = db.save_settings(&self.settings);
                         }
                         3 => {
-                            self.browse_subtab = BrowseSubTab::Extensions;
-                            self.switch_main_tab(MainTab::Browse, db);
+                            self.settings.show_category_tabs = !self.settings.show_category_tabs;
+                            let _ = db.save_settings(&self.settings);
                         }
-                        4 => {
+                        _ => {}
+                    },
+                    SettingsSection::Reader => match idx {
+                        0 => {
+                            self.settings.default_reader_mode = self.settings.default_reader_mode.next();
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        1 => {
+                            self.settings.keep_screen_on = !self.settings.keep_screen_on;
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        _ => {}
+                    },
+                    SettingsSection::Browse => match idx {
+                        0 => {
+                            self.push_screen(Screen::Extensions);
+                            for repo in self.repos.clone() {
+                                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                            }
+                        }
+                        1 => {
+                            self.settings.show_nsfw_sources = !self.settings.show_nsfw_sources;
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        2 => {
+                            self.source_lang_filter = match self.source_lang_filter.as_str() {
+                                "EN" => "ALL",
+                                "ALL" => "JA",
+                                "JA" => "ID",
+                                _ => "EN",
+                            }
+                            .into();
+                        }
+                        3 => {
                             self.cmds.push(AppCmd::ReloadExtensions);
                             self.toast("Reloading Mihon extensions...");
                         }
-                        5 => {
-                            self.cmds.push(AppCmd::PickLocalFolder);
+                        _ => {}
+                    },
+                    SettingsSection::DataStorage => match idx {
+                        0 => self.cmds.push(AppCmd::PickBackupToCreate),
+                        1 => self.cmds.push(AppCmd::PickBackupToRestore),
+                        2 => self.cmds.push(AppCmd::PickLocalFolder),
+                        3 => {
+                            self.requested_covers.clear();
+                            self.cmds.push(AppCmd::ClearCoverCache);
+                            self.toast("Cover cache cleared");
                         }
-                        6 => {
+                        4 => {
                             let _ = db.clear_history();
                             self.history.clear();
-                            self.toast("History cleared");
+                            self.toast("Reading history cleared");
                         }
                         _ => {}
+                    },
+                    SettingsSection::About => {}
+                }
+            }
+            Screen::Categories => {
+                let row_h = 58.0 * d;
+                let rel_y = y - hb + self.scroll_y;
+                if rel_y >= 0.0 {
+                    let idx = (rel_y / row_h) as usize;
+                    if let Some(cat) = self.categories.get(idx).cloned() {
+                        if x > self.width - 56.0 * d {
+                            let _ = db.delete_category(cat.id);
+                            self.categories = db.list_categories().unwrap_or_default();
+                            if self.active_category == Some(cat.id) {
+                                self.active_category = None;
+                            }
+                            self.toast(format!("Deleted category \"{}\"", cat.name));
+                        }
                     }
+                }
+            }
+            Screen::MigrateSource => {
+                let list = self.migrate_source_mangas();
+                let row_h = 68.0 * d;
+                let rel_y = y - hb + self.scroll_y;
+                if rel_y >= 0.0 {
+                    let idx = (rel_y / row_h) as usize;
+                    if let Some(m) = list.get(idx).cloned() {
+                        self.start_migrate_for_manga(m);
+                    }
+                }
+            }
+            Screen::MigrateSearch => {
+                let rel_y = y - hb + self.scroll_y;
+                let mut cur = 0.0f32;
+                let header_h = 34.0 * d;
+                let row_h = 68.0 * d;
+                for (_, sname, loading, items) in &self.migrate_results {
+                    cur += header_h;
+                    if *loading || items.is_empty() {
+                        cur += 44.0 * d;
+                        continue;
+                    }
+                    let count = items.len().min(6);
+                    if rel_y >= cur && rel_y < cur + count as f32 * row_h {
+                        let idx = ((rel_y - cur) / row_h) as usize;
+                        if let (Some(old_m), Some(new_m)) = (self.migrate_manga.clone(), items.get(idx).cloned()) {
+                            self.migrate_confirm = Some(MigrateConfirmState {
+                                old_manga: old_m,
+                                new_manga: new_m,
+                                new_source_name: sname.clone(),
+                                migrate_chapters: true,
+                                migrate_categories: true,
+                                delete_old: true,
+                                migrating: false,
+                            });
+                            return;
+                        }
+                    }
+                    cur += count as f32 * row_h;
+                }
+            }
+            Screen::GlobalSearch => {
+                let rel_y = y - hb + self.scroll_y;
+                let mut cur = 0.0f32;
+                let header_h = 34.0 * d;
+                let row_h = 68.0 * d;
+                for (_, _, loading, items) in &self.global_results {
+                    cur += header_h;
+                    if *loading || items.is_empty() {
+                        cur += 44.0 * d;
+                        continue;
+                    }
+                    let count = items.len().min(6);
+                    if rel_y >= cur && rel_y < cur + count as f32 * row_h {
+                        let idx = ((rel_y - cur) / row_h) as usize;
+                        if let Some(m) = items.get(idx).cloned() {
+                            self.open_manga_detail(m, db);
+                            return;
+                        }
+                    }
+                    cur += count as f32 * row_h;
                 }
             }
             Screen::SourceBrowse => {
                 let bar_h = 42.0 * d;
                 if y < hb + bar_h {
-                    // Popular / Latest / Search sub-tabs
                     let third = self.width / 3.0;
                     if x < third {
                         self.set_browse_feed(BrowseFeed::Popular, String::new());
@@ -1310,28 +2009,23 @@ impl AppState {
                             self.toast("Source does not support Latest");
                         }
                     } else {
-                        self.cmds.push(AppCmd::ShowTextPrompt {
-                            kind: PROMPT_SOURCE_SEARCH,
-                            title: "Search Source".into(),
-                            hint: "Manga title...".into(),
-                            initial: self.browse_query.clone(),
-                        });
+                        let cur = self.browse_query.clone();
+                        self.open_inline_search(cur, "Search source...");
                     }
                     return;
                 }
                 let grid_top = hb + bar_h;
-                if let Some(idx) = self.hit_manga_grid(x, y, grid_top, self.browse_items.len()) {
+                if let Some(idx) = self.hit_manga_grid(x, y, grid_top, self.browse_items.len(), false) {
                     let m = self.browse_items[idx].clone();
                     self.open_manga_detail(m, db);
                     return;
                 }
-                // Tap "Load More" button at bottom of grid
                 if self.browse_has_next && !self.browse_loading {
                     self.load_more_browse();
                 }
             }
             Screen::MangaDetail => {
-                // Mihon Floating Action Button (bottom-right RESUME / START)
+                // Mihon Floating Holo Action Button (bottom-right: START / RESUME)
                 let fab_w = 124.0 * d;
                 let fab_h = 48.0 * d;
                 let fab_x = self.width - fab_w - 16.0 * d;
@@ -1355,12 +2049,17 @@ impl AppState {
                 }
 
                 let rel_y = y - hb + self.scroll_y;
-                // Action row sits at 182..230 dp: left = In Library, right = WebView
+                // Action row: In Library | Migrate | WebView (3 Mihon action buttons!)
                 let btn_top = 180.0 * d;
                 let btn_bot = 232.0 * d;
                 if rel_y >= btn_top && rel_y <= btn_bot {
-                    if x < self.width * 0.5 {
+                    let third = self.width / 3.0;
+                    if x < third {
                         self.toggle_detail_library(db);
+                    } else if x < third * 2.0 {
+                        if let Some(m) = self.detail_manga.clone() {
+                            self.start_migrate_for_manga(m);
+                        }
                     } else if let Some(m) = self.detail_manga.as_ref() {
                         if let Some(src) = self.sources.iter().find(|s| s.id == m.source_id) {
                             let full_url = if m.url.starts_with("http") {
@@ -1372,11 +2071,12 @@ impl AppState {
                                 url: full_url,
                                 title: m.title.clone(),
                             });
+                        } else {
+                            self.toast("Extension not installed for WebView");
                         }
                     }
                     return;
                 }
-                // Chapters header sits at 312..348 dp (sort button on right)
                 let ch_hdr_top = 310.0 * d;
                 let ch_top = 350.0 * d;
                 if rel_y >= ch_hdr_top && rel_y < ch_top {
@@ -1404,45 +2104,116 @@ impl AppState {
             Screen::Extensions => {
                 self.handle_extensions_tap(x, y, hb, db);
             }
-            Screen::Settings => {
-                let row_h = 68.0 * d;
-                let rel_y = y - hb + self.scroll_y;
-                if rel_y >= 0.0 {
-                    let idx = (rel_y / row_h) as usize;
-                    match idx {
-                        0 => {
-                            self.settings.default_reader_mode = self.settings.default_reader_mode.next();
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        1 => {
-                            self.settings.library_columns = match self.settings.library_columns {
-                                2 => 3,
-                                3 => 4,
-                                _ => 2,
-                            };
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        2 => {
-                            self.settings.show_nsfw_sources = !self.settings.show_nsfw_sources;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        3 => {
-                            self.cmds.push(AppCmd::PickLocalFolder);
-                        }
-                        4 => {
-                            self.cmds.push(AppCmd::ReloadExtensions);
-                            self.toast("Reloading Mihon extensions...");
-                        }
-                        5 => {
-                            let _ = db.clear_history();
-                            self.history.clear();
-                            self.toast("History cleared");
-                        }
-                        _ => {}
+            Screen::Reader => {}
+        }
+    }
+
+    fn handle_lib_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let d = self.density;
+        let sheet_h = 372.0 * d + self.bot_ins;
+        let sheet_top = self.height - sheet_h;
+        if y < sheet_top {
+            self.lib_sheet_open = false;
+            return;
+        }
+        // Top 3 tabs: FILTER | SORT | DISPLAY
+        let tab_h = 44.0 * d;
+        if y < sheet_top + tab_h {
+            let third = self.width / 3.0;
+            let idx = ((x / third).floor() as usize).min(2);
+            self.lib_sheet_tab = LibSheetTab::ALL[idx];
+            return;
+        }
+        let body_y = y - (sheet_top + tab_h + 6.0 * d);
+        if body_y < 0.0 {
+            return;
+        }
+        let row_h = 48.0 * d;
+        let idx = (body_y / row_h) as usize;
+        match self.lib_sheet_tab {
+            LibSheetTab::Filter => match idx {
+                0 => self.library_filter.unread_only = !self.library_filter.unread_only,
+                1 => self.library_filter.started_only = !self.library_filter.started_only,
+                2 => self.library_filter.completed_only = !self.library_filter.completed_only,
+                3 => self.library_filter = LibraryFilter::default(),
+                _ => {}
+            },
+            LibSheetTab::Sort => {
+                if let Some(&sort) = LibrarySort::ALL.get(idx) {
+                    if self.settings.library_sort == sort {
+                        self.settings.library_sort_asc = !self.settings.library_sort_asc;
+                    } else {
+                        self.settings.library_sort = sort;
+                        self.settings.library_sort_asc = sort == LibrarySort::Alphabetical;
                     }
+                    let _ = db.save_settings(&self.settings);
                 }
             }
-            Screen::Reader => {}
+            LibSheetTab::Display => match idx {
+                0 => {
+                    // Display mode 3 chips
+                    let third = self.width / 3.0;
+                    let ci = ((x / third).floor() as usize).min(2);
+                    self.settings.library_display = LibraryDisplay::ALL[ci];
+                    let _ = db.save_settings(&self.settings);
+                }
+                1 => {
+                    self.settings.library_columns = match self.settings.library_columns {
+                        2 => 3,
+                        3 => 4,
+                        _ => 2,
+                    };
+                    let _ = db.save_settings(&self.settings);
+                }
+                2 => {
+                    self.settings.show_unread_badges = !self.settings.show_unread_badges;
+                    let _ = db.save_settings(&self.settings);
+                }
+                3 => {
+                    self.settings.show_category_tabs = !self.settings.show_category_tabs;
+                    let _ = db.save_settings(&self.settings);
+                }
+                _ => {}
+            },
+        }
+        self.scroll_y = 0.0;
+    }
+
+    fn handle_migrate_confirm_tap(&mut self, x: f32, y: f32) {
+        let d = self.density;
+        let sheet_h = 310.0 * d + self.bot_ins;
+        let sheet_top = self.height - sheet_h;
+        if y < sheet_top {
+            self.migrate_confirm = None;
+            return;
+        }
+        let body_top = sheet_top + 64.0 * d;
+        let row_h = 46.0 * d;
+        if y >= body_top && y < body_top + row_h * 3.0 {
+            let idx = ((y - body_top) / row_h) as usize;
+            if let Some(mc) = self.migrate_confirm.as_mut() {
+                match idx {
+                    0 => mc.migrate_chapters = !mc.migrate_chapters,
+                    1 => mc.migrate_categories = !mc.migrate_categories,
+                    2 => mc.delete_old = !mc.delete_old,
+                    _ => {}
+                }
+            }
+            return;
+        }
+        let btn_top = body_top + row_h * 3.0 + 16.0 * d;
+        if y >= btn_top && y <= btn_top + 48.0 * d {
+            if x < self.width * 0.45 {
+                self.migrate_confirm = None;
+            } else if let Some(mc) = self.migrate_confirm.as_mut() {
+                if !mc.migrating {
+                    mc.migrating = true;
+                    let sid = mc.new_manga.source_id;
+                    let url = mc.new_manga.url.clone();
+                    self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url });
+                    self.toast("Migrating manga & syncing chapters...");
+                }
+            }
         }
     }
 
@@ -1525,7 +2296,6 @@ impl AppState {
             let scrub_top = bot_bar_top + 10.0 * d;
             let scrub_bot = bot_bar_top + 42.0 * d;
             if y >= scrub_top && y <= scrub_bot {
-                // Page scrubber tap
                 let margin = 56.0 * d;
                 if x < margin {
                     self.reader_switch_chapter(1, now_ms as i64, db);
@@ -1545,7 +2315,6 @@ impl AppState {
             return;
         }
 
-        // Double tap toggles 2x zoom
         let is_double = now_ms.saturating_sub(self.touch.last_tap_ms) < 280
             && (x - self.touch.last_tap_x).hypot(y - self.touch.last_tap_y) < 48.0 * d;
         self.touch.last_tap_ms = now_ms;
@@ -1574,7 +2343,6 @@ impl AppState {
             return;
         }
 
-        // Classic 3-column tap zones: left 28%, center 44% (HUD toggle), right 28%
         if x < self.width * 0.28 {
             let delta = if mode == ReaderMode::Rtl { 1 } else { -1 };
             self.reader_step_page(delta, now_ms as i64, db);
@@ -1586,27 +2354,30 @@ impl AppState {
         }
     }
 
-    pub fn grid_card_rect(&self, idx: usize, grid_top: f32) -> Rect {
+    pub fn grid_card_rect(&self, idx: usize, grid_top: f32, comfortable: bool) -> Rect {
         let d = self.density;
         let cols = self.grid_cols();
         let pad = 10.0 * d;
         let gap = 10.0 * d;
         let card_w = ((self.width - pad * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0);
-        let card_h = card_w * 1.48;
+        let cover_h = card_w * 1.48;
+        let cell_h = if comfortable { cover_h + 36.0 * d } else { cover_h };
         let col = idx % cols;
         let row = idx / cols;
         let x = pad + col as f32 * (card_w + gap);
-        let y = grid_top + pad + row as f32 * (card_h + gap) - self.scroll_y;
-        Rect::new(x, y, card_w, card_h)
+        let y = grid_top + pad + row as f32 * (cell_h + gap) - self.scroll_y;
+        Rect::new(x, y, card_w, cover_h)
     }
 
-    fn hit_manga_grid(&self, x: f32, y: f32, grid_top: f32, count: usize) -> Option<usize> {
+    fn hit_manga_grid(&self, x: f32, y: f32, grid_top: f32, count: usize, comfortable: bool) -> Option<usize> {
         if y < grid_top || count == 0 {
             return None;
         }
+        let d = self.density;
+        let extra = if comfortable { 36.0 * d } else { 0.0 };
         for i in 0..count {
-            let r = self.grid_card_rect(i, grid_top);
-            if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h {
+            let r = self.grid_card_rect(i, grid_top, comfortable);
+            if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h + extra {
                 return Some(i);
             }
         }
@@ -1615,34 +2386,27 @@ impl AppState {
 
     pub fn on_prompt_result(&mut self, kind: i32, text: String, db: &MangaDb) {
         let trimmed = text.trim().to_string();
+        if trimmed.is_empty() {
+            return;
+        }
         match kind {
             PROMPT_ADD_REPO => {
-                if !trimmed.is_empty() {
-                    let name = trimmed
-                        .split('/')
-                        .rev()
-                        .find(|s| !s.is_empty() && !s.ends_with(".json"))
-                        .unwrap_or("Repo")
-                        .to_string();
-                    let _ = db.add_repo(&trimmed, &name);
-                    self.repos = db.list_repos().unwrap_or_default();
-                    self.cmds.push(AppCmd::FetchRepoIndex { repo_url: trimmed });
-                    self.toast("Repo added — fetching index...");
+                let name = trimmed
+                    .split('/')
+                    .rev()
+                    .find(|s| !s.is_empty() && !s.ends_with(".json") && !s.ends_with(".pb"))
+                    .unwrap_or("Repo")
+                    .to_string();
+                let _ = db.add_repo(&trimmed, &name);
+                self.repos = db.list_repos().unwrap_or_default();
+                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: trimmed });
+                self.toast("Repo added — fetching index...");
+            }
+            PROMPT_ADD_CATEGORY => {
+                if db.add_category(&trimmed).is_ok() {
+                    self.categories = db.list_categories().unwrap_or_default();
+                    self.toast(format!("Added category \"{trimmed}\""));
                 }
-            }
-            PROMPT_SOURCE_SEARCH => {
-                if !trimmed.is_empty() {
-                    self.set_browse_feed(BrowseFeed::Search, trimmed);
-                }
-            }
-            PROMPT_EXT_SEARCH => {
-                self.ext_query = trimmed;
-                self.scroll_y = 0.0;
-            }
-            PROMPT_LIB_SEARCH => {
-                self.library_query = trimmed;
-                self.library = db.list_library(None, &self.library_query).unwrap_or_default();
-                self.scroll_y = 0.0;
             }
             _ => {}
         }
@@ -1652,7 +2416,6 @@ impl AppState {
         self.settings.local_dir = path;
         let _ = db.save_settings(&self.settings);
         self.toast("Local manga folder updated");
-        // Ensure Local source is listed
         if !self.sources.iter().any(|s| s.id == LOCAL_SOURCE_ID) {
             self.sources.insert(
                 0,
@@ -1713,12 +2476,47 @@ mod tests {
             &db,
         );
         assert_eq!(st.reader.as_ref().unwrap().current_page, 0);
-        // Tap left in RTL mode advances to page 1
         st.on_touch(0, 100.0, 1200.0, 300, &db);
         st.on_touch(2, 100.0, 1200.0, 350, &db);
         assert_eq!(st.reader.as_ref().unwrap().current_page, 1);
-        // Reaching last page marks chapter 1 as read
         let updated = db.list_chapters(m.id).unwrap();
         assert!(updated[1].read);
+    }
+
+    #[test]
+    fn library_sort_and_migration_work() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let m1 = db
+            .upsert_manga(&MangaItem {
+                source_id: 1,
+                url: "/a".into(),
+                title: "Alpha".into(),
+                in_library: true,
+                ..Default::default()
+            })
+            .unwrap();
+        db.sync_chapters(
+            m1.id,
+            &[
+                ChapterItem { url: "/a/2".into(), name: "Ch 2".into(), chapter_number: 2.0, ..Default::default() },
+                ChapterItem { url: "/a/1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() },
+            ],
+            10,
+        )
+        .unwrap();
+        let chs = db.list_chapters(m1.id).unwrap();
+        db.set_chapter_read(chs[1].id, true).unwrap();
+
+        let new_m = MangaItem { source_id: 2, url: "/a-new".into(), title: "Alpha".into(), ..Default::default() };
+        let new_chs = vec![
+            ChapterItem { url: "/n/2".into(), name: "Episode 2".into(), chapter_number: 2.0, ..Default::default() },
+            ChapterItem { url: "/n/1".into(), name: "Episode 1".into(), chapter_number: 1.0, ..Default::default() },
+        ];
+        let migrated = db.migrate_manga(m1.id, &new_m, &new_chs, true, true, true, 20).unwrap();
+        assert_eq!(migrated.source_id, 2);
+        assert_eq!(migrated.unread_count, 1);
+        let lib = db.list_library(None, "").unwrap();
+        assert_eq!(lib.len(), 1);
+        assert_eq!(lib[0].source_id, 2);
     }
 }

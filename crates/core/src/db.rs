@@ -1,12 +1,13 @@
 //! SQLite persistence (`rusqlite`) for Library, Chapters, Categories, History, Updates, and Repos.
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, MangaItem, ReaderMode,
-    UpdateEntry,
+    AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, LibraryDisplay, LibrarySort,
+    MangaItem, ReaderMode, UpdateEntry,
 };
 
 pub struct MangaDb {
@@ -29,6 +30,14 @@ impl MangaDb {
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
     }
 
     fn init_schema(&self) -> rusqlite::Result<()> {
@@ -58,6 +67,7 @@ impl MangaDb {
                 category_id INTEGER NOT NULL DEFAULT 0,
                 reader_mode TEXT,
                 last_updated INTEGER NOT NULL DEFAULT 0,
+                date_added INTEGER NOT NULL DEFAULT 0,
                 UNIQUE(source_id, url)
             );
 
@@ -90,16 +100,25 @@ impl MangaDb {
                 name TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS backup_sources (
+                source_id INTEGER PRIMARY KEY,
+                name TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
             );
 
             CREATE INDEX IF NOT EXISTS idx_manga_lib ON manga(in_library, category_id);
+            CREATE INDEX IF NOT EXISTS idx_manga_source ON manga(source_id, in_library);
             CREATE INDEX IF NOT EXISTS idx_chapters_manga ON chapters(manga_id, source_order);
             CREATE INDEX IF NOT EXISTS idx_history_time ON history(last_read_ms DESC);
+            CREATE INDEX IF NOT EXISTS idx_history_manga ON history(manga_id, last_read_ms DESC);
             ",
         )?;
+        // Upgrade existing DBs cleanly if `date_added` column did not exist yet.
+        let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN date_added INTEGER NOT NULL DEFAULT 0", []);
         Ok(())
     }
 
@@ -139,9 +158,16 @@ impl MangaDb {
             .query_row(
                 "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
                         m.genre, m.status, m.thumbnail_url, m.in_library, m.category_id, m.reader_mode,
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id AND c.read = 0),
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id)
-                 FROM manga m WHERE m.id = ?1",
+                        COALESCE(SUM(CASE WHEN c.read = 0 THEN 1 ELSE 0 END), 0),
+                        COUNT(c.id),
+                        m.date_added,
+                        COALESCE((SELECT MAX(h.last_read_ms) FROM history h WHERE h.manga_id = m.id), 0),
+                        COALESCE(MAX(c.date_upload), 0),
+                        COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0)
+                 FROM manga m
+                 LEFT JOIN chapters c ON c.manga_id = m.id
+                 WHERE m.id = ?1
+                 GROUP BY m.id",
                 params![id],
                 row_to_manga,
             )
@@ -153,9 +179,16 @@ impl MangaDb {
             .query_row(
                 "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
                         m.genre, m.status, m.thumbnail_url, m.in_library, m.category_id, m.reader_mode,
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id AND c.read = 0),
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id)
-                 FROM manga m WHERE m.source_id = ?1 AND m.url = ?2",
+                        COALESCE(SUM(CASE WHEN c.read = 0 THEN 1 ELSE 0 END), 0),
+                        COUNT(c.id),
+                        m.date_added,
+                        COALESCE((SELECT MAX(h.last_read_ms) FROM history h WHERE h.manga_id = m.id), 0),
+                        COALESCE(MAX(c.date_upload), 0),
+                        COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0)
+                 FROM manga m
+                 LEFT JOIN chapters c ON c.manga_id = m.id
+                 WHERE m.source_id = ?1 AND m.url = ?2
+                 GROUP BY m.id",
                 params![source_id, url],
                 row_to_manga,
             )
@@ -164,8 +197,18 @@ impl MangaDb {
 
     pub fn set_in_library(&self, manga_id: i64, in_library: bool, category_id: i64) -> rusqlite::Result<()> {
         self.conn.execute(
-            "UPDATE manga SET in_library = ?1, category_id = ?2 WHERE id = ?3",
+            "UPDATE manga SET in_library = ?1, category_id = ?2,
+             date_added = CASE WHEN ?1 != 0 AND date_added = 0 THEN strftime('%s','now') * 1000 ELSE date_added END
+             WHERE id = ?3",
             params![if in_library { 1 } else { 0 }, category_id, manga_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_manga_category(&self, manga_id: i64, category_id: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE manga SET category_id = ?1 WHERE id = ?2",
+            params![category_id, manga_id],
         )?;
         Ok(())
     }
@@ -180,26 +223,66 @@ impl MangaDb {
 
     pub fn list_library(&self, category_id: Option<i64>, query: &str) -> rusqlite::Result<Vec<MangaItem>> {
         let q = format!("%{}%", query.trim().to_lowercase());
+        let sql_with_cat = "
+            WITH ch_agg AS (
+                SELECT manga_id,
+                       SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) AS unread_cnt,
+                       COUNT(*) AS total_cnt,
+                       MAX(date_upload) AS max_upload,
+                       MAX(CASE WHEN read != 0 OR last_page_read > 0 THEN 1 ELSE 0 END) AS started
+                FROM chapters
+                GROUP BY manga_id
+            ),
+            h_agg AS (
+                SELECT manga_id, MAX(last_read_ms) AS max_read
+                FROM history
+                GROUP BY manga_id
+            )
+            SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
+                   m.genre, m.status, m.thumbnail_url, m.in_library, m.category_id, m.reader_mode,
+                   COALESCE(c.unread_cnt, 0),
+                   COALESCE(c.total_cnt, 0),
+                   m.date_added,
+                   COALESCE(h.max_read, 0),
+                   COALESCE(c.max_upload, 0),
+                   COALESCE(c.started, 0)
+            FROM manga m
+            LEFT JOIN ch_agg c ON c.manga_id = m.id
+            LEFT JOIN h_agg h ON h.manga_id = m.id
+            WHERE m.in_library = 1 AND m.category_id = ?1 AND LOWER(m.title) LIKE ?2
+            ORDER BY LOWER(m.title) ASC";
+        let sql_all = "
+            WITH ch_agg AS (
+                SELECT manga_id,
+                       SUM(CASE WHEN read = 0 THEN 1 ELSE 0 END) AS unread_cnt,
+                       COUNT(*) AS total_cnt,
+                       MAX(date_upload) AS max_upload,
+                       MAX(CASE WHEN read != 0 OR last_page_read > 0 THEN 1 ELSE 0 END) AS started
+                FROM chapters
+                GROUP BY manga_id
+            ),
+            h_agg AS (
+                SELECT manga_id, MAX(last_read_ms) AS max_read
+                FROM history
+                GROUP BY manga_id
+            )
+            SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
+                   m.genre, m.status, m.thumbnail_url, m.in_library, m.category_id, m.reader_mode,
+                   COALESCE(c.unread_cnt, 0),
+                   COALESCE(c.total_cnt, 0),
+                   m.date_added,
+                   COALESCE(h.max_read, 0),
+                   COALESCE(c.max_upload, 0),
+                   COALESCE(c.started, 0)
+            FROM manga m
+            LEFT JOIN ch_agg c ON c.manga_id = m.id
+            LEFT JOIN h_agg h ON h.manga_id = m.id
+            WHERE m.in_library = 1 AND LOWER(m.title) LIKE ?1
+            ORDER BY LOWER(m.title) ASC";
         let mut stmt = if category_id.is_some() {
-            self.conn.prepare(
-                "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
-                        m.genre, m.status, m.thumbnail_url, m.in_library, m.category_id, m.reader_mode,
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id AND c.read = 0),
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id)
-                 FROM manga m
-                 WHERE m.in_library = 1 AND m.category_id = ?1 AND LOWER(m.title) LIKE ?2
-                 ORDER BY LOWER(m.title) ASC",
-            )?
+            self.conn.prepare(sql_with_cat)?
         } else {
-            self.conn.prepare(
-                "SELECT m.id, m.source_id, m.url, m.title, m.author, m.artist, m.description,
-                        m.genre, m.status, m.thumbnail_url, m.in_library, m.category_id, m.reader_mode,
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id AND c.read = 0),
-                        (SELECT COUNT(*) FROM chapters c WHERE c.manga_id = m.id)
-                 FROM manga m
-                 WHERE m.in_library = 1 AND LOWER(m.title) LIKE ?1
-                 ORDER BY LOWER(m.title) ASC",
-            )?
+            self.conn.prepare(sql_all)?
         };
         let rows = if let Some(cid) = category_id {
             stmt.query_map(params![cid, q], row_to_manga)?
@@ -211,6 +294,110 @@ impl MangaDb {
             out.push(r?);
         }
         Ok(out)
+    }
+
+    pub fn delete_category(&self, id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("UPDATE manga SET category_id = 0 WHERE category_id = ?1", params![id])?;
+        self.conn.execute("DELETE FROM categories WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn upsert_source_name(&self, source_id: i64, name: &str) -> rusqlite::Result<()> {
+        if !name.is_empty() {
+            self.conn.execute(
+                "INSERT OR REPLACE INTO backup_sources (source_id, name) VALUES (?1, ?2)",
+                params![source_id, name],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_source_names(&self) -> HashMap<i64, String> {
+        let mut map = HashMap::new();
+        if let Ok(mut stmt) = self.conn.prepare("SELECT source_id, name FROM backup_sources") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
+                for row in rows.flatten() {
+                    map.insert(row.0, row.1);
+                }
+            }
+        }
+        map
+    }
+
+    /// Migrates read chapter progress, category, reader mode, and date_added from `old_manga_id`
+    /// onto `new_manga` (exact Mihon migration matching by chapter_number with name fallback).
+    pub fn migrate_manga(
+        &self,
+        old_manga_id: i64,
+        new_manga: &MangaItem,
+        new_chapters: &[ChapterItem],
+        migrate_chapters: bool,
+        migrate_categories: bool,
+        delete_old: bool,
+        now_ms: i64,
+    ) -> rusqlite::Result<MangaItem> {
+        let old_manga = self.get_manga_by_id(old_manga_id)?;
+        let old_chapters = self.list_chapters(old_manga_id)?;
+
+        let mut target = new_manga.clone();
+        target.in_library = true;
+        if let Some(ref om) = old_manga {
+            if migrate_categories {
+                target.category_id = om.category_id;
+            }
+            target.reader_mode = om.reader_mode.clone();
+        }
+        let saved = self.upsert_manga(&target)?;
+        self.set_in_library(saved.id, true, target.category_id)?;
+        if let Some(ref om) = old_manga {
+            if om.date_added > 0 {
+                let _ = self.conn.execute(
+                    "UPDATE manga SET date_added = ?1 WHERE id = ?2",
+                    params![om.date_added, saved.id],
+                );
+            }
+        }
+        self.sync_chapters(saved.id, new_chapters, now_ms)?;
+
+        if migrate_chapters && !old_chapters.is_empty() {
+            let mut max_read_num: f32 = -1.0;
+            let mut read_nums: Vec<f32> = Vec::new();
+            let mut read_names: HashMap<String, (bool, i32)> = HashMap::new();
+            for oc in &old_chapters {
+                if oc.read || oc.last_page_read > 0 {
+                    if oc.chapter_number >= 0.0 {
+                        if oc.read {
+                            read_nums.push(oc.chapter_number);
+                            if oc.chapter_number > max_read_num {
+                                max_read_num = oc.chapter_number;
+                            }
+                        }
+                    }
+                    read_names.insert(oc.name.trim().to_lowercase(), (oc.read, oc.last_page_read));
+                }
+            }
+            let synced = self.list_chapters(saved.id)?;
+            for nc in &synced {
+                let matched_num = nc.chapter_number >= 0.0
+                    && (read_nums.iter().any(|&n| (n - nc.chapter_number).abs() < 0.005)
+                        || (max_read_num >= 0.0 && nc.chapter_number <= max_read_num));
+                if matched_num {
+                    let _ = self.set_chapter_read(nc.id, true);
+                } else if let Some(&(r, pg)) = read_names.get(&nc.name.trim().to_lowercase()) {
+                    let _ = self.conn.execute(
+                        "UPDATE chapters SET read = ?1, last_page_read = ?2 WHERE id = ?3",
+                        params![if r { 1 } else { 0 }, pg, nc.id],
+                    );
+                }
+            }
+        }
+
+        if delete_old {
+            let _ = self.set_in_library(old_manga_id, false, 0);
+        }
+
+        self.get_manga_by_id(saved.id)?
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)
     }
 
     pub fn sync_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
@@ -457,6 +644,14 @@ impl MangaDb {
                                 s.library_columns = n.clamp(2, 5);
                             }
                         }
+                        "library_sort" => s.library_sort = LibrarySort::from_str(&row.1),
+                        "library_sort_asc" => s.library_sort_asc = row.1 == "1",
+                        "library_display" => s.library_display = LibraryDisplay::from_str(&row.1),
+                        "show_unread_badges" => s.show_unread_badges = row.1 == "1",
+                        "show_category_tabs" => s.show_category_tabs = row.1 == "1",
+                        "incognito_mode" => s.incognito_mode = row.1 == "1",
+                        "downloaded_only" => s.downloaded_only = row.1 == "1",
+                        "keep_screen_on" => s.keep_screen_on = row.1 == "1",
                         _ => {}
                     }
                 }
@@ -471,6 +666,14 @@ impl MangaDb {
             ("show_nsfw_sources", if s.show_nsfw_sources { "1" } else { "0" }.to_string()),
             ("local_dir", s.local_dir.clone()),
             ("library_columns", s.library_columns.to_string()),
+            ("library_sort", s.library_sort.as_str().to_string()),
+            ("library_sort_asc", if s.library_sort_asc { "1" } else { "0" }.to_string()),
+            ("library_display", s.library_display.as_str().to_string()),
+            ("show_unread_badges", if s.show_unread_badges { "1" } else { "0" }.to_string()),
+            ("show_category_tabs", if s.show_category_tabs { "1" } else { "0" }.to_string()),
+            ("incognito_mode", if s.incognito_mode { "1" } else { "0" }.to_string()),
+            ("downloaded_only", if s.downloaded_only { "1" } else { "0" }.to_string()),
+            ("keep_screen_on", if s.keep_screen_on { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
@@ -498,6 +701,10 @@ fn row_to_manga(r: &rusqlite::Row<'_>) -> rusqlite::Result<MangaItem> {
         reader_mode: r.get(12)?,
         unread_count: r.get(13)?,
         total_chapters: r.get(14)?,
+        date_added: r.get(15)?,
+        last_read_ms: r.get(16)?,
+        latest_upload_ms: r.get(17)?,
+        has_started: r.get::<_, i32>(18)? != 0,
     })
 }
 
