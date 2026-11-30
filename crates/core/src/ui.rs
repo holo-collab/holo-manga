@@ -273,6 +273,7 @@ pub enum PendingPrivateAction {
     CreateBackup(String),
     PickPrivateBackupCreate,
     PickPrivateBackupRestore,
+    ClearPrivateLibrary,
 }
 
 pub const PROMPT_ADD_REPO: i32 = 1;
@@ -449,6 +450,7 @@ pub struct AppState {
     pub private_query: String,
     pub private_master_key: Option<VaultKey>,
     pub pending_private_action: Option<PendingPrivateAction>,
+    pub clear_private_armed: bool,
     pub last_secure_screen: bool,
 
     // Toast
@@ -539,6 +541,7 @@ impl AppState {
             private_query: String::new(),
             private_master_key: None,
             pending_private_action: None,
+            clear_private_armed: false,
             last_secure_screen: false,
             toast_msg: String::new(),
             toast_until: None,
@@ -557,6 +560,11 @@ impl AppState {
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
         self.private_vault_exists = security::has_vault(db);
         self.private_count = db.count_private_library();
+        if let Some(cid) = self.active_category {
+            if cid != 0 && !self.categories.iter().any(|c| c.id == cid) {
+                self.active_category = None;
+            }
+        }
         if self.private_unlocked {
             self.private_library = db.list_private_library("").unwrap_or_default();
         } else {
@@ -564,11 +572,40 @@ impl AppState {
         }
     }
 
+    pub fn resolve_source_info(&self, source_id: i64) -> Option<&SourceInfo> {
+        if let Some(s) = self.sources.iter().find(|s| s.id == source_id) {
+            return Some(s);
+        }
+        // TachiyomiSY built-in E-Hentai (6901) & ExHentai (6902) alias to installed E-Hentai extension
+        match source_id {
+            6901 => self
+                .sources
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case("E-Hentai") && s.lang.eq_ignore_ascii_case("all"))
+                .or_else(|| {
+                    self.sources
+                        .iter()
+                        .find(|s| s.name.eq_ignore_ascii_case("E-Hentai") || s.pkg_name.contains("ehentai"))
+                }),
+            6902 => self
+                .sources
+                .iter()
+                .find(|s| s.name.eq_ignore_ascii_case("ExHentai") && s.lang.eq_ignore_ascii_case("all"))
+                .or_else(|| self.sources.iter().find(|s| s.name.eq_ignore_ascii_case("ExHentai")))
+                .or_else(|| self.resolve_source_info(6901)),
+            _ => None,
+        }
+    }
+
+    pub fn has_installed_source(&self, source_id: i64) -> bool {
+        source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some()
+    }
+
     pub fn source_display_name(&self, source_id: i64) -> String {
         if source_id == LOCAL_SOURCE_ID {
             return "Local source".into();
         }
-        if let Some(s) = self.sources.iter().find(|s| s.id == source_id) {
+        if let Some(s) = self.resolve_source_info(source_id) {
             return format!("{} ({})", s.name, s.lang.to_ascii_uppercase());
         }
         if let Some(name) = self.backup_source_names.get(&source_id) {
@@ -808,11 +845,24 @@ impl AppState {
             PendingPrivateAction::PickPrivateBackupRestore => {
                 self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
             }
+            PendingPrivateAction::ClearPrivateLibrary => {
+                self.apply_clear_private_library(db);
+            }
             PendingPrivateAction::RestoreBackup(_) | PendingPrivateAction::CreateBackup(_) => {
                 // Handled in crates/app/src/lib.rs where backup I/O runs
                 self.pending_private_action = Some(action);
             }
         }
+    }
+
+    pub fn apply_clear_private_library(&mut self, db: &MangaDb) {
+        self.clear_private_armed = false;
+        let removed = db.clear_private_library().unwrap_or(0);
+        self.private_library.clear();
+        self.private_query.clear();
+        self.private_count = db.count_private_library();
+        self.scroll_y = 0.0;
+        self.toast(format!("Cleared {removed} private manga (Normal Library untouched)"));
     }
 
     pub fn lock_private_library(&mut self, db: &MangaDb) {
@@ -821,6 +871,7 @@ impl AppState {
         self.private_library.clear();
         self.private_query.clear();
         self.pending_private_action = None;
+        self.clear_private_armed = false;
         self.private_count = db.count_private_library();
 
         let reading_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
@@ -1052,7 +1103,7 @@ impl AppState {
         let mut out: Vec<MigrateSourceSummary> = counts
             .into_iter()
             .map(|(sid, cnt)| {
-                let installed = sid == LOCAL_SOURCE_ID || self.sources.iter().any(|s| s.id == sid);
+                let installed = self.has_installed_source(sid);
                 MigrateSourceSummary {
                     source_id: sid,
                     name: self.source_display_name(sid),
@@ -1496,9 +1547,21 @@ impl AppState {
         self.settings.show_category_tabs && !self.categories.is_empty()
     }
 
+    pub fn has_library_banner(&self) -> bool {
+        self.settings.downloaded_only || self.library_filter.any_active()
+    }
+
+    pub fn clear_library_filters(&mut self, db: &MangaDb) {
+        self.settings.downloaded_only = false;
+        self.library_filter = LibraryFilter::default();
+        self.scroll_y = 0.0;
+        let _ = db.save_settings(&self.settings);
+    }
+
     pub fn push_screen(&mut self, next: Screen) {
         self.close_inline_search();
         self.lib_sheet_open = false;
+        self.clear_private_armed = false;
         if self.screen != next {
             self.back_stack.push(self.screen.clone());
             self.screen = next;
@@ -1793,7 +1856,7 @@ impl AppState {
             self.toast("Local chapters are already on device");
             return;
         }
-        if !self.sources.iter().any(|s| s.id == m.source_id) {
+        if !self.has_installed_source(m.source_id) {
             self.toast("Extension not installed");
             return;
         }
@@ -1814,7 +1877,7 @@ impl AppState {
             self.toast("Local chapters are already on device");
             return;
         }
-        if !self.sources.iter().any(|s| s.id == m.source_id) {
+        if !self.has_installed_source(m.source_id) {
             self.toast("Extension not installed");
             return;
         }
@@ -2701,6 +2764,16 @@ impl AppState {
                     content_top += cat_h;
                 }
 
+                if self.has_library_banner() && !self.library.is_empty() {
+                    let bh = 32.0 * d;
+                    if y < content_top + bh {
+                        self.clear_library_filters(db);
+                        self.toast("Filters cleared");
+                        return;
+                    }
+                    content_top += bh;
+                }
+
                 let visible = self.visible_library();
                 if visible.is_empty() && self.library.is_empty() {
                     let view_h = (self.bottom_bar_top() - content_top).max(1.0);
@@ -2712,6 +2785,16 @@ impl AppState {
                         } else {
                             self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false });
                         }
+                    }
+                    return;
+                }
+                if visible.is_empty() {
+                    let view_h = (self.bottom_bar_top() - content_top).max(1.0);
+                    let btn_y = content_top + view_h * 0.42 + 44.0 * d;
+                    if y >= btn_y && y <= btn_y + 42.0 * d {
+                        self.library_query.clear();
+                        self.clear_library_filters(db);
+                        self.toast("Showing all library manga");
                     }
                     return;
                 }
@@ -2765,13 +2848,32 @@ impl AppState {
                     return;
                 }
 
-                let content_top = hb + strip_h;
+                let mut content_top = hb + strip_h;
+                if self.has_library_banner() && !self.private_library.is_empty() {
+                    let bh = 32.0 * d;
+                    if y < content_top + bh {
+                        self.clear_library_filters(db);
+                        self.toast("Filters cleared");
+                        return;
+                    }
+                    content_top += bh;
+                }
                 let visible = self.visible_private_library();
                 if visible.is_empty() && self.private_library.is_empty() {
                     let view_h = (self.height - self.bot_ins - content_top).max(1.0);
                     let btn_y = content_top + view_h * 0.40 + 64.0 * d;
                     if y >= btn_y && y <= btn_y + 44.0 * d {
                         self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
+                    }
+                    return;
+                }
+                if visible.is_empty() {
+                    let view_h = (self.height - self.bot_ins - content_top).max(1.0);
+                    let btn_y = content_top + view_h * 0.42 + 44.0 * d;
+                    if y >= btn_y && y <= btn_y + 42.0 * d {
+                        self.private_query.clear();
+                        self.clear_library_filters(db);
+                        self.toast("Showing all private manga");
                     }
                     return;
                 }
@@ -3135,6 +3237,25 @@ impl AppState {
                             self.cmds.push(AppCmd::ClearAllDownloads);
                             self.toast("Downloaded chapters cleared");
                         }
+                        7 => {
+                            if self.private_count == 0 {
+                                self.clear_private_armed = false;
+                                self.toast("Private Library is already empty");
+                            } else if !self.clear_private_armed {
+                                self.clear_private_armed = true;
+                                self.toast(format!(
+                                    "Tap Clear private library again to remove {} private manga",
+                                    self.private_count
+                                ));
+                            } else {
+                                self.clear_private_armed = false;
+                                if self.private_unlocked {
+                                    self.apply_clear_private_library(db);
+                                } else {
+                                    self.request_private_unlock(PendingPrivateAction::ClearPrivateLibrary);
+                                }
+                            }
+                        }
                         _ => {}
                     },
                     SettingsSection::About => {}
@@ -3313,7 +3434,7 @@ impl AppState {
                             }
                             3 => {
                                 if let Some(m) = self.detail_manga.as_ref() {
-                                    if let Some(src) = self.sources.iter().find(|s| s.id == m.source_id) {
+                                    if let Some(src) = self.resolve_source_info(m.source_id) {
                                         let full_url = if m.url.starts_with("http") {
                                             m.url.clone()
                                         } else {

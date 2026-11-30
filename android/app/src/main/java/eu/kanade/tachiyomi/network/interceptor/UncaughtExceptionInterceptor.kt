@@ -12,11 +12,10 @@ class UncaughtExceptionInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         return try {
             chain.proceed(chain.request())
-        } catch (e: Exception) {
-            if (e is IOException) {
-                throw e
-            }
-            throw IOException(e)
+        } catch (e: IOException) {
+            throw e
+        } catch (t: Throwable) {
+            throw IOException(t)
         }
     }
 }

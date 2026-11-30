@@ -619,6 +619,15 @@ impl MangaDb {
         Ok(())
     }
 
+    pub fn clear_private_library(&self) -> rusqlite::Result<usize> {
+        self.conn.execute(
+            "DELETE FROM history WHERE manga_id IN (SELECT id FROM manga WHERE is_private = 1)",
+            [],
+        )?;
+        let n = self.conn.execute("DELETE FROM manga WHERE is_private = 1", [])?;
+        Ok(n)
+    }
+
     pub fn list_updates(&self, limit: usize) -> rusqlite::Result<Vec<UpdateEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
@@ -900,5 +909,11 @@ mod tests {
         db.set_manga_private(norm.id, true, true).unwrap();
         assert!(db.list_history(20).unwrap().is_empty());
         assert_eq!(db.count_private_library(), 2);
+
+        // Moving one back to normal and clearing private leaves normal intact
+        db.set_manga_private(norm.id, true, false).unwrap();
+        assert_eq!(db.clear_private_library().unwrap(), 1);
+        assert_eq!(db.count_private_library(), 0);
+        assert_eq!(db.list_library(None, "").unwrap().len(), 1);
     }
 }

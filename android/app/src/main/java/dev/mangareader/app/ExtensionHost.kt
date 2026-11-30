@@ -46,8 +46,12 @@ class ExtensionHost(private val context: Context) {
     )
 
     private val sources = ConcurrentHashMap<Long, LoadedSource>()
+    private val sourceAliases = ConcurrentHashMap<Long, LoadedSource>()
     private val installedVersions = ConcurrentHashMap<String, Long>()
     private val network: NetworkHelper get() = Injekt.get()
+
+    private fun resolveSource(sourceId: Long): LoadedSource? =
+        sources[sourceId] ?: sourceAliases[sourceId]
 
     private fun privateExtDir(): File = File(context.filesDir, "exts").apply { mkdirs() }
 
@@ -57,6 +61,7 @@ class ExtensionHost(private val context: Context) {
      */
     fun reloadExtensions(): String {
         sources.clear()
+        sourceAliases.clear()
         installedVersions.clear()
 
         val pm = context.packageManager
@@ -110,6 +115,27 @@ class ExtensionHost(private val context: Context) {
             val (pi, apkPath) = pair
             installedVersions[pkg] = versionCodeOf(pi)
             loadExtensionPackage(pi, apkPath)
+        }
+
+        // Alias TachiyomiSY built-in E-Hentai (6901) and ExHentai (6902) to the installed
+        // Mihon E-Hentai extension so TachiyomiSY backups open, refresh, and read directly.
+        val ehSource = sources.values.firstOrNull {
+            it.source.name.equals("E-Hentai", ignoreCase = true) && it.source.lang.equals("all", ignoreCase = true)
+        } ?: sources.values.firstOrNull {
+            it.source.name.equals("E-Hentai", ignoreCase = true)
+        } ?: sources.values.firstOrNull {
+            it.pkgName.contains("ehentai", ignoreCase = true)
+        }
+        val exhSource = sources.values.firstOrNull {
+            it.source.name.equals("ExHentai", ignoreCase = true) && it.source.lang.equals("all", ignoreCase = true)
+        } ?: sources.values.firstOrNull {
+            it.source.name.equals("ExHentai", ignoreCase = true)
+        } ?: ehSource
+        if (ehSource != null && !sources.containsKey(6901L)) {
+            sourceAliases[6901L] = ehSource
+        }
+        if (exhSource != null && !sources.containsKey(6902L)) {
+            sourceAliases[6902L] = exhSource
         }
 
         val arr = JSONArray()
@@ -173,7 +199,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int): Triple<String, Boolean, String> {
-        val loaded = sources[sourceId] ?: return Triple("[]", false, "Source not found")
+        val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "Source not found")
         val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
         return try {
             val mp = kotlinx.coroutines.runBlocking {
@@ -232,7 +258,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchMangaDetails(sourceId: Long, mangaUrl: String): Pair<String, String> {
-        val loaded = sources[sourceId] ?: return Pair("{}", "Source not found")
+        val loaded = resolveSource(sourceId) ?: return Pair("{}", "Source not found")
         return withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 try {
@@ -254,7 +280,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchChapters(sourceId: Long, mangaUrl: String): Pair<String, String> {
-        val loaded = sources[sourceId] ?: return Pair("[]", "Source not found")
+        val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, mangaUrl)) {
                 try {
@@ -279,7 +305,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchPageList(sourceId: Long, chapterUrl: String): Pair<String, String> {
-        val loaded = sources[sourceId] ?: return Pair("[]", "Source not found")
+        val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return try {
             val req = SChapter.create().apply {
                 url = chapterUrl
@@ -312,7 +338,7 @@ class ExtensionHost(private val context: Context) {
         imageUrl: String,
         maxDim: Int = 2400,
     ): Triple<Int, Int, ByteArray>? {
-        val loaded = sources[sourceId]
+        val loaded = resolveSource(sourceId)
         val http = loaded?.source as? HttpSource
         return withSourcePagePermit(sourceId) {
             try {
@@ -360,7 +386,7 @@ class ExtensionHost(private val context: Context) {
         chapterUrl: String,
         onProgress: (Int, Int) -> Unit,
     ): Pair<String, String> {
-        val loaded = sources[sourceId] ?: return Pair("", "Source not found")
+        val loaded = resolveSource(sourceId) ?: return Pair("", "Source not found")
         val http = loaded.source as? HttpSource
         val finalDir = File(downloadsRootDir(), "s$sourceId/m$mangaId/c$chapterId")
         val parent = finalDir.parentFile ?: downloadsRootDir()
@@ -454,7 +480,7 @@ class ExtensionHost(private val context: Context) {
 
     fun fetchCoverRgba(sourceId: Long, coverUrl: String): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
-        val http = sources[sourceId]?.source as? HttpSource
+        val http = resolveSource(sourceId)?.source as? HttpSource
         return try {
             val hash = coverUrl.hashCode().toUInt().toString(16) + "_" + coverUrl.length
             val cacheFile = File(coverCacheDir(), hash)

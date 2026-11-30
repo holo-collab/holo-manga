@@ -264,17 +264,19 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
     let mut stats = BackupStats::default();
     let tx = db.conn_mut().transaction().map_err(|e| e.to_string())?;
 
-    // 1. Categories: map backup `order` -> DB `id`
+    // 1. Categories: map backup `order` -> DB `id` (kept isolated from Normal categories on Private restore)
     let mut cat_order_to_id: HashMap<i64, i64> = HashMap::new();
-    for cat in &categories {
-        tx.execute(
-            "INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?1, ?2)",
-            params![cat.name, cat.order as i32],
-        )
-        .map_err(|e| e.to_string())?;
-        if let Ok(id) = tx.query_row("SELECT id FROM categories WHERE name = ?1", params![cat.name], |r| r.get::<_, i64>(0)) {
-            cat_order_to_id.insert(cat.order, id);
-            stats.category_count += 1;
+    if !to_private {
+        for cat in &categories {
+            tx.execute(
+                "INSERT OR IGNORE INTO categories (name, sort_order) VALUES (?1, ?2)",
+                params![cat.name, cat.order as i32],
+            )
+            .map_err(|e| e.to_string())?;
+            if let Ok(id) = tx.query_row("SELECT id FROM categories WHERE name = ?1", params![cat.name], |r| r.get::<_, i64>(0)) {
+                cat_order_to_id.insert(cat.order, id);
+                stats.category_count += 1;
+            }
         }
     }
 
@@ -342,13 +344,22 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             .map_err(|e| e.to_string())?;
 
         for m in &mangas {
-            let cat_id = m
-                .categories
-                .first()
-                .and_then(|ord| cat_order_to_id.get(ord).copied())
-                .unwrap_or(0);
+            // Backups (e.g. TachiyomiSY) include thousands of non-library viewed/history entries
+            // (`favorite = false`). Never import non-library history entries into Private Library
+            // or let them overwrite existing Normal Library items on source/url collision.
+            if to_private && !m.favorite {
+                continue;
+            }
+            let cat_id = if to_private {
+                0
+            } else {
+                m.categories
+                    .first()
+                    .and_then(|ord| cat_order_to_id.get(ord).copied())
+                    .unwrap_or(0)
+            };
             let genre = m.genres.join(", ");
-            let in_lib = if m.favorite || to_private { 1 } else { 0 };
+            let in_lib = if m.favorite { 1 } else { 0 };
             upsert_manga
                 .execute(params![
                     m.source_id,
@@ -567,7 +578,7 @@ mod tests {
 
     #[test]
     fn backup_create_and_restore_round_trip() {
-        let mut db1 = MangaDb::open_in_memory().unwrap();
+        let db1 = MangaDb::open_in_memory().unwrap();
         let cat_id = db1.add_category("Reading").unwrap();
         let m = db1
             .upsert_manga(&crate::model::MangaItem {
@@ -615,7 +626,7 @@ mod tests {
 
     #[test]
     fn separated_private_backup_and_restore_isolate_libraries() {
-        let mut db1 = MangaDb::open_in_memory().unwrap();
+        let db1 = MangaDb::open_in_memory().unwrap();
         let norm = db1
             .upsert_manga(&crate::model::MangaItem {
                 source_id: 1,
@@ -674,5 +685,63 @@ mod tests {
         assert!(priv_lib[0].is_private);
         assert_eq!(priv_lib[0].unread_count, 0);
         assert_eq!(db2.list_history(10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn private_restore_skips_non_favorite_history_and_preserves_normal_library() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let existing = db
+            .upsert_manga(&crate::model::MangaItem {
+                source_id: 6901,
+                url: "/g/999".into(),
+                title: "Existing Normal Title".into(),
+                in_library: true,
+                is_private: false,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(!existing.is_private);
+
+        // Craft a raw Tachiyomi-style protobuf backup with:
+        // - Category "Secret Cat" (order 0) -> must NOT leak into normal categories on private restore
+        // - Manga 1: favorite = false (field 100 = 0), same (source_id, url) as existing Normal manga -> must be skipped
+        // - Manga 2: favorite = true (field 100 unset), private manga -> must restore into Private Library
+        let mut pb = Vec::new();
+        let mut cb = Vec::new();
+        write_str(&mut cb, 1, "Secret Cat");
+        write_tag(&mut cb, 2, 0);
+        write_varint(&mut cb, 0);
+        write_bytes(&mut pb, 2, &cb);
+
+        let mut m1 = Vec::new();
+        write_i64(&mut m1, 1, 6901);
+        write_str(&mut m1, 2, "/g/999");
+        write_str(&mut m1, 3, "Non-Fav History Entry");
+        write_tag(&mut m1, 100, 0);
+        write_varint(&mut m1, 0);
+        write_bytes(&mut pb, 1, &m1);
+
+        let mut m2 = Vec::new();
+        write_i64(&mut m2, 1, 6901);
+        write_str(&mut m2, 2, "/g/777");
+        write_str(&mut m2, 3, "Fav Private Entry");
+        write_tag(&mut m2, 17, 0);
+        write_varint(&mut m2, 0);
+        write_bytes(&mut pb, 1, &m2);
+
+        let mut db_mut = db;
+        let stats = restore_tachibk_bytes_to(&mut db_mut, &pb, true).unwrap();
+        assert_eq!(stats.manga_count, 1);
+        assert_eq!(stats.category_count, 0);
+        assert!(db_mut.list_categories().unwrap().is_empty());
+
+        let norm = db_mut.list_library(None, "").unwrap();
+        assert_eq!(norm.len(), 1);
+        assert_eq!(norm[0].title, "Existing Normal Title");
+        assert!(!norm[0].is_private);
+
+        let priv_lib = db_mut.list_private_library("").unwrap();
+        assert_eq!(priv_lib.len(), 1);
+        assert_eq!(priv_lib[0].title, "Fav Private Entry");
     }
 }

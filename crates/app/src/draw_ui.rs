@@ -702,8 +702,14 @@ fn draw_main_content(
                 content_top += 38.0 * d;
                 content_h = (view_h - 38.0 * d).max(1.0);
             }
-
             let items = st.visible_library();
+            let show_banner = st.has_library_banner() && !st.library.is_empty();
+            let banner_y = content_top;
+            if show_banner {
+                content_top += 32.0 * d;
+                content_h = (content_h - 32.0 * d).max(1.0);
+            }
+
             if st.library.is_empty() {
                 st.max_scroll = 0.0;
                 let msg = "Your Library is empty";
@@ -730,14 +736,16 @@ fn draw_main_content(
                 r.text(gl, batch, b2, x2 + (btn_w - b2w) * 0.5, btn_y + 27.0 * d, 12.0 * d, btn_w, Rgba::hex(WHITE), Weight::Bold);
             } else if items.is_empty() {
                 st.max_scroll = 0.0;
-                let msg = "No matching manga in Library";
-                let mw = r.measure(msg, 15.0 * d, cw, Weight::Regular);
-                r.text(gl, batch, msg, cx + (cw - mw) * 0.5, content_top + content_h * 0.42, 15.0 * d, cw, Rgba::hex(SUB), Weight::Regular);
+                draw_filtered_empty_state(gl, r, batch, cx, cw, content_top, content_h, d, st.library.len(), "Library");
             } else if st.settings.library_display == LibraryDisplay::List {
                 draw_manga_list(gl, r, batch, st, covers, &items, content_top, content_h);
             } else {
                 let comfortable = st.settings.library_display == LibraryDisplay::ComfortableGrid;
                 draw_manga_grid(gl, r, batch, st, covers, &items, content_top, content_h, false, comfortable);
+            }
+
+            if show_banner {
+                draw_library_filter_banner(gl, r, batch, st, cx, cw, banner_y, items.len(), st.library.len());
             }
 
             // Draw pinned Category tabs strip on top of scrolled grid
@@ -1031,6 +1039,62 @@ fn draw_main_content(
     }
 }
 
+fn draw_library_filter_banner(
+    gl: &glow::Context,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &AppState,
+    x0: f32,
+    w: f32,
+    y: f32,
+    shown: usize,
+    total: usize,
+) {
+    let d = st.density;
+    let bh = 32.0 * d;
+    batch.rect(Rect::new(x0, y, w, bh), Rgba::hex(0x132229), 0.0);
+    batch.rect(Rect::new(x0, y + bh - d, w, d), Rgba::hex(HOLO).with_alpha(0.55), 0.0);
+    let mode = if st.settings.downloaded_only { "Downloaded only" } else { "Filters active" };
+    let msg = format!("{mode} · Showing {shown} of {total}");
+    r.text(gl, batch, &msg, x0 + 12.0 * d, y + 21.0 * d, 11.5 * d, w - 104.0 * d, Rgba::hex(WHITE), Weight::Bold);
+    let bw = 78.0 * d;
+    let bx = x0 + w - bw - 10.0 * d;
+    batch.rect(Rect::new(bx, y + 5.0 * d, bw, 22.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 3.0 * d);
+    let lbl = "SHOW ALL";
+    let lw = r.measure(lbl, 10.0 * d, bw, Weight::Bold);
+    r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, y + 20.0 * d, 10.0 * d, bw, Rgba::hex(HOLO), Weight::Bold);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_filtered_empty_state(
+    gl: &glow::Context,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    x0: f32,
+    w: f32,
+    top: f32,
+    view_h: f32,
+    d: f32,
+    total: usize,
+    area: &str,
+) {
+    let cy = top + view_h * 0.42;
+    let msg = format!("No matching manga in {area}");
+    let sub = format!("{total} manga hidden by active search or filters");
+    let mw = r.measure(&msg, 16.0 * d, w - 24.0 * d, Weight::Bold);
+    let sw = r.measure(&sub, 12.0 * d, w - 32.0 * d, Weight::Regular);
+    r.text(gl, batch, &msg, x0 + (w - mw) * 0.5, cy, 16.0 * d, w - 24.0 * d, Rgba::hex(WHITE), Weight::Bold);
+    r.text(gl, batch, &sub, x0 + (w - sw) * 0.5, cy + 22.0 * d, 12.0 * d, w - 32.0 * d, Rgba::hex(SUB), Weight::Regular);
+    let bw = 148.0 * d;
+    let bx = x0 + (w - bw) * 0.5;
+    let by = cy + 44.0 * d;
+    batch.rect(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(HOLO).with_alpha(0.20), 4.0 * d);
+    batch.outline(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.4 * d);
+    let lbl = "SHOW ALL";
+    let lw = r.measure(lbl, 12.5 * d, bw, Weight::Bold);
+    r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, 12.5 * d, bw, Rgba::hex(HOLO), Weight::Bold);
+}
+
 fn draw_private_library(
     gl: &glow::Context,
     r: &mut Renderer,
@@ -1041,9 +1105,14 @@ fn draw_private_library(
     let d = st.density;
     let hb = st.header_bottom();
     let strip_h = 40.0 * d;
-    let content_top = hb + strip_h;
-    let view_h = (st.height - st.bot_ins - content_top).max(1.0);
+    let mut content_top = hb + strip_h;
     let visible = st.visible_private_library();
+    let show_banner = st.has_library_banner() && !st.private_library.is_empty();
+    let banner_y = content_top;
+    if show_banner {
+        content_top += 32.0 * d;
+    }
+    let view_h = (st.height - st.bot_ins - content_top).max(1.0);
 
     if visible.is_empty() && st.private_library.is_empty() {
         st.max_scroll = 0.0;
@@ -1063,11 +1132,18 @@ fn draw_private_library(
         let blbl = "RESTORE BACKUP";
         let blw = r.measure(blbl, 13.0 * d, btn_w, Weight::Bold);
         r.text(gl, batch, blbl, bx + (btn_w - blw) * 0.5, by + 27.0 * d, 13.0 * d, btn_w, Rgba::hex(HOLO), Weight::Bold);
+    } else if visible.is_empty() {
+        st.max_scroll = 0.0;
+        draw_filtered_empty_state(gl, r, batch, 0.0, st.width, content_top, view_h, d, st.private_library.len(), "Private Library");
     } else if st.settings.library_display == LibraryDisplay::List {
         draw_manga_list(gl, r, batch, st, covers, &visible, content_top, view_h);
     } else {
         let comfortable = st.settings.library_display == LibraryDisplay::ComfortableGrid;
         draw_manga_grid(gl, r, batch, st, covers, &visible, content_top, view_h, false, comfortable);
+    }
+
+    if show_banner {
+        draw_library_filter_banner(gl, r, batch, st, 0.0, st.width, banner_y, visible.len(), st.private_library.len());
     }
 
     // 4-action security & backup bar pinned directly beneath header
@@ -2113,6 +2189,11 @@ fn draw_settings_sub(
             ("Clear cover cache", "Free disk & GPU thumbnail cache".into(), RowKind::Action("CLEAR")),
             ("Clear reading history", format!("{} history entries", st.history.len()), RowKind::Action("CLEAR")),
             ("Clear downloaded chapters", format!("{} manga with offline downloads", st.downloaded_manga_ids.len()), RowKind::Action("CLEAR")),
+            (
+                "Clear private library",
+                format!("{} private manga stored (Normal Library untouched)", st.private_count),
+                RowKind::Action("CLEAR"),
+            ),
         ],
         SettingsSection::About => vec![
             ("Holo Manga (manga-reader-rs)", "v0.2.0 · Pure Rust GPU UI + Mihon 1.6 Extension Host".into(), RowKind::Action("")),

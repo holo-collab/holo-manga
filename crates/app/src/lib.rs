@@ -23,7 +23,7 @@ use manga_core::local;
 use manga_core::model::{
     ChapterItem, LOCAL_SOURCE_ID, MangaItem, PageInfo, RepoExtension, SourceInfo,
 };
-use manga_core::ui::{AppCmd, AppState, BrowseFeed, PendingPrivateAction};
+use manga_core::ui::{AppCmd, AppState, BrowseFeed, PendingPrivateAction, Screen};
 use manga_draw::batch::Batch;
 use manga_platform::gl_surface::GlSurface;
 use manga_platform::page_pass::PagePass;
@@ -1048,6 +1048,10 @@ fn run_restore_backup(
 ) {
     match backup::restore_tachibk_file_to(db, Path::new(path), to_private) {
         Ok(stats) => {
+            if stats.manga_count > 0 && state.settings.downloaded_only {
+                state.settings.downloaded_only = false;
+                let _ = db.save_settings(&state.settings);
+            }
             state.load_from_db(db);
             covers.uploaded.clear();
             state.requested_covers.clear();
@@ -1056,6 +1060,10 @@ fn run_restore_backup(
                 state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
             }
             if to_private {
+                if state.private_unlocked && state.screen != Screen::PrivateLibrary {
+                    state.push_screen(Screen::PrivateLibrary);
+                }
+                state.scroll_y = 0.0;
                 state.toast(format!(
                     "Restored {} manga into Private Library ({} repos)",
                     stats.manga_count, stats.repo_count

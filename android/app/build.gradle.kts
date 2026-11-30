@@ -49,8 +49,8 @@ dependencies {
     implementation("com.qualcomm.qti:qnn-litert-delegate:2.51.0")
 
     // Mihon / Tachiyomi extension binary-compatible host dependencies
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.8.1")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.8.1")
