@@ -353,7 +353,15 @@ pub struct AppSettings {
     pub downloaded_only: bool,
     pub keep_screen_on: bool,
     pub auto_dual_page: bool,
+    /// Open webtoons / manhwa in webtoon mode when no mode was picked for the manga.
+    pub auto_webtoon: bool,
     pub dedup_chapters: bool,
+    /// Library update: leave out manga marked Completed.
+    pub update_skip_completed: bool,
+    /// Library update: leave out manga with no chapter read yet.
+    pub update_skip_not_started: bool,
+    /// Library update: leave out manga that still have unread chapters.
+    pub update_skip_unread: bool,
     pub npu_upscale: bool,
     pub npu_model_realesrgan: bool,
 }
@@ -374,7 +382,11 @@ impl Default for AppSettings {
             downloaded_only: false,
             keep_screen_on: true,
             auto_dual_page: true,
+            auto_webtoon: true,
             dedup_chapters: false,
+            update_skip_completed: false,
+            update_skip_not_started: false,
+            update_skip_unread: false,
             npu_upscale: false,
             npu_model_realesrgan: true,
         }

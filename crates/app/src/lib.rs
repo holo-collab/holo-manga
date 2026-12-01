@@ -16,7 +16,6 @@ use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use ndk_sys::ANativeWindow;
 
-use draw_ui::CoverStore;
 use manga_core::backup;
 use manga_core::db::MangaDb;
 use manga_core::local;
@@ -73,6 +72,17 @@ enum Msg {
         h: u32,
         rgba: Vec<u8>,
     },
+    PageProgress {
+        page_key: String,
+        page_index: i32,
+        percent: i32,
+    },
+    PageFailed {
+        page_key: String,
+        page_index: i32,
+        error: String,
+    },
+    /// `w == 0` means the cover could not be fetched.
     CoverLoaded {
         cover_key: String,
         w: u32,
@@ -158,6 +168,18 @@ fn send(msg: Msg) {
         let mut q = lock.lock().unwrap();
         q.push_back(msg);
         cvar.notify_one();
+    }
+}
+
+/// The phone's current offset from UTC in ms (includes daylight saving).
+fn local_utc_offset_ms() -> i64 {
+    unsafe {
+        let t: libc::time_t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64 * 1000
     }
 }
 
@@ -258,22 +280,31 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut renderer: Option<Renderer> = None;
     let mut page_pass: Option<PagePass> = None;
     let mut batch = Batch::new();
-    let mut covers = CoverStore::new();
     let mut dirty = false;
 
     loop {
         let msgs: Vec<Msg> = {
             let (lock, cvar) = &*queue;
             let mut q = lock.lock().unwrap();
-            while q.is_empty() && !dirty && !state.needs_scroll_frame() && state.active_toast().is_none() {
+            let animating = state.spinner_drawn || state.pending_center_tap.is_some();
+            while q.is_empty() && !dirty && !animating && !state.needs_scroll_frame() && state.active_toast().is_none() {
                 q = cvar.wait(q).unwrap();
             }
             if q.is_empty() && !dirty && !state.needs_scroll_frame() {
-                let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(120)).unwrap();
+                let wait = if animating { 33 } else { 120 };
+                let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
                 q = q2;
+            }
+            if animating {
+                dirty = true;
             }
             q.drain(..).collect()
         };
+        state.clock_ms = now_ms().max(0) as u64;
+        state.tz_offset_ms = local_utc_offset_ms();
+        if state.pending_center_tap.is_some() {
+            state.tick_taps(state.clock_ms);
+        }
 
         for msg in msgs {
             match msg {
@@ -314,6 +345,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             if page_pass.is_none() {
                                 page_pass = Some(PagePass::new(g.gl()));
                             }
+                            // Pages that arrived while there was no surface were dropped.
+                            state.queue_reader_preloads();
                         }
                         unsafe { ndk_sys::ANativeWindow_release(ptr) };
                         dirty = true;
@@ -412,13 +445,26 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
+                Msg::PageProgress { page_key, page_index, percent } => {
+                    state.on_page_progress(&page_key, page_index, percent);
+                    dirty = true;
+                }
+                Msg::PageFailed { page_key, page_index, error } => {
+                    state.on_page_failed(&page_key, page_index, error);
+                    dirty = true;
+                }
                 Msg::PageImageLoaded { page_key, page_index, w, h, rgba } => {
+                    state.on_page_arrived(&page_key, page_index);
                     if let (Some(g), Some(pp)) = (gfx.as_ref().filter(|g| g.has_surface()), page_pass.as_mut()) {
                         pp.upload_rgba(g.gl(), page_key.clone(), w, h, &rgba);
+                    } else if let Some(r) = state.reader.as_mut() {
+                        // Nowhere to put it: forget it was asked for, so it is fetched again.
+                        r.requested_pages.remove(&page_key);
                     }
                     let cur_pg = state.reader.as_ref().map(|r| r.current_page as i32).unwrap_or(0);
-                    if let Some(r) = state.reader.as_mut() {
-                        r.page_sizes.insert(page_index as usize, (w, h));
+                    if let Some(d) = db.as_ref() {
+                        // Records the size; may switch a long-strip manga to webtoon mode.
+                        state.on_page_size(&page_key, page_index, w, h, d);
                     }
                     if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 {
                         let prio = (page_index - cur_pg).abs() <= 2;
@@ -437,12 +483,18 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::CoverLoaded { cover_key, w, h, rgba } => {
-                    if let (Some(g), Some(rend)) = (gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
-                        // Scale cover into a square 192x192 slot for the GPU cover atlas
-                        let sq = fit_cover_square(&rgba, w, h, 192);
-                        rend.icon(g.gl(), &cover_key, &sq, 192, 192);
-                        covers.uploaded.insert(cover_key, (w, h));
+                    // Either way it is no longer in flight. A cover with nowhere to
+                    // go now (no surface, atlas busy) or pushed out of the atlas later
+                    // is asked for again when next drawn; the host reads it from disk.
+                    let ok = w > 0 && h > 0;
+                    if ok {
+                        if let (Some(g), Some(rend)) = (gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
+                            // Scale cover into a square 192x192 slot for the GPU cover atlas
+                            let sq = fit_cover_square(&rgba, w, h, 192);
+                            rend.icon(g.gl(), &cover_key, &sq, 192, 192);
+                        }
                     }
+                    state.on_cover_result(&cover_key, ok);
                     dirty = true;
                 }
                 Msg::RepoIndexLoaded { json, error } => {
@@ -478,7 +530,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         if to_private && !state.private_unlocked {
                             state.request_private_unlock(PendingPrivateAction::RestoreBackup(path));
                         } else {
-                            run_restore_backup(&mut state, d, &mut covers, &path, to_private);
+                            run_restore_backup(&mut state, d, &path, to_private);
                         }
                         dirty = true;
                     }
@@ -501,14 +553,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::PrivatePasswordSubmit { kind, p1, p2 } => {
                     if let Some(d) = db.as_mut() {
                         state.on_private_password_submit(kind, p1, p2, d);
-                        run_pending_private_backup_io(&mut state, d, &mut covers, activity.as_ref());
+                        run_pending_private_backup_io(&mut state, d, activity.as_ref());
                         dirty = true;
                     }
                 }
                 Msg::PrivateBioResult { kind, key32, err } => {
                     if let Some(d) = db.as_mut() {
                         state.on_private_bio_result(kind, key32, err, d);
-                        run_pending_private_backup_io(&mut state, d, &mut covers, activity.as_ref());
+                        run_pending_private_backup_io(&mut state, d, activity.as_ref());
                         dirty = true;
                     }
                 }
@@ -604,7 +656,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 let (w, h) = g.size();
                 state.width = w.max(1) as f32;
                 state.height = h.max(1) as f32;
-                draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state, &covers);
+                draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
                 let _ = g.swap();
                 want_more = rend.wants_redraw();
             }
@@ -653,7 +705,7 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             true
         }
         AppCmd::FetchMangaDetails { source_id, .. } if *source_id == LOCAL_SOURCE_ID => true,
-        AppCmd::FetchChapters { source_id, manga_url } if *source_id == LOCAL_SOURCE_ID => {
+        AppCmd::FetchChapters { source_id, manga_url, .. } if *source_id == LOCAL_SOURCE_ID => {
             let url = manga_url.clone();
             thread::spawn(move || {
                 let chs = local::scan_local_chapters(Path::new(&url));
@@ -687,10 +739,9 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             let key = page_key.clone();
             let idx = *page_index;
             let uri = image_url.clone();
-            thread::spawn(move || {
-                if let Ok((w, h, rgba)) = local::decode_local_image(&uri, 2400) {
-                    send(Msg::PageImageLoaded { page_key: key, page_index: idx, w, h, rgba });
-                }
+            thread::spawn(move || match local::decode_local_image(&uri, 2400) {
+                Ok((w, h, rgba)) => send(Msg::PageImageLoaded { page_key: key, page_index: idx, w, h, rgba }),
+                Err(e) => send(Msg::PageFailed { page_key: key, page_index: idx, error: format!("Couldn't open this page: {e}") }),
             });
             true
         }
@@ -720,10 +771,9 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
         AppCmd::FetchCoverImage { source_id, cover_key, url } if *source_id == LOCAL_SOURCE_ID => {
             let key = cover_key.clone();
             let uri = url.clone();
-            thread::spawn(move || {
-                if let Ok((w, h, rgba)) = local::decode_local_image(&uri, 360) {
-                    send(Msg::CoverLoaded { cover_key: key, w, h, rgba });
-                }
+            thread::spawn(move || match local::decode_local_image(&uri, 360) {
+                Ok((w, h, rgba)) => send(Msg::CoverLoaded { cover_key: key, w, h, rgba }),
+                Err(_) => send(Msg::CoverLoaded { cover_key: key, w: 0, h: 0, rgba: Vec::new() }),
             });
             true
         }
@@ -815,13 +865,13 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Long(source_id), JValue::Object(&ju)],
                 )?;
             }
-            AppCmd::FetchChapters { source_id, manga_url } => {
+            AppCmd::FetchChapters { source_id, manga_url, background } => {
                 let ju = env.new_string(&manga_url)?;
                 env.call_method(
                     obj,
                     jni_str!("onFetchChapters"),
-                    jni_sig!("(JLjava/lang/String;)V"),
-                    &[JValue::Long(source_id), JValue::Object(&ju)],
+                    jni_sig!("(JLjava/lang/String;Z)V"),
+                    &[JValue::Long(source_id), JValue::Object(&ju), JValue::Bool(background.into())],
                 )?;
             }
             AppCmd::FetchPageList { source_id, chapter_url } => {
@@ -1011,6 +1061,29 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetSecureScreen(secure) => {
                 env.call_method(obj, jni_str!("onSetSecureScreen"), jni_sig!("(Z)V"), &[JValue::Bool(secure)])?;
             }
+            AppCmd::LibraryUpdateProgress { done, total, title } => {
+                let jt = env.new_string(&title)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onLibraryUpdateProgress"),
+                    jni_sig!("(IILjava/lang/String;)V"),
+                    &[JValue::Int(done as i32), JValue::Int(total as i32), JValue::Object(&jt)],
+                )?;
+            }
+            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles } => {
+                let jt = env.new_string(titles.join("\n"))?;
+                env.call_method(
+                    obj,
+                    jni_str!("onLibraryUpdateDone"),
+                    jni_sig!("(IIILjava/lang/String;)V"),
+                    &[
+                        JValue::Int(new_chapters as i32),
+                        JValue::Int(updated_manga as i32),
+                        JValue::Int(failed as i32),
+                        JValue::Object(&jt),
+                    ],
+                )?;
+            }
             AppCmd::CopyToClipboard { label, text } => {
                 let jl = env.new_string(&label)?;
                 let jt = env.new_string(&text)?;
@@ -1042,7 +1115,6 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
 fn run_restore_backup(
     state: &mut AppState,
     db: &mut MangaDb,
-    covers: &mut CoverStore,
     path: &str,
     to_private: bool,
 ) {
@@ -1053,7 +1125,6 @@ fn run_restore_backup(
                 let _ = db.save_settings(&state.settings);
             }
             state.load_from_db(db);
-            covers.uploaded.clear();
             state.requested_covers.clear();
             state.repo_extensions.clear();
             for repo in state.repos.clone() {
@@ -1114,7 +1185,6 @@ fn run_create_backup(
 fn run_pending_private_backup_io(
     state: &mut AppState,
     db: &mut MangaDb,
-    covers: &mut CoverStore,
     activity: Option<&Global<JObject<'static>>>,
 ) {
     if !state.private_unlocked {
@@ -1123,7 +1193,7 @@ fn run_pending_private_backup_io(
     match state.pending_private_action.clone() {
         Some(PendingPrivateAction::RestoreBackup(path)) => {
             state.pending_private_action = None;
-            run_restore_backup(state, db, covers, &path, true);
+            run_restore_backup(state, db, &path, true);
         }
         Some(PendingPrivateAction::CreateBackup(path)) => {
             state.pending_private_action = None;
@@ -1564,6 +1634,37 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLockPrivateLi
     _cls: JClass<'_>,
 ) {
     send(Msg::LockPrivateLibrary);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageProgress(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    page_key: JString<'_>,
+    page_index: jint,
+    percent: jint,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let key = jstr(env, &page_key);
+        send(Msg::PageProgress { page_key: key, page_index, percent });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePageFailed(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    page_key: JString<'_>,
+    page_index: jint,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let key = jstr(env, &page_key);
+        let err = jstr(env, &error);
+        send(Msg::PageFailed { page_key: key, page_index, error: err });
+        Ok(())
+    });
 }
 
 #[unsafe(no_mangle)]

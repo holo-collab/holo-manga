@@ -117,7 +117,7 @@ impl SettingsSection {
     pub fn subtitle(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Display mode, grid columns, badges",
-            SettingsSection::Library => "Categories, default sort, category tabs",
+            SettingsSection::Library => "Categories, sorting, tabs, what updates check",
             SettingsSection::Reader => "Reading mode, keep screen on",
             SettingsSection::Browse => "Extension repos, 18+ sources, language",
             SettingsSection::DataStorage => "Create & restore .tachibk backup, local folder, cache",
@@ -169,6 +169,8 @@ pub enum AppCmd {
     FetchChapters {
         source_id: i64,
         manga_url: String,
+        /// Part of a library update: may wait behind the site's other requests.
+        background: bool,
     },
     FetchPageList {
         source_id: i64,
@@ -236,6 +238,19 @@ pub enum AppCmd {
         is_private: bool,
     },
     ClearCoverCache,
+    /// A library update is running: show or refresh its progress notification.
+    LibraryUpdateProgress {
+        done: usize,
+        total: usize,
+        title: String,
+    },
+    /// The library update finished: replace the progress notification with a summary.
+    LibraryUpdateDone {
+        new_chapters: usize,
+        updated_manga: usize,
+        failed: usize,
+        titles: Vec<String>,
+    },
     SetKeepScreenOn(bool),
     InstallNpuRuntime,
     PromptPrivateSetup {
@@ -281,6 +296,130 @@ pub const PROMPT_ADD_CATEGORY: i32 = 2;
 
 pub const EXT_LANG_CHIPS: [&str; 6] = ["NEED", "EN", "ALL", "JA", "ID", "INST"];
 
+/// One running library update.
+#[derive(Clone, Debug, Default)]
+pub struct LibrarySync {
+    pub total: usize,
+    pub done: usize,
+    pub failed: usize,
+    pub new_chapters: usize,
+    /// Titles of manga that got new chapters, in the order they came in.
+    pub updated_titles: Vec<String>,
+    /// `(source_id, manga_url)` still waiting for an answer.
+    pub pending: HashSet<(i64, String)>,
+    /// Title of the manga that answered last, for the notification.
+    pub last_title: String,
+}
+
+/// A line in the Updates list: a day heading or an update (index into `updates`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdatesRow {
+    Header(String),
+    Item(usize),
+}
+
+/// Whether a manga reads as a long vertical strip, by its tags and its site's
+/// name. The same rules and site lists as TachiyomiSY's auto webtoon mode
+/// (`exh/util/MangaType.kt`): a "Manga" tag wins, then webtoon tags or sites,
+/// then comics and manhua (read as pages), then manhwa tags or sites.
+pub fn webtoon_by_tags_or_source(genre: &str, source_name: &str) -> bool {
+    const WEBTOON_SITES: [&str; 6] = ["mangatoon", "manmanga", "toomics", "webcomics", "webtoons", "webtoon"];
+    const COMIC_SITES: [&str; 23] = [
+        "8muses", "allporncomic", "ciayo comics", "comicextra", "comicpunch", "cyanide", "dilbert",
+        "eggporncomics", "existential comics", "hiveworks comics", "milftoon", "myhentaicomics",
+        "myhentaigallery", "gunnerkrigg", "oglaf", "patch friday", "porncomix", "questionable content",
+        "readcomiconline", "read comics online", "swords comic", "teabeer comics", "xkcd",
+    ];
+    const MANHUA_SITES: [&str; 9] = [
+        "1st kiss manhua", "hero manhua", "manhuabox", "manhuaus", "manhuas world", "manhuas.net",
+        "readmanhua", "wuxiaworld", "manhua",
+    ];
+    const MANHWA_SITES: [&str; 16] = [
+        "hiperdex", "hmanhwa", "instamanhwa", "manhwa18", "manhwa68", "manhwa365", "manhwahentaime",
+        "manhwamanga", "manhwatop", "manhwa club", "manytoon", "manwha", "readmanhwa", "skymanga",
+        "toonily", "webtoonxyz",
+    ];
+    let tags: Vec<String> = genre.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+    let tag = |words: &[&str]| tags.iter().any(|t| words.iter().any(|w| t.contains(w)));
+    let src = source_name.to_lowercase();
+    let site = |names: &[&str]| names.iter().any(|n| src.contains(n));
+    if tag(&["manga", "манга"]) {
+        false
+    } else if tag(&["long strip", "webtoon"]) || site(&WEBTOON_SITES) {
+        true
+    } else if tag(&["comic", "комикс"]) || site(&COMIC_SITES) {
+        false
+    } else if tag(&["manhua", "маньхуа"]) || site(&MANHUA_SITES) {
+        false
+    } else {
+        tag(&["manhwa", "манхва"]) || site(&MANHWA_SITES)
+    }
+}
+
+/// Whether the loaded page sizes look like a long strip: at least two pages
+/// over 2.2 times taller than wide, and most of them. Manga pages are about 1.45.
+fn pages_look_like_webtoon(sizes: &HashMap<usize, (u32, u32)>) -> bool {
+    let tall = sizes.values().filter(|&&(w, h)| h as f32 >= 2.2 * w.max(1) as f32).count();
+    tall >= 2 && tall * 2 > sizes.len()
+}
+
+/// Installed source ids and how many library manga each source has.
+struct NeedIndex {
+    installed: HashSet<i64>,
+    per_source: HashMap<i64, usize>,
+}
+
+impl NeedIndex {
+    /// Library manga that need this (not installed) extension.
+    fn count(&self, ext: &RepoExtension) -> usize {
+        if ext.installed_code > 0 {
+            return 0;
+        }
+        let mut seen = HashSet::new();
+        ext.source_ids
+            .iter()
+            .filter(|id| !self.installed.contains(id) && seen.insert(**id))
+            .map(|id| self.per_source.get(id).copied().unwrap_or(0))
+            .sum()
+    }
+}
+
+/// Two taps closer together than this are a double tap.
+const DOUBLE_TAP_MS: u64 = 300;
+
+const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Heading for the day `ts_ms` falls on, seen from `now_ms`, both shifted by
+/// the phone's UTC offset: Today, Yesterday, "3 days ago" within a week, else a date.
+pub fn day_label(ts_ms: i64, now_ms: i64, tz_offset_ms: i64) -> String {
+    let day = 86_400_000i64;
+    let d = (ts_ms + tz_offset_ms).div_euclid(day);
+    let today = (now_ms + tz_offset_ms).div_euclid(day);
+    match today - d {
+        i64::MIN..=0 => "Today".into(),
+        1 => "Yesterday".into(),
+        n @ 2..=6 => format!("{n} days ago"),
+        _ => {
+            let (y, m, dd) = civil_from_days(d);
+            format!("{} {dd}, {y}", MONTHS[(m - 1) as usize])
+        }
+    }
+}
+
+/// Days since 1970-01-01 to (year, month 1-12, day 1-31), proleptic Gregorian.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d)
+}
+
 #[derive(Clone, Debug)]
 pub struct ReaderState {
     pub manga: MangaItem,
@@ -303,6 +442,15 @@ pub struct ReaderState {
     pub strip_vel: f32,
     pub page_sizes: HashMap<usize, (u32, u32)>,
     pub requested_pages: HashSet<String>,
+    /// Download progress in percent for pages still on their way.
+    pub page_progress: HashMap<usize, u8>,
+    /// Pages whose download failed, with the reason; shown with a Retry button.
+    pub page_errors: HashMap<usize, String>,
+    /// Still watching page shapes to spot a webtoon (no mode chosen, not detected yet).
+    pub auto_webtoon: bool,
+    /// Webtoon mode: keep this page at the top of the screen until you scroll
+    /// yourself (resuming, or switching mode mid-chapter).
+    pub strip_anchor: Option<usize>,
 }
 
 impl ReaderState {
@@ -352,7 +500,8 @@ pub struct AppState {
     pub bot_ins: f32,
 
     pub screen: Screen,
-    pub back_stack: Vec<Screen>,
+    /// Screens to go back to, each with where it was scrolled to.
+    pub back_stack: Vec<(Screen, f32)>,
     pub settings: AppSettings,
 
     // Inline top-bar live search (Mihon UX — no modal popups!)
@@ -420,7 +569,33 @@ pub struct AppState {
     pub reader: Option<ReaderState>,
 
     // Cover fetch dedupe & chapter downloads
+    /// Covers asked for and not answered yet.
     pub requested_covers: HashSet<String>,
+    /// Covers that failed: `key -> (failures, retry not before clock_ms)`.
+    pub cover_failures: HashMap<String, (u32, u64)>,
+    /// Wall clock in ms, set by the host before each batch of work.
+    pub clock_ms: u64,
+    /// Library manga the last update left out because of the skip settings.
+    pub lib_sync_skipped: usize,
+    /// The repo whose Remove button was tapped once, and until when a second tap removes it.
+    pub repo_remove_armed: Option<(i64, u64)>,
+    /// When the library list was last rebuilt during an update.
+    lib_reload_ms: u64,
+    /// The phone's offset from UTC in ms, for grouping updates by local day.
+    pub tz_offset_ms: i64,
+    /// The running library update, if any.
+    pub lib_sync: Option<LibrarySync>,
+    /// Set while drawing when something animated (a spinner) is on screen.
+    pub spinner_drawn: bool,
+    /// A lone tap in the reader's middle, waiting to see if a second tap makes
+    /// it a double tap (zoom). `(x, y, time ms)`.
+    pub pending_center_tap: Option<(f32, f32, u64)>,
+    /// How far a pull-to-refresh on the manga page has been dragged, in px.
+    pub pull_dist: f32,
+    /// A finger is dragging the reader's page bar.
+    pub scrubbing: bool,
+    /// The extensions list as last built, with the key of what it was built from.
+    pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
     pub downloading_chapters: HashMap<i64, (i32, i32)>,
     /// Manga IDs that currently have at least one downloaded chapter on disk
@@ -520,6 +695,18 @@ impl AppState {
             detail_error: None,
             reader: None,
             requested_covers: HashSet::new(),
+            cover_failures: HashMap::new(),
+            clock_ms: 0,
+            lib_sync_skipped: 0,
+            repo_remove_armed: None,
+            lib_reload_ms: 0,
+            tz_offset_ms: 0,
+            lib_sync: None,
+            spinner_drawn: false,
+            pending_center_tap: None,
+            pull_dist: 0.0,
+            scrubbing: false,
+            ext_view_cache: None,
             downloading_chapters: HashMap::new(),
             downloaded_manga_ids: HashSet::new(),
             npu_status_text: "LiteRT CPU 4x".into(),
@@ -552,7 +739,7 @@ impl AppState {
     pub fn load_from_db(&mut self, db: &MangaDb) {
         self.settings = db.load_settings();
         self.categories = db.list_categories().unwrap_or_default();
-        self.library = db.list_library(None, "").unwrap_or_default();
+        self.reload_library(db);
         self.updates = db.list_updates(120).unwrap_or_default();
         self.history = db.list_history(120).unwrap_or_default();
         self.repos = db.list_repos().unwrap_or_default();
@@ -566,7 +753,7 @@ impl AppState {
             }
         }
         if self.private_unlocked {
-            self.private_library = db.list_private_library("").unwrap_or_default();
+            self.reload_private_library(db);
         } else {
             self.private_library.clear();
         }
@@ -645,6 +832,8 @@ impl AppState {
                     || m.title.to_ascii_lowercase().contains(&q)
                     || m.author.to_ascii_lowercase().contains(&q)
                     || m.genre.to_ascii_lowercase().contains(&q)
+                    || m.artist.to_ascii_lowercase().contains(&q)
+                    || m.description.to_ascii_lowercase().contains(&q)
             })
             .filter(|m| !self.library_filter.unread_only || m.unread_count > 0)
             .filter(|m| !self.library_filter.started_only || m.has_started)
@@ -717,7 +906,7 @@ impl AppState {
                         self.private_vault_exists = true;
                         self.private_unlocked = true;
                         self.private_master_key = Some(mk);
-                        self.private_library = db.list_private_library("").unwrap_or_default();
+                        self.reload_private_library(db);
                         self.private_count = self.private_library.len();
                         self.toast("Private Library password created");
                         if let Some(bytes) = enroll_bytes {
@@ -736,7 +925,7 @@ impl AppState {
                     Ok(mk) => {
                         self.private_unlocked = true;
                         self.private_master_key = Some(mk);
-                        self.private_library = db.list_private_library("").unwrap_or_default();
+                        self.reload_private_library(db);
                         self.private_count = self.private_library.len();
                         self.execute_pending_private_action(db);
                     }
@@ -786,7 +975,7 @@ impl AppState {
                         Ok(mk) => {
                             self.private_unlocked = true;
                             self.private_master_key = Some(mk);
-                            self.private_library = db.list_private_library("").unwrap_or_default();
+                            self.reload_private_library(db);
                             self.private_count = self.private_library.len();
                             self.execute_pending_private_action(db);
                             return;
@@ -830,7 +1019,7 @@ impl AppState {
         }
         match action {
             PendingPrivateAction::OpenPrivateLibrary => {
-                self.private_library = db.list_private_library("").unwrap_or_default();
+                self.reload_private_library(db);
                 self.private_count = self.private_library.len();
                 self.push_screen(Screen::PrivateLibrary);
             }
@@ -884,7 +1073,7 @@ impl AppState {
             self.detail_manga = None;
             self.detail_chapters.clear();
         }
-        self.back_stack.retain(|s| {
+        self.back_stack.retain(|(s, _)| {
             !matches!(s, Screen::PrivateLibrary)
                 && !(detail_private && matches!(s, Screen::MangaDetail))
         });
@@ -906,12 +1095,12 @@ impl AppState {
         if db.set_manga_private(m.id, true, next_private).is_ok() {
             m.in_library = true;
             m.is_private = next_private;
-            self.library = db.list_library(None, "").unwrap_or_default();
+            self.reload_library(db);
             self.history = db.list_history(120).unwrap_or_default();
             self.updates = db.list_updates(120).unwrap_or_default();
             self.private_count = db.count_private_library();
             if self.private_unlocked {
-                self.private_library = db.list_private_library("").unwrap_or_default();
+                self.reload_private_library(db);
             }
             self.refresh_secure_screen();
             self.toast(if next_private {
@@ -929,7 +1118,7 @@ impl AppState {
         self.detail_loading = true;
         self.detail_error = None;
         self.cmds.push(AppCmd::FetchMangaDetails { source_id: sid, manga_url: url.clone() });
-        self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url });
+        self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, background: false });
         self.toast("Refreshing details & chapters...");
     }
 
@@ -1008,29 +1197,27 @@ impl AppState {
 
     /// Returns how many Library manga need this uninstalled extension (matched by exact 64-bit source_id).
     pub fn needed_manga_count(&self, ext: &RepoExtension) -> usize {
-        if ext.installed_code > 0 || ext.source_ids.is_empty() {
-            return 0;
+        self.need_index().count(ext)
+    }
+
+    /// Installed sources and library manga per source, built once so a whole
+    /// extension list can be counted without rescanning the library per row.
+    fn need_index(&self) -> NeedIndex {
+        let mut per_source: HashMap<i64, usize> = HashMap::new();
+        for m in &self.library {
+            *per_source.entry(m.source_id).or_default() += 1;
         }
-        let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
-        let ext_sids: HashSet<i64> = ext
-            .source_ids
-            .iter()
-            .copied()
-            .filter(|id| !installed_sids.contains(id))
-            .collect();
-        if ext_sids.is_empty() {
-            return 0;
-        }
-        self.library.iter().filter(|m| ext_sids.contains(&m.source_id)).count()
+        NeedIndex { installed: self.sources.iter().map(|s| s.id).collect(), per_source }
     }
 
     /// All uninstalled extensions from configured repos needed by Library manga, sorted by manga count desc.
     pub fn missing_extensions(&self) -> Vec<(RepoExtension, usize)> {
+        let idx = self.need_index();
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
             .filter_map(|e| {
-                let cnt = self.needed_manga_count(e);
+                let cnt = idx.count(e);
                 (cnt > 0).then(|| (e.clone(), cnt))
             })
             .collect();
@@ -1061,17 +1248,48 @@ impl AppState {
     }
 
     pub fn filtered_repo_extensions(&self) -> Vec<RepoExtension> {
+        self.filtered_repo_extensions_counted().into_iter().map(|(e, _)| e).collect()
+    }
+
+    /// The extensions list as shown, with each one's "needed for N manga" count,
+    /// kept between frames and rebuilt only when what it depends on changes.
+    pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&self.ext_query, &self.ext_lang_filter, self.settings.show_nsfw_sources).hash(&mut h);
+        for e in &self.repo_extensions {
+            (&e.pkg, e.code, e.installed_code).hash(&mut h);
+        }
+        for s in &self.sources {
+            s.id.hash(&mut h);
+        }
+        for m in &self.library {
+            m.source_id.hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((k, list)) = &self.ext_view_cache {
+            if *k == key {
+                return list.clone();
+            }
+        }
+        let list = std::sync::Arc::new(self.filtered_repo_extensions_counted());
+        self.ext_view_cache = Some((key, list.clone()));
+        list
+    }
+
+    fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
         let q = self.ext_query.trim().to_ascii_lowercase();
         let lang = self.ext_lang_filter.as_str();
+        let idx = self.need_index();
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
-            .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0 || self.needed_manga_count(e) > 0)
+            .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0 || idx.count(e) > 0)
             .filter(|e| match lang {
-                "NEED" => self.needed_manga_count(e) > 0,
+                "NEED" => idx.count(e) > 0,
                 "ALL" => true,
                 "INST" => e.installed_code > 0,
-                "EN" => e.lang.eq_ignore_ascii_case("en") || e.lang.eq_ignore_ascii_case("all") || self.needed_manga_count(e) > 0,
+                "EN" => e.lang.eq_ignore_ascii_case("en") || e.lang.eq_ignore_ascii_case("all") || idx.count(e) > 0,
                 other => e.lang.eq_ignore_ascii_case(other),
             })
             .filter(|e| {
@@ -1080,18 +1298,19 @@ impl AppState {
                     || e.pkg.to_ascii_lowercase().contains(&q)
                     || e.lang.to_ascii_lowercase().contains(&q)
             })
-            .map(|e| (e.clone(), self.needed_manga_count(e)))
+            .map(|e| (e.clone(), idx.count(e)))
             .collect();
+        // Updates first, then extensions your library needs, then installed, then by name.
+        let has_update = |e: &RepoExtension| e.installed_code > 0 && e.code > e.installed_code;
         out.sort_by(|(a, a_need), (b, b_need)| {
-            let a_is_need = *a_need > 0;
-            let b_is_need = *b_need > 0;
-            b_is_need
-                .cmp(&a_is_need)
+            has_update(b)
+                .cmp(&has_update(a))
+                .then_with(|| (*b_need > 0).cmp(&(*a_need > 0)))
                 .then_with(|| b_need.cmp(a_need))
                 .then_with(|| (b.installed_code > 0).cmp(&(a.installed_code > 0)))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
-        out.into_iter().map(|(e, _)| e).collect()
+        out
     }
 
     /// Groups current library manga by source for **Browse → MIGRATE** (1:1 Mihon).
@@ -1333,24 +1552,47 @@ impl AppState {
 
     /// Round-robin interleaves library updates across different sources so `updatePool`
     /// updates up to 6 distinct websites in parallel while respecting per-source rate limits.
+    /// Height of the "Updating library" strip on the Updates screen.
+    pub fn updates_banner_h(&self) -> f32 {
+        if self.lib_sync.is_some() { 52.0 * self.density } else { 0.0 }
+    }
+
+    /// Starts checking every library manga for new chapters (none if one is
+    /// already running). Returns how many manga were queued.
     pub fn queue_library_sync(&mut self) -> usize {
+        if self.lib_sync.is_some() {
+            return 0;
+        }
         let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let mut by_source: HashMap<i64, Vec<String>> = HashMap::new();
+        let s = &self.settings;
+        let mut skipped = 0usize;
         for m in self.visible_library() {
-            if installed.contains(&m.source_id) {
-                by_source.entry(m.source_id).or_default().push(m.url);
+            if !installed.contains(&m.source_id) {
+                continue;
             }
+            let skip = (s.update_skip_completed && m.status == 2)
+                || (s.update_skip_not_started && !m.has_started)
+                || (s.update_skip_unread && m.unread_count > 0);
+            if skip {
+                skipped += 1;
+                continue;
+            }
+            by_source.entry(m.source_id).or_default().push(m.url);
         }
+        self.lib_sync_skipped = skipped;
         let mut queues: Vec<(i64, std::collections::VecDeque<String>)> = by_source
             .into_iter()
             .map(|(sid, urls)| (sid, urls.into()))
             .collect();
         let mut count = 0usize;
+        let mut pending = HashSet::new();
         loop {
             let mut progressed = false;
             for (sid, q) in &mut queues {
                 if let Some(url) = q.pop_front() {
-                    self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url });
+                    pending.insert((*sid, url.clone()));
+                    self.cmds.push(AppCmd::FetchChapters { source_id: *sid, manga_url: url, background: true });
                     count += 1;
                     progressed = true;
                 }
@@ -1359,7 +1601,66 @@ impl AppState {
                 break;
             }
         }
+        if count > 0 {
+            self.lib_sync = Some(LibrarySync { total: count, pending, ..Default::default() });
+            self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new() });
+        }
         count
+    }
+
+    /// What to tell the user after pressing update; `n` is what `queue_library_sync` returned.
+    pub fn library_sync_message(&self, n: usize) -> String {
+        let k = self.lib_sync_skipped;
+        if n > 0 && k > 0 {
+            format!("Checking {n} manga for new chapters ({k} skipped by your settings)")
+        } else if n > 0 {
+            format!("Checking {n} manga for new chapters")
+        } else if self.lib_sync.is_some() {
+            "Already checking for new chapters".into()
+        } else if k > 0 {
+            format!("Nothing to check: all {k} manga are skipped by your settings")
+        } else {
+            "Install matching extensions to check updates".into()
+        }
+    }
+
+    /// One manga of the running library update answered.
+    fn note_library_sync(&mut self, source_id: i64, manga_url: &str, title: String, new_chapters: Option<usize>, db: &MangaDb) {
+        let Some(sync) = self.lib_sync.as_mut() else { return };
+        if !sync.pending.remove(&(source_id, manga_url.to_string())) {
+            return;
+        }
+        sync.done += 1;
+        match new_chapters {
+            Some(n) => {
+                sync.new_chapters += n;
+                if n > 0 && !title.is_empty() {
+                    sync.updated_titles.push(title.clone());
+                }
+            }
+            None => sync.failed += 1,
+        }
+        sync.last_title = title;
+        if sync.pending.is_empty() {
+            let done = self.lib_sync.take().unwrap_or_default();
+            self.updates = db.list_updates(120).unwrap_or_default();
+            self.reload_library(db);
+            if self.private_unlocked {
+                self.reload_private_library(db);
+            }
+            self.cmds.push(AppCmd::LibraryUpdateDone {
+                new_chapters: done.new_chapters,
+                updated_manga: done.updated_titles.len(),
+                failed: done.failed,
+                titles: done.updated_titles,
+            });
+        } else {
+            self.cmds.push(AppCmd::LibraryUpdateProgress {
+                done: sync.done,
+                total: sync.total,
+                title: sync.last_title.clone(),
+            });
+        }
     }
 
     pub fn start_global_search(&mut self, query: String) {
@@ -1444,6 +1745,28 @@ impl AppState {
         if hit_migrate {
             sort_groups(&mut self.migrate_results);
         }
+    }
+
+    /// The Updates list as drawn: `(y, height, row)` from the list top `top`
+    /// (before scrolling), a day heading before each new local day.
+    pub fn updates_layout(&self, top: f32) -> Vec<(f32, f32, UpdatesRow)> {
+        let d = self.density;
+        let (hdr_h, row_h) = (36.0 * d, 68.0 * d);
+        let now = self.clock_ms as i64;
+        let mut out = Vec::with_capacity(self.updates.len() + 8);
+        let mut y = top;
+        let mut last = String::new();
+        for (i, u) in self.updates.iter().enumerate() {
+            let label = day_label(u.date_fetch_ms, now, self.tz_offset_ms);
+            if label != last {
+                out.push((y, hdr_h, UpdatesRow::Header(label.clone())));
+                y += hdr_h;
+                last = label;
+            }
+            out.push((y, row_h, UpdatesRow::Item(i)));
+            y += row_h;
+        }
+        out
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -1563,7 +1886,7 @@ impl AppState {
         self.lib_sheet_open = false;
         self.clear_private_armed = false;
         if self.screen != next {
-            self.back_stack.push(self.screen.clone());
+            self.back_stack.push((self.screen.clone(), self.scroll_y));
             self.screen = next;
             self.scroll_y = 0.0;
             self.fling_vel = 0.0;
@@ -1581,7 +1904,7 @@ impl AppState {
         match tab {
             MainTab::Library => {
                 self.categories = db.list_categories().unwrap_or_default();
-                self.library = db.list_library(None, "").unwrap_or_default();
+                self.reload_library(db);
             }
             MainTab::Updates => {
                 self.updates = db.list_updates(120).unwrap_or_default();
@@ -1656,6 +1979,33 @@ impl AppState {
         });
     }
 
+    /// Endless scrolling: ask for the next page once the end of the results is
+    /// within a screen of view (or the results don't fill the screen yet).
+    pub fn maybe_load_more_browse(&mut self, view_h: f32) {
+        if self.screen != Screen::SourceBrowse || self.browse_error.is_some() || self.browse_items.is_empty() {
+            return;
+        }
+        if self.scroll_y + view_h >= self.max_scroll {
+            self.load_more_browse();
+        }
+    }
+
+    /// The "Couldn't load more, tap to retry" line was tapped.
+    pub fn retry_browse(&mut self) {
+        self.browse_error = None;
+        self.load_more_browse();
+    }
+
+    /// Top of the line under the results that shows loading / retry.
+    pub fn browse_footer_y(&self, grid_top: f32) -> f32 {
+        let n = self.browse_items.len();
+        if n == 0 {
+            return grid_top;
+        }
+        let last = self.grid_card_rect(n - 1, grid_top, false);
+        last.y + last.h + 10.0 * self.density
+    }
+
     pub fn on_source_feed_loaded(
         &mut self,
         source_id: i64,
@@ -1670,6 +2020,11 @@ impl AppState {
         }
         self.browse_loading = false;
         self.browse_has_next = has_next;
+        if error.is_some() && page > 1 {
+            // Keep what's shown; a retry asks for the same page again.
+            self.browse_page = page - 1;
+            self.browse_has_next = true;
+        }
         self.browse_error = error;
         if page <= 1 {
             self.browse_items.clear();
@@ -1704,7 +2059,7 @@ impl AppState {
             }
         } else {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
-            self.cmds.push(AppCmd::FetchChapters { source_id, manga_url });
+            self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, background: false });
         }
     }
 
@@ -1747,9 +2102,9 @@ impl AppState {
                     now_ms,
                 ) {
                     Ok(migrated) => {
-                        self.library = db.list_library(None, "").unwrap_or_default();
+                        self.reload_library(db);
                         if self.private_unlocked {
-                            self.private_library = db.list_private_library("").unwrap_or_default();
+                            self.reload_private_library(db);
                         }
                         self.private_count = db.count_private_library();
                         self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
@@ -1761,22 +2116,37 @@ impl AppState {
             }
         }
 
-        self.detail_loading = false;
+        let is_detail = self.detail_manga.as_ref().is_some_and(|m| m.source_id == source_id && m.url == manga_url);
         if let Some(err) = error {
-            self.detail_error = Some(err);
+            if is_detail {
+                self.detail_loading = false;
+                self.detail_error = Some(err);
+            }
+            let title = db.get_manga_by_source_url(source_id, manga_url).ok().flatten().map(|m| m.title).unwrap_or_default();
+            self.note_library_sync(source_id, manga_url, title, None, db);
             return;
         }
+        if is_detail {
+            self.detail_loading = false;
+        }
         if let Ok(Some(saved)) = db.get_manga_by_source_url(source_id, manga_url) {
-            let _ = db.sync_chapters(saved.id, &chapters, now_ms);
+            let added = db.sync_chapters(saved.id, &chapters, now_ms).unwrap_or(0);
+            self.note_library_sync(source_id, manga_url, saved.title.clone(), Some(added), db);
             if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
                 self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
             }
-            self.library = db.list_library(None, "").unwrap_or_default();
-            if self.private_unlocked {
-                self.private_library = db.list_private_library("").unwrap_or_default();
+            // A library update answers hundreds of times; rebuilding the whole list for
+            // each answer stalls the screen, so do it at most every 1.5 s (and at the end).
+            let throttled = self.lib_sync.is_some() && self.clock_ms.saturating_sub(self.lib_reload_ms) < 1500;
+            if !throttled {
+                self.lib_reload_ms = self.clock_ms;
+                self.reload_library(db);
+                if self.private_unlocked {
+                    self.reload_private_library(db);
+                }
+                self.private_count = db.count_private_library();
             }
-            self.private_count = db.count_private_library();
         }
     }
 
@@ -1790,9 +2160,9 @@ impl AppState {
             if !next {
                 m.is_private = false;
             }
-            self.library = db.list_library(None, "").unwrap_or_default();
+            self.reload_library(db);
             if self.private_unlocked {
-                self.private_library = db.list_private_library("").unwrap_or_default();
+                self.reload_private_library(db);
             }
             self.private_count = db.count_private_library();
             self.refresh_secure_screen();
@@ -1800,13 +2170,52 @@ impl AppState {
         }
     }
 
+    /// Reloads the library; with DEDUP on, badges count each chapter once.
+    fn reload_library(&mut self, db: &MangaDb) {
+        let mut lib = db.list_library(None, "").unwrap_or_default();
+        self.apply_dedup_counts(&mut lib, db);
+        self.library = lib;
+    }
+
+    fn reload_private_library(&mut self, db: &MangaDb) {
+        let mut lib = db.list_private_library("").unwrap_or_default();
+        self.apply_dedup_counts(&mut lib, db);
+        self.private_library = lib;
+    }
+
+    fn apply_dedup_counts(&self, list: &mut [MangaItem], db: &MangaDb) {
+        if !self.settings.dedup_chapters || list.is_empty() {
+            return;
+        }
+        let Ok(counts) = db.dedup_chapter_counts() else { return };
+        for m in list.iter_mut() {
+            if let Some(&(unread, total)) = counts.get(&m.id) {
+                m.unread_count = unread;
+                m.total_chapters = total;
+            }
+        }
+    }
+
+    pub fn set_dedup_chapters(&mut self, on: bool, db: &MangaDb) {
+        self.settings.dedup_chapters = on;
+        let _ = db.save_settings(&self.settings);
+        self.reload_library(db);
+        if self.private_unlocked {
+            self.reload_private_library(db);
+        }
+    }
+
     pub fn open_reader(&mut self, manga: MangaItem, chapters: Vec<ChapterItem>, chapter_idx: usize) {
         let Some(ch) = chapters.get(chapter_idx) else { return };
-        let mode = manga
-            .reader_mode
-            .as_deref()
-            .map(ReaderMode::from_str)
-            .unwrap_or(self.settings.default_reader_mode);
+        // A mode picked for this manga wins; otherwise detect webtoons if allowed.
+        let auto = manga.reader_mode.is_none() && self.settings.auto_webtoon;
+        let mode = match manga.reader_mode.as_deref() {
+            Some(m) => ReaderMode::from_str(m),
+            None if auto && webtoon_by_tags_or_source(&manga.genre, &self.source_display_name(manga.source_id)) => {
+                ReaderMode::Webtoon
+            }
+            None => self.settings.default_reader_mode,
+        };
         let start_page = ch.last_page_read.max(0) as usize;
         let source_id = manga.source_id;
         let ch_url = ch.url.clone();
@@ -1819,7 +2228,7 @@ impl AppState {
             current_page: start_page,
             open_at_end: false,
             mode,
-            hud_visible: true,
+            hud_visible: false,
             loading_pages: true,
             error: None,
             zoom: 1.0,
@@ -1831,6 +2240,10 @@ impl AppState {
             strip_vel: 0.0,
             page_sizes: HashMap::new(),
             requested_pages: HashSet::new(),
+            page_progress: HashMap::new(),
+            page_errors: HashMap::new(),
+            auto_webtoon: auto && mode != ReaderMode::Webtoon,
+            strip_anchor: None,
         });
         self.push_screen(Screen::Reader);
         if self.settings.keep_screen_on {
@@ -1995,6 +2408,9 @@ impl AppState {
         }
         r.requested_pages.clear();
         r.page_sizes.clear();
+        r.page_progress.clear();
+        r.page_errors.clear();
+        r.strip_anchor = (r.mode == ReaderMode::Webtoon && r.current_page > 0).then_some(r.current_page);
         self.save_reader_progress(now_ms, db);
         self.queue_reader_preloads();
     }
@@ -2023,6 +2439,88 @@ impl AppState {
             }
         }
         self.cmds.extend(to_fetch);
+    }
+
+    /// The open reader's page for `page_key`, if the key is for the chapter shown now.
+    fn reader_page_for(&mut self, page_key: &str, page_index: i32) -> Option<(&mut ReaderState, usize)> {
+        let r = self.reader.as_mut()?;
+        let idx = usize::try_from(page_index).ok()?;
+        (idx < r.pages.len() && r.page_key(idx) == page_key).then_some((r, idx))
+    }
+
+    /// A page's size is known. Records it, and while watching for a webtoon,
+    /// switches to webtoon mode (and remembers it for the manga) when the
+    /// pages turn out to be long strips. Gives up after six pages.
+    pub fn on_page_size(&mut self, page_key: &str, page_index: i32, w: u32, h: u32, db: &MangaDb) {
+        let Some((r, idx)) = self.reader_page_for(page_key, page_index) else { return };
+        r.page_sizes.insert(idx, (w, h));
+        if !r.auto_webtoon || r.mode == ReaderMode::Webtoon {
+            return;
+        }
+        if pages_look_like_webtoon(&r.page_sizes) {
+            r.auto_webtoon = false;
+            r.mode = ReaderMode::Webtoon;
+            r.zoom = 1.0;
+            r.pan_x = 0.0;
+            r.pan_y = 0.0;
+            r.page_drag_x = 0.0;
+            r.strip_scroll = 0.0;
+            r.strip_anchor = (r.current_page > 0).then_some(r.current_page);
+            let id = r.manga.id;
+            let _ = db.set_manga_reader_mode(id, Some(ReaderMode::Webtoon));
+            self.toast("Long-strip pages: switched to webtoon mode");
+        } else if r.page_sizes.len() >= 6 {
+            r.auto_webtoon = false;
+        }
+    }
+
+    pub fn on_page_progress(&mut self, page_key: &str, page_index: i32, percent: i32) {
+        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
+            r.page_progress.insert(idx, percent.clamp(0, 100) as u8);
+        }
+    }
+
+    /// The page arrived (or was handed to the screen): no more progress to show.
+    pub fn on_page_arrived(&mut self, page_key: &str, page_index: i32) {
+        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
+            r.page_progress.remove(&idx);
+            r.page_errors.remove(&idx);
+        }
+    }
+
+    pub fn on_page_failed(&mut self, page_key: &str, page_index: i32, error: String) {
+        if let Some((r, idx)) = self.reader_page_for(page_key, page_index) {
+            r.page_progress.remove(&idx);
+            r.requested_pages.remove(page_key);
+            r.page_errors.insert(idx, if error.is_empty() { "Couldn't load this page".into() } else { error });
+        }
+    }
+
+    /// Retry button on a failed page.
+    pub fn retry_reader_page(&mut self, idx: usize) {
+        let Some(r) = self.reader.as_mut() else { return };
+        if idx >= r.pages.len() {
+            return;
+        }
+        r.page_errors.remove(&idx);
+        let key = r.page_key(idx);
+        r.requested_pages.insert(key.clone());
+        let p = &r.pages[idx];
+        let cmd = AppCmd::FetchPageImage {
+            source_id: r.manga.source_id,
+            page_key: key,
+            page_index: idx as i32,
+            page_url: p.url.clone(),
+            image_url: p.image_url.clone(),
+        };
+        self.cmds.push(cmd);
+    }
+
+    /// Where the Retry button on a failed page sits, centred on the screen.
+    pub fn reader_retry_rect(&self) -> Rect {
+        let d = self.density;
+        let (w, h) = (140.0 * d, 48.0 * d);
+        Rect::new((self.width - w) * 0.5, self.height * 0.5 + 48.0 * d, w, h)
     }
 
     pub fn save_reader_progress(&mut self, now_ms: i64, db: &MangaDb) {
@@ -2142,12 +2640,29 @@ impl AppState {
         if url.is_empty() || self.requested_covers.contains(cover_key) {
             return;
         }
+        if self.cover_failures.get(cover_key).is_some_and(|&(_, retry_at)| self.clock_ms < retry_at) {
+            return;
+        }
         self.requested_covers.insert(cover_key.to_string());
         self.cmds.push(AppCmd::FetchCoverImage {
             source_id,
             cover_key: cover_key.to_string(),
             url: url.to_string(),
         });
+    }
+
+    /// A cover answer came back. Either way it is no longer in flight, so a
+    /// cover later pushed out of the image atlas is simply asked for again
+    /// (the host keeps a copy on disk). A failure waits 30 s, doubling up to 10 min.
+    pub fn on_cover_result(&mut self, cover_key: &str, ok: bool) {
+        self.requested_covers.remove(cover_key);
+        if ok {
+            self.cover_failures.remove(cover_key);
+        } else {
+            let fails = self.cover_failures.get(cover_key).map_or(0, |f| f.0) + 1;
+            let wait = (30_000u64 << (fails - 1).min(5)).min(600_000);
+            self.cover_failures.insert(cover_key.to_string(), (fails, self.clock_ms + wait));
+        }
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
@@ -2170,16 +2685,18 @@ impl AppState {
                 self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(m.id).unwrap_or_else(|_| self.detail_manga.clone());
             }
-            self.library = db.list_library(None, "").unwrap_or_default();
+            self.reload_library(db);
             if self.private_unlocked {
-                self.private_library = db.list_private_library("").unwrap_or_default();
+                self.reload_private_library(db);
             }
             self.private_count = db.count_private_library();
             self.history = db.list_history(120).unwrap_or_default();
         }
-        if let Some(prev) = self.back_stack.pop() {
+        if let Some((prev, prev_scroll)) = self.back_stack.pop() {
             self.screen = prev;
-            self.scroll_y = 0.0;
+            // Back where you were; the next frame re-measures and clamps it.
+            self.scroll_y = prev_scroll;
+            self.max_scroll = self.max_scroll.max(prev_scroll);
             self.fling_vel = 0.0;
             self.refresh_secure_screen();
             return;
@@ -2363,6 +2880,10 @@ impl AppState {
             0 => {
                 self.last_frame = Instant::now();
                 self.touch.active = true;
+                self.pull_dist = 0.0;
+                if let Some(r) = self.reader.as_mut() {
+                    r.strip_anchor = None;
+                }
                 self.touch.start_x = x;
                 self.touch.start_y = y;
                 self.touch.last_x = x;
@@ -2381,6 +2902,16 @@ impl AppState {
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_vel = 0.0;
                     r.page_drag_x = 0.0;
+                }
+                // A finger on the page bar starts scrubbing through the chapter.
+                if let Some(p) = self.reader_bar_page_at(x, y) {
+                    self.scrubbing = true;
+                    self.scrub_to(p);
+                }
+            }
+            1 if self.scrubbing => {
+                if let Some(p) = self.reader_bar_page_at_x(x) {
+                    self.scrub_to(p);
                 }
             }
             1 => {
@@ -2438,7 +2969,13 @@ impl AppState {
                     }
                 } else if self.touch.moved {
                     if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
-                        self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
+                        // Pull to refresh: dragging down at the top of a manga page.
+                        let can_pull = self.screen == Screen::MangaDetail && !self.detail_loading;
+                        if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
+                            self.pull_dist = (self.pull_dist + dy * 0.5).max(0.0);
+                        } else {
+                            self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
+                        }
                     }
                 }
             }
@@ -2448,7 +2985,22 @@ impl AppState {
                 }
                 self.touch.active = false;
                 self.last_frame = Instant::now();
+                if self.scrubbing {
+                    // Let go on a page: remember it and load the pages around it.
+                    self.scrubbing = false;
+                    self.save_reader_progress(now_ms as i64, db);
+                    self.queue_reader_preloads();
+                    return;
+                }
                 if self.pinching {
+                    return;
+                }
+                if self.pull_dist > 0.0 {
+                    let go = self.pull_dist >= self.pull_threshold();
+                    self.pull_dist = 0.0;
+                    if go {
+                        self.refresh_detail_manga();
+                    }
                     return;
                 }
                 if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_none() {
@@ -2582,11 +3134,8 @@ impl AppState {
                 Screen::Main(MainTab::Library) => {
                     if x > self.width - 54.0 * d {
                         let n = self.queue_library_sync();
-                        self.toast(if n > 0 {
-                            format!("Syncing {n} manga across sources (6x parallel, rate-limited)...")
-                        } else {
-                            "Install matching extensions to sync updates".into()
-                        });
+                        let msg = self.library_sync_message(n);
+                        self.toast(msg);
                     } else if x > self.width - 106.0 * d {
                         // Mihon Filter / Sort / Display sheet
                         self.lib_sheet_open = true;
@@ -2599,11 +3148,8 @@ impl AppState {
                 Screen::Main(MainTab::Updates) => {
                     if x > self.width - 56.0 * d {
                         let n = self.queue_library_sync();
-                        self.toast(if n > 0 {
-                            format!("Checking {n} manga for updates...")
-                        } else {
-                            "Install matching extensions to check updates".into()
-                        });
+                        let msg = self.library_sync_message(n);
+                        self.toast(msg);
                     }
                 }
                 Screen::Main(MainTab::History) => {
@@ -2720,9 +3266,6 @@ impl AppState {
                             hint: "https://.../index.pb or index.min.json".into(),
                             initial: String::new(),
                         });
-                    } else if x > self.width - 134.0 * d {
-                        let cur = self.ext_query.clone();
-                        self.open_inline_search(cur, "Search extensions...");
                     }
                 }
                 Screen::Categories => {
@@ -2895,14 +3438,20 @@ impl AppState {
                 }
             }
             Screen::Main(MainTab::Updates) => {
-                let row_h = 68.0 * d;
-                let rel_y = y - hb + self.scroll_y;
-                if rel_y >= 0.0 {
-                    let idx = (rel_y / row_h) as usize;
+                let rel_y = y - hb + self.scroll_y - self.updates_banner_h();
+                let hit = self.updates_layout(0.0).into_iter().find_map(|(ry, rh, row)| match row {
+                    UpdatesRow::Item(i) if rel_y >= ry && rel_y < ry + rh => Some(i),
+                    _ => None,
+                });
+                if let Some(idx) = hit {
                     if let Some(u) = self.updates.get(idx).cloned() {
+                        // The cover opens the manga's page; the title and chapter open the reader.
+                        let on_cover = x < self.content_left() + 56.0 * d;
                         if let Ok(Some(m)) = db.get_manga_by_id(u.manga_id) {
                             let chapters = db.list_chapters(m.id).unwrap_or_default();
-                            if let Some(ci) = chapters.iter().position(|c| c.id == u.chapter_id) {
+                            if on_cover {
+                                self.open_manga_detail(m, db);
+                            } else if let Some(ci) = chapters.iter().position(|c| c.id == u.chapter_id) {
                                 self.open_reader(m, chapters, ci);
                             } else {
                                 self.open_manga_detail(m, db);
@@ -2993,7 +3542,7 @@ impl AppState {
                         }
                     }
                     BrowseSubTab::Extensions => {
-                        self.handle_extensions_tap(x, y, content_top, false, db);
+                        self.handle_extensions_tap(x, y, content_top);
                     }
                     BrowseSubTab::Migrate => {
                         let list = self.migrate_sources();
@@ -3040,7 +3589,7 @@ impl AppState {
                     // Row 2: Private Library (Holo Security)
                     if rel_y >= cur && rel_y < cur + row_h {
                         if self.private_unlocked {
-                            self.private_library = db.list_private_library("").unwrap_or_default();
+                            self.reload_private_library(db);
                             self.private_count = self.private_library.len();
                             self.push_screen(Screen::PrivateLibrary);
                         } else {
@@ -3136,6 +3685,18 @@ impl AppState {
                             self.settings.show_category_tabs = !self.settings.show_category_tabs;
                             let _ = db.save_settings(&self.settings);
                         }
+                        4 => {
+                            self.settings.update_skip_completed = !self.settings.update_skip_completed;
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        5 => {
+                            self.settings.update_skip_not_started = !self.settings.update_skip_not_started;
+                            let _ = db.save_settings(&self.settings);
+                        }
+                        6 => {
+                            self.settings.update_skip_unread = !self.settings.update_skip_unread;
+                            let _ = db.save_settings(&self.settings);
+                        }
                         _ => {}
                     },
                     SettingsSection::Reader => match idx {
@@ -3178,6 +3739,15 @@ impl AppState {
                                 self.toast("Downloading Qualcomm QNN NPU runtime...");
                                 self.cmds.push(AppCmd::InstallNpuRuntime);
                             }
+                        }
+                        6 => {
+                            self.settings.auto_webtoon = !self.settings.auto_webtoon;
+                            let _ = db.save_settings(&self.settings);
+                            self.toast(if self.settings.auto_webtoon {
+                                "Webtoons open in webtoon mode"
+                            } else {
+                                "Webtoon detection off"
+                            });
                         }
                         _ => {}
                     },
@@ -3365,8 +3935,9 @@ impl AppState {
                     self.open_manga_detail(m, db);
                     return;
                 }
-                if self.browse_has_next && !self.browse_loading {
-                    self.load_more_browse();
+                let fy = self.browse_footer_y(grid_top) - self.scroll_y;
+                if self.browse_error.is_some() && !self.browse_items.is_empty() && y >= fy && y <= fy + 56.0 * d {
+                    self.retry_browse();
                 }
             }
             Screen::MangaDetail => {
@@ -3509,8 +4080,7 @@ impl AppState {
                         self.detail_unread_only = !self.detail_unread_only;
                         self.scroll_y = 0.0;
                     } else if x > self.width - 204.0 * d {
-                        self.settings.dedup_chapters = !self.settings.dedup_chapters;
-                        let _ = db.save_settings(&self.settings);
+                        self.set_dedup_chapters(!self.settings.dedup_chapters, db);
                         self.scroll_y = 0.0;
                         if self.settings.dedup_chapters {
                             let raw = self.detail_chapters.len();
@@ -3562,7 +4132,7 @@ impl AppState {
                 }
             }
             Screen::Extensions => {
-                self.handle_extensions_tap(x, y, hb, true, db);
+                self.handle_repos_tap(x, y, db);
             }
             Screen::Reader => {}
         }
@@ -3670,46 +4240,28 @@ impl AppState {
                     mc.migrating = true;
                     let sid = mc.new_manga.source_id;
                     let url = mc.new_manga.url.clone();
-                    self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url });
+                    self.cmds.push(AppCmd::FetchChapters { source_id: sid, manga_url: url, background: false });
                     self.toast("Migrating manga & syncing chapters...");
                 }
             }
         }
     }
 
-    fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32, show_repos: bool, db: &MangaDb) {
+    fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32) {
         let d = self.density;
         let rel_y = y - top + self.scroll_y;
         let mut cur_y = 0.0f32;
 
-        if show_repos || self.repos.is_empty() {
-            let repos_start = if show_repos { 36.0 * d } else { 10.0 * d };
-            let repos_end = repos_start + (self.repos.len().max(1) as f32) * 48.0 * d;
+        // With no repo yet, the list starts with an "add a repo" card.
+        if self.repos.is_empty() {
+            let repos_end = 10.0 * d + 48.0 * d;
             if rel_y < repos_end {
-                if self.repos.is_empty() {
-                    self.cmds.push(AppCmd::ShowTextPrompt {
-                        kind: PROMPT_ADD_REPO,
-                        title: "Add Extension Repo".into(),
-                        hint: "https://.../index.pb or index.min.json".into(),
-                        initial: String::new(),
-                    });
-                } else if rel_y >= repos_start {
-                    let ridx = ((rel_y - repos_start) / (48.0 * d)) as usize;
-                    if let Some(repo) = self.repos.get(ridx).cloned() {
-                        if x > self.width - 56.0 * d {
-                            let _ = db.remove_repo(repo.id);
-                            self.repos = db.list_repos().unwrap_or_default();
-                            self.repo_extensions.clear();
-                            for r in self.repos.clone() {
-                                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: r.url });
-                            }
-                            self.toast("Repository removed");
-                        } else {
-                            self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                            self.toast("Refreshing repository...");
-                        }
-                    }
-                }
+                self.cmds.push(AppCmd::ShowTextPrompt {
+                    kind: PROMPT_ADD_REPO,
+                    title: "Add Extension Repo".into(),
+                    hint: "https://.../index.pb or index.min.json".into(),
+                    initial: String::new(),
+                });
                 return;
             }
             cur_y = repos_end;
@@ -3762,6 +4314,64 @@ impl AppState {
         }
     }
 
+    pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
+        let base = repo_base(&repo.url);
+        self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base).count()
+    }
+
+    /// One repo's card on the Extension repositories page.
+    pub fn repo_card_rect(&self, i: usize) -> Rect {
+        let d = self.density;
+        let h = 92.0 * d;
+        let top = self.header_bottom() + 8.0 * d + i as f32 * (h + 8.0 * d) - self.scroll_y;
+        Rect::new(self.content_left() + 16.0 * d, top, self.content_width() - 32.0 * d, h)
+    }
+
+    pub fn repo_remove_rect(&self, i: usize) -> Rect {
+        let d = self.density;
+        let c = self.repo_card_rect(i);
+        Rect::new(c.x + c.w - 100.0 * d, c.y + 54.0 * d, 92.0 * d, 34.0 * d)
+    }
+
+    pub fn repo_refresh_rect(&self, i: usize) -> Rect {
+        let d = self.density;
+        let r = self.repo_remove_rect(i);
+        Rect::new(r.x - 96.0 * d, r.y, 92.0 * d, r.h)
+    }
+
+    /// True while a repo's Remove button is waiting for its second tap.
+    pub fn repo_remove_pending(&self, repo_id: i64) -> bool {
+        self.repo_remove_armed.is_some_and(|(id, until)| id == repo_id && self.clock_ms <= until)
+    }
+
+    fn handle_repos_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        for i in 0..self.repos.len() {
+            let repo = self.repos[i].clone();
+            if self.repo_remove_rect(i).contains(x, y) {
+                let name = repo_label(&repo.url);
+                if self.repo_remove_pending(repo.id) {
+                    self.repo_remove_armed = None;
+                    let _ = db.remove_repo(repo.id);
+                    self.repos = db.list_repos().unwrap_or_default();
+                    self.repo_extensions.clear();
+                    for r in self.repos.clone() {
+                        self.cmds.push(AppCmd::FetchRepoIndex { repo_url: r.url });
+                    }
+                    self.toast(format!("Removed {name}"));
+                } else {
+                    self.repo_remove_armed = Some((repo.id, self.clock_ms + 4_000));
+                    self.toast(format!("Tap again to remove {name}"));
+                }
+                return;
+            }
+            if self.repo_refresh_rect(i).contains(x, y) {
+                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url.clone() });
+                self.toast(format!("Refreshing {}...", repo_label(&repo.url)));
+                return;
+            }
+        }
+    }
+
     pub fn toggle_npu_upscale(&mut self, db: &MangaDb) {
         self.settings.npu_upscale = !self.settings.npu_upscale;
         let _ = db.save_settings(&self.settings);
@@ -3800,71 +4410,148 @@ impl AppState {
             let scrub_top = bot_bar_top + 10.0 * d;
             let scrub_bot = bot_bar_top + 42.0 * d;
             if y >= scrub_top && y <= scrub_bot {
+                // PREV / NEXT sit at the ends and swap sides for right-to-left,
+                // like the bar between them. (The bar itself is dragged, see on_touch.)
                 let margin = 56.0 * d;
+                let rtl = self.reader_bar_rtl();
                 if x < margin {
-                    self.reader_switch_chapter(1, now_ms as i64, db);
+                    self.reader_switch_chapter(if rtl { -1 } else { 1 }, now_ms as i64, db);
                 } else if x > self.width - margin {
-                    self.reader_switch_chapter(-1, now_ms as i64, db);
-                } else if let Some(r) = self.reader.as_mut() {
-                    if !r.pages.is_empty() {
-                        let frac = ((x - margin) / (self.width - margin * 2.0).max(1.0)).clamp(0.0, 1.0);
-                        let p = ((frac * (r.pages.len().saturating_sub(1)) as f32).round() as usize)
-                            .min(r.pages.len() - 1);
-                        r.current_page = p;
-                        self.save_reader_progress(now_ms as i64, db);
-                        self.queue_reader_preloads();
-                    }
+                    self.reader_switch_chapter(if rtl { 1 } else { -1 }, now_ms as i64, db);
                 }
             }
             return;
         }
 
-        let is_double = now_ms.saturating_sub(self.touch.last_tap_ms) < 280
-            && (x - self.touch.last_tap_x).hypot(y - self.touch.last_tap_y) < 48.0 * d;
-        self.touch.last_tap_ms = now_ms;
-        self.touch.last_tap_x = x;
-        self.touch.last_tap_y = y;
-        if is_double {
-            let zoomed_out = if let Some(r) = self.reader.as_mut() {
-                if r.zoom > 1.1 {
-                    r.zoom = 1.0;
-                    r.pan_x = 0.0;
-                    r.pan_y = 0.0;
-                    true
-                } else {
-                    r.zoom = 2.0;
-                    r.pan_x = self.width * 0.5 - x;
-                    r.pan_y = self.height * 0.5 - y;
-                    false
-                }
-            } else {
-                true
-            };
-            if !zoomed_out {
-                self.clamp_reader_pan();
+        // The page shown, or in a two-page spread its partner, that failed.
+        let failed_here = self.reader.as_ref().and_then(|r| {
+            let cur = r.current_page;
+            [cur, cur + 1].into_iter().find(|i| r.page_errors.contains_key(i))
+        });
+        if let Some(cur) = failed_here {
+            if self.reader_retry_rect().contains(x, y) {
+                self.retry_reader_page(cur);
+                return;
             }
-            return;
         }
 
         let (mode, is_zoomed) = match self.reader.as_ref() {
             Some(r) => (r.mode, r.zoom > 1.01),
             None => return,
         };
-        if is_zoomed || mode == ReaderMode::Webtoon {
-            if let Some(r) = self.reader.as_mut() {
-                r.hud_visible = !r.hud_visible;
-            }
+
+        // Edge taps turn the page at once and never take part in a double tap,
+        // so tapping quickly always turns pages.
+        let paged = !is_zoomed && mode != ReaderMode::Webtoon;
+        if paged && (x < self.width * 0.28 || x > self.width * 0.72) {
+            self.flush_center_tap();
+            let forward = x > self.width * 0.72;
+            let delta = if forward == (mode == ReaderMode::Rtl) { -1 } else { 1 };
+            self.reader_step_page(delta, now_ms as i64, db);
             return;
         }
 
-        if x < self.width * 0.28 {
-            let delta = if mode == ReaderMode::Rtl { 1 } else { -1 };
-            self.reader_step_page(delta, now_ms as i64, db);
-        } else if x > self.width * 0.72 {
-            let delta = if mode == ReaderMode::Rtl { -1 } else { 1 };
-            self.reader_step_page(delta, now_ms as i64, db);
-        } else if let Some(r) = self.reader.as_mut() {
+        // The middle (or anywhere while zoomed or in webtoon): a double tap zooms,
+        // a lone tap toggles the bars once the double-tap window has passed.
+        if let Some((px, py, t)) = self.pending_center_tap.take() {
+            if now_ms.saturating_sub(t) < DOUBLE_TAP_MS && (x - px).hypot(y - py) < 48.0 * d {
+                self.toggle_reader_zoom(x, y);
+                return;
+            }
+            self.toggle_reader_hud();
+        }
+        self.pending_center_tap = Some((x, y, now_ms));
+    }
+
+    /// Right-to-left reading puts page 1 at the right end of the page bar.
+    /// Two-page mode reads right to left here; webtoon reads top to bottom.
+    pub fn reader_bar_rtl(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| matches!(r.mode, ReaderMode::Rtl | ReaderMode::DualPage))
+    }
+
+    /// The draggable page bar in the reader's bottom bar (its touch area).
+    pub fn reader_bar(&self) -> Rect {
+        let d = self.density;
+        let top = self.height - self.bot_ins - 74.0 * d;
+        Rect::new(60.0 * d, top + 10.0 * d, (self.width - 120.0 * d).max(40.0), 32.0 * d)
+    }
+
+    /// The page under a finger at `x` along the bar, following the reading direction.
+    fn reader_bar_page_at_x(&self, x: f32) -> Option<usize> {
+        let r = self.reader.as_ref()?;
+        if r.pages.is_empty() {
+            return None;
+        }
+        let bar = self.reader_bar();
+        let mut frac = ((x - bar.x) / bar.w).clamp(0.0, 1.0);
+        if self.reader_bar_rtl() {
+            frac = 1.0 - frac;
+        }
+        Some(((frac * (r.pages.len() - 1) as f32).round() as usize).min(r.pages.len() - 1))
+    }
+
+    /// The page for a finger going down on the bar (only while the bars show).
+    fn reader_bar_page_at(&self, x: f32, y: f32) -> Option<usize> {
+        let visible = self.screen == Screen::Reader && self.reader.as_ref().is_some_and(|r| r.hud_visible);
+        let bar = self.reader_bar();
+        (visible && bar.contains(x, y)).then(|| self.reader_bar_page_at_x(x)).flatten()
+    }
+
+    fn scrub_to(&mut self, page: usize) {
+        if let Some(r) = self.reader.as_mut() {
+            r.current_page = page;
+            r.zoom = 1.0;
+            r.pan_x = 0.0;
+            r.pan_y = 0.0;
+            if r.mode == ReaderMode::Webtoon {
+                r.strip_anchor = Some(page);
+            }
+        }
+    }
+
+    /// How far the manga page must be pulled down to refresh it.
+    pub fn pull_threshold(&self) -> f32 {
+        64.0 * self.density
+    }
+
+    /// Called by the host every frame: a lone middle tap toggles the bars
+    /// once no second tap came in time.
+    pub fn tick_taps(&mut self, now_ms: u64) {
+        if self.pending_center_tap.is_some_and(|(_, _, t)| now_ms.saturating_sub(t) >= DOUBLE_TAP_MS) {
+            self.flush_center_tap();
+        }
+    }
+
+    fn flush_center_tap(&mut self) {
+        if self.pending_center_tap.take().is_some() {
+            self.toggle_reader_hud();
+        }
+    }
+
+    fn toggle_reader_hud(&mut self) {
+        if let Some(r) = self.reader.as_mut() {
             r.hud_visible = !r.hud_visible;
+        }
+    }
+
+    fn toggle_reader_zoom(&mut self, x: f32, y: f32) {
+        let zoom_in = if let Some(r) = self.reader.as_mut() {
+            if r.zoom > 1.1 {
+                r.zoom = 1.0;
+                r.pan_x = 0.0;
+                r.pan_y = 0.0;
+                false
+            } else {
+                r.zoom = 2.0;
+                r.pan_x = self.width * 0.5 - x;
+                r.pan_y = self.height * 0.5 - y;
+                true
+            }
+        } else {
+            false
+        };
+        if zoom_in {
+            self.clamp_reader_pan();
         }
     }
 
@@ -3907,12 +4594,7 @@ impl AppState {
         }
         match kind {
             PROMPT_ADD_REPO => {
-                let name = trimmed
-                    .split('/')
-                    .rev()
-                    .find(|s| !s.is_empty() && !s.ends_with(".json") && !s.ends_with(".pb"))
-                    .unwrap_or("Repo")
-                    .to_string();
+                let name = repo_label(&trimmed);
                 let _ = db.add_repo(&trimmed, &name);
                 self.repos = db.list_repos().unwrap_or_default();
                 self.cmds.push(AppCmd::FetchRepoIndex { repo_url: trimmed });
@@ -4311,7 +4993,29 @@ fn parse_leading_number(s: &str) -> Option<f32> {
     tok.parse::<f32>().ok().filter(|v| v.is_finite())
 }
 
-fn chapter_dedup_key(ch: &ChapterItem) -> Option<i64> {
+/// A readable name for an extension repo: "owner/project" for GitHub, otherwise the site name.
+pub fn repo_label(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let host = parts.next().unwrap_or("").to_string();
+    if host == "github.com" || host == "raw.githubusercontent.com" {
+        if let (Some(owner), Some(project)) = (parts.next(), parts.next()) {
+            return format!("{owner}/{project}");
+        }
+    }
+    if host.is_empty() { url.to_string() } else { host }
+}
+
+/// The folder a repo's index lives in, so ".../repo" and ".../repo/index.pb" match.
+fn repo_base(url: &str) -> &str {
+    let u = url.trim().trim_end_matches('/');
+    match u.rsplit_once('/') {
+        Some((base, last)) if last.ends_with(".pb") || last.ends_with(".json") => base,
+        _ => u,
+    }
+}
+
+pub(crate) fn chapter_dedup_key(ch: &ChapterItem) -> Option<i64> {
     if ch.chapter_number >= 0.0 && ch.chapter_number.is_finite() {
         return Some((ch.chapter_number * 100.0).round() as i64);
     }
@@ -4378,3 +5082,7 @@ pub fn deduplicate_chapters(chapters: &[ChapterItem]) -> Vec<ChapterItem> {
     }
     out
 }
+
+#[cfg(test)]
+#[path = "ui_fix_tests.rs"]
+mod fix_tests;

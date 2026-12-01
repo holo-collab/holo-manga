@@ -82,6 +82,18 @@ class MainActivity : Activity() {
     private val ioPool = Executors.newFixedThreadPool(4)
     private val pagePool = Executors.newFixedThreadPool(4)
     private val updatePool = Executors.newFixedThreadPool(6)
+    /**
+     * Covers newest-first: a fast scroll queues a cover for every row it passes,
+     * and the ones on screen now are the last asked for. Oldest-first made them
+     * wait behind everything already scrolled past.
+     */
+    private val coverPool = java.util.concurrent.ThreadPoolExecutor(
+        4, 4, 30L, java.util.concurrent.TimeUnit.SECONDS,
+        object : java.util.concurrent.LinkedBlockingDeque<Runnable>() {
+            override fun offer(e: Runnable): Boolean = offerFirst(e)
+        },
+    )
+    private lateinit var libraryNotifier: LibraryUpdateNotifier
     private val searchPool = Executors.newFixedThreadPool(6)
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
@@ -100,6 +112,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        libraryNotifier = LibraryUpdateNotifier(this)
         extHost = ExtensionHost(applicationContext)
         val density = resources.displayMetrics.density
 
@@ -305,6 +318,7 @@ class MainActivity : Activity() {
         ioPool.shutdownNow()
         pagePool.shutdownNow()
         updatePool.shutdownNow()
+        updateLanes.values.forEach { it.shutdownNow() }
         searchPool.shutdownNow()
         downloadPool.shutdownNow()
         super.onDestroy()
@@ -387,8 +401,21 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onFetchChapters(sourceId: Long, mangaUrl: String) {
-        updatePool.execute {
+    // Library updates: one line per site, so a slow site never holds up a fast one.
+    // ExtensionHost still caps each site at UPDATES_PER_SOURCE requests at a time.
+    private val updateLanes = java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ThreadPoolExecutor>()
+
+    private fun updateLane(sourceId: Long) = updateLanes.computeIfAbsent(sourceId) {
+        java.util.concurrent.ThreadPoolExecutor(
+            ExtensionHost.UPDATES_PER_SOURCE, ExtensionHost.UPDATES_PER_SOURCE,
+            30L, java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue(),
+        ).apply { allowCoreThreadTimeOut(true) }
+    }
+
+    fun onFetchChapters(sourceId: Long, mangaUrl: String, background: Boolean) {
+        // A manga the user opened skips the update queue (the site cap still applies).
+        (if (background) updateLane(sourceId) else updatePool).execute {
             val (json, err) = extHost.fetchChapters(sourceId, mangaUrl)
             nativeChaptersLoaded(sourceId, mangaUrl, json, err)
         }
@@ -403,20 +430,38 @@ class MainActivity : Activity() {
 
     fun onFetchPageImage(sourceId: Long, pageKey: String, pageIndex: Int, pageUrl: String, imageUrl: String) {
         pagePool.execute {
-            val img = extHost.fetchPageImageRgba(sourceId, pageIndex, pageUrl, imageUrl)
+            var error = ""
+            val img = extHost.fetchPageImageRgba(
+                sourceId, pageIndex, pageUrl, imageUrl,
+                onProgress = { pct -> nativePageProgress(pageKey, pageIndex, pct) },
+                onError = { msg -> error = msg },
+            )
             if (img != null) {
                 nativePageImageLoaded(pageKey, pageIndex, img.first, img.second, img.third)
+            } else {
+                nativePageFailed(pageKey, pageIndex, error.ifEmpty { "Couldn't load this page" })
             }
         }
     }
 
     fun onFetchCoverImage(sourceId: Long, coverKey: String, url: String) {
-        ioPool.execute {
+        coverPool.execute {
             val img = extHost.fetchCoverRgba(sourceId, url)
             if (img != null) {
                 nativeCoverLoaded(coverKey, img.first, img.second, img.third)
+            } else {
+                // Tell the app, so it can try again later instead of waiting forever.
+                nativeCoverLoaded(coverKey, 0, 0, ByteArray(0))
             }
         }
+    }
+
+    fun onLibraryUpdateProgress(done: Int, total: Int, title: String) {
+        main.post { libraryNotifier.progress(done, total, title) }
+    }
+
+    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String) {
+        main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles) }
     }
 
     fun onFetchRepoIndex(repoUrl: String) {
@@ -1314,6 +1359,8 @@ class MainActivity : Activity() {
     private external fun nativePageListLoaded(sourceId: Long, chapterUrl: String, pagesJson: String, error: String)
     private external fun nativePageImageLoaded(pageKey: String, pageIndex: Int, w: Int, h: Int, rgba: ByteArray)
     private external fun nativeCoverLoaded(coverKey: String, w: Int, h: Int, rgba: ByteArray)
+    private external fun nativePageProgress(pageKey: String, pageIndex: Int, percent: Int)
+    private external fun nativePageFailed(pageKey: String, pageIndex: Int, error: String)
     private external fun nativeRepoIndexLoaded(json: String, error: String)
     private external fun nativePromptResult(kind: Int, text: String)
     private external fun nativeInlineSearchChanged(text: String)

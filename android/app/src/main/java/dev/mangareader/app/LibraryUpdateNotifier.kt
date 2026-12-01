@@ -1,0 +1,120 @@
+package dev.mangareader.app
+
+import android.Manifest
+import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.SystemClock
+
+/**
+ * The library update notification: a progress bar while the library is being
+ * checked ("Checking 12 of 80"), then a summary ("5 new chapters").
+ */
+class LibraryUpdateNotifier(private val activity: Activity) {
+    private val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private var lastPost = 0L
+    private var asked = false
+
+    init {
+        // A new process has no update running: drop a progress bar left behind
+        // if the app was closed in the middle of one.
+        nm.cancel(ID_PROGRESS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(CH_PROGRESS, "Library update progress", NotificationManager.IMPORTANCE_LOW).apply {
+                    setShowBadge(false)
+                },
+            )
+            nm.createNotificationChannel(
+                NotificationChannel(CH_DONE, "New chapters", NotificationManager.IMPORTANCE_DEFAULT),
+            )
+        }
+    }
+
+    /** Android 13+ needs permission to post; ask once, the first time an update starts. */
+    private fun ensurePermission() {
+        if (Build.VERSION.SDK_INT < 33 || asked) return
+        asked = true
+        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
+        }
+    }
+
+    private fun builder(channel: String): Notification.Builder {
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(activity, channel)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(activity)
+        }
+        val open = PendingIntent.getActivity(
+            activity,
+            0,
+            Intent(activity, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return b.setSmallIcon(R.drawable.ic_stat_sync).setContentIntent(open).setColor(0xFF33B5E5.toInt())
+    }
+
+    fun progress(done: Int, total: Int, title: String) {
+        if (done == 0) ensurePermission()
+        // Android drops updates posted too often; a few a second is plenty.
+        val now = SystemClock.elapsedRealtime()
+        if (done != 0 && done != total && now - lastPost < 400) return
+        lastPost = now
+        val n = builder(CH_PROGRESS)
+            .setContentTitle("Checking for new chapters ($done of $total)")
+            .setContentText(title)
+            .setProgress(total.coerceAtLeast(1), done, false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build()
+        post(ID_PROGRESS, n)
+    }
+
+    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String) {
+        nm.cancel(ID_PROGRESS)
+        if (newChapters == 0 && failed == 0) return
+        val head = when {
+            newChapters == 0 -> "No new chapters"
+            newChapters == 1 -> "1 new chapter"
+            else -> "$newChapters new chapters" + if (updatedManga > 1) " in $updatedManga manga" else ""
+        }
+        val names = titles.split('\n').filter { it.isNotBlank() }
+        var text = names.take(5).joinToString(", ") + if (names.size > 5) " and ${names.size - 5} more" else ""
+        if (failed > 0) {
+            val f = if (failed == 1) "1 manga couldn't be checked" else "$failed manga couldn't be checked"
+            text = if (text.isEmpty()) f else "$text\n$f"
+        }
+        val n = builder(CH_DONE)
+            .setContentTitle(head)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .build()
+        post(ID_DONE, n)
+    }
+
+    private fun post(id: Int, n: Notification) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching { nm.notify(id, n) }
+    }
+
+    companion object {
+        private const val CH_PROGRESS = "library_update_progress"
+        private const val CH_DONE = "library_update_done"
+        private const val ID_PROGRESS = 4101
+        private const val ID_DONE = 4102
+        const val REQ_NOTIFY = 4103
+    }
+}

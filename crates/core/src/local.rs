@@ -179,6 +179,25 @@ pub fn list_local_pages(chapter_path: &Path) -> Vec<PageInfo> {
 }
 
 /// Read raw image bytes for a local `file://` or `cbz://path#entry` page, then decode to RGBA8.
+/// The size a page is decoded at. Ordinary pages fit in 2400 x 2400. Long
+/// webtoon strips (over twice as tall as wide) keep their width, up to 1440,
+/// because fitting their height into 2400 left them a few hundred pixels wide
+/// and blurry; the whole picture stays under 16 million pixels (64 MB).
+pub fn fit_page(w: u32, h: u32) -> (u32, u32) {
+    if w == 0 || h == 0 {
+        return (w, h);
+    }
+    let (wf, hf) = (w as f64, h as f64);
+    if hf > 2.0 * wf {
+        // rounded down, so the pixel limit holds
+        let scale = (1440.0 / wf).min((16_000_000.0 / (wf * hf)).sqrt()).min(1.0);
+        return (((wf * scale) as u32).max(1), ((hf * scale) as u32).max(1));
+    }
+    let scale = (2400.0 / wf.max(hf)).min(1.0);
+    (((wf * scale).round() as u32).max(1), ((hf * scale).round() as u32).max(1))
+}
+
+/// Decodes a page; `max_dim > 0` sizes it with [`fit_page`], 0 keeps it as is.
 pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>), String> {
     let bytes = if let Some(rest) = uri.strip_prefix("cbz://") {
         let (zip_path, inner) = rest.split_once('#').ok_or("invalid cbz uri")?;
@@ -193,8 +212,17 @@ pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>)
         std::fs::read(p).map_err(|e| e.to_string())?
     };
     let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
-    let img = if max_dim > 0 && (img.width() > max_dim || img.height() > max_dim) {
-        img.resize(max_dim, max_dim, image::imageops::FilterType::Triangle)
+    let (tw, th) = if max_dim == 0 {
+        (img.width(), img.height())
+    } else if max_dim < 2400 {
+        // small sizes (covers): plain fit in a square
+        let s = (max_dim as f64 / img.width().max(img.height()) as f64).min(1.0);
+        ((img.width() as f64 * s).round() as u32, (img.height() as f64 * s).round() as u32)
+    } else {
+        fit_page(img.width(), img.height())
+    };
+    let img = if (tw, th) != (img.width(), img.height()) {
+        img.resize_exact(tw.max(1), th.max(1), image::imageops::FilterType::Triangle)
     } else {
         img
     };
@@ -206,6 +234,23 @@ pub fn decode_local_image(uri: &str, max_dim: u32) -> Result<(u32, u32, Vec<u8>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normal_pages_fit_in_2400() {
+        assert_eq!(fit_page(1000, 1450), (1000, 1450));
+        assert_eq!(fit_page(3000, 4350), (1655, 2400));
+        assert_eq!(fit_page(4800, 2400), (2400, 1200), "a wide spread");
+    }
+
+    #[test]
+    fn webtoon_strips_keep_their_width() {
+        assert_eq!(fit_page(800, 10000), (800, 10000), "a long strip is not shrunk to 2400 tall");
+        assert_eq!(fit_page(720, 20000), (720, 20000));
+        assert_eq!(fit_page(1600, 9000), (1440, 8100), "very wide strips are narrowed to 1440");
+        let (w, h) = fit_page(1200, 40000);
+        assert!(w as u64 * h as u64 <= 16_000_000, "the whole picture stays under 16 million pixels");
+        assert!(w >= 600, "still sharp: {w}");
+    }
 
     #[test]
     fn natural_sorting_orders_numbers_humanly() {

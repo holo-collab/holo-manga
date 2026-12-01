@@ -33,6 +33,7 @@ import java.util.concurrent.ConcurrentHashMap
 class ExtensionHost(private val context: Context) {
     companion object {
         private const val TAG = "HoloMangaExt"
+        const val UPDATES_PER_SOURCE = 1
         private const val EXTENSION_FEATURE = "tachiyomi.extension"
         private const val META_CLASS = "tachiyomi.extension.class"
         private const val META_NSFW = "tachiyomi.extension.nsfw"
@@ -222,27 +223,31 @@ class ExtensionHost(private val context: Context) {
 
     private val mangaUpdateLocks = ConcurrentHashMap<String, Any>()
     // Safe per-source rate-limit guards:
-    // - Updates: max 1 concurrent request per source + 250ms polite spacing (up to 6 different sources in parallel!)
+    // - Updates: max UPDATES_PER_SOURCE concurrent requests per source + 250ms polite spacing between starts
     // - Reader pages: max 3 concurrent image fetches per source (3x faster dual-page/preload without hitting 429s)
     private val sourceUpdatePermits = ConcurrentHashMap<Long, java.util.concurrent.Semaphore>()
     private val sourceLastUpdateMs = ConcurrentHashMap<Long, Long>()
+    private val sourceSpacingLocks = ConcurrentHashMap<Long, Any>()
     private val sourcePagePermits = ConcurrentHashMap<Long, java.util.concurrent.Semaphore>()
 
     private fun mangaLock(sourceId: Long, mangaUrl: String): Any =
         mangaUpdateLocks.computeIfAbsent("$sourceId:$mangaUrl") { Any() }
 
     private inline fun <T> withSourceUpdatePermit(sourceId: Long, block: () -> T): T {
-        val sem = sourceUpdatePermits.computeIfAbsent(sourceId) { java.util.concurrent.Semaphore(1, true) }
+        val sem = sourceUpdatePermits.computeIfAbsent(sourceId) { java.util.concurrent.Semaphore(UPDATES_PER_SOURCE, true) }
         sem.acquire()
         try {
-            val prev = sourceLastUpdateMs[sourceId] ?: 0L
-            val waitMs = 250L - (System.currentTimeMillis() - prev)
-            if (waitMs > 0L) {
-                try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
+            // At least 250 ms between the starts of two requests to the same site.
+            synchronized(sourceSpacingLocks.computeIfAbsent(sourceId) { Any() }) {
+                val prev = sourceLastUpdateMs[sourceId] ?: 0L
+                val waitMs = 250L - (System.currentTimeMillis() - prev)
+                if (waitMs > 0L) {
+                    try { Thread.sleep(waitMs) } catch (_: InterruptedException) {}
+                }
+                sourceLastUpdateMs[sourceId] = System.currentTimeMillis()
             }
             return block()
         } finally {
-            sourceLastUpdateMs[sourceId] = System.currentTimeMillis()
             sem.release()
         }
     }
@@ -336,7 +341,8 @@ class ExtensionHost(private val context: Context) {
         pageIndex: Int,
         pageUrl: String,
         imageUrl: String,
-        maxDim: Int = 2400,
+        onProgress: ((Int) -> Unit)? = null,
+        onError: ((String) -> Unit)? = null,
     ): Triple<Int, Int, ByteArray>? {
         val loaded = resolveSource(sourceId)
         val http = loaded?.source as? HttpSource
@@ -349,19 +355,23 @@ class ExtensionHost(private val context: Context) {
                 val finalUrl = p.imageUrl ?: return@withSourcePagePermit null
                 val bytes = if (http != null) {
                     kotlinx.coroutines.runBlocking { http.getImage(p) }.use { resp ->
-                        if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                        resp.body.bytes()
+                        if (!resp.isSuccessful) throw RuntimeException("The site answered HTTP ${resp.code}")
+                        readWithProgress(resp.body, onProgress)
                     }
                 } else {
                     val req = Request.Builder().url(finalUrl).build()
                     network.client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                        resp.body.bytes()
+                        if (!resp.isSuccessful) throw RuntimeException("The site answered HTTP ${resp.code}")
+                        readWithProgress(resp.body, onProgress)
                     }
                 }
-                decodeBytesToRgba(bytes, maxDim)
+                decodePageToRgba(bytes) ?: run {
+                    onError?.invoke("The image couldn't be decoded")
+                    null
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "fetchPageImageRgba($sourceId, #$pageIndex) failed: ${t.message}")
+                onError?.invoke(t.message?.take(120) ?: t.javaClass.simpleName)
                 null
             }
         }
@@ -476,6 +486,30 @@ class ExtensionHost(private val context: Context) {
 
     fun clearCoverCache() {
         coverCacheDir().listFiles()?.forEach { it.delete() }
+    }
+
+    /** Reads a response body, reporting whole-percent progress when the size is known. */
+    private fun readWithProgress(body: okhttp3.ResponseBody, onProgress: ((Int) -> Unit)?): ByteArray {
+        val total = body.contentLength()
+        if (onProgress == null || total <= 0) return body.bytes()
+        val out = java.io.ByteArrayOutputStream(total.toInt().coerceAtMost(64 shl 20))
+        val buf = ByteArray(64 * 1024)
+        var read = 0L
+        var lastPct = -1
+        body.byteStream().use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+                read += n
+                val pct = (read * 100 / total).toInt().coerceIn(0, 100)
+                if (pct >= lastPct + 5) {
+                    lastPct = pct
+                    onProgress(pct)
+                }
+            }
+        }
+        return out.toByteArray()
     }
 
     fun fetchCoverRgba(sourceId: Long, coverUrl: String): Triple<Int, Int, ByteArray>? {
@@ -746,6 +780,54 @@ class ExtensionHost(private val context: Context) {
             Log.e(TAG, "installPrivateExtension($pkgName) failed", t)
             Pair(false, friendlyError(t))
         }
+    }
+
+    /**
+     * Decodes a reader page at the size `fit_page` in manga-core picks: ordinary
+     * pages fit in 2400 x 2400; long webtoon strips keep their width (up to 1440,
+     * under 16 million pixels). Fitting a strip's height into 2400 left it a few
+     * hundred pixels wide and blurry on screen.
+     */
+    private fun decodePageToRgba(bytes: ByteArray): Triple<Int, Int, ByteArray>? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return null
+        val (tw, th) = fitPage(rawW, rawH)
+        // Decode at the smallest power-of-two step still at least the target size, then scale exactly.
+        var sample = 1
+        while (rawW / (sample * 2) >= tw && rawH / (sample * 2) >= th) sample *= 2
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        if (bmp.config != Bitmap.Config.ARGB_8888) {
+            bmp = bmp.copy(Bitmap.Config.ARGB_8888, false).also { bmp.recycle() }
+        }
+        if (bmp.width != tw || bmp.height != th) {
+            val scaled = Bitmap.createScaledBitmap(bmp, tw, th, true)
+            if (scaled !== bmp) bmp.recycle()
+            bmp = scaled
+        }
+        val buf = ByteBuffer.allocate(bmp.width * bmp.height * 4)
+        bmp.copyPixelsToBuffer(buf)
+        val out = Triple(bmp.width, bmp.height, buf.array())
+        bmp.recycle()
+        return out
+    }
+
+    /** Same rule as `fit_page` in crates/core/src/local.rs; keep the two in step. */
+    private fun fitPage(w: Int, h: Int): Pair<Int, Int> {
+        val wf = w.toDouble()
+        val hf = h.toDouble()
+        if (hf > 2.0 * wf) {
+            val scale = minOf(1440.0 / wf, Math.sqrt(16_000_000.0 / (wf * hf)), 1.0)
+            return Pair((wf * scale).toInt().coerceAtLeast(1), (hf * scale).toInt().coerceAtLeast(1))
+        }
+        val scale = minOf(2400.0 / maxOf(wf, hf), 1.0)
+        return Pair(Math.round(wf * scale).toInt().coerceAtLeast(1), Math.round(hf * scale).toInt().coerceAtLeast(1))
     }
 
     private fun decodeBytesToRgba(bytes: ByteArray, maxDim: Int): Triple<Int, Int, ByteArray>? {

@@ -251,6 +251,82 @@ impl MangaDb {
         Ok(())
     }
 
+    /// Per library manga: (unread, total) after folding duplicate chapters together the
+    /// way the chapter list's DEDUP does. A chapter counts as read when any copy is read.
+    pub fn dedup_chapter_counts(&self) -> rusqlite::Result<HashMap<i64, (i32, i32)>> {
+        let mut out: HashMap<i64, (i32, i32)> = HashMap::new();
+        // Numbered chapters: fold in SQL so only one row per manga comes back.
+        let mut stmt = self.conn.prepare(
+            "SELECT manga_id, COUNT(*), SUM(1 - r) FROM (
+                 SELECT c.manga_id, CAST(ROUND(c.chapter_number * 100) AS INTEGER) AS k,
+                        MAX(CASE WHEN c.read != 0 THEN 1 ELSE 0 END) AS r
+                 FROM chapters c JOIN manga m ON m.id = c.manga_id
+                 WHERE m.in_library = 1 AND c.chapter_number >= 0
+                 GROUP BY c.manga_id, k)
+             GROUP BY manga_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i32>(1)?, r.get::<_, i32>(2)?)))?;
+        for row in rows {
+            let (id, total, unread) = row?;
+            out.insert(id, (unread, total));
+        }
+        // Unnumbered chapters are rare: read the number out of the name, as the chapter list does.
+        let mut stmt = self.conn.prepare(
+            "SELECT c.manga_id, c.name, c.read FROM chapters c JOIN manga m ON m.id = c.manga_id
+             WHERE m.in_library = 1 AND (c.chapter_number IS NULL OR c.chapter_number < 0)",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)? != 0)))?;
+        let mut loose: HashMap<i64, Vec<(String, bool)>> = HashMap::new();
+        for row in rows {
+            let (id, name, read) = row?;
+            loose.entry(id).or_default().push((name, read));
+        }
+        for (id, chs) in loose {
+            let mut groups: HashMap<i64, bool> = HashMap::new();
+            {
+                let mut s = self.conn.prepare_cached(
+                    "SELECT CAST(ROUND(chapter_number * 100) AS INTEGER),
+                            MAX(CASE WHEN read != 0 THEN 1 ELSE 0 END)
+                     FROM chapters WHERE manga_id = ?1 AND chapter_number >= 0 GROUP BY 1",
+                )?;
+                let rows = s.query_map(params![id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0)))?;
+                for row in rows {
+                    let (k, read) = row?;
+                    groups.insert(k, read);
+                }
+            }
+            let (mut unread, mut total) = out.get(&id).copied().unwrap_or((0, 0));
+            for (name, read) in chs {
+                let probe = ChapterItem { name, chapter_number: -1.0, ..Default::default() };
+                match crate::ui::chapter_dedup_key(&probe) {
+                    None => {
+                        total += 1;
+                        if !read {
+                            unread += 1;
+                        }
+                    }
+                    Some(k) => match groups.get_mut(&k) {
+                        Some(g) => {
+                            if read && !*g {
+                                *g = true;
+                                unread -= 1;
+                            }
+                        }
+                        None => {
+                            groups.insert(k, read);
+                            total += 1;
+                            if !read {
+                                unread += 1;
+                            }
+                        }
+                    },
+                }
+            }
+            out.insert(id, (unread, total));
+        }
+        Ok(out)
+    }
+
     pub fn list_library(&self, category_id: Option<i64>, query: &str) -> rusqlite::Result<Vec<MangaItem>> {
         self.list_library_filtered(false, category_id, query)
     }
@@ -452,6 +528,16 @@ impl MangaDb {
     }
 
     pub fn sync_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
+        // One save for the whole list: row-by-row saves cost a storage flush each on the phone.
+        let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
+        let inserted = self.sync_chapters_inner(manga_id, chapters, now_ms)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(inserted)
+    }
+
+    fn sync_chapters_inner(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
         let mut inserted = 0usize;
         for (idx, ch) in chapters.iter().enumerate() {
             let exists: Option<i64> = self
@@ -754,7 +840,11 @@ impl MangaDb {
                         "downloaded_only" => s.downloaded_only = row.1 == "1",
                         "keep_screen_on" => s.keep_screen_on = row.1 == "1",
                         "auto_dual_page" => s.auto_dual_page = row.1 == "1",
+                        "auto_webtoon" => s.auto_webtoon = row.1 == "1",
                         "dedup_chapters" => s.dedup_chapters = row.1 == "1",
+                        "update_skip_completed" => s.update_skip_completed = row.1 == "1",
+                        "update_skip_not_started" => s.update_skip_not_started = row.1 == "1",
+                        "update_skip_unread" => s.update_skip_unread = row.1 == "1",
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
                         "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
                         _ => {}
@@ -780,7 +870,11 @@ impl MangaDb {
             ("downloaded_only", if s.downloaded_only { "1" } else { "0" }.to_string()),
             ("keep_screen_on", if s.keep_screen_on { "1" } else { "0" }.to_string()),
             ("auto_dual_page", if s.auto_dual_page { "1" } else { "0" }.to_string()),
+            ("auto_webtoon", if s.auto_webtoon { "1" } else { "0" }.to_string()),
             ("dedup_chapters", if s.dedup_chapters { "1" } else { "0" }.to_string()),
+            ("update_skip_completed", if s.update_skip_completed { "1" } else { "0" }.to_string()),
+            ("update_skip_not_started", if s.update_skip_not_started { "1" } else { "0" }.to_string()),
+            ("update_skip_unread", if s.update_skip_unread { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
         ] {

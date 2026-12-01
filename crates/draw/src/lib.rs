@@ -1,5 +1,6 @@
 //! The launcher's drawing kit: everything that can be tested without a phone.
 
+pub mod tiles;
 pub mod anim;
 pub mod atlas;
 pub mod batch;
