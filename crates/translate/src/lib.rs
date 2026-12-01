@@ -16,6 +16,7 @@ pub mod page;
 pub mod prompt;
 pub mod provider;
 pub mod reader;
+pub mod render;
 pub mod sorter;
 pub mod strips;
 pub mod tracer;
