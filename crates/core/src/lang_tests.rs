@@ -1,0 +1,146 @@
+//! Languages: one list, chosen on its own page from every language the
+//! installed sources and extensions use, and kept between runs.
+
+use super::*;
+
+fn src(id: i64, name: &str, lang: &str) -> SourceInfo {
+    SourceInfo { id, name: name.into(), lang: lang.into(), ..Default::default() }
+}
+
+fn state() -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.load_from_db(&db);
+    st.sources = vec![src(1, "Eng", "en"), src(2, "Jap", "ja"), src(3, "Kor", "ko"), src(4, "Kor2", "ko"), src(5, "Multi", "all")];
+    st.repo_extensions = vec![RepoExtension { name: "Fr".into(), pkg: "x.fr".into(), lang: "fr".into(), code: 1, ..Default::default() }];
+    st.cmds.clear();
+    (db, st)
+}
+
+fn codes(st: &AppState) -> Vec<Option<String>> {
+    st.language_rows().into_iter().map(|r| r.code).collect()
+}
+
+fn tap_lang(st: &mut AppState, db: &MangaDb, code: Option<&str>) {
+    let i = st.language_rows().iter().position(|r| r.code.as_deref() == code).expect("language listed");
+    let y = st.header_bottom() + (i as f32 + 0.5) * LANG_ROW_H * st.density - st.scroll_y;
+    st.handle_tap(st.width * 0.5, y, 0, db);
+}
+
+#[test]
+fn english_is_the_first_choice() {
+    let st = AppState::new(3.0);
+    assert_eq!(st.settings.source_langs, vec!["en".to_string(), "all".to_string()]);
+    assert_eq!(st.lang_label(), "EN");
+}
+
+#[test]
+fn the_page_lists_every_language_in_use() {
+    let (_db, mut st) = state();
+    st.open_language_picker();
+    assert_eq!(st.screen, Screen::Languages);
+    let c = codes(&st);
+    assert_eq!(c[0], None, "All languages comes first");
+    for want in ["en", "ja", "ko", "all", "fr"] {
+        assert!(c.contains(&Some(want.to_string())), "{want} listed: {c:?}");
+    }
+    let ko = st.language_rows().into_iter().find(|r| r.code.as_deref() == Some("ko")).unwrap();
+    assert_eq!((ko.name.as_str(), ko.count), ("Korean", 2));
+}
+
+#[test]
+fn ticking_a_language_adds_its_sources() {
+    let (db, mut st) = state();
+    st.open_language_picker();
+    tap_lang(&mut st, &db, Some("ko"));
+    let ids: Vec<i64> = st.all_searchable_sources().iter().map(|s| s.id).collect();
+    assert!(ids.contains(&3) && ids.contains(&4) && ids.contains(&1));
+    assert!(!ids.contains(&2), "Japanese not ticked");
+    assert_eq!(st.lang_label(), "EN +1");
+    tap_lang(&mut st, &db, Some("en"));
+    assert!(!st.all_searchable_sources().iter().any(|s| s.id == 1), "English unticked");
+}
+
+#[test]
+fn all_languages_shows_every_source() {
+    let (db, mut st) = state();
+    st.open_language_picker();
+    tap_lang(&mut st, &db, None);
+    assert_eq!(st.all_searchable_sources().len(), 5);
+    assert_eq!(st.lang_label(), "ALL");
+    tap_lang(&mut st, &db, Some("ja"));
+    let ids: Vec<i64> = st.all_searchable_sources().iter().map(|s| s.id).collect();
+    assert_eq!(ids, vec![2], "picking one after All keeps just that one");
+}
+
+#[test]
+fn the_choice_is_kept() {
+    let (db, mut st) = state();
+    st.open_language_picker();
+    tap_lang(&mut st, &db, Some("ko"));
+    assert_eq!(db.load_settings().source_langs, vec!["en".to_string(), "all".to_string(), "ko".to_string()]);
+}
+
+#[test]
+fn leaving_the_page_searches_again_with_the_new_languages() {
+    let (db, mut st) = state();
+    st.start_global_search("solo".into());
+    st.open_language_picker();
+    tap_lang(&mut st, &db, Some("ko"));
+    st.cmds.clear();
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::GlobalSearch);
+    let asked: Vec<i64> =
+        st.cmds.iter().filter_map(|c| match c { AppCmd::FetchGlobalSearch { source_id, .. } => Some(*source_id), _ => None }).collect();
+    assert!(asked.contains(&3) && asked.contains(&4), "{asked:?}");
+}
+
+#[test]
+fn extensions_follow_the_same_languages() {
+    let (db, mut st) = state();
+    st.ext_lang_filter = "LANG".into();
+    assert!(st.filtered_repo_extensions().is_empty(), "French not ticked");
+    st.open_language_picker();
+    tap_lang(&mut st, &db, Some("fr"));
+    assert_eq!(st.filtered_repo_extensions().len(), 1);
+}
+
+#[test]
+fn a_tap_on_a_gliding_list_only_stops_it() {
+    let (db, mut st) = state();
+    st.open_language_picker();
+    let before = st.settings.source_langs.clone();
+    st.fling_vel = 4000.0;
+    let y = st.header_bottom() + 2.5 * LANG_ROW_H * st.density;
+    st.on_touch(0, 500.0, y, 0, &db);
+    st.on_touch(2, 500.0, y, 40, &db);
+    assert_eq!(st.settings.source_langs, before, "nothing ticked");
+    assert_eq!(st.fling_vel, 0.0, "the list stopped");
+    st.on_touch(0, 500.0, y, 400, &db);
+    st.on_touch(2, 500.0, y, 440, &db);
+    assert_ne!(st.settings.source_langs, before, "a tap on a still list ticks");
+}
+
+#[test]
+fn names_sort_without_regard_to_capitals() {
+    let (_db, mut st) = state();
+    st.sources.push(src(8, "Cv", "cv"));
+    st.sources.push(src(9, "Ca", "ca"));
+    let names: Vec<String> = st.language_rows().into_iter().map(|r| r.name).collect();
+    let cat = names.iter().position(|n| n == "Catalan").unwrap();
+    let cv = names.iter().position(|n| n == "Chuvash").unwrap();
+    assert!(cat < cv, "{names:?}");
+}
+
+#[test]
+fn a_language_can_be_found_by_typing() {
+    let (_db, mut st) = state();
+    st.open_language_picker();
+    st.on_inline_search_changed("kor".into());
+    let names: Vec<String> = st.language_rows().into_iter().map(|r| r.name).collect();
+    assert_eq!(names, vec!["Korean".to_string()]);
+    st.on_inline_search_changed("FR".into());
+    assert_eq!(st.language_rows()[0].name, "French", "the code works too");
+}

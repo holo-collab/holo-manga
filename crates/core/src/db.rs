@@ -846,6 +846,9 @@ impl MangaDb {
                     match row.0.as_str() {
                         "default_reader_mode" => s.default_reader_mode = ReaderMode::from_str(&row.1),
                         "show_nsfw_sources" => s.show_nsfw_sources = row.1 == "1",
+                        "source_langs" => {
+                            s.source_langs = row.1.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+                        }
                         "local_dir" => s.local_dir = row.1,
                         "library_columns" => {
                             if let Ok(n) = row.1.parse::<u32>() {
@@ -903,6 +906,7 @@ impl MangaDb {
         for (k, v) in [
             ("default_reader_mode", s.default_reader_mode.as_str().to_string()),
             ("show_nsfw_sources", if s.show_nsfw_sources { "1" } else { "0" }.to_string()),
+            ("source_langs", s.source_langs.join(",")),
             ("local_dir", s.local_dir.clone()),
             ("library_columns", s.library_columns.to_string()),
             ("library_sort", s.library_sort.as_str().to_string()),

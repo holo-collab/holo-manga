@@ -103,6 +103,19 @@ pub fn draw_app(
                 Rgba::hex(BAR),
             );
         }
+        Screen::BulkMigrate => {
+            draw_bulk_migrate(gl, r, batch, st);
+            let title = match st.bulk.as_ref() {
+                Some(b) if b.searching() => format!("{} of {} matched · searching", b.found(), b.items.len()),
+                Some(b) => format!("{} of {} matched", b.found(), b.items.len()),
+                None => "Migrate".into(),
+            };
+            draw_sub_header(gl, r, batch, st, &title, &[]);
+        }
+        Screen::Languages => {
+            draw_languages(gl, r, batch, st);
+            draw_sub_header_with_search(gl, r, batch, st, "Languages", false, true);
+        }
         Screen::SourceFilters => {
             draw_source_filters(gl, r, batch, st);
             let title = st.active_source.as_ref().map(|s| format!("Filters · {}", s.name)).unwrap_or_else(|| "Filters".into());
@@ -490,7 +503,7 @@ fn draw_main_header(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st:
             BrowseSubTab::Sources => {
                 let scol = if st.source_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
                 draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
-                let lbl = format!("LANG: {}", st.source_lang_filter);
+                let lbl = format!("LANG: {}", st.lang_label());
                 batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 14.0 * d, 72.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
                 let lw = r.measure(&lbl, 11.0 * d, 68.0 * d, Weight::Bold);
                 r.text(gl, batch, &lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, st.top_ins + 31.0 * d, 11.0 * d, 68.0 * d, Rgba::hex(HOLO), Weight::Bold);
@@ -596,7 +609,7 @@ fn draw_search_header_with_lang(
     draw_back_arrow(batch, 24.0 * d, icy, d, Rgba::hex(HOLO));
     r.text(gl, batch, title, 52.0 * d, ty, 16.0 * d, (st.width - 196.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
 
-    let lbl = format!("LANG: {}", st.source_lang_filter);
+    let lbl = format!("LANG: {}", st.lang_label());
     let px = st.width - 134.0 * d;
     batch.rect(Rect::new(px, st.top_ins + 14.0 * d, 72.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
     let lw = r.measure(&lbl, 11.0 * d, 68.0 * d, Weight::Bold);
@@ -1041,7 +1054,7 @@ fn draw_main_content(
                         let row_h = 64.0 * d;
                         st.max_scroll = (y_off + sec_h + visible.len() as f32 * row_h - sub_view_h).max(0.0);
                         let sec_y = content_top + y_off - st.scroll_y;
-                        let sec_lbl = format!("{} SOURCES ({})", st.source_lang_filter, visible.len());
+                        let sec_lbl = format!("{} SOURCES ({})", st.lang_label(), visible.len());
                         r.text(gl, batch, &sec_lbl, cx + 16.0 * d, sec_y + 21.0 * d, 11.0 * d, cw - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
 
                         for (i, src) in visible.iter().enumerate() {
@@ -1920,13 +1933,26 @@ fn draw_migrate_source(
 ) {
     let d = st.density;
     let hb = st.header_bottom();
-    let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let items = st.migrate_source_mangas();
+    let picked = st.migrate_selected.len();
+    let bar_top = if picked > 0 { st.bulk_bar_top() } else { st.height - st.bot_ins };
+    let view_h = (bar_top - hb).max(1.0);
     let row_h = 68.0 * d;
-    st.max_scroll = (items.len() as f32 * row_h - view_h).max(0.0);
+    let all_h = manga_core::ui::MIGRATE_ALL_ROW_H * d;
+    st.max_scroll = (all_h + items.len() as f32 * row_h - view_h).max(0.0);
+
+    // "Select all"
+    let y = hb - st.scroll_y;
+    if y + all_h >= hb {
+        let all = !items.is_empty() && items.iter().all(|m| st.migrate_selected.contains(&m.id));
+        draw_filter_box(batch, st.width - 57.0 * d, y + all_h * 0.5, d, all as i32);
+        let lbl = if picked > 0 { format!("{picked} of {} ticked", items.len()) } else { format!("Select all ({})", items.len()) };
+        r.text(gl, batch, &lbl, 16.0 * d, y + all_h * 0.5 + 5.0 * d, 13.5 * d, st.width - 120.0 * d, Rgba::hex(HOLO), Weight::Bold);
+        r.text(gl, batch, "Tick manga to migrate many at once", 16.0 * d, y + all_h - 6.0 * d, 10.5 * d, st.width - 120.0 * d, Rgba::hex(DIM), Weight::Regular);
+    }
     for (i, item) in items.iter().enumerate() {
-        let y = hb + i as f32 * row_h - st.scroll_y;
-        if y + row_h < hb || y > st.height {
+        let y = hb + all_h + i as f32 * row_h - st.scroll_y;
+        if y + row_h < hb || y > bar_top {
             continue;
         }
         batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(CARD), 0.0);
@@ -1945,8 +1971,72 @@ fn draw_migrate_source(
             format!("{} chapters  ·  {} unread", item.total_chapters, item.unread_count)
         };
         r.text(gl, batch, &sub, 62.0 * d, y + 50.0 * d, 11.5 * d, st.width - 140.0 * d, Rgba::hex(SUB), Weight::Regular);
-        batch.rect(Rect::new(st.width - 82.0 * d, y + 19.0 * d, 68.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
-        r.text(gl, batch, "MIGRATE", st.width - 75.0 * d, y + 37.0 * d, 10.5 * d, 60.0 * d, Rgba::hex(HOLO), Weight::Bold);
+        let ticked = st.migrate_selected.contains(&item.id);
+        draw_filter_box(batch, st.width - 57.0 * d, y + row_h * 0.5, d, ticked as i32);
+    }
+    if picked > 0 {
+        batch.rect(Rect::new(0.0, bar_top, st.width, st.height - bar_top), Rgba::hex(BAR), 0.0);
+        let b = Rect::new(16.0 * d, bar_top + 10.0 * d, st.width - 32.0 * d, 44.0 * d);
+        batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+        let lbl = format!("MIGRATE {picked} MANGA");
+        let lw = r.measure(&lbl, 14.0 * d, b.w, Weight::Bold);
+        r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + 28.0 * d, 14.0 * d, b.w, Rgba::hex(BAR), Weight::Bold);
+    }
+}
+
+fn draw_bulk_migrate(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use manga_core::ui::{BulkState, BULK_ROW_H};
+    let d = st.density;
+    let hb = st.header_bottom();
+    let bar_top = st.bulk_bar_top();
+    let view_h = (bar_top - hb).max(1.0);
+    let Some(bulk) = st.bulk.clone() else { return };
+    let row_h = BULK_ROW_H * d;
+    st.max_scroll = (bulk.items.len() as f32 * row_h - view_h).max(0.0);
+    let half = (st.width - 72.0 * d) * 0.5;
+    for (i, it) in bulk.items.iter().enumerate() {
+        let y = hb + i as f32 * row_h - st.scroll_y;
+        if y + row_h < hb || y > bar_top {
+            continue;
+        }
+        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(CARD), 0.0);
+        let cy = y + row_h * 0.5;
+        let can_tick = matches!(it.state, BulkState::Found { .. } | BulkState::Searching | BulkState::Waiting);
+        if can_tick {
+            draw_filter_box(batch, 18.0 * d, cy, d, it.include as i32);
+        }
+        // Old title on the left, what it becomes on the right.
+        let lx = 50.0 * d;
+        r.text(gl, batch, &it.old.title, lx, cy - 4.0 * d, 14.0 * d, half - 8.0 * d, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, &st.migrate_source_name, lx, cy + 16.0 * d, 11.0 * d, half - 8.0 * d, Rgba::hex(SUB), Weight::Regular);
+        draw_chevron_right(batch, lx + half + 4.0 * d, cy, d, Rgba::hex(SUB));
+        let rx = lx + half + 20.0 * d;
+        let rw = st.width - rx - 12.0 * d;
+        let (top, bottom, col) = match &it.state {
+            BulkState::Waiting => ("Waiting".to_string(), String::new(), DIM),
+            BulkState::Searching => ("Searching...".to_string(), String::new(), SUB),
+            BulkState::Found { new, source } => (new.title.clone(), source.clone(), WHITE),
+            BulkState::NotFound => ("No match".to_string(), "Tap to search by hand".to_string(), 0xE57373),
+            BulkState::Migrating => ("Moving...".to_string(), String::new(), HOLO),
+            BulkState::Done => ("Moved".to_string(), it.target.as_ref().map(|t| t.title.clone()).unwrap_or_default(), GREEN),
+            BulkState::Failed(e) => ("Failed".to_string(), e.clone(), 0xE57373),
+        };
+        r.text(gl, batch, &top, rx, cy - 4.0 * d, 14.0 * d, rw, Rgba::hex(col), Weight::Bold);
+        if !bottom.is_empty() {
+            r.text(gl, batch, &bottom, rx, cy + 16.0 * d, 11.0 * d, rw, Rgba::hex(SUB), Weight::Regular);
+        }
+    }
+
+    // Copy | Migrate
+    batch.rect(Rect::new(0.0, bar_top, st.width, st.height - bar_top), Rgba::hex(BAR), 0.0);
+    batch.rect(Rect::new(0.0, bar_top, st.width, d), Rgba::hex(DIV), 0.0);
+    let w = st.width * 0.5 - 24.0 * d;
+    let by = bar_top + 10.0 * d;
+    batch.outline(Rect::new(16.0 * d, by, w, 44.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
+    batch.rect(Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), Rgba::hex(HOLO), 4.0 * d);
+    for (label, x0, col) in [("COPY", 16.0 * d, HOLO), ("MIGRATE", st.width * 0.5 + 8.0 * d, BAR)] {
+        let lw = r.measure(label, 13.5 * d, w, Weight::Bold);
+        r.text(gl, batch, label, x0 + (w - lw) * 0.5, by + 27.0 * d, 13.5 * d, w, Rgba::hex(col), Weight::Bold);
     }
 }
 
@@ -1975,7 +2065,7 @@ fn draw_grouped_search(
         }
         match row {
             SearchRow::Chips => {
-                let lbl = format!("LANG: {}", st.source_lang_filter);
+                let lbl = format!("LANG: {}", st.lang_label());
                 let chip = Rect::new(16.0 * d, y + 8.0 * d, 88.0 * d, 28.0 * d);
                 batch.rect(chip, Rgba::hex(HOLO).with_alpha(0.18), 14.0 * d);
                 let lw = r.measure(&lbl, 11.5 * d, 84.0 * d, Weight::Bold);
@@ -2020,7 +2110,7 @@ fn draw_grouped_search(
             SearchRow::Line(i) => {
                 let Some(g) = groups.get(i) else { continue };
                 let (status, col) = if g.loading {
-                    ("Searching…".to_string(), Rgba::hex(SUB))
+                    ("Searching...".to_string(), Rgba::hex(SUB))
                 } else if let Some(e) = &g.error {
                     (format!("Failed: {e}"), Rgba::hex(0xE57373))
                 } else {
@@ -2425,7 +2515,7 @@ fn draw_extensions_body(
         y += 48.0 * d;
     }
 
-    // Filter chip bar: NEED | EN | ALL | JA | ID | INST
+    // Filter chip bar: NEED | languages | ALL | INSTALLED
     y += 8.0 * d;
     let missing = st.missing_extensions();
     let chip_w = (cw - 32.0 * d) / EXT_LANG_CHIPS.len() as f32;
@@ -2445,7 +2535,12 @@ fn draw_extensions_body(
         if active {
             batch.rect(Rect::new(chip_x + 2.0 * d, y + 28.0 * d, chip_w - 4.0 * d, 2.0 * d), Rgba::hex(accent), 0.0);
         }
-        let lbl = if is_need { format!("NEED {}", missing.len()) } else { (*chip).to_string() };
+        let lbl = match *chip {
+            "NEED" if is_need => format!("NEED {}", missing.len()),
+            "LANG" => format!("LANG: {}", st.lang_label()),
+            "INST" => "INSTALLED".to_string(),
+            other => other.to_string(),
+        };
         let lbl_w = r.measure(&lbl, 10.5 * d, chip_w - 6.0 * d, Weight::Bold);
         let col = if active || is_need { Rgba::hex(accent) } else { Rgba::hex(SUB) };
         r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 20.0 * d, 10.5 * d, chip_w - 6.0 * d, col, Weight::Bold);
@@ -2538,6 +2633,38 @@ fn draw_extensions_body(
 }
 
 /// Why titles failed in the last library update: a reason, then its titles.
+fn draw_languages(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let row_h = manga_core::ui::LANG_ROW_H * d;
+    let rows = st.language_rows();
+    st.max_scroll = (rows.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
+    for (i, row) in rows.iter().enumerate() {
+        let y = hb + i as f32 * row_h - st.scroll_y;
+        if y + row_h < hb || y > st.height {
+            continue;
+        }
+        let cy = y + row_h * 0.5;
+        if row.selected {
+            batch.rect(Rect::new(16.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(HOLO), 3.0 * d);
+            batch.stroke(20.0 * d, cy, 23.5 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
+            batch.stroke(23.5 * d, cy + 4.0 * d, 30.0 * d, cy - 4.5 * d, 2.2 * d, Rgba::hex(BAR));
+        } else {
+            batch.outline(Rect::new(16.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(SUB), 3.0 * d, 1.8 * d);
+        }
+        let weight = if row.code.is_none() { Weight::Bold } else { Weight::Regular };
+        r.text(gl, batch, &row.name, 50.0 * d, cy + 5.5 * d, 15.0 * d, st.width - 150.0 * d, Rgba::hex(WHITE), weight);
+        let meta = match &row.code {
+            Some(c) => format!("{}  ·  {}", c.to_ascii_uppercase(), row.count),
+            None => String::new(),
+        };
+        let mw = r.measure(&meta, 12.0 * d, 120.0 * d, Weight::Regular);
+        r.text(gl, batch, &meta, st.width - 16.0 * d - mw, cy + 5.0 * d, 12.0 * d, 120.0 * d, Rgba::hex(SUB), Weight::Regular);
+        batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(DIV), 0.0);
+    }
+}
+
 fn draw_update_errors(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
@@ -2717,7 +2844,7 @@ fn draw_settings_sub(
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action(">")),
             ("Show 18+ / NSFW sources", "Include NSFW extensions and sources".into(), RowKind::Toggle(st.settings.show_nsfw_sources)),
-            ("Default source language", format!("Currently filtering: {}", st.source_lang_filter), RowKind::Value(st.source_lang_filter.clone())),
+            ("Languages", "Which languages of sources and extensions to show".into(), RowKind::Value(st.lang_label())),
             ("Reload Mihon extensions", format!("{} sources currently loaded", st.sources.len()), RowKind::Action("RELOAD")),
         ],
         SettingsSection::DataStorage => vec![

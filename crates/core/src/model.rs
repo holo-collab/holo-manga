@@ -392,6 +392,8 @@ impl BackupStats {
 pub struct AppSettings {
     pub default_reader_mode: ReaderMode,
     pub show_nsfw_sources: bool,
+    /// Languages of sources and extensions to show (lowercase codes); empty means all.
+    pub source_langs: Vec<String>,
     pub local_dir: String,
     pub library_columns: u32,
     pub library_sort: LibrarySort,
@@ -465,6 +467,7 @@ impl Default for AppSettings {
         Self {
             default_reader_mode: ReaderMode::Rtl,
             show_nsfw_sources: true,
+            source_langs: vec!["en".into(), "all".into()],
             local_dir: String::new(),
             library_columns: 3,
             library_sort: LibrarySort::Alphabetical,

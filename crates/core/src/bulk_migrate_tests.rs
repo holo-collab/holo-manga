@@ -1,0 +1,167 @@
+//! Migrating many manga at once: tick them, each is searched on the other
+//! sources in turn, the closest title is picked, then Copy or Migrate.
+
+use super::*;
+
+fn src(id: i64, name: &str) -> SourceInfo {
+    SourceInfo { id, name: name.into(), lang: "en".into(), ..Default::default() }
+}
+
+fn hit(source: i64, title: &str) -> MangaItem {
+    MangaItem { source_id: source, url: format!("/{source}/{title}"), title: title.into(), ..Default::default() }
+}
+
+/// Two library manga on old source 5; sources 6 and 7 to move to.
+fn state() -> (MangaDb, AppState, Vec<MangaItem>) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut olds = Vec::new();
+    for t in ["Solo Leveling", "Frieren"] {
+        let m = db.upsert_manga(&hit(5, t)).unwrap();
+        db.set_in_library(m.id, true, 0).unwrap();
+        olds.push(db.get_manga_by_id(m.id).unwrap().unwrap());
+    }
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.load_from_db(&db);
+    st.sources = vec![src(5, "Old"), src(6, "Six"), src(7, "Seven")];
+    st.migrate_source_id = 5;
+    st.migrate_source_name = "Old".into();
+    st.push_screen(Screen::MigrateSource);
+    st.cmds.clear();
+    (db, st, olds)
+}
+
+fn searched(st: &AppState) -> Vec<(i64, String)> {
+    st.cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchMigrateMatch { source_id, query } => Some((*source_id, query.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn started() -> (MangaDb, AppState, Vec<MangaItem>) {
+    let (db, mut st, olds) = state();
+    st.select_all_for_migrate();
+    st.start_bulk_migrate();
+    (db, st, olds)
+}
+
+#[test]
+fn titles_that_differ_only_in_case_and_marks_match_fully() {
+    assert_eq!(title_match("Solo Leveling", "solo leveling!"), 1.0);
+    assert!(title_match("Solo Leveling", "Solo Leveling: Ragnarok") < 1.0);
+    assert!(title_match("Solo Leveling", "Frieren") < 0.3);
+}
+
+#[test]
+fn ticked_manga_are_searched_one_at_a_time_on_the_other_sources() {
+    let (_db, st, _) = started();
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    let b = st.bulk.as_ref().unwrap();
+    assert_eq!(b.items.len(), 2);
+    let first = b.items[0].old.title.clone();
+    let asked = searched(&st);
+    assert_eq!(asked.len(), 2, "one search per other source: {asked:?}");
+    assert!(asked.iter().all(|(sid, q)| *sid != 5 && *q == first));
+}
+
+#[test]
+fn the_closest_title_wins_and_the_next_manga_starts() {
+    let (_db, mut st, _) = started();
+    let q = st.bulk.as_ref().unwrap().items[0].old.title.clone();
+    st.cmds.clear();
+    st.on_global_search_loaded(6, &q, vec![hit(6, &format!("{q}: Side Story")), hit(6, "Other")], None);
+    st.on_global_search_loaded(7, &q, vec![hit(7, &q)], None);
+    let b = st.bulk.as_ref().unwrap();
+    assert!(matches!(&b.items[0].state, BulkState::Found { new, .. } if new.source_id == 7 && new.title == q));
+    let next = &b.items[1].old.title;
+    assert!(searched(&st).iter().all(|(_, query)| query == next), "second manga searched next");
+}
+
+#[test]
+fn nothing_close_is_marked_not_found() {
+    let (_db, mut st, _) = started();
+    let q = st.bulk.as_ref().unwrap().items[0].old.title.clone();
+    st.on_global_search_loaded(6, &q, vec![hit(6, "Something Else Entirely")], None);
+    st.on_global_search_loaded(7, &q, vec![], Some("Timed out after 20 s".into()));
+    let b = st.bulk.as_ref().unwrap();
+    assert_eq!(b.items[0].state, BulkState::NotFound);
+    assert!(!b.items[0].include, "nothing to move");
+}
+
+#[test]
+fn a_row_can_be_matched_by_hand() {
+    let (db, mut st, _) = started();
+    st.bulk_pick(1);
+    assert_eq!(st.screen, Screen::MigrateSearch);
+    let q = st.migrate_query.clone();
+    st.on_global_search_loaded(6, &q, vec![hit(6, "Frieren: Beyond Journey's End")], None);
+    let y = st.header_bottom()
+        + st.search_page_layout(true).into_iter().find(|r| matches!(r.2, SearchRow::Carousel(_))).map(|r| r.0 + r.1 * 0.5).unwrap();
+    st.handle_tap(st.search_card_x(0) + 20.0, y, 0, &db);
+    assert_eq!(st.screen, Screen::BulkMigrate, "back to the list, no single-migrate sheet");
+    assert!(st.migrate_confirm.is_none());
+    let b = st.bulk.as_ref().unwrap();
+    assert!(matches!(&b.items[1].state, BulkState::Found { new, .. } if new.title == "Frieren: Beyond Journey's End"));
+    assert!(b.items[1].include);
+}
+
+#[test]
+fn migrate_moves_the_ticked_ones_and_leaves_the_rest() {
+    let (db, mut st, _) = started();
+    let titles: Vec<String> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.old.title.clone()).collect();
+    let q0 = titles[0].clone();
+    st.on_global_search_loaded(6, &q0, vec![hit(6, &q0)], None);
+    st.on_global_search_loaded(7, &q0, vec![], None);
+    let q1 = titles[1].clone();
+    st.on_global_search_loaded(6, &q1, vec![hit(6, &q1)], None);
+    st.on_global_search_loaded(7, &q1, vec![], None);
+    st.toggle_bulk_include(1); // keep Frieren where it is
+    st.cmds.clear();
+    st.run_bulk_migrate(true, 1000, &db);
+    let asked: Vec<String> = st
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::FetchChapters { manga_url, .. } => Some(manga_url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![format!("/6/{q0}")]);
+    st.on_chapters_loaded(6, &format!("/6/{q0}"), vec![], None, 2000, &db);
+    let b = st.bulk.as_ref().unwrap();
+    assert_eq!(b.items[0].state, BulkState::Done);
+    let lib: Vec<(i64, String)> = db.list_library(None, "", 0).unwrap().into_iter().map(|m| (m.source_id, m.title)).collect();
+    assert!(lib.contains(&(6, q0.clone())), "{lib:?}");
+    assert!(!lib.contains(&(5, q0.clone())), "old copy removed by Migrate");
+    assert!(lib.contains(&(5, q1)), "unticked one stays");
+}
+
+#[test]
+fn copy_keeps_the_old_one() {
+    let (db, mut st, _) = started();
+    let titles: Vec<String> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.old.title.clone()).collect();
+    let q0 = titles[0].clone();
+    st.on_global_search_loaded(6, &q0, vec![hit(6, &q0)], None);
+    st.on_global_search_loaded(7, &q0, vec![], None);
+    st.toggle_bulk_include(1);
+    st.run_bulk_migrate(false, 1000, &db);
+    st.on_chapters_loaded(6, &format!("/6/{q0}"), vec![], None, 2000, &db);
+    let lib: Vec<(i64, String)> = db.list_library(None, "", 0).unwrap().into_iter().map(|m| (m.source_id, m.title)).collect();
+    assert!(lib.contains(&(6, q0.clone())) && lib.contains(&(5, q0)));
+}
+
+#[test]
+fn an_exact_title_ends_the_search_for_that_manga_at_once() {
+    let (_db, mut st, _) = started();
+    let q = st.bulk.as_ref().unwrap().items[0].old.title.clone();
+    st.on_global_search_loaded(7, &q, vec![hit(7, &q)], None);
+    let b = st.bulk.as_ref().unwrap();
+    assert!(matches!(&b.items[0].state, BulkState::Found { new, .. } if new.source_id == 7), "source 6 not waited for");
+    assert_eq!(b.items[1].state, BulkState::Searching);
+    st.on_global_search_loaded(6, &q, vec![hit(6, &q)], None);
+    assert!(matches!(&st.bulk.as_ref().unwrap().items[0].state, BulkState::Found { new, .. } if new.source_id == 7), "a late answer changes nothing");
+}

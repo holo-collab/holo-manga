@@ -1,7 +1,7 @@
 //! Complete 1:1 Mihon UI & Reader state machine for Holo Manga (`manga-reader-rs`).
 //! Pure Rust and fully host-testable; emits `AppCmd` actions executed by the Android host.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use manga_draw::Rect;
@@ -160,6 +160,10 @@ pub enum Screen {
     UpdateErrors,
     /// A source's filters (genres, status, order...).
     SourceFilters,
+    /// Which languages of sources and extensions to show.
+    Languages,
+    /// Many manga being matched and moved at once.
+    BulkMigrate,
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +180,11 @@ pub enum AppCmd {
     /// Ask a source for its filter list.
     FetchSourceFilters {
         source_id: i64,
+    },
+    /// A bulk migration's search for one manga on one source.
+    FetchMigrateMatch {
+        source_id: i64,
+        query: String,
     },
     FetchGlobalSearch {
         source_id: i64,
@@ -395,6 +404,9 @@ pub const PROMPT_TRANSLATE_KEY: i32 = 4;
 pub const PROMPT_TRANSLATE_MODEL: i32 = 5;
 pub const PROMPT_FILTER_TEXT: i32 = 6;
 
+/// A list gliding faster than this (dp a second) is only stopped by a tap.
+const STOP_NOT_TAP: f32 = 150.0;
+
 /// A key or password: shown as `***` when printed, so it never reaches a log.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(pub String);
@@ -407,6 +419,14 @@ impl std::fmt::Debug for Secret {
 
 #[path = "ui_update_errors.rs"]
 mod ui_update_errors;
+#[path = "ui_bulk_migrate.rs"]
+mod ui_bulk_migrate;
+pub use ui_bulk_migrate::{title_match, BulkItem, BulkMigrate, BulkState, BULK_ROW_H};
+/// The "Select all" line on a source's migrate list.
+pub const MIGRATE_ALL_ROW_H: f32 = 48.0;
+#[path = "ui_languages.rs"]
+mod ui_languages;
+pub use ui_languages::{language_name, LangRow, LANG_ROW_H};
 #[path = "ui_filters.rs"]
 mod ui_filters;
 pub use ui_filters::{FilterRow, SourceFilter};
@@ -418,7 +438,7 @@ pub use ui_update_errors::*;
 mod ui_translate;
 pub use ui_translate::*;
 
-pub const EXT_LANG_CHIPS: [&str; 6] = ["NEED", "EN", "ALL", "JA", "ID", "INST"];
+pub const EXT_LANG_CHIPS: [&str; 4] = ["NEED", "LANG", "ALL", "INST"];
 
 /// One running library update.
 #[derive(Clone, Debug, Default)]
@@ -658,7 +678,10 @@ pub struct AppState {
     pub ext_query: String,
     pub ext_lang_filter: String,
     pub browse_subtab: BrowseSubTab,
-    pub source_lang_filter: String,
+    /// The language page changed the list (searches underneath run again).
+    pub langs_changed: bool,
+    /// Typed on the language page to find one.
+    pub lang_query: String,
     pub source_query: String,
 
     // Active Source Browse state
@@ -704,6 +727,9 @@ pub struct AppState {
     pub migrate_query: String,
     pub migrate_results: Vec<SearchGroup>,
     pub migrate_confirm: Option<MigrateConfirmState>,
+    /// Manga ticked on a source's migrate list.
+    pub migrate_selected: HashSet<i64>,
+    pub bulk: Option<BulkMigrate>,
 
     // Active Manga Detail state
     pub detail_manga: Option<MangaItem>,
@@ -847,9 +873,10 @@ impl AppState {
             repos: Vec::new(),
             repo_extensions: Vec::new(),
             ext_query: String::new(),
-            ext_lang_filter: "EN".into(),
+            ext_lang_filter: "LANG".into(),
             browse_subtab: BrowseSubTab::Sources,
-            source_lang_filter: "EN".into(),
+            langs_changed: false,
+            lang_query: String::new(),
             source_query: String::new(),
             active_source: None,
             browse_feed: BrowseFeed::Popular,
@@ -873,6 +900,8 @@ impl AppState {
             search_row_drag: None,
             search_row_sideways: None,
             migrate_source_id: 0,
+            migrate_selected: HashSet::new(),
+            bulk: None,
             migrate_source_name: String::new(),
             migrate_manga: None,
             migrate_query: String::new(),
@@ -1334,7 +1363,6 @@ impl AppState {
     }
 
     pub fn filtered_sources(&self) -> Vec<SourceInfo> {
-        let lang = self.source_lang_filter.as_str();
         let q = self.source_query.trim().to_ascii_lowercase();
         let mut out: Vec<SourceInfo> = self
             .sources
@@ -1347,13 +1375,7 @@ impl AppState {
                         || s.lang.to_ascii_lowercase().contains(&q)
                         || s.base_url.to_ascii_lowercase().contains(&q);
                 }
-                if s.is_local || lang == "ALL" {
-                    true
-                } else if lang == "EN" {
-                    s.lang.eq_ignore_ascii_case("en") || s.lang.eq_ignore_ascii_case("all")
-                } else {
-                    s.lang.eq_ignore_ascii_case(lang)
-                }
+                s.is_local || self.lang_ok(&s.lang)
             })
             .cloned()
             .collect();
@@ -1471,7 +1493,7 @@ impl AppState {
     pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&self.ext_query, &self.ext_lang_filter, self.settings.show_nsfw_sources, self.kind()).hash(&mut h);
+        (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind()).hash(&mut h);
         for e in &self.repo_extensions {
             (&e.pkg, e.code, e.installed_code).hash(&mut h);
         }
@@ -1505,7 +1527,7 @@ impl AppState {
                 "NEED" => idx.count(e) > 0,
                 "ALL" => true,
                 "INST" => e.installed_code > 0,
-                "EN" => e.lang.eq_ignore_ascii_case("en") || e.lang.eq_ignore_ascii_case("all") || idx.count(e) > 0,
+                "LANG" => self.lang_ok(&e.lang) || idx.count(e) > 0,
                 other => e.lang.eq_ignore_ascii_case(other),
             })
             .filter(|e| {
@@ -1602,6 +1624,7 @@ impl AppState {
             }
             Screen::GlobalSearch => Some((self.global_query.clone(), "Search all sources...")),
             Screen::MigrateSearch => Some((self.migrate_query.clone(), "Search migration target...")),
+            Screen::Languages => Some((self.lang_query.clone(), "Find a language...")),
             _ => None,
         }
     }
@@ -1658,6 +1681,10 @@ impl AppState {
     pub fn on_inline_search_changed(&mut self, text: String) {
         self.search_text = text.clone();
         match self.screen {
+            Screen::Languages => {
+                self.lang_query = text;
+                self.scroll_y = 0.0;
+            }
             Screen::Main(MainTab::Library) => {
                 self.library_query = text;
                 self.scroll_y = 0.0;
@@ -1735,20 +1762,13 @@ impl AppState {
     /// Returns all installed sources matching NSFW + language filters (ignoring `source_query`),
     /// so Global Search & Migrate Search show ALL installed extensions without an artificial cap.
     pub fn all_searchable_sources(&self) -> Vec<SourceInfo> {
-        let lang = self.source_lang_filter.as_str();
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
             .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
             .filter(|s| s.kind == self.kind())
             .filter(|s| {
-                if s.is_local || lang == "ALL" {
-                    true
-                } else if lang == "EN" {
-                    s.lang.eq_ignore_ascii_case("en") || s.lang.eq_ignore_ascii_case("all")
-                } else {
-                    s.lang.eq_ignore_ascii_case(lang)
-                }
+                s.is_local || self.lang_ok(&s.lang)
             })
             .cloned()
             .collect();
@@ -2407,6 +2427,9 @@ impl AppState {
         now_ms: i64,
         db: &MangaDb,
     ) {
+        if self.bulk_on_chapters(source_id, manga_url, &chapters, &error, now_ms, db) {
+            return;
+        }
         // Check if this chapter fetch was for an active Migration!
         if let Some(mc) = self.migrate_confirm.clone() {
             if mc.migrating && mc.new_manga.source_id == source_id && mc.new_manga.url == manga_url {
@@ -3464,6 +3487,9 @@ impl AppState {
             self.migrate_confirm = None;
             return;
         }
+        if self.bulk_back() {
+            return;
+        }
         if self.screen == Screen::Reader {
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
             self.reader = None;
@@ -3479,6 +3505,7 @@ impl AppState {
             self.history = db.list_history(120, self.kind()).unwrap_or_default();
         }
         if let Some((prev, prev_scroll)) = self.back_stack.pop() {
+            let from_languages = self.screen == Screen::Languages;
             self.screen = prev;
             // Back where you were; the next frame re-measures and clamps it.
             self.scroll_y = prev_scroll;
@@ -3486,6 +3513,9 @@ impl AppState {
             self.fling_vel = 0.0;
             self.refresh_secure_screen();
             self.sync_inline_search();
+            if from_languages {
+                self.after_languages_closed();
+            }
             return;
         }
         if !matches!(self.screen, Screen::Main(MainTab::Library)) {
@@ -3851,6 +3881,10 @@ impl AppState {
                     }
                     return;
                 }
+                // A finger put down on a gliding list only stops it, as on Android.
+                if self.screen != Screen::Reader && self.touch.prev_fling_vel.abs() > STOP_NOT_TAP * self.density {
+                    return;
+                }
                 self.handle_tap(x, y, now_ms, db);
             }
             4 => {
@@ -3969,15 +4003,8 @@ impl AppState {
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
                     BrowseSubTab::Sources => {
                         if x > self.width - 84.0 * d {
-                            self.source_lang_filter = match self.source_lang_filter.as_str() {
-                                "EN" => "ALL",
-                                "ALL" => "JA",
-                                "JA" => "ID",
-                                _ => "EN",
-                            }
-                            .into();
+                            self.open_language_picker();
                             self.scroll_y = 0.0;
-                            self.toast(format!("Sources language: {}", self.source_lang_filter));
                         } else if x > self.width - 140.0 * d {
                             // As in Mihon: the magnifier searches every source.
                             self.source_query.clear();
@@ -4017,21 +4044,18 @@ impl AppState {
                         }
                     }
                 }
+                Screen::Languages => {
+                    if x > self.width - 60.0 * d {
+                        let cur = self.lang_query.clone();
+                        self.open_inline_search(cur, "Find a language...");
+                    }
+                }
                 Screen::GlobalSearch => {
                     if x > self.width - 60.0 * d {
                         let cur = self.global_query.clone();
                         self.open_inline_search(cur, "Global search...");
                     } else if x > self.width - 138.0 * d {
-                        self.source_lang_filter = match self.source_lang_filter.as_str() {
-                            "EN" => "ALL",
-                            "ALL" => "JA",
-                            "JA" => "ID",
-                            _ => "EN",
-                        }
-                        .into();
-                        let q = self.global_query.clone();
-                        self.start_global_search(q);
-                        self.toast(format!("Searching {} sources ({})", self.global_results.len(), self.source_lang_filter));
+                        self.open_language_picker();
                     }
                 }
                 Screen::MigrateSearch => {
@@ -4039,16 +4063,7 @@ impl AppState {
                         let cur = self.migrate_query.clone();
                         self.open_inline_search(cur, "Search migration target...");
                     } else if x > self.width - 138.0 * d {
-                        self.source_lang_filter = match self.source_lang_filter.as_str() {
-                            "EN" => "ALL",
-                            "ALL" => "JA",
-                            "JA" => "ID",
-                            _ => "EN",
-                        }
-                        .into();
-                        let q = self.migrate_query.clone();
-                        self.run_migrate_search(q);
-                        self.toast(format!("Searching {} sources ({})", self.migrate_results.len(), self.source_lang_filter));
+                        self.open_language_picker();
                     }
                 }
                 Screen::PrivateLibrary => {
@@ -4592,13 +4607,7 @@ impl AppState {
                             let _ = db.save_settings(&self.settings);
                         }
                         2 => {
-                            self.source_lang_filter = match self.source_lang_filter.as_str() {
-                                "EN" => "ALL",
-                                "ALL" => "JA",
-                                "JA" => "ID",
-                                _ => "EN",
-                            }
-                            .into();
+                            self.open_language_picker();
                         }
                         3 => {
                             self.cmds.push(AppCmd::ReloadExtensions);
@@ -4713,12 +4722,31 @@ impl AppState {
                 }
             }
             Screen::MigrateSource => {
+                // "Select all" line, then one row per manga: the tick box on the
+                // right selects it, the rest migrates just that one. With any
+                // ticked, a bar at the bottom starts the bulk migration.
+                if !self.migrate_selected.is_empty() && y >= self.bulk_bar_top() {
+                    self.start_bulk_migrate();
+                    return;
+                }
                 let list = self.migrate_source_mangas();
                 let row_h = 68.0 * d;
                 let rel_y = y - hb + self.scroll_y;
-                if rel_y >= 0.0 {
-                    let idx = (rel_y / row_h) as usize;
-                    if let Some(m) = list.get(idx).cloned() {
+                let all_h = MIGRATE_ALL_ROW_H * d;
+                if rel_y < 0.0 {
+                    return;
+                }
+                if rel_y < all_h {
+                    self.select_all_for_migrate();
+                    return;
+                }
+                let idx = ((rel_y - all_h) / row_h) as usize;
+                if let Some(m) = list.get(idx).cloned() {
+                    if x > self.width - 82.0 * d {
+                        self.toggle_migrate_select(m.id);
+                    } else if !self.migrate_selected.is_empty() {
+                        self.toggle_migrate_select(m.id);
+                    } else {
                         self.start_migrate_for_manga(m);
                     }
                 }
@@ -4941,6 +4969,8 @@ impl AppState {
             }
             Screen::UpdateErrors => self.handle_update_errors_tap(y, db),
             Screen::SourceFilters => self.handle_filters_tap(x, y),
+            Screen::Languages => self.handle_languages_tap(y, db),
+            Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Reader | Screen::Player => {}
         }
     }
@@ -5081,7 +5111,12 @@ impl AppState {
             let cw = self.content_width();
             let chip_w = (cw - 32.0 * d) / EXT_LANG_CHIPS.len() as f32;
             let cidx = ((((x - cx) - 16.0 * d) / chip_w).floor().max(0.0) as usize).min(EXT_LANG_CHIPS.len() - 1);
-            self.ext_lang_filter = EXT_LANG_CHIPS[cidx].to_string();
+            let chip = EXT_LANG_CHIPS[cidx];
+            if chip == "LANG" && self.ext_lang_filter == "LANG" {
+                self.open_language_picker();
+                return;
+            }
+            self.ext_lang_filter = chip.to_string();
             self.scroll_y = 0.0;
             return;
         }
@@ -5954,3 +5989,9 @@ mod ext_install_tests;
 #[cfg(test)]
 #[path = "filters_tests.rs"]
 mod filters_tests;
+#[cfg(test)]
+#[path = "lang_tests.rs"]
+mod lang_tests;
+#[cfg(test)]
+#[path = "bulk_migrate_tests.rs"]
+mod bulk_migrate_tests;

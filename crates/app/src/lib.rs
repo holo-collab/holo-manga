@@ -1331,6 +1331,15 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Long(source_id), JValue::Object(&jq)],
                 )?;
             }
+            AppCmd::FetchMigrateMatch { source_id, query } => {
+                let jq = env.new_string(&query)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchMigrateMatch"),
+                    jni_sig!("(JLjava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Object(&jq)],
+                )?;
+            }
             AppCmd::FetchMangaDetails { source_id, manga_url } => {
                 let ju = env.new_string(&manga_url)?;
                 env.call_method(

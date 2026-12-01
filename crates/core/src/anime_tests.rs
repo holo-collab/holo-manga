@@ -114,7 +114,7 @@ fn switch_changes_library_updates_history() {
 #[test]
 fn browse_sources_and_extensions_filter_by_kind() {
     let (db, mut st) = ui_state();
-    st.source_lang_filter = "ALL".into();
+    st.settings.source_langs.clear();
     st.ext_lang_filter = "ALL".into();
     st.sources = vec![
         SourceInfo { id: 1, name: "Local".into(), is_local: true, ..Default::default() },
@@ -175,7 +175,7 @@ fn repo_page_labels_anime_repos() {
 #[test]
 fn gear_opens_settings_only_for_configurable_sources() {
     let (db, mut st) = ui_state();
-    st.source_lang_filter = "ALL".into();
+    st.settings.source_langs.clear();
     st.screen = Screen::Main(MainTab::Browse);
     st.browse_subtab = BrowseSubTab::Sources;
     st.sources = vec![

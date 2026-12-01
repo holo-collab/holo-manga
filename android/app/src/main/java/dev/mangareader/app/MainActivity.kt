@@ -102,6 +102,7 @@ class MainActivity : Activity() {
     private val globalSearchPool = Executors.newFixedThreadPool(6)
     private val globalSearchWorkers = Executors.newCachedThreadPool()
     @Volatile private var latestGlobalSearch = ""
+    @Volatile private var latestMigrateMatch = ""
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
     private lateinit var playerHost: PlayerHost
@@ -946,6 +947,22 @@ class MainActivity : Activity() {
         latestGlobalSearch = query
         globalSearchPool.execute {
             if (query != latestGlobalSearch) return@execute
+            searchOneSource(sourceId, query)
+        }
+    }
+
+    /** A bulk migration's search, one manga at a time; a typed search never drops it. */
+    fun onFetchMigrateMatch(sourceId: Long, query: String) {
+        latestMigrateMatch = query
+        globalSearchPool.execute {
+            // Once the app moves on to the next manga, this one's leftovers are dropped.
+            if (query != latestMigrateMatch) return@execute
+            searchOneSource(sourceId, query)
+        }
+    }
+
+    private fun searchOneSource(sourceId: Long, query: String) {
+        run {
             val job = globalSearchWorkers.submit<Triple<String, Boolean, String>> {
                 extHost.fetchSourceFeed(sourceId, 2, query, 1)
             }

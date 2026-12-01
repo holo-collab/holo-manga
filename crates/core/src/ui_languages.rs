@@ -1,0 +1,268 @@
+//! Which languages of sources and extensions to show. One list, chosen on its
+//! own page from every language in use, saved with the settings. An empty list
+//! means every language.
+
+use super::*;
+
+/// Height of one line on the language page.
+pub const LANG_ROW_H: f32 = 52.0;
+
+/// One line of the language page. `code` is None for "All languages".
+#[derive(Clone, Debug, PartialEq)]
+pub struct LangRow {
+    pub code: Option<String>,
+    pub name: String,
+    /// Sources and extensions in that language.
+    pub count: usize,
+    pub selected: bool,
+}
+
+/// The language's name in English, or its code when it is not a common one.
+pub fn language_name(code: &str) -> String {
+    let name = match code.to_ascii_lowercase().as_str() {
+        "all" => "Multiple languages",
+        "en" => "English",
+        "ja" => "Japanese",
+        "ko" => "Korean",
+        "zh" => "Chinese",
+        "zh-hans" => "Chinese (Simplified)",
+        "zh-hant" => "Chinese (Traditional)",
+        "id" => "Indonesian",
+        "es" => "Spanish",
+        "es-419" => "Spanish (Latin America)",
+        "pt" => "Portuguese",
+        "pt-br" => "Portuguese (Brazil)",
+        "fr" => "French",
+        "de" => "German",
+        "it" => "Italian",
+        "ru" => "Russian",
+        "uk" => "Ukrainian",
+        "pl" => "Polish",
+        "tr" => "Turkish",
+        "ar" => "Arabic",
+        "th" => "Thai",
+        "vi" => "Vietnamese",
+        "ms" => "Malay",
+        "fil" | "tl" => "Filipino",
+        "hi" => "Hindi",
+        "bn" => "Bengali",
+        "fa" => "Persian",
+        "he" => "Hebrew",
+        "nl" => "Dutch",
+        "sv" => "Swedish",
+        "no" | "nb" => "Norwegian",
+        "da" => "Danish",
+        "fi" => "Finnish",
+        "cs" => "Czech",
+        "cv" => "Chuvash",
+        "hu" => "Hungarian",
+        "ro" => "Romanian",
+        "bg" => "Bulgarian",
+        "el" => "Greek",
+        "ca" => "Catalan",
+        "my" => "Burmese",
+        "mn" => "Mongolian",
+        "ka" => "Georgian",
+        "kk" => "Kazakh",
+        "lt" => "Lithuanian",
+        "lv" => "Latvian",
+        "et" => "Estonian",
+        "sr" => "Serbian",
+        "hr" => "Croatian",
+        "sk" => "Slovak",
+        "sl" => "Slovenian",
+        "ta" => "Tamil",
+        "te" => "Telugu",
+        "ur" => "Urdu",
+        "jv" => "Javanese",
+        "af" => "Afrikaans",
+        "az" => "Azerbaijani",
+        "eo" => "Esperanto",
+        "eu" => "Basque",
+        "gl" => "Galician",
+        "hy" => "Armenian",
+        "is" => "Icelandic",
+        "km" => "Khmer",
+        "lo" => "Lao",
+        "mk" => "Macedonian",
+        "ml" => "Malayalam",
+        "mr" => "Marathi",
+        "ne" => "Nepali",
+        "pa" => "Punjabi",
+        "si" => "Sinhala",
+        "sq" => "Albanian",
+        "sw" => "Swahili",
+        "uz" => "Uzbek",
+        "be" => "Belarusian",
+        "bs" => "Bosnian",
+        "ga" => "Irish",
+        "cy" => "Welsh",
+        "la" => "Latin",
+        "ky" => "Kyrgyz",
+        "tg" => "Tajik",
+        "tk" => "Turkmen",
+        "ps" => "Pashto",
+        "am" => "Amharic",
+        "so" => "Somali",
+        "yo" => "Yoruba",
+        "zu" => "Zulu",
+        "ha" => "Hausa",
+        "ig" => "Igbo",
+        "kn" => "Kannada",
+        "gu" => "Gujarati",
+        "or" => "Odia",
+        "as" => "Assamese",
+        "sd" => "Sindhi",
+        "ku" => "Kurdish",
+        "ckb" => "Central Kurdish",
+        "ti" => "Tigrinya",
+        "ceb" => "Cebuano",
+        "haw" => "Hawaiian",
+        "hmn" => "Hmong",
+        "ht" => "Haitian Creole",
+        "lb" => "Luxembourgish",
+        "mg" => "Malagasy",
+        "mi" => "Maori",
+        "mt" => "Maltese",
+        "ny" => "Chichewa",
+        "sm" => "Samoan",
+        "sn" => "Shona",
+        "st" => "Sesotho",
+        "su" => "Sundanese",
+        "xh" => "Xhosa",
+        "yi" => "Yiddish",
+        "fo" => "Faroese",
+        "co" => "Corsican",
+        "fy" => "Frisian",
+        "gd" => "Scottish Gaelic",
+        "pt-pt" => "Portuguese (Portugal)",
+        "ja-ro" => "Japanese (romanised)",
+        "ko-ro" => "Korean (romanised)",
+        "zh-ro" => "Chinese (romanised)",
+        "es-la" => "Spanish (Latin America)",
+        "zh-tw" => "Chinese (Taiwan)",
+        "zh-hk" => "Chinese (Hong Kong)",
+        "zh-cn" => "Chinese (China)",
+        "other" => "Other",
+        _ => return code.to_ascii_uppercase(),
+    };
+    name.to_string()
+}
+
+impl AppState {
+    /// Whether something in language `lang` is shown.
+    pub fn lang_ok(&self, lang: &str) -> bool {
+        let langs = &self.settings.source_langs;
+        langs.is_empty() || langs.iter().any(|l| l.eq_ignore_ascii_case(lang))
+    }
+
+    /// "ALL", "EN", or "EN +2" for the button that opens the page.
+    pub fn lang_label(&self) -> String {
+        let langs: Vec<&String> = self.settings.source_langs.iter().filter(|l| *l != "all").collect();
+        match langs.as_slice() {
+            [] if self.settings.source_langs.is_empty() => "ALL".into(),
+            [] => "MULTI".into(),
+            [one] => one.to_ascii_uppercase(),
+            [first, rest @ ..] => format!("{} +{}", first.to_ascii_uppercase(), rest.len()),
+        }
+    }
+
+    pub fn open_language_picker(&mut self) {
+        self.close_inline_search();
+        self.langs_changed = false;
+        self.lang_query.clear();
+        self.push_screen(Screen::Languages);
+    }
+
+    /// Every language the installed sources and the repo's extensions use.
+    pub fn language_rows(&self) -> Vec<LangRow> {
+        let kind = self.kind();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for s in self.sources.iter().filter(|s| s.kind == kind && !s.is_local) {
+            *counts.entry(s.lang.to_ascii_lowercase()).or_default() += 1;
+        }
+        for e in self.repo_extensions.iter().filter(|e| e.kind == kind && e.installed_code == 0) {
+            *counts.entry(e.lang.to_ascii_lowercase()).or_default() += 1;
+        }
+        for l in &self.settings.source_langs {
+            counts.entry(l.clone()).or_default();
+        }
+        let mut rows: Vec<LangRow> = counts
+            .into_iter()
+            .filter(|(code, _)| !code.is_empty())
+            .map(|(code, count)| LangRow {
+                selected: self.settings.source_langs.contains(&code),
+                name: language_name(&code),
+                code: Some(code),
+                count,
+            })
+            .collect();
+        rows.sort_by(|a, b| b.selected.cmp(&a.selected).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+        let q = self.lang_query.trim().to_lowercase();
+        if !q.is_empty() {
+            rows.retain(|r| r.name.to_lowercase().contains(&q) || r.code.as_deref().is_some_and(|c| c == q));
+            rows.sort_by_key(|r| r.code.as_deref() != Some(q.as_str()));
+            return rows;
+        }
+        let total = self.sources.iter().filter(|s| s.kind == kind && !s.is_local).count();
+        rows.insert(
+            0,
+            LangRow { code: None, name: "All languages".into(), count: total, selected: self.settings.source_langs.is_empty() },
+        );
+        rows
+    }
+
+    /// Tick or untick a language; None is "All languages".
+    pub fn toggle_language(&mut self, code: Option<&str>, db: &MangaDb) {
+        let langs = &mut self.settings.source_langs;
+        match code {
+            None => langs.clear(),
+            Some(c) => {
+                let c = c.to_ascii_lowercase();
+                if let Some(i) = langs.iter().position(|l| *l == c) {
+                    langs.remove(i);
+                    if langs.is_empty() {
+                        // Unticking the last one would silently mean "all"; keep it.
+                        langs.push(c);
+                        return;
+                    }
+                } else {
+                    langs.push(c);
+                }
+            }
+        }
+        self.langs_changed = true;
+        self.ext_view_cache = None;
+        let _ = db.save_settings(&self.settings);
+    }
+
+    pub(super) fn handle_languages_tap(&mut self, y: f32, db: &MangaDb) {
+        let rel = y - self.header_bottom() + self.scroll_y;
+        if rel < 0.0 {
+            return;
+        }
+        let i = (rel / (LANG_ROW_H * self.density)) as usize;
+        if let Some(row) = self.language_rows().get(i).cloned() {
+            self.toggle_language(row.code.as_deref(), db);
+        }
+    }
+
+    /// Back from the language page: a search underneath runs again.
+    pub(super) fn after_languages_closed(&mut self) {
+        if !std::mem::take(&mut self.langs_changed) {
+            return;
+        }
+        self.scroll_y = 0.0;
+        match self.screen {
+            Screen::GlobalSearch if !self.global_query.is_empty() => {
+                let q = self.global_query.clone();
+                self.start_global_search(q);
+            }
+            Screen::MigrateSearch if !self.migrate_query.is_empty() => {
+                let q = self.migrate_query.clone();
+                self.run_migrate_search(q);
+            }
+            _ => {}
+        }
+    }
+}

@@ -132,7 +132,7 @@ fn page_state() -> (MangaDb, AppState) {
         SourceInfo { id: 5, name: "Five".into(), lang: "en".into(), ..Default::default() },
         SourceInfo { id: 6, name: "Six".into(), lang: "en".into(), ..Default::default() },
     ];
-    st.source_lang_filter = "ALL".into();
+    st.settings.source_langs.clear();
     st.switch_main_tab(MainTab::Browse, &db);
     st.start_global_search("solo".into());
     (db, st)

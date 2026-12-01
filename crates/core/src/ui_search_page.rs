@@ -101,6 +101,7 @@ impl AppState {
     /// A source answered the search for `query`. Answers to an older search are dropped.
     pub fn on_global_search_loaded(&mut self, source_id: i64, query: &str, items: Vec<MangaItem>, error: Option<String>) {
         let error = error.filter(|e| !e.trim().is_empty());
+        self.bulk_on_answer(source_id, query, &items);
         for migrate in [false, true] {
             let current = if migrate { &self.migrate_query } else { &self.global_query };
             if current != query {
@@ -163,20 +164,7 @@ impl AppState {
         match row {
             SearchRow::Chips => {
                 if x < self.search_card_x(0) + 96.0 * d {
-                    self.source_lang_filter = match self.source_lang_filter.as_str() {
-                        "EN" => "ALL",
-                        "ALL" => "JA",
-                        "JA" => "ID",
-                        _ => "EN",
-                    }
-                    .into();
-                    if migrate {
-                        let q = self.migrate_query.clone();
-                        self.run_migrate_search(q);
-                    } else {
-                        let q = self.global_query.clone();
-                        self.start_global_search(q);
-                    }
+                    self.open_language_picker();
                 }
             }
             SearchRow::Header(i) if !migrate => {
@@ -196,6 +184,9 @@ impl AppState {
                 let idx = (pos / ((CARD_W + CARD_GAP) * d)) as usize;
                 let in_card = pos - idx as f32 * (CARD_W + CARD_GAP) * d <= CARD_W * d;
                 let Some(m) = g.items.get(idx).cloned().filter(|_| in_card) else { return };
+                if migrate && self.bulk_take_pick(m.clone(), g.name.clone()) {
+                    return;
+                }
                 if migrate {
                     if let Some(old) = self.migrate_manga.clone() {
                         self.migrate_confirm = Some(MigrateConfirmState {
