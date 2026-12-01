@@ -11,6 +11,7 @@ pub mod inpaint;
 pub mod lines;
 pub mod mask;
 pub mod model;
+pub mod reader;
 pub mod sorter;
 pub mod tracer;
 

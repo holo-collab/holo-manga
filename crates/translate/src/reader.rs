@@ -1,0 +1,86 @@
+//! Reading one line of text with a PP-OCR line reader.
+
+use crate::img;
+use crate::model::{Model, Tensor};
+use anyhow::{Context, Result, bail};
+use image::{RgbImage, imageops};
+use std::path::Path;
+
+/// Wider lines are squeezed to this width.
+pub const MAX_WIDTH: usize = 640;
+const HEIGHT: usize = 48;
+
+pub struct Reader {
+    model: Box<dyn Model>,
+    /// The model's letters; its answer `i` (from 1) is `chars[i - 1]`, and one
+    /// past the end is a space.
+    chars: Vec<String>,
+}
+
+impl Reader {
+    /// `dict` lists one character per line, in the model's order.
+    pub fn open(model: Box<dyn Model>, dict: &Path) -> Result<Reader> {
+        let text = std::fs::read_to_string(dict).with_context(|| format!("cannot read {}", dict.display()))?;
+        let mut chars: Vec<String> = text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).collect();
+        if chars.last().is_some_and(|c| c.is_empty()) {
+            chars.pop();
+        }
+        if chars.is_empty() {
+            bail!("{} lists no characters", dict.display());
+        }
+        chars.push(" ".into());
+        Ok(Reader { model, chars })
+    }
+
+    /// Read the line at `line` on `page`. `thickness` is the typical line
+    /// thickness in this block; the crop keeps a margin of 15% of it so letters
+    /// touching the edge are not clipped.
+    pub fn read(&mut self, page: &RgbImage, line: [usize; 4], vertical: bool, thickness: usize) -> Result<String> {
+        let (pw, ph) = (page.width() as usize, page.height() as usize);
+        let m = thickness * 15 / 100;
+        let x0 = line[0].saturating_sub(m);
+        let y0 = line[1].saturating_sub(m);
+        let x1 = (line[2] + m).min(pw);
+        let y1 = (line[3] + m).min(ph);
+        if x1 <= x0 || y1 <= y0 {
+            return Ok(String::new());
+        }
+        let mut crop = imageops::crop_imm(page, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
+        if vertical {
+            // Down-the-page lines are turned to run left to right, top first.
+            crop = imageops::rotate270(&crop);
+        }
+        let (w, h) = (crop.width() as usize, crop.height() as usize);
+        let cap = self.model.fixed_len("x", 3).unwrap_or(MAX_WIDTH);
+        let width = ((HEIGHT * w).div_ceil(h)).clamp(16, cap);
+        let padded = self.model.fixed_len("x", 3).unwrap_or_else(|| width.div_ceil(64) * 64).min(cap);
+        let small = img::resize_linear(&crop, width as u32, HEIGHT as u32);
+
+        // Blue, green, red planes, each scaled to -1..1; the padding is 0.
+        let n = HEIGHT * padded;
+        let mut x = vec![0f32; 3 * n];
+        for (cx, cy, p) in small.enumerate_pixels() {
+            let i = cy as usize * padded + cx as usize;
+            for (plane, c) in [2usize, 1, 0].into_iter().enumerate() {
+                x[plane * n + i] = (p[c] as f32 / 255.0 - 0.5) / 0.5;
+            }
+        }
+        let out = self.model.run(&[("x", Tensor::f32s(vec![1, 3, HEIGHT, padded], x))])?;
+        let probs = out[0].f32s()?;
+        let classes = *out[0].shape().last().context("reader gave no answer")?;
+        if classes != self.chars.len() + 1 {
+            bail!("the character list has {} entries but the model knows {}", self.chars.len() - 1, classes - 2);
+        }
+        // Best guess per step; repeats and "nothing here" (0) are dropped.
+        let mut text = String::new();
+        let mut prev = usize::MAX;
+        for row in probs.chunks(classes) {
+            let best = row.iter().enumerate().fold((0, f32::MIN), |b, (i, &v)| if v > b.1 { (i, v) } else { b }).0;
+            if best != prev && best != 0 {
+                text += &self.chars[best - 1];
+            }
+            prev = best;
+        }
+        Ok(text.trim().to_string())
+    }
+}
