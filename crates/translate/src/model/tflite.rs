@@ -159,11 +159,144 @@ impl Drop for Lite {
 // value. Nothing inside is shared between threads.
 unsafe impl Send for Lite {}
 
-// The graphics chip and the neural unit are reached through delegates the app
-// loads itself (see `upscale.rs` in the app crate); wiring them in here is part
-// two of the translation work. Until then everything runs on the processor.
-unsafe fn qnn_delegate(_model: &Path) -> Result<Delegate> {
-    bail!("the neural unit is not wired up for translation")
+// Qualcomm's delegate for the neural unit, laid out as in `upscale.rs` in the
+// app crate (QNN 2.50/2.51, 192 bytes on aarch64).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QnnGpuOptions {
+    precision: c_int,
+    performance_mode: c_int,
+    kernel_repo_dir: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QnnHtpOptions {
+    performance_mode: c_int,
+    perf_ctrl_strategy: c_int,
+    precision: c_int,
+    pd_session: c_int,
+    optimization_strategy: c_int,
+    use_conv_hmx: u8,
+    use_fold_relu: u8,
+    vtcm_size: u32,
+    num_hvx_threads: u32,
+    device_id: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QnnDspOptions {
+    performance_mode: c_int,
+    perf_ctrl_strategy: c_int,
+    pd_session: c_int,
+    encoding: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QnnOptions {
+    backend_type: c_int,
+    library_path: *const c_char,
+    skel_library_dir: *const c_char,
+    gpu_options: QnnGpuOptions,
+    htp_options: QnnHtpOptions,
+    dsp_options: QnnDspOptions,
+    ir_output_path: *const c_char,
+    log_level: c_int,
+    profiling: c_int,
+    num_op_package_infos: c_int,
+    op_package_infos: *mut c_void,
+    tensor_dump_output_path: *const c_char,
+    cache_dir: *const c_char,
+    model_token: *const c_char,
+    skip: QnnSkipOptions,
+    graph_priority: c_int,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct QnnSkipOptions {
+    ops: *const c_int,
+    ops_nr: u32,
+    node_ids: *const c_int,
+    node_ids_nr: u32,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<QnnOptions>() == 192, "TfLiteQnnDelegateOptions is 192 bytes");
+
+const QNN_BACKEND_HTP: c_int = 2;
+const QNN_HTP_BURST: c_int = 2;
+const QNN_HTP_PERF_CTRL_AUTO: c_int = 1;
+/// The pack's models are 32-bit; the neural unit runs them at 16.
+const QNN_HTP_PRECISION_FP16: c_int = 1;
+const QNN_LOG_ERROR: c_int = 1;
+
+static QNN_LIB: std::sync::OnceLock<std::result::Result<libloading::Library, String>> = std::sync::OnceLock::new();
+
+fn leak(s: String) -> *const c_char {
+    Box::leak(CString::new(s).unwrap_or_default().into_boxed_c_str()).as_ptr()
+}
+
+/// The neural unit's delegate. `MANGATL_QNN_DIR` is the folder holding
+/// Qualcomm's runtime (`libQnnHtp.so`, the `V81` skel and stub, and
+/// `libQnnTFLiteDelegate.so`); `MANGATL_QNN_CACHE`, if set, keeps prepared
+/// models so the next opening is quick.
+unsafe fn qnn_delegate(model: &Path) -> Result<Delegate> {
+    let Ok(dir) = std::env::var("MANGATL_QNN_DIR") else {
+        bail!("the neural unit's libraries are not set up (MANGATL_QNN_DIR)")
+    };
+    let lib = QNN_LIB.get_or_init(|| {
+        // The chip finds its half of the runtime through this path.
+        std::env::set_var("ADSP_LIBRARY_PATH", format!("{dir};/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"));
+        for name in ["libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtp.so"] {
+            let p = format!("{dir}/{name}");
+            if Path::new(&p).is_file() {
+                // Kept loaded for good, and visible to the delegate.
+                if let Ok(l) = libloading::os::unix::Library::open(Some(&p), libc_flags()) {
+                    std::mem::forget(l);
+                }
+            }
+        }
+        let p = format!("{dir}/libQnnTFLiteDelegate.so");
+        libloading::Library::new(&p).map_err(|e| format!("{p}: {e}"))
+    });
+    let lib = match lib {
+        Ok(l) => l,
+        Err(e) => bail!("the neural unit's delegate is missing: {e}"),
+    };
+    let defaults: libloading::Symbol<unsafe extern "C" fn() -> QnnOptions> = lib.get(b"TfLiteQnnDelegateOptionsDefault")?;
+    let create: libloading::Symbol<unsafe extern "C" fn(*const QnnOptions) -> Ptr> = lib.get(b"TfLiteQnnDelegateCreate")?;
+    let free: libloading::Symbol<unsafe extern "C" fn(Ptr)> = lib.get(b"TfLiteQnnDelegateDelete")?;
+    let mut o = defaults();
+    o.backend_type = QNN_BACKEND_HTP;
+    o.library_path = leak(format!("{dir}/libQnnHtp.so"));
+    o.skel_library_dir = leak(dir.clone());
+    o.htp_options.performance_mode = QNN_HTP_BURST;
+    o.htp_options.perf_ctrl_strategy = QNN_HTP_PERF_CTRL_AUTO;
+    o.htp_options.precision = QNN_HTP_PRECISION_FP16;
+    o.htp_options.use_conv_hmx = 1;
+    o.htp_options.use_fold_relu = 1;
+    o.log_level = QNN_LOG_ERROR;
+    if let Ok(cache) = std::env::var("MANGATL_QNN_CACHE") {
+        let _ = std::fs::create_dir_all(&cache);
+        o.cache_dir = leak(cache);
+        let stem = model.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        o.model_token = leak(format!("holo-{stem}"));
+    }
+    let d = create(&o);
+    if d.is_null() {
+        bail!("the neural unit's delegate could not be made");
+    }
+    Ok((d, *free))
+}
+
+/// Load now, and share the library's names with what loads after it.
+fn libc_flags() -> std::ffi::c_int {
+    const RTLD_NOW: std::ffi::c_int = 2;
+    const RTLD_GLOBAL: std::ffi::c_int = 0x100;
+    RTLD_NOW | RTLD_GLOBAL
 }
 
 /// LiteRT's graphics-chip options (`tensorflow/lite/delegates/gpu/delegate_options.h`),
