@@ -177,3 +177,44 @@ fn two_texts_in_one_balloon_share_it() {
     let xs = dark_x(&both);
     assert!(xs.iter().any(|&x| x > 250) && xs.iter().any(|&x| x < 250));
 }
+
+#[test]
+fn untranslated_neighbour_is_not_wiped() {
+    // Two columns 6 px apart in one balloon; the reply only covered one.
+    let (w, h) = (400u32, 400u32);
+    let mut page = RgbImage::from_pixel(w, h, Rgb([255, 255, 255]));
+    let mut ink = Mask::new(w as usize, h as usize);
+    let a = [150usize, 100, 200, 300];
+    let b = [206usize, 100, 256, 300];
+    for bx in [a, b] {
+        for y in (bx[1] + 5..bx[3] - 5).step_by(12) {
+            for yy in y..y + 5 {
+                // Sorter boxes sit tight around the letters.
+                for x in bx[0]..bx[2] {
+                    page.put_pixel(x as u32, yy as u32, Rgb([0, 0, 0]));
+                    ink.set(x, yy, true);
+                }
+            }
+        }
+    }
+    // The tracer's outline is generous: it reaches across the gap.
+    for y in 100..300 {
+        for x in 195..212 {
+            ink.set(x, y, true);
+        }
+    }
+    let text = PageText {
+        boxes: vec![
+            TextBox { n: 1, kind: Kind::TextInBubble, box_: b, text: "그게".into(), bubble: None },
+            TextBox { n: 2, kind: Kind::TextInBubble, box_: a, text: "아직".into(), bubble: None },
+        ],
+        bubbles: vec![],
+        ink,
+    };
+    let out = render(&page, &text, &BTreeMap::from([(2usize, "Hi".to_string())]), &Font::load().unwrap());
+    for y in b[1]..b[3] {
+        for x in b[0]..b[2] {
+            assert_eq!(out.get_pixel(x as u32, y as u32), page.get_pixel(x as u32, y as u32), "box 1 was touched at ({x}, {y})");
+        }
+    }
+}

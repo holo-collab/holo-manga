@@ -280,11 +280,19 @@ fn grown_ink(ink: &Mask, region: [usize; 4]) -> Mask {
 /// balloon's paper colour; on artwork it is filled in from the pixels around
 /// it, so tone and shading carry on underneath. Returns whether the original
 /// writing was darker than what it sat on, so the new line matches it.
-fn wipe(px: &mut [u8], w: usize, h: usize, b: &TextBox, shape: Option<&Shape>, ink: &Mask) -> bool {
+/// Writing inside `keep` (boxes left untranslated) is never touched.
+fn wipe(px: &mut [u8], w: usize, h: usize, b: &TextBox, shape: Option<&Shape>, ink: &Mask, keep: &[[usize; 4]]) -> bool {
     let region = wipe_region(b.box_, w, h);
     let [rx0, ry0, rx1, ry1] = region;
     let (rw, rh) = (rx1 - rx0, ry1 - ry0);
-    let m = grown_ink(ink, region);
+    let mut m = grown_ink(ink, region);
+    for k in keep.iter().filter(|k| overlaps(**k, region)) {
+        for y in k[1].max(ry0)..k[3].min(ry1) {
+            for x in k[0].max(rx0)..k[2].min(rx1) {
+                m.set(x - rx0, y - ry0, false);
+            }
+        }
+    }
     let at = |x: usize, y: usize| y * w + x;
     // The average brightness under the outline, which mixes letters with the
     // paper between them; it is still below the paper for dark letters.
@@ -422,7 +430,8 @@ pub fn render(page: &RgbImage, text: &PageText, lines: &BTreeMap<usize, String>,
     }
     let mut px: Vec<u8> = page.as_raw().clone();
     let shape_of = |b: &TextBox| b.bubble.and_then(|i| text.bubbles.get(i));
-    let dark_text: Vec<bool> = todo.iter().map(|(b, _)| wipe(&mut px, w, h, b, shape_of(b), &text.ink)).collect();
+    let keep: Vec<[usize; 4]> = text.boxes.iter().filter(|b| !todo.iter().any(|(t, _)| t.n == b.n)).map(|b| b.box_).collect();
+    let dark_text: Vec<bool> = todo.iter().map(|(b, _)| wipe(&mut px, w, h, b, shape_of(b), &text.ink, &keep)).collect();
 
     // Sizes follow the height of a page, or of one screen of a long strip.
     let tall = (h as f32).min(1.5 * w as f32);
