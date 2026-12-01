@@ -14,6 +14,8 @@ pub enum BulkState {
     Searching,
     Found { new: MangaItem, source: String },
     NotFound,
+    /// No installed source in the manga's language (the code).
+    NoSources(String),
     Migrating,
     Done,
     Failed(String),
@@ -24,7 +26,7 @@ impl PartialEq for BulkState {
         use BulkState::*;
         match (self, other) {
             (Found { new: a, source: sa }, Found { new: b, source: sb }) => a.source_id == b.source_id && a.url == b.url && sa == sb,
-            (Failed(a), Failed(b)) => a == b,
+            (Failed(a), Failed(b)) | (NoSources(a), NoSources(b)) => a == b,
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         }
     }
@@ -38,13 +40,13 @@ pub struct BulkItem {
     pub include: bool,
     /// What it was matched to, kept while it moves.
     pub target: Option<MangaItem>,
+    /// Sources to search for it, best first: those in its old source's language.
+    pub targets: Vec<(i64, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct BulkMigrate {
     pub items: Vec<BulkItem>,
-    /// Sources searched, best first.
-    pub targets: Vec<(i64, String)>,
     /// The item being searched and the sources yet to answer.
     pub current: Option<usize>,
     pub waiting: HashSet<i64>,
@@ -119,30 +121,81 @@ impl AppState {
         }
     }
 
+    /// Bulk-migrate the manga ticked on one source's list.
     pub fn start_bulk_migrate(&mut self) {
-        let items: Vec<BulkItem> = self
-            .migrate_source_mangas()
-            .into_iter()
-            .filter(|m| self.migrate_selected.contains(&m.id))
-            .map(|old| BulkItem { old, state: BulkState::Waiting, include: true, target: None })
-            .collect();
-        if items.is_empty() {
-            self.toast("Tick the manga to migrate first");
-            return;
+        let olds: Vec<MangaItem> =
+            self.migrate_source_mangas().into_iter().filter(|m| self.migrate_selected.contains(&m.id)).collect();
+        self.migrate_selected.clear();
+        self.start_bulk(olds);
+    }
+
+    pub fn toggle_migrate_source_select(&mut self, source_id: i64) {
+        if !self.migrate_sources_selected.remove(&source_id) {
+            self.migrate_sources_selected.insert(source_id);
         }
-        let old_sid = self.migrate_source_id;
-        let targets: Vec<(i64, String)> = self
-            .all_searchable_sources()
+    }
+
+    /// Bulk-migrate every manga of the sources ticked on the Migrate tab.
+    pub fn start_bulk_migrate_sources(&mut self) {
+        let mut olds: Vec<MangaItem> =
+            self.library.iter().filter(|m| self.migrate_sources_selected.contains(&m.source_id)).cloned().collect();
+        olds.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+        self.migrate_sources_selected.clear();
+        self.start_bulk(olds);
+    }
+
+    /// The language of a source, even one no longer installed: from the source,
+    /// else from the repo's extension that holds it, else from "(XX)" in its name.
+    pub fn source_lang(&self, source_id: i64) -> Option<String> {
+        if let Some(s) = self.resolve_source_info(source_id) {
+            return Some(s.lang.to_ascii_lowercase());
+        }
+        if let Some(e) = self.repo_extensions.iter().find(|e| e.source_ids.contains(&source_id)) {
+            return Some(e.lang.to_ascii_lowercase());
+        }
+        let name = self.backup_source_names.get(&source_id)?;
+        let inner = name.trim_end().strip_suffix(')')?.rsplit_once('(')?.1;
+        (2..=6).contains(&inner.len()).then(|| inner.to_ascii_lowercase())
+    }
+
+    /// Where to look for a manga from `old_source`: installed sources in the
+    /// same language (plus multi-language ones if those are ticked). A source
+    /// that covers many languages falls back to the ticked languages.
+    fn bulk_targets_for(&self, old_source: i64) -> (Vec<(i64, String)>, String) {
+        let lang = self.source_lang(old_source).unwrap_or_else(|| "all".into());
+        let multi_ok = self.settings.source_langs.is_empty() || self.settings.source_langs.iter().any(|l| l == "all");
+        let targets = self
+            .all_searchable_sources_any_lang()
             .into_iter()
-            .filter(|s| s.id != old_sid && !s.is_local)
+            .filter(|s| s.id != old_source && !s.is_local)
+            .filter(|s| {
+                let sl = s.lang.to_ascii_lowercase();
+                if lang == "all" {
+                    self.lang_ok(&sl)
+                } else {
+                    sl == lang || (sl == "all" && multi_ok)
+                }
+            })
             .map(|s| (s.id, format!("{} ({})", s.name, s.lang.to_ascii_uppercase())))
             .collect();
-        if targets.is_empty() {
-            self.toast("No other sources to search: install some, or pick more languages");
+        (targets, lang)
+    }
+
+    fn start_bulk(&mut self, olds: Vec<MangaItem>) {
+        if olds.is_empty() {
+            self.toast("Tick what to migrate first");
             return;
         }
-        self.migrate_selected.clear();
-        self.bulk = Some(BulkMigrate { items, targets, ..Default::default() });
+        let items: Vec<BulkItem> = olds
+            .into_iter()
+            .map(|old| {
+                let (targets, lang) = self.bulk_targets_for(old.source_id);
+                let (state, include) =
+                    if targets.is_empty() { (BulkState::NoSources(lang), false) } else { (BulkState::Waiting, true) };
+                BulkItem { old, state, include, target: None, targets }
+            })
+            .collect();
+        self.bulk = Some(BulkMigrate { items, ..Default::default() });
         self.push_screen(Screen::BulkMigrate);
         self.next_bulk_search();
     }
@@ -157,7 +210,7 @@ impl AppState {
         b.items[i].state = BulkState::Searching;
         b.current = Some(i);
         let query = b.items[i].old.title.clone();
-        for (sid, _) in &b.targets {
+        for (sid, _) in &b.items[i].targets {
             b.waiting.insert(*sid);
             self.cmds.push(AppCmd::FetchMigrateMatch { source_id: *sid, query: query.clone() });
         }
@@ -171,7 +224,7 @@ impl AppState {
         if b.items[i].old.title != query || !b.waiting.remove(&source_id) {
             return;
         }
-        let rank = b.targets.iter().position(|(sid, _)| *sid == source_id).unwrap_or(usize::MAX);
+        let rank = b.items[i].targets.iter().position(|(sid, _)| *sid == source_id).unwrap_or(usize::MAX);
         for m in items {
             let score = title_match(query, &m.title);
             if score >= MATCH_AT {
@@ -191,7 +244,7 @@ impl AppState {
         if item.state == BulkState::Searching {
             match best {
                 Some((rank, new)) => {
-                    let source = b.targets.get(rank).map(|t| t.1.clone()).unwrap_or_default();
+                    let source = item.targets.get(rank).map(|t| t.1.clone()).unwrap_or_default();
                     item.state = BulkState::Found { new, source };
                 }
                 None => {

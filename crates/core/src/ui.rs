@@ -729,6 +729,8 @@ pub struct AppState {
     pub migrate_confirm: Option<MigrateConfirmState>,
     /// Manga ticked on a source's migrate list.
     pub migrate_selected: HashSet<i64>,
+    /// Sources ticked on the Migrate tab, to move all their manga.
+    pub migrate_sources_selected: HashSet<i64>,
     pub bulk: Option<BulkMigrate>,
 
     // Active Manga Detail state
@@ -901,6 +903,7 @@ impl AppState {
             search_row_sideways: None,
             migrate_source_id: 0,
             migrate_selected: HashSet::new(),
+            migrate_sources_selected: HashSet::new(),
             bulk: None,
             migrate_source_name: String::new(),
             migrate_manga: None,
@@ -1370,12 +1373,15 @@ impl AppState {
             .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
             .filter(|s| s.kind == self.kind())
             .filter(|s| {
+                if !(s.is_local || self.lang_ok(&s.lang)) {
+                    return false;
+                }
                 if !q.is_empty() {
                     return s.name.to_ascii_lowercase().contains(&q)
                         || s.lang.to_ascii_lowercase().contains(&q)
                         || s.base_url.to_ascii_lowercase().contains(&q);
                 }
-                s.is_local || self.lang_ok(&s.lang)
+                true
             })
             .cloned()
             .collect();
@@ -1573,6 +1579,11 @@ impl AppState {
         out
     }
 
+    /// Top of the "Migrate N sources" bar on the Migrate tab.
+    pub fn migrate_sources_bar_top(&self) -> f32 {
+        self.bottom_bar_top() - 64.0 * self.density
+    }
+
     pub fn migrate_source_mangas(&self) -> Vec<MangaItem> {
         let mut out: Vec<MangaItem> = self
             .library
@@ -1762,14 +1773,18 @@ impl AppState {
     /// Returns all installed sources matching NSFW + language filters (ignoring `source_query`),
     /// so Global Search & Migrate Search show ALL installed extensions without an artificial cap.
     pub fn all_searchable_sources(&self) -> Vec<SourceInfo> {
+        let mut out = self.all_searchable_sources_any_lang();
+        out.retain(|s| s.is_local || self.lang_ok(&s.lang));
+        out
+    }
+
+    /// Installed sources of this kind in every language, best first.
+    pub fn all_searchable_sources_any_lang(&self) -> Vec<SourceInfo> {
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
             .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
             .filter(|s| s.kind == self.kind())
-            .filter(|s| {
-                s.is_local || self.lang_ok(&s.lang)
-            })
             .cloned()
             .collect();
         out.sort_by(|a, b| {
@@ -4380,6 +4395,13 @@ impl AppState {
                         self.handle_extensions_tap(x, y, content_top);
                     }
                     BrowseSubTab::Migrate => {
+                        // Tick boxes on the right pick whole sources; the bar at the
+                        // bottom then migrates all their manga. Tapping a source with
+                        // none ticked opens its manga list.
+                        if !self.migrate_sources_selected.is_empty() && y >= self.migrate_sources_bar_top() {
+                            self.start_bulk_migrate_sources();
+                            return;
+                        }
                         let list = self.migrate_sources();
                         let sec_h = 34.0 * d;
                         let row_h = 64.0 * d;
@@ -4387,9 +4409,13 @@ impl AppState {
                         if rel_y >= sec_h {
                             let idx = ((rel_y - sec_h) / row_h) as usize;
                             if let Some(ms) = list.get(idx) {
-                                self.migrate_source_id = ms.source_id;
-                                self.migrate_source_name = ms.name.clone();
-                                self.push_screen(Screen::MigrateSource);
+                                if x > self.width - 82.0 * d || !self.migrate_sources_selected.is_empty() {
+                                    self.toggle_migrate_source_select(ms.source_id);
+                                } else {
+                                    self.migrate_source_id = ms.source_id;
+                                    self.migrate_source_name = ms.name.clone();
+                                    self.push_screen(Screen::MigrateSource);
+                                }
                             }
                         }
                     }

@@ -144,3 +144,12 @@ fn a_language_can_be_found_by_typing() {
     st.on_inline_search_changed("FR".into());
     assert_eq!(st.language_rows()[0].name, "French", "the code works too");
 }
+
+#[test]
+fn searching_the_source_list_keeps_to_the_ticked_languages() {
+    let (_db, mut st) = state();
+    st.source_query = "kor".into();
+    assert!(st.filtered_sources().is_empty(), "Korean not ticked");
+    st.settings.source_langs.push("ko".into());
+    assert_eq!(st.filtered_sources().len(), 2);
+}

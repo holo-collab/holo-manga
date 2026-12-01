@@ -165,3 +165,94 @@ fn an_exact_title_ends_the_search_for_that_manga_at_once() {
     st.on_global_search_loaded(6, &q, vec![hit(6, &q)], None);
     assert!(matches!(&st.bulk.as_ref().unwrap().items[0].state, BulkState::Found { new, .. } if new.source_id == 7), "a late answer changes nothing");
 }
+
+// ---- Language of the old source, and whole sources at once ----
+
+fn lsrc(id: i64, lang: &str) -> SourceInfo {
+    SourceInfo { id, name: format!("S{id}"), lang: lang.into(), ..Default::default() }
+}
+
+/// One manga on source `old`, with the given sources installed.
+fn one_manga(old: i64, sources: Vec<SourceInfo>, langs: &[&str]) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let m = db.upsert_manga(&hit(old, "Kaiju")).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.load_from_db(&db);
+    st.sources = sources;
+    st.settings.source_langs = langs.iter().map(|l| l.to_string()).collect();
+    st.migrate_source_id = old;
+    st.select_all_for_migrate();
+    st.cmds.clear();
+    st.start_bulk_migrate();
+    (db, st)
+}
+
+fn asked(st: &AppState) -> Vec<i64> {
+    let mut v: Vec<i64> = searched(st).into_iter().map(|(s, _)| s).collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn a_japanese_manga_is_searched_on_japanese_sources_only() {
+    let (_db, st) = one_manga(5, vec![lsrc(5, "ja"), lsrc(6, "ja"), lsrc(7, "en"), lsrc(8, "all")], &["en"]);
+    assert_eq!(asked(&st), vec![6], "same language, whatever is ticked");
+    let (_db, st) = one_manga(5, vec![lsrc(5, "ja"), lsrc(6, "ja"), lsrc(7, "en"), lsrc(8, "all")], &["en", "all"]);
+    assert_eq!(asked(&st), vec![6, 8], "multi-language sources when ticked");
+}
+
+#[test]
+fn a_multi_language_old_source_uses_the_ticked_languages() {
+    let (_db, st) = one_manga(5, vec![lsrc(5, "all"), lsrc(6, "ja"), lsrc(7, "en"), lsrc(9, "ko")], &["en", "ko"]);
+    assert_eq!(asked(&st), vec![7, 9]);
+}
+
+#[test]
+fn an_uninstalled_source_takes_its_language_from_its_extension() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let m = db.upsert_manga(&hit(42, "Kaiju")).unwrap();
+    db.set_in_library(m.id, true, 0).unwrap();
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+    st.sources = vec![lsrc(6, "ja"), lsrc(7, "en")];
+    st.repo_extensions =
+        vec![RepoExtension { name: "Gone".into(), pkg: "x.gone".into(), lang: "ja".into(), source_ids: vec![42], ..Default::default() }];
+    st.migrate_source_id = 42;
+    st.select_all_for_migrate();
+    st.start_bulk_migrate();
+    assert_eq!(asked(&st), vec![6]);
+}
+
+#[test]
+fn no_source_in_that_language_says_so() {
+    let (_db, st) = one_manga(5, vec![lsrc(5, "ja"), lsrc(7, "en")], &["en"]);
+    assert!(asked(&st).is_empty());
+    let b = st.bulk.as_ref().unwrap();
+    assert_eq!(b.items[0].state, BulkState::NoSources("ja".into()));
+    assert!(!b.items[0].include);
+}
+
+#[test]
+fn ticked_sources_move_all_their_manga() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for (sid, t) in [(5, "A"), (5, "B"), (9, "C"), (11, "D")] {
+        let m = db.upsert_manga(&hit(sid, t)).unwrap();
+        db.set_in_library(m.id, true, 0).unwrap();
+    }
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.load_from_db(&db);
+    st.sources = vec![lsrc(5, "en"), lsrc(9, "en"), lsrc(11, "en"), lsrc(6, "en")];
+    st.toggle_migrate_source_select(5);
+    st.toggle_migrate_source_select(9);
+    st.start_bulk_migrate_sources();
+    assert_eq!(st.screen, Screen::BulkMigrate);
+    let mut titles: Vec<String> = st.bulk.as_ref().unwrap().items.iter().map(|i| i.old.title.clone()).collect();
+    titles.sort();
+    assert_eq!(titles, vec!["A", "B", "C"]);
+    assert!(st.migrate_sources_selected.is_empty());
+}

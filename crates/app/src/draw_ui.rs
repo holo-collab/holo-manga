@@ -1111,7 +1111,7 @@ fn draw_main_content(
                         r.text(
                             gl,
                             batch,
-                            &format!("SELECT A SOURCE TO MIGRATE FROM ({})", list.len()),
+                            &format!("SOURCES ({}) · TICK TO MIGRATE ALL THEIR MANGA", list.len()),
                             cx + 16.0 * d,
                             sec_y + 23.0 * d,
                             11.0 * d,
@@ -1133,9 +1133,24 @@ fn draw_main_content(
 
                             let cnt = ms.manga_count.to_string();
                             let cnt_w = (r.measure(&cnt, 12.0 * d, 64.0 * d, Weight::Bold) + 18.0 * d).max(34.0 * d);
-                            batch.rect(Rect::new(st.width - cnt_w - 16.0 * d, y + 18.0 * d, cnt_w, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 13.0 * d);
+                            let cnt_x = st.width - cnt_w - 72.0 * d;
+                            batch.rect(Rect::new(cnt_x, y + 18.0 * d, cnt_w, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 13.0 * d);
                             let tw = r.measure(&cnt, 12.0 * d, cnt_w, Weight::Bold);
-                            r.text(gl, batch, &cnt, st.width - cnt_w - 16.0 * d + (cnt_w - tw) * 0.5, y + 36.0 * d, 12.0 * d, cnt_w, Rgba::hex(HOLO), Weight::Bold);
+                            r.text(gl, batch, &cnt, cnt_x + (cnt_w - tw) * 0.5, y + 36.0 * d, 12.0 * d, cnt_w, Rgba::hex(HOLO), Weight::Bold);
+                            let ticked = st.migrate_sources_selected.contains(&ms.source_id);
+                            draw_filter_box(batch, st.width - 47.0 * d, y + 31.0 * d, d, ticked as i32);
+                        }
+                        let picked: Vec<_> = list.iter().filter(|m| st.migrate_sources_selected.contains(&m.source_id)).collect();
+                        if !picked.is_empty() {
+                            let manga: usize = picked.iter().map(|m| m.manga_count).sum();
+                            let bar_top = st.migrate_sources_bar_top();
+                            batch.rect(Rect::new(cx, bar_top, cw, st.bottom_bar_top() - bar_top), Rgba::hex(BAR), 0.0);
+                            let b = Rect::new(cx + 16.0 * d, bar_top + 10.0 * d, cw - 32.0 * d, 44.0 * d);
+                            batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+                            let n = picked.len();
+                            let lbl = format!("MIGRATE {n} SOURCE{} · {manga} MANGA", if n == 1 { "" } else { "S" });
+                            let lw = r.measure(&lbl, 14.0 * d, b.w, Weight::Bold);
+                            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + 28.0 * d, 14.0 * d, b.w, Rgba::hex(BAR), Weight::Bold);
                         }
                     }
                 }
@@ -2008,7 +2023,8 @@ fn draw_bulk_migrate(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
         // Old title on the left, what it becomes on the right.
         let lx = 50.0 * d;
         r.text(gl, batch, &it.old.title, lx, cy - 4.0 * d, 14.0 * d, half - 8.0 * d, Rgba::hex(WHITE), Weight::Bold);
-        r.text(gl, batch, &st.migrate_source_name, lx, cy + 16.0 * d, 11.0 * d, half - 8.0 * d, Rgba::hex(SUB), Weight::Regular);
+        let from = st.source_display_name(it.old.source_id);
+        r.text(gl, batch, &from, lx, cy + 16.0 * d, 11.0 * d, half - 8.0 * d, Rgba::hex(SUB), Weight::Regular);
         draw_chevron_right(batch, lx + half + 4.0 * d, cy, d, Rgba::hex(SUB));
         let rx = lx + half + 20.0 * d;
         let rw = st.width - rx - 12.0 * d;
@@ -2017,6 +2033,11 @@ fn draw_bulk_migrate(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
             BulkState::Searching => ("Searching...".to_string(), String::new(), SUB),
             BulkState::Found { new, source } => (new.title.clone(), source.clone(), WHITE),
             BulkState::NotFound => ("No match".to_string(), "Tap to search by hand".to_string(), 0xE57373),
+            BulkState::NoSources(lang) => (
+                format!("No {} source installed", manga_core::ui::language_name(lang)),
+                "Install one, or tap to search by hand".to_string(),
+                0xE57373,
+            ),
             BulkState::Migrating => ("Moving...".to_string(), String::new(), HOLO),
             BulkState::Done => ("Moved".to_string(), it.target.as_ref().map(|t| t.title.clone()).unwrap_or_default(), GREEN),
             BulkState::Failed(e) => ("Failed".to_string(), e.clone(), 0xE57373),
