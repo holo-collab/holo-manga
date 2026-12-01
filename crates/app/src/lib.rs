@@ -1447,15 +1447,16 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Int(kind), JValue::Object(&jt), JValue::Object(&jh), JValue::Object(&ji)],
                 )?;
             }
-            AppCmd::ShowInlineSearch { show, initial, hint, top_px, height_px, left_px, right_px } => {
+            AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
                 let ji = env.new_string(&initial)?;
                 let jh = env.new_string(&hint)?;
                 env.call_method(
                     obj,
                     jni_str!("onShowInlineSearch"),
-                    jni_sig!("(ZLjava/lang/String;Ljava/lang/String;IIII)V"),
+                    jni_sig!("(ZZLjava/lang/String;Ljava/lang/String;IIII)V"),
                     &[
                         JValue::Bool(show),
+                        JValue::Bool(focus),
                         JValue::Object(&ji),
                         JValue::Object(&jh),
                         JValue::Int(top_px),

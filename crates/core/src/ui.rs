@@ -156,6 +156,8 @@ pub enum Screen {
     Settings,
     SettingsSub(SettingsSection),
     Player,
+    /// Why titles failed in the last library update.
+    UpdateErrors,
 }
 
 #[derive(Clone, Debug)]
@@ -294,6 +296,8 @@ pub enum AppCmd {
     },
     ShowInlineSearch {
         show: bool,
+        /// Raise the keyboard into the box (false keeps the box, keyboard down).
+        focus: bool,
         initial: String,
         hint: String,
         top_px: i32,
@@ -392,6 +396,9 @@ impl std::fmt::Debug for Secret {
     }
 }
 
+#[path = "ui_update_errors.rs"]
+mod ui_update_errors;
+pub use ui_update_errors::*;
 #[path = "ui_translate.rs"]
 mod ui_translate;
 pub use ui_translate::*;
@@ -413,6 +420,8 @@ pub struct LibrarySync {
     pub last_title: String,
     /// Started on the Anime side.
     pub anime: bool,
+    /// Titles that failed, and why.
+    pub errors: Vec<UpdateError>,
 }
 
 /// A line in the Updates list: a day heading or an update (index into `updates`).
@@ -694,6 +703,8 @@ pub struct AppState {
     pub tz_offset_ms: i64,
     /// The running library update, if any.
     pub lib_sync: Option<LibrarySync>,
+    /// Titles the last finished library update could not check, and why.
+    pub update_errors: Vec<UpdateError>,
     /// Set while drawing when something animated (a spinner) is on screen.
     pub spinner_drawn: bool,
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
@@ -838,6 +849,7 @@ impl AppState {
             lib_reload_ms: 0,
             tz_offset_ms: 0,
             lib_sync: None,
+            update_errors: Vec::new(),
             spinner_drawn: false,
             pending_center_tap: None,
             pull_dist: 0.0,
@@ -1499,12 +1511,19 @@ impl AppState {
 
     // --- Inline live search bar (zero modal popups!) ---
 
+    /// Opens the box with the keyboard up, ready to type.
     pub fn open_inline_search(&mut self, initial: String, hint: &str) {
+        self.show_inline_search(initial, hint, true);
+    }
+
+    /// Shows the box over the top bar; `focus` raises the keyboard into it.
+    fn show_inline_search(&mut self, initial: String, hint: &str, focus: bool) {
         let d = self.density;
         self.search_active = true;
         self.search_text = initial.clone();
         self.cmds.push(AppCmd::ShowInlineSearch {
             show: true,
+            focus,
             initial,
             hint: hint.to_string(),
             top_px: (self.top_ins + 4.0 * d).round() as i32,
@@ -1514,11 +1533,65 @@ impl AppState {
         });
     }
 
+    /// The search applied to the screen showing now, and the box's hint
+    /// there; None where the screen has no search box.
+    fn screen_search(&self) -> Option<(String, &'static str)> {
+        match self.screen {
+            Screen::Main(MainTab::Library) => Some((self.library_query.clone(), "Search library...")),
+            Screen::PrivateLibrary => Some((self.private_query.clone(), "Search private library...")),
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
+                Some((self.ext_query.clone(), "Search extensions..."))
+            }
+            Screen::Extensions => Some((self.ext_query.clone(), "Search extensions...")),
+            Screen::SourceBrowse => {
+                let q = if self.browse_feed == BrowseFeed::Search { self.browse_query.clone() } else { String::new() };
+                Some((q, "Search source..."))
+            }
+            Screen::GlobalSearch => Some((self.global_query.clone(), "Search all sources...")),
+            Screen::MigrateSearch => Some((self.migrate_query.clone(), "Search migration target...")),
+            _ => None,
+        }
+    }
+
+    /// After moving to a screen: the box shows (keyboard down) while that
+    /// screen has a search applied, so nothing is ever filtered out of sight.
+    /// The search pages always keep theirs.
+    pub fn sync_inline_search(&mut self) {
+        let always = matches!(self.screen, Screen::GlobalSearch | Screen::MigrateSearch);
+        match self.screen_search() {
+            Some((q, hint)) if always || !q.trim().is_empty() => self.show_inline_search(q, hint, false),
+            _ => self.close_inline_search(),
+        }
+    }
+
+    /// The box's back arrow, or the phone's Back while it shows: clears this
+    /// screen's search and closes the box. On the search pages it leaves the page.
+    fn dismiss_inline_search(&mut self, db: &MangaDb) {
+        match self.screen {
+            Screen::GlobalSearch | Screen::MigrateSearch => {
+                self.close_inline_search();
+                self.handle_back(db);
+            }
+            Screen::SourceBrowse => {
+                self.close_inline_search();
+                if self.browse_feed == BrowseFeed::Search {
+                    self.set_browse_feed(BrowseFeed::Popular, String::new());
+                }
+                self.browse_query.clear();
+            }
+            _ => {
+                self.on_inline_search_changed(String::new());
+                self.close_inline_search();
+            }
+        }
+    }
+
     pub fn close_inline_search(&mut self) {
         if self.search_active {
             self.search_active = false;
             self.cmds.push(AppCmd::ShowInlineSearch {
                 show: false,
+                focus: false,
                 initial: String::new(),
                 hint: String::new(),
                 top_px: 0,
@@ -1571,6 +1644,14 @@ impl AppState {
     pub fn on_inline_search_submit(&mut self, text: String) {
         let q = text.trim().to_string();
         self.on_inline_search_changed(q.clone());
+        let before = self.screen.clone();
+        self.submit_search(q);
+        if self.screen == before {
+            self.sync_inline_search();
+        }
+    }
+
+    fn submit_search(&mut self, q: String) {
         match self.screen {
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => {
                 if !q.is_empty() {
@@ -1706,7 +1787,13 @@ impl AppState {
     /// updates up to 6 distinct websites in parallel while respecting per-source rate limits.
     /// Height of the "Updating library" strip on the Updates screen.
     pub fn updates_banner_h(&self) -> f32 {
-        if self.lib_sync.is_some() { 52.0 * self.density } else { 0.0 }
+        if self.lib_sync.is_some() {
+            52.0 * self.density
+        } else if self.shows_update_errors_strip() {
+            44.0 * self.density
+        } else {
+            0.0
+        }
     }
 
     /// Starts checking every library manga for new chapters (none if one is
@@ -1756,6 +1843,7 @@ impl AppState {
         if count > 0 {
             let anime = self.kind() == 1;
             self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
+            self.update_errors.clear();
             self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
         }
         count
@@ -1779,24 +1867,38 @@ impl AppState {
     }
 
     /// One manga of the running library update answered.
-    fn note_library_sync(&mut self, source_id: i64, manga_url: &str, title: String, new_chapters: Option<usize>, db: &MangaDb) {
+    fn note_library_sync(
+        &mut self,
+        source_id: i64,
+        manga_url: &str,
+        manga_id: i64,
+        title: String,
+        result: Result<usize, String>,
+        db: &MangaDb,
+    ) {
+        let label = self.source_label(source_id);
         let Some(sync) = self.lib_sync.as_mut() else { return };
         if !sync.pending.remove(&(source_id, manga_url.to_string())) {
             return;
         }
         sync.done += 1;
-        match new_chapters {
-            Some(n) => {
+        match result {
+            Ok(n) => {
                 sync.new_chapters += n;
                 if n > 0 && !title.is_empty() {
                     sync.updated_titles.push(title.clone());
                 }
             }
-            None => sync.failed += 1,
+            Err(reason) => {
+                sync.failed += 1;
+                let reason = if reason.trim().is_empty() { "Unknown error".to_string() } else { reason.trim().to_string() };
+                sync.errors.push(UpdateError { manga_id, title: title.clone(), source: label, reason });
+            }
         }
         sync.last_title = title;
         if sync.pending.is_empty() {
             let done = self.lib_sync.take().unwrap_or_default();
+            self.update_errors = done.errors.clone();
             self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
             self.reload_library(db);
             if self.private_unlocked {
@@ -1820,7 +1922,6 @@ impl AppState {
     }
 
     pub fn start_global_search(&mut self, query: String) {
-        self.close_inline_search();
         self.global_query = query.clone();
         self.global_results.clear();
         let targets: Vec<SourceInfo> = self.all_searchable_sources();
@@ -1830,6 +1931,8 @@ impl AppState {
         }
         if self.screen != Screen::GlobalSearch {
             self.push_screen(Screen::GlobalSearch);
+        } else {
+            self.sync_inline_search();
         }
     }
 
@@ -2048,6 +2151,7 @@ impl AppState {
             self.fling_vel = 0.0;
         }
         self.refresh_secure_screen();
+        self.sync_inline_search();
     }
 
     pub fn switch_main_tab(&mut self, tab: MainTab, db: &MangaDb) {
@@ -2081,6 +2185,7 @@ impl AppState {
             }
         }
         self.refresh_secure_screen();
+        self.sync_inline_search();
     }
 
     pub fn open_source(&mut self, source: SourceInfo) {
@@ -2295,10 +2400,11 @@ impl AppState {
         if let Some(err) = error {
             if is_detail {
                 self.detail_loading = false;
-                self.detail_error = Some(err);
+                self.detail_error = Some(err.clone());
             }
-            let title = db.get_manga_by_source_url(source_id, manga_url).ok().flatten().map(|m| m.title).unwrap_or_default();
-            self.note_library_sync(source_id, manga_url, title, None, db);
+            let (id, title) =
+                db.get_manga_by_source_url(source_id, manga_url).ok().flatten().map(|m| (m.id, m.title)).unwrap_or_default();
+            self.note_library_sync(source_id, manga_url, id, title, Err(err), db);
             return;
         }
         if is_detail {
@@ -2306,7 +2412,7 @@ impl AppState {
         }
         if let Ok(Some(saved)) = db.get_manga_by_source_url(source_id, manga_url) {
             let added = db.sync_chapters(saved.id, &chapters, now_ms).unwrap_or(0);
-            self.note_library_sync(source_id, manga_url, saved.title.clone(), Some(added), db);
+            self.note_library_sync(source_id, manga_url, saved.id, saved.title.clone(), Ok(added), db);
             if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
                 self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
@@ -3304,7 +3410,7 @@ impl AppState {
             return;
         }
         if self.search_active {
-            self.close_inline_search();
+            self.dismiss_inline_search(db);
             return;
         }
         if self.lib_sheet_open {
@@ -3336,6 +3442,7 @@ impl AppState {
             self.max_scroll = self.max_scroll.max(prev_scroll);
             self.fling_vel = 0.0;
             self.refresh_secure_screen();
+            self.sync_inline_search();
             return;
         }
         if !matches!(self.screen, Screen::Main(MainTab::Library)) {
@@ -3759,10 +3866,10 @@ impl AppState {
         if y < hb {
             if self.search_active {
                 if x < cx + 48.0 * d {
-                    self.close_inline_search();
+                    self.dismiss_inline_search(db);
                 } else if x > self.width - 48.0 * d {
                     self.on_inline_search_changed(String::new());
-                    let hint = "Search...";
+                    let hint = self.screen_search().map_or("Search...", |s| s.1);
                     self.open_inline_search(String::new(), hint);
                 }
                 return;
@@ -3823,8 +3930,12 @@ impl AppState {
                             self.scroll_y = 0.0;
                             self.toast(format!("Sources language: {}", self.source_lang_filter));
                         } else if x > self.width - 140.0 * d {
-                            let cur = self.source_query.clone();
-                            self.open_inline_search(cur, "Filter sources or Global Search...");
+                            // As in Mihon: the magnifier searches every source.
+                            self.source_query.clear();
+                            self.global_query.clear();
+                            self.global_results.clear();
+                            self.push_screen(Screen::GlobalSearch);
+                            self.open_inline_search(String::new(), "Search all sources...");
                         }
                     }
                     BrowseSubTab::Extensions => {
@@ -3987,6 +4098,7 @@ impl AppState {
                     let btn_y = content_top + view_h * 0.42 + 44.0 * d;
                     if y >= btn_y && y <= btn_y + 42.0 * d {
                         self.library_query.clear();
+                        self.close_inline_search();
                         self.clear_library_filters(db);
                         self.toast("Showing all library manga");
                     }
@@ -4066,6 +4178,7 @@ impl AppState {
                     let btn_y = content_top + view_h * 0.42 + 44.0 * d;
                     if y >= btn_y && y <= btn_y + 42.0 * d {
                         self.private_query.clear();
+                        self.close_inline_search();
                         self.clear_library_filters(db);
                         self.toast("Showing all private manga");
                     }
@@ -4089,6 +4202,10 @@ impl AppState {
                 }
             }
             Screen::Main(MainTab::Updates) => {
+                if self.shows_update_errors_strip() && y < hb + self.updates_banner_h() {
+                    self.push_screen(Screen::UpdateErrors);
+                    return;
+                }
                 let rel_y = y - hb + self.scroll_y - self.updates_banner_h();
                 let hit = self.updates_layout(0.0).into_iter().find_map(|(ry, rh, row)| match row {
                     UpdatesRow::Item(i) if rel_y >= ry && rel_y < ry + rh => Some(i),
@@ -4136,8 +4253,8 @@ impl AppState {
                     let idx = (((x - cx).max(0.0) / third).floor() as usize).min(2);
                     let next = BrowseSubTab::ALL[idx];
                     if self.browse_subtab != next {
-                        self.close_inline_search();
                         self.browse_subtab = next;
+                        self.sync_inline_search();
                         self.scroll_y = 0.0;
                         self.fling_vel = 0.0;
                         if next == BrowseSubTab::Extensions && self.repo_extensions.is_empty() {
@@ -4824,6 +4941,7 @@ impl AppState {
             Screen::Extensions => {
                 self.handle_repos_tap(x, y, db);
             }
+            Screen::UpdateErrors => self.handle_update_errors_tap(y, db),
             Screen::Reader | Screen::Player => {}
         }
     }
@@ -5794,3 +5912,9 @@ mod ui_player;
 #[cfg(test)]
 #[path = "translate_tests.rs"]
 mod translate_tests;
+#[cfg(test)]
+#[path = "search_tests.rs"]
+mod search_tests;
+#[cfg(test)]
+#[path = "update_errors_tests.rs"]
+mod update_errors_tests;

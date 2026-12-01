@@ -484,3 +484,21 @@ fn reader_settings_switch_turns_download_sharpening_on_and_off() {
     st.on_touch(2, 300.0, y, 11_040, &db);
     assert!(!db.load_settings().download_sharpen);
 }
+
+#[test]
+fn update_picture_opens_the_anime() {
+    let (db, mut st) = ui_state();
+    let a = add_title(&db, 9, "/anime", 1);
+    let ch = db.list_chapters(a.id).unwrap().remove(0);
+    db.update_chapter_progress(ch.id, a.id, 1, 2, false, 100, true).unwrap();
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.switch_main_tab(MainTab::Updates, &db);
+    assert!(!st.updates.is_empty());
+    let d = st.density;
+    // The first row's picture: below its day heading.
+    let (ry, rh, _) = st.updates_layout(0.0).into_iter().find(|r| matches!(r.2, UpdatesRow::Item(_))).unwrap();
+    let y = st.header_bottom() + st.updates_banner_h() + ry + rh * 0.5;
+    st.handle_tap(st.content_left() + 30.0 * d, y, 0, &db);
+    assert_eq!(st.screen, Screen::MangaDetail, "the picture opens the anime's page");
+    assert_eq!(st.detail_manga.as_ref().map(|m| m.id), Some(a.id));
+}

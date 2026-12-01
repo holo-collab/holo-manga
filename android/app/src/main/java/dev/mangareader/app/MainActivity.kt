@@ -1038,6 +1038,7 @@ class MainActivity : Activity() {
 
     fun onShowInlineSearch(
         show: Boolean,
+        focus: Boolean,
         initial: String,
         hint: String,
         topPx: Int,
@@ -1062,8 +1063,14 @@ class MainActivity : Activity() {
                 }
                 suppressSearchCallback = false
                 inlineSearch.visibility = View.VISIBLE
-                inlineSearch.requestFocus()
-                imm?.showSoftInput(inlineSearch, InputMethodManager.SHOW_IMPLICIT)
+                if (focus) {
+                    inlineSearch.requestFocus()
+                    imm?.showSoftInput(inlineSearch, InputMethodManager.SHOW_IMPLICIT)
+                } else {
+                    // The box stays to show the search; only the keyboard goes.
+                    imm?.hideSoftInputFromWindow(inlineSearch.windowToken, 0)
+                    inlineSearch.clearFocus()
+                }
             } else {
                 imm?.hideSoftInputFromWindow(inlineSearch.windowToken, 0)
                 inlineSearch.clearFocus()

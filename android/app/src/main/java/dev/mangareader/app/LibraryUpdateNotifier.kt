@@ -121,7 +121,7 @@ class LibraryUpdateNotifier(private val activity: Activity) {
         }
 
         fun failedLine(failed: Int, anime: Boolean): String =
-            "$failed ${if (anime) "anime" else "manga"} couldn't be checked"
+            "$failed ${if (anime) "anime" else "manga"} couldn't be checked · see why in Updates"
 
         private const val CH_PROGRESS = "library_update_progress"
         private const val CH_DONE = "library_update_done"

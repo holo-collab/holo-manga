@@ -4,7 +4,7 @@
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
 use manga_core::ui::{
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
-    SettingsSection, UpdatesRow,
+    SettingsSection, UpdateErrorRow, UpdatesRow,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -102,6 +102,11 @@ pub fn draw_app(
                 Rgba::hex(HOLO),
                 Rgba::hex(BAR),
             );
+        }
+        Screen::UpdateErrors => {
+            draw_update_errors(gl, r, batch, st);
+            let title = format!("Update errors ({})", st.update_errors.len());
+            draw_sub_header(gl, r, batch, st, &title, &[]);
         }
         Screen::Extensions => {
             let hb = st.header_bottom();
@@ -229,10 +234,13 @@ fn draw_close_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     }
 }
 
+/// A magnifier: a ring with a straight handle running down to the right.
 fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    batch.outline(Rect::new(cx - 7.5 * d, cy - 8.0 * d, 12.5 * d, 12.5 * d), col, 6.25 * d, 1.8 * d);
-    batch.rect(Rect::new(cx + 3.0 * d, cy + 2.5 * d, 2.2 * d, 5.5 * d), col, 0.8 * d);
-    batch.rect(Rect::new(cx + 4.8 * d, cy + 4.5 * d, 2.2 * d, 3.8 * d), col, 0.8 * d);
+    let (gx, gy, r) = (cx - 1.8 * d, cy - 1.8 * d, 6.2 * d);
+    batch.outline(Rect::new(gx - r, gy - r, r * 2.0, r * 2.0), col, r, 2.0 * d);
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    let (a, b) = (r + 0.4 * d, r + 6.4 * d);
+    batch.stroke(gx + a * k, gy + a * k, gx + b * k, gy + b * k, 2.4 * d, col);
 }
 
 fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
@@ -885,6 +893,14 @@ fn draw_main_content(
             let layout = st.updates_layout(0.0);
             let content_h = layout.last().map_or(0.0, |(y, h, _)| y + h);
             st.max_scroll = (content_h + 16.0 * d - (view_h - banner_h)).max(0.0);
+            if st.shows_update_errors_strip() {
+                // "N failed to update · see why", opening the update errors page.
+                batch.rect(Rect::new(cx, hb, cw, banner_h), Rgba::hex(RED).with_alpha(0.16), 0.0);
+                let n = st.update_errors.len();
+                let lbl = format!("{n} failed to update · see why");
+                r.text(gl, batch, &lbl, cx + 16.0 * d, hb + 27.0 * d, 13.0 * d, cw - 48.0 * d, Rgba::hex(WHITE), Weight::Bold);
+                r.text(gl, batch, ">", cx + cw - 26.0 * d, hb + 27.0 * d, 14.0 * d, 20.0 * d, Rgba::hex(HOLO), Weight::Bold);
+            }
             if st.updates.is_empty() && st.lib_sync.is_none() {
                 let msg = "No recent updates";
                 let sub = "Tap the refresh icon above to check library manga for new chapters";
@@ -2308,6 +2324,36 @@ fn draw_extensions_body(
             r.text(gl, batch, lbl, st.width - 94.0 * d + (80.0 * d - lw) * 0.5, y + 36.0 * d, 11.0 * d, 76.0 * d, Rgba::hex(col), Weight::Bold);
         }
         y += row_h;
+    }
+}
+
+/// Why titles failed in the last library update: a reason, then its titles.
+fn draw_update_errors(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let rows = st.update_error_rows();
+    let content_h = rows.last().map_or(0.0, |(y, h, _)| y + h);
+    st.max_scroll = (content_h + 16.0 * d - (st.height - st.bot_ins - hb)).max(0.0);
+    for (ry, rh, row) in rows {
+        let y = hb + ry - st.scroll_y;
+        if y + rh < hb || y > st.height {
+            continue;
+        }
+        match row {
+            UpdateErrorRow::Reason(reason, n) => {
+                batch.rect(Rect::new(0.0, y, st.width, rh - d), Rgba::hex(BAR), 0.0);
+                let count = format!("{n}");
+                let cw = r.measure(&count, 12.0 * d, 60.0 * d, Weight::Bold);
+                r.text(gl, batch, &reason, 16.0 * d, y + 29.0 * d, 13.0 * d, st.width - cw - 48.0 * d, Rgba::hex(RED), Weight::Bold);
+                r.text(gl, batch, &count, st.width - cw - 16.0 * d, y + 29.0 * d, 12.0 * d, 60.0 * d, Rgba::hex(SUB), Weight::Bold);
+            }
+            UpdateErrorRow::Item(e) => {
+                batch.rect(Rect::new(0.0, y, st.width, rh - d), Rgba::hex(BG), 0.0);
+                r.text(gl, batch, &e.title, 16.0 * d, y + 25.0 * d, 14.0 * d, st.width - 52.0 * d, Rgba::hex(WHITE), Weight::Bold);
+                r.text(gl, batch, &e.source, 16.0 * d, y + 45.0 * d, 12.0 * d, st.width - 52.0 * d, Rgba::hex(SUB), Weight::Regular);
+                r.text(gl, batch, ">", st.width - 26.0 * d, y + 35.0 * d, 14.0 * d, 20.0 * d, Rgba::hex(SUB), Weight::Bold);
+            }
+        }
     }
 }
 
