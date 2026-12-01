@@ -29,6 +29,7 @@ fn to_msg(e: Event) -> Msg {
         Event::Translated { chapter_id, error, translated } => Msg::ChapterTranslated { chapter_id, error, translated },
         Event::Log { chapter_id, line } => Msg::ChapterTranslateLog { chapter_id, line },
         Event::Checked { ok, message } => Msg::TranslateChecked { ok, message },
+        Event::Models { models } => Msg::TranslateModels { models },
         Event::Pack { installed, key_set } => Msg::TranslatePack { installed, key_set },
     }
 }
@@ -73,6 +74,7 @@ pub fn handle(cmd: &AppCmd, state: &AppState) -> bool {
             t.worker.send(Job::Pack);
         }
         AppCmd::CheckTranslateProvider => t.worker.send(Job::Check(service(state))),
+        AppCmd::ListTranslateModels => t.worker.send(Job::Models(service(state))),
         AppCmd::TranslateChapter { chapter_id, dir, script, language, pages } => t.worker.send(Job::Translate(TranslateJob {
             chapter_id: *chapter_id,
             dir: PathBuf::from(dir),

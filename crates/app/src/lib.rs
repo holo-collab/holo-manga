@@ -201,6 +201,9 @@ enum Msg {
         chapter_id: i64,
         line: String,
     },
+    TranslateModels {
+        models: Result<Vec<String>, String>,
+    },
     TranslateChecked {
         ok: bool,
         message: String,
@@ -813,6 +816,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::InitNpu { native_lib_dir, npu_lib_dir, cache_dir, status, ready } => {
+                    // Translation shares the sharpener's copy of Qualcomm's runtime.
+                    holo_translate::model::tflite::use_neural_unit(
+                        std::path::PathBuf::from(&npu_lib_dir),
+                        std::path::Path::new(&cache_dir).join("translate"),
+                    );
                     upscale::init_paths(native_lib_dir, npu_lib_dir, cache_dir);
                     state.npu_status_text = status;
                     state.npu_ready = ready;
@@ -845,6 +853,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(d) = db.as_ref() {
                         state.on_chapter_translate_log(chapter_id, line, d);
                     }
+                    dirty = true;
+                }
+                Msg::TranslateModels { models } => {
+                    state.on_translate_models(models);
                     dirty = true;
                 }
                 Msg::TranslateChecked { ok, message } => {
@@ -1550,6 +1562,7 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             // Handled by translate::handle once the worker runs.
             AppCmd::SetTranslateKey { .. }
             | AppCmd::CheckTranslateProvider
+            | AppCmd::ListTranslateModels
             | AppCmd::TranslateChapter { .. }
             | AppCmd::CancelTranslate { .. } => {}
             AppCmd::DownloadTranslatePack { langs } => {

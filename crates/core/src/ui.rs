@@ -168,6 +168,8 @@ pub enum Screen {
     Translations,
     /// One translation's step-by-step log.
     TranslationLog,
+    /// The translation service's models, to pick one.
+    TranslateModels,
 }
 
 #[derive(Clone, Debug)]
@@ -238,6 +240,8 @@ pub enum AppCmd {
         done: usize,
         total: usize,
     },
+    /// Ask the translation service which models it offers; answered by `on_translate_models`.
+    ListTranslateModels,
     /// Take a chapter's translation notification away.
     TranslateNoticeGone {
         chapter_id: i64,
@@ -458,6 +462,9 @@ pub use ui_update_errors::*;
 #[path = "ui_translate.rs"]
 mod ui_translate;
 pub use ui_translate::*;
+#[path = "ui_model_picker.rs"]
+mod ui_model_picker;
+pub use ui_model_picker::{ModelRow, TL_MODEL_ROW_H};
 #[path = "ui_translate_runs.rs"]
 mod ui_translate_runs;
 pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
@@ -840,6 +847,10 @@ pub struct AppState {
     pub translate_log_run: Option<crate::model::TranslateRun>,
     /// Runs left open by a closed app were marked this session.
     pub translate_runs_checked: bool,
+    /// The service's models: None while asking.
+    pub translate_models: Option<Result<Vec<String>, String>>,
+    /// What is typed in the model page's search.
+    pub translate_model_query: String,
     /// Whether each chapter has a finished translation on disk, as last read;
     /// forgotten when a chapter is downloaded, translated or deleted.
     pub translated_marks: std::cell::RefCell<HashMap<i64, bool>>,
@@ -984,6 +995,8 @@ impl AppState {
             translate_runs: Vec::new(),
             translate_log_run: None,
             translate_runs_checked: false,
+            translate_models: None,
+            translate_model_query: String::new(),
             translated_marks: Default::default(),
             npu_ready: false,
             npu_installing: false,
@@ -1670,6 +1683,7 @@ impl AppState {
             Screen::GlobalSearch => Some((self.global_query.clone(), "Search all sources...")),
             Screen::MigrateSearch => Some((self.migrate_query.clone(), "Search migration target...")),
             Screen::Languages => Some((self.lang_query.clone(), "Find a language...")),
+            Screen::TranslateModels => Some((self.translate_model_query.clone(), "Find a model...")),
             _ => None,
         }
     }
@@ -1728,6 +1742,10 @@ impl AppState {
         match self.screen {
             Screen::Languages => {
                 self.lang_query = text;
+                self.scroll_y = 0.0;
+            }
+            Screen::TranslateModels => {
+                self.translate_model_query = text;
                 self.scroll_y = 0.0;
             }
             Screen::Main(MainTab::Library) => {
@@ -4099,6 +4117,12 @@ impl AppState {
                         self.open_inline_search(cur, "Find a language...");
                     }
                 }
+                Screen::TranslateModels => {
+                    if x > self.width - 60.0 * d {
+                        let cur = self.translate_model_query.clone();
+                        self.open_inline_search(cur, "Find a model...");
+                    }
+                }
                 Screen::GlobalSearch => {
                     if x > self.width - 60.0 * d {
                         let cur = self.global_query.clone();
@@ -5039,6 +5063,7 @@ impl AppState {
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
+            Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::Reader | Screen::Player => {}
         }
     }
@@ -6060,6 +6085,9 @@ mod filters_tests;
 #[cfg(test)]
 #[path = "lang_tests.rs"]
 mod lang_tests;
+#[cfg(test)]
+#[path = "model_picker_tests.rs"]
+mod model_picker_tests;
 #[cfg(test)]
 #[path = "bulk_migrate_tests.rs"]
 mod bulk_migrate_tests;

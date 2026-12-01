@@ -15,7 +15,7 @@
 use super::{Data, Model, Output, Tensor};
 use anyhow::{bail, Context, Result};
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Ptr = *mut c_void;
 
@@ -235,6 +235,34 @@ const QNN_LOG_ERROR: c_int = 1;
 
 static QNN_LIB: std::sync::OnceLock<std::result::Result<libloading::Library, String>> = std::sync::OnceLock::new();
 
+/// Where the app keeps Qualcomm's runtime, and where prepared models go.
+static QNN_PATHS: std::sync::Mutex<Option<(PathBuf, PathBuf)>> = std::sync::Mutex::new(None);
+
+/// Tell the models where the neural unit's runtime lives (the same files the
+/// page sharpener downloads). Nothing is loaded until a model asks for it.
+pub fn use_neural_unit(runtime_dir: PathBuf, cache_dir: PathBuf) {
+    *QNN_PATHS.lock().unwrap_or_else(|e| e.into_inner()) = Some((runtime_dir, cache_dir));
+}
+
+/// The folder holds what the neural unit needs: Qualcomm's runtime and its delegate.
+pub fn neural_unit_files_in(dir: &Path) -> bool {
+    ["libQnnHtp.so", "libQnnTFLiteDelegate.so"].iter().all(|f| dir.join(f).is_file())
+}
+
+/// The runtime folder and cache folder, set by the app or by `MANGATL_QNN_DIR`
+/// and `MANGATL_QNN_CACHE`.
+fn qnn_paths() -> Option<(String, Option<String>)> {
+    if let Some((d, c)) = QNN_PATHS.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some((d.to_string_lossy().into_owned(), Some(c.to_string_lossy().into_owned())));
+    }
+    std::env::var("MANGATL_QNN_DIR").ok().map(|d| (d, std::env::var("MANGATL_QNN_CACHE").ok()))
+}
+
+/// Qualcomm's runtime has been downloaded, so models may try the neural unit.
+pub fn neural_unit_present() -> bool {
+    qnn_paths().is_some_and(|(d, _)| neural_unit_files_in(Path::new(&d)))
+}
+
 fn leak(s: String) -> *const c_char {
     Box::leak(CString::new(s).unwrap_or_default().into_boxed_c_str()).as_ptr()
 }
@@ -244,9 +272,12 @@ fn leak(s: String) -> *const c_char {
 /// `libQnnTFLiteDelegate.so`); `MANGATL_QNN_CACHE`, if set, keeps prepared
 /// models so the next opening is quick.
 unsafe fn qnn_delegate(model: &Path) -> Result<Delegate> {
-    let Ok(dir) = std::env::var("MANGATL_QNN_DIR") else {
-        bail!("the neural unit's libraries are not set up (MANGATL_QNN_DIR)")
+    let Some((dir, cache)) = qnn_paths() else {
+        bail!("the neural unit's runtime has not been downloaded")
     };
+    if !neural_unit_files_in(Path::new(&dir)) {
+        bail!("the neural unit's runtime has not been downloaded");
+    }
     let lib = QNN_LIB.get_or_init(|| {
         // The chip finds its half of the runtime through this path.
         std::env::set_var("ADSP_LIBRARY_PATH", format!("{dir};/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"));
@@ -279,7 +310,7 @@ unsafe fn qnn_delegate(model: &Path) -> Result<Delegate> {
     o.htp_options.use_conv_hmx = 1;
     o.htp_options.use_fold_relu = 1;
     o.log_level = QNN_LOG_ERROR;
-    if let Ok(cache) = std::env::var("MANGATL_QNN_CACHE") {
+    if let Some(cache) = cache {
         let _ = std::fs::create_dir_all(&cache);
         o.cache_dir = leak(cache);
         let stem = model.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();

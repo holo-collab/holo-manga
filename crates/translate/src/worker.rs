@@ -41,6 +41,8 @@ pub enum Job {
     Check(Service),
     /// Look the service's address up now, before any model opens.
     Remember(Service),
+    /// Ask the service which models it offers.
+    Models(Service),
     /// Report what the pack reads and whether a key is saved; closes open models.
     Pack,
 }
@@ -52,6 +54,8 @@ pub enum Event {
     Log { chapter_id: i64, line: String },
     Translated { chapter_id: i64, error: Option<String>, translated: usize },
     Checked { ok: bool, message: String },
+    /// The service's models, or why they could not be listed.
+    Models { models: Result<Vec<String>, String> },
     Pack { installed: Vec<Script>, key_set: bool },
 }
 
@@ -60,6 +64,8 @@ pub trait Backend: Send {
     /// Translate one chapter; returns the boxes lettered.
     fn translate(&mut self, job: &TranslateJob, p: Provider, report: &mut dyn crate::chapter::Report, cancel: &AtomicBool) -> Result<usize, String>;
     fn check(&mut self, p: &Provider) -> Result<(), String>;
+    /// The models the service offers.
+    fn models(&mut self, p: &Provider) -> Result<Vec<String>, String>;
     fn remember(&mut self, p: &Provider) -> Result<(), String>;
     /// Nothing to do for a while: close the models to give their memory back.
     fn idle(&mut self);
@@ -217,6 +223,10 @@ impl Worker {
                                 Err(e) => Event::Checked { ok: false, message: e },
                             });
                         }
+                        Job::Models(s) => {
+                            let models = provider(&data_dir, &s).and_then(|p| backend.models(&p));
+                            events(Event::Models { models });
+                        }
                         Job::Remember(s) => {
                             if let Err(e) = provider(&data_dir, &s).and_then(|p| backend.remember(&p)) {
                                 log::info!("could not look the service up yet: {e}");
@@ -268,7 +278,8 @@ impl Backend for Real {
         let mut http = crate::provider::Http::new(p).map_err(|e| e.to_string())?;
         if self.models.as_ref().map(|m| m.0) != Some(job.script) {
             self.models = None;
-            let m = crate::pack::open_models(&self.pack_dir, job.script).map_err(|e| format!("the translation pack would not open: {e:#}"))?;
+            let (m, chips) = crate::pack::open_models_on_best(&self.pack_dir, job.script).map_err(|e| format!("the translation pack would not open: {e:#}"))?;
+            report.log(format!("Models ready: {chips}"));
             self.models = Some((job.script, m));
         }
         let models = &mut self.models.as_mut().expect("opened above").1;
@@ -284,6 +295,13 @@ impl Backend for Real {
 
     fn remember(&mut self, p: &Provider) -> Result<(), String> {
         crate::provider::remember(p).map_err(|e| e.to_string())
+    }
+
+    fn models(&mut self, p: &Provider) -> Result<Vec<String>, String> {
+        let mut found = crate::provider::Http::new(p.clone()).and_then(|mut h| h.models()).map_err(|e| e.to_string())?;
+        found.sort_by_key(|m| m.to_lowercase());
+        found.dedup();
+        Ok(found)
     }
 
     fn idle(&mut self) {
@@ -340,6 +358,10 @@ mod tests {
         }
         fn check(&mut self, _p: &Provider) -> Result<(), String> {
             Err("the service refused the key: bad".into())
+        }
+        fn models(&mut self, p: &Provider) -> Result<Vec<String>, String> {
+            assert!(p.model.is_empty(), "listing works before a model is chosen");
+            Ok(vec!["model-a".into(), "model-b".into()])
         }
         fn remember(&mut self, _p: &Provider) -> Result<(), String> {
             Ok(())
@@ -449,6 +471,15 @@ mod tests {
         assert!(matches!(next(&rx), Event::Translated { chapter_id: 1, error: Some(_), .. }));
         assert!(matches!(next(&rx), Event::Translated { chapter_id: 2, error: Some(_), .. }));
         assert_eq!(*fake.ran.lock().unwrap(), vec![1], "the queued chapter never ran");
+    }
+
+    #[test]
+    fn the_service_lists_its_models() {
+        let (w, rx, _d) = start("models", Fake::default(), Duration::from_secs(60), true);
+        let mut s = job(1).service;
+        s.model.clear();
+        w.send(Job::Models(s));
+        assert_eq!(next(&rx), Event::Models { models: Ok(vec!["model-a".into(), "model-b".into()]) });
     }
 
     #[test]

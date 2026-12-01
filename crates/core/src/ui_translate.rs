@@ -76,14 +76,14 @@ impl AppState {
             (
                 "Address".into(),
                 if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { "Only for OpenAI-compatible services".into() },
-                RowEnd::Action(">"),
+                RowEnd::Action(""),
             ),
             ("Key".into(), "Kept on this phone, sent only to the service".into(), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
-            ("Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action(">")),
+            ("Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
             (
                 "Check connection".into(),
                 if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { "Sends one short request".into() },
-                RowEnd::Action(">"),
+                RowEnd::Action(""),
             ),
             ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
             ("Show translated pages".into(), "Read the translation when a chapter has one".into(), RowEnd::Toggle(s.show_translated)),
@@ -142,12 +142,7 @@ impl AppState {
                 hint: "Paste the key from your service".into(),
                 initial: String::new(),
             }),
-            TR_MODEL => self.cmds.push(AppCmd::ShowTextPrompt {
-                kind: PROMPT_TRANSLATE_MODEL,
-                title: "Model".into(),
-                hint: "The model name your service uses".into(),
-                initial: self.settings.translate_model.clone(),
-            }),
+            TR_MODEL => self.open_model_picker(),
             TR_CHECK => {
                 if let Err(why) = self.service_filled_in() {
                     self.toast(why);
@@ -209,6 +204,11 @@ impl AppState {
         }
         self.settings.translate_checked = false;
         let _ = db.save_settings(&self.settings);
+        if kind == PROMPT_TRANSLATE_MODEL && self.screen == Screen::TranslateModels {
+            // A typed name is a choice too: back to the settings.
+            self.close_inline_search();
+            self.handle_back(db);
+        }
     }
 
     /// Everything the service needs is filled in.
