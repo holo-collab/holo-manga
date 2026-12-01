@@ -370,10 +370,22 @@ pub struct MigrateSourceSummary {
 #[derive(Clone, Debug, Default)]
 pub struct BackupStats {
     pub manga_count: usize,
+    pub anime_count: usize,
     pub chapter_count: usize,
     pub category_count: usize,
     pub repo_count: usize,
     pub history_count: usize,
+}
+
+impl BackupStats {
+    /// "3 manga", "3 manga and 1 anime" or "1 anime", for the messages after a backup or restore.
+    pub fn titles_label(&self) -> String {
+        match (self.manga_count, self.anime_count) {
+            (m, 0) => format!("{m} manga"),
+            (0, a) => format!("{a} anime"),
+            (m, a) => format!("{m} manga and {a} anime"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

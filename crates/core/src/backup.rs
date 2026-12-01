@@ -23,6 +23,8 @@ struct PbChapter {
     date_upload: i64,
     chapter_number: f32,
     source_order: i64,
+    position_ms: i64,
+    duration_ms: i64,
 }
 
 #[derive(Default)]
@@ -47,7 +49,15 @@ struct PbManga {
     categories: Vec<i64>,
     chapters: Vec<PbChapter>,
     history: Vec<PbHistory>,
+    kind: i32,
 }
+
+/// Top-level field holding Holo's anime entries (same layout as a manga entry). Mihon
+/// and TachiyomiSY skip fields they do not know, so manga restores there unchanged.
+const HOLO_ANIME: u32 = 1000;
+/// Episode fields inside an anime entry's chapter message.
+const EP_POSITION: u32 = 1000;
+const EP_DURATION: u32 = 1001;
 
 struct PbCategory {
     name: String,
@@ -139,6 +149,8 @@ fn parse_chapter(buf: &[u8]) -> PbChapter {
         (8, 0) => ch.date_upload = v as i64,
         (9, 5) if b.len() == 4 => ch.chapter_number = f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
         (10, 0) => ch.source_order = v as i64,
+        (EP_POSITION, 0) => ch.position_ms = v as i64,
+        (EP_DURATION, 0) => ch.duration_ms = v as i64,
         _ => {}
     });
     ch
@@ -216,8 +228,11 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
     let mut repos = Vec::new();
 
     for_each_field(&pb, |fn_num, wt, _, b| match (fn_num, wt) {
-        (1, 2) => {
-            let m = parse_manga(b);
+        (1, 2) | (HOLO_ANIME, 2) => {
+            let mut m = parse_manga(b);
+            if fn_num == HOLO_ANIME {
+                m.kind = 1;
+            }
             if !m.url.is_empty() && !m.title.is_empty() {
                 mangas.push(m);
             }
@@ -302,8 +317,8 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
     {
         let mut upsert_manga = tx
             .prepare_cached(
-                "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, date_added)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, date_added, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
                  ON CONFLICT(source_id, url) DO UPDATE SET
                    title = CASE WHEN excluded.title != '' THEN excluded.title ELSE manga.title END,
                    author = CASE WHEN excluded.author != '' THEN excluded.author ELSE manga.author END,
@@ -323,11 +338,13 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             .map_err(|e| e.to_string())?;
         let mut upsert_chapter = tx
             .prepare_cached(
-                "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, read, last_page_read, source_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                "INSERT INTO chapters (manga_id, url, name, scanlator, chapter_number, date_upload, date_fetch, read, last_page_read, source_order, position_ms, duration_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                  ON CONFLICT(manga_id, url) DO UPDATE SET
                    read = MAX(chapters.read, excluded.read),
                    last_page_read = MAX(chapters.last_page_read, excluded.last_page_read),
+                   position_ms = MAX(chapters.position_ms, excluded.position_ms),
+                   duration_ms = MAX(chapters.duration_ms, excluded.duration_ms),
                    chapter_number = excluded.chapter_number,
                    date_upload = excluded.date_upload,
                    source_order = excluded.source_order",
@@ -375,6 +392,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                     if to_private { 1 } else { 0 },
                     cat_id,
                     m.date_added,
+                    m.kind,
                 ])
                 .map_err(|e| e.to_string())?;
             let manga_id: i64 = get_manga_id
@@ -383,7 +401,11 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             if to_private {
                 let _ = tx.execute("DELETE FROM history WHERE manga_id = ?1", params![manga_id]);
             }
-            stats.manga_count += 1;
+            if m.kind == 1 {
+                stats.anime_count += 1;
+            } else {
+                stats.manga_count += 1;
+            }
 
             for (i, ch) in m.chapters.iter().enumerate() {
                 if ch.url.is_empty() {
@@ -402,6 +424,8 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                         if ch.read { 1 } else { 0 },
                         ch.last_page_read,
                         ord,
+                        ch.position_ms,
+                        ch.duration_ms,
                     ])
                     .map_err(|e| e.to_string())?;
                 stats.chapter_count += 1;
@@ -488,14 +512,19 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
         stats.category_count += 1;
     }
 
-    let library = db.list_library_filtered(is_private, None, "", 0).map_err(|e| e.to_string())?;
-    let history = if is_private { Vec::new() } else { db.list_history(5000, 0).unwrap_or_default() };
+    let mut library = db.list_library_filtered(is_private, None, "", 0).map_err(|e| e.to_string())?;
+    library.extend(db.list_library_filtered(is_private, None, "", 1).map_err(|e| e.to_string())?);
+    let mut history = if is_private { Vec::new() } else { db.list_history(5000, 0).unwrap_or_default() };
+    if !is_private {
+        history.extend(db.list_history(5000, 1).unwrap_or_default());
+    }
     let mut hist_by_manga: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
     for h in history {
         hist_by_manga.entry(h.manga_id).or_default().push((h.chapter_url, h.last_read_ms));
     }
 
     for m in &library {
+        let anime = m.kind == 1;
         let mut mb = Vec::new();
         write_i64(&mut mb, 1, m.source_id);
         write_str(&mut mb, 2, &m.url);
@@ -532,6 +561,10 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
                 chb.extend_from_slice(&ch.chapter_number.to_le_bytes());
             }
             write_i64(&mut chb, 10, ci as i64);
+            if anime {
+                write_i64(&mut chb, EP_POSITION, ch.position_ms);
+                write_i64(&mut chb, EP_DURATION, ch.duration_ms);
+            }
             write_bytes(&mut mb, 16, &chb);
             stats.chapter_count += 1;
         }
@@ -546,8 +579,13 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             }
         }
 
-        write_bytes(&mut pb, 1, &mb);
-        stats.manga_count += 1;
+        if anime {
+            write_bytes(&mut pb, HOLO_ANIME, &mb);
+            stats.anime_count += 1;
+        } else {
+            write_bytes(&mut pb, 1, &mb);
+            stats.manga_count += 1;
+        }
     }
 
     for (sid, name) in db.list_source_names() {
@@ -743,5 +781,108 @@ mod tests {
         let priv_lib = db_mut.list_private_library("", 0).unwrap();
         assert_eq!(priv_lib.len(), 1);
         assert_eq!(priv_lib[0].title, "Fav Private Entry");
+    }
+
+    fn two_kinds(private_anime: bool) -> MangaDb {
+        let db = MangaDb::open_in_memory().unwrap();
+        let m = db
+            .upsert_manga(&crate::model::MangaItem { source_id: 5, url: "/m".into(), title: "Berserk".into(), in_library: true, ..Default::default() })
+            .unwrap();
+        db.sync_chapters(m.id, &[crate::model::ChapterItem { url: "/c/1".into(), name: "Ch. 1".into(), chapter_number: 1.0, ..Default::default() }], 1)
+            .unwrap();
+        let a = db
+            .upsert_manga(&crate::model::MangaItem {
+                source_id: 9,
+                url: "/a".into(),
+                title: "Frieren".into(),
+                in_library: true,
+                kind: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        db.sync_chapters(
+            a.id,
+            &[
+                crate::model::ChapterItem { url: "/e/2".into(), name: "Episode 2".into(), chapter_number: 2.0, ..Default::default() },
+                crate::model::ChapterItem { url: "/e/1".into(), name: "Episode 1".into(), chapter_number: 1.0, ..Default::default() },
+            ],
+            1,
+        )
+        .unwrap();
+        let eps = db.list_chapters(a.id).unwrap();
+        let e1 = eps.iter().find(|e| e.url == "/e/1").unwrap();
+        db.set_chapter_read(e1.id, true).unwrap();
+        let e2 = eps.iter().find(|e| e.url == "/e/2").unwrap();
+        db.set_episode_position(e2.id, 418_000, 1_471_000).unwrap();
+        db.update_chapter_progress(e2.id, a.id, 0, 0, false, 9000, true).unwrap();
+        if private_anime {
+            db.set_manga_private(a.id, true, true).unwrap();
+        }
+        db
+    }
+
+    #[test]
+    fn anime_round_trip_keeps_kind_and_positions() {
+        let db1 = two_kinds(false);
+        let tmp = std::env::temp_dir().join("holo_anime_round_trip.tachibk");
+        let created = create_tachibk_file(&db1, &tmp).unwrap();
+        assert_eq!((created.manga_count, created.anime_count), (1, 1));
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        let restored = restore_tachibk_file(&mut db2, &tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!((restored.manga_count, restored.anime_count), (1, 1));
+        assert_eq!(db2.list_library(None, "", 0).unwrap().len(), 1, "manga stays manga");
+        let anime = db2.list_library(None, "", 1).unwrap();
+        assert_eq!(anime.len(), 1);
+        assert_eq!(anime[0].title, "Frieren");
+        let eps = db2.list_chapters(anime[0].id).unwrap();
+        let e1 = eps.iter().find(|e| e.url == "/e/1").unwrap();
+        let e2 = eps.iter().find(|e| e.url == "/e/2").unwrap();
+        assert!(e1.read, "watched episode stays watched");
+        assert_eq!((e2.position_ms, e2.duration_ms), (418_000, 1_471_000), "the stopped-at spot comes back");
+        assert_eq!(db2.list_history(10, 1).unwrap().len(), 1, "anime history comes back");
+    }
+
+    #[test]
+    fn field_one_holds_manga_only() {
+        let db1 = two_kinds(false);
+        let tmp = std::env::temp_dir().join("holo_anime_field_one.tachibk");
+        create_tachibk_file(&db1, &tmp).unwrap();
+        let gz = std::fs::read(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        let mut pb = Vec::new();
+        GzDecoder::new(&gz[..]).read_to_end(&mut pb).unwrap();
+        let mut titles = Vec::new();
+        for_each_field(&pb, |f, wt, _, b| {
+            if (f, wt) == (1, 2) {
+                titles.push(parse_manga(b).title);
+            }
+        });
+        assert_eq!(titles, vec!["Berserk".to_string()], "Mihon reading this file sees manga only");
+    }
+
+    #[test]
+    fn private_backup_carries_private_anime_only() {
+        let db1 = two_kinds(true);
+        let tmp = std::env::temp_dir().join("holo_anime_private.tachibk");
+        let normal = create_tachibk_file_filtered(&db1, &tmp, false).unwrap();
+        assert_eq!((normal.manga_count, normal.anime_count), (1, 0));
+        let private = create_tachibk_file_filtered(&db1, &tmp, true).unwrap();
+        assert_eq!((private.manga_count, private.anime_count), (0, 1));
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file_to(&mut db2, &tmp, true).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(db2.list_private_library("", 1).unwrap().len(), 1);
+        assert!(db2.list_library(None, "", 1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn stats_label_names_anime_only_when_there_is_some() {
+        let mut st = BackupStats { manga_count: 3, ..Default::default() };
+        assert_eq!(st.titles_label(), "3 manga");
+        st.anime_count = 1;
+        assert_eq!(st.titles_label(), "3 manga and 1 anime");
+        st.manga_count = 0;
+        assert_eq!(st.titles_label(), "1 anime");
     }
 }

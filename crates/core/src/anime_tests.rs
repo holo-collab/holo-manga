@@ -297,3 +297,25 @@ fn manga_update_messages_unchanged() {
     assert_eq!(st.library_sync_message(n), "Checking 1 manga for new chapters");
     assert_eq!(update_flags(&st), vec![false]);
 }
+
+#[test]
+fn private_anime_lists_on_anime_side_only() {
+    let (db, mut st) = ui_state();
+    st.load_from_db(&db);
+    st.request_private_unlock(PendingPrivateAction::OpenPrivateLibrary);
+    st.on_private_password_submit(1, "pass1234".into(), "".into(), &db);
+    assert!(st.private_unlocked);
+    let m = add_title(&db, 5, "/manga", 0);
+    let a = add_title(&db, 9, "/anime", 1);
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.open_manga_detail(a.clone(), &db);
+    st.pending_private_action = Some(PendingPrivateAction::ToggleMangaPrivate(a.id));
+    st.execute_pending_private_action(&db);
+    assert!(st.library.is_empty(), "the anime leaves the normal Anime library");
+    assert_eq!(st.private_library.iter().map(|x| x.id).collect::<Vec<_>>(), vec![a.id]);
+    assert_eq!(st.private_count, 1);
+    st.set_media_kind(MediaKind::Manga, &db);
+    assert_eq!(st.library.iter().map(|x| x.id).collect::<Vec<_>>(), vec![m.id]);
+    assert!(st.private_library.is_empty(), "the Manga side's private library has no anime");
+    assert_eq!(st.private_count, 0);
+}

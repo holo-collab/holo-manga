@@ -1437,7 +1437,7 @@ fn run_restore_backup(
 ) {
     match backup::restore_tachibk_file_to(db, Path::new(path), to_private) {
         Ok(stats) => {
-            if stats.manga_count > 0 && state.settings.downloaded_only {
+            if stats.manga_count + stats.anime_count > 0 && state.settings.downloaded_only {
                 state.settings.downloaded_only = false;
                 let _ = db.save_settings(&state.settings);
             }
@@ -1453,18 +1453,18 @@ fn run_restore_backup(
                 }
                 state.scroll_y = 0.0;
                 state.toast(format!(
-                    "Restored {} manga into Private Library ({} repos)",
-                    stats.manga_count, stats.repo_count
+                    "Restored {} into Private Library ({} repos)",
+                    stats.titles_label(), stats.repo_count
                 ));
             } else {
                 state.toast(format!(
-                    "Restored {} manga ({} repos) — check Browse > Extensions",
-                    stats.manga_count, stats.repo_count
+                    "Restored {} ({} repos) — check Browse > Extensions",
+                    stats.titles_label(), stats.repo_count
                 ));
             }
             log::info!(
-                "Restored .tachibk (private={}): {} manga, {} chapters, {} cats, {} repos, {} history",
-                to_private, stats.manga_count, stats.chapter_count, stats.category_count, stats.repo_count, stats.history_count
+                "Restored .tachibk (private={}): {} manga, {} anime, {} chapters, {} cats, {} repos, {} history",
+                to_private, stats.manga_count, stats.anime_count, stats.chapter_count, stats.category_count, stats.repo_count, stats.history_count
             );
         }
         Err(e) => {
@@ -1487,9 +1487,9 @@ fn run_create_backup(
                 notify_backup_created(act, path);
             }
             state.toast(if is_private {
-                format!("Private backup created ({} manga)", stats.manga_count)
+                format!("Private backup created ({})", stats.titles_label())
             } else {
-                format!("Backup created ({} manga)", stats.manga_count)
+                format!("Backup created ({})", stats.titles_label())
             });
         }
         Err(e) => {
