@@ -13,6 +13,7 @@ pub mod lines;
 pub mod mask;
 pub mod model;
 pub mod page;
+pub mod provider;
 pub mod reader;
 pub mod sorter;
 pub mod strips;

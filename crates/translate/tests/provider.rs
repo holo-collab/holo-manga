@@ -1,0 +1,149 @@
+//! Request shapes and reply reading for each service. No network.
+
+use holo_translate::provider::{self, AskError, Kind, Provider};
+use serde_json::Value;
+
+fn p(kind: Kind, address: &str) -> Provider {
+    Provider { kind, address: address.into(), key: "k".into(), model: "m".into() }
+}
+
+fn header<'a>(r: &'a provider::HttpRequest, name: &str) -> Option<&'a str> {
+    r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+}
+
+fn body(r: &provider::HttpRequest) -> Value {
+    serde_json::from_str(r.body.as_deref().unwrap()).unwrap()
+}
+
+#[test]
+fn openai_request_shape() {
+    for addr in ["https://example.test", "https://example.test/"] {
+        let r = provider::build_ask(&p(Kind::OpenAi, addr), "SYS", "USER");
+        assert_eq!(r.method, "POST");
+        assert_eq!(r.url, "https://example.test/v1/chat/completions");
+        assert_eq!(header(&r, "Authorization"), Some("Bearer k"));
+        let b = body(&r);
+        assert_eq!(b["model"], "m");
+        assert_eq!(b["messages"][0]["role"], "system");
+        assert_eq!(b["messages"][0]["content"], "SYS");
+        assert_eq!(b["messages"][1]["role"], "user");
+        assert_eq!(b["messages"][1]["content"], "USER");
+        assert_eq!(b["messages"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn anthropic_request_shape() {
+    let r = provider::build_ask(&p(Kind::Anthropic, ""), "SYS", "USER");
+    assert_eq!(r.url, "https://api.anthropic.com/v1/messages");
+    assert_eq!(header(&r, "x-api-key"), Some("k"));
+    assert_eq!(header(&r, "anthropic-version"), Some("2026-10-21"));
+    let b = body(&r);
+    assert_eq!(b["model"], "m");
+    assert!(b["max_tokens"].as_u64().unwrap() > 0);
+    assert_eq!(b["system"], "SYS");
+    assert_eq!(b["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(b["messages"][0]["role"], "user");
+    assert_eq!(b["messages"][0]["content"], "USER");
+    assert!(b.get("temperature").is_none());
+}
+
+#[test]
+fn gemini_request_shape() {
+    let r = provider::build_ask(&p(Kind::Gemini, ""), "SYS", "USER");
+    assert_eq!(r.url, "https://generativelanguage.googleapis.com/v1beta/models/m:generateContent");
+    assert_eq!(header(&r, "x-goog-api-key"), Some("k"));
+    let b = body(&r);
+    assert_eq!(b["systemInstruction"]["parts"][0]["text"], "SYS");
+    assert_eq!(b["contents"][0]["parts"][0]["text"], "USER");
+}
+
+#[test]
+fn replies_are_read() {
+    let ok = r#"{"choices":[{"message":{"role":"assistant","content":"1-1 Hello"},"finish_reason":"stop"}]}"#;
+    assert_eq!(provider::parse_ask(Kind::OpenAi, 200, ok).unwrap(), "1-1 Hello");
+    let ok = r#"{"content":[{"type":"text","text":"1-1 Hel"},{"type":"text","text":"lo"}],"stop_reason":"end_turn"}"#;
+    assert_eq!(provider::parse_ask(Kind::Anthropic, 200, ok).unwrap(), "1-1 Hello");
+    let ok = r#"{"candidates":[{"content":{"parts":[{"text":"1-1 Hello"}],"role":"model"},"finishReason":"STOP"}]}"#;
+    assert_eq!(provider::parse_ask(Kind::Gemini, 200, ok).unwrap(), "1-1 Hello");
+
+    let refused = r#"{"content":[],"stop_reason":"refusal"}"#;
+    assert!(matches!(provider::parse_ask(Kind::Anthropic, 200, refused), Err(AskError::Refused(_))));
+
+    let err = r#"{"error":{"message":"nope"}}"#;
+    for kind in [Kind::OpenAi, Kind::Anthropic, Kind::Gemini] {
+        assert!(matches!(provider::parse_ask(kind, 401, err), Err(AskError::Auth(_))));
+        let e = provider::parse_ask(kind, 429, err).unwrap_err();
+        assert!(matches!(e, AskError::RateLimited(_)) && e.is_retryable());
+        let e = provider::parse_ask(kind, 503, err).unwrap_err();
+        assert!(matches!(e, AskError::Service(503, _)) && e.is_retryable());
+        let e = provider::parse_ask(kind, 400, err).unwrap_err();
+        assert!(!e.is_retryable());
+    }
+    assert!(matches!(provider::parse_ask(Kind::OpenAi, 200, "not json"), Err(AskError::Garbled(_))));
+}
+
+#[test]
+fn model_lists_are_read() {
+    let openai = r#"{"object":"list","data":[{"id":"gpt-x"},{"id":"local-27b"}]}"#;
+    assert_eq!(provider::parse_models(Kind::OpenAi, openai), vec!["gpt-x", "local-27b"]);
+    let anthropic = r#"{"data":[{"type":"model","id":"claude-a"},{"type":"model","id":"claude-b"}],"has_more":false}"#;
+    assert_eq!(provider::parse_models(Kind::Anthropic, anthropic), vec!["claude-a", "claude-b"]);
+    let gemini = r#"{"models":[{"name":"models/gemini-a"},{"name":"models/gemini-b"}]}"#;
+    assert_eq!(provider::parse_models(Kind::Gemini, gemini), vec!["gemini-a", "gemini-b"]);
+    assert!(provider::parse_models(Kind::OpenAi, "garbage").is_empty());
+}
+
+#[test]
+fn key_is_never_printed() {
+    let secret = Provider { kind: Kind::OpenAi, address: "https://x".into(), key: "sk-very-secret".into(), model: "m".into() };
+    assert!(!format!("{secret:?}").contains("sk-very-secret"));
+}
+
+#[test]
+fn http_talks_to_a_local_server() {
+    use holo_translate::provider::{Ask, Http};
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let mut seen = Vec::new();
+        for reply in [
+            (503, r#"{"error":{"message":"busy"}}"#),
+            (200, r#"{"choices":[{"message":{"content":"1-1 Hi"},"finish_reason":"stop"}]}"#),
+        ] {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = vec![0u8; 65536];
+            let mut got = Vec::new();
+            // Read until the whole body has arrived.
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len = text[..end]
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .unwrap_or(0);
+                    if got.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                if n == 0 {
+                    break;
+                }
+            }
+            seen.push(String::from_utf8_lossy(&got).to_string());
+            let (status, body) = reply;
+            let head = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            s.write_all(head.as_bytes()).unwrap();
+            s.write_all(body.as_bytes()).unwrap();
+        }
+        seen
+    });
+    let mut h = Http::new(p(Kind::OpenAi, &format!("http://localhost:{port}"))).unwrap();
+    assert_eq!(h.ask("SYS", "USER").unwrap(), "1-1 Hi", "retries after 503");
+    let seen = server.join().unwrap();
+    assert!(seen[1].starts_with("POST /v1/chat/completions"));
+    assert!(seen[1].contains("Bearer k") && seen[1].contains("USER"));
+}
