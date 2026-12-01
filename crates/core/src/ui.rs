@@ -2369,6 +2369,31 @@ impl AppState {
         self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title });
     }
 
+    /// Android's player reporting its clock and picture size.
+    pub fn on_playback_state(&mut self, playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32, _db: &MangaDb) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.playing = playing;
+        p.buffering = buffering;
+        if pos_ms >= 0 {
+            p.position_ms = pos_ms;
+        }
+        if dur_ms > 0 {
+            p.duration_ms = dur_ms;
+        }
+        if w > 0 && h > 0 {
+            p.video_w = w;
+            p.video_h = h;
+        }
+    }
+
+    pub fn on_playback_error(&mut self, msg: &str) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.error = Some(msg.to_string());
+        p.playing = false;
+        p.buffering = false;
+        p.loading = false;
+    }
+
     /// Leaves the player and stops playback.
     pub fn close_player(&mut self) {
         if let Some(p) = self.player.take() {

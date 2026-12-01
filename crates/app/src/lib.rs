@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jni::objects::{Global, JByteArray, JClass, JObject, JString, JValue};
+use jni::objects::{Global, JByteArray, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use ndk_sys::ANativeWindow;
@@ -27,8 +27,15 @@ use manga_draw::batch::Batch;
 use manga_platform::gl_surface::GlSurface;
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
+use holo_video_gl::video_pass::VideoPass;
 
 enum Msg {
+    VideosLoaded { json: String, error: String },
+    VideoResolved { json: String, error: String },
+    PlaybackState { playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32 },
+    PlaybackError(String),
+    PlaybackCompleted,
+    VideoFrame,
     Init {
         data_dir: PathBuf,
         density: f32,
@@ -281,6 +288,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut page_pass: Option<PagePass> = None;
     let mut batch = Batch::new();
     let mut dirty = false;
+    // Player: the OES texture Android's player draws into, and its latest transform.
+    let mut video_pass: Option<VideoPass> = None;
+    let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let mut st_array: Option<Global<JFloatArray<'static>>> = None;
+    let mut video_frame_pending = false;
 
     loop {
         let msgs: Vec<Msg> = {
@@ -345,12 +357,42 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             if page_pass.is_none() {
                                 page_pass = Some(PagePass::new(g.gl()));
                             }
+                            if video_pass.is_none() {
+                                let vp = VideoPass::new(g.gl());
+                                notify_video_texture(activity.as_ref(), vp.oes_texture_id() as i32);
+                                video_pass = Some(vp);
+                            }
                             // Pages that arrived while there was no surface were dropped.
                             state.queue_reader_preloads();
                         }
                         unsafe { ndk_sys::ANativeWindow_release(ptr) };
                         dirty = true;
                     }
+                }
+                Msg::VideosLoaded { json, error } => {
+                    state.on_videos_loaded(&json, &error);
+                    dirty = true;
+                }
+                Msg::VideoResolved { json, error } => {
+                    state.on_video_resolved(&json, &error);
+                    dirty = true;
+                }
+                Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h } => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_playback_state(playing, buffering, pos_ms, dur_ms, w, h, d);
+                    }
+                    dirty = true;
+                }
+                Msg::PlaybackError(m) => {
+                    state.on_playback_error(&m);
+                    dirty = true;
+                }
+                Msg::PlaybackCompleted => {
+                    dirty = true;
+                }
+                Msg::VideoFrame => {
+                    video_frame_pending = true;
+                    dirty = true;
                 }
                 Msg::SurfaceDestroyed => {
                     if let Some(g) = gfx.as_mut() {
@@ -657,6 +699,26 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 let (w, h) = g.size();
                 state.width = w.max(1) as f32;
                 state.height = h.max(1) as f32;
+                if state.screen == Screen::Player {
+                    if video_frame_pending {
+                        video_frame_pending = false;
+                        update_video_texture(activity.as_ref(), &mut st_array, &mut st_matrix);
+                    }
+                    use glow::HasContext;
+                    unsafe {
+                        g.gl().viewport(0, 0, w, h);
+                        g.gl().clear_color(0.0, 0.0, 0.0, 1.0);
+                        g.gl().clear(glow::COLOR_BUFFER_BIT);
+                    }
+                    if let Some(vp) = video_pass.as_ref()
+                        && let Some(p) = state.player.as_ref()
+                        && p.video_w > 0
+                        && p.current.is_some()
+                    {
+                        let rect = draw_ui::video_rect(state.width, state.height, p.video_w, p.video_h);
+                        vp.draw_video(g.gl(), rect, (w.max(1) as u32, h.max(1) as u32), &st_matrix);
+                    }
+                }
                 draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
                 let _ = g.swap();
                 want_more = rend.wants_redraw();
@@ -833,6 +895,34 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
         match cmd {
             AppCmd::ReloadExtensions => {
                 env.call_method(obj, jni_str!("onReloadExtensions"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::FetchVideos { source_id, episode_url } => {
+                let ju = env.new_string(&episode_url)?;
+                env.call_method(obj, jni_str!("onFetchVideos"), jni_sig!("(JLjava/lang/String;)V"), &[JValue::Long(source_id), JValue::Object(&ju)])?;
+            }
+            AppCmd::LoadHoster { token } => {
+                let jt = env.new_string(&token)?;
+                env.call_method(obj, jni_str!("onLoadHoster"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jt)])?;
+            }
+            AppCmd::ResolveVideo { token } => {
+                let jt = env.new_string(&token)?;
+                env.call_method(obj, jni_str!("onResolveVideo"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jt)])?;
+            }
+            AppCmd::PlayVideo { url, headers, resume_ms, title } => {
+                let map: serde_json::Map<String, serde_json::Value> =
+                    headers.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
+                let ju = env.new_string(&url)?;
+                let jh = env.new_string(serde_json::Value::Object(map).to_string())?;
+                let jt = env.new_string(&title)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onPlayVideo"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V"),
+                    &[JValue::Object(&ju), JValue::Object(&jh), JValue::Long(resume_ms), JValue::Object(&jt)],
+                )?;
+            }
+            AppCmd::StopPlayer => {
+                env.call_method(obj, jni_str!("onStopPlayer"), jni_sig!("()V"), &[])?;
             }
             AppCmd::FetchSourceFeed { source_id, feed, query, page } => {
                 let kind = match feed {
@@ -1736,4 +1826,99 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeNpuUpdated(
         });
         Ok(())
     });
+}
+
+/// Hands the player's OES texture to Kotlin, which wraps it in a SurfaceTexture.
+fn notify_video_texture(activity: Option<&Global<JObject<'static>>>, tex_id: i32) {
+    let (Some(vm), Some(act)) = (JVM.get(), activity) else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(act.as_obj(), jni_str!("onVideoTextureReady"), jni_sig!("(I)V"), &[JValue::Int(tex_id)])?;
+        Ok(())
+    });
+}
+
+/// Latches the newest decoded frame into the OES texture (GL thread only).
+fn update_video_texture(
+    activity: Option<&Global<JObject<'static>>>,
+    cached: &mut Option<Global<JFloatArray<'static>>>,
+    mat: &mut [f32; 16],
+) {
+    let (Some(vm), Some(act)) = (JVM.get(), activity) else { return };
+    let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        if cached.is_none() {
+            let arr = env.new_float_array(16)?;
+            *cached = Some(env.new_global_ref(arr)?);
+        }
+        if let Some(arr) = cached.as_ref() {
+            let ok = env
+                .call_method(act.as_obj(), jni_str!("updateVideoTexture"), jni_sig!("([F)Z"), &[JValue::Object(arr.as_obj())])?
+                .z()?;
+            if ok {
+                arr.get_region(env, 0, mat)?;
+            }
+        }
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideosLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::VideosLoaded { json: jstr(env, &json), error: jstr(env, &error) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoResolved(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::VideoResolved { json: jstr(env, &json), error: jstr(env, &error) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackState(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    playing: jboolean,
+    buffering: jboolean,
+    pos_ms: jlong,
+    dur_ms: jlong,
+    w: jint,
+    h: jint,
+) {
+    send(Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackError(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    msg: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::PlaybackError(jstr(env, &msg)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackCompleted(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::PlaybackCompleted);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoFrame(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::VideoFrame);
 }

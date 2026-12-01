@@ -127,3 +127,17 @@ fn player_settings_round_trip() {
     let back = db.load_settings();
     assert_eq!((back.player_quality.as_str(), back.player_skip_s, back.player_watched_pct, back.player_subs_on), ("720p", 5, 80, false));
 }
+
+#[test]
+fn playback_reports_update_the_player() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 0);
+    st.on_playback_state(true, false, 12_000, 1_440_000, 1920, 1080, &db);
+    let p = st.player.as_ref().unwrap();
+    assert!(p.playing && !p.buffering);
+    assert_eq!((p.position_ms, p.duration_ms, p.video_w, p.video_h), (12_000, 1_440_000, 1920, 1080));
+    st.on_playback_error("Playback error (1/-1004)");
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.error.as_deref(), Some("Playback error (1/-1004)"));
+    assert!(!p.playing && !p.buffering);
+}

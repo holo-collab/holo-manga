@@ -60,6 +60,8 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.3.2")
     implementation("org.jsoup:jsoup:1.19.1")
     implementation("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("androidx.media3:media3-exoplayer:1.9.2")
+    implementation("androidx.media3:media3-exoplayer-hls:1.9.2")
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("androidx.preference:preference-ktx:1.2.1")

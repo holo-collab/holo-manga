@@ -97,6 +97,7 @@ class MainActivity : Activity() {
     private val searchPool = Executors.newFixedThreadPool(6)
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
+    private lateinit var playerHost: PlayerHost
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var inlineSearch: EditText
     private var suppressSearchCallback = false
@@ -114,6 +115,13 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         libraryNotifier = LibraryUpdateNotifier(this)
         extHost = ExtensionHost(applicationContext)
+        playerHost = PlayerHost(
+            applicationContext,
+            onState = { playing, buffering, pos, dur, w, h -> nativePlaybackState(playing, buffering, pos, dur, w, h) },
+            onError = { nativePlaybackError(it) },
+            onCompleted = { nativePlaybackCompleted() },
+            onFrame = { nativeVideoFrame() },
+        )
         ExtensionHost.current = extHost
         val density = resources.displayMetrics.density
 
@@ -297,6 +305,7 @@ class MainActivity : Activity() {
 
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations && playerHost.isPlaying) playerHost.pause()
         if (!biometricPromptActive && !pickingDocument && !isChangingConfigurations) {
             nativeLockPrivateLibrary()
         }
@@ -482,6 +491,69 @@ class MainActivity : Activity() {
             }
         }
     }
+
+    // ---- Anime player ----
+
+    fun onFetchVideos(sourceId: Long, episodeUrl: String) {
+        updatePool.execute {
+            val (json, err) = extHost.fetchVideos(sourceId, episodeUrl)
+            nativeVideosLoaded(json, err)
+        }
+    }
+
+    fun onResolveVideo(token: String) {
+        updatePool.execute {
+            val (json, err) = extHost.resolveVideo(token)
+            nativeVideoResolved(json, err)
+        }
+    }
+
+    /** Relay that fetches video over HTTP/2 with the extension's headers (no disk cache, no call limit). */
+    private val streamProxy by lazy {
+        val base = extHost.httpClient()
+        StreamProxy(
+            base.newBuilder()
+                .cache(null)
+                .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                .build(),
+        )
+    }
+
+    fun onPlayVideo(url: String, headersJson: String, resumeMs: Long, title: String) {
+        main.post { window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+        val headers = HashMap<String, String>()
+        try {
+            val o = org.json.JSONObject(headersJson)
+            for (k in o.keys()) headers[k] = o.getString(k)
+        } catch (_: Exception) {}
+        val target = if (url.startsWith("http://") || url.startsWith("https://")) streamProxy.register(url, headers) else url
+        playerHost.play(target, resumeMs)
+    }
+
+    fun onStopPlayer() {
+        playerHost.stop()
+        streamProxy.clear()
+        main.post {
+            if (!stateKeepsScreenOn()) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun stateKeepsScreenOn(): Boolean = readerKeepsScreenOn
+    @Volatile private var readerKeepsScreenOn = false
+
+    /** Called by Rust once the GL thread has the player's OES texture. */
+    fun onVideoTextureReady(texId: Int) = playerHost.onTextureReady(texId)
+
+    /** Called on Rust's GL thread to latch the newest frame. */
+    fun updateVideoTexture(out: FloatArray): Boolean = playerHost.updateTexture(out)
+
+    private external fun nativeVideosLoaded(json: String, error: String)
+    private external fun nativeVideoResolved(json: String, error: String)
+    private external fun nativePlaybackState(playing: Boolean, buffering: Boolean, posMs: Long, durMs: Long, w: Int, h: Int)
+    private external fun nativePlaybackError(msg: String)
+    private external fun nativePlaybackCompleted()
+    private external fun nativeVideoFrame()
 
     fun onOpenSourceSettings(sourceId: Long) {
         main.post {
@@ -863,6 +935,7 @@ class MainActivity : Activity() {
     }
 
     fun onSetKeepScreenOn(on: Boolean) {
+        readerKeepsScreenOn = on
         main.post {
             if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)

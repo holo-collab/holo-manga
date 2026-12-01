@@ -12,7 +12,10 @@ import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
 import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.Hoster
+import eu.kanade.tachiyomi.animesource.model.Hoster.Companion.toHosterList
 import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.model.SEpisode
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.NetworkHelper
@@ -77,6 +80,9 @@ class ExtensionHost(private val context: Context) {
     private val sourceAliases = ConcurrentHashMap<Long, LoadedSource>()
     private val installedVersions = ConcurrentHashMap<String, Long>()
     private val network: NetworkHelper get() = Injekt.get()
+
+    /** The shared client (cookies, Cloudflare solving, default User-Agent). */
+    fun httpClient(): okhttp3.OkHttpClient = network.client
 
     private fun resolveSource(sourceId: Long): LoadedSource? =
         sources[sourceId] ?: sourceAliases[sourceId]
@@ -370,6 +376,131 @@ class ExtensionHost(private val context: Context) {
                 }
             }
         }
+
+    /** Videos handed out by [fetchVideos], by token, so a later resolve uses the same objects. */
+    private val videoCache = ConcurrentHashMap<String, Video>()
+    private val lazyHosters = ConcurrentHashMap<String, Pair<Long, Hoster>>()
+
+    /**
+     * The servers ("hosters") and videos an anime extension offers for one episode, as JSON:
+     * `[{"name","lazy","token","videos":[video…]}]`. Older extensions that only list videos
+     * come back as one server named "". Lazy servers have no videos until [loadHoster].
+     */
+    fun fetchVideos(sourceId: Long, episodeUrl: String): Pair<String, String> {
+        val la = animeSources[sourceId] ?: return Pair("[]", "Source not found")
+        return try {
+            val ep = SEpisode.create().apply { url = episodeUrl; name = "" }
+            val src = la.source
+            val hosters: List<Hoster> = kotlinx.coroutines.runBlocking {
+                try {
+                    val h = src.getHosterList(ep)
+                    if (src is AnimeHttpSource) with(src) { h.sortHosters() } else h
+                } catch (first: Throwable) {
+                    val vids = try {
+                        src.getVideoList(ep)
+                    } catch (second: Throwable) {
+                        throw if (second is UnsupportedOperationException) first else second
+                    }
+                    val sorted = if (src is AnimeHttpSource) with(src) { vids.sortVideos() } else vids
+                    sorted.toHosterList()
+                }
+            }
+            videoCache.keys.removeIf { it.startsWith("$sourceId|") }
+            val arr = JSONArray()
+            hosters.forEachIndexed { hi, h ->
+                val hTok = "$sourceId|$hi"
+                val videos = h.videoList ?: if (h.lazy) null else try {
+                    kotlinx.coroutines.runBlocking { src.getVideoList(h) }
+                        .let { if (src is AnimeHttpSource) with(src) { it.sortVideos() } else it }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Server ${h.hosterName} failed: ${t.message}")
+                    emptyList()
+                }
+                if (videos == null) lazyHosters[hTok] = Pair(sourceId, h)
+                arr.put(JSONObject().apply {
+                    put("name", if (h.hosterName == Hoster.NO_HOSTER_LIST) "" else h.hosterName)
+                    put("lazy", videos == null)
+                    put("token", hTok)
+                    put("videos", videosJson(hTok, videos ?: emptyList()))
+                })
+            }
+            Pair(arr.toString(), "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "fetchVideos($sourceId) failed", t)
+            Pair("[]", friendlyError(t))
+        }
+    }
+
+    /** Loads the videos of a server that was listed as lazy. */
+    fun loadHoster(token: String): Pair<String, String> {
+        val (sourceId, h) = lazyHosters[token] ?: return Pair("[]", "Server not found")
+        val src = animeSources[sourceId]?.source ?: return Pair("[]", "Source not found")
+        return try {
+            val vids = kotlinx.coroutines.runBlocking { src.getVideoList(h) }
+                .let { if (src is AnimeHttpSource) with(src) { it.sortVideos() } else it }
+            Pair(videosJson(token, vids).toString(), "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "loadHoster failed", t)
+            Pair("[]", friendlyError(t))
+        }
+    }
+
+    private fun videosJson(hTok: String, videos: List<Video>): JSONArray {
+        val arr = JSONArray()
+        videos.forEachIndexed { vi, v ->
+            val tok = "$hTok|$vi"
+            videoCache[tok] = v
+            arr.put(videoJson(v).put("token", tok))
+        }
+        return arr
+    }
+
+    private fun videoJson(v: Video): JSONObject = JSONObject().apply {
+        put("title", v.videoTitle)
+        put("url", v.videoUrl.takeUnless { it == "null" } ?: "")
+        put("resolution", v.resolution ?: 0)
+        put("bitrate", v.bitrate ?: 0)
+        put("preferred", v.preferred)
+        put("initialized", v.initialized)
+        put("headers", JSONObject().apply { v.headers?.forEach { (k, value) -> put(k, value) } })
+        put("subtitles", JSONArray().apply { v.subtitleTracks.forEach { put(JSONObject().put("url", it.url).put("lang", it.lang)) } })
+        put("audio", JSONArray().apply { v.audioTracks.forEach { put(JSONObject().put("url", it.url).put("lang", it.lang)) } })
+    }
+
+    /**
+     * Makes a listed video playable: runs the extension's resolveVideo (or the older
+     * getVideoUrl) when it has no address yet, then adds the cookies the shared cookie
+     * store holds for that address. Returns the video JSON with a real "url".
+     */
+    fun resolveVideo(token: String): Pair<String, String> {
+        val v = videoCache[token] ?: return Pair("{}", "Video expired, open the episode again")
+        val sourceId = token.substringBefore('|').toLongOrNull() ?: return Pair("{}", "Bad video")
+        val src = animeSources[sourceId]?.source as? AnimeHttpSource ?: return Pair("{}", "Source not found")
+        return try {
+            var out: Video = v
+            if (!v.initialized || v.videoUrl.isBlank() || v.videoUrl == "null") {
+                out = kotlinx.coroutines.runBlocking { src.resolveVideo(v) } ?: v
+            }
+            if (out.videoUrl.isBlank() || out.videoUrl == "null") {
+                @Suppress("DEPRECATION")
+                val u = kotlinx.coroutines.runBlocking { src.getVideoUrl(out) }
+                out = out.copy(videoUrl = u)
+            }
+            if (out.videoUrl.isBlank() || out.videoUrl == "null") return Pair("{}", "The server gave no video address")
+            videoCache[token] = out
+            val json = videoJson(out).put("token", token)
+            val headers = json.getJSONObject("headers")
+            val hasUa = headers.keys().asSequence().any { it.equals("User-Agent", true) }
+            if (!hasUa) headers.put("User-Agent", src.headers["User-Agent"] ?: network.defaultUserAgentProvider())
+            val cookie = android.webkit.CookieManager.getInstance().getCookie(out.videoUrl)
+            val hasCookie = headers.keys().asSequence().any { it.equals("Cookie", true) }
+            if (!cookie.isNullOrBlank() && !hasCookie) headers.put("Cookie", cookie)
+            Pair(json.toString(), "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "resolveVideo failed", t)
+            Pair("{}", friendlyError(t))
+        }
+    }
 
     fun fetchMangaDetails(sourceId: Long, mangaUrl: String): Pair<String, String> {
         animeSources[sourceId]?.let { return fetchAnimeDetails(sourceId, it, mangaUrl) }

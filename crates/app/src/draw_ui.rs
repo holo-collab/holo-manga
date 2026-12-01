@@ -42,6 +42,12 @@ pub fn draw_app(
         draw_reader_screen(gl, r, page_pass, batch, st, screen, screen_u);
         return;
     }
+    if st.screen == Screen::Player {
+        // The video itself was drawn by lib.rs; this adds the controls on top.
+        draw_player_overlay(gl, r, batch, st);
+        r.draw_layer(gl, batch, screen, false);
+        return;
+    }
 
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(BG), 0.0);
 
@@ -125,7 +131,7 @@ pub fn draw_app(
             draw_settings_sub(gl, r, batch, st, sec);
             draw_sub_header(gl, r, batch, st, sec.title(), &[]);
         }
-        Screen::Reader => {}
+        Screen::Reader | Screen::Player => {}
     }
 
     if st.lib_sheet_open {
@@ -2713,4 +2719,44 @@ fn draw_toast(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppS
     batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x202020).with_alpha(0.95), 4.0 * d);
     batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
     r.text(gl, batch, msg, bx + 14.0 * d, by + 23.0 * d, 13.0 * d, bw - 28.0 * d, Rgba::hex(WHITE), Weight::Bold);
+}
+
+/// Where the video goes: as large as fits, keeping its shape, centred.
+pub fn video_rect(w: f32, h: f32, vw: i32, vh: i32) -> (f32, f32, f32, f32) {
+    let ar = if vw > 0 && vh > 0 { vw as f32 / vh as f32 } else { 16.0 / 9.0 };
+    if ar > w / h.max(1.0) {
+        let th = w / ar;
+        (0.0, (h - th) * 0.5, w, th)
+    } else {
+        let tw = h * ar;
+        ((w - tw) * 0.5, 0.0, tw, h)
+    }
+}
+
+/// Player controls drawn over the video.
+fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let (w, h) = (st.width, st.height);
+    let Some(p) = st.player.as_ref() else { return };
+    let title = p.manga.title.clone();
+    let ep = p.episode().name.clone();
+    let busy = p.error.is_none() && (p.loading || p.buffering);
+    let error = p.error.clone();
+    let top = st.top_ins;
+    // Top bar: back, show title, episode.
+    batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
+    draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(WHITE));
+    r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, w - 80.0 * d, Rgba::hex(WHITE), Weight::Bold);
+    r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, w - 80.0 * d, Rgba::hex(HOLO), Weight::Regular);
+    if busy {
+        draw_spinner(batch, &mut st.spinner_drawn, w * 0.5, h * 0.5, 18.0 * d);
+    }
+    if let Some(err) = error {
+        let bw = (w - 48.0 * d).min(520.0 * d);
+        let bx = (w - bw) * 0.5;
+        let by = h * 0.5 - 40.0 * d;
+        batch.rect(Rect::new(bx, by, bw, 80.0 * d), Rgba::hex(CARD).with_alpha(0.92), 6.0 * d);
+        r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(RED), Weight::Regular);
+    }
 }

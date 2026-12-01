@@ -1,0 +1,323 @@
+package dev.mangareader.app
+
+import android.util.Base64
+import android.util.Log
+import okhttp3.Headers
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.BufferedInputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+
+/**
+ * A relay on 127.0.0.1 between Android's MediaPlayer and a video server.
+ *
+ * MediaPlayer only speaks HTTP/1.1 and some video servers (AnimePahe's) refuse that;
+ * the relay fetches with the app's OkHttp client (HTTP/2, shared cookies, Cloudflare
+ * solving) and adds the extension's headers to every request. HLS playlists are
+ * rewritten so their pieces, keys and variant playlists also come through the relay.
+ * MP4 range requests pass straight through, so seeking works.
+ */
+class StreamProxy(private val client: OkHttpClient) {
+    private class Session(val headers: Headers)
+
+    private val sessions = ConcurrentHashMap<String, Session>()
+    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "holo-relay").apply { isDaemon = true } }
+    @Volatile private var server: ServerSocket? = null
+
+    /** Returns the local address MediaPlayer should open for [url]. */
+    fun register(url: String, headers: Map<String, String>): String {
+        val port = ensureServer()
+        sessions.clear() // one video at a time
+        val id = UUID.randomUUID().toString().replace("-", "")
+        sessions[id] = Session(Headers.Builder().apply { headers.forEach { (k, v) -> add(k, v) } }.build())
+        return localUrl(port, id, url)
+    }
+
+    fun clear() = sessions.clear()
+
+    private fun b64(v: String) = Base64.encodeToString(v.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+    private fun unb64(v: String) = String(Base64.decode(v, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))
+
+    private fun localUrl(port: Int, id: String, upstream: String, key: Key? = null): String {
+        // MediaPlayer picks its HLS reader from ".m3u8" in the address.
+        val tail = if (looksLikePlaylist(upstream)) "/index.m3u8" else "/media.ts"
+        val q = if (key != null) "?k=${b64(key.url)}&iv=${key.ivHex}" else ""
+        return "http://127.0.0.1:$port/$id/${b64(upstream)}$tail$q"
+    }
+
+    private val keyCache = ConcurrentHashMap<String, ByteArray>()
+
+    private fun looksLikePlaylist(u: String): Boolean = u.substringBefore('?').lowercase().endsWith(".m3u8")
+
+    @Synchronized
+    private fun ensureServer(): Int {
+        server?.let { if (!it.isClosed) return it.localPort }
+        val s = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+        server = s
+        Thread({
+            while (!s.isClosed) {
+                val sock = try { s.accept() } catch (_: Exception) { break }
+                pool.execute { serve(sock) }
+            }
+        }, "holo-relay-accept").apply { isDaemon = true }.start()
+        return s.localPort
+    }
+
+    private fun serve(sock: Socket) {
+        sock.use { so ->
+            try {
+                so.soTimeout = 30_000
+                val input = BufferedInputStream(so.getInputStream())
+                val out = so.getOutputStream()
+                val requestLine = readLine(input) ?: return
+                var range: String? = null
+                while (true) {
+                    val line = readLine(input) ?: break
+                    if (line.isEmpty()) break
+                    val c = line.indexOf(':')
+                    if (c > 0 && line.substring(0, c).trim().equals("range", true)) range = line.substring(c + 1).trim()
+                }
+                val parts = requestLine.split(' ')
+                val method = parts.getOrNull(0) ?: "GET"
+                val full = parts.getOrNull(1) ?: "/"
+                val path = full.substringBefore('?')
+                val query = full.substringAfter('?', "").split('&').mapNotNull {
+                    val i = it.indexOf('='); if (i > 0) it.substring(0, i) to it.substring(i + 1) else null
+                }.toMap()
+                val seg = path.trimStart('/').split('/')
+                val session = sessions[seg.getOrNull(0) ?: ""]
+                val upstream = seg.getOrNull(1)?.let { try { unb64(it) } catch (_: Exception) { null } }
+                if (session == null || upstream == null) {
+                    respond(out, 404, "Not Found", emptyList(), null)
+                    return
+                }
+                val keyUrl = query["k"]?.let { try { unb64(it) } catch (_: Exception) { null } }
+                if (keyUrl != null) {
+                    relayDecrypted(out, method, upstream, keyUrl, query["iv"].orEmpty(), session)
+                } else {
+                    relay(out, method, upstream, range, session, seg[0], so.localPort)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "relay: ${e.message}")
+            }
+        }
+    }
+
+    private fun relay(out: OutputStream, method: String, upstream: String, range: String?, s: Session, id: String, port: Int) {
+        val req = Request.Builder().url(upstream).headers(s.headers).apply {
+            if (range != null) header("Range", range)
+            if (method == "HEAD") head()
+        }.build()
+        client.newCall(req).execute().use { resp ->
+            val body = resp.body
+            val type = resp.header("Content-Type").orEmpty()
+            val isPlaylist = looksLikePlaylist(upstream) || type.contains("mpegurl", true)
+            if (isPlaylist && resp.isSuccessful && method != "HEAD") {
+                val text = body.string()
+                val base = resp.request.url.toString()
+                val rewritten = rewritePlaylist(text, base) { u, k -> localUrl(port, id, u, k) }.toByteArray()
+                respond(out, 200, "OK", listOf("Content-Type" to "application/vnd.apple.mpegurl", "Content-Length" to rewritten.size.toString()), rewritten.inputStream())
+                return
+            }
+            val headers = mutableListOf<Pair<String, String>>()
+            for (h in listOf("Content-Length", "Content-Range", "Accept-Ranges", "Last-Modified")) {
+                resp.header(h)?.let { headers += h to it }
+            }
+            // Some hosts disguise video pieces as images; tell the player what they are.
+            headers += "Content-Type" to if (type.startsWith("image/", true) || type.isEmpty()) "video/mp2t" else type
+            if (resp.header("Accept-Ranges") == null && resp.code == 206) headers += "Accept-Ranges" to "bytes"
+            respond(out, resp.code, resp.message.ifEmpty { "OK" }, headers, if (method == "HEAD") null else body.byteStream())
+        }
+    }
+
+    /** An AES-128 piece: fetched whole, decrypted here, sent as plain MPEG-TS. */
+    private fun relayDecrypted(out: OutputStream, method: String, upstream: String, keyUrl: String, ivHex: String, s: Session) {
+        val key = keyCache[keyUrl] ?: client.newCall(Request.Builder().url(keyUrl).headers(s.headers).build()).execute().use { r ->
+            if (!r.isSuccessful) throw java.io.IOException("key HTTP ${r.code}")
+            r.body.bytes()
+        }.also { keyCache[keyUrl] = it }
+        val data = client.newCall(Request.Builder().url(upstream).headers(s.headers).build()).execute().use { r ->
+            if (!r.isSuccessful) {
+                respond(out, r.code, r.message.ifEmpty { "Error" }, emptyList(), null)
+                return
+            }
+            r.body.bytes()
+        }
+        val plain = decryptAes128(data, key, ivHex)
+        patchAacMainToLc(plain)
+        respond(
+            out, 200, "OK",
+            listOf("Content-Type" to "video/mp2t", "Content-Length" to plain.size.toString()),
+            if (method == "HEAD") null else plain.inputStream(),
+        )
+    }
+
+    private fun respond(out: OutputStream, code: Int, msg: String, headers: List<Pair<String, String>>, body: InputStream?) {
+        val sb = StringBuilder("HTTP/1.1 $code $msg\r\n")
+        headers.forEach { (k, v) -> sb.append(k).append(": ").append(v).append("\r\n") }
+        sb.append("Connection: close\r\n\r\n")
+        out.write(sb.toString().toByteArray())
+        body?.copyTo(out, 64 * 1024)
+        out.flush()
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) return sb.toString().trimEnd('\r')
+            sb.append(b.toChar())
+            if (sb.length > 16_384) return null
+        }
+    }
+
+    /** An AES-128 key line in force for the pieces that follow it. */
+    data class Key(val url: String, val ivHex: String)
+
+    companion object {
+        private const val TAG = "HoloRelay"
+        private val URI_ATTR = Regex("URI=\"([^\"]+)\"")
+        private val ATTR = Regex("([A-Z0-9-]+)=(\"[^\"]*\"|[^,]*)")
+
+        /**
+         * Android's AAC decoder refuses the rare "Main" profile some encoders write into
+         * each ADTS frame header (AnimePahe's streams do). Main without its prediction
+         * tool decodes like LC, so relabel the frames as LC in place. Walks the MPEG-TS
+         * audio stream (PAT → PMT → ADTS PIDs) frame by frame. Returns frames changed.
+         */
+        fun patchAacMainToLc(ts: ByteArray): Int {
+            if (ts.size < 188 || ts[0] != 0x47.toByte()) return 0
+            fun u(i: Int) = ts[i].toInt() and 0xFF
+            fun pid(o: Int) = ((u(o + 1) and 0x1F) shl 8) or u(o + 2)
+            fun pusi(o: Int) = u(o + 1) and 0x40 != 0
+            fun payloadStart(o: Int): Int {
+                val afc = (u(o + 3) shr 4) and 3
+                if (afc == 0 || afc == 2) return -1
+                return if (afc == 3) o + 5 + u(o + 4) else o + 4
+            }
+            var pmtPid = -1
+            val audio = HashSet<Int>()
+            var o = 0
+            while (o + 188 <= ts.size && !(pmtPid >= 0 && audio.isNotEmpty())) {
+                if (u(o) == 0x47 && pusi(o)) {
+                    val p = pid(o)
+                    var ps = payloadStart(o)
+                    if (ps in 0 until o + 188) {
+                        ps += 1 + u(ps)
+                        if (p == 0 && pmtPid < 0 && ps + 12 <= o + 188) {
+                            pmtPid = ((u(ps + 10) and 0x1F) shl 8) or u(ps + 11)
+                        } else if (p == pmtPid && ps + 12 <= o + 188) {
+                            val secLen = ((u(ps + 1) and 0x0F) shl 8) or u(ps + 2)
+                            val progInfo = ((u(ps + 10) and 0x0F) shl 8) or u(ps + 11)
+                            var e = ps + 12 + progInfo
+                            val end = minOf(ps + 3 + secLen - 4, o + 188)
+                            while (e + 5 <= end) {
+                                if (u(e) == 0x0F) audio += ((u(e + 1) and 0x1F) shl 8) or u(e + 2)
+                                e += 5 + (((u(e + 3) and 0x0F) shl 8) or u(e + 4))
+                            }
+                        }
+                    }
+                }
+                o += 188
+            }
+            var patched = 0
+            for (ap in audio) {
+                val offs = IntArray(ts.size / 188 * 184)
+                var n = 0
+                val pesStarts = ArrayList<Int>()
+                o = 0
+                while (o + 188 <= ts.size) {
+                    if (u(o) == 0x47 && pid(o) == ap) {
+                        val ps = payloadStart(o)
+                        if (ps in 0 until o + 188) {
+                            if (pusi(o)) pesStarts += n
+                            for (i in ps until o + 188) offs[n++] = i
+                        }
+                    }
+                    o += 188
+                }
+                pesStarts += n
+                fun b(i: Int) = u(offs[i])
+                for (k in 0 until pesStarts.size - 1) {
+                    val start = pesStarts[k]
+                    val stop = pesStarts[k + 1]
+                    if (stop - start < 9 || b(start) != 0 || b(start + 1) != 0 || b(start + 2) != 1) continue
+                    var f = start + 9 + b(start + 8)
+                    while (f + 7 <= stop && b(f) == 0xFF && (b(f + 1) and 0xF6) == 0xF0) {
+                        val b2 = b(f + 2)
+                        if ((b2 shr 6) == 0) {
+                            ts[offs[f + 2]] = ((b2 and 0x3F) or 0x40).toByte()
+                            patched++
+                        }
+                        val len = ((b(f + 3) and 0x03) shl 11) or (b(f + 4) shl 3) or (b(f + 5) shr 5)
+                        if (len < 7) break
+                        f += len
+                    }
+                }
+            }
+            return patched
+        }
+
+        fun decryptAes128(data: ByteArray, key: ByteArray, ivHex: String): ByteArray {
+            val iv = ByteArray(16)
+            val hex = ivHex.removePrefix("0x").removePrefix("0X").padStart(32, '0').takeLast(32)
+            for (i in 0 until 16) iv[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            val c = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
+            c.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.IvParameterSpec(iv))
+            return c.doFinal(data)
+        }
+
+        /**
+         * Points every address in an HLS playlist (pieces, keys, maps, variants) at [proxied].
+         * AES-128 key lines are taken out and each piece they cover is handed the key
+         * and its IV (the line's IV, else the piece's sequence number), so the relay
+         * decrypts and the player gets plain pieces.
+         */
+        fun rewritePlaylist(text: String, base: String, proxied: (String, Key?) -> String): String {
+            val baseUrl = base.toHttpUrlOrNull()
+            fun abs(u: String): String = baseUrl?.resolve(u)?.toString() ?: u
+            var seq = 0L
+            var keyUri: String? = null
+            var keyIv: String? = null
+            val out = StringBuilder()
+            for (raw in text.lineSequence()) {
+                val line = raw.trimEnd('\r')
+                when {
+                    line.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
+                        seq = line.substringAfter(':').trim().toLongOrNull() ?: 0L
+                        out.append(line)
+                    }
+                    line.startsWith("#EXT-X-KEY:") -> {
+                        val attrs = ATTR.findAll(line.substringAfter(':')).associate { it.groupValues[1] to it.groupValues[2].trim('"') }
+                        if (attrs["METHOD"].equals("AES-128", true) && attrs["URI"] != null) {
+                            keyUri = abs(attrs["URI"]!!)
+                            keyIv = attrs["IV"]
+                            continue // the relay decrypts; the player must not
+                        }
+                        keyUri = null
+                        keyIv = null
+                        out.append(URI_ATTR.replace(line) { m -> "URI=\"${proxied(abs(m.groupValues[1]), null)}\"" })
+                    }
+                    line.isBlank() -> out.append(line)
+                    line.startsWith("#") -> out.append(URI_ATTR.replace(line) { m -> "URI=\"${proxied(abs(m.groupValues[1]), null)}\"" })
+                    else -> {
+                        val k = keyUri?.let { Key(it, keyIv ?: seq.toString(16)) }
+                        out.append(proxied(abs(line.trim()), k))
+                        seq++
+                    }
+                }
+                out.append('\n')
+            }
+            return out.toString()
+        }
+    }
+}
