@@ -5,14 +5,17 @@
 //! online model the user chose, then wipe the old text and letter the new.
 //! Only words leave the phone, never pictures.
 
+pub mod bubble;
 pub mod font;
 pub mod img;
 pub mod inpaint;
 pub mod lines;
 pub mod mask;
 pub mod model;
+pub mod page;
 pub mod reader;
 pub mod sorter;
+pub mod strips;
 pub mod tracer;
 
 use std::path::PathBuf;
