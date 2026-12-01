@@ -8,6 +8,7 @@
 pub mod font;
 pub mod img;
 pub mod inpaint;
+pub mod lines;
 pub mod mask;
 pub mod model;
 pub mod sorter;

@@ -106,3 +106,11 @@ pub fn area_resize(img: &RgbImage, nw: u32, nh: u32) -> RgbImage {
     }
     out
 }
+
+/// One brightness value per pixel, weighted the way OpenCV weighs red, green
+/// and blue, so thresholds match the measurements.
+pub fn gray(img: &RgbImage) -> Vec<u8> {
+    img.pixels()
+        .map(|p| ((p[0] as u32 * 4899 + p[1] as u32 * 9617 + p[2] as u32 * 1868 + (1 << 13)) >> 14) as u8)
+        .collect()
+}

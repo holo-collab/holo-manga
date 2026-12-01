@@ -1,0 +1,177 @@
+//! Cutting a block of text into single lines for the line readers.
+
+use crate::mask::Mask;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Script {
+    Japanese,
+    Chinese,
+    Korean,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lines {
+    pub vertical: bool,
+    /// Page coordinates `[x0, y0, x1, y1]`, in reading order.
+    pub boxes: Vec<[usize; 4]>,
+}
+
+/// The tracer's outline is generous, which is right for wiping but joins
+/// neighbouring lines. Keep only the dark pixels inside it within `box_`:
+/// the letters themselves. The rest of the page is copied unchanged.
+pub fn letters_only(mask: &Mask, gray: &[u8], w: usize, box_: [usize; 4]) -> Mask {
+    let [x0, y0, x1, y1] = box_;
+    let mut hist = [0u32; 256];
+    let mut n = 0u32;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if mask.get(x, y) {
+                hist[gray[y * w + x] as usize] += 1;
+                n += 1;
+            }
+        }
+    }
+    let mut out = mask.clone();
+    if n <= 20 {
+        return out;
+    }
+    let t = otsu(&hist, n);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if mask.get(x, y) && gray[y * w + x] >= t {
+                out.set(x, y, false);
+            }
+        }
+    }
+    out
+}
+
+/// The split point between dark and light that keeps the two groups as far
+/// apart as possible (Otsu's method, as OpenCV does it).
+fn otsu(hist: &[u32; 256], n: u32) -> u8 {
+    let scale = 1.0 / n as f64;
+    let mu: f64 = hist.iter().enumerate().map(|(i, &c)| i as f64 * c as f64).sum::<f64>() * scale;
+    let eps = f32::EPSILON as f64;
+    let (mut q1, mut mu1, mut best, mut at) = (0f64, 0f64, 0f64, 0u8);
+    for (i, &c) in hist.iter().enumerate() {
+        let p = c as f64 * scale;
+        mu1 *= q1;
+        q1 += p;
+        let q2 = 1.0 - q1;
+        if q1.min(q2) < eps || q1.max(q2) > 1.0 - eps {
+            continue;
+        }
+        mu1 = (mu1 + i as f64 * p) / q1;
+        let mu2 = (mu - q1 * mu1) / q2;
+        let s = q1 * q2 * (mu1 - mu2) * (mu1 - mu2);
+        if s > best {
+            best = s;
+            at = i as u8;
+        }
+    }
+    at
+}
+
+/// Stretches along one direction where the ink is at least a fifth of its
+/// peak; stretches closer than `min_gap` are joined. A thin bridge of ink
+/// between two close columns counts as space.
+fn runs(profile: &[u32], min_gap: usize) -> Vec<(usize, usize)> {
+    let peak = profile.iter().copied().max().unwrap_or(0) as f64;
+    let mut r: Vec<(usize, usize)> = Vec::new();
+    let mut i = 0;
+    while i < profile.len() {
+        if profile[i] as f64 <= 0.2 * peak {
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < profile.len() && profile[j] as f64 > 0.2 * peak {
+            j += 1;
+        }
+        match r.last_mut() {
+            Some(last) if i - last.1 < min_gap => last.1 = j,
+            _ => r.push((i, j)),
+        }
+        i = j;
+    }
+    r
+}
+
+/// Korean letters have small gaps inside them, which cut one line into thin
+/// slices. Join slices whose gap is under a quarter of the tallest one; real
+/// gaps between lines are far wider. Only used across: down the page the
+/// narrow gap beside a column is ruby, which must stay apart to be dropped.
+fn join_close(rr: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
+    let top = rr.iter().map(|r| r.1 - r.0).max().unwrap_or(0) as f64;
+    let mut out: Vec<(usize, usize)> = Vec::new();
+    for (a, z) in rr {
+        match out.last_mut() {
+            Some(last) if ((a - last.1) as f64) < 0.25 * top => last.1 = z,
+            _ => out.push((a, z)),
+        }
+    }
+    out
+}
+
+/// Split `box_` into lines from the letters inside it. Korean is lettered
+/// across; Chinese and Japanese mostly down, so across must win clearly.
+pub fn cut(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
+    let [x0, y0, x1, y1] = box_;
+    let (bw, bh) = (x1 - x0, y1 - y0);
+    let on = |x: usize, y: usize| letters.get(x0 + x, y0 + y);
+    let choices: &[bool] = if script == Script::Korean { &[false] } else { &[true, false] };
+    // (score, vertical, segments as (across start, across end, along start, along end))
+    let mut best: Option<(f64, bool, Vec<(usize, usize, usize, usize)>)> = None;
+    for &vertical in choices {
+        let (across, along) = if vertical { (bw, bh) } else { (bh, bw) };
+        let at = |a: usize, l: usize| if vertical { on(a, l) } else { on(l, a) };
+        let profile: Vec<u32> = (0..across).map(|a| (0..along).filter(|&l| at(a, l)).count() as u32).collect();
+        let mut rr = runs(&profile, 2);
+        if !vertical {
+            rr = join_close(rr);
+        }
+        let mut segs = Vec::new();
+        for (a, z) in rr {
+            let hits: Vec<usize> = (0..along).filter(|&l| (a..z).any(|k| at(k, l))).collect();
+            if let (Some(&s), Some(&e)) = (hits.first(), hits.last()) {
+                segs.push((a, z, s, e + 1));
+            }
+        }
+        if segs.is_empty() {
+            continue;
+        }
+        // Thin slivers between rows of a vertical block look long and thin,
+        // so only runs at least half as thick as the thickest count.
+        let top = segs.iter().map(|q| q.1 - q.0).max().unwrap();
+        let keep: Vec<_> = segs.iter().filter(|q| (q.1 - q.0) as f64 >= 0.5 * top as f64).collect();
+        let length: usize = keep.iter().map(|q| q.3 - q.2).sum();
+        let thick: usize = keep.iter().map(|q| q.1 - q.0).sum();
+        let mut score = length as f64 / thick.max(1) as f64;
+        if !vertical {
+            score /= 1.5;
+        }
+        if best.as_ref().is_none_or(|b| score > b.0) {
+            best = Some((score, vertical, segs));
+        }
+    }
+    let Some((_, vertical, segs)) = best else { return Lines { vertical: false, boxes: vec![] } };
+    let mut th: Vec<usize> = segs.iter().map(|q| q.1 - q.0).collect();
+    th.sort_unstable();
+    let median = if th.len() % 2 == 1 {
+        th[th.len() / 2] as f64
+    } else {
+        (th[th.len() / 2 - 1] + th[th.len() / 2]) as f64 / 2.0
+    };
+    let mut boxes: Vec<[usize; 4]> = segs
+        .iter()
+        // ruby (furigana) beside a column is much thinner than the column
+        .filter(|q| segs.len() == 1 || (q.1 - q.0) as f64 >= 0.45 * median)
+        .map(|&(a, z, s, e)| if vertical { [x0 + a, y0 + s, x0 + z, y0 + e] } else { [x0 + s, y0 + a, x0 + e, y0 + z] })
+        .collect();
+    if vertical {
+        boxes.sort_by_key(|b| std::cmp::Reverse(b[0]));
+    } else {
+        boxes.sort_by_key(|b| b[1]);
+    }
+    Lines { vertical, boxes }
+}
