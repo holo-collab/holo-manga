@@ -51,6 +51,9 @@ pub enum AskError {
     /// The model declined to answer.
     Refused(String),
     Network(String),
+    /// No answer within the time allowed. Not tried again: the same request
+    /// would take just as long.
+    TimedOut(Duration),
     Service(u16, String),
     /// A reply that could not be read.
     Garbled(String),
@@ -74,6 +77,14 @@ impl std::fmt::Display for AskError {
             AskError::RateLimited(m) => write!(f, "the service asked us to slow down: {m}"),
             AskError::Refused(m) => write!(f, "the model declined to translate: {m}"),
             AskError::Network(m) => write!(f, "could not reach the service: {m}"),
+            AskError::TimedOut(t) => {
+                let s = t.as_secs();
+                if s >= 120 {
+                    write!(f, "the service took too long to answer (over {} minutes)", s / 60)
+                } else {
+                    write!(f, "the service took too long to answer (over {s} seconds)")
+                }
+            }
             AskError::Service(s, m) => write!(f, "the service answered {s}: {m}"),
             AskError::Garbled(m) => write!(f, "could not read the service's answer: {m}"),
         }
@@ -310,23 +321,32 @@ pub fn remember(p: &Provider) -> Result<(), AskError> {
 pub struct Http {
     p: Provider,
     agent: ureq::Agent,
+    timeout: Duration,
 }
 
-const TIMEOUT: Duration = Duration::from_secs(120);
+/// Room for a model that thinks before it answers, on a few pages at once.
+const TIMEOUT: Duration = Duration::from_secs(300);
 const RETRIES: usize = 2;
 
 impl Http {
     /// Look the service up now; call this before opening any model.
     pub fn new(p: Provider) -> Result<Http, AskError> {
+        Self::with_timeout(p, TIMEOUT)
+    }
+
+    fn with_timeout(p: Provider, timeout: Duration) -> Result<Http, AskError> {
         let (host, port) = endpoint(&p)?;
         let addrs = resolve_with(&host, port, system_lookup)?;
-        let config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(TIMEOUT)).build();
+        let config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(timeout)).build();
         let agent = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), Fixed(addrs));
-        Ok(Http { p, agent })
+        Ok(Http { p, agent, timeout })
     }
 
     fn send(&self, r: &HttpRequest) -> Result<(u16, String), AskError> {
-        let net = |e: ureq::Error| AskError::Network(e.to_string());
+        let net = |e: ureq::Error| match e {
+            ureq::Error::Timeout(_) => AskError::TimedOut(self.timeout),
+            e => AskError::Network(e.to_string()),
+        };
         let mut resp = if r.method == "GET" {
             let mut q = self.agent.get(&r.url);
             for (k, v) in &r.headers {
@@ -376,4 +396,35 @@ impl Ask for Http {
 /// Send one tiny request to prove the address, key and model work.
 pub fn check(p: &Provider) -> Result<(), AskError> {
     Http::new(p.clone())?.ask("Answer with the single word OK.", "Are you there?").map(|_| ())
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    /// A service that takes the request and never answers.
+    fn silent_server() -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for s in l.incoming().flatten() {
+                held.push(s);
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_slow_service_times_out_once() {
+        let port = silent_server();
+        let p = Provider { kind: Kind::OpenAi, address: format!("http://127.0.0.1:{port}"), key: "k".into(), model: "m".into() };
+        let mut h = Http::with_timeout(p, Duration::from_millis(300)).unwrap();
+        let t = std::time::Instant::now();
+        let e = h.ask("s", "u").unwrap_err();
+        assert!(matches!(e, AskError::TimedOut(_)), "{e:?}");
+        assert!(!e.is_retryable());
+        assert!(t.elapsed() < Duration::from_secs(2), "retried: {:?}", t.elapsed());
+        assert!(e.to_string().contains("took too long"), "{e}");
+    }
 }

@@ -2495,13 +2495,18 @@ fn draw_settings_sub(
         let y = hb + i as f32 * row_h - st.scroll_y;
         batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(BG), 0.0);
         batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(0x1C1C1C), 0.0);
-        r.text(gl, batch, title, 18.0 * d, y + 28.0 * d, 15.0 * d, st.width - 110.0 * d, Rgba::hex(WHITE), Weight::Bold);
-        r.text(gl, batch, sub, 18.0 * d, y + 49.0 * d, 12.0 * d, st.width - 110.0 * d, Rgba::hex(SUB), Weight::Regular);
+        // The text on the left stops short of a long value on the right.
+        let value_w = match kind {
+            RowKind::Value(v) => r.measure(v, 12.0 * d, 132.0 * d, Weight::Bold),
+            _ => 0.0,
+        };
+        let text_w = (st.width - 110.0 * d).min(st.width - value_w - 50.0 * d);
+        r.text(gl, batch, title, 18.0 * d, y + 28.0 * d, 15.0 * d, text_w, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, sub, 18.0 * d, y + 49.0 * d, 12.0 * d, text_w, Rgba::hex(SUB), Weight::Regular);
         match kind {
             RowKind::Toggle(on) => draw_holo_switch(batch, st.width - 62.0 * d, y + (row_h - 22.0 * d) * 0.5, d, *on),
             RowKind::Value(v) => {
-                let vw = r.measure(v, 12.0 * d, 96.0 * d, Weight::Bold);
-                r.text(gl, batch, v, st.width - vw - 18.0 * d, y + 38.0 * d, 12.0 * d, 96.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                r.text(gl, batch, v, st.width - value_w - 18.0 * d, y + 38.0 * d, 12.0 * d, 132.0 * d, Rgba::hex(HOLO), Weight::Bold);
             }
             RowKind::Action(a) if !a.is_empty() => {
                 let aw = r.measure(a, 12.0 * d, 84.0 * d, Weight::Bold);
