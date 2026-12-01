@@ -1014,6 +1014,7 @@ dependencies = [
  "glow",
  "holo-av1",
  "holo-media",
+ "holo-translate",
  "holo-video-gl",
  "jni",
  "libc",

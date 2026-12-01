@@ -189,6 +189,20 @@ pub enum AppCmd {
         source_id: i64,
         chapter_url: String,
         downloaded_path: String,
+        /// List the translated pages in `<downloaded_path>/.tl` instead.
+        translated: bool,
+    },
+    /// Translate a downloaded chapter's pages into `<dir>/.tl`; reports progress and `ChapterTranslated`.
+    TranslateChapter {
+        chapter_id: i64,
+        dir: String,
+        script: holo_translate::lines::Script,
+        language: String,
+        pages: u32,
+    },
+    /// Stop a running translation.
+    CancelTranslate {
+        chapter_id: i64,
     },
     DownloadChapter {
         source_id: i64,
@@ -550,7 +564,9 @@ impl ReaderState {
 
     pub fn page_key(&self, page_idx: usize) -> String {
         let ch_url = self.chapter().map(|c| c.url.as_str()).unwrap_or("");
-        format!("pg:{}:{}:{}", self.manga.source_id, ch_url, page_idx)
+        // A translated page must not reuse the original's remembered picture.
+        let tl = self.pages.get(page_idx).is_some_and(|p| p.url.contains("/.tl/"));
+        format!("pg:{}:{}:{}{}", self.manga.source_id, ch_url, page_idx, if tl { ":tl" } else { "" })
     }
 }
 
@@ -710,6 +726,14 @@ pub struct AppState {
     pub translate_checking: bool,
     /// When the pack row was last tapped, so a second tap within 4 s deletes it.
     pub translate_delete_armed: Option<u64>,
+    /// Chapters translating now: `chapter_id -> (pages done, pages)`.
+    pub translating: HashMap<i64, (usize, usize)>,
+    /// Chapters whose translate button was pressed, waiting for their download or sharpening.
+    pub translate_after: HashSet<i64>,
+    /// What each pressed chapter (waiting or running) will be translated with.
+    pub translate_jobs: HashMap<i64, TranslateJob>,
+    /// A translate button tapped once: (chapter id, time); a second tap soon after cancels or re-runs.
+    pub translate_armed: Option<(i64, u64)>,
     pub npu_ready: bool,
     pub npu_installing: bool,
 
@@ -826,6 +850,10 @@ impl AppState {
             translate_pack_busy: false,
             translate_checking: false,
             translate_delete_armed: None,
+            translating: HashMap::new(),
+            translate_after: HashSet::new(),
+            translate_jobs: HashMap::new(),
+            translate_armed: None,
             npu_ready: false,
             npu_installing: false,
             scroll_y: 0.0,
@@ -2717,11 +2745,8 @@ impl AppState {
             self.cmds.push(AppCmd::SetKeepScreenOn(true));
         }
         if from_download {
-            self.cmds.push(AppCmd::LoadDownloadedPages {
-                source_id,
-                chapter_url: ch_url,
-                downloaded_path: dl_path,
-            });
+            let cmd = self.downloaded_pages_cmd(source_id, ch_url, dl_path);
+            self.cmds.push(cmd);
         } else {
             self.cmds.push(AppCmd::FetchPageList { source_id, chapter_url: ch_url });
         }
@@ -2806,6 +2831,9 @@ impl AppState {
         if ch.downloaded_path.is_empty() {
             return;
         }
+        if self.translate_jobs.contains_key(&ch.id) {
+            self.cancel_translate(ch.id);
+        }
         self.cmds.push(AppCmd::DeleteDownloadedChapter {
             downloaded_path: ch.downloaded_path.clone(),
         });
@@ -2887,6 +2915,7 @@ impl AppState {
 
     pub fn cancel_download(&mut self, chapter_id: i64) {
         self.download_cancel_armed = None;
+        self.drop_waiting_translate(chapter_id);
         if self.downloading_chapters.remove(&chapter_id).is_some() {
             self.cmds.push(AppCmd::CancelDownload { chapter_id });
             self.toast("Download cancelled");
@@ -2903,6 +2932,7 @@ impl AppState {
     pub fn on_chapter_download_done(&mut self, chapter_id: i64, local_dir: String, error: Option<String>, db: &MangaDb) {
         let was_running = self.downloading_chapters.remove(&chapter_id).is_some();
         if let Some(err) = error {
+            self.drop_waiting_translate(chapter_id);
             if !was_running {
                 return; // cancelled: the user already saw "Download cancelled"
             }
@@ -2927,6 +2957,16 @@ impl AppState {
             }
         }
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        if self.translate_after.contains(&chapter_id) {
+            // Translate first, then sharpen the original and translated pages together.
+            if let Some(job) = self.translate_jobs.get_mut(&chapter_id) {
+                job.dir = local_dir;
+                job.sharpen_after = !anime && self.settings.download_sharpen;
+            }
+            self.start_translate(chapter_id);
+            self.toast("Chapter downloaded. Translating it...");
+            return;
+        }
         if !anime && self.settings.download_sharpen {
             self.sharpening_chapters.insert(chapter_id);
             self.cmds.push(AppCmd::SharpenChapter {
@@ -2946,6 +2986,9 @@ impl AppState {
         match error {
             None => self.toast(format!("Sharpened {pages} pages")),
             Some(e) => self.toast(format!("Sharpening stopped: {e}. The chapter still reads normally.")),
+        }
+        if self.translate_after.contains(&chapter_id) {
+            self.start_translate(chapter_id);
         }
     }
 
@@ -3201,11 +3244,8 @@ impl AppState {
         self.toast(next_name);
         self.save_reader_progress(now_ms, db);
         if self.read_from_download(next_id, &dl_path) {
-            self.cmds.push(AppCmd::LoadDownloadedPages {
-                source_id,
-                chapter_url: next_url,
-                downloaded_path: dl_path,
-            });
+            let cmd = self.downloaded_pages_cmd(source_id, next_url, dl_path);
+            self.cmds.push(cmd);
         } else {
             self.cmds.push(AppCmd::FetchPageList { source_id, chapter_url: next_url });
         }

@@ -276,5 +276,182 @@ impl AppState {
         self.settings.show_translated = !self.settings.show_translated;
         let _ = db.save_settings(&self.settings);
         self.toast(if self.settings.show_translated { "Showing translated pages" } else { "Showing the original pages" });
+        self.reload_open_download();
     }
+
+    /// Asks the app to list a downloaded chapter's pages: the translated ones
+    /// when the chapter has them and they are switched on.
+    pub(super) fn downloaded_pages_cmd(&self, source_id: i64, chapter_url: String, downloaded_path: String) -> AppCmd {
+        let translated = self.settings.show_translated && is_translated_dir(&downloaded_path);
+        AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated }
+    }
+
+    /// Lists the open chapter's pages again, if it reads from its download.
+    fn reload_open_download(&mut self) {
+        let Some((sid, url, dl, id)) =
+            self.reader.as_ref().and_then(|r| r.chapter().map(|c| (r.manga.source_id, c.url.clone(), c.downloaded_path.clone(), c.id)))
+        else {
+            return;
+        };
+        if !self.read_from_download(id, &dl) {
+            return;
+        }
+        if let Some(r) = self.reader.as_mut() {
+            r.loading_pages = true;
+        }
+        let cmd = self.downloaded_pages_cmd(sid, url, dl);
+        self.cmds.push(cmd);
+    }
+
+    /// A chapter has a finished translation on disk.
+    pub fn chapter_is_translated(&self, ch: &ChapterItem) -> bool {
+        is_translated_dir(&ch.downloaded_path)
+    }
+
+    /// The manga a chapter belongs to, from the details page or the reader.
+    fn manga_of(&self, ch: &ChapterItem) -> Option<&MangaItem> {
+        let detail = self.detail_manga.as_ref().filter(|m| m.id == ch.manga_id);
+        let reader = self.reader.as_ref().map(|r| &r.manga).filter(|m| m.id == ch.manga_id);
+        detail.or(reader).or(self.detail_manga.as_ref())
+    }
+
+    /// The translate button on a chapter row. Waits for a download or
+    /// sharpening to finish first; a second tap within 4 s cancels a running
+    /// translation, or translates a translated chapter again.
+    pub fn on_translate_button(&mut self, ch: &ChapterItem, _db: &MangaDb, now_ms: u64) {
+        let armed = self.translate_armed.is_some_and(|(id, t)| id == ch.id && now_ms.saturating_sub(t) <= 4_000);
+        if self.translate_jobs.contains_key(&ch.id) {
+            if armed {
+                self.cancel_translate(ch.id);
+                return;
+            }
+            self.translate_armed = Some((ch.id, now_ms));
+            let what = match self.translating.get(&ch.id) {
+                Some(&(done, total)) if total > 0 => format!("Translating {} ({done}/{total})", ch.name),
+                Some(_) => format!("Translating {}", ch.name),
+                None if self.downloading_chapters.contains_key(&ch.id) => format!("{} translates after its download", ch.name),
+                None => format!("{} translates after sharpening", ch.name),
+            };
+            self.toast(format!("{what} · tap again to cancel"));
+            return;
+        }
+        if let Err(why) = self.translate_ready() {
+            self.toast(why);
+            return;
+        }
+        let dl = ch.downloaded_path.as_str();
+        if !dl.is_empty() && (dl.ends_with(".cbz") || std::path::Path::new(dl).is_file()) {
+            self.toast("Only downloaded folders can be translated");
+            return;
+        }
+        let Some(manga) = self.manga_of(ch).cloned() else { return };
+        let script = match self.script_for_manga(&manga) {
+            Ok(s) => s,
+            Err(why) => {
+                self.toast(why);
+                return;
+            }
+        };
+        if self.chapter_is_translated(ch) && !armed {
+            self.translate_armed = Some((ch.id, now_ms));
+            self.toast("Already translated · tap again to translate again");
+            return;
+        }
+        self.translate_armed = None;
+        self.translate_jobs.insert(ch.id, TranslateJob { script, dir: dl.to_string(), sharpen_after: false });
+        if dl.is_empty() {
+            if !self.downloading_chapters.contains_key(&ch.id) {
+                self.queue_chapter_download(ch);
+            }
+            if !self.downloading_chapters.contains_key(&ch.id) {
+                self.translate_jobs.remove(&ch.id); // could not download: its toast says why
+                return;
+            }
+            self.translate_after.insert(ch.id);
+            self.toast(format!("Downloading {}, then translating it", ch.name));
+        } else if self.sharpening_chapters.contains(&ch.id) {
+            self.translate_after.insert(ch.id);
+            self.toast(format!("{} translates after sharpening", ch.name));
+        } else {
+            self.start_translate(ch.id);
+            self.toast(format!("Translating {}...", ch.name));
+        }
+    }
+
+    /// Sends a pressed chapter to the translation worker.
+    pub(super) fn start_translate(&mut self, chapter_id: i64) {
+        self.translate_after.remove(&chapter_id);
+        let Some(job) = self.translate_jobs.get(&chapter_id) else { return };
+        self.cmds.push(AppCmd::TranslateChapter {
+            chapter_id,
+            dir: job.dir.clone(),
+            script: job.script,
+            language: self.settings.translate_language.clone(),
+            pages: self.settings.translate_pages,
+        });
+        self.translating.insert(chapter_id, (0, 0));
+    }
+
+    /// Forgets a translation still waiting for its download.
+    pub(super) fn drop_waiting_translate(&mut self, chapter_id: i64) {
+        if self.translate_after.remove(&chapter_id) {
+            self.translate_jobs.remove(&chapter_id);
+        }
+    }
+
+    pub fn cancel_translate(&mut self, chapter_id: i64) {
+        self.translate_armed = None;
+        self.translate_after.remove(&chapter_id);
+        self.translate_jobs.remove(&chapter_id);
+        if self.translating.remove(&chapter_id).is_some() {
+            self.cmds.push(AppCmd::CancelTranslate { chapter_id });
+        }
+        self.toast("Translation cancelled");
+    }
+
+    pub fn on_chapter_translate_progress(&mut self, chapter_id: i64, done: usize, total: usize) {
+        // Only chapters still running: a report can arrive just after a cancel.
+        if let Some(p) = self.translating.get_mut(&chapter_id) {
+            *p = (done, total);
+        }
+    }
+
+    /// The worker finished a chapter (`translated` boxes lettered), or stopped with `error`.
+    pub fn on_chapter_translated(&mut self, chapter_id: i64, error: Option<String>, translated: usize) {
+        let was_running = self.translating.remove(&chapter_id).is_some();
+        let Some(job) = self.translate_jobs.remove(&chapter_id) else { return };
+        let ok = error.is_none();
+        match error {
+            Some(_) if !was_running => {}
+            Some(e) => self.toast(format!("Translation stopped: {e}")),
+            None => self.toast(format!("Chapter translated · {translated} speech boxes")),
+        }
+        if job.sharpen_after {
+            // Sharpening was put off for the translation: do it now, translated pages too.
+            let tl = holo_translate::chapter::translated_dir(std::path::Path::new(&job.dir)).to_string_lossy().into_owned();
+            let dirs = if ok { vec![job.dir.clone(), tl] } else { vec![job.dir.clone()] };
+            self.sharpening_chapters.insert(chapter_id);
+            for downloaded_path in dirs {
+                self.cmds.push(AppCmd::SharpenChapter { chapter_id, downloaded_path, realesrgan: self.settings.npu_model_realesrgan });
+            }
+            return;
+        }
+        if ok && self.reader.as_ref().and_then(|r| r.chapter()).is_some_and(|c| c.id == chapter_id) {
+            self.reload_open_download();
+        }
+    }
+}
+
+/// What a pressed translate button will run with.
+#[derive(Clone, Debug)]
+pub struct TranslateJob {
+    pub script: Script,
+    /// The chapter's download folder; empty until its download finishes.
+    pub dir: String,
+    /// Sharpening was put off until the translation is done.
+    pub sharpen_after: bool,
+}
+
+fn is_translated_dir(dl: &str) -> bool {
+    !dl.is_empty() && !dl.ends_with(".cbz") && holo_translate::chapter::is_translated(std::path::Path::new(dl))
 }

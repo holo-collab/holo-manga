@@ -1091,10 +1091,14 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             );
             true
         }
-        AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path } => {
+        AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => {
             let sid = *source_id;
             let url = chapter_url.clone();
-            let dl = downloaded_path.clone();
+            let dl = if *translated {
+                holo_translate::chapter::translated_dir(Path::new(downloaded_path)).to_string_lossy().into_owned()
+            } else {
+                downloaded_path.clone()
+            };
             thread::spawn(move || {
                 let pages = local::list_local_pages(Path::new(&dl));
                 let json = serde_json::to_string(&pages).unwrap_or_else(|_| "[]".into());
@@ -1449,7 +1453,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetTranslateKey { .. }
             | AppCmd::CheckTranslateProvider
             | AppCmd::DownloadTranslatePack { .. }
-            | AppCmd::DeleteTranslatePack => {}
+            | AppCmd::DeleteTranslatePack
+            | AppCmd::TranslateChapter { .. }
+            | AppCmd::CancelTranslate { .. } => {}
             AppCmd::InstallNpuRuntime => {
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
             }

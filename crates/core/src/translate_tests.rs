@@ -128,3 +128,216 @@ fn rows_and_taps_line_up() {
     st.on_translation_row(TR_PACK, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,zh")));
 }
+
+// ---- The per-chapter translate flow ----
+
+/// A Japanese manga open on its details page with one chapter, ready to translate.
+fn detail_state() -> (MangaDb, AppState, ChapterItem) {
+    let (db, mut st) = ready_state();
+    st.sources = vec![SourceInfo { id: 5, name: "J".into(), lang: "ja".into(), ..Default::default() }];
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "T".into(), in_library: true, ..Default::default() }).unwrap();
+    db.sync_chapters(m.id, &[ChapterItem { url: "/c1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }], 100).unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    let ch = chs[0].clone();
+    st.detail_manga = Some(m);
+    st.detail_chapters = chs;
+    (db, st, ch)
+}
+
+/// A real folder for a downloaded chapter, removed when dropped.
+struct TempChapter(std::path::PathBuf);
+impl TempChapter {
+    fn new(name: &str) -> Self {
+        let d = std::env::temp_dir().join(format!("holo_tl_{}_{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("p00.jpg"), b"x").unwrap();
+        TempChapter(d)
+    }
+    fn path(&self) -> String {
+        self.0.to_string_lossy().into_owned()
+    }
+    /// What a finished translation leaves behind.
+    fn finish(&self) {
+        std::fs::create_dir_all(self.0.join(".tl")).unwrap();
+        std::fs::write(self.0.join(".tl/p00.jpg"), b"x").unwrap();
+        std::fs::write(
+            self.0.join(".tl.json"),
+            r#"{"language":"English","provider":"anthropic","model":"m","date":"2026-12-01","boxes":3,"translated":3}"#,
+        )
+        .unwrap();
+    }
+}
+impl Drop for TempChapter {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn count(st: &AppState, f: impl Fn(&AppCmd) -> bool) -> usize {
+    st.cmds.iter().filter(|c| f(c)).count()
+}
+
+#[test]
+fn translate_waits_for_download() {
+    let (db, mut st, ch) = detail_state();
+    st.settings.download_sharpen = true;
+    st.on_translate_button(&ch, &db, 1_000);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::DownloadChapter { chapter_id, .. } if *chapter_id == ch.id)), 1);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { .. })), 0);
+    st.cmds.clear();
+    st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
+    assert_eq!(
+        count(&st, |c| matches!(c, AppCmd::TranslateChapter { chapter_id, dir, script, language, pages }
+            if *chapter_id == ch.id && dir == "/dl/c1" && *script == Script::Japanese && language == "English" && *pages == 4)),
+        1
+    );
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::SharpenChapter { .. })), 0, "sharpen waits for the translation");
+}
+
+#[test]
+fn translated_then_sharpened() {
+    let (db, mut st, ch) = detail_state();
+    st.settings.download_sharpen = true;
+    st.on_translate_button(&ch, &db, 1_000);
+    st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
+    st.cmds.clear();
+    st.on_chapter_translated(ch.id, None, 12);
+    let dirs: Vec<&str> = st
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::SharpenChapter { downloaded_path, .. } => Some(downloaded_path.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dirs, vec!["/dl/c1", "/dl/c1/.tl"]);
+}
+
+#[test]
+fn translate_waits_for_sharpening() {
+    let (db, mut st, mut ch) = detail_state();
+    let tc = TempChapter::new("sharpening");
+    ch.downloaded_path = tc.path();
+    st.settings.download_sharpen = true;
+    st.sharpening_chapters.insert(ch.id);
+    st.on_translate_button(&ch, &db, 1_000);
+    assert!(st.cmds.iter().all(|c| !matches!(c, AppCmd::TranslateChapter { .. } | AppCmd::DownloadChapter { .. })));
+    st.on_chapter_sharpened(ch.id, 1, None);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { dir, .. } if *dir == tc.path())), 1);
+    st.cmds.clear();
+    st.on_chapter_translated(ch.id, None, 3);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::SharpenChapter { .. })), 0, "already sharpened");
+}
+
+#[test]
+fn second_tap_cancels() {
+    let (db, mut st, mut ch) = detail_state();
+    let tc = TempChapter::new("cancel");
+    ch.downloaded_path = tc.path();
+    st.on_translate_button(&ch, &db, 1_000);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { .. })), 1);
+    st.on_chapter_translate_progress(ch.id, 1, 5);
+    st.on_translate_button(&ch, &db, 2_000);
+    assert!(st.active_toast().unwrap().contains("tap again to cancel"));
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::CancelTranslate { .. })), 0);
+    st.on_translate_button(&ch, &db, 4_000);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::CancelTranslate { chapter_id } if *chapter_id == ch.id)), 1);
+    assert!(!st.translating.contains_key(&ch.id));
+    // The worker's late "stopped" report says nothing more.
+    st.on_chapter_translated(ch.id, Some("cancelled".into()), 0);
+    assert!(!st.active_toast().unwrap_or_default().contains("Translation stopped"));
+}
+
+#[test]
+fn failure_reason_is_shown() {
+    let (db, mut st, mut ch) = detail_state();
+    let tc = TempChapter::new("fail");
+    ch.downloaded_path = tc.path();
+    st.on_translate_button(&ch, &db, 1_000);
+    st.on_chapter_translated(ch.id, Some("the service refused the key: invalid".into()), 0);
+    assert_eq!(st.active_toast().unwrap(), "Translation stopped: the service refused the key: invalid");
+    assert!(!st.translating.contains_key(&ch.id));
+    assert!(!st.chapter_is_translated(&ch));
+}
+
+#[test]
+fn killed_run_reads_as_untranslated() {
+    let (db, mut st, mut ch) = detail_state();
+    let tc = TempChapter::new("killed");
+    std::fs::create_dir_all(tc.0.join(".tl")).unwrap();
+    std::fs::write(tc.0.join(".tl/p00.jpg"), b"x").unwrap();
+    ch.downloaded_path = tc.path();
+    db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
+    assert!(!st.chapter_is_translated(&ch));
+    let m = st.detail_manga.clone().unwrap();
+    st.open_reader(m.clone(), db.list_chapters(m.id).unwrap(), 0);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::LoadDownloadedPages { translated: false, .. })), 1);
+    let _ = db;
+}
+
+#[test]
+fn reader_shows_translated_pages() {
+    let (db, mut st, ch) = detail_state();
+    let tc = TempChapter::new("reader");
+    tc.finish();
+    db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
+    let m = st.detail_manga.clone().unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    assert!(st.chapter_is_translated(&chs[0]));
+    st.open_reader(m, chs, 0);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::LoadDownloadedPages { translated: true, .. })), 1);
+    st.cmds.clear();
+    st.toggle_show_translated(&db);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::LoadDownloadedPages { translated: false, .. })), 1, "reloads the open chapter");
+}
+
+#[test]
+fn translated_pages_have_their_own_key() {
+    // The page picture is remembered by its key: a translated page must not reuse the original's.
+    let (db, mut st, ch) = detail_state();
+    let tc = TempChapter::new("key");
+    tc.finish();
+    db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
+    let m = st.detail_manga.clone().unwrap();
+    st.open_reader(m.clone(), db.list_chapters(m.id).unwrap(), 0);
+    let page = |p: &str| PageInfo { index: 0, url: p.into(), image_url: format!("file://{p}") };
+    let orig = format!("{}/p00.jpg", tc.path());
+    let tl = format!("{}/.tl/p00.jpg", tc.path());
+    st.on_page_list_loaded(5, "/c1", vec![page(&orig)], None, 0, &db);
+    let k1 = st.reader.as_ref().unwrap().page_key(0);
+    st.on_page_list_loaded(5, "/c1", vec![page(&tl)], None, 0, &db);
+    let k2 = st.reader.as_ref().unwrap().page_key(0);
+    assert_ne!(k1, k2);
+}
+
+#[test]
+fn already_translated_needs_a_second_tap() {
+    let (db, mut st, mut ch) = detail_state();
+    let tc = TempChapter::new("again");
+    tc.finish();
+    ch.downloaded_path = tc.path();
+    st.on_translate_button(&ch, &db, 1_000);
+    assert_eq!(st.active_toast().unwrap(), "Already translated · tap again to translate again");
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { .. })), 0);
+    st.on_translate_button(&ch, &db, 3_000);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { .. })), 1);
+}
+
+#[test]
+fn cbz_chapter_has_no_translate() {
+    let (db, mut st, mut ch) = detail_state();
+    ch.downloaded_path = "/dl/c1.cbz".into();
+    st.on_translate_button(&ch, &db, 1_000);
+    assert_eq!(st.active_toast().unwrap(), "Only downloaded folders can be translated");
+    assert!(st.cmds.is_empty());
+}
+
+#[test]
+fn not_ready_says_why() {
+    let (db, mut st, ch) = detail_state();
+    st.settings.translate_checked = false;
+    st.on_translate_button(&ch, &db, 1_000);
+    assert_eq!(st.active_toast().unwrap(), "Check the connection in Settings");
+    assert!(st.cmds.is_empty());
+}
