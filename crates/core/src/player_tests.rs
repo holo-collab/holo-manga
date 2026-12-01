@@ -141,3 +141,170 @@ fn playback_reports_update_the_player() {
     assert_eq!(p.error.as_deref(), Some("Playback error (1/-1004)"));
     assert!(!p.playing && !p.buffering);
 }
+
+fn playing_state() -> (MangaDb, AppState) {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/1080.m3u8"}"#, "");
+    st.on_playback_state(true, false, 60_000, 1_440_000, 1920, 1080, &db);
+    st.on_player_levels(0.5, 0.4);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32, at: u64) {
+    st.on_touch(0, x, y, at, db);
+    st.on_touch(2, x, y, at + 40, db);
+}
+
+fn cmd_seek(st: &AppState) -> Option<i64> {
+    st.cmds.iter().rev().find_map(|c| match c { AppCmd::SeekPlayer { ms } => Some(*ms), _ => None })
+}
+
+#[test]
+fn tap_toggles_osd() {
+    let (db, mut st) = playing_state();
+    assert!(!st.player_osd_visible());
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
+    st.player_tick(10_500);
+    assert!(st.player_osd_visible());
+    tap(&mut st, &db, 1100.0, 1300.0, 11_000);
+    st.player_tick(11_500);
+    assert!(!st.player_osd_visible());
+    tap(&mut st, &db, 1100.0, 1300.0, 12_000);
+    st.player_tick(12_500);
+    assert!(st.player_osd_visible());
+    st.player_tick(16_000);
+    assert!(!st.player_osd_visible(), "controls hide on their own while playing");
+}
+
+#[test]
+fn double_tap_sides_skip_by_setting() {
+    let (db, mut st) = playing_state();
+    st.settings.player_skip_s = 10;
+    tap(&mut st, &db, 1900.0, 900.0, 10_000);
+    tap(&mut st, &db, 1900.0, 900.0, 10_200);
+    assert_eq!(cmd_seek(&st), Some(70_000));
+    st.player_tick(10_600);
+    assert!(!st.player_osd_visible(), "a double tap does not leave the controls toggled");
+    st.cmds.clear();
+    tap(&mut st, &db, 200.0, 900.0, 20_000);
+    tap(&mut st, &db, 200.0, 900.0, 20_150);
+    assert_eq!(cmd_seek(&st), Some(60_000), "left side goes back from the new position");
+}
+
+#[test]
+fn horizontal_drag_seeks_on_release() {
+    let (db, mut st) = playing_state();
+    st.on_touch(0, 600.0, 900.0, 1_000, &db);
+    for (i, x) in [700.0, 900.0, 1200.0].iter().enumerate() {
+        st.on_touch(1, *x, 905.0, 1_050 + i as u64 * 30, &db);
+    }
+    assert_eq!(cmd_seek(&st), None, "no seeking while the finger moves");
+    st.on_touch(2, 1200.0, 905.0, 1_200, &db);
+    let target = cmd_seek(&st).expect("seek on release");
+    assert!(target > 60_000, "dragging right moves forward, got {target}");
+}
+
+#[test]
+fn vertical_drag_sides_send_brightness_and_volume() {
+    let (db, mut st) = playing_state();
+    st.on_touch(0, 300.0, 1200.0, 1_000, &db);
+    st.on_touch(1, 302.0, 900.0, 1_050, &db);
+    let b = st.cmds.iter().rev().find_map(|c| match c { AppCmd::SetBrightness { frac } => Some(*frac), _ => None });
+    assert!(b.expect("brightness") > 0.4);
+    st.on_touch(2, 302.0, 900.0, 1_100, &db);
+    st.cmds.clear();
+    st.on_touch(0, 1900.0, 900.0, 2_000, &db);
+    st.on_touch(1, 1902.0, 1200.0, 2_050, &db);
+    let v = st.cmds.iter().rev().find_map(|c| match c { AppCmd::SetVolume { frac } => Some(*frac), _ => None });
+    assert!(v.expect("volume") < 0.5);
+}
+
+#[test]
+fn long_press_speeds_up_until_release() {
+    let (db, mut st) = playing_state();
+    st.on_touch(0, 1100.0, 1300.0, 1_000, &db);
+    st.player_tick(1_500);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetPlayerSpeed { speed } if *speed == 2.0)));
+    st.cmds.clear();
+    st.on_touch(2, 1100.0, 1300.0, 3_000, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetPlayerSpeed { speed } if *speed == 1.0)));
+    st.player_tick(3_500);
+    assert!(!st.player_osd_visible(), "releasing a long press is not a tap");
+}
+
+#[test]
+fn lock_ignores_everything_but_unlock() {
+    let (db, mut st) = playing_state();
+    tap(&mut st, &db, 1100.0, 1300.0, 1_000);
+    st.player_tick(1_400);
+    let l = st.player_lock_rect();
+    tap(&mut st, &db, l.x + 5.0, l.y + 5.0, 2_000);
+    assert!(st.player_locked());
+    st.cmds.clear();
+    tap(&mut st, &db, 1900.0, 900.0, 3_000);
+    tap(&mut st, &db, 1900.0, 900.0, 3_150);
+    assert_eq!(cmd_seek(&st), None, "double tap does nothing while locked");
+    st.player_tick(3_600);
+    let u = st.player_lock_rect();
+    tap(&mut st, &db, u.x + 5.0, u.y + 5.0, 4_000);
+    assert!(!st.player_locked());
+}
+
+#[test]
+fn drawer_switch_keeps_position() {
+    let (db, mut st) = playing_state();
+    tap(&mut st, &db, 1100.0, 1300.0, 1_000);
+    st.player_tick(1_400);
+    let q = st.player_quality_rect();
+    tap(&mut st, &db, q.x + 5.0, q.y + 5.0, 2_000);
+    assert!(st.player_drawer_open());
+    // Rows: server 0 header, its two videos, server 1 header (lazy).
+    let r = st.player_drawer_row_rect(2);
+    st.cmds.clear();
+    tap(&mut st, &db, r.x + 10.0, r.y + 10.0, 3_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { token } if token == "9|0|1")));
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.resume_ms, 60_000);
+    assert!(!st.player_drawer_open());
+    // A lazy server loads its videos when tapped.
+    tap(&mut st, &db, q.x + 5.0, q.y + 5.0, 4_000);
+    let r = st.player_drawer_row_rect(3);
+    st.cmds.clear();
+    tap(&mut st, &db, r.x + 10.0, r.y + 10.0, 5_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::LoadHoster { token } if token == "9|1")));
+    st.on_hoster_loaded("9|1", r#"[{"token":"9|1|0","title":"720p","url":"https://v/e720.m3u8"}]"#, "");
+    assert_eq!(st.player.as_ref().unwrap().servers[1].videos.len(), 1);
+}
+
+#[test]
+fn previous_episode_button_opens_earlier_episode() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 0); // Episode 2 (list is newest first)
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/1080.m3u8"}"#, "");
+    st.on_playback_state(true, false, 60_000, 1_440_000, 1920, 1080, &db);
+    assert!(st.player.as_ref().unwrap().has_prev_episode());
+    assert!(!st.player.as_ref().unwrap().has_next_episode());
+    st.cmds.clear();
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000); // show the controls
+    let r = st.player_prev_rect();
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000);
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.episode().name, "Episode 1");
+    assert!(!p.has_prev_episode());
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { episode_url, .. } if episode_url == "/play/1")));
+}
+
+#[test]
+fn episode_buttons_sit_clear_of_the_time_labels() {
+    let (_db, st) = playing_state();
+    let bar = st.player_seekbar_rect();
+    let labels_top = bar.y - 24.0 * st.density;
+    for r in [st.player_prev_rect(), st.player_next_rect()] {
+        assert!(r.y + r.h <= labels_top, "button bottom {} overlaps labels at {}", r.y + r.h, labels_top);
+    }
+    assert!(st.player_prev_rect().x + st.player_prev_rect().w < st.player_next_rect().x);
+}

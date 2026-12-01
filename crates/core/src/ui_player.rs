@@ -1,0 +1,402 @@
+//! Touches, timers and buttons on the anime player screen.
+
+use super::*;
+use crate::player::{Drag, Hud};
+
+const OSD_MS: u64 = 3_500;
+const DOUBLE_TAP_MS: u64 = 300;
+const LONG_PRESS_MS: u64 = 380;
+const BOOST_SPEED: f32 = 2.0;
+
+impl AppState {
+    pub fn player_osd_visible(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.osd_visible)
+    }
+
+    pub fn player_locked(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.locked)
+    }
+
+    pub fn player_drawer_open(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.drawer_open)
+    }
+
+    // ---- Layout (shared with drawing) ----
+
+    pub fn player_back_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(0.0, self.top_ins, 64.0 * d, 64.0 * d)
+    }
+
+    pub fn player_lock_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(self.width - 60.0 * d, self.top_ins + 8.0 * d, 48.0 * d, 48.0 * d)
+    }
+
+    pub fn player_quality_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(self.width - 210.0 * d, self.top_ins + 12.0 * d, 140.0 * d, 40.0 * d)
+    }
+
+    pub fn player_play_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(self.width * 0.5 - 36.0 * d, self.height * 0.5 - 36.0 * d, 72.0 * d, 72.0 * d)
+    }
+
+    /// −skip (`dir` < 0) or +skip button beside play.
+    pub fn player_skip_rect(&self, dir: i32) -> Rect {
+        let d = self.density;
+        let off = if dir < 0 { -150.0 } else { 150.0 } * d;
+        Rect::new(self.width * 0.5 + off - 28.0 * d, self.height * 0.5 - 28.0 * d, 56.0 * d, 56.0 * d)
+    }
+
+    /// The seek bar's touch strip; the line runs along its middle.
+    pub fn player_seekbar_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(24.0 * d, self.height - self.bot_ins - 64.0 * d, self.width - 48.0 * d, 40.0 * d)
+    }
+
+    /// Episode buttons sit above the seek bar's time labels.
+    pub fn player_next_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(self.width - 24.0 * d - 128.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
+    }
+
+    pub fn player_prev_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(24.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
+    }
+
+    pub fn player_drawer_rect(&self) -> Rect {
+        let d = self.density;
+        let w = (360.0 * d).min(self.width * 0.85);
+        Rect::new(self.width - w, 0.0, w, self.height)
+    }
+
+    pub fn player_drawer_row_rect(&self, i: usize) -> Rect {
+        let d = self.density;
+        let dr = self.player_drawer_rect();
+        let scroll = self.player.as_ref().map(|p| p.drawer_scroll).unwrap_or(0.0);
+        Rect::new(dr.x, self.top_ins + 16.0 * d + i as f32 * 52.0 * d - scroll, dr.w, 52.0 * d)
+    }
+
+    /// Kotlin's starting screen brightness and media volume, so drags begin from them.
+    pub fn on_player_levels(&mut self, volume: f32, brightness: f32) {
+        if let Some(p) = self.player.as_mut() {
+            p.volume = volume.clamp(0.0, 1.0);
+            p.brightness = brightness.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Kotlin's answer to `LoadHoster`: the videos of a lazily listed server.
+    pub fn on_hoster_loaded(&mut self, token: &str, json: &str, err: &str) {
+        let Some(p) = self.player.as_mut() else { return };
+        let Some(s) = p.servers.iter_mut().find(|s| s.token == token) else { return };
+        if !err.is_empty() {
+            self.toast(err.to_string());
+            return;
+        }
+        s.videos = crate::player::parse_videos(json);
+        s.lazy = false;
+    }
+
+    /// True while the player needs periodic ticks (controls timer, long press, gesture label).
+    pub fn player_wants_tick(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.osd_visible || p.down.is_some() || p.hud.is_some() || p.locked)
+    }
+
+    pub fn player_tick(&mut self, now: u64) {
+        let Some(p) = self.player.as_mut() else { return };
+        if let Some((_, until)) = p.hud
+            && now >= until
+            && p.down.is_none()
+        {
+            p.hud = None;
+        }
+        if p.osd_visible && p.playing && !p.drawer_open && p.down.is_none() && now >= p.osd_until {
+            p.osd_visible = false;
+        }
+        if let Some((_, _, at)) = p.down
+            && !p.moved
+            && !p.boosted
+            && !p.locked
+            && !p.drawer_open
+            && p.playing
+            && p.drag == Drag::None
+            && now >= at + LONG_PRESS_MS
+        {
+            p.boosted = true;
+            p.hud = Some((Hud::Speed(BOOST_SPEED), now + 60_000));
+            self.cmds.push(AppCmd::SetPlayerSpeed { speed: BOOST_SPEED });
+        }
+    }
+
+    pub(super) fn player_touch(&mut self, kind: i32, x: f32, y: f32, now: u64, db: &MangaDb) {
+        match kind {
+            0 => self.player_down(x, y, now),
+            1 => self.player_move(x, y, now),
+            2 => self.player_up(x, y, now, db),
+            _ => {
+                if let Some(p) = self.player.as_mut() {
+                    p.down = None;
+                    p.drag = Drag::None;
+                    if p.boosted {
+                        p.boosted = false;
+                        p.hud = None;
+                        let speed = p.speed;
+                        self.cmds.push(AppCmd::SetPlayerSpeed { speed });
+                    }
+                }
+            }
+        }
+    }
+
+    fn player_down(&mut self, x: f32, y: f32, now: u64) {
+        let bar = self.player_seekbar_rect();
+        let drawer = self.player_drawer_rect();
+        let Some(p) = self.player.as_mut() else { return };
+        p.down = Some((x, y, now));
+        p.moved = false;
+        p.drag = Drag::None;
+        if p.drawer_open && drawer.contains(x, y) {
+            p.drag = Drag::Drawer { last_y: y };
+        } else if p.osd_visible && !p.locked && !p.drawer_open && bar.contains(x, y) && p.duration_ms > 0 {
+            p.drag = Drag::SeekBar;
+            let t = seekbar_target(bar, x, p.duration_ms);
+            p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));
+        }
+    }
+
+    fn player_move(&mut self, x: f32, y: f32, now: u64) {
+        let (w, h, d) = (self.width, self.height, self.density);
+        let bar = self.player_seekbar_rect();
+        let Some(p) = self.player.as_mut() else { return };
+        let Some((dx0, dy0, _)) = p.down else { return };
+        let (dx, dy) = (x - dx0, y - dy0);
+        if dx.hypot(dy) > 10.0 * d {
+            p.moved = true;
+        }
+        match p.drag {
+            Drag::Drawer { last_y } => {
+                p.drawer_scroll = (p.drawer_scroll - (y - last_y)).max(0.0);
+                p.drag = Drag::Drawer { last_y: y };
+                return;
+            }
+            Drag::SeekBar => {
+                let t = seekbar_target(bar, x, p.duration_ms);
+                p.hud = Some((Hud::Seek { target_ms: t, delta_ms: t - p.position_ms }, now + 2_000));
+                return;
+            }
+            _ => {}
+        }
+        if p.locked || p.boosted || p.drawer_open {
+            return;
+        }
+        if p.drag == Drag::None && dx.hypot(dy) >= 16.0 * d {
+            p.drag = if dx.abs() > dy.abs() * 1.2 && p.duration_ms > 0 {
+                Drag::Seek { start_pos: p.position_ms }
+            } else if dx0 < w * 0.5 {
+                Drag::Brightness { start: p.brightness }
+            } else {
+                Drag::Volume { start: p.volume }
+            };
+        }
+        match p.drag {
+            Drag::Seek { start_pos } => {
+                // A full screen width is ±90 seconds.
+                let delta = ((dx / w.max(1.0)) * 90_000.0).round() as i64;
+                let target = (start_pos + delta).clamp(0, p.duration_ms);
+                p.hud = Some((Hud::Seek { target_ms: target, delta_ms: target - start_pos }, now + 2_000));
+            }
+            Drag::Brightness { start } => {
+                p.brightness = (start - dy / (h * 0.55).max(1.0)).clamp(0.02, 1.0);
+                p.hud = Some((Hud::Brightness(p.brightness), now + 900));
+                let frac = p.brightness;
+                self.cmds.push(AppCmd::SetBrightness { frac });
+            }
+            Drag::Volume { start } => {
+                p.volume = (start - dy / (h * 0.55).max(1.0)).clamp(0.0, 1.0);
+                p.hud = Some((Hud::Volume(p.volume), now + 900));
+                let frac = p.volume;
+                self.cmds.push(AppCmd::SetVolume { frac });
+            }
+            _ => {}
+        }
+    }
+
+    fn player_up(&mut self, x: f32, y: f32, now: u64, db: &MangaDb) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.down = None;
+        let drag = p.drag;
+        p.drag = Drag::None;
+        if p.boosted {
+            p.boosted = false;
+            p.hud = None;
+            let speed = p.speed;
+            self.cmds.push(AppCmd::SetPlayerSpeed { speed });
+            return;
+        }
+        match drag {
+            Drag::Seek { .. } | Drag::SeekBar => {
+                if let Some((Hud::Seek { target_ms, .. }, _)) = p.hud {
+                    p.position_ms = target_ms;
+                    p.hud = Some((Hud::Seek { target_ms, delta_ms: 0 }, now + 700));
+                    p.osd_until = now + OSD_MS;
+                    self.cmds.push(AppCmd::SeekPlayer { ms: target_ms });
+                }
+                return;
+            }
+            Drag::Brightness { .. } | Drag::Volume { .. } => return,
+            Drag::Drawer { .. } if p.moved => return,
+            _ => {}
+        }
+        if p.moved {
+            return;
+        }
+        self.player_tap(x, y, now, db);
+    }
+
+    fn player_tap(&mut self, x: f32, y: f32, now: u64, db: &MangaDb) {
+        let w = self.width;
+        let back = self.player_back_rect();
+        let lock = self.player_lock_rect();
+        let quality = self.player_quality_rect();
+        let play = self.player_play_rect();
+        let skip_b = self.player_skip_rect(-1);
+        let skip_f = self.player_skip_rect(1);
+        let next = self.player_next_rect();
+        let prev = self.player_prev_rect();
+        let drawer = self.player_drawer_rect();
+        let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
+        let rows: Vec<Rect> = {
+            let n = self.player.as_ref().map(|p| p.drawer_rows().len()).unwrap_or(0);
+            (0..n).map(|i| self.player_drawer_row_rect(i)).collect()
+        };
+        let Some(p) = self.player.as_mut() else { return };
+
+        if p.locked {
+            if lock.contains(x, y) {
+                p.locked = false;
+                p.osd_visible = true;
+                p.osd_until = now + OSD_MS;
+            } else {
+                p.lock_hint_until = now + 2_000;
+            }
+            return;
+        }
+
+        if p.drawer_open {
+            if drawer.contains(x, y) {
+                let pick = rows.iter().position(|r| r.contains(x, y)).and_then(|i| p.drawer_rows().get(i).copied());
+                match pick {
+                    Some((si, Some(vi))) => {
+                        p.drawer_open = false;
+                        if p.current != Some((si, vi)) {
+                            p.resume_ms = p.position_ms;
+                            p.current = Some((si, vi));
+                            p.loading = true;
+                            p.error = None;
+                            let token = p.servers[si].videos[vi].token.clone();
+                            self.cmds.push(AppCmd::ResolveVideo { token });
+                        }
+                    }
+                    Some((si, None)) if p.servers[si].lazy => {
+                        let token = p.servers[si].token.clone();
+                        self.cmds.push(AppCmd::LoadHoster { token });
+                    }
+                    _ => {}
+                }
+            } else {
+                p.drawer_open = false;
+            }
+            return;
+        }
+
+        // Second tap of a double tap on the left or right of the picture: skip.
+        if let Some((tx, at, osd_before)) = p.last_tap
+            && now.saturating_sub(at) <= DOUBLE_TAP_MS
+        {
+            let side = |v: f32| if v < w * 0.4 { -1 } else if v > w * 0.6 { 1 } else { 0 };
+            let s = side(x);
+            if s != 0 && s == side(tx) {
+                p.last_tap = Some((x, now, osd_before));
+                p.osd_visible = osd_before;
+                let target = (p.position_ms + s as i64 * skip_ms).clamp(0, p.duration_ms.max(0));
+                p.hud = Some((Hud::Seek { target_ms: target, delta_ms: s as i64 * skip_ms }, now + 800));
+                p.position_ms = target;
+                self.cmds.push(AppCmd::SeekPlayer { ms: target });
+                return;
+            }
+        }
+
+        if p.osd_visible {
+            p.osd_until = now + OSD_MS;
+            if back.contains(x, y) {
+                self.close_player();
+                return;
+            }
+            if lock.contains(x, y) {
+                p.locked = true;
+                p.osd_visible = false;
+                p.lock_hint_until = now + 2_000;
+                return;
+            }
+            if quality.contains(x, y) {
+                p.drawer_open = true;
+                p.drawer_scroll = 0.0;
+                return;
+            }
+            if play.contains(x, y) {
+                let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
+                p.playing = !p.playing;
+                self.cmds.push(cmd);
+                return;
+            }
+            for (r, s) in [(skip_b, -1i64), (skip_f, 1)] {
+                if r.contains(x, y) {
+                    let target = (p.position_ms + s * skip_ms).clamp(0, p.duration_ms.max(0));
+                    p.position_ms = target;
+                    p.hud = Some((Hud::Seek { target_ms: target, delta_ms: s * skip_ms }, now + 800));
+                    self.cmds.push(AppCmd::SeekPlayer { ms: target });
+                    return;
+                }
+            }
+            if p.has_next_episode() && next.contains(x, y) {
+                self.player_next_episode(db);
+                return;
+            }
+            if p.has_prev_episode() && prev.contains(x, y) {
+                self.player_prev_episode(db);
+                return;
+            }
+        }
+
+        let before = p.osd_visible;
+        p.last_tap = Some((x, now, before));
+        p.osd_visible = !before;
+        p.osd_until = now + OSD_MS;
+    }
+
+    /// Opens the following episode in the player.
+    pub fn player_next_episode(&mut self, _db: &MangaDb) {
+        let Some(p) = self.player.as_ref() else { return };
+        let Some(i) = p.next_episode_index() else { return };
+        let (m, eps) = (p.manga.clone(), p.episodes.clone());
+        self.open_player(m, eps, i);
+    }
+}
+
+impl AppState {
+    /// Opens the episode before this one in the player.
+    pub fn player_prev_episode(&mut self, _db: &MangaDb) {
+        let Some(p) = self.player.as_ref() else { return };
+        let Some(i) = p.prev_episode_index() else { return };
+        let (m, eps) = (p.manga.clone(), p.episodes.clone());
+        self.open_player(m, eps, i);
+    }
+}
+
+fn seekbar_target(bar: Rect, x: f32, duration_ms: i64) -> i64 {
+    let frac = ((x - bar.x) / bar.w.max(1.0)).clamp(0.0, 1.0);
+    (frac as f64 * duration_ms as f64).round() as i64
+}

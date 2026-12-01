@@ -224,6 +224,14 @@ pub enum AppCmd {
     PlayVideo { url: String, headers: Vec<(String, String)>, resume_ms: i64, title: String },
     /// Stops playback and releases the player.
     StopPlayer,
+    PausePlayer,
+    ResumePlayer,
+    SeekPlayer { ms: i64 },
+    SetPlayerSpeed { speed: f32 },
+    /// Screen brightness for this window, 0..1.
+    SetBrightness { frac: f32 },
+    /// Media volume, 0..1.
+    SetVolume { frac: f32 },
     InstallExtension {
         apk_url: String,
         pkg_name: String,
@@ -3088,6 +3096,10 @@ impl AppState {
     }
 
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        if self.screen == Screen::Player {
+            self.player_touch(kind, x, y, now_ms, db);
+            return;
+        }
         let slop = 10.0 * self.density;
         match kind {
             0 => {
@@ -5320,3 +5332,5 @@ mod anime_tests;
 #[cfg(test)]
 #[path = "player_tests.rs"]
 mod player_tests;
+#[path = "ui_player.rs"]
+mod ui_player;

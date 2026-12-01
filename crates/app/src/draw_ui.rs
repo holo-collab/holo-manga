@@ -2733,21 +2733,134 @@ pub fn video_rect(w: f32, h: f32, vw: i32, vh: i32) -> (f32, f32, f32, f32) {
     }
 }
 
+fn fmt_ms(ms: i64) -> String {
+    let t = ms.max(0) / 1000;
+    let (h, m, sec) = (t / 3600, (t / 60) % 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{sec:02}") } else { format!("{m:02}:{sec:02}") }
+}
+
+/// A filled play triangle pointing right, drawn as thin lines.
+fn draw_play_icon(batch: &mut Batch, cx: f32, cy: f32, size: f32, col: Rgba) {
+    let n = (size * 1.2) as i32;
+    for i in 0..=n {
+        let t = i as f32 / n.max(1) as f32;
+        let x = cx - size * 0.4 + t * size * 0.85;
+        let half = size * 0.5 * (1.0 - t);
+        batch.line(x, cy - half, x, cy + half, 1.6, col);
+    }
+}
+
 /// Player controls drawn over the video.
 fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use manga_core::player::Hud;
     let d = st.density;
     let (w, h) = (st.width, st.height);
+    let now = st.clock_ms;
     let Some(p) = st.player.as_ref() else { return };
     let title = p.manga.title.clone();
     let ep = p.episode().name.clone();
     let busy = p.error.is_none() && (p.loading || p.buffering);
     let error = p.error.clone();
-    let top = st.top_ins;
-    // Top bar: back, show title, episode.
-    batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
-    draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(WHITE));
-    r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, w - 80.0 * d, Rgba::hex(WHITE), Weight::Bold);
-    r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, w - 80.0 * d, Rgba::hex(HOLO), Weight::Regular);
+    let osd = p.osd_visible && !p.locked;
+    let locked = p.locked;
+    let lock_hint = p.locked && now < p.lock_hint_until;
+    let playing = p.playing;
+    let (pos, dur) = (p.position_ms, p.duration_ms);
+    let hud = p.hud.map(|(h, _)| h);
+    let quality = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
+    let has_next = p.has_next_episode();
+    let has_prev = p.has_prev_episode();
+    let drawer = p.drawer_open;
+    let skip_s = st.settings.player_skip_s;
+    let drag_target = match p.hud {
+        Some((Hud::Seek { target_ms, .. }, _)) if p.down.is_some() => Some(target_ms),
+        _ => None,
+    };
+
+    if osd {
+        let top = st.top_ins;
+        batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
+        draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(WHITE));
+        let tw = (st.player_quality_rect().x - 72.0 * d).max(60.0 * d);
+        r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, tw, Rgba::hex(HOLO), Weight::Regular);
+        let q = st.player_quality_rect();
+        batch.rect(q, Rgba::hex(HOLO).with_alpha(0.18), 4.0 * d);
+        let qw = r.measure(&quality, 12.5 * d, q.w - 12.0 * d, Weight::Bold);
+        r.text(gl, batch, &quality, q.x + ((q.w - qw) * 0.5).max(6.0 * d), q.y + 25.0 * d, 12.5 * d, q.w - 12.0 * d, Rgba::hex(HOLO), Weight::Bold);
+        let l = st.player_lock_rect();
+        draw_menu_icon(batch, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(WHITE));
+
+        // Centre: −skip, play / pause, +skip.
+        if !busy {
+            let pr = st.player_play_rect();
+            batch.circle(pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, pr.w * 0.5, Rgba::hex(0x000000).with_alpha(0.5));
+            let (cx, cy) = (pr.x + pr.w * 0.5, pr.y + pr.h * 0.5);
+            if playing {
+                batch.rect(Rect::new(cx - 11.0 * d, cy - 14.0 * d, 7.0 * d, 28.0 * d), Rgba::hex(WHITE), 1.5 * d);
+                batch.rect(Rect::new(cx + 4.0 * d, cy - 14.0 * d, 7.0 * d, 28.0 * d), Rgba::hex(WHITE), 1.5 * d);
+            } else {
+                draw_play_icon(batch, cx + 3.0 * d, cy, 30.0 * d, Rgba::hex(WHITE));
+            }
+        }
+        for dir in [-1, 1] {
+            let sr = st.player_skip_rect(dir);
+            batch.circle(sr.x + sr.w * 0.5, sr.y + sr.h * 0.5, sr.w * 0.5, Rgba::hex(0x000000).with_alpha(0.45));
+            let lbl = format!("{}{}", if dir < 0 { "−" } else { "+" }, skip_s);
+            let lw = r.measure(&lbl, 14.0 * d, sr.w, Weight::Bold);
+            r.text(gl, batch, &lbl, sr.x + (sr.w - lw) * 0.5, sr.y + sr.h * 0.5 + 5.0 * d, 14.0 * d, sr.w, Rgba::hex(WHITE), Weight::Bold);
+        }
+
+        // Bottom: seek bar with times, next episode.
+        let bar = st.player_seekbar_rect();
+        batch.rect(Rect::new(0.0, bar.y - 36.0 * d, w, h - bar.y + 36.0 * d), Rgba::hex(0x000000).with_alpha(0.5), 0.0);
+        let shown = drag_target.unwrap_or(pos);
+        let frac = if dur > 0 { (shown as f32 / dur as f32).clamp(0.0, 1.0) } else { 0.0 };
+        let ly = bar.y + bar.h * 0.5;
+        batch.rect(Rect::new(bar.x, ly - 2.0 * d, bar.w, 4.0 * d), Rgba::hex(0xFFFFFF).with_alpha(0.25), 2.0 * d);
+        batch.rect(Rect::new(bar.x, ly - 2.0 * d, bar.w * frac, 4.0 * d), Rgba::hex(HOLO), 2.0 * d);
+        batch.circle(bar.x + bar.w * frac, ly, 8.0 * d, Rgba::hex(HOLO));
+        r.text(gl, batch, &fmt_ms(shown), bar.x, bar.y - 6.0 * d, 12.5 * d, 120.0 * d, Rgba::hex(WHITE), Weight::Bold);
+        let dl = fmt_ms(dur);
+        let dw = r.measure(&dl, 12.5 * d, 120.0 * d, Weight::Regular);
+        r.text(gl, batch, &dl, bar.x + bar.w - dw, bar.y - 6.0 * d, 12.5 * d, 120.0 * d, Rgba::hex(SUB), Weight::Regular);
+        if has_prev {
+            let pr = st.player_prev_rect();
+            batch.rect(pr, Rgba::hex(0x000000).with_alpha(0.55), 4.0 * d);
+            batch.outline(pr, Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
+            let pw = r.measure("‹  PREV EP", 13.0 * d, pr.w, Weight::Bold);
+            r.text(gl, batch, "‹  PREV EP", pr.x + (pr.w - pw) * 0.5, pr.y + 26.0 * d, 13.0 * d, pr.w, Rgba::hex(HOLO), Weight::Bold);
+        }
+        if has_next {
+            let nr = st.player_next_rect();
+            batch.rect(nr, Rgba::hex(HOLO), 4.0 * d);
+            let nw = r.measure("NEXT EP  ›", 13.0 * d, nr.w, Weight::Bold);
+            r.text(gl, batch, "NEXT EP  ›", nr.x + (nr.w - nw) * 0.5, nr.y + 26.0 * d, 13.0 * d, nr.w, Rgba::hex(0x000000), Weight::Bold);
+        }
+    }
+
+    if locked && lock_hint {
+        let l = st.player_lock_rect();
+        batch.circle(l.x + l.w * 0.5, l.y + l.h * 0.5, l.w * 0.6, Rgba::hex(HOLO).with_alpha(0.85));
+        draw_menu_icon(batch, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(0x000000));
+    }
+
+    if let Some(hd) = hud {
+        let text = match hd {
+            Hud::Seek { target_ms, delta_ms } => {
+                let sign = if delta_ms >= 0 { "+" } else { "−" };
+                format!("{}  ({}{}s)", fmt_ms(target_ms), sign, delta_ms.abs() / 1000)
+            }
+            Hud::Brightness(v) => format!("Brightness  {}%", (v * 100.0).round() as i32),
+            Hud::Volume(v) => format!("Volume  {}%", (v * 100.0).round() as i32),
+            Hud::Speed(v) => format!("{v:.0}× speed"),
+        };
+        let tw = r.measure(&text, 16.0 * d, w, Weight::Bold) + 32.0 * d;
+        let hr = Rect::new((w - tw) * 0.5, h * 0.22, tw, 44.0 * d);
+        batch.rect(hr, Rgba::hex(0x000000).with_alpha(0.65), 6.0 * d);
+        r.text(gl, batch, &text, hr.x + 16.0 * d, hr.y + 29.0 * d, 16.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
+    }
+
     if busy {
         draw_spinner(batch, &mut st.spinner_drawn, w * 0.5, h * 0.5, 18.0 * d);
     }
@@ -2758,5 +2871,40 @@ fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
         batch.rect(Rect::new(bx, by, bw, 80.0 * d), Rgba::hex(CARD).with_alpha(0.92), 6.0 * d);
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(RED), Weight::Regular);
+    }
+
+    if drawer {
+        draw_player_drawer(gl, r, batch, st);
+    }
+}
+
+/// The server / quality list on the right.
+fn draw_player_drawer(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let d = st.density;
+    let Some(p) = st.player.as_ref() else { return };
+    let dr = st.player_drawer_rect();
+    batch.rect(dr, Rgba::hex(BAR).with_alpha(0.97), 0.0);
+    batch.rect(Rect::new(dr.x, 0.0, 2.0 * d, dr.h), Rgba::hex(HOLO), 0.0);
+    for (i, (si, vi)) in p.drawer_rows().into_iter().enumerate() {
+        let row = st.player_drawer_row_rect(i);
+        if row.y + row.h < 0.0 || row.y > st.height {
+            continue;
+        }
+        let server = &p.servers[si];
+        match vi {
+            None => {
+                let name = if server.name.is_empty() { "Videos".to_string() } else { server.name.clone() };
+                let lbl = if server.lazy { format!("{name}   (tap to load)") } else { name };
+                r.text(gl, batch, &lbl, row.x + 20.0 * d, row.y + 32.0 * d, 13.0 * d, row.w - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
+            }
+            Some(v) => {
+                let on = p.current == Some((si, v));
+                if on {
+                    batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(HOLO).with_alpha(0.2), 4.0 * d);
+                }
+                let title = &server.videos[v].title;
+                r.text(gl, batch, title, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 44.0 * d, Rgba::hex(if on { HOLO } else { WHITE }), Weight::Regular);
+            }
+        }
     }
 }

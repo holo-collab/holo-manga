@@ -36,6 +36,8 @@ enum Msg {
     PlaybackError(String),
     PlaybackCompleted,
     VideoFrame,
+    HosterLoaded { token: String, json: String, error: String },
+    PlayerLevels { volume: f32, brightness: f32 },
     Init {
         data_dir: PathBuf,
         density: f32,
@@ -298,7 +300,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         let msgs: Vec<Msg> = {
             let (lock, cvar) = &*queue;
             let mut q = lock.lock().unwrap();
-            let animating = state.spinner_drawn || state.pending_center_tap.is_some();
+            let animating = state.spinner_drawn || state.pending_center_tap.is_some() || state.player_wants_tick();
             while q.is_empty() && !dirty && !animating && !state.needs_scroll_frame() && state.active_toast().is_none() {
                 q = cvar.wait(q).unwrap();
             }
@@ -316,6 +318,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         state.tz_offset_ms = local_utc_offset_ms();
         if state.pending_center_tap.is_some() {
             state.tick_taps(state.clock_ms);
+        }
+        if state.player_wants_tick() {
+            state.player_tick(state.clock_ms);
         }
 
         for msg in msgs {
@@ -389,6 +394,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::PlaybackCompleted => {
                     dirty = true;
+                }
+                Msg::HosterLoaded { token, json, error } => {
+                    state.on_hoster_loaded(&token, &json, &error);
+                    dirty = true;
+                }
+                Msg::PlayerLevels { volume, brightness } => {
+                    state.on_player_levels(volume, brightness);
                 }
                 Msg::VideoFrame => {
                     video_frame_pending = true;
@@ -923,6 +935,24 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::StopPlayer => {
                 env.call_method(obj, jni_str!("onStopPlayer"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::PausePlayer => {
+                env.call_method(obj, jni_str!("onPausePlayer"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::ResumePlayer => {
+                env.call_method(obj, jni_str!("onResumePlayer"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::SeekPlayer { ms } => {
+                env.call_method(obj, jni_str!("onSeekPlayer"), jni_sig!("(J)V"), &[JValue::Long(ms)])?;
+            }
+            AppCmd::SetPlayerSpeed { speed } => {
+                env.call_method(obj, jni_str!("onSetPlayerSpeed"), jni_sig!("(F)V"), &[JValue::Float(speed)])?;
+            }
+            AppCmd::SetBrightness { frac } => {
+                env.call_method(obj, jni_str!("onSetBrightness"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;
+            }
+            AppCmd::SetVolume { frac } => {
+                env.call_method(obj, jni_str!("onSetVolume"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;
             }
             AppCmd::FetchSourceFeed { source_id, feed, query, page } => {
                 let kind = match feed {
@@ -1921,4 +1951,28 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlaybackCompl
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoFrame(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
     send(Msg::VideoFrame);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeHosterLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    token: JString<'_>,
+    json: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::HosterLoaded { token: jstr(env, &token), json: jstr(env, &json), error: jstr(env, &error) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlayerLevels(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    volume: jfloat,
+    brightness: jfloat,
+) {
+    send(Msg::PlayerLevels { volume, brightness });
 }

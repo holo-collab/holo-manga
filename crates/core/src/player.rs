@@ -34,6 +34,26 @@ pub struct Server {
     pub videos: Vec<VideoOption>,
 }
 
+/// What a finger on the player is doing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Drag {
+    None,
+    Seek { start_pos: i64 },
+    Brightness { start: f32 },
+    Volume { start: f32 },
+    SeekBar,
+    Drawer { last_y: f32 },
+}
+
+/// The big label in the middle while a gesture runs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Hud {
+    Seek { target_ms: i64, delta_ms: i64 },
+    Brightness(f32),
+    Volume(f32),
+    Speed(f32),
+}
+
 #[derive(Clone, Debug)]
 pub struct PlayerState {
     pub manga: MangaItem,
@@ -54,6 +74,25 @@ pub struct PlayerState {
     pub video_h: i32,
     /// Where playback should start (saved position, or the old position on a server switch).
     pub resume_ms: i64,
+    // Controls and gestures.
+    pub osd_visible: bool,
+    pub osd_until: u64,
+    pub locked: bool,
+    /// When locked, the unlock button shows until this time.
+    pub lock_hint_until: u64,
+    pub drawer_open: bool,
+    pub drawer_scroll: f32,
+    pub drag: Drag,
+    pub hud: Option<(Hud, u64)>,
+    /// Finger down: x, y, time.
+    pub down: Option<(f32, f32, u64)>,
+    pub moved: bool,
+    /// The last plain tap on the picture: x, time, whether the controls showed before it.
+    pub last_tap: Option<(f32, u64, bool)>,
+    pub brightness: f32,
+    pub volume: f32,
+    pub speed: f32,
+    pub boosted: bool,
 }
 
 impl PlayerState {
@@ -75,7 +114,67 @@ impl PlayerState {
             video_w: 0,
             video_h: 0,
             resume_ms,
+            osd_visible: false,
+            osd_until: 0,
+            locked: false,
+            lock_hint_until: 0,
+            drawer_open: false,
+            drawer_scroll: 0.0,
+            drag: Drag::None,
+            hud: None,
+            down: None,
+            moved: false,
+            last_tap: None,
+            brightness: 0.5,
+            volume: 0.5,
+            speed: 1.0,
+            boosted: false,
         }
+    }
+
+    /// The rows of the server / quality drawer: (server, None) for a server's name,
+    /// (server, Some(video)) for one of its videos.
+    pub fn drawer_rows(&self) -> Vec<(usize, Option<usize>)> {
+        let mut rows = Vec::new();
+        for (si, s) in self.servers.iter().enumerate() {
+            rows.push((si, None));
+            for vi in 0..s.videos.len() {
+                rows.push((si, Some(vi)));
+            }
+        }
+        rows
+    }
+
+    pub fn has_next_episode(&self) -> bool {
+        self.next_episode_index().is_some()
+    }
+
+    /// Episodes are listed newest first, so the next one is the one above.
+    pub fn next_episode_index(&self) -> Option<usize> {
+        let cur = self.episodes.get(self.episode_idx)?.chapter_number;
+        self.episodes
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.chapter_number > cur)
+            .min_by(|a, b| a.1.chapter_number.total_cmp(&b.1.chapter_number))
+            .map(|(i, _)| i)
+            .or_else(|| self.episode_idx.checked_sub(1).filter(|_| cur < 0.0))
+    }
+
+    pub fn has_prev_episode(&self) -> bool {
+        self.prev_episode_index().is_some()
+    }
+
+    /// The episode before this one: the highest-numbered one below it (below in the list when unnumbered).
+    pub fn prev_episode_index(&self) -> Option<usize> {
+        let cur = self.episodes.get(self.episode_idx)?.chapter_number;
+        self.episodes
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.chapter_number >= 0.0 && e.chapter_number < cur)
+            .max_by(|a, b| a.1.chapter_number.total_cmp(&b.1.chapter_number))
+            .map(|(i, _)| i)
+            .or_else(|| Some(self.episode_idx + 1).filter(|&i| cur < 0.0 && i < self.episodes.len()))
     }
 
     pub fn episode(&self) -> &ChapterItem {

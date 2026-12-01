@@ -529,12 +529,62 @@ class MainActivity : Activity() {
         } catch (_: Exception) {}
         val target = if (url.startsWith("http://") || url.startsWith("https://")) streamProxy.register(url, headers) else url
         playerHost.play(target, resumeMs)
+        reportPlayerLevels()
+    }
+
+    fun onLoadHoster(token: String) {
+        updatePool.execute {
+            val (json, err) = extHost.loadHoster(token)
+            nativeHosterLoaded(token, json, err)
+        }
+    }
+
+    fun onPausePlayer() = playerHost.pause()
+    fun onResumePlayer() = playerHost.resume()
+    fun onSeekPlayer(ms: Long) = playerHost.seekTo(ms)
+    fun onSetPlayerSpeed(speed: Float) = playerHost.setSpeed(speed)
+
+    /** Window brightness only (the phone's own setting is left alone); 0..1. */
+    fun onSetBrightness(frac: Float) {
+        main.post {
+            val lp = window.attributes
+            lp.screenBrightness = frac.coerceIn(0.01f, 1f)
+            window.attributes = lp
+        }
+    }
+
+    fun onSetVolume(frac: Float) {
+        val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+        val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+        val v = Math.round(frac.coerceIn(0f, 1f) * max)
+        am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, v, 0)
+    }
+
+    /** Tells Rust where volume and brightness start, so drags begin from there. */
+    private fun reportPlayerLevels() {
+        main.post {
+            val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val vol = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC).toFloat() / max
+            var bright = window.attributes.screenBrightness
+            if (bright < 0f) {
+                bright = try {
+                    android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS) / 255f
+                } catch (_: Exception) { 0.5f }
+            }
+            nativePlayerLevels(vol, bright.coerceIn(0f, 1f))
+        }
     }
 
     fun onStopPlayer() {
         playerHost.stop()
         streamProxy.clear()
         main.post {
+            val lp = window.attributes
+            if (lp.screenBrightness >= 0f) {
+                lp.screenBrightness = android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
+            }
             if (!stateKeepsScreenOn()) window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
@@ -554,6 +604,8 @@ class MainActivity : Activity() {
     private external fun nativePlaybackError(msg: String)
     private external fun nativePlaybackCompleted()
     private external fun nativeVideoFrame()
+    private external fun nativeHosterLoaded(token: String, json: String, error: String)
+    private external fun nativePlayerLevels(volume: Float, brightness: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {
         main.post {

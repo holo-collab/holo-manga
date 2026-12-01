@@ -151,7 +151,7 @@ class StreamProxy(private val client: OkHttpClient) {
             }
             r.body.bytes()
         }
-        val plain = decryptAes128(data, key, ivHex)
+        val plain = decryptAes128(data, key, pickIv(data, key, ivHex, upstream))
         patchAacMainToLc(plain)
         respond(
             out, 200, "OK",
@@ -267,10 +267,58 @@ class StreamProxy(private val client: OkHttpClient) {
             return patched
         }
 
-        fun decryptAes128(data: ByteArray, key: ByteArray, ivHex: String): ByteArray {
-            val iv = ByteArray(16)
+        /**
+         * The IV a piece was really encrypted with. The HLS rule is the piece's media
+         * sequence number, but some hosts (AnimePahe's) use the number in the piece's
+         * file name and leave gaps in the list, so every piece after a gap would come
+         * out with a broken first packet. The standard IV is tried first, then each
+         * number in the file name; the one whose first packet is a PAT with a valid
+         * checksum wins. If none checks out, the standard IV is kept.
+         */
+        fun pickIv(data: ByteArray, key: ByteArray, ivHex: String, pieceUrl: String): String {
+            if (data.size < 192) return ivHex
+            val name = pieceUrl.substringBefore('?').substringAfterLast('/')
+            val candidates = (listOf(ivHex) + Regex("\\d+").findAll(name).map { it.value.toLong().toString(16) }).distinct()
+            if (candidates.size == 1) return ivHex
+            for (c in candidates) {
+                val head = try {
+                    val cipher = javax.crypto.Cipher.getInstance("AES/CBC/NoPadding")
+                    cipher.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.IvParameterSpec(ivBytes(c)))
+                    cipher.doFinal(data, 0, 192)
+                } catch (_: Exception) { continue }
+                if (validPat(head)) return c
+            }
+            return ivHex
+        }
+
+        private fun ivBytes(ivHex: String): ByteArray {
             val hex = ivHex.removePrefix("0x").removePrefix("0X").padStart(32, '0').takeLast(32)
-            for (i in 0 until 16) iv[i] = hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            return ByteArray(16) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+        }
+
+        /** The first TS packet is a PAT whose CRC-32 checks out. */
+        internal fun validPat(p: ByteArray): Boolean {
+            fun u(i: Int) = p[i].toInt() and 0xFF
+            if (p.size < 188 || u(0) != 0x47 || (u(1) and 0x40) == 0) return false
+            if ((((u(1) and 0x1F) shl 8) or u(2)) != 0) return false
+            val afc = (u(3) shr 4) and 3
+            if (afc == 0 || afc == 2) return false
+            var ps = if (afc == 3) 5 + u(4) else 4
+            if (ps >= 188) return false
+            ps += 1 + u(ps)
+            if (ps + 3 > 188 || u(ps) != 0) return false
+            val end = ps + 3 + (((u(ps + 1) and 0x0F) shl 8) or u(ps + 2))
+            if (end > 188 || end - ps < 12) return false
+            var crc = -1
+            for (i in ps until end) {
+                crc = crc xor (u(i) shl 24)
+                repeat(8) { crc = if (crc < 0) (crc shl 1) xor 0x04C11DB7 else crc shl 1 }
+            }
+            return crc == 0
+        }
+
+        fun decryptAes128(data: ByteArray, key: ByteArray, ivHex: String): ByteArray {
+            val iv = ivBytes(ivHex)
             val c = javax.crypto.Cipher.getInstance("AES/CBC/PKCS5Padding")
             c.init(javax.crypto.Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"), javax.crypto.spec.IvParameterSpec(iv))
             return c.doFinal(data)
