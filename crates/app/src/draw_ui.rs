@@ -404,7 +404,12 @@ fn draw_main_header(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st:
         MainTab::More => "More",
     };
     let ty = st.top_ins + 34.0 * d;
-    let tw = r.text(gl, batch, title, cx + 16.0 * d, ty, 20.0 * d, (cw - 180.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
+    let tw = if st.shows_media_switch() {
+        draw_media_switch(gl, r, batch, st);
+        st.media_switch_rect().w - 4.0 * d
+    } else {
+        r.text(gl, batch, title, cx + 16.0 * d, ty, 20.0 * d, (cw - 180.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold)
+    };
     let icy = st.top_ins + 27.0 * d;
 
     match tab {
@@ -446,6 +451,23 @@ fn draw_main_header(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st:
             BrowseSubTab::Migrate => {}
         },
         MainTab::More => {}
+    }
+}
+
+/// The MANGA | ANIME pill: the side showing is filled Holo blue.
+fn draw_media_switch(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let d = st.density;
+    let p = st.media_switch_rect();
+    batch.rect(p, Rgba::hex(HOLO).with_alpha(0.14), p.h * 0.5);
+    let half = p.w * 0.5;
+    let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
+    let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
+    batch.rect(on, Rgba::hex(HOLO), p.h * 0.5);
+    for (i, lbl) in ["MANGA", "ANIME"].into_iter().enumerate() {
+        let active = (i == 1) == anime;
+        let col = if active { Rgba::hex(0x000000) } else { Rgba::hex(SUB) };
+        let lw = r.measure(lbl, 12.0 * d, half, Weight::Bold);
+        r.text(gl, batch, lbl, p.x + i as f32 * half + (half - lw) * 0.5, p.y + p.h * 0.5 + 4.5 * d, 12.0 * d, half, col, Weight::Bold);
     }
 }
 
@@ -766,8 +788,8 @@ fn draw_main_content(
 
             if st.library.is_empty() {
                 st.max_scroll = 0.0;
-                let msg = "Your Library is empty";
-                let sub = "Browse Mihon extensions or restore a .tachibk backup";
+                let msg = if st.kind() == 1 { "No anime in your Library" } else { "Your Library is empty" };
+                let sub = if st.kind() == 1 { "Browse anime extensions to add shows" } else { "Browse Mihon extensions or restore a .tachibk backup" };
                 let mw = r.measure(msg, 18.0 * d, cw, Weight::Bold);
                 let sw = r.measure(sub, 13.0 * d, cw - 40.0 * d, Weight::Regular);
                 let cy = content_top + content_h * 0.40;
@@ -889,8 +911,8 @@ fn draw_main_content(
             let row_h = 72.0 * d;
             st.max_scroll = (st.history.len() as f32 * row_h - view_h).max(0.0);
             if st.history.is_empty() {
-                let msg = "No reading history yet";
-                let sub = "Chapters you open will appear here for quick resume";
+                let msg = if st.kind() == 1 { "No watch history yet" } else { "No reading history yet" };
+                let sub = if st.kind() == 1 { "Episodes you play will appear here for quick resume" } else { "Chapters you open will appear here for quick resume" };
                 let mw = r.measure(msg, 17.0 * d, cw, Weight::Bold);
                 let sw = r.measure(sub, 13.0 * d, cw - 36.0 * d, Weight::Regular);
                 r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, 17.0 * d, cw, Rgba::hex(WHITE), Weight::Bold);
@@ -913,10 +935,12 @@ fn draw_main_content(
                     st.request_cover_if_needed(h.source_id, &key, &h.thumbnail_url);
                 }
                 r.text(gl, batch, &h.manga_title, cx + 63.0 * d, y + 29.0 * d, 15.0 * d, cw - 142.0 * d, Rgba::hex(WHITE), Weight::Bold);
-                let sub = format!("{}  ·  Page {}", h.chapter_name, h.last_page_read + 1);
+                let sub = if st.kind() == 1 { h.chapter_name.clone() } else { format!("{}  ·  Page {}", h.chapter_name, h.last_page_read + 1) };
                 r.text(gl, batch, &sub, cx + 63.0 * d, y + 51.0 * d, 12.0 * d, cw - 142.0 * d, Rgba::hex(HOLO), Weight::Regular);
                 batch.rect(Rect::new(st.width - 74.0 * d, y + 21.0 * d, 60.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
-                r.text(gl, batch, "READ", st.width - 60.0 * d, y + 40.0 * d, 11.0 * d, 48.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                let act = if st.kind() == 1 { "WATCH" } else { "READ" };
+                let aw = r.measure(act, 11.0 * d, 56.0 * d, Weight::Bold);
+                r.text(gl, batch, act, st.width - 74.0 * d + (60.0 * d - aw) * 0.5, y + 40.0 * d, 11.0 * d, 56.0 * d, Rgba::hex(HOLO), Weight::Bold);
             }
         }
         MainTab::Browse => {
@@ -1680,7 +1704,11 @@ fn draw_migrate_source(
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
         r.text(gl, batch, &item.title, 62.0 * d, y + 29.0 * d, 15.0 * d, st.width - 140.0 * d, Rgba::hex(WHITE), Weight::Bold);
-        let sub = format!("{} chapters  ·  {} unread", item.total_chapters, item.unread_count);
+        let sub = if item.kind == 1 {
+            format!("{} episodes  ·  {} unwatched", item.total_chapters, item.unread_count)
+        } else {
+            format!("{} chapters  ·  {} unread", item.total_chapters, item.unread_count)
+        };
         r.text(gl, batch, &sub, 62.0 * d, y + 50.0 * d, 11.5 * d, st.width - 140.0 * d, Rgba::hex(SUB), Weight::Regular);
         batch.rect(Rect::new(st.width - 82.0 * d, y + 19.0 * d, 68.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
         r.text(gl, batch, "MIGRATE", st.width - 75.0 * d, y + 37.0 * d, 10.5 * d, 60.0 * d, Rgba::hex(HOLO), Weight::Bold);
@@ -1970,11 +1998,11 @@ fn draw_manga_detail(
         st.detail_chapters.len()
     };
     let sec_title = if st.detail_loading && st.detail_chapters.is_empty() {
-        "Loading chapters...".to_string()
+        format!("Loading {}...", st.detail_unit_plural())
     } else if st.detail_unread_only {
-        format!("{} unread", visible_chs.len())
+        format!("{} {}", visible_chs.len(), if st.detail_unit_plural() == "episodes" { "unwatched" } else { "unread" })
     } else {
-        format!("{dedup_count} chapters")
+        format!("{dedup_count} {}", st.detail_unit_plural())
     };
     r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, 14.5 * d, (ch_w - 220.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
 
@@ -2003,7 +2031,7 @@ fn draw_manga_detail(
         let fab_x = st.width - fab_w - 16.0 * d;
         let fab_y = st.height - st.bot_ins - fab_h - 16.0 * d;
         batch.rect(Rect::new(fab_x, fab_y, fab_w, fab_h), Rgba::hex(HOLO), 6.0 * d);
-        let flbl = if st.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read) { "RESUME" } else { "START" };
+        let flbl = st.detail_fab_label();
         let flw = r.measure(flbl, 14.0 * d, fab_w, Weight::Bold);
         r.text(gl, batch, flbl, fab_x + (fab_w - flw) * 0.5, fab_y + 30.0 * d, 14.0 * d, fab_w, Rgba::hex(0x000000), Weight::Bold);
     }
@@ -2055,7 +2083,8 @@ fn draw_repos_body(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: 
         r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 12.0 * d, c.y + 24.0 * d, 15.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &repo.url, c.x + 12.0 * d, c.y + 44.0 * d, 11.0 * d, tw, Rgba::hex(SUB), Weight::Regular);
         let count = st.repo_extension_count(&repo);
-        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{count} extensions") };
+        let kind = st.repo_kind_label(&repo);
+        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}  ·  {count} extensions") };
         let rf = st.repo_refresh_rect(i);
         r.text(gl, batch, &info, c.x + 12.0 * d, rf.y + 22.0 * d, 12.5 * d, rf.x - c.x - 16.0 * d, Rgba::hex(HOLO), Weight::Bold);
         let rm = st.repo_remove_rect(i);

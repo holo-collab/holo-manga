@@ -9,7 +9,7 @@ use manga_draw::Rect;
 use crate::db::MangaDb;
 use crate::model::{
     AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
-    LibraryDisplay, LibraryFilter, LibrarySort, MangaItem, MigrateSourceSummary, PageInfo,
+    LibraryDisplay, LibraryFilter, LibrarySort, MangaItem, MediaKind, MigrateSourceSummary, PageInfo,
     ReaderMode, RepoExtension, SourceInfo, UpdateEntry,
 };
 use crate::security::{self, VaultKey};
@@ -1129,6 +1129,7 @@ impl AppState {
             .sources
             .iter()
             .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
+            .filter(|s| s.kind == self.kind())
             .filter(|s| {
                 if !q.is_empty() {
                     return s.name.to_ascii_lowercase().contains(&q)
@@ -1216,6 +1217,7 @@ impl AppState {
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
+            .filter(|e| e.kind == self.kind())
             .filter_map(|e| {
                 let cnt = idx.count(e);
                 (cnt > 0).then(|| (e.clone(), cnt))
@@ -1256,7 +1258,7 @@ impl AppState {
     pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&self.ext_query, &self.ext_lang_filter, self.settings.show_nsfw_sources).hash(&mut h);
+        (&self.ext_query, &self.ext_lang_filter, self.settings.show_nsfw_sources, self.kind()).hash(&mut h);
         for e in &self.repo_extensions {
             (&e.pkg, e.code, e.installed_code).hash(&mut h);
         }
@@ -1284,6 +1286,7 @@ impl AppState {
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
             .iter()
+            .filter(|e| e.kind == self.kind())
             .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0 || idx.count(e) > 0)
             .filter(|e| match lang {
                 "NEED" => idx.count(e) > 0,
@@ -1455,6 +1458,7 @@ impl AppState {
             .sources
             .iter()
             .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
+            .filter(|s| s.kind == self.kind())
             .filter(|s| {
                 if s.is_local || lang == "ALL" {
                     true
@@ -2175,6 +2179,71 @@ impl AppState {
         self.settings.media_kind.as_i32()
     }
 
+    pub fn media_kind(&self) -> MediaKind {
+        self.settings.media_kind
+    }
+
+    /// Flips the whole app between its Manga and Anime sides and saves the choice.
+    pub fn set_media_kind(&mut self, kind: MediaKind, db: &MangaDb) {
+        self.settings.media_kind = kind;
+        let _ = db.save_settings(&self.settings);
+        self.reload_library(db);
+        if self.private_unlocked {
+            self.reload_private_library(db);
+        }
+        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.history = db.list_history(120, self.kind()).unwrap_or_default();
+        self.private_count = db.count_private_library(self.kind());
+        self.scroll_y = 0.0;
+        self.ext_view_cache = None;
+    }
+
+    /// The MANGA | ANIME pill that takes the title's place on the main headers.
+    pub fn media_switch_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(self.content_left() + 12.0 * d, self.top_ins + 11.0 * d, 150.0 * d, 32.0 * d)
+    }
+
+    /// True on the screens whose header shows the Manga / Anime pill.
+    pub fn shows_media_switch(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Main(MainTab::Library) | Screen::Main(MainTab::Updates) | Screen::Main(MainTab::History) | Screen::Main(MainTab::Browse)
+        )
+    }
+
+    /// "episodes" on an anime's page, "chapters" on a manga's.
+    pub fn detail_unit_plural(&self) -> &'static str {
+        if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) { "episodes" } else { "chapters" }
+    }
+
+    /// The label on the big button at the bottom of a title's page.
+    pub fn detail_fab_label(&self) -> &'static str {
+        let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read);
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        match (started, anime) {
+            (true, _) => "RESUME",
+            (false, true) => "WATCH",
+            (false, false) => "START",
+        }
+    }
+
+    /// MANGA, ANIME or MANGA + ANIME for a repo, from the extensions it lists;
+    /// empty while its list has not loaded.
+    pub fn repo_kind_label(&self, repo: &ExtensionRepo) -> &'static str {
+        let base = repo_base(&repo.url);
+        let (mut manga, mut anime) = (false, false);
+        for e in self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base) {
+            if e.kind == 1 { anime = true } else { manga = true }
+        }
+        match (manga, anime) {
+            (true, true) => "MANGA + ANIME",
+            (true, false) => "MANGA",
+            (false, true) => "ANIME",
+            (false, false) => "",
+        }
+    }
+
     /// Reloads the library; with DEDUP on, badges count each chapter once.
     fn reload_library(&mut self, db: &MangaDb) {
         let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();
@@ -2211,6 +2280,10 @@ impl AppState {
     }
 
     pub fn open_reader(&mut self, manga: MangaItem, chapters: Vec<ChapterItem>, chapter_idx: usize) {
+        if manga.kind == 1 {
+            self.toast("Player arrives in the next update");
+            return;
+        }
         let Some(ch) = chapters.get(chapter_idx) else { return };
         // A mode picked for this manga wins; otherwise detect webtoons if allowed.
         let auto = manga.reader_mode.is_none() && self.settings.auto_webtoon;
@@ -3134,6 +3207,16 @@ impl AppState {
             if !matches!(self.screen, Screen::Main(_)) && x < 54.0 * d {
                 self.handle_back(db);
                 return;
+            }
+            if self.shows_media_switch() {
+                let p = self.media_switch_rect();
+                if p.contains(x, y) {
+                    let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+                    if kind != self.media_kind() {
+                        self.set_media_kind(kind, db);
+                    }
+                    return;
+                }
             }
             match self.screen {
                 Screen::Main(MainTab::Library) => {

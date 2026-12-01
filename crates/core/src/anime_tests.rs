@@ -74,3 +74,99 @@ fn media_kind_setting_round_trips() {
     db.save_settings(&s).unwrap();
     assert_eq!(db.load_settings().media_kind, MediaKind::Anime);
 }
+
+fn ui_state() -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    (db, st)
+}
+
+#[test]
+fn switch_changes_library_updates_history() {
+    let (db, mut st) = ui_state();
+    let m = add_title(&db, 5, "/manga", 0);
+    let a = add_title(&db, 9, "/anime", 1);
+    for t in [&m, &a] {
+        let ch = db.list_chapters(t.id).unwrap().remove(0);
+        db.update_chapter_progress(ch.id, t.id, 1, 2, false, 100, true).unwrap();
+    }
+    st.set_media_kind(MediaKind::Manga, &db);
+    assert_eq!(st.library.iter().map(|x| x.id).collect::<Vec<_>>(), vec![m.id]);
+    st.scroll_y = 500.0;
+    st.set_media_kind(MediaKind::Anime, &db);
+    assert_eq!(st.media_kind(), MediaKind::Anime);
+    assert_eq!(st.library.iter().map(|x| x.id).collect::<Vec<_>>(), vec![a.id]);
+    assert_eq!(st.updates.iter().map(|u| u.manga_id).collect::<Vec<_>>(), vec![a.id]);
+    assert_eq!(st.history.iter().map(|h| h.manga_id).collect::<Vec<_>>(), vec![a.id]);
+    assert_eq!(st.scroll_y, 0.0, "switching starts at the top");
+    assert_eq!(db.load_settings().media_kind, MediaKind::Anime, "the switch is saved");
+
+    // Tapping the MANGA half of the pill on the Library header switches back.
+    st.screen = Screen::Main(MainTab::Library);
+    let p = st.media_switch_rect();
+    st.handle_tap(p.x + p.w * 0.25, p.y + p.h * 0.5, 0, &db);
+    assert_eq!(st.media_kind(), MediaKind::Manga);
+    assert_eq!(st.library.iter().map(|x| x.id).collect::<Vec<_>>(), vec![m.id]);
+}
+
+#[test]
+fn browse_sources_and_extensions_filter_by_kind() {
+    let (db, mut st) = ui_state();
+    st.source_lang_filter = "ALL".into();
+    st.ext_lang_filter = "ALL".into();
+    st.sources = vec![
+        SourceInfo { id: 1, name: "Local".into(), is_local: true, ..Default::default() },
+        SourceInfo { id: 2, name: "MangaDex".into(), lang: "en".into(), ..Default::default() },
+        SourceInfo { id: 3, name: "AnimePahe".into(), lang: "en".into(), kind: 1, ..Default::default() },
+    ];
+    st.repo_extensions = vec![
+        RepoExtension { pkg: "m".into(), name: "MangaDex".into(), lang: "en".into(), ..Default::default() },
+        RepoExtension { pkg: "a".into(), name: "AnimePahe".into(), lang: "en".into(), kind: 1, ..Default::default() },
+    ];
+    let names = |v: Vec<SourceInfo>| v.into_iter().map(|s| s.name).collect::<Vec<_>>();
+    assert_eq!(names(st.filtered_sources()), vec!["Local", "MangaDex"]);
+    assert_eq!(names(st.all_searchable_sources()), vec!["Local", "MangaDex"]);
+    assert_eq!(st.extensions_view().iter().map(|(e, _)| e.name.clone()).collect::<Vec<_>>(), vec!["MangaDex"]);
+    st.set_media_kind(MediaKind::Anime, &db);
+    assert_eq!(names(st.filtered_sources()), vec!["AnimePahe"], "the local folder holds manga only");
+    assert_eq!(names(st.all_searchable_sources()), vec!["AnimePahe"]);
+    assert_eq!(st.extensions_view().iter().map(|(e, _)| e.name.clone()).collect::<Vec<_>>(), vec!["AnimePahe"]);
+}
+
+#[test]
+fn anime_detail_lists_episodes_with_episode_wording() {
+    let (db, mut st) = ui_state();
+    let a = add_title(&db, 9, "/anime", 1);
+    st.open_manga_detail(a.clone(), &db);
+    assert_eq!(st.detail_unit_plural(), "episodes");
+    assert_eq!(st.detail_fab_label(), "WATCH");
+    let chs = db.list_chapters(a.id).unwrap();
+    st.cmds.clear();
+    st.open_reader(a.clone(), chs, 0);
+    assert!(st.reader.is_none(), "anime episodes do not open the manga reader");
+    assert_eq!(st.toast_msg, "Player arrives in the next update");
+
+    let m = add_title(&db, 5, "/manga", 0);
+    st.open_manga_detail(m, &db);
+    assert_eq!(st.detail_unit_plural(), "chapters");
+    assert_eq!(st.detail_fab_label(), "START");
+}
+
+#[test]
+fn repo_page_labels_anime_repos() {
+    let (_db, mut st) = ui_state();
+    let repo = |url: &str| ExtensionRepo { url: url.into(), ..Default::default() };
+    let ext = |base: &str, kind: i32| RepoExtension { repo_base_url: base.into(), kind, ..Default::default() };
+    st.repo_extensions = vec![
+        ext("https://x/manga", 0),
+        ext("https://x/anime", 1),
+        ext("https://x/both", 0),
+        ext("https://x/both", 1),
+    ];
+    assert_eq!(st.repo_kind_label(&repo("https://x/manga/index.min.json")), "MANGA");
+    assert_eq!(st.repo_kind_label(&repo("https://x/anime/index.min.json")), "ANIME");
+    assert_eq!(st.repo_kind_label(&repo("https://x/both/index.pb")), "MANGA + ANIME");
+    assert_eq!(st.repo_kind_label(&repo("https://x/empty/index.pb")), "");
+}
