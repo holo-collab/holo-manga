@@ -40,7 +40,7 @@ object NpuRuntime {
 
     /** Everything the NPU needs for Hexagon [hex] is in [dir]. */
     fun isComplete(dir: File, hex: String): Boolean =
-        listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtp${hex}Stub.so", "libQnnHtp${hex}Skel.so", "libQnnTFLiteDelegate.so")
+        listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtp${hex}Stub.so", "libQnnHtp${hex}Skel.so", "libQnnTFLiteDelegate.so")
             .all { File(dir, it).isFile }
 
     data class ChipInfo(

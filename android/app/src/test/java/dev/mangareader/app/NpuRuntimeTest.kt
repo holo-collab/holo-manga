@@ -22,9 +22,18 @@ class NpuRuntimeTest {
     @Test
     fun anInstallWithoutTheDelegateIsIncomplete() {
         val dir = Files.createTempDirectory("npu").toFile()
-        for (n in listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpV79Stub.so", "libQnnHtpV79Skel.so")) File(dir, n).writeText("x")
+        for (n in listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtpV79Stub.so", "libQnnHtpV79Skel.so")) File(dir, n).writeText("x")
         assertFalse(NpuRuntime.isComplete(dir, "V79"))
         File(dir, "libQnnTFLiteDelegate.so").writeText("x")
         assertTrue(NpuRuntime.isComplete(dir, "V79"))
+    }
+
+    @Test
+    fun anInstallWithoutThePrepareLibraryIsIncomplete() {
+        // The translation models are prepared for the chip on the phone; without
+        // this library every model falls back to the processor.
+        val dir = Files.createTempDirectory("npu").toFile()
+        for (n in listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpV79Stub.so", "libQnnHtpV79Skel.so", "libQnnTFLiteDelegate.so")) File(dir, n).writeText("x")
+        assertFalse(NpuRuntime.isComplete(dir, "V79"))
     }
 }
