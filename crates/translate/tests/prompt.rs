@@ -90,3 +90,9 @@ fn nothing_usable_is_empty() {
     assert!(prompt::parse("I cannot help with that.").is_empty());
     assert!(prompt::parse("").is_empty());
 }
+
+#[test]
+fn colon_or_dot_after_the_number_is_accepted() {
+    let got = prompt::parse("1-1: Hello\n1-2. There\n1-3 Fine");
+    assert_eq!(got, want(&[((1, 1), "Hello"), ((1, 2), "There"), ((1, 3), "Fine")]));
+}

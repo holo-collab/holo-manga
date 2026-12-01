@@ -54,6 +54,8 @@ pub fn parse(reply: &str) -> BTreeMap<(usize, usize), String> {
     for raw in reply.lines() {
         let t = raw.trim();
         let Some((key, rest)) = t.split_once(char::is_whitespace) else { continue };
+        // "3-2:" and "3-2." are the same answer as "3-2".
+        let key = key.trim_end_matches([':', '.']);
         let Some((page, box_)) = key.split_once('-') else { continue };
         let (Ok(page), Ok(box_)) = (page.parse::<usize>(), box_.parse::<usize>()) else { continue };
         if !key.bytes().all(|b| b.is_ascii_digit() || b == b'-') {
