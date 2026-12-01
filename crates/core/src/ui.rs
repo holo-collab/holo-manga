@@ -89,16 +89,18 @@ pub enum SettingsSection {
     Appearance,
     Library,
     Reader,
+    Player,
     Browse,
     DataStorage,
     About,
 }
 
 impl SettingsSection {
-    pub const HUB: [SettingsSection; 5] = [
+    pub const HUB: [SettingsSection; 6] = [
         SettingsSection::Appearance,
         SettingsSection::Library,
         SettingsSection::Reader,
+        SettingsSection::Player,
         SettingsSection::Browse,
         SettingsSection::DataStorage,
     ];
@@ -108,6 +110,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Appearance",
             SettingsSection::Library => "Library",
             SettingsSection::Reader => "Reader",
+            SettingsSection::Player => "Player",
             SettingsSection::Browse => "Browse",
             SettingsSection::DataStorage => "Data and storage",
             SettingsSection::About => "About",
@@ -119,6 +122,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Display mode, grid columns, badges",
             SettingsSection::Library => "Categories, sorting, tabs, what updates check",
             SettingsSection::Reader => "Reading mode, keep screen on",
+            SettingsSection::Player => "Anime quality, skip length, mark watched, subtitles",
             SettingsSection::Browse => "Extension repos, 18+ sources, language",
             SettingsSection::DataStorage => "Create & restore .tachibk backup, local folder, cache",
             SettingsSection::About => "Holo Manga version & engine details",
@@ -222,6 +226,9 @@ pub enum AppCmd {
     ResolveVideo { token: String },
     /// Starts Android's player on an address with the extension's request headers.
     PlayVideo { url: String, headers: Vec<(String, String)>, resume_ms: i64, title: String },
+    /// The player screen opened (true) or closed (false): Android turns landscape
+    /// on a folded phone and allows picture-in-picture only while it is open.
+    PlayerScreen { on: bool },
     /// Download a subtitle file with the video's headers; answered by `on_subtitle_loaded`.
     FetchSubtitle { url: String, headers: Vec<(String, String)> },
     /// Stops playback and releases the player.
@@ -2321,10 +2328,16 @@ impl AppState {
         } else {
             self.screen.clone()
         };
+        let was_pip = self.player.as_ref().is_some_and(|p| p.pip);
         if self.player.is_some() {
             self.cmds.push(AppCmd::StopPlayer);
+        } else {
+            self.cmds.push(AppCmd::PlayerScreen { on: true });
         }
         self.player = Some(crate::player::PlayerState::new(manga, episodes, idx, back));
+        if let Some(p) = self.player.as_mut() {
+            p.pip = was_pip;
+        }
         self.screen = Screen::Player;
         self.cmds.push(AppCmd::FetchVideos { source_id, episode_url: url });
     }
@@ -2423,6 +2436,7 @@ impl AppState {
             self.screen = p.return_to;
         }
         self.cmds.push(AppCmd::StopPlayer);
+        self.cmds.push(AppCmd::PlayerScreen { on: false });
         self.refresh_after_watching(db);
     }
 
@@ -4082,6 +4096,28 @@ impl AppState {
                         }
                         _ => {}
                     },
+                    SettingsSection::Player => {
+                        match idx {
+                            0 => {
+                                const Q: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
+                                let cur = Q.iter().position(|q| *q == self.settings.player_quality).unwrap_or(0);
+                                self.settings.player_quality = Q[(cur + 1) % Q.len()].to_string();
+                            }
+                            1 => {
+                                const S: [i32; 5] = [5, 10, 15, 20, 30];
+                                let cur = S.iter().position(|v| *v == self.settings.player_skip_s).unwrap_or(1);
+                                self.settings.player_skip_s = S[(cur + 1) % S.len()];
+                            }
+                            2 => {
+                                const W: [i32; 5] = [80, 85, 90, 95, 100];
+                                let cur = W.iter().position(|v| *v == self.settings.player_watched_pct).unwrap_or(2);
+                                self.settings.player_watched_pct = W[(cur + 1) % W.len()];
+                            }
+                            3 => self.settings.player_subs_on = !self.settings.player_subs_on,
+                            _ => return,
+                        }
+                        let _ = db.save_settings(&self.settings);
+                    }
                     SettingsSection::About => {}
                 }
             }

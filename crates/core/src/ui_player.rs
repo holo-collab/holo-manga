@@ -70,6 +70,32 @@ impl AppState {
         p.sub_gen += 1;
     }
 
+    /// Android entered or left picture-in-picture.
+    pub fn on_pip_mode(&mut self, on: bool) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.pip = on;
+        p.osd_visible = false;
+        p.drawer_open = false;
+        p.hud = None;
+        p.down = None;
+        p.drag = Drag::None;
+    }
+
+    /// A button in the picture-in-picture window: -1 skip back, 0 play / pause, 1 skip forward.
+    pub fn on_pip_action(&mut self, action: i32) {
+        let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
+        let Some(p) = self.player.as_mut() else { return };
+        if action == 0 {
+            let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
+            p.playing = !p.playing;
+            self.cmds.push(cmd);
+            return;
+        }
+        let target = (p.position_ms + action.signum() as i64 * skip_ms).clamp(0, p.duration_ms.max(0));
+        p.position_ms = target;
+        self.cmds.push(AppCmd::SeekPlayer { ms: target });
+    }
+
     /// CC button: next track, and after the last one, off.
     fn player_cycle_subs(&mut self, now: u64) {
         let Some(p) = self.player.as_mut() else { return };
@@ -191,6 +217,9 @@ impl AppState {
     }
 
     pub(super) fn player_touch(&mut self, kind: i32, x: f32, y: f32, now: u64, db: &MangaDb) {
+        if self.player.as_ref().is_some_and(|p| p.pip) {
+            return;
+        }
         match kind {
             0 => self.player_down(x, y, now),
             1 => self.player_move(x, y, now),

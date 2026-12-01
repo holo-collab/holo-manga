@@ -484,3 +484,76 @@ fn subs_button_cycles_tracks_and_off() {
     assert_eq!(st.player.as_ref().unwrap().sub_track, Some(0));
     assert_eq!(sub_cmd(&st).as_deref(), Some("https://v/fr.vtt"));
 }
+
+// ---- Task 6: Player settings ----
+
+#[test]
+fn player_settings_rows_change_settings() {
+    let (db, mut st, _m) = anime_state();
+    assert!(SettingsSection::HUB.contains(&SettingsSection::Player));
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    let (d, hb) = (st.density, st.header_bottom());
+    let mut t = 10_000u64;
+    let mut tap_row = |st: &mut AppState, row: usize| {
+        let y = hb + (row as f32 + 0.5) * 68.0 * d;
+        st.on_touch(0, 300.0, y, t, &db);
+        st.on_touch(2, 300.0, y, t + 40, &db);
+        t += 1_000;
+    };
+    assert_eq!(st.settings.player_quality, "");
+    tap_row(&mut st, 0);
+    assert_eq!(db.load_settings().player_quality, "1080p");
+    tap_row(&mut st, 1);
+    assert_eq!(db.load_settings().player_skip_s, 15);
+    tap_row(&mut st, 2);
+    assert_eq!(db.load_settings().player_watched_pct, 95);
+    tap_row(&mut st, 3);
+    assert!(!db.load_settings().player_subs_on);
+}
+
+// ---- Task 6: picture-in-picture and the player screen ----
+
+fn screen_cmds(st: &AppState) -> Vec<bool> {
+    st.cmds.iter().filter_map(|c| match c { AppCmd::PlayerScreen { on } => Some(*on), _ => None }).collect()
+}
+
+#[test]
+fn player_screen_command_on_open_and_close_only() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    assert_eq!(screen_cmds(&st), vec![true]);
+    st.cmds.clear();
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/1080.m3u8"}"#, "");
+    st.player_next_episode(&db);
+    assert!(screen_cmds(&st).is_empty(), "switching episodes keeps the player screen");
+    st.close_player(&db);
+    assert_eq!(screen_cmds(&st), vec![false]);
+}
+
+#[test]
+fn pip_buttons_skip_and_toggle() {
+    let (db, mut st) = playing_state(); // at 60 s, playing
+    st.on_pip_action(1);
+    assert_eq!(cmd_seek(&st), Some(70_000));
+    st.on_pip_action(-1);
+    assert_eq!(cmd_seek(&st), Some(60_000));
+    st.cmds.clear();
+    st.on_pip_action(0);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PausePlayer)));
+    assert!(!st.player.as_ref().unwrap().playing);
+    let _ = db;
+}
+
+#[test]
+fn pip_mode_hides_controls_and_ignores_touches() {
+    let (db, mut st) = playing_state();
+    st.on_pip_mode(true);
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
+    st.player_tick(10_500);
+    assert!(!st.player_osd_visible());
+    st.on_pip_mode(false);
+    tap(&mut st, &db, 1100.0, 1300.0, 12_000);
+    st.player_tick(12_500);
+    assert!(st.player_osd_visible());
+}

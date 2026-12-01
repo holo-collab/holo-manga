@@ -66,6 +66,7 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class MainActivity : Activity() {
     companion object {
+        const val PIP_ACTION = "dev.mangareader.app.PIP_ACTION"
         init {
             System.loadLibrary("mangareader")
         }
@@ -117,12 +118,18 @@ class MainActivity : Activity() {
         extHost = ExtensionHost(applicationContext)
         playerHost = PlayerHost(
             applicationContext,
-            onState = { playing, buffering, pos, dur, w, h -> nativePlaybackState(playing, buffering, pos, dur, w, h) },
+            onState = { playing, buffering, pos, dur, w, h ->
+                nativePlaybackState(playing, buffering, pos, dur, w, h)
+                onPlayerStateForPip(playing, w, h)
+            },
             onError = { nativePlaybackError(it) },
             onCompleted = { nativePlaybackCompleted() },
             onFrame = { nativeVideoFrame() },
         )
         ExtensionHost.current = extHost
+        val pipFilter = android.content.IntentFilter(PIP_ACTION)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(pipReceiver, pipFilter, RECEIVER_NOT_EXPORTED)
+        else @Suppress("UnspecifiedRegisterReceiverFlag") registerReceiver(pipReceiver, pipFilter)
         val density = resources.displayMetrics.density
 
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -301,11 +308,18 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         pickingDocument = false
+        pipClosedByUser = false
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && playerHost.isPlaying) playerHost.pause()
+        if (pipClosedByUser) {
+            // The picture-in-picture window was dismissed: leave the player (saves the spot, stops audio).
+            pipClosedByUser = false
+            nativeClosePlayer()
+        } else if (!isChangingConfigurations && playerHost.isPlaying && !isInPictureInPictureMode) {
+            playerHost.pause()
+        }
         if (!biometricPromptActive && !pickingDocument && !isChangingConfigurations) {
             nativeLockPrivateLibrary()
         }
@@ -318,6 +332,104 @@ class MainActivity : Activity() {
         }
     }
 
+    // ---- Picture-in-picture and the player screen ----
+
+    @Volatile private var playerScreenOn = false
+    private var pipClosedByUser = false
+    private var pipPlaying = true
+    private var pipVideoW = 16
+    private var pipVideoH = 9
+
+    private val pipReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            nativePipAction(intent?.getIntExtra("a", 0) ?: 0)
+        }
+    }
+
+    /** Rust opened (true) or closed (false) the player screen. */
+    fun onPlayerScreen(on: Boolean) {
+        main.post {
+            playerScreenOn = on
+            if (on && resources.configuration.smallestScreenWidthDp < 600) {
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else if (!on) {
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            setSystemBarsHidden(on)
+            if (Build.VERSION.SDK_INT >= 31) {
+                try { setPictureInPictureParams(pipParams()) } catch (_: Exception) {}
+            }
+        }
+    }
+
+    /** Full screen while the player is open; a swipe from the edge shows the bars for a moment. */
+    private fun setSystemBarsHidden(hidden: Boolean) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val c = window.insetsController ?: return
+            if (hidden) {
+                c.systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                c.hide(android.view.WindowInsets.Type.systemBars())
+            } else {
+                c.show(android.view.WindowInsets.Type.systemBars())
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = if (hidden) {
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            } else {
+                View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
+    }
+
+    private fun pipAction(icon: Int, title: String, a: Int): android.app.RemoteAction {
+        val pi = android.app.PendingIntent.getBroadcast(
+            this, 100 + a + 1, Intent(PIP_ACTION).setPackage(packageName).putExtra("a", a),
+            android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return android.app.RemoteAction(android.graphics.drawable.Icon.createWithResource(this, icon), title, title, pi)
+    }
+
+    private fun pipParams(): android.app.PictureInPictureParams {
+        val ratio = (pipVideoW.toFloat() / pipVideoH.coerceAtLeast(1)).coerceIn(0.42f, 2.39f)
+        val b = android.app.PictureInPictureParams.Builder()
+            .setAspectRatio(android.util.Rational((ratio * 1000).toInt(), 1000))
+            .setActions(listOf(
+                pipAction(android.R.drawable.ic_media_rew, "Back", -1),
+                if (pipPlaying) pipAction(android.R.drawable.ic_media_pause, "Pause", 0)
+                else pipAction(android.R.drawable.ic_media_play, "Play", 0),
+                pipAction(android.R.drawable.ic_media_ff, "Forward", 1),
+            ))
+        if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(playerScreenOn).setSeamlessResizeEnabled(true)
+        return b.build()
+    }
+
+    /** Main thread: keeps the PiP window's play / pause button and shape in step with playback. */
+    private fun onPlayerStateForPip(playing: Boolean, w: Int, h: Int) {
+        var changed = false
+        if (playing != pipPlaying) { pipPlaying = playing; changed = true }
+        if (w > 0 && h > 0 && (w != pipVideoW || h != pipVideoH)) { pipVideoW = w; pipVideoH = h; changed = true }
+        if (changed && playerScreenOn && (Build.VERSION.SDK_INT >= 31 || isInPictureInPictureMode)) {
+            try { setPictureInPictureParams(pipParams()) } catch (_: Exception) {}
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (playerScreenOn && Build.VERSION.SDK_INT < 31 && !isInPictureInPictureMode) {
+            try { enterPictureInPictureMode(pipParams()) } catch (_: Exception) {}
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        nativePipMode(isInPictureInPictureMode)
+        // Set on entering; coming back full screen (onResume) clears it, so if the
+        // activity stops while it is still set, the PiP window was closed.
+        if (isInPictureInPictureMode) pipClosedByUser = true
+    }
+
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         nativeBack()
@@ -328,6 +440,7 @@ class MainActivity : Activity() {
         ioPool.shutdownNow()
         pagePool.shutdownNow()
         updatePool.shutdownNow()
+        try { unregisterReceiver(pipReceiver) } catch (_: Exception) {}
         updateLanes.values.forEach { it.shutdownNow() }
         searchPool.shutdownNow()
         downloadPool.shutdownNow()
@@ -565,10 +678,11 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onPausePlayer() = playerHost.pause()
-    fun onResumePlayer() = playerHost.resume()
-    fun onSeekPlayer(ms: Long) = playerHost.seekTo(ms)
-    fun onSetPlayerSpeed(speed: Float) = playerHost.setSpeed(speed)
+    // Explicit Unit bodies: Rust calls these with "()V"-style signatures.
+    fun onPausePlayer() { playerHost.pause() }
+    fun onResumePlayer() { playerHost.resume() }
+    fun onSeekPlayer(ms: Long) { playerHost.seekTo(ms) }
+    fun onSetPlayerSpeed(speed: Float) { playerHost.setSpeed(speed) }
 
     /** Window brightness only (the phone's own setting is left alone); 0..1. */
     fun onSetBrightness(frac: Float) {
@@ -632,6 +746,9 @@ class MainActivity : Activity() {
     private external fun nativeVideoFrame()
     private external fun nativeHosterLoaded(token: String, json: String, error: String)
     private external fun nativeSubtitleLoaded(url: String, text: String, error: String)
+    private external fun nativePipMode(on: Boolean)
+    private external fun nativePipAction(action: Int)
+    private external fun nativeClosePlayer()
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {

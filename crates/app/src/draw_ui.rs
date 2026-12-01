@@ -1145,7 +1145,7 @@ fn draw_main_content(
             y += 12.0 * d;
 
             // Settings
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Settings, "Settings", "Appearance, Library, Reader, Browse");
+            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Settings, "Settings", "Appearance, Library, Reader, Player, Browse");
             y += row_h;
             // About
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::About, "About", "Holo Manga 0.3.0 · Rust GPU + Mihon");
@@ -2300,6 +2300,7 @@ fn draw_settings_hub(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
             SettingsSection::Appearance => MenuIcon::Appearance,
             SettingsSection::Library => MenuIcon::Library,
             SettingsSection::Reader => MenuIcon::Reader,
+            SettingsSection::Player => MenuIcon::Reader,
             SettingsSection::Browse => MenuIcon::Browse,
             SettingsSection::DataStorage => MenuIcon::Storage,
             SettingsSection::About => MenuIcon::About,
@@ -2374,6 +2375,16 @@ fn draw_settings_sub(
                 "Manhwa and long-strip comics open in webtoon mode, unless you picked a mode for them".into(),
                 RowKind::Toggle(st.settings.auto_webtoon),
             ),
+        ],
+        SettingsSection::Player => vec![
+            (
+                "Preferred quality",
+                "Starts at this quality when a server has it".into(),
+                RowKind::Value(if st.settings.player_quality.is_empty() { "Best".into() } else { st.settings.player_quality.clone() }),
+            ),
+            ("Double-tap skip", "How far a double tap on either side jumps".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s))),
+            ("Mark watched at", "An episode counts as watched past this point".into(), RowKind::Value(format!("{} %", st.settings.player_watched_pct))),
+            ("Subtitles by default", "Turn on the English (or first) subtitle track when a video has them".into(), RowKind::Toggle(st.settings.player_subs_on)),
         ],
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action(">")),

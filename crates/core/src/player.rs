@@ -106,6 +106,8 @@ pub struct PlayerState {
     pub sub_text: Option<String>,
     /// Bumped whenever `sub_text` changes, so the app re-parses only then.
     pub sub_gen: u64,
+    /// Shown in Android's picture-in-picture window: no controls, no touches.
+    pub pip: bool,
 }
 
 impl PlayerState {
@@ -152,6 +154,7 @@ impl PlayerState {
             sub_track: None,
             sub_text: None,
             sub_gen: 0,
+            pip: false,
         }
     }
 

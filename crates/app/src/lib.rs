@@ -38,6 +38,9 @@ enum Msg {
     VideoFrame,
     HosterLoaded { token: String, json: String, error: String },
     SubtitleLoaded { url: String, text: String, error: String },
+    PipMode(bool),
+    PipAction(i32),
+    ClosePlayer,
     PlayerLevels { volume: f32, brightness: f32 },
     Init {
         data_dir: PathBuf,
@@ -402,6 +405,22 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::PlaybackCompleted => {
                     if let Some(d) = db.as_ref() {
                         state.on_playback_completed(d);
+                    }
+                    dirty = true;
+                }
+                Msg::PipMode(on) => {
+                    state.on_pip_mode(on);
+                    dirty = true;
+                }
+                Msg::PipAction(a) => {
+                    state.on_pip_action(a);
+                    dirty = true;
+                }
+                Msg::ClosePlayer => {
+                    if state.screen == Screen::Player
+                        && let Some(d) = db.as_ref()
+                    {
+                        state.close_player(d);
                     }
                     dirty = true;
                 }
@@ -979,6 +998,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V"),
                     &[JValue::Object(&ju), JValue::Object(&jh), JValue::Long(resume_ms), JValue::Object(&jt)],
                 )?;
+            }
+            AppCmd::PlayerScreen { on } => {
+                env.call_method(obj, jni_str!("onPlayerScreen"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
             AppCmd::FetchSubtitle { url, headers } => {
                 let map: serde_json::Map<String, serde_json::Value> =
@@ -2024,6 +2046,21 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeHosterLoaded(
         send(Msg::HosterLoaded { token: jstr(env, &token), json: jstr(env, &json), error: jstr(env, &error) });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePipMode(_env: EnvUnowned<'_>, _cls: JClass<'_>, on: jboolean) {
+    send(Msg::PipMode(on));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePipAction(_env: EnvUnowned<'_>, _cls: JClass<'_>, action: jint) {
+    send(Msg::PipAction(action));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeClosePlayer(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::ClosePlayer);
 }
 
 #[unsafe(no_mangle)]
