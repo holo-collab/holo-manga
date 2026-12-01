@@ -79,7 +79,7 @@ fn main() -> Result<()> {
     let pages_per_request = flag("--pages").map(|p| p.parse()).transpose()?.unwrap_or(4);
 
     // Look the service up before any model is opened (see provider::Http).
-    let (mut ask, label): (Box<dyn Ask>, (String, String)) = if fake {
+    let (mut ask, label): (Box<dyn Ask + Send>, (String, String)) = if fake {
         (Box::new(Fake), ("fake".into(), "fake".into()))
     } else {
         let file = flag("--provider-file").context("give --fake or --provider-file <json>")?;

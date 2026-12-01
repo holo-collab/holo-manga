@@ -126,7 +126,7 @@ fn no_parts(dir: &Path) -> bool {
     !tl.is_dir() || std::fs::read_dir(tl).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".part"))
 }
 
-fn run(dir: &Path, m: &mut Models, ask: &mut dyn Ask, cancel: &AtomicBool) -> anyhow::Result<Note> {
+fn run(dir: &Path, m: &mut Models, ask: &mut (dyn Ask + Send), cancel: &AtomicBool) -> anyhow::Result<Note> {
     chapter::translate(dir, m, ask, ("OpenAI-compatible", "fake"), &opts(), &mut |_, _| {}, cancel)
 }
 
@@ -234,7 +234,7 @@ impl chapter::Report for Recorder {
     }
 }
 
-fn run_logged(dir: &Path, m: &mut Models, ask: &mut dyn Ask) -> (anyhow::Result<Note>, String) {
+fn run_logged(dir: &Path, m: &mut Models, ask: &mut (dyn Ask + Send)) -> (anyhow::Result<Note>, String) {
     let mut rec = Recorder::default();
     let r = chapter::translate(dir, m, ask, ("x", "y"), &opts(), &mut rec, &AtomicBool::new(false));
     (r, rec.lines.join("\n"))
@@ -279,7 +279,8 @@ fn a_refusal_before_anything_is_translated_stops_at_once() {
     let (r, log) = run_logged(&dir, &mut m, &mut ask);
     assert!(format!("{:#}", r.unwrap_err()).contains("refused"));
     assert_eq!(ask.asked, 1, "no second request after a refusal: {log}");
-    assert!(!log.contains("Page 3 of 4"), "later pages are not read: {log}");
+    // Page 3 may be read while the first request is out; it is never asked about.
+    assert!(!log.contains("Asked about pages 3-4"), "{log}");
 }
 
 #[test]
@@ -296,4 +297,53 @@ fn each_request_carries_the_chapter_so_far() {
     assert!(ask.seen[1][0].1.contains("T1."), "and the model's own answer to them: {}", ask.seen[1][0].1);
     assert_eq!(ask.seen[2].len(), 2);
     assert_eq!(ask.seen[2][0], ask.seen[1][0], "earlier turns never change, so the service can reuse them");
+}
+
+/// Keeps the log where the stand-in service can see it.
+struct SharedLog(std::sync::Arc<std::sync::Mutex<Vec<String>>>);
+
+impl chapter::Report for SharedLog {
+    fn progress(&mut self, _done: usize, _total: usize) {}
+    fn log(&mut self, line: String) {
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+/// Holds its first answer until page 3 has been read, as a slow service would.
+struct Slow {
+    inner: FakeAsk,
+    log: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    saw_page_3: bool,
+}
+
+impl Ask for Slow {
+    fn ask(&mut self, system: &str, user: &str) -> Result<String, AskError> {
+        if self.inner.asked == 0 {
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while std::time::Instant::now() < until {
+                if self.log.lock().unwrap().iter().any(|l| l.starts_with("Page 3 of")) {
+                    self.saw_page_3 = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        self.inner.ask(system, user)
+    }
+}
+
+#[test]
+fn pages_are_read_while_a_request_is_out() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("pipeline", 5);
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut ask = Slow { inner: FakeAsk::default(), log: log.clone(), saw_page_3: false };
+    let note = chapter::translate(&dir, &mut m, &mut ask, ("x", "y"), &opts(), &mut SharedLog(log.clone()), &AtomicBool::new(false)).unwrap();
+    assert!(ask.saw_page_3, "page 3 was read while pages 1-2 were with the service");
+    assert!(note.translated > 0);
+    let lines = log.lock().unwrap().clone();
+    let pos = |p: &str| lines.iter().position(|l| l.starts_with(p)).unwrap_or_else(|| panic!("{p}: {lines:#?}"));
+    assert!(pos("Page 3 of") < pos("Reply in"), "{lines:#?}");
+    assert!(pos("Lettered page 5") > pos("Lettered page 1"));
+    assert_eq!(std::fs::read_dir(chapter::translated_dir(&dir)).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".jpg")).count(), 5, "every page is written");
 }

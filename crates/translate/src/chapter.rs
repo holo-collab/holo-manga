@@ -194,7 +194,7 @@ fn sounds_like_refusal(reply: &str) -> bool {
 pub fn translate(
     dir: &Path,
     models: &mut Models,
-    ask: &mut dyn Ask,
+    ask: &mut (dyn Ask + Send),
     provider_label: (&str, &str),
     opts: &Options,
     report: &mut dyn Report,
@@ -230,13 +230,131 @@ pub fn translate(
     }
 }
 
-/// Read, ask and letter the pages a few at a time, so only one request's worth
-/// of pages is held in memory. Returns (boxes found, boxes lettered).
+/// A page read and waiting for its answer.
+struct ReadPage {
+    n: usize,
+    path: PathBuf,
+    bytes: Vec<u8>,
+    im: image::RgbImage,
+    text: PageText,
+}
+
+/// A batch of pages for the service, and its place in the chapter.
+struct Batch {
+    idx: usize,
+    first: usize,
+    last: usize,
+    sent: usize,
+    user: String,
+}
+
+/// What the thread that talks to the service sends back.
+enum FromAsker {
+    Log(String),
+    Answer { idx: usize, lines: BTreeMap<(usize, usize), String> },
+    Failed(anyhow::Error),
+}
+
+/// What the asking thread saw, for the end of the run.
+#[derive(Default)]
+struct AskTally {
+    asked: usize,
+    answered: usize,
+    /// The last reply that had no numbered lines, for the error.
+    empty_reply: Option<String>,
+}
+
+/// Ask about each batch in turn, carrying the chapter so far. Runs beside the
+/// page reading, so the next pages are being read while a request is out.
+fn ask_batches(
+    ask: &mut (dyn Ask + Send),
+    system: &str,
+    batches: std::sync::mpsc::Receiver<Batch>,
+    back: std::sync::mpsc::Sender<FromAsker>,
+) -> AskTally {
+    let mut tally = AskTally::default();
+    // The chapter so far, sent with each request so names and voices carry on.
+    let mut earlier: Vec<crate::provider::Turn> = Vec::new();
+    let say = |line: String| {
+        let _ = back.send(FromAsker::Log(line));
+    };
+    for b in batches {
+        let context = match earlier.len() {
+            0 => String::new(),
+            1 => ", with the earlier exchange".to_string(),
+            n => format!(", with the {n} earlier exchanges"),
+        };
+        say(format!("Asked about pages {}-{}: {} text boxes, {} characters{context}", b.first, b.last, b.sent, b.user.chars().count()));
+        let t = std::time::Instant::now();
+        let reply = match ask.ask_after(system, &earlier, &b.user) {
+            Ok(r) => r,
+            Err(e) => {
+                say(format!("No reply after {} s: {e}", t.elapsed().as_secs()));
+                let _ = back.send(FromAsker::Failed(anyhow::anyhow!("{e}")));
+                return tally;
+            }
+        };
+        let lines = prompt::parse(&reply);
+        say(format!("Reply in {} s: {} of {} lines translated. It begins: {}", t.elapsed().as_secs(), lines.len(), b.sent, excerpt(&reply, 300)));
+        if lines.is_empty() {
+            if sounds_like_refusal(&reply) {
+                say("That reply has no translated lines and reads like the model refusing.".into());
+                if tally.answered == 0 {
+                    // Nothing has worked yet: asking about the rest would only be refused too.
+                    let _ = back.send(FromAsker::Failed(anyhow::anyhow!("the model refused to translate. It said: {}", excerpt(&reply, 160))));
+                    return tally;
+                }
+            }
+            tally.empty_reply = Some(reply.clone());
+        }
+        tally.asked += 1;
+        tally.answered += lines.len();
+        // Only answers that translated something are carried on: a refusal
+        // or chatter would steer the rest of the chapter.
+        if !lines.is_empty() {
+            earlier.push(crate::provider::Turn { user: b.user, assistant: reply });
+            keep_within(&mut earlier, HISTORY_CHARS);
+        }
+        if back.send(FromAsker::Answer { idx: b.idx, lines }).is_err() {
+            return tally;
+        }
+    }
+    tally
+}
+
+/// Letter one batch's pages with its answer and write them. Returns boxes lettered.
+fn letter(out: &Path, pages: &[ReadPage], replies: &BTreeMap<(usize, usize), String>, font: &Font, report: &mut dyn Report) -> Result<usize> {
+    let mut translated = 0;
+    for p in pages {
+        let name = p.path.file_name().unwrap().to_string_lossy().to_string();
+        let lines: BTreeMap<usize, String> = replies
+            .iter()
+            .filter(|((n, _), _)| *n == p.n)
+            .map(|((_, b), t)| (*b, t.clone()))
+            .filter(|(b, t)| p.text.boxes.iter().any(|x| x.n == *b) && !render::is_sfx(t))
+            .collect();
+        if lines.is_empty() {
+            // Nothing to letter: the page goes across as it was.
+            write_page(out, &name, &p.bytes)?;
+            continue;
+        }
+        translated += lines.len();
+        let done = render::render(&p.im, &p.text, &lines, font);
+        write_page(out, &name, &encode(&done, &p.bytes)?)?;
+        report.log(format!("Lettered page {}: {} text boxes", p.n, lines.len()));
+    }
+    Ok(translated)
+}
+
+/// Read the pages a batch at a time and hand each batch to the service the
+/// moment it is read; letter each batch when its answer comes back. Reading
+/// runs one batch ahead of the request that is out, so at most two batches of
+/// pages are held in memory. Returns (boxes found, boxes lettered).
 fn run(
     dir: &Path,
     out: &Path,
     models: &mut Models,
-    ask: &mut dyn Ask,
+    ask: &mut (dyn Ask + Send),
     opts: &Options,
     report: &mut dyn Report,
     cancel: &AtomicBool,
@@ -245,100 +363,103 @@ fn run(
     let total = files.len();
     let font = Font::load()?;
     let system = prompt::system(&opts.language);
-    // The chapter so far, sent with each request so names and voices carry on.
-    let mut earlier: Vec<crate::provider::Turn> = Vec::new();
-    let (mut boxes, mut translated) = (0, 0);
-    // Replies asked for, and numbered lines found in them.
-    let (mut asked, mut answered) = (0, 0);
-    // The last reply that had no numbered lines, for the error.
-    let mut empty_reply: Option<String> = None;
     report.log(format!("{total} pages, {} a request, into {}", opts.pages_per_request.max(1), opts.language));
     let group = opts.pages_per_request.max(1);
-    for (g, chunk) in files.chunks(group).enumerate() {
-        let mut read: Vec<(usize, PathBuf, Vec<u8>, image::RgbImage, PageText)> = Vec::new();
-        for (k, path) in chunk.iter().enumerate() {
-            if cancel.load(Ordering::SeqCst) {
-                bail!("translation was cancelled");
-            }
-            let n = g * group + k + 1;
-            let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-            let im = img::load(path)?;
-            let text = page::read_page(models, &im, opts.script)?;
-            boxes += text.boxes.len();
-            report.log(format!("Page {n} of {total}: {} text boxes", text.boxes.len()));
-            read.push((n, path.clone(), bytes, im, text));
-            report.progress(n, total);
-        }
-        if cancel.load(Ordering::SeqCst) {
-            bail!("translation was cancelled");
-        }
-        let with_text: Vec<(usize, &PageText)> = read.iter().filter(|r| !r.4.boxes.is_empty()).map(|r| (r.0, &r.4)).collect();
-        let replies = if with_text.is_empty() {
-            BTreeMap::new()
-        } else {
-            let user = prompt::user_text(&with_text);
-            let first = read.first().map_or(0, |r| r.0);
-            let last = read.last().map_or(0, |r| r.0);
-            let sent: usize = with_text.iter().map(|(_, t)| t.boxes.len()).sum();
-            let context = match earlier.len() {
-                0 => String::new(),
-                1 => ", with the earlier exchange".to_string(),
-                n => format!(", with the {n} earlier exchanges"),
-            };
-            report.log(format!("Asked about pages {first}-{last}: {sent} text boxes, {} characters{context}", user.chars().count()));
-            let t = std::time::Instant::now();
-            let reply = match ask.ask_after(&system, &earlier, &user) {
-                Ok(r) => r,
-                Err(e) => {
-                    report.log(format!("No reply after {} s: {e}", t.elapsed().as_secs()));
-                    return Err(anyhow::anyhow!("{e}"));
+    let (to_asker, batches) = std::sync::mpsc::channel::<Batch>();
+    let (back, from_asker) = std::sync::mpsc::channel::<FromAsker>();
+
+    std::thread::scope(|sc| {
+        let asker = sc.spawn(|| ask_batches(ask, &system, batches, back));
+        let (mut boxes, mut translated) = (0, 0);
+        // Batches read and waiting for their answers.
+        let mut waiting: BTreeMap<usize, Vec<ReadPage>> = BTreeMap::new();
+        let handle = |m: FromAsker, waiting: &mut BTreeMap<usize, Vec<ReadPage>>, report: &mut dyn Report| -> Result<usize> {
+            match m {
+                FromAsker::Log(line) => {
+                    report.log(line);
+                    Ok(0)
                 }
-            };
-            let lines = prompt::parse(&reply);
-            report.log(format!("Reply in {} s: {} of {sent} lines translated. It begins: {}", t.elapsed().as_secs(), lines.len(), excerpt(&reply, 300)));
-            if lines.is_empty() {
-                if sounds_like_refusal(&reply) {
-                    report.log("That reply has no translated lines and reads like the model refusing.".into());
-                    if answered == 0 {
-                        // Nothing has worked yet: asking about the rest would only be refused too.
-                        bail!("the model refused to translate. It said: {}", excerpt(&reply, 160));
-                    }
+                FromAsker::Answer { idx, lines } => {
+                    let pages = waiting.remove(&idx).unwrap_or_default();
+                    letter(out, &pages, &lines, &font, report)
                 }
-                empty_reply = Some(reply.clone());
+                FromAsker::Failed(e) => Err(e),
             }
-            asked += 1;
-            answered += lines.len();
-            // Only answers that translated something are carried on: a refusal
-            // or chatter would steer the rest of the chapter.
-            if !lines.is_empty() {
-                earlier.push(crate::provider::Turn { user, assistant: reply });
-                keep_within(&mut earlier, HISTORY_CHARS);
-            }
-            lines
         };
-        for (n, path, bytes, im, text) in &read {
-            let name = path.file_name().unwrap().to_string_lossy().to_string();
-            let lines: BTreeMap<usize, String> = replies.iter().filter(|((p, _), _)| p == n).map(|((_, b), t)| (*b, t.clone())).collect();
-            let lines: BTreeMap<usize, String> = lines.into_iter().filter(|(b, t)| text.boxes.iter().any(|x| x.n == *b) && !render::is_sfx(t)).collect();
-            if lines.is_empty() {
-                // Nothing to letter: the page goes across as it was.
-                write_page(out, &name, bytes)?;
-                continue;
+        let result = (|| -> Result<()> {
+            let to_asker = to_asker;
+            for (g, chunk) in files.chunks(group).enumerate() {
+                // Read ahead at most one batch beyond the one with the service.
+                while waiting.len() >= 2 {
+                    let m = from_asker.recv().map_err(|_| anyhow::anyhow!("the request thread stopped"))?;
+                    translated += handle(m, &mut waiting, report)?;
+                }
+                let mut read: Vec<ReadPage> = Vec::new();
+                for (k, path) in chunk.iter().enumerate() {
+                    if cancel.load(Ordering::SeqCst) {
+                        bail!("translation was cancelled");
+                    }
+                    while let Ok(m) = from_asker.try_recv() {
+                        translated += handle(m, &mut waiting, report)?;
+                    }
+                    let n = g * group + k + 1;
+                    let bytes = std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+                    let im = img::load(path)?;
+                    let text = page::read_page(models, &im, opts.script)?;
+                    boxes += text.boxes.len();
+                    report.log(format!("Page {n} of {total}: {} text boxes", text.boxes.len()));
+                    read.push(ReadPage { n, path: path.clone(), bytes, im, text });
+                    report.progress(n, total);
+                }
+                let with_text: Vec<(usize, &PageText)> = read.iter().filter(|r| !r.text.boxes.is_empty()).map(|r| (r.n, &r.text)).collect();
+                if with_text.is_empty() {
+                    translated += letter(out, &read, &BTreeMap::new(), &font, report)?;
+                    continue;
+                }
+                let batch = Batch {
+                    idx: g,
+                    first: read.first().map_or(0, |r| r.n),
+                    last: read.last().map_or(0, |r| r.n),
+                    sent: with_text.iter().map(|(_, t)| t.boxes.len()).sum(),
+                    user: prompt::user_text(&with_text),
+                };
+                waiting.insert(g, read);
+                if to_asker.send(batch).is_err() {
+                    // The request thread has stopped: its message says why.
+                    break;
+                }
             }
-            translated += lines.len();
-            let done = render::render(im, text, &lines, &font);
-            write_page(out, &name, &encode(&done, bytes)?)?;
-            report.log(format!("Lettered page {n}: {} text boxes", lines.len()));
+            drop(to_asker);
+            while !waiting.is_empty() {
+                if cancel.load(Ordering::SeqCst) {
+                    bail!("translation was cancelled");
+                }
+                match from_asker.recv() {
+                    Ok(m) => translated += handle(m, &mut waiting, report)?,
+                    Err(_) => break,
+                }
+            }
+            // Anything still to say, such as why the requests stopped.
+            while let Ok(m) = from_asker.try_recv() {
+                translated += handle(m, &mut waiting, report)?;
+            }
+            Ok(())
+        })();
+        let tally = asker.join().unwrap_or_default();
+        // Lines the request thread wrote after the reading stopped.
+        while let Ok(FromAsker::Log(line)) = from_asker.try_recv() {
+            report.log(line);
         }
-    }
-    if asked > 0 && answered == 0 {
-        // Marking this done would leave a chapter that looks translated and is not.
-        if let Some(r) = empty_reply.filter(|r| sounds_like_refusal(r)) {
-            bail!("the model refused to translate. It said: {}", excerpt(&r, 160));
+        result?;
+        if tally.asked > 0 && tally.answered == 0 {
+            // Marking this done would leave a chapter that looks translated and is not.
+            if let Some(r) = tally.empty_reply.filter(|r| sounds_like_refusal(r)) {
+                bail!("the model refused to translate. It said: {}", excerpt(&r, 160));
+            }
+            bail!("the service's replies had no translated lines; check the model in the translation settings");
         }
-        bail!("the service's replies had no translated lines; check the model in the translation settings");
-    }
-    Ok((boxes, translated))
+        Ok((boxes, translated))
+    })
 }
 
 #[cfg(test)]
