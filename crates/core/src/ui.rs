@@ -2242,7 +2242,7 @@ impl AppState {
 
     /// The label on the big button at the bottom of a title's page.
     pub fn detail_fab_label(&self) -> &'static str {
-        let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read);
+        let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
         match (started, anime) {
             (true, _) => "RESUME",
@@ -2373,13 +2373,17 @@ impl AppState {
         }
         p.error = None;
         p.buffering = true;
+        p.started = true;
         let title = format!("{} · {}", p.manga.title, p.episode().name);
         self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title });
     }
 
     /// Android's player reporting its clock and picture size.
-    pub fn on_playback_state(&mut self, playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32, _db: &MangaDb) {
+    pub fn on_playback_state(&mut self, playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32, db: &MangaDb) {
         let Some(p) = self.player.as_mut() else { return };
+        if !p.started {
+            return;
+        }
         p.playing = playing;
         p.buffering = buffering;
         if pos_ms >= 0 {
@@ -2392,6 +2396,7 @@ impl AppState {
             p.video_w = w;
             p.video_h = h;
         }
+        self.player_progress(db, false);
     }
 
     pub fn on_playback_error(&mut self, msg: &str) {
@@ -2402,12 +2407,14 @@ impl AppState {
         p.loading = false;
     }
 
-    /// Leaves the player and stops playback.
-    pub fn close_player(&mut self) {
+    /// Leaves the player, saving where it stopped, and stops playback.
+    pub fn close_player(&mut self, db: &MangaDb) {
+        self.player_progress(db, true);
         if let Some(p) = self.player.take() {
             self.screen = p.return_to;
         }
         self.cmds.push(AppCmd::StopPlayer);
+        self.refresh_after_watching(db);
     }
 
     pub fn open_reader(&mut self, manga: MangaItem, chapters: Vec<ChapterItem>, chapter_idx: usize) {
@@ -2884,7 +2891,7 @@ impl AppState {
 
     pub fn handle_back(&mut self, db: &MangaDb) {
         if self.screen == Screen::Player {
-            self.close_player();
+            self.close_player(db);
             return;
         }
         if self.search_active {

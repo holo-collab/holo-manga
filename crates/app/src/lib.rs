@@ -393,6 +393,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::PlaybackCompleted => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_playback_completed(d);
+                    }
                     dirty = true;
                 }
                 Msg::HosterLoaded { token, json, error } => {

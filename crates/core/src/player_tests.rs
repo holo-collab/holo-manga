@@ -132,6 +132,10 @@ fn player_settings_round_trip() {
 fn playback_reports_update_the_player() {
     let (db, mut st, m) = anime_state();
     open_episode(&mut st, &db, &m, 0);
+    st.on_playback_state(true, false, 99_000, 1_440_000, 1920, 1080, &db);
+    assert_eq!(st.player.as_ref().unwrap().position_ms, 0, "reports before a video is handed over belong to the old episode");
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/1080.m3u8"}"#, "");
     st.on_playback_state(true, false, 12_000, 1_440_000, 1920, 1080, &db);
     let p = st.player.as_ref().unwrap();
     assert!(p.playing && !p.buffering);
@@ -307,4 +311,102 @@ fn episode_buttons_sit_clear_of_the_time_labels() {
         assert!(r.y + r.h <= labels_top, "button bottom {} overlaps labels at {}", r.y + r.h, labels_top);
     }
     assert!(st.player_prev_rect().x + st.player_prev_rect().w < st.player_next_rect().x);
+}
+
+// ---- Task 4: resume, watched, history, next episode ----
+
+fn saved(db: &MangaDb, m_id: i64, name: &str) -> ChapterItem {
+    db.list_chapters(m_id).unwrap().into_iter().find(|c| c.name == name).unwrap()
+}
+
+fn play_episode1(db: &MangaDb, st: &mut AppState, m: &MangaItem) {
+    open_episode(st, db, m, 1); // Episode 1
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/1080.m3u8"}"#, "");
+}
+
+#[test]
+fn position_saved_every_five_seconds_and_on_exit() {
+    let (db, mut st, m) = anime_state();
+    play_episode1(&db, &mut st, &m);
+    st.on_playback_state(true, false, 3_000, 1_440_000, 1920, 1080, &db);
+    assert_eq!(saved(&db, m.id, "Episode 1").position_ms, 0, "under 5 s of play: not saved yet");
+    st.on_playback_state(true, false, 6_000, 1_440_000, 1920, 1080, &db);
+    assert_eq!(saved(&db, m.id, "Episode 1").position_ms, 6_000);
+    assert_eq!(saved(&db, m.id, "Episode 1").duration_ms, 1_440_000);
+    st.on_playback_state(true, false, 8_500, 1_440_000, 1920, 1080, &db);
+    assert_eq!(saved(&db, m.id, "Episode 1").position_ms, 6_000);
+    st.close_player(&db);
+    assert_eq!(saved(&db, m.id, "Episode 1").position_ms, 8_500, "leaving saves the exact spot");
+    assert_eq!(db.list_history(10, 1).unwrap().len(), 1, "watching puts the show in History");
+}
+
+#[test]
+fn resume_starts_at_saved_position() {
+    let (db, mut st, m) = anime_state();
+    let ep = saved(&db, m.id, "Episode 1");
+    db.set_episode_position(ep.id, 432_000, 1_440_000).unwrap();
+    play_episode1(&db, &mut st, &m);
+    let resume = st.cmds.iter().find_map(|c| match c { AppCmd::PlayVideo { resume_ms, .. } => Some(*resume_ms), _ => None });
+    assert_eq!(resume, Some(432_000));
+}
+
+#[test]
+fn watched_episode_starts_from_the_beginning() {
+    let (db, mut st, m) = anime_state();
+    let ep = saved(&db, m.id, "Episode 1");
+    db.set_episode_position(ep.id, 1_400_000, 1_440_000).unwrap();
+    db.set_chapter_read(ep.id, true).unwrap();
+    play_episode1(&db, &mut st, &m);
+    let resume = st.cmds.iter().find_map(|c| match c { AppCmd::PlayVideo { resume_ms, .. } => Some(*resume_ms), _ => None });
+    assert_eq!(resume, Some(0));
+}
+
+#[test]
+fn crossing_threshold_marks_watched_once() {
+    let (db, mut st, m) = anime_state();
+    play_episode1(&db, &mut st, &m);
+    st.on_playback_state(true, false, 1_000_000, 1_440_000, 1920, 1080, &db);
+    assert!(!saved(&db, m.id, "Episode 1").read);
+    st.on_playback_state(true, false, 1_300_000, 1_440_000, 1920, 1080, &db); // 90 % of 24 min = 1 296 000
+    assert!(saved(&db, m.id, "Episode 1").read);
+    assert!(st.player.as_ref().unwrap().episode().read);
+    // Marked unwatched by hand later: playing on past the line does not mark it again.
+    db.set_chapter_read(saved(&db, m.id, "Episode 1").id, false).unwrap();
+    st.on_playback_state(true, false, 1_310_000, 1_440_000, 1920, 1080, &db);
+    assert!(!saved(&db, m.id, "Episode 1").read);
+}
+
+#[test]
+fn next_episode_button_opens_following_episode() {
+    let (db, mut st, m) = anime_state();
+    play_episode1(&db, &mut st, &m);
+    st.on_playback_state(true, false, 300_000, 1_440_000, 1920, 1080, &db);
+    st.cmds.clear();
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
+    let r = st.player_next_rect();
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000);
+    assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 2");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { episode_url, .. } if episode_url == "/play/2")));
+    assert_eq!(saved(&db, m.id, "Episode 1").position_ms, 300_000, "leaving an episode saves it");
+}
+
+#[test]
+fn finished_episode_moves_on_to_the_next() {
+    let (db, mut st, m) = anime_state();
+    play_episode1(&db, &mut st, &m);
+    st.on_playback_state(true, false, 1_439_000, 1_440_000, 1920, 1080, &db);
+    st.on_playback_completed(&db);
+    assert!(saved(&db, m.id, "Episode 1").read);
+    assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 2");
+}
+
+#[test]
+fn half_watched_episode_shows_progress() {
+    let half = ChapterItem { position_ms: 720_000, duration_ms: 1_440_000, ..Default::default() };
+    assert_eq!(AppState::episode_progress(&half), Some(0.5));
+    let unstarted = ChapterItem { duration_ms: 1_440_000, ..Default::default() };
+    assert_eq!(AppState::episode_progress(&unstarted), None);
+    let watched = ChapterItem { position_ms: 1_400_000, duration_ms: 1_440_000, read: true, ..Default::default() };
+    assert_eq!(AppState::episode_progress(&watched), None);
 }

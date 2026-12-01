@@ -332,7 +332,7 @@ impl AppState {
         if p.osd_visible {
             p.osd_until = now + OSD_MS;
             if back.contains(x, y) {
-                self.close_player();
+                self.close_player(db);
                 return;
             }
             if lock.contains(x, y) {
@@ -378,7 +378,8 @@ impl AppState {
     }
 
     /// Opens the following episode in the player.
-    pub fn player_next_episode(&mut self, _db: &MangaDb) {
+    pub fn player_next_episode(&mut self, db: &MangaDb) {
+        self.player_progress(db, true);
         let Some(p) = self.player.as_ref() else { return };
         let Some(i) = p.next_episode_index() else { return };
         let (m, eps) = (p.manga.clone(), p.episodes.clone());
@@ -388,12 +389,91 @@ impl AppState {
 
 impl AppState {
     /// Opens the episode before this one in the player.
-    pub fn player_prev_episode(&mut self, _db: &MangaDb) {
+    pub fn player_prev_episode(&mut self, db: &MangaDb) {
+        self.player_progress(db, true);
         let Some(p) = self.player.as_ref() else { return };
         let Some(i) = p.prev_episode_index() else { return };
         let (m, eps) = (p.manga.clone(), p.episodes.clone());
         self.open_player(m, eps, i);
     }
+}
+
+impl AppState {
+    /// Writes the playing episode's position to the database every 5 s of
+    /// playback (or now, when `force`), and marks it watched once it passes the
+    /// "mark watched at" share of its length. Watching also adds a History row,
+    /// except for private shows and in incognito mode.
+    pub(crate) fn player_progress(&mut self, db: &MangaDb, force: bool) {
+        let pct = self.settings.player_watched_pct.clamp(1, 100) as i64;
+        let incognito = self.settings.incognito_mode;
+        let Some(p) = self.player.as_mut() else { return };
+        if !p.started || (incognito && !p.manga.is_private) {
+            return;
+        }
+        let (pos, dur) = (p.position_ms, p.duration_ms);
+        let crossed = dur > 0 && !p.watched_marked && pos * 100 >= dur * pct;
+        let moved = (pos - p.saved_pos).abs() >= 5_000;
+        if !crossed && !moved && !(force && pos != p.saved_pos) {
+            return;
+        }
+        if crossed {
+            p.watched_marked = true;
+        }
+        let idx = p.episode_idx.min(p.episodes.len().saturating_sub(1));
+        let Some(ep) = p.episodes.get_mut(idx) else { return };
+        ep.position_ms = pos;
+        if dur > 0 {
+            ep.duration_ms = dur;
+        }
+        if crossed {
+            ep.read = true;
+        }
+        let record_history = !p.manga.is_private && !incognito;
+        let _ = db.set_episode_position(ep.id, pos, dur);
+        let _ = db.update_chapter_progress(ep.id, p.manga.id, ep.last_page_read, 0, crossed, wall_ms(), record_history);
+        p.saved_pos = pos;
+    }
+
+    /// The engine reached the end: the episode counts as watched and the next one starts.
+    pub fn on_playback_completed(&mut self, db: &MangaDb) {
+        let Some(p) = self.player.as_mut() else { return };
+        if !p.started {
+            return;
+        }
+        if p.duration_ms > 0 {
+            p.position_ms = p.duration_ms;
+        }
+        p.playing = false;
+        self.player_progress(db, true);
+        if self.player.as_ref().is_some_and(|p| p.has_next_episode()) {
+            self.player_next_episode(db);
+        } else if let Some(p) = self.player.as_mut() {
+            p.osd_visible = true;
+            p.osd_until = u64::MAX;
+        }
+    }
+
+    /// After watching: the episode list, library badges and History show the new state.
+    pub(crate) fn refresh_after_watching(&mut self, db: &MangaDb) {
+        if let Some(m) = self.detail_manga.as_ref() {
+            self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
+        }
+        self.reload_library(db);
+        self.history = db.list_history(120, self.kind()).unwrap_or_default();
+    }
+
+    /// How far into a started, unfinished episode playback got (0..1), for the
+    /// bar under it in the episode list.
+    pub fn episode_progress(c: &ChapterItem) -> Option<f32> {
+        if c.read || c.position_ms <= 0 || c.duration_ms <= 0 {
+            return None;
+        }
+        Some((c.position_ms as f32 / c.duration_ms as f32).clamp(0.0, 1.0))
+    }
+}
+
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
 fn seekbar_target(bar: Rect, x: f32, duration_ms: i64) -> i64 {

@@ -1975,6 +1975,18 @@ fn draw_manga_detail(
             }
             sub.push_str(&format!("Page {}", ch.last_page_read + 1));
         }
+        let watched_frac = AppState::episode_progress(ch);
+        if watched_frac.is_some() {
+            if !sub.is_empty() {
+                sub.push_str("  ·  ");
+            }
+            sub.push_str(&format!("Stopped at {} of {}", fmt_ms(ch.position_ms), fmt_ms(ch.duration_ms)));
+        }
+        if let Some(frac) = watched_frac {
+            let bw = ch_w - 32.0 * d;
+            batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - 3.0 * d, bw, 2.5 * d), Rgba::hex(0xFFFFFF).with_alpha(0.12), 0.0);
+            batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - 3.0 * d, bw * frac.max(0.02), 2.5 * d), Rgba::hex(HOLO), 0.0);
+        }
         if !sub.is_empty() {
             let sub_col = if !ch.downloaded_path.is_empty() { Rgba::hex(GREEN) } else { Rgba::hex(SUB) };
             r.text(gl, batch, &sub, nx, cy + 47.0 * d, 11.5 * d, text_max_w, sub_col, Weight::Regular);

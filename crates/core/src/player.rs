@@ -93,11 +93,22 @@ pub struct PlayerState {
     pub volume: f32,
     pub speed: f32,
     pub boosted: bool,
+    /// A video was handed to the engine for this episode; reports before that
+    /// can still come from the previous episode's engine and are ignored.
+    pub started: bool,
+    /// Position last written to the database.
+    pub saved_pos: i64,
+    /// This episode has been marked watched during this viewing.
+    pub watched_marked: bool,
 }
 
 impl PlayerState {
     pub fn new(manga: MangaItem, episodes: Vec<ChapterItem>, episode_idx: usize, return_to: Screen) -> Self {
-        let resume_ms = episodes.get(episode_idx).map(|e| e.position_ms).unwrap_or(0);
+        // A watched episode starts again from the top.
+        let (resume_ms, read) = episodes
+            .get(episode_idx)
+            .map(|e| (if e.read { 0 } else { e.position_ms.max(0) }, e.read))
+            .unwrap_or((0, false));
         Self {
             manga,
             episodes,
@@ -129,6 +140,9 @@ impl PlayerState {
             volume: 0.5,
             speed: 1.0,
             boosted: false,
+            started: false,
+            saved_pos: resume_ms,
+            watched_marked: read,
         }
     }
 
