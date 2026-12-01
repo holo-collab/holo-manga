@@ -262,6 +262,13 @@ fn episode_progress_text() {
     assert_eq!(AppState::episode_download_text(0, 0), ("...".to_string(), "Downloading".to_string()));
 }
 
+#[test]
+fn streamed_episode_shows_no_guessed_total() {
+    // A negative total is the downloader's guess (streams have no known size): the
+    // percent still shows, but the guess is not printed, because it drifts as it goes.
+    assert_eq!(AppState::episode_download_text(120 * 1024, -350 * 1024), ("34%".to_string(), "Downloading · 120 MB".to_string()));
+}
+
 fn update_flags(st: &AppState) -> Vec<bool> {
     st.cmds
         .iter()

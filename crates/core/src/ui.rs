@@ -2781,9 +2781,14 @@ impl AppState {
     }
 
     /// An episode row's download progress, reported in KB: (button label, line under the name).
+    /// A negative `total_kb` is a guess (a stream's size is not known up front): it still
+    /// gives the percent, but is not printed, since it drifts while the download runs.
     pub fn episode_download_text(done_kb: i32, total_kb: i32) -> (String, String) {
         let mb = |kb: i32| (kb.max(0) as f64 / 1024.0).round() as i64;
-        if total_kb > 0 {
+        if total_kb < 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / -(total_kb as f64)).floor().min(100.0) as i64;
+            (format!("{pct}%"), format!("Downloading · {} MB", mb(done_kb)))
+        } else if total_kb > 0 {
             let pct = (done_kb.max(0) as f64 * 100.0 / total_kb as f64).floor().min(100.0) as i64;
             (format!("{pct}%"), format!("Downloading · {} of {} MB", mb(done_kb), mb(total_kb)))
         } else if done_kb > 0 {

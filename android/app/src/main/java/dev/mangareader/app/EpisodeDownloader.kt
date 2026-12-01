@@ -221,7 +221,7 @@ class EpisodeDownloader(
             start = saved[0].toInt()
             bytes = saved[1]
         }
-        val keys = HashMap<String, ByteArray>()
+        val keys = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
         RandomAccessFile(out, "rw").use { raf ->
             raf.setLength(bytes)
             raf.seek(bytes)
@@ -230,21 +230,27 @@ class EpisodeDownloader(
                 raf.write(init)
                 bytes += init.size
             }
-            for (i in start until pl.pieces.size) {
-                checkCancelled()
-                val p = pl.pieces[i]
-                var data = fetchBytes(p.url, c.headers)
-                p.key?.let { k ->
-                    val key = keys.getOrPut(k.url) { fetchBytes(k.url, c.headers) }
-                    data = StreamProxy.decryptAes128(data, key, StreamProxy.pickIv(data, key, k.ivHex, p.url))
-                }
-                if (pl.map == null) StreamProxy.patchAacMainToLc(data)
-                raf.write(data)
-                bytes += data.size
-                state.writeText("${i + 1},$bytes,${pl.pieces.size}")
-                val est = bytes / (i + 1) * pl.pieces.size
-                onProgress((bytes / 1024).toInt(), (est / 1024).toInt())
-            }
+            fetchInOrder(start, pl.pieces.size, PIECES_AT_ONCE,
+                fetch = { i ->
+                    checkCancelled()
+                    val p = pl.pieces[i]
+                    var data = fetchBytes(p.url, c.headers)
+                    p.key?.let { k ->
+                        val key = keys.getOrPut(k.url) { fetchBytes(k.url, c.headers) }
+                        data = StreamProxy.decryptAes128(data, key, StreamProxy.pickIv(data, key, k.ivHex, p.url))
+                    }
+                    if (pl.map == null) StreamProxy.patchAacMainToLc(data)
+                    data
+                },
+                write = { i, data ->
+                    checkCancelled()
+                    raf.write(data)
+                    bytes += data.size
+                    state.writeText("${i + 1},$bytes,${pl.pieces.size}")
+                    // A guess from the pieces so far, sent negative so it is not shown as a size.
+                    val est = bytes / (i + 1) * pl.pieces.size
+                    onProgress((bytes / 1024).toInt(), -(est / 1024).toInt().coerceAtLeast(1))
+                })
         }
         return name
     }
@@ -277,6 +283,32 @@ class EpisodeDownloader(
 
     companion object {
         private const val TAG = "EpisodeDownloader"
+        /** AnimePahe's host answers "too many requests" at four; two is safe and faster than one. */
+        const val PIECES_AT_ONCE = 2
+
+        /**
+         * Runs [fetch] for pieces `start until count`, up to [parallel] at a time, and hands
+         * each result to [write] strictly in order. The first failure stops everything.
+         */
+        fun fetchInOrder(start: Int, count: Int, parallel: Int, fetch: (Int) -> ByteArray, write: (Int, ByteArray) -> Unit) {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(parallel.coerceAtLeast(1))
+            try {
+                val waiting = ArrayDeque<java.util.concurrent.Future<ByteArray>>()
+                var next = start
+                while (next < count && waiting.size < parallel) { val i = next++; waiting.add(pool.submit<ByteArray> { fetch(i) }) }
+                for (i in start until count) {
+                    val data = try {
+                        waiting.removeFirst().get()
+                    } catch (e: java.util.concurrent.ExecutionException) {
+                        throw e.cause ?: e
+                    }
+                    if (next < count) { val j = next++; waiting.add(pool.submit<ByteArray> { fetch(j) }) }
+                    write(i, data)
+                }
+            } finally {
+                pool.shutdownNow()
+            }
+        }
         private const val STATE = "progress.txt"
         private val ATTR = Regex("([A-Z0-9-]+)=(\"[^\"]*\"|[^,]*)")
 
