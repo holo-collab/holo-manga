@@ -84,6 +84,13 @@ impl LibSheetTab {
     }
 }
 
+/// What the button on a message does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ToastAction {
+    /// Opens Settings → Translation.
+    TranslateSettings,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettingsSection {
     Appearance,
@@ -884,6 +891,10 @@ pub struct AppState {
     /// Extensions being downloaded right now, by package name.
     pub ext_installing: HashSet<String>,
     pub toast_until: Option<Instant>,
+    /// What the button on the current message does, if it has one.
+    pub toast_action: Option<ToastAction>,
+    /// A finger came down on the message's button.
+    toast_pressed: bool,
 
     // Outbound commands for Android host
     pub cmds: Vec<AppCmd>,
@@ -1021,6 +1032,8 @@ impl AppState {
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
             toast_until: None,
+            toast_action: None,
+            toast_pressed: false,
             cmds: Vec::new(),
         }
     }
@@ -2133,6 +2146,58 @@ impl AppState {
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toast_msg = msg.into();
         self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+        self.toast_action = None;
+    }
+
+    /// A message with a button that takes the person where it points. It
+    /// stays up longer, so there is time to reach the button.
+    pub fn toast_with(&mut self, msg: impl Into<String>, action: ToastAction) {
+        self.toast(msg);
+        self.toast_until = Some(Instant::now() + Duration::from_secs(6));
+        self.toast_action = Some(action);
+    }
+
+    pub fn toast_action(&self) -> Option<ToastAction> {
+        self.active_toast().and(self.toast_action)
+    }
+
+    /// The message box and its button, when the message has one. Drawing and
+    /// taps both use these.
+    pub fn toast_action_rects(&self) -> Option<(Rect, Rect)> {
+        self.toast_action()?;
+        let d = self.density;
+        let (bh, bw) = (64.0 * d, 96.0 * d);
+        let w = self.content_width() - 32.0 * d;
+        let x = self.content_left() + 16.0 * d;
+        let y = self.height - self.bot_ins - 120.0 * d;
+        Some((Rect::new(x, y, w, bh), Rect::new(x + w - bw, y, bw, bh)))
+    }
+
+    /// Taps on the message's button. Returns true when the touch was its.
+    fn toast_touch(&mut self, kind: i32, x: f32, y: f32) -> bool {
+        if kind == 0 {
+            self.toast_pressed = self.toast_action_rects().is_some_and(|(_, b)| b.contains(x, y));
+            return self.toast_pressed;
+        }
+        if !self.toast_pressed {
+            return false;
+        }
+        if kind == 2 {
+            self.toast_pressed = false;
+            let action = self.toast_action();
+            self.toast_until = None;
+            self.toast_msg.clear();
+            self.toast_action = None;
+            match action {
+                Some(ToastAction::TranslateSettings) => {
+                    if self.screen != Screen::SettingsSub(SettingsSection::Translation) {
+                        self.push_screen(Screen::SettingsSub(SettingsSection::Translation));
+                    }
+                }
+                None => {}
+            }
+        }
+        true
     }
 
     pub fn active_toast(&self) -> Option<&str> {
@@ -3759,6 +3824,9 @@ impl AppState {
     }
 
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        if self.toast_touch(kind, x, y) {
+            return;
+        }
         if self.screen == Screen::Player {
             self.player_touch(kind, x, y, now_ms, db);
             return;

@@ -347,7 +347,7 @@ impl AppState {
             return;
         }
         if let Err(why) = self.translate_ready() {
-            self.toast(why);
+            self.toast_with(why, ToastAction::TranslateSettings);
             return;
         }
         let dl = ch.downloaded_path.as_str();
@@ -357,6 +357,10 @@ impl AppState {
         }
         let script = match self.script_for_manga(manga) {
             Ok(s) => s,
+            Err(why) if why.contains("Settings") => {
+                self.toast_with(why, ToastAction::TranslateSettings);
+                return;
+            }
             Err(why) => {
                 self.toast(why);
                 return;

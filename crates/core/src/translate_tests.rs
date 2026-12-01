@@ -342,6 +342,32 @@ fn not_ready_says_why() {
     assert!(st.cmds.is_empty());
 }
 
+#[test]
+fn not_ready_offers_a_way_to_the_settings() {
+    let (db, mut st, ch) = detail_state();
+    st.screen = Screen::MangaDetail;
+    st.settings.translate_checked = false;
+    st.on_translate_button(&ch, &db, 1_000);
+    assert_eq!(st.toast_action(), Some(ToastAction::TranslateSettings));
+    let (_, button) = st.toast_action_rects().expect("the message has a button");
+    let (x, y) = (button.x + button.w * 0.5, button.y + button.h * 0.5);
+    st.on_touch(0, x, y, 2_000, &db);
+    st.on_touch(2, x, y, 2_040, &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Translation));
+    assert!(st.active_toast().is_none(), "the message goes once it is used");
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::MangaDetail, "back returns to the manga");
+}
+
+#[test]
+fn a_plain_message_has_no_button() {
+    let (_db, mut st) = state();
+    st.toast_with("Check the connection in Settings", ToastAction::TranslateSettings);
+    st.toast("Saved");
+    assert_eq!(st.toast_action(), None);
+    assert!(st.toast_action_rects().is_none());
+}
+
 // ---- Buttons, marks and the reader switch ----
 
 fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32, at: u64) {

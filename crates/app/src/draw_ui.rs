@@ -3347,6 +3347,22 @@ fn draw_reader_screen(
 fn draw_toast(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(msg) = st.active_toast() else { return };
     let d = st.density;
+    if let Some((bx, btn)) = st.toast_action_rects() {
+        // A message with a button: full width, the button on the right.
+        batch.rect(bx, Rgba::hex(0x202020).with_alpha(0.97), 4.0 * d);
+        batch.outline(bx, Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
+        batch.line(btn.x, btn.y + 10.0 * d, btn.x, btn.y + btn.h - 10.0 * d, 1.0 * d, Rgba::hex(HOLO).with_alpha(0.5));
+        let text_w = btn.x - bx.x - 24.0 * d;
+        let (em, lh) = (12.5 * d, 17.0 * d);
+        let full = r.measure(msg, em, text_w * 8.0, Weight::Bold);
+        let lines = ((full / text_w).ceil() as usize).clamp(1, 3);
+        let first = bx.y + (bx.h - lines as f32 * lh) * 0.5 + 12.5 * d;
+        draw_wrapped_text(gl, r, batch, msg, bx.x + 14.0 * d, first, em, lh, text_w, 3, Rgba::hex(WHITE), Weight::Bold);
+        let label = "Settings";
+        let lw = r.measure(label, 13.0 * d, btn.w, Weight::Bold);
+        r.text(gl, batch, label, btn.x + (btn.w - lw) * 0.5, btn.y + btn.h * 0.5 + 5.0 * d, 13.0 * d, btn.w, Rgba::hex(HOLO), Weight::Bold);
+        return;
+    }
     let cx = st.content_left();
     let cw = st.content_width();
     let tw = r.measure(msg, 13.0 * d, cw - 64.0 * d, Weight::Bold);
