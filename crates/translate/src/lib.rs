@@ -22,6 +22,7 @@ pub mod render;
 pub mod sorter;
 pub mod strips;
 pub mod tracer;
+pub mod worker;
 
 use std::path::PathBuf;
 

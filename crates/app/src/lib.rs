@@ -3,6 +3,7 @@
 #![cfg(target_os = "android")]
 
 mod draw_ui;
+mod translate;
 mod upscale;
 
 use std::collections::VecDeque;
@@ -172,6 +173,24 @@ enum Msg {
         chapter_id: i64,
         pages: usize,
         error: Option<String>,
+    },
+    ChapterTranslateProgress {
+        chapter_id: i64,
+        done: usize,
+        total: usize,
+    },
+    ChapterTranslated {
+        chapter_id: i64,
+        error: Option<String>,
+        translated: usize,
+    },
+    TranslateChecked {
+        ok: bool,
+        message: String,
+    },
+    TranslatePack {
+        installed: Vec<holo_translate::lines::Script>,
+        key_set: bool,
     },
     Toast(String),
 }
@@ -407,6 +426,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         }
                     }
                     db = Some(opened);
+                    translate::start(&data_dir, &state);
                     dirty = true;
                 }
                 Msg::SurfaceReady(win_ptr) => {
@@ -776,6 +796,24 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_chapter_sharpened(chapter_id, pages, error);
                     dirty = true;
                 }
+                Msg::ChapterTranslateProgress { chapter_id, done, total } => {
+                    state.on_chapter_translate_progress(chapter_id, done, total);
+                    dirty = true;
+                }
+                Msg::ChapterTranslated { chapter_id, error, translated } => {
+                    state.on_chapter_translated(chapter_id, error, translated);
+                    dirty = true;
+                }
+                Msg::TranslateChecked { ok, message } => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_translate_checked(ok, message, d);
+                    }
+                    dirty = true;
+                }
+                Msg::TranslatePack { installed, key_set } => {
+                    state.on_translate_pack(installed, key_set);
+                    dirty = true;
+                }
                 Msg::PageUpscaled { page_key, page_index, w, h, rgba } => {
                     let still_wanted = state.settings.npu_upscale
                         && state
@@ -998,6 +1036,9 @@ fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>)
 
 /// Executes Local Source (`source_id == 0`) commands directly in Rust on a background thread.
 fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
+    if translate::handle(cmd, state) {
+        return true;
+    }
     match cmd {
         AppCmd::FetchSourceFeed { source_id, query, .. } if *source_id == LOCAL_SOURCE_ID => {
             let root = PathBuf::from(&state.settings.local_dir);
@@ -1449,7 +1490,7 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetKeepScreenOn(on) => {
                 env.call_method(obj, jni_str!("onSetKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
-            // Filled in by the translation worker and the pack download.
+            // Handled by translate::handle once the worker runs; the pack download is in Kotlin.
             AppCmd::SetTranslateKey { .. }
             | AppCmd::CheckTranslateProvider
             | AppCmd::DownloadTranslatePack { .. }
