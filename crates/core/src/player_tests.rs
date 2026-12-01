@@ -608,3 +608,126 @@ fn saved_episode_description_becomes_one_local_server() {
     assert!(crate::player::downloaded_servers_json("/d", "not json").is_none());
     assert!(crate::player::downloaded_servers_json("/d", "{}").is_none(), "no video file named");
 }
+
+// ---- The site sends no videos (it swallows its own errors) ----
+
+const EMPTY: &str = r#"[{"name":"SEV (Sub)","lazy":false,"token":"9|0","videos":[]}]"#;
+
+fn fetch_count(st: &AppState) -> usize {
+    st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchVideos { .. })).count()
+}
+
+#[test]
+fn an_empty_answer_is_asked_for_again_once() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    st.cmds.clear();
+    st.on_videos_loaded(EMPTY, "");
+    assert_eq!(fetch_count(&st), 1, "asked again without showing an error");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.error.is_none() && p.loading);
+    st.cmds.clear();
+    st.on_videos_loaded(EMPTY, "");
+    assert_eq!(fetch_count(&st), 0, "only once on its own");
+    let err = st.player.as_ref().unwrap().error.clone().unwrap();
+    assert!(err.contains("may be busy"), "{err}");
+}
+
+#[test]
+fn tapping_the_error_asks_again() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    st.on_videos_loaded(EMPTY, "");
+    st.on_videos_loaded(EMPTY, "");
+    st.cmds.clear();
+    let r = st.player_error_rect();
+    st.on_touch(0, r.x + r.w * 0.5, r.y + r.h * 0.5, 50_000, &db);
+    st.on_touch(2, r.x + r.w * 0.5, r.y + r.h * 0.5, 50_040, &db);
+    assert_eq!(fetch_count(&st), 1);
+    let p = st.player.as_ref().unwrap();
+    assert!(p.error.is_none() && p.loading);
+}
+
+#[test]
+fn an_on_demand_server_is_tried_when_the_first_has_nothing() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    st.cmds.clear();
+    st.on_videos_loaded(
+        r#"[{"name":"SEV (Sub)","lazy":false,"token":"9|0","videos":[]},{"name":"SEV (English)","lazy":true,"token":"9|1","videos":[]}]"#,
+        "",
+    );
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::LoadHoster { token } if token == "9|1")));
+    assert_eq!(fetch_count(&st), 0);
+    st.cmds.clear();
+    st.on_hoster_loaded("9|1", r#"[{"token":"9|1|0","title":"720p","url":"https://v/e.m3u8","headers":{}}]"#, "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { token } if token == "9|1|0")));
+}
+
+// ---- Reopening an episode reuses its links ----
+
+const RESOLVED: &str = r#"{"token":"9|0|0","title":"1080p BD (HLS)","url":"https://v/1080.m3u8","headers":{"Referer":"https://kwik.cx/e/a"}}"#;
+
+fn play_episode_once(st: &mut AppState, db: &MangaDb, m: &MangaItem) {
+    open_episode(st, db, m, 1);
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(RESOLVED, "");
+    st.close_player(db);
+    st.cmds.clear();
+}
+
+fn play_urls(st: &AppState) -> Vec<String> {
+    st.cmds.iter().filter_map(|c| match c { AppCmd::PlayVideo { url, .. } => Some(url.clone()), _ => None }).collect()
+}
+
+#[test]
+fn reopening_an_episode_plays_its_saved_link_straight_away() {
+    let (db, mut st, m) = anime_state();
+    play_episode_once(&mut st, &db, &m);
+    open_episode(&mut st, &db, &m, 1);
+    assert_eq!(fetch_count(&st), 0, "the extension is not asked again");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { .. })));
+    assert_eq!(play_urls(&st), vec!["https://v/1080.m3u8".to_string()]);
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.servers.len(), 2, "the server list is back for the quality drawer");
+    assert_eq!(p.current, Some((0, 0)));
+}
+
+#[test]
+fn a_saved_link_that_fails_is_replaced_by_a_fresh_one() {
+    let (db, mut st, m) = anime_state();
+    play_episode_once(&mut st, &db, &m);
+    open_episode(&mut st, &db, &m, 1);
+    st.on_playback_state(false, true, 30_000, 1_440_000, 1920, 1080, &db);
+    st.cmds.clear();
+    st.on_playback_error("HTTP 403");
+    assert_eq!(fetch_count(&st), 1, "asks the extension for new links");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.error.is_none() && p.loading);
+    assert_eq!(p.resume_ms, 30_000, "carries on where it was");
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(RESOLVED, "");
+    st.cmds.clear();
+    st.on_playback_error("HTTP 403");
+    assert_eq!(fetch_count(&st), 0, "a fresh link that fails is a real error");
+    assert!(st.player.as_ref().unwrap().error.is_some());
+}
+
+#[test]
+fn old_links_are_not_reused() {
+    let (db, mut st, m) = anime_state();
+    play_episode_once(&mut st, &db, &m);
+    for v in st.video_links.values_mut() {
+        v.saved_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(2 * 3600)).unwrap();
+    }
+    open_episode(&mut st, &db, &m, 1);
+    assert_eq!(fetch_count(&st), 1);
+}
+
+#[test]
+fn another_episode_does_not_use_this_ones_link() {
+    let (db, mut st, m) = anime_state();
+    play_episode_once(&mut st, &db, &m);
+    open_episode(&mut st, &db, &m, 0);
+    assert_eq!(fetch_count(&st), 1);
+}

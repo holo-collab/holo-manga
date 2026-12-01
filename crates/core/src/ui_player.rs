@@ -176,13 +176,25 @@ impl AppState {
     /// Kotlin's answer to `LoadHoster`: the videos of a lazily listed server.
     pub fn on_hoster_loaded(&mut self, token: &str, json: &str, err: &str) {
         let Some(p) = self.player.as_mut() else { return };
+        // Loaded by us while nothing was playing yet: keep looking from here.
+        let searching = p.current.is_none() && p.error.is_none() && p.tried_hosters.iter().any(|t| t == token);
         let Some(s) = p.servers.iter_mut().find(|s| s.token == token) else { return };
-        if !err.is_empty() {
-            self.toast(err.to_string());
-            return;
+        if err.is_empty() {
+            s.videos = crate::player::parse_videos(json);
+            s.lazy = false;
         }
-        s.videos = crate::player::parse_videos(json);
-        s.lazy = false;
+        if searching {
+            self.play_or_look_further();
+        } else if !err.is_empty() {
+            self.toast(err.to_string());
+        }
+    }
+
+    /// The "can't play" message; a tap on it tries again.
+    pub fn player_error_rect(&self) -> Rect {
+        let d = self.density;
+        let bw = (self.width - 48.0 * d).min(520.0 * d);
+        Rect::new((self.width - bw) * 0.5, self.height * 0.5 - 50.0 * d, bw, 100.0 * d)
     }
 
     /// True while the player needs periodic ticks (controls timer, long press, gesture label).
@@ -357,6 +369,19 @@ impl AppState {
         let next = self.player_next_rect();
         let prev = self.player_prev_rect();
         let drawer = self.player_drawer_rect();
+        let error_card = self.player_error_rect();
+        if self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open) && error_card.contains(x, y) {
+            if let Some(p) = self.player.as_mut() {
+                p.error = None;
+                p.loading = true;
+                p.refetched = true; // a tap is one more try, not two
+                p.tried_hosters.clear();
+                p.servers.clear();
+                p.current = None;
+            }
+            self.request_episode_videos();
+            return;
+        }
         let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
         let rows: Vec<Rect> = {
             let n = self.player.as_ref().map(|p| p.drawer_rows().len()).unwrap_or(0);

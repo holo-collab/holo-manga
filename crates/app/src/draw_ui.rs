@@ -2917,12 +2917,12 @@ fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
         draw_spinner(batch, &mut st.spinner_drawn, w * 0.5, h * 0.5, 18.0 * d);
     }
     if let Some(err) = error {
-        let bw = (w - 48.0 * d).min(520.0 * d);
-        let bx = (w - bw) * 0.5;
-        let by = h * 0.5 - 40.0 * d;
-        batch.rect(Rect::new(bx, by, bw, 80.0 * d), Rgba::hex(CARD).with_alpha(0.92), 6.0 * d);
+        let c = st.player_error_rect();
+        let (bx, by, bw) = (c.x, c.y, c.w);
+        batch.rect(c, Rgba::hex(CARD).with_alpha(0.92), 6.0 * d);
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(RED), Weight::Regular);
+        r.text(gl, batch, "Tap to try again", bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
     }
 
     if drawer {

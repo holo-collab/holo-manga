@@ -5,6 +5,19 @@
 use crate::model::{ChapterItem, MangaItem};
 use crate::ui::Screen;
 
+/// How long an episode's video link is reused when it is opened again.
+pub const LINK_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// The links an episode last played with, so opening it again skips the extension.
+#[derive(Clone, Debug)]
+pub struct SavedLinks {
+    pub servers: Vec<Server>,
+    pub current: (usize, usize),
+    /// The resolved video (real address and headers).
+    pub video: VideoOption,
+    pub saved_at: std::time::Instant,
+}
+
 /// Token prefix of a downloaded episode's video: it plays as is, with no resolving.
 pub const LOCAL_TOKEN: &str = "local|";
 
@@ -111,6 +124,12 @@ pub struct PlayerState {
     pub sub_gen: u64,
     /// Shown in Android's picture-in-picture window: no controls, no touches.
     pub pip: bool,
+    /// The video list was asked for a second time after coming back empty.
+    pub refetched: bool,
+    /// On-demand servers already loaded while looking for something to play.
+    pub tried_hosters: Vec<String>,
+    /// Playing a link saved from an earlier viewing; if it fails, fresh ones are fetched.
+    pub from_saved_links: bool,
 }
 
 impl PlayerState {
@@ -158,6 +177,9 @@ impl PlayerState {
             sub_text: None,
             sub_gen: 0,
             pip: false,
+            refetched: false,
+            tried_hosters: Vec::new(),
+            from_saved_links: false,
         }
     }
 

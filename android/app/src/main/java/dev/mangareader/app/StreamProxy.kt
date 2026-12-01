@@ -55,6 +55,17 @@ class StreamProxy(private val client: OkHttpClient) {
 
     private val keyCache = ConcurrentHashMap<String, ByteArray>()
 
+    /**
+     * Recently played pieces (decrypted) and playlists, so reopening an episode near where it
+     * stopped does not download them again. Memory only; gone when the app closes.
+     */
+    private val pieces = ByteLru(64L shl 20)
+    private class CachedPlaylist(val text: String, val finalUrl: String, val at: Long)
+    private val playlists = ConcurrentHashMap<String, CachedPlaylist>()
+
+    private fun freshPlaylist(upstream: String): CachedPlaylist? =
+        playlists[upstream]?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 3_600_000 }
+
     private fun looksLikePlaylist(u: String): Boolean = u.substringBefore('?').lowercase().endsWith(".m3u8")
 
     @Synchronized
@@ -112,6 +123,17 @@ class StreamProxy(private val client: OkHttpClient) {
     }
 
     private fun relay(out: OutputStream, method: String, upstream: String, range: String?, s: Session, id: String, port: Int) {
+        if (method == "GET" && range == null) {
+            freshPlaylist(upstream)?.let { pl ->
+                val rewritten = rewritePlaylist(pl.text, pl.finalUrl) { u, k -> localUrl(port, id, u, k) }.toByteArray()
+                respond(out, 200, "OK", listOf("Content-Type" to "application/vnd.apple.mpegurl", "Content-Length" to rewritten.size.toString()), rewritten.inputStream())
+                return
+            }
+            pieces.get(upstream)?.let { data ->
+                respond(out, 200, "OK", listOf("Content-Type" to "video/mp2t", "Content-Length" to data.size.toString()), data.inputStream())
+                return
+            }
+        }
         val req = Request.Builder().url(upstream).headers(s.headers).apply {
             if (range != null) header("Range", range)
             if (method == "HEAD") head()
@@ -123,6 +145,7 @@ class StreamProxy(private val client: OkHttpClient) {
             if (isPlaylist && resp.isSuccessful && method != "HEAD") {
                 val text = body.string()
                 val base = resp.request.url.toString()
+                playlists[upstream] = CachedPlaylist(text, base, android.os.SystemClock.elapsedRealtime())
                 val rewritten = rewritePlaylist(text, base) { u, k -> localUrl(port, id, u, k) }.toByteArray()
                 respond(out, 200, "OK", listOf("Content-Type" to "application/vnd.apple.mpegurl", "Content-Length" to rewritten.size.toString()), rewritten.inputStream())
                 return
@@ -134,6 +157,14 @@ class StreamProxy(private val client: OkHttpClient) {
             // Some hosts disguise video pieces as images; tell the player what they are.
             headers += "Content-Type" to if (type.startsWith("image/", true) || type.isEmpty()) "video/mp2t" else type
             if (resp.header("Accept-Ranges") == null && resp.code == 206) headers += "Accept-Ranges" to "bytes"
+            val len = body.contentLength()
+            if (method == "GET" && range == null && resp.code == 200 && len in 1..(8L shl 20)) {
+                // A whole stream piece: keep it for the next time this part is played.
+                val data = body.bytes()
+                pieces.put(upstream, data)
+                respond(out, 200, resp.message.ifEmpty { "OK" }, headers, data.inputStream())
+                return
+            }
             respond(out, resp.code, resp.message.ifEmpty { "OK" }, headers, if (method == "HEAD") null else body.byteStream())
         }
     }
@@ -144,15 +175,19 @@ class StreamProxy(private val client: OkHttpClient) {
             if (!r.isSuccessful) throw java.io.IOException("key HTTP ${r.code}")
             r.body.bytes()
         }.also { keyCache[keyUrl] = it }
-        val data = client.newCall(Request.Builder().url(upstream).headers(s.headers).build()).execute().use { r ->
-            if (!r.isSuccessful) {
-                respond(out, r.code, r.message.ifEmpty { "Error" }, emptyList(), null)
-                return
+        val plain = pieces.get(upstream) ?: run {
+            val data = client.newCall(Request.Builder().url(upstream).headers(s.headers).build()).execute().use { r ->
+                if (!r.isSuccessful) {
+                    respond(out, r.code, r.message.ifEmpty { "Error" }, emptyList(), null)
+                    return
+                }
+                r.body.bytes()
             }
-            r.body.bytes()
+            decryptAes128(data, key, pickIv(data, key, ivHex, upstream)).also {
+                patchAacMainToLc(it)
+                pieces.put(upstream, it)
+            }
         }
-        val plain = decryptAes128(data, key, pickIv(data, key, ivHex, upstream))
-        patchAacMainToLc(plain)
         respond(
             out, 200, "OK",
             listOf("Content-Type" to "video/mp2t", "Content-Length" to plain.size.toString()),

@@ -620,6 +620,8 @@ pub struct AppState {
     // Active Reader state
     pub reader: Option<ReaderState>,
     pub player: Option<crate::player::PlayerState>,
+    /// Video links by (source, episode url), reused for an hour when an episode is opened again.
+    pub video_links: HashMap<(i64, String), crate::player::SavedLinks>,
 
     // Cover fetch dedupe & chapter downloads
     /// Covers asked for and not answered yet.
@@ -750,6 +752,7 @@ impl AppState {
             detail_error: None,
             reader: None,
             player: None,
+            video_links: HashMap::new(),
             requested_covers: HashSet::new(),
             cover_failures: HashMap::new(),
             clock_ms: 0,
@@ -2388,7 +2391,20 @@ impl AppState {
             p.pip = was_pip;
         }
         self.screen = Screen::Player;
-        if downloaded.is_empty() {
+        let saved = self
+            .video_links
+            .get(&(source_id, url.clone()))
+            .filter(|s| s.saved_at.elapsed() < crate::player::LINK_TTL)
+            .cloned();
+        if downloaded.is_empty()
+            && let Some(saved) = saved
+            && let Some(p) = self.player.as_mut()
+        {
+            p.servers = saved.servers;
+            p.current = Some(saved.current);
+            p.from_saved_links = true;
+            self.start_video(saved.video);
+        } else if downloaded.is_empty() {
             self.cmds.push(AppCmd::FetchVideos { source_id, episode_url: url });
         } else {
             self.cmds.push(AppCmd::LoadDownloadedEpisode { path: downloaded });
@@ -2403,7 +2419,6 @@ impl AppState {
 
     /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
     pub fn on_videos_loaded(&mut self, json: &str, err: &str) {
-        let quality = self.settings.player_quality.clone();
         let Some(p) = self.player.as_mut() else { return };
         p.servers = crate::player::parse_servers(json);
         p.loading = false;
@@ -2411,24 +2426,86 @@ impl AppState {
             p.error = Some(err.to_string());
             return;
         }
-        match crate::player::pick_video(&p.servers, &quality) {
-            Some((s, v)) => {
-                p.error = None;
-                p.loading = true;
-                p.current = Some((s, v));
-                let video = p.servers[s].videos[v].clone();
-                if video.token.starts_with(crate::player::LOCAL_TOKEN) {
-                    self.start_video(video);
-                } else {
-                    self.cmds.push(AppCmd::ResolveVideo { token: video.token });
-                }
+        self.play_or_look_further();
+    }
+
+    /// Starts the best video on offer. With none: loads an on-demand server not yet
+    /// tried, else asks for the list once more (sites hide their own failures behind an
+    /// empty list), else says so and waits for a tap on the message.
+    pub(crate) fn play_or_look_further(&mut self) {
+        let quality = self.settings.player_quality.clone();
+        let Some(p) = self.player.as_mut() else { return };
+        if let Some((s, v)) = crate::player::pick_video(&p.servers, &quality) {
+            p.error = None;
+            p.loading = true;
+            p.current = Some((s, v));
+            let video = p.servers[s].videos[v].clone();
+            if video.token.starts_with(crate::player::LOCAL_TOKEN) {
+                self.start_video(video);
+            } else {
+                self.cmds.push(AppCmd::ResolveVideo { token: video.token });
             }
-            None => p.error = Some("This episode has no videos".into()),
+            return;
         }
+        if let Some(token) = p
+            .servers
+            .iter()
+            .find(|s| s.lazy && s.videos.is_empty() && !p.tried_hosters.contains(&s.token))
+            .map(|s| s.token.clone())
+        {
+            p.tried_hosters.push(token.clone());
+            p.loading = true;
+            self.cmds.push(AppCmd::LoadHoster { token });
+            return;
+        }
+        if !p.refetched {
+            p.refetched = true;
+            p.loading = true;
+            p.tried_hosters.clear();
+            self.request_episode_videos();
+            return;
+        }
+        p.loading = false;
+        p.error = Some("The site sent no video for this episode. It may be busy.".into());
+    }
+
+    /// Asks for the open episode's videos: from disk when downloaded, else from the extension.
+    pub(crate) fn request_episode_videos(&mut self) {
+        let Some(p) = self.player.as_ref() else { return };
+        let ep = p.episode();
+        let cmd = if ep.downloaded_path.is_empty() {
+            AppCmd::FetchVideos { source_id: p.manga.source_id, episode_url: ep.url.clone() }
+        } else {
+            AppCmd::LoadDownloadedEpisode { path: ep.downloaded_path.clone() }
+        };
+        self.cmds.push(cmd);
+    }
+
+    /// A saved link (or a server handle saved with it) stopped working: forget it and
+    /// fetch fresh links, carrying on from where playback was.
+    fn replace_saved_links(&mut self) {
+        let Some(p) = self.player.as_mut() else { return };
+        self.video_links.remove(&(p.manga.source_id, p.episode().url.clone()));
+        p.from_saved_links = false;
+        if p.position_ms > 0 {
+            p.resume_ms = p.position_ms;
+        }
+        p.started = false;
+        p.servers.clear();
+        p.current = None;
+        p.error = None;
+        p.loading = true;
+        p.refetched = false;
+        p.tried_hosters.clear();
+        self.request_episode_videos();
     }
 
     /// Kotlin's answer to `ResolveVideo`: start playing it.
     pub fn on_video_resolved(&mut self, json: &str, err: &str) {
+        if !err.is_empty() && self.player.as_ref().is_some_and(|p| p.from_saved_links) {
+            self.replace_saved_links();
+            return;
+        }
         let Some(p) = self.player.as_mut() else { return };
         p.loading = false;
         if !err.is_empty() {
@@ -2467,6 +2544,26 @@ impl AppState {
         if let Some(t) = p.sub_track.and_then(|i| video.subtitles.get(i)) {
             self.cmds.push(AppCmd::FetchSubtitle { url: t.url.clone(), headers: video.headers.clone() });
         }
+        if !video.token.starts_with(crate::player::LOCAL_TOKEN)
+            && let Some(current) = p.current
+        {
+            let key = (p.manga.source_id, p.episode().url.clone());
+            // A link reused from before keeps its age, so it is not trusted for ever.
+            let saved_at = self
+                .video_links
+                .get(&key)
+                .filter(|s| s.video.url == video.url)
+                .map(|s| s.saved_at)
+                .unwrap_or_else(std::time::Instant::now);
+            let servers = p.servers.clone();
+            if self.video_links.len() >= 64
+                && let Some(oldest) = self.video_links.iter().min_by_key(|(_, s)| s.saved_at).map(|(k, _)| k.clone())
+            {
+                self.video_links.remove(&oldest);
+            }
+            self.video_links.insert(key, crate::player::SavedLinks { servers, current, video: video.clone(), saved_at });
+        }
+        let Some(p) = self.player.as_ref() else { return };
         self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title });
     }
 
@@ -2492,6 +2589,10 @@ impl AppState {
     }
 
     pub fn on_playback_error(&mut self, msg: &str) {
+        if self.player.as_ref().is_some_and(|p| p.from_saved_links) {
+            self.replace_saved_links();
+            return;
+        }
         let Some(p) = self.player.as_mut() else { return };
         p.error = Some(msg.to_string());
         p.playing = false;
