@@ -10,6 +10,7 @@ pub mod img;
 pub mod inpaint;
 pub mod mask;
 pub mod model;
+pub mod sorter;
 
 use std::path::PathBuf;
 
