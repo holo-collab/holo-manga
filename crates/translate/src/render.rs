@@ -196,12 +196,15 @@ pub fn fit_text_to_shape(
                     ok = false;
                     break;
                 }
-                let mut widths: Vec<usize> = mid.iter().map(|r| r.1 - r.0).collect();
-                widths.sort_unstable();
-                let width = widths[widths.len() / 2] as f32;
-                let centre =
-                    mid.iter().map(|r| (r.0 + r.1) as f32 / 2.0).sum::<f32>() / mid.len() as f32;
-                bands.push((width * 0.92 - 4.0, centre));
+                // only what is free on every row of the line: where the shape
+                // narrows within a line, the letters must not poke out
+                let l = mid.iter().map(|r| r.0).max().unwrap_or(0);
+                let r = mid.iter().map(|r| r.1).min().unwrap_or(0);
+                if r <= l || mid.len() < ((b - a - 2 * (lh / 5)) as usize).max(1) {
+                    ok = false;
+                    break;
+                }
+                bands.push(((r - l) as f32 * 0.92 - 4.0, (l + r) as f32 / 2.0));
             }
             if !ok || bands.iter().any(|(w, _)| *w <= 0.0) {
                 continue;
@@ -209,9 +212,17 @@ pub fn fit_text_to_shape(
             let ws: Vec<f32> = bands.iter().map(|(w, _)| *w).collect();
             if let Some(lines) = wrap_bands(text, font, size as f32, &ws)
                 && !lines.is_empty() && lines.len() as i64 <= n {
+                    // Lines go exactly where they were measured. When fewer are
+                    // needed, try them in the middle bands to keep them centred.
+                    let k = (n as usize - lines.len()) / 2;
+                    if k > 0
+                        && let Some(mid_lines) = wrap_bands(text, font, size as f32, &ws[k..])
+                        && !mid_lines.is_empty() {
+                            let used = bands[k..k + mid_lines.len()].to_vec();
+                            return Some(Fitted { size: size as f32, lh, lines: mid_lines, top: top + k as i64 * lh, used });
+                        }
                     let used = bands[..lines.len()].to_vec();
-                    let top2 = mid_y - lines.len() as i64 * lh / 2;
-                    return Some(Fitted { size: size as f32, lh, lines, top: top2, used });
+                    return Some(Fitted { size: size as f32, lh, lines, top, used });
                 }
         }
         size -= 1;
@@ -382,7 +393,9 @@ fn overlaps(a: [usize; 4], b: [usize; 4]) -> bool {
 /// sideways into space nothing else has claimed: a tall column of the original
 /// needs that room for a translation, a wide line already has it. Neighbours
 /// split the free space between them, each point going to the nearest box.
-fn art_area(b: [usize; 4], others: &[[usize; 4]], claimed: &[[usize; 4]], w: usize, h: usize) -> Area {
+/// Balloons are never part of it, not even where the column's own box reaches
+/// into one: their space belongs to their own words.
+fn art_area(b: [usize; 4], others: &[[usize; 4]], claimed: &[[usize; 4]], balloons: &[&Shape], w: usize, h: usize) -> Area {
     let [x0, y0, x1, y1] = b;
     let (bw, bh) = (x1 - x0, y1 - y0);
     let gx = ((bh as f32 * 0.9) as usize).saturating_sub(bw) / 2;
@@ -396,25 +409,52 @@ fn art_area(b: [usize; 4], others: &[[usize; 4]], claimed: &[[usize; 4]], w: usi
     for y in gy0..gy1 {
         for x in gx0..gx1 {
             let own = x >= x0 && x < x1 && y >= y0 && y < y1;
-            let free = || {
-                let p = [x, y, x + 1, y + 1];
-                !claimed.iter().any(|c| overlaps(*c, p)) && {
-                    let d = box_dist(&b, x, y);
-                    near.iter().all(|o| box_dist(o, x, y) > d)
-                }
+            let p = [x, y, x + 1, y + 1];
+            let blocked = balloons.iter().any(|s| s.contains(x, y)) || claimed.iter().any(|c| overlaps(*c, p));
+            let nearest = || {
+                let d = box_dist(&b, x, y);
+                near.iter().all(|o| box_dist(o, x, y) > d)
             };
-            m.set(x - gx0, y - gy0, own || free());
+            m.set(x - gx0, y - gy0, !blocked && (own || nearest()));
         }
     }
     Area { x: gx0, y: gy0, mask: m }
 }
 
-/// Wipe and letter the boxes that have a line in `lines` (keyed by box
-/// number). Boxes without a line, and sound effects, are left as drawn.
-pub fn render(page: &RgbImage, text: &PageText, lines: &BTreeMap<usize, String>, font: &Font) -> RgbImage {
-    let (w, h) = (page.width() as usize, page.height() as usize);
-    let todo: Vec<(&TextBox, String)> = text
-        .boxes
+/// Where one box's translation goes: its lines, their size, and the centre
+/// of each line on the page.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    /// The box's number on the page.
+    pub n: usize,
+    pub on_art: bool,
+    pub size: f32,
+    pub lh: i64,
+    pub lines: Vec<String>,
+    pub top: i64,
+    pub centres: Vec<f32>,
+}
+
+impl Placed {
+    /// The space each line takes on the page, left, top, right, bottom.
+    pub fn line_boxes(&self, font: &Font) -> Vec<[i64; 4]> {
+        self.lines
+            .iter()
+            .zip(&self.centres)
+            .enumerate()
+            .map(|(i, (l, c))| {
+                let lw = font.width(l, self.size);
+                let y = self.top + i as i64 * self.lh;
+                [(c - lw / 2.0) as i64, y, (c + lw / 2.0).ceil() as i64, y + self.lh]
+            })
+            .collect()
+    }
+}
+
+/// The boxes that get a line, with the line made drawable. Sound effects and
+/// empty answers are left as drawn.
+fn to_letter<'a>(text: &'a PageText, lines: &BTreeMap<usize, String>, font: &Font) -> Vec<(&'a TextBox, String)> {
+    text.boxes
         .iter()
         .filter_map(|b| {
             let t = lines.get(&b.n)?;
@@ -424,37 +464,52 @@ pub fn render(page: &RgbImage, text: &PageText, lines: &BTreeMap<usize, String>,
             let t = clean_line(t, font);
             (!t.trim().is_empty()).then_some((b, t))
         })
-        .collect();
-    if todo.is_empty() {
-        return page.clone();
-    }
-    let mut px: Vec<u8> = page.as_raw().clone();
+        .collect()
+}
+
+/// Decide where every line goes on a `w` by `h` page, without drawing.
+///
+/// Balloons are planned first, then writing on the artwork. Each box's room
+/// leaves out the lines already placed, so no two translations end up on top
+/// of each other, even where two balloons touch or a caption runs into one.
+pub fn plan(text: &PageText, lines: &BTreeMap<usize, String>, font: &Font, w: usize, h: usize) -> Vec<Placed> {
     let shape_of = |b: &TextBox| b.bubble.and_then(|i| text.bubbles.get(i));
-    let keep: Vec<[usize; 4]> = text.boxes.iter().filter(|b| !todo.iter().any(|(t, _)| t.n == b.n)).map(|b| b.box_).collect();
-    let dark_text: Vec<bool> = todo.iter().map(|(b, _)| wipe(&mut px, w, h, b, shape_of(b), &text.ink, &keep)).collect();
+    let mut todo = to_letter(text, lines, font);
+    todo.sort_by_key(|(b, _)| shape_of(b).is_none());
+    let balloons: Vec<&Shape> = text.bubbles.iter().collect();
 
     // Sizes follow the height of a page, or of one screen of a long strip.
     let tall = (h as f32).min(1.5 * w as f32);
     let floor = ((tall * 0.010) as i64).max(9);
-    let mut claimed: Vec<[usize; 4]> = todo.iter().map(|(b, _)| b.box_).collect();
-    let boxes: Vec<[usize; 4]> = claimed.clone();
-    for (k, ((b, line), &dark_text)) in todo.iter().zip(&dark_text).enumerate() {
+    // Every box's own writing is spoken for, lettered or left as drawn.
+    let mut claimed: Vec<[usize; 4]> = text.boxes.iter().map(|b| b.box_).collect();
+    // Lines already placed, which nothing else may cover.
+    let mut placed_lines: Vec<[usize; 4]> = Vec::new();
+    let boxes: Vec<[usize; 4]> = todo.iter().map(|(b, _)| b.box_).collect();
+    let mut out = Vec::new();
+    for (k, (b, line)) in todo.iter().enumerate() {
         let [x0, y0, x1, y1] = b.box_;
         let (area, cap) = match (shape_of(b), b.kind) {
             (Some(s), _) => {
-                // Other writing in the same balloon, lettered or left as drawn,
-                // keeps its share: each point goes to the nearest box.
-                let mates: Vec<[usize; 4]> =
-                    text.boxes.iter().filter(|o| o.n != b.n && o.bubble == b.bubble).map(|o| o.box_).collect();
+                // Other writing sharing the balloon, or in a balloon touching
+                // this one, keeps its share: each point goes to the nearest box.
+                let mates: Vec<[usize; 4]> = text
+                    .boxes
+                    .iter()
+                    .filter(|o| o.n != b.n && (o.bubble == b.bubble || overlaps(o.box_, s.box_)))
+                    .map(|o| o.box_)
+                    .collect();
                 let mut own = s.mask.clone();
-                if !mates.is_empty() {
-                    for y in 0..own.h {
-                        for x in 0..own.w {
-                            let (px_, py_) = (s.box_[0] + x, s.box_[1] + y);
-                            let d = box_dist(&b.box_, px_, py_);
-                            if own.get(x, y) && mates.iter().any(|m| box_dist(m, px_, py_) < d) {
-                                own.set(x, y, false);
-                            }
+                for y in 0..own.h {
+                    for x in 0..own.w {
+                        if !own.get(x, y) {
+                            continue;
+                        }
+                        let (px_, py_) = (s.box_[0] + x, s.box_[1] + y);
+                        let d = box_dist(&b.box_, px_, py_);
+                        let p = [px_, py_, px_ + 1, py_ + 1];
+                        if mates.iter().any(|m| box_dist(m, px_, py_) < d) || placed_lines.iter().any(|c| overlaps(*c, p)) {
+                            own.set(x, y, false);
                         }
                     }
                 }
@@ -468,14 +523,22 @@ pub fn render(page: &RgbImage, text: &PageText, lines: &BTreeMap<usize, String>,
                 let others: Vec<[usize; 4]> = boxes.iter().enumerate().filter(|(i, _)| *i != k).map(|(_, o)| *o).collect();
                 let mut busy = claimed.clone();
                 busy.retain(|c| *c != b.box_);
-                (art_area(b.box_, &others, &busy, w, h), tall * 0.030)
+                (art_area(b.box_, &others, &busy, &balloons, w, h), tall * 0.030)
             }
             (None, _) => (Area::rect(b.box_), tall * 0.032),
         };
         let fitted = fit_text_to_shape(line, font, &area.mask, cap.max(floor as f32 + 1.0), floor as f32)
             .or_else(|| fit_text_to_shape(line, font, &area.mask, floor as f32, ((floor * 7) / 10).max(7) as f32));
-        let (size, lh, rows, top, used) = match fitted {
-            Some(f) => (f.size, f.lh, f.lines, f.top + area.y as i64, f.used.iter().map(|(bw, c)| (*bw, c + area.x as f32)).collect::<Vec<_>>()),
+        let p = match fitted {
+            Some(f) => Placed {
+                n: b.n,
+                on_art: b.kind == Kind::TextOnArt,
+                size: f.size,
+                lh: f.lh,
+                top: f.top + area.y as i64,
+                centres: f.used.iter().map(|(_, c)| c + area.x as f32).collect(),
+                lines: f.lines,
+            },
             None => {
                 // nothing fits even at the floor: set it at the floor and let it
                 // run rather than dropping the line
@@ -483,26 +546,51 @@ pub fn render(page: &RgbImage, text: &PageText, lines: &BTreeMap<usize, String>,
                 let rows = wrap_plain(line, font, size, (x1 - x0).max(20) as f32);
                 let lh = (size as f64 * 1.18) as i64;
                 let top = ((y0 + y1) / 2) as i64 - rows.len() as i64 * lh / 2;
-                let used = vec![((x1 - x0) as f32, (x0 + x1) as f32 / 2.0); rows.len()];
-                (size, lh, rows, top, used)
+                let centres = vec![(x0 + x1) as f32 / 2.0; rows.len()];
+                Placed { n: b.n, on_art: b.kind == Kind::TextOnArt, size, lh, top, centres, lines: rows }
             }
         };
-        for (i, row) in rows.iter().enumerate() {
-            let lw = font.width(row, size);
-            let cx = used.get(i).map(|u| u.1).unwrap_or((x0 + x1) as f32 / 2.0);
-            let r = [(cx - lw / 2.0).max(0.0) as usize, (top + i as i64 * lh).max(0) as usize, ((cx + lw / 2.0).max(0.0) as usize).min(w), ((top + (i as i64 + 1) * lh).max(0) as usize).min(h)];
+        // Keep a gap around placed lines, so two speeches never read as one.
+        let gap = (tall * 0.012) as i64;
+        for r in p.line_boxes(font) {
+            let r = [
+                (r[0] - gap).max(0) as usize,
+                (r[1] - gap / 2).max(0) as usize,
+                ((r[2] + gap).max(0) as usize).min(w),
+                ((r[3] + gap / 2).max(0) as usize).min(h),
+            ];
             claimed.push(r);
+            placed_lines.push(r);
         }
-        let ink_rgb: [u8; 3] = if dark_text { [0, 0, 0] } else { [255, 255, 255] };
-        let halo = (b.kind == Kind::TextOnArt).then_some(if dark_text { [255, 255, 255] } else { [0, 0, 0] });
-        for (i, row) in rows.iter().enumerate() {
-            let Some(bm) = font.render(row, size) else { continue };
-            let lw = font.width(row, size);
-            let cx = used.get(i).map(|u| u.1).unwrap_or((x0 + x1) as f32 / 2.0);
-            let ox = (cx - lw / 2.0).round() as i32;
-            let oy = (top + i as i64 * lh) as i32;
+        out.push(p);
+    }
+    out
+}
+
+/// Wipe and letter the boxes that have a line in `lines` (keyed by box
+/// number). Boxes without a line, and sound effects, are left as drawn.
+pub fn render(page: &RgbImage, text: &PageText, lines: &BTreeMap<usize, String>, font: &Font) -> RgbImage {
+    let (w, h) = (page.width() as usize, page.height() as usize);
+    let todo = to_letter(text, lines, font);
+    if todo.is_empty() {
+        return page.clone();
+    }
+    let mut px: Vec<u8> = page.as_raw().clone();
+    let shape_of = |b: &TextBox| b.bubble.and_then(|i| text.bubbles.get(i));
+    let keep: Vec<[usize; 4]> = text.boxes.iter().filter(|b| !todo.iter().any(|(t, _)| t.n == b.n)).map(|b| b.box_).collect();
+    let dark_text: BTreeMap<usize, bool> =
+        todo.iter().map(|(b, _)| (b.n, wipe(&mut px, w, h, b, shape_of(b), &text.ink, &keep))).collect();
+    for p in plan(text, lines, font, w, h) {
+        let dark = dark_text.get(&p.n).copied().unwrap_or(true);
+        let ink_rgb: [u8; 3] = if dark { [0, 0, 0] } else { [255, 255, 255] };
+        let halo = p.on_art.then_some(if dark { [255, 255, 255] } else { [0, 0, 0] });
+        for (i, row) in p.lines.iter().enumerate() {
+            let Some(bm) = font.render(row, p.size) else { continue };
+            let lw = font.width(row, p.size);
+            let ox = (p.centres[i] - lw / 2.0).round() as i32;
+            let oy = (p.top + i as i64 * p.lh) as i32;
             if let Some(hc) = halo {
-                let r = ((size as i64 / 8).max(2)) as usize;
+                let r = ((p.size as i64 / 8).max(2)) as usize;
                 blend(&mut px, w, h, &bm.spread(r), ox, oy, hc);
             }
             blend(&mut px, w, h, &bm, ox, oy, ink_rgb);
