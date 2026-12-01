@@ -734,6 +734,9 @@ pub struct AppState {
     pub translate_jobs: HashMap<i64, TranslateJob>,
     /// A translate button tapped once: (chapter id, time); a second tap soon after cancels or re-runs.
     pub translate_armed: Option<(i64, u64)>,
+    /// Whether each chapter has a finished translation on disk, as last read;
+    /// forgotten when a chapter is downloaded, translated or deleted.
+    pub translated_marks: std::cell::RefCell<HashMap<i64, bool>>,
     pub npu_ready: bool,
     pub npu_installing: bool,
 
@@ -854,6 +857,7 @@ impl AppState {
             translate_after: HashSet::new(),
             translate_jobs: HashMap::new(),
             translate_armed: None,
+            translated_marks: Default::default(),
             npu_ready: false,
             npu_installing: false,
             scroll_y: 0.0,
@@ -2834,6 +2838,7 @@ impl AppState {
         if self.translate_jobs.contains_key(&ch.id) {
             self.cancel_translate(ch.id);
         }
+        self.translated_marks.borrow_mut().remove(&ch.id);
         self.cmds.push(AppCmd::DeleteDownloadedChapter {
             downloaded_path: ch.downloaded_path.clone(),
         });
@@ -2940,6 +2945,7 @@ impl AppState {
             return;
         }
         let _ = db.set_chapter_downloaded(chapter_id, &local_dir);
+        self.translated_marks.borrow_mut().remove(&chapter_id);
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
         for dc in &mut self.detail_chapters {
             if dc.id == chapter_id {
@@ -4802,6 +4808,8 @@ impl AppState {
                     if let Some(target_ch) = visible.get(row).cloned() {
                         if x > self.width - 58.0 * d {
                             self.on_download_button(&target_ch, db, now_ms);
+                        } else if self.shows_translate_circle() && x > self.width - 106.0 * d {
+                            self.on_translate_button(&target_ch, db, now_ms);
                         } else {
                             let reader_chs = self.deduped_detail_chapters();
                             if let Some(actual_idx) = reader_chs.iter().position(|c| c.id == target_ch.id && c.url == target_ch.url) {
@@ -5079,7 +5087,9 @@ impl AppState {
 
         let hud = self.reader.as_ref().is_some_and(|r| r.hud_visible);
         if hud && y < top_bar_h {
-            if x < 56.0 * d {
+            if self.reader_translate_switch().is_some_and(|r| r.contains(x, y)) {
+                self.toggle_show_translated(db);
+            } else if x < 56.0 * d {
                 self.handle_back(db);
             } else if x > self.width - 110.0 * d {
                 self.reader_cycle_mode(db);

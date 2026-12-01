@@ -271,6 +271,33 @@ enum MenuIcon {
     Browse,
 }
 
+/// The translate circle on a chapter row: "TL" in a ring, its progress while
+/// translating, green once translated.
+#[allow(clippy::too_many_arguments)]
+fn draw_translate_circle(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, ch: &manga_core::model::ChapterItem, cx: f32, cy: f32, d: f32, text: Option<&str>) {
+    if let Some(&(done, total)) = st.translating.get(&ch.id) {
+        let lbl = if total > 0 { format!("{done}/{total}") } else { "...".to_string() };
+        let pill = Rect::new(cx - 22.0 * d, cy - 13.0 * d, 44.0 * d, 26.0 * d);
+        batch.rect(pill, Rgba::hex(HOLO).with_alpha(0.20), 4.0 * d);
+        batch.outline(pill, Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
+        let lw = r.measure(&lbl, 10.0 * d, 40.0 * d, Weight::Bold);
+        r.text(gl, batch, &lbl, cx - lw * 0.5, cy + 4.0 * d, 10.0 * d, 40.0 * d, Rgba::hex(HOLO), Weight::Bold);
+        return;
+    }
+    let col = match text {
+        Some("Translated") => Rgba::hex(GREEN),
+        Some(_) => Rgba::hex(HOLO),
+        None => Rgba::hex(SUB),
+    };
+    let ring = Rect::new(cx - 12.0 * d, cy - 12.0 * d, 24.0 * d, 24.0 * d);
+    if text == Some("Translated") {
+        batch.rect(ring, col.with_alpha(0.22), 12.0 * d);
+    }
+    batch.outline(ring, col, 12.0 * d, 1.6 * d);
+    let lw = r.measure("TL", 10.0 * d, 22.0 * d, Weight::Bold);
+    r.text(gl, batch, "TL", cx - lw * 0.5, cy + 3.6 * d, 10.0 * d, 22.0 * d, col, Weight::Bold);
+}
+
 fn draw_menu_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, kind: MenuIcon, col: Rgba) {
     match kind {
         MenuIcon::Download => {
@@ -1957,7 +1984,8 @@ fn draw_manga_detail(
         }
         let tc = if ch.read { Rgba::hex(DIM) } else { Rgba::hex(WHITE) };
         let nx = if ch.read { ch_x + 16.0 * d } else { ch_x + 28.0 * d };
-        let text_max_w = (st.width - nx - 64.0 * d).max(60.0);
+        let tl_circle = st.shows_translate_circle();
+        let text_max_w = (st.width - nx - if tl_circle { 112.0 } else { 64.0 } * d).max(60.0);
         r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, 14.0 * d, text_max_w, tc, Weight::Bold);
         let mut sub = String::new();
         let anime_row = st.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
@@ -1967,6 +1995,13 @@ fn draw_manga_detail(
             sub.push_str("Downloaded");
         } else if anime_row && let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
             sub.push_str(&AppState::episode_download_text(done, total).1);
+        }
+        let tl_text = if tl_circle { st.chapter_translate_text(ch) } else { None };
+        if let Some(t) = tl_text.as_deref() {
+            if !sub.is_empty() {
+                sub.push_str(" · ");
+            }
+            sub.push_str(t);
         }
         if !ch.scanlator.is_empty() {
             if !sub.is_empty() {
@@ -2019,6 +2054,9 @@ fn draw_manga_detail(
             draw_check_circle_icon(batch, btn_cx, btn_cy, d, Rgba::hex(GREEN));
         } else {
             draw_menu_icon(batch, btn_cx, btn_cy, d, MenuIcon::Download, Rgba::hex(SUB));
+        }
+        if tl_circle {
+            draw_translate_circle(gl, r, batch, st, ch, btn_cx - 48.0 * d, btn_cy, d, tl_text.as_deref());
         }
     }
 
@@ -2715,7 +2753,20 @@ fn draw_reader_screen(
             batch.rect(Rect::new(npu_left, st.top_ins + 14.0 * d, npu_w, 28.0 * d), npu_bg, 4.0 * d);
             r.text(gl, batch, npu_lbl, npu_left + 7.0 * d, ty - 1.0 * d, 12.0 * d, nw + 4.0 * d, npu_fg, Weight::Bold);
 
-            let title_max_w = (npu_left - 60.0 * d).max(40.0 * d);
+            let tl_switch = st.reader_translate_switch();
+            let title_right = tl_switch.map_or(npu_left, |s| s.x);
+            if let Some(sw) = tl_switch {
+                let on = st.settings.show_translated;
+                let (lbl, fg, bg) = if on {
+                    ("TL ON", Rgba::hex(GREEN), Rgba::hex(GREEN).with_alpha(0.26))
+                } else {
+                    ("TL OFF", Rgba::hex(SUB), Rgba::hex(0x404040).with_alpha(0.45))
+                };
+                batch.rect(sw, bg, 4.0 * d);
+                let lw = r.measure(lbl, 12.0 * d, sw.w, Weight::Bold);
+                r.text(gl, batch, lbl, sw.x + (sw.w - lw) * 0.5, ty - 1.0 * d, 12.0 * d, sw.w, fg, Weight::Bold);
+            }
+            let title_max_w = (title_right - 60.0 * d).max(40.0 * d);
             r.text(gl, batch, ch_title, 52.0 * d, ty, 15.0 * d, title_max_w, Rgba::hex(WHITE), Weight::Bold);
 
             batch.rect(Rect::new(mode_left, st.top_ins + 14.0 * d, mw + 14.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 4.0 * d);

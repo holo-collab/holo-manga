@@ -341,3 +341,83 @@ fn not_ready_says_why() {
     assert_eq!(st.active_toast().unwrap(), "Check the connection in Settings");
     assert!(st.cmds.is_empty());
 }
+
+// ---- Buttons, marks and the reader switch ----
+
+fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32, at: u64) {
+    st.on_touch(0, x, y, at, db);
+    st.on_touch(2, x, y, at + 40, db);
+}
+
+/// The middle of the first chapter row on the details page.
+fn first_row_y(st: &AppState) -> f32 {
+    let d = st.density;
+    st.header_bottom() + st.detail_ch_hdr_y.max(320.0 * d) + 48.0 * d + 30.0 * d
+}
+
+#[test]
+fn translate_circle_tap_calls_the_button() {
+    let (db, mut st, ch) = detail_state();
+    let tc = TempChapter::new("circle");
+    db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
+    st.detail_chapters = db.list_chapters(ch.manga_id).unwrap();
+    st.screen = Screen::MangaDetail;
+    let (x, y) = (st.width - 78.0 * st.density, first_row_y(&st));
+    tap(&mut st, &db, x, y, 1_000);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { chapter_id, .. } if *chapter_id == ch.id)), 1);
+    assert_eq!(st.screen, Screen::MangaDetail, "the tap did not open the chapter");
+}
+
+#[test]
+fn translate_circle_only_with_pack() {
+    let (db, mut st, _ch) = detail_state();
+    st.screen = Screen::MangaDetail;
+    // With the pack, even before the service is set up: the tap says what is missing.
+    st.on_translate_pack(vec![Script::Japanese], false);
+    st.settings.translate_kind.clear();
+    assert!(st.shows_translate_circle());
+    let (x, y) = (st.width - 78.0 * st.density, first_row_y(&st));
+    tap(&mut st, &db, x, y, 1_000);
+    assert_eq!(st.active_toast().unwrap(), "Set up a translation service in Settings");
+    assert_eq!(st.screen, Screen::MangaDetail);
+    // Without the pack there is no circle: the same tap opens the chapter.
+    st.on_translate_pack(vec![], false);
+    assert!(!st.shows_translate_circle());
+    tap(&mut st, &db, x, y, 5_000);
+    assert_eq!(st.screen, Screen::Reader);
+}
+
+#[test]
+fn chapter_rows_say_where_translation_is() {
+    let (db, mut st, mut ch) = detail_state();
+    assert_eq!(st.chapter_translate_text(&ch), None);
+    st.on_translate_button(&ch, &db, 1_000);
+    assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Waiting to translate"));
+    st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
+    assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Translating..."));
+    st.on_chapter_translate_progress(ch.id, 3, 20);
+    assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Translating 3/20"));
+    let tc = TempChapter::new("marks");
+    tc.finish();
+    ch.downloaded_path = tc.path();
+    st.on_chapter_translated(ch.id, None, 5);
+    assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Translated"));
+}
+
+#[test]
+fn reader_switch_only_for_translated_chapters() {
+    let (db, mut st, ch) = detail_state();
+    let tc = TempChapter::new("switch");
+    db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
+    let m = st.detail_manga.clone().unwrap();
+    st.open_reader(m.clone(), db.list_chapters(m.id).unwrap(), 0);
+    assert!(st.reader_translate_switch().is_none(), "no translation yet");
+    tc.finish();
+    st.on_chapter_translated(ch.id, None, 3); // forgets what it knew about the chapter
+    let r = st.reader_translate_switch().expect("switch once translated");
+    st.reader.as_mut().unwrap().hud_visible = true;
+    st.cmds.clear();
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 9_000);
+    assert!(!st.settings.show_translated);
+    assert_eq!(count(&st, |c| matches!(c, AppCmd::LoadDownloadedPages { translated: false, .. })), 1);
+}

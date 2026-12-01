@@ -418,6 +418,7 @@ impl AppState {
 
     /// The worker finished a chapter (`translated` boxes lettered), or stopped with `error`.
     pub fn on_chapter_translated(&mut self, chapter_id: i64, error: Option<String>, translated: usize) {
+        self.translated_marks.borrow_mut().remove(&chapter_id);
         let was_running = self.translating.remove(&chapter_id).is_some();
         let Some(job) = self.translate_jobs.remove(&chapter_id) else { return };
         let ok = error.is_none();
@@ -439,6 +440,45 @@ impl AppState {
         if ok && self.reader.as_ref().and_then(|r| r.chapter()).is_some_and(|c| c.id == chapter_id) {
             self.reload_open_download();
         }
+    }
+}
+
+impl AppState {
+    /// Chapter rows get a translate circle once the pack is downloaded, even
+    /// before the service is set up, so a tap can say what is missing.
+    pub fn shows_translate_circle(&self) -> bool {
+        !self.translate_pack.is_empty() && self.detail_manga.as_ref().is_some_and(|m| m.kind != 1)
+    }
+
+    /// `chapter_is_translated`, remembered so drawing a list doesn't read the disk every frame.
+    pub fn translated_mark(&self, ch: &ChapterItem) -> bool {
+        if ch.downloaded_path.is_empty() {
+            return false;
+        }
+        *self.translated_marks.borrow_mut().entry(ch.id).or_insert_with(|| self.chapter_is_translated(ch))
+    }
+
+    /// The chapter row's word on translation, if any.
+    pub fn chapter_translate_text(&self, ch: &ChapterItem) -> Option<String> {
+        if let Some(&(done, total)) = self.translating.get(&ch.id) {
+            return Some(if total > 0 { format!("Translating {done}/{total}") } else { "Translating...".into() });
+        }
+        if self.translate_after.contains(&ch.id) {
+            return Some("Waiting to translate".into());
+        }
+        self.translated_mark(ch).then(|| "Translated".into())
+    }
+
+    /// The reader's "translated pages" switch in its top bar: only for a
+    /// chapter read from its download that has a translation.
+    pub fn reader_translate_switch(&self) -> Option<Rect> {
+        let r = self.reader.as_ref()?;
+        let ch = r.chapter()?;
+        if !self.read_from_download(ch.id, &ch.downloaded_path) || !self.translated_mark(ch) {
+            return None;
+        }
+        let d = self.density;
+        Some(Rect::new(self.width - 256.0 * d, self.top_ins + 14.0 * d, 54.0 * d, 28.0 * d))
     }
 }
 
