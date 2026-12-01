@@ -147,6 +147,7 @@ pub enum Screen {
     MigrateSearch,
     Settings,
     SettingsSub(SettingsSection),
+    Player,
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +214,16 @@ pub enum AppCmd {
     },
     /// Opens an extension's own settings page (quality, language and so on).
     OpenSourceSettings { source_id: i64 },
+    /// Asks an anime extension for an episode's servers and videos.
+    FetchVideos { source_id: i64, episode_url: String },
+    /// Loads the videos of a server the extension lists lazily.
+    LoadHoster { token: String },
+    /// Makes a listed video playable (its final address and headers).
+    ResolveVideo { token: String },
+    /// Starts Android's player on an address with the extension's request headers.
+    PlayVideo { url: String, headers: Vec<(String, String)>, resume_ms: i64, title: String },
+    /// Stops playback and releases the player.
+    StopPlayer,
     InstallExtension {
         apk_url: String,
         pkg_name: String,
@@ -569,6 +580,7 @@ pub struct AppState {
 
     // Active Reader state
     pub reader: Option<ReaderState>,
+    pub player: Option<crate::player::PlayerState>,
 
     // Cover fetch dedupe & chapter downloads
     /// Covers asked for and not answered yet.
@@ -696,6 +708,7 @@ impl AppState {
             detail_loading: false,
             detail_error: None,
             reader: None,
+            player: None,
             requested_covers: HashSet::new(),
             cover_failures: HashMap::new(),
             clock_ms: 0,
@@ -2288,9 +2301,85 @@ impl AppState {
         }
     }
 
+    /// Opens the player on an anime episode and asks the extension for its servers.
+    pub fn open_player(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
+        let Some(ep) = episodes.get(idx) else { return };
+        let url = ep.url.clone();
+        let source_id = manga.source_id;
+        let back = if self.screen == Screen::Player {
+            self.player.as_ref().map(|p| p.return_to.clone()).unwrap_or(Screen::MangaDetail)
+        } else {
+            self.screen.clone()
+        };
+        if self.player.is_some() {
+            self.cmds.push(AppCmd::StopPlayer);
+        }
+        self.player = Some(crate::player::PlayerState::new(manga, episodes, idx, back));
+        self.screen = Screen::Player;
+        self.cmds.push(AppCmd::FetchVideos { source_id, episode_url: url });
+    }
+
+    /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
+    pub fn on_videos_loaded(&mut self, json: &str, err: &str) {
+        let quality = self.settings.player_quality.clone();
+        let Some(p) = self.player.as_mut() else { return };
+        p.servers = crate::player::parse_servers(json);
+        p.loading = false;
+        if !err.is_empty() {
+            p.error = Some(err.to_string());
+            return;
+        }
+        match crate::player::pick_video(&p.servers, &quality) {
+            Some((s, v)) => {
+                p.error = None;
+                p.loading = true;
+                p.current = Some((s, v));
+                let token = p.servers[s].videos[v].token.clone();
+                self.cmds.push(AppCmd::ResolveVideo { token });
+            }
+            None => p.error = Some("This episode has no videos".into()),
+        }
+    }
+
+    /// Kotlin's answer to `ResolveVideo`: start playing it.
+    pub fn on_video_resolved(&mut self, json: &str, err: &str) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.loading = false;
+        if !err.is_empty() {
+            p.error = Some(err.to_string());
+            p.buffering = false;
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+        let video = crate::player::parse_video(&v);
+        if video.url.is_empty() {
+            p.error = Some("The server gave no video address".into());
+            return;
+        }
+        let pos = p.servers.iter().enumerate().find_map(|(si, s)| {
+            s.videos.iter().position(|x| x.token == video.token).map(|vi| (si, vi))
+        });
+        if let Some((si, vi)) = pos {
+            p.servers[si].videos[vi] = video.clone();
+            p.current = Some((si, vi));
+        }
+        p.error = None;
+        p.buffering = true;
+        let title = format!("{} · {}", p.manga.title, p.episode().name);
+        self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title });
+    }
+
+    /// Leaves the player and stops playback.
+    pub fn close_player(&mut self) {
+        if let Some(p) = self.player.take() {
+            self.screen = p.return_to;
+        }
+        self.cmds.push(AppCmd::StopPlayer);
+    }
+
     pub fn open_reader(&mut self, manga: MangaItem, chapters: Vec<ChapterItem>, chapter_idx: usize) {
         if manga.kind == 1 {
-            self.toast("Player arrives in the next update");
+            self.open_player(manga, chapters, chapter_idx);
             return;
         }
         let Some(ch) = chapters.get(chapter_idx) else { return };
@@ -2761,6 +2850,10 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        if self.screen == Screen::Player {
+            self.close_player();
+            return;
+        }
         if self.search_active {
             self.close_inline_search();
             return;
@@ -4242,7 +4335,7 @@ impl AppState {
             Screen::Extensions => {
                 self.handle_repos_tap(x, y, db);
             }
-            Screen::Reader => {}
+            Screen::Reader | Screen::Player => {}
         }
     }
 
@@ -5199,3 +5292,6 @@ mod fix_tests;
 #[cfg(test)]
 #[path = "anime_tests.rs"]
 mod anime_tests;
+#[cfg(test)]
+#[path = "player_tests.rs"]
+mod player_tests;

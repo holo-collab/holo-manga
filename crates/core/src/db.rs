@@ -588,9 +588,19 @@ impl MangaDb {
         Ok(inserted)
     }
 
+    /// Saves where an episode's playback stopped and how long it is.
+    pub fn set_episode_position(&self, chapter_id: i64, position_ms: i64, duration_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE chapters SET position_ms = ?2, duration_ms = CASE WHEN ?3 > 0 THEN ?3 ELSE duration_ms END WHERE id = ?1",
+            params![chapter_id, position_ms.max(0), duration_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn list_chapters(&self, manga_id: i64) -> rusqlite::Result<Vec<ChapterItem>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, manga_id, url, name, scanlator, chapter_number, date_upload, read, last_page_read, total_pages, downloaded_path
+            "SELECT id, manga_id, url, name, scanlator, chapter_number, date_upload, read, last_page_read, total_pages, downloaded_path,
+                    position_ms, duration_ms
              FROM chapters WHERE manga_id = ?1 ORDER BY source_order ASC",
         )?;
         let rows = stmt.query_map(params![manga_id], |r| {
@@ -606,6 +616,8 @@ impl MangaDb {
                 last_page_read: r.get(8)?,
                 total_pages: r.get(9)?,
                 downloaded_path: r.get(10)?,
+                position_ms: r.get(11)?,
+                duration_ms: r.get(12)?,
             })
         })?;
         let mut out = Vec::new();
@@ -854,6 +866,10 @@ impl MangaDb {
                         "update_skip_completed" => s.update_skip_completed = row.1 == "1",
                         "update_skip_not_started" => s.update_skip_not_started = row.1 == "1",
                         "update_skip_unread" => s.update_skip_unread = row.1 == "1",
+                        "player_quality" => s.player_quality = row.1.clone(),
+                        "player_skip_s" => s.player_skip_s = row.1.parse().unwrap_or(10).clamp(1, 120),
+                        "player_watched_pct" => s.player_watched_pct = row.1.parse().unwrap_or(90).clamp(50, 100),
+                        "player_subs_on" => s.player_subs_on = row.1 == "1",
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
                         "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
                         _ => {}
@@ -885,6 +901,10 @@ impl MangaDb {
             ("update_skip_completed", if s.update_skip_completed { "1" } else { "0" }.to_string()),
             ("update_skip_not_started", if s.update_skip_not_started { "1" } else { "0" }.to_string()),
             ("update_skip_unread", if s.update_skip_unread { "1" } else { "0" }.to_string()),
+            ("player_quality", s.player_quality.clone()),
+            ("player_skip_s", s.player_skip_s.to_string()),
+            ("player_watched_pct", s.player_watched_pct.to_string()),
+            ("player_subs_on", if s.player_subs_on { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
         ] {

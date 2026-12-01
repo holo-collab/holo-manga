@@ -146,7 +146,8 @@ fn anime_detail_lists_episodes_with_episode_wording() {
     st.cmds.clear();
     st.open_reader(a.clone(), chs, 0);
     assert!(st.reader.is_none(), "anime episodes do not open the manga reader");
-    assert_eq!(st.toast_msg, "Player arrives in the next update");
+    assert_eq!(st.screen, Screen::Player);
+    st.close_player();
 
     let m = add_title(&db, 5, "/manga", 0);
     st.open_manga_detail(m, &db);

@@ -177,6 +177,11 @@ pub struct ChapterItem {
     pub total_pages: i32,
     #[serde(default)]
     pub downloaded_path: String,
+    /// Anime: where playback stopped and the episode's length, in milliseconds.
+    #[serde(default)]
+    pub position_ms: i64,
+    #[serde(default)]
+    pub duration_ms: i64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -399,6 +404,14 @@ pub struct AppSettings {
     pub npu_model_realesrgan: bool,
     /// The Manga / Anime switch in the main screens.
     pub media_kind: MediaKind,
+    /// Player: preferred quality ("" = the extension's choice / highest), e.g. "720p".
+    pub player_quality: String,
+    /// Player: seconds a double-tap skips.
+    pub player_skip_s: i32,
+    /// Player: an episode counts as watched past this percentage.
+    pub player_watched_pct: i32,
+    /// Player: show subtitles when the video has them.
+    pub player_subs_on: bool,
 }
 
 impl Default for AppSettings {
@@ -423,6 +436,10 @@ impl Default for AppSettings {
             update_skip_not_started: false,
             update_skip_unread: false,
             media_kind: MediaKind::Manga,
+            player_quality: String::new(),
+            player_skip_s: 10,
+            player_watched_pct: 90,
+            player_subs_on: true,
             npu_upscale: false,
             npu_model_realesrgan: true,
         }
