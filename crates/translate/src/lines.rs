@@ -72,20 +72,37 @@ fn otsu(hist: &[u32; 256], n: u32) -> u8 {
     at
 }
 
-/// Stretches along one direction where the ink is at least a fifth of its
-/// peak; stretches closer than `min_gap` are joined. A thin bridge of ink
-/// between two close columns counts as space.
+/// Stretches along one direction that hold a line. The block is first split
+/// wherever there is no ink at all; inside each piece, rows with under a
+/// fifth of that piece's busiest row count as space, which splits two close
+/// columns joined by a thin bridge of ink. Judging each piece on its own
+/// keeps a short line next to long ones; a piece whose busiest row is under a
+/// fifth of the whole block's is a faint scrap, not a line. Stretches closer
+/// than `min_gap` are joined.
 fn runs(profile: &[u32], min_gap: usize) -> Vec<(usize, usize)> {
-    let peak = profile.iter().copied().max().unwrap_or(0) as f64;
+    let bar = 0.2 * profile.iter().copied().max().unwrap_or(0) as f64;
+    let mut out = Vec::new();
+    for (a, z) in stretches(profile, |v| v > 0, min_gap) {
+        let piece = &profile[a..z];
+        let peak = piece.iter().copied().max().unwrap_or(0) as f64;
+        if peak <= bar {
+            continue;
+        }
+        out.extend(stretches(piece, |v| v as f64 > 0.2 * peak, min_gap).into_iter().map(|(i, j)| (a + i, a + j)));
+    }
+    out
+}
+
+fn stretches(profile: &[u32], on: impl Fn(u32) -> bool, min_gap: usize) -> Vec<(usize, usize)> {
     let mut r: Vec<(usize, usize)> = Vec::new();
     let mut i = 0;
     while i < profile.len() {
-        if profile[i] as f64 <= 0.2 * peak {
+        if !on(profile[i]) {
             i += 1;
             continue;
         }
         let mut j = i;
-        while j < profile.len() && profile[j] as f64 > 0.2 * peak {
+        while j < profile.len() && on(profile[j]) {
             j += 1;
         }
         match r.last_mut() {

@@ -71,3 +71,13 @@ fn ruby_is_dropped() {
     assert_eq!(l.boxes.len(), 2, "{:?}", l.boxes);
     assert!(l.boxes[0][0] >= 140, "right-hand column first: {:?}", l.boxes);
 }
+
+#[cfg(feature = "onnx")]
+#[test]
+fn short_line_beside_long_ones_is_kept() {
+    // "그게" over three much longer lines.
+    let Some(l) = cut_golden("ko/8034447a/p01.jpg", [1021, 194, 1234, 418], Script::Korean) else { return };
+    assert!(!l.vertical);
+    assert_eq!(l.boxes.len(), 4, "{:?}", l.boxes);
+    assert!(l.boxes[0][1] < 230, "first line starts near the top: {:?}", l.boxes);
+}
