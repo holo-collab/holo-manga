@@ -44,11 +44,10 @@ Six pages each from one Japanese, one Korean and one Chinese chapter, translated
 ![Chinese page](.github/readme/translate-zh.jpg)
 
 - Both are readable and follow the story. On plain dialogue they are close to each other and to the published English.
-- The cloud model got names and odd words right where the local one guessed: "Joyo? Joyo? No!!" (local: "Where'd you go?! Hey!! Stop it!!"), "kopi luwak" (local: "Coppelact"), "Here, your lunch." (local: "Lunchtime!").
-- It also caught tone better. 无所谓个头啊 became "What do you mean, it doesn't matter?" (published: "The hell it is."; local: "Like you didn't care at all!").
-- The local model was right once where the cloud one slipped: 退前の最後の日 is "my last day before retirement" (published: "the last day before I retire from duty"); the cloud model wrote "before we leave".
-- Given text the phone misread, the cloud model left it alone and the local model guessed.
-- Both inherit the phone's reading mistakes, since they are sent the same words: the name 早苗 (Sanae) was read as 叶曲, and both wrote "Yequ". Lettering drawn into the artwork (그렇 겠죠, "Yeah, I know.") is not picked up at all.
+- The cloud model kept names and odd words right where the local one guessed: "Joyo? Joyo? No!!" (local: "Jojo"), "Sera" (local: "Sela"), "kopi luwak" (local: "Co-pil-ac"), "Oh, it's Touya." (local: "It's Fuyuya...?").
+- It also caught sounds better: a giggle came out as "Heh heh heh." (published: "Tee-hee."; local: "B-b-but it w-was—").
+- Given a scrap of loose text, the cloud model tended to leave it alone and the local model to translate it, sometimes well: "Don't fail and get held back!" (published: "Don't you dare get me held back a year.").
+- Both are only as good as what the phone reads, since they are sent the same words. Two-line captions set close together (どこに行っても / コーヒーの匂いがする！, "No matter where I go, I smell coffee!") and short names written down the page (早苗, Sanae) now read correctly. Lettering drawn into the artwork (그렇 겠죠, "Yeah, I know.") is still not picked up, and white captions on a dark background can still be misread.
 
 ### Anime4K in the player
 A 360p stream on a 1080p screen, paused on the same shot, without and with Anime4K.
