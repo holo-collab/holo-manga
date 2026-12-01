@@ -266,8 +266,18 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int): Triple<String, Boolean, String> {
-        animeSources[sourceId]?.let { return fetchAnimeFeed(sourceId, it, feedKind, query, page) }
+    /** The source's filters as a list for the app ("[]" when it has none). */
+    fun sourceFilters(sourceId: Long): String = try {
+        animeSources[sourceId]?.let { return SourceFilters.animeToJson(it.source.getFilterList()) }
+        val cat = resolveSource(sourceId)?.source as? CatalogueSource ?: return "[]"
+        SourceFilters.toJson(cat.getFilterList())
+    } catch (t: Throwable) {
+        Log.e(TAG, "sourceFilters($sourceId) failed", t)
+        "[]"
+    }
+
+    fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int, filtersJson: String = ""): Triple<String, Boolean, String> {
+        animeSources[sourceId]?.let { return fetchAnimeFeed(sourceId, it, feedKind, query, page, filtersJson) }
         val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "Source not found")
         val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
         return try {
@@ -275,7 +285,11 @@ class ExtensionHost(private val context: Context) {
                 when (feedKind) {
                     0 -> cat.getPopularManga(page)
                     1 -> cat.getLatestUpdates(page)
-                    else -> cat.getSearchManga(page, query, cat.getFilterList())
+                    else -> {
+                        val filters = cat.getFilterList()
+                        if (filtersJson.isNotEmpty()) SourceFilters.apply(filters, filtersJson)
+                        cat.getSearchManga(page, query, filters)
+                    }
                 }
             }
             val arr = JSONArray()
@@ -330,13 +344,17 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    private fun fetchAnimeFeed(sourceId: Long, la: LoadedAnime, feedKind: Int, query: String, page: Int): Triple<String, Boolean, String> {
+    private fun fetchAnimeFeed(sourceId: Long, la: LoadedAnime, feedKind: Int, query: String, page: Int, filtersJson: String): Triple<String, Boolean, String> {
         return try {
             val ap = kotlinx.coroutines.runBlocking {
                 when (feedKind) {
                     0 -> la.source.getPopularAnime(page)
                     1 -> la.source.getLatestUpdates(page)
-                    else -> la.source.getSearchAnime(page, query, la.source.getFilterList())
+                    else -> {
+                        val filters = la.source.getFilterList()
+                        if (filtersJson.isNotEmpty()) SourceFilters.animeApply(filters, filtersJson)
+                        la.source.getSearchAnime(page, query, filters)
+                    }
                 }
             }
             val arr = JSONArray()

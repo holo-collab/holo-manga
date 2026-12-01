@@ -542,11 +542,15 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onFetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int) {
+    fun onFetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int, filters: String) {
         searchPool.execute {
-            val (json, hasNext, err) = extHost.fetchSourceFeed(sourceId, feedKind, query, page)
+            val (json, hasNext, err) = extHost.fetchSourceFeed(sourceId, feedKind, query, page, filters)
             nativeSourceFeedLoaded(sourceId, page, json, hasNext, err)
         }
+    }
+
+    fun onFetchSourceFilters(sourceId: Long) {
+        searchPool.execute { nativeSourceFiltersLoaded(sourceId, extHost.sourceFilters(sourceId)) }
     }
 
     fun onFetchMangaDetails(sourceId: Long, mangaUrl: String) {
@@ -1746,6 +1750,7 @@ class MainActivity : Activity() {
     private external fun nativeBack()
     private external fun nativeSourcesLoaded(json: String)
     private external fun nativeSourceFeedLoaded(sourceId: Long, page: Int, itemsJson: String, hasNext: Boolean, error: String)
+    private external fun nativeSourceFiltersLoaded(sourceId: Long, json: String)
     private external fun nativeExtensionInstalled(pkg: String, ok: Boolean, msg: String)
     private external fun nativeGlobalSearchLoaded(sourceId: Long, query: String, itemsJson: String, error: String)
     private external fun nativeMangaDetailsLoaded(mangaJson: String, error: String)

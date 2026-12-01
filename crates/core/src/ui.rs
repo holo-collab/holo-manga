@@ -158,6 +158,8 @@ pub enum Screen {
     Player,
     /// Why titles failed in the last library update.
     UpdateErrors,
+    /// A source's filters (genres, status, order...).
+    SourceFilters,
 }
 
 #[derive(Clone, Debug)]
@@ -168,6 +170,12 @@ pub enum AppCmd {
         feed: BrowseFeed,
         query: String,
         page: i32,
+        /// The source's filters with their states, as JSON; empty for none.
+        filters: String,
+    },
+    /// Ask a source for its filter list.
+    FetchSourceFilters {
+        source_id: i64,
     },
     FetchGlobalSearch {
         source_id: i64,
@@ -385,6 +393,7 @@ pub const PROMPT_ADD_CATEGORY: i32 = 2;
 pub const PROMPT_TRANSLATE_ADDRESS: i32 = 3;
 pub const PROMPT_TRANSLATE_KEY: i32 = 4;
 pub const PROMPT_TRANSLATE_MODEL: i32 = 5;
+pub const PROMPT_FILTER_TEXT: i32 = 6;
 
 /// A key or password: shown as `***` when printed, so it never reaches a log.
 #[derive(Clone, PartialEq, Eq)]
@@ -398,6 +407,9 @@ impl std::fmt::Debug for Secret {
 
 #[path = "ui_update_errors.rs"]
 mod ui_update_errors;
+#[path = "ui_filters.rs"]
+mod ui_filters;
+pub use ui_filters::{FilterRow, SourceFilter};
 #[path = "ui_search_page.rs"]
 mod ui_search_page;
 pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_H as SEARCH_COVER_H};
@@ -658,6 +670,19 @@ pub struct AppState {
     /// Where the newest page of results starts in `browse_items`. Once it is
     /// on screen the page after it is fetched, so one page is always ready.
     pub browse_last_page_start: usize,
+    /// The active source's filters as the person has set them.
+    pub browse_filters: Vec<SourceFilter>,
+    /// The same list as the source first gave it (for "Reset").
+    pub browse_filters_default: Vec<SourceFilter>,
+    /// Which source `browse_filters` belongs to.
+    pub browse_filters_source: i64,
+    /// "Filter" was pressed: searches use the filters.
+    pub browse_filters_applied: bool,
+    pub filters_loading: bool,
+    /// Choice lists and groups opened on the filter page.
+    pub filters_open: HashSet<usize>,
+    /// The text filter a typed value is for.
+    pub filter_prompt: Option<(usize, Option<usize>)>,
     pub browse_loading: bool,
     pub browse_items: Vec<MangaItem>,
     pub browse_error: Option<String>,
@@ -832,6 +857,13 @@ impl AppState {
             browse_page: 1,
             browse_has_next: false,
             browse_last_page_start: 0,
+            browse_filters: Vec::new(),
+            browse_filters_default: Vec::new(),
+            browse_filters_source: 0,
+            browse_filters_applied: false,
+            filters_loading: false,
+            filters_open: HashSet::new(),
+            filter_prompt: None,
             browse_loading: false,
             browse_items: Vec::new(),
             browse_error: None,
@@ -2185,12 +2217,18 @@ impl AppState {
         self.browse_items.clear();
         self.browse_error = None;
         self.browse_loading = true;
+        if self.browse_filters_source != sid {
+            self.browse_filters.clear();
+            self.browse_filters_default.clear();
+        }
+        self.browse_filters_applied = false;
         self.push_screen(Screen::SourceBrowse);
         self.cmds.push(AppCmd::FetchSourceFeed {
             source_id: sid,
             feed,
             query: String::new(),
             page: 1,
+            filters: String::new(),
         });
     }
 
@@ -2214,7 +2252,11 @@ impl AppState {
         self.browse_error = None;
         self.browse_loading = true;
         self.scroll_y = 0.0;
-        self.cmds.push(AppCmd::FetchSourceFeed { source_id: sid, feed, query, page: 1 });
+        if feed != BrowseFeed::Search {
+            self.browse_filters_applied = false;
+        }
+        let filters = self.filters_for(feed);
+        self.cmds.push(AppCmd::FetchSourceFeed { source_id: sid, feed, query, page: 1, filters });
     }
 
     pub fn load_more_browse(&mut self) {
@@ -2224,11 +2266,13 @@ impl AppState {
         let Some(src) = self.active_source.as_ref() else { return };
         self.browse_loading = true;
         self.browse_page += 1;
+        let filters = self.filters_for(self.browse_feed);
         self.cmds.push(AppCmd::FetchSourceFeed {
             source_id: src.id,
             feed: self.browse_feed,
             query: self.browse_query.clone(),
             page: self.browse_page,
+            filters,
         });
     }
 
@@ -4694,8 +4738,7 @@ impl AppState {
                             self.toast("Source does not support Latest");
                         }
                     } else {
-                        let cur = self.browse_query.clone();
-                        self.open_inline_search(cur, "Search source...");
+                        self.open_source_filters();
                     }
                     return;
                 }
@@ -4897,6 +4940,7 @@ impl AppState {
                 self.handle_repos_tap(x, y, db);
             }
             Screen::UpdateErrors => self.handle_update_errors_tap(y, db),
+            Screen::SourceFilters => self.handle_filters_tap(x, y),
             Screen::Reader | Screen::Player => {}
         }
     }
@@ -5380,6 +5424,10 @@ impl AppState {
     }
 
     pub fn on_prompt_result(&mut self, kind: i32, text: String, db: &MangaDb) {
+        if kind == PROMPT_FILTER_TEXT {
+            self.on_filter_text(text);
+            return;
+        }
         let trimmed = text.trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -5903,3 +5951,6 @@ mod update_errors_tests;
 #[cfg(test)]
 #[path = "ext_install_tests.rs"]
 mod ext_install_tests;
+#[cfg(test)]
+#[path = "filters_tests.rs"]
+mod filters_tests;

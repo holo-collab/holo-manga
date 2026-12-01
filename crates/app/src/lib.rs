@@ -113,6 +113,10 @@ enum Msg {
     PromptResult { kind: i32, text: String },
     InlineSearchChanged(String),
     InlineSearchSubmit(String),
+    SourceFiltersLoaded {
+        source_id: i64,
+        json: String,
+    },
     ExtensionInstalled {
         pkg: String,
         ok: bool,
@@ -712,6 +716,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_inline_search_submit(text);
                     dirty = true;
                 }
+                Msg::SourceFiltersLoaded { source_id, json } => {
+                    state.on_source_filters_loaded(source_id, &json);
+                    dirty = true;
+                }
                 Msg::ExtensionInstalled { pkg, ok, msg } => {
                     state.on_extension_installed(&pkg, ok, &msg);
                     dirty = true;
@@ -1296,19 +1304,23 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetVolume { frac } => {
                 env.call_method(obj, jni_str!("onSetVolume"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;
             }
-            AppCmd::FetchSourceFeed { source_id, feed, query, page } => {
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => {
                 let kind = match feed {
                     BrowseFeed::Popular => 0,
                     BrowseFeed::Latest => 1,
                     BrowseFeed::Search => 2,
                 };
                 let jq = env.new_string(&query)?;
+                let jf = env.new_string(&filters)?;
                 env.call_method(
                     obj,
                     jni_str!("onFetchSourceFeed"),
-                    jni_sig!("(JILjava/lang/String;I)V"),
-                    &[JValue::Long(source_id), JValue::Int(kind), JValue::Object(&jq), JValue::Int(page)],
+                    jni_sig!("(JILjava/lang/String;ILjava/lang/String;)V"),
+                    &[JValue::Long(source_id), JValue::Int(kind), JValue::Object(&jq), JValue::Int(page), JValue::Object(&jf)],
                 )?;
+            }
+            AppCmd::FetchSourceFilters { source_id } => {
+                env.call_method(obj, jni_str!("onFetchSourceFilters"), jni_sig!("(J)V"), &[JValue::Long(source_id)])?;
             }
             AppCmd::FetchGlobalSearch { source_id, query } => {
                 let jq = env.new_string(&query)?;
@@ -2027,6 +2039,19 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInlineSearchS
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::InlineSearchSubmit(jstr(env, &text)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSourceFiltersLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    source_id: jlong,
+    json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::SourceFiltersLoaded { source_id, json: jstr(env, &json) });
         Ok(())
     });
 }

@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{
+use manga_core::ui::{FilterRow, SourceFilter, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -102,6 +102,11 @@ pub fn draw_app(
                 Rgba::hex(HOLO),
                 Rgba::hex(BAR),
             );
+        }
+        Screen::SourceFilters => {
+            draw_source_filters(gl, r, batch, st);
+            let title = st.active_source.as_ref().map(|s| format!("Filters · {}", s.name)).unwrap_or_else(|| "Filters".into());
+            draw_sub_header(gl, r, batch, st, &title, &[]);
         }
         Screen::UpdateErrors => {
             draw_update_errors(gl, r, batch, st);
@@ -1719,20 +1724,191 @@ fn draw_source_browse(
     batch.rect(Rect::new(0.0, hb, st.width, bar_h), Rgba::hex(BAR), 0.0);
     batch.rect(Rect::new(0.0, hb + bar_h - d, st.width, d), Rgba::hex(DIV), 0.0);
     let third = st.width / 3.0;
-    let tabs = [
-        (BrowseFeed::Popular, "POPULAR"),
-        (BrowseFeed::Latest, "LATEST"),
-        (BrowseFeed::Search, if st.browse_query.is_empty() { "SEARCH" } else { &st.browse_query }),
-    ];
+    let filtering = st.browse_feed == BrowseFeed::Search && st.filters_changed();
+    let tabs = [(BrowseFeed::Popular, "POPULAR"), (BrowseFeed::Latest, "LATEST"), (BrowseFeed::Search, "FILTER")];
     for (i, (feed, label)) in tabs.iter().enumerate() {
         let x0 = i as f32 * third;
-        let act = st.browse_feed == *feed;
+        let act = if *feed == BrowseFeed::Search { filtering } else { st.browse_feed == *feed };
+        if *feed == BrowseFeed::Search {
+            let lw = r.measure(label, 12.0 * d, third - 12.0 * d, Weight::Bold);
+            let icol = if act { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
+            draw_filter_icon(batch, x0 + (third - lw) * 0.5 - 14.0 * d, hb + 22.0 * d, d * 0.8, icol);
+        }
         if act {
             batch.rect(Rect::new(x0 + 8.0 * d, hb + bar_h - 3.0 * d, third - 16.0 * d, 3.0 * d), Rgba::hex(HOLO), 0.0);
         }
         let col = if act { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
         let lw = r.measure(label, 12.0 * d, third - 12.0 * d, Weight::Bold);
         r.text(gl, batch, label, x0 + (third - lw).max(6.0 * d) * 0.5, hb + 27.0 * d, 12.0 * d, third - 12.0 * d, col, Weight::Bold);
+    }
+}
+
+/// A tick box: empty, ticked, or (for a genre left out) crossed in red.
+fn draw_filter_box(batch: &mut Batch, x: f32, cy: f32, d: f32, state: i32) {
+    let b = Rect::new(x, cy - 9.0 * d, 18.0 * d, 18.0 * d);
+    match state {
+        1 => {
+            batch.rect(b, Rgba::hex(HOLO), 3.0 * d);
+            batch.stroke(x + 4.0 * d, cy, x + 7.5 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
+            batch.stroke(x + 7.5 * d, cy + 4.0 * d, x + 14.0 * d, cy - 4.5 * d, 2.2 * d, Rgba::hex(BAR));
+        }
+        2 => {
+            batch.rect(b, Rgba::hex(0xE57373), 3.0 * d);
+            batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
+            batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
+        }
+        _ => batch.outline(b, Rgba::hex(SUB), 3.0 * d, 1.8 * d),
+    }
+}
+
+/// One filter's line: its name, and its tick box or value.
+fn draw_filter_line(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, f: &SourceFilter, x: f32, y: f32, h: f32, open: bool) {
+    let d = st.density;
+    let cy = y + h * 0.5;
+    let base = cy + 5.0 * d;
+    let w = st.width - x - 16.0 * d;
+    match f {
+        SourceFilter::Header { name } => {
+            r.text(gl, batch, name, x, base, 12.0 * d, w, Rgba::hex(HOLO), Weight::Bold);
+        }
+        SourceFilter::Separator { .. } => {
+            batch.rect(Rect::new(x, cy, w, d), Rgba::hex(DIV), 0.0);
+        }
+        SourceFilter::Checkbox { name, state } => {
+            draw_filter_box(batch, x, cy, d, *state as i32);
+            r.text(gl, batch, name, x + 32.0 * d, base, 14.5 * d, w - 32.0 * d, Rgba::hex(WHITE), Weight::Regular);
+        }
+        SourceFilter::Tristate { name, state } => {
+            draw_filter_box(batch, x, cy, d, *state);
+            r.text(gl, batch, name, x + 32.0 * d, base, 14.5 * d, w - 32.0 * d, Rgba::hex(WHITE), Weight::Regular);
+        }
+        SourceFilter::Text { name, state } => {
+            r.text(gl, batch, name, x, base, 14.5 * d, w * 0.45, Rgba::hex(WHITE), Weight::Regular);
+            let (v, col) = if state.is_empty() { ("Tap to type", DIM) } else { (state.as_str(), HOLO) };
+            let vw = r.measure(v, 13.5 * d, w * 0.5, Weight::Regular);
+            r.text(gl, batch, v, x + w - vw, base, 13.5 * d, w * 0.5, Rgba::hex(col), Weight::Regular);
+        }
+        SourceFilter::Select { name, values, state } => {
+            r.text(gl, batch, name, x, base, 14.5 * d, w * 0.45, Rgba::hex(WHITE), Weight::Regular);
+            let v = values.get(*state).map(String::as_str).unwrap_or("");
+            let vw = r.measure(v, 13.5 * d, w * 0.5 - 22.0 * d, Weight::Bold);
+            r.text(gl, batch, v, x + w - 22.0 * d - vw, base, 13.5 * d, w * 0.5 - 22.0 * d, Rgba::hex(HOLO), Weight::Bold);
+            draw_open_chevron(batch, x + w - 8.0 * d, cy, d, open);
+        }
+        SourceFilter::Sort { name, .. } => {
+            r.text(gl, batch, name, x, base, 12.0 * d, w, Rgba::hex(HOLO), Weight::Bold);
+        }
+        SourceFilter::Group { name, filters } => {
+            r.text(gl, batch, name, x, base, 14.5 * d, w * 0.6, Rgba::hex(WHITE), Weight::Bold);
+            let on = filters
+                .iter()
+                .filter(|c| matches!(c, SourceFilter::Checkbox { state: true, .. } | SourceFilter::Tristate { state: 1 | 2, .. }))
+                .count();
+            if on > 0 {
+                let t = format!("{on} on");
+                let tw = r.measure(&t, 12.5 * d, 80.0 * d, Weight::Bold);
+                r.text(gl, batch, &t, x + w - 26.0 * d - tw, base, 12.5 * d, 80.0 * d, Rgba::hex(HOLO), Weight::Bold);
+            }
+            draw_open_chevron(batch, x + w - 8.0 * d, cy, d, open);
+        }
+    }
+}
+
+/// A small "v" (closed) or "^" (open).
+fn draw_open_chevron(batch: &mut Batch, cx: f32, cy: f32, d: f32, open: bool) {
+    let s = if open { -1.0 } else { 1.0 };
+    let col = Rgba::hex(SUB);
+    batch.stroke(cx - 5.5 * d, cy - 2.5 * d * s, cx, cy + 3.0 * d * s, 2.0 * d, col);
+    batch.stroke(cx, cy + 3.0 * d * s, cx + 5.5 * d, cy - 2.5 * d * s, 2.0 * d, col);
+}
+
+fn draw_source_filters(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let bar_top = st.filters_bar_top();
+    let view_h = (bar_top - hb).max(1.0);
+    let top = hb - st.scroll_y;
+    let filters = st.browse_filters.clone();
+    let rows = st.filter_rows();
+    let mut bottom = 0.0f32;
+    for (ry, rh, row) in rows {
+        bottom = ry + rh;
+        let y = top + ry;
+        if y + rh < hb || y > bar_top {
+            continue;
+        }
+        match row {
+            FilterRow::Item(i) => {
+                if let Some(f) = filters.get(i) {
+                    draw_filter_line(gl, r, batch, st, f, 16.0 * d, y, rh, st.filters_open.contains(&i));
+                }
+            }
+            FilterRow::Group(i) => {
+                if let Some(f) = filters.get(i) {
+                    draw_filter_line(gl, r, batch, st, f, 16.0 * d, y, rh, st.filters_open.contains(&i));
+                }
+            }
+            FilterRow::Child(i, j) => {
+                if let Some(SourceFilter::Group { filters: kids, .. }) = filters.get(i) {
+                    if let Some(f) = kids.get(j) {
+                        draw_filter_line(gl, r, batch, st, f, 36.0 * d, y, rh, false);
+                    }
+                }
+            }
+            FilterRow::Choice(i, k) => {
+                let cy = y + rh * 0.5;
+                let x = 36.0 * d;
+                match filters.get(i) {
+                    Some(SourceFilter::Select { values, state, .. }) => {
+                        let on = *state == k;
+                        if on {
+                            batch.circle(x + 8.0 * d, cy, 8.0 * d, Rgba::hex(HOLO));
+                            batch.circle(x + 8.0 * d, cy, 3.5 * d, Rgba::hex(BAR));
+                        } else {
+                            batch.outline(Rect::new(x, cy - 8.0 * d, 16.0 * d, 16.0 * d), Rgba::hex(SUB), 8.0 * d, 1.8 * d);
+                        }
+                        let v = values.get(k).map(String::as_str).unwrap_or("");
+                        let col = if on { HOLO } else { WHITE };
+                        r.text(gl, batch, v, x + 28.0 * d, cy + 5.0 * d, 14.0 * d, st.width - x - 44.0 * d, Rgba::hex(col), Weight::Regular);
+                    }
+                    Some(SourceFilter::Sort { values, index, ascending, .. }) => {
+                        let on = *index == Some(k);
+                        if on {
+                            // An arrow: up for A to Z, down for Z to A.
+                            let s = if *ascending { -1.0 } else { 1.0 };
+                            let ax = x + 8.0 * d;
+                            batch.stroke(ax, cy - 7.0 * d * s, ax, cy + 7.0 * d * s, 2.2 * d, Rgba::hex(HOLO));
+                            batch.stroke(ax - 5.0 * d, cy + 2.0 * d * s, ax, cy + 7.0 * d * s, 2.2 * d, Rgba::hex(HOLO));
+                            batch.stroke(ax + 5.0 * d, cy + 2.0 * d * s, ax, cy + 7.0 * d * s, 2.2 * d, Rgba::hex(HOLO));
+                        }
+                        let v = values.get(k).map(String::as_str).unwrap_or("");
+                        let col = if on { HOLO } else { WHITE };
+                        r.text(gl, batch, v, x + 28.0 * d, cy + 5.0 * d, 14.0 * d, st.width - x - 44.0 * d, Rgba::hex(col), Weight::Regular);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if filters.is_empty() {
+        let msg = if st.filters_loading { "Loading filters..." } else { "This source has no filters" };
+        let mw = r.measure(msg, 15.0 * d, st.width, Weight::Regular);
+        r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.4, 15.0 * d, st.width, Rgba::hex(SUB), Weight::Regular);
+    }
+    st.max_scroll = (bottom + 16.0 * d - view_h).max(0.0);
+
+    // Reset | Filter
+    batch.rect(Rect::new(0.0, bar_top, st.width, st.height - bar_top), Rgba::hex(BAR), 0.0);
+    batch.rect(Rect::new(0.0, bar_top, st.width, d), Rgba::hex(DIV), 0.0);
+    let half = st.width * 0.5;
+    let by = bar_top + 10.0 * d;
+    let bh = 44.0 * d;
+    batch.outline(Rect::new(16.0 * d, by, half - 24.0 * d, bh), Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
+    batch.rect(Rect::new(half + 8.0 * d, by, half - 24.0 * d, bh), Rgba::hex(HOLO), 4.0 * d);
+    for (label, x0, col) in [("RESET", 16.0 * d, HOLO), ("FILTER", half + 8.0 * d, BAR)] {
+        let bw = half - 24.0 * d;
+        let lw = r.measure(label, 13.5 * d, bw, Weight::Bold);
+        r.text(gl, batch, label, x0 + (bw - lw) * 0.5, by + 27.0 * d, 13.5 * d, bw, Rgba::hex(col), Weight::Bold);
     }
 }
 
