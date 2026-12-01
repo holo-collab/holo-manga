@@ -297,9 +297,9 @@ def model_entries(t):
     out = []
     for name, url, fname, note in [
         ("Real-ESRGAN General x4v3", "https://github.com/xinntao/Real-ESRGAN", "real-esrgan.txt",
-         "The page sharpening model. This app ships the 8-bit version prepared by Qualcomm AI Hub."),
+         "The page sharpening model. This app ships an 8-bit version converted by this project from the original release."),
         ("XLSR", "https://github.com/quic/aimet-model-zoo", "aimet-model-zoo.txt",
-         "The fast page sharpening model, from Qualcomm's AIMET model zoo. This app ships the 8-bit version prepared by Qualcomm AI Hub."),
+         "The fast page sharpening model, from Qualcomm's AIMET model zoo. This app ships an 8-bit version converted by this project from the original release."),
     ]:
         text = open(os.path.join(TEXTS, "extra", fname), encoding="utf-8").read()
         out.append(entry(name, "", "BSD-3-Clause", url, [text], [t.add(f"{name} — LICENSE", text)], note))

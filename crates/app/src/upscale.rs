@@ -2,8 +2,9 @@
 //! Qualcomm QNN NPU delegate when its files were downloaded (optional), the CPU as a last resort.
 //!
 //! Dynamically loads `libtensorflowlite_jni.so` (LiteRT 1.4.2) and `libQnnTFLiteDelegate.so`
-//! (QNN 2.51.0, downloaded with the QNN runtime) via `libc::dlopen`/`dlsym`, embeds Qualcomm AI Hub's official quantized `xlsr_w8a8.tflite`
-//! (46.5 KB, `128x128 -> 512x512`), and executes overlap-tiled 4x upscaling directly on the
+//! (QNN 2.51.0, downloaded with the QNN runtime) via `libc::dlopen`/`dlsym`, embeds 8-bit `xlsr_w8a8.tflite` and
+//! `real_esrgan_general_x4v3_w8a8.tflite` files that this project converted from the original BSD-3-Clause
+//! releases with open-source tools (see `tools/convert-models/`), each `128x128 -> 512x512`, and executes overlap-tiled 4x upscaling directly on the
 //! Snapdragon Hexagon HTP NPU (with automatic LiteRT XNNPACK CPU fallback).
 
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
@@ -862,6 +863,6 @@ mod tests {
         let s = tile_starts(300);
         assert_eq!(*s.first().unwrap(), 0);
         assert_eq!(*s.last().unwrap(), 300 - 128);
-        assert_eq!(XLSR_W8A8_MODEL.len(), 47608);
+        assert_eq!(XLSR_W8A8_MODEL.len(), 43912);
     }
 }
