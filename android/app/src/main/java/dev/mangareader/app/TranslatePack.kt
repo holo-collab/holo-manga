@@ -7,7 +7,10 @@ import okhttp3.Request
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The optional translation pack: the models that find and read the text on a
@@ -77,7 +80,7 @@ object TranslatePack {
      * Writes [bytes] to `<name>.part`, then keeps it as `<name>` only if its size
      * and sum match. On a mismatch both the part and any older copy are removed.
      */
-    fun install(dir: File, f: PackFile, bytes: InputStream): Boolean {
+    fun install(dir: File, f: PackFile, bytes: InputStream, onBytes: (Long) -> Unit = {}): Boolean {
         dir.mkdirs()
         val part = File(dir, f.name + ".part")
         val target = File(dir, f.name)
@@ -92,6 +95,7 @@ object TranslatePack {
                     md.update(buf, 0, n)
                     out.write(buf, 0, n)
                     size += n
+                    onBytes(n.toLong())
                 }
             }
         } catch (t: Throwable) {
@@ -111,7 +115,59 @@ object TranslatePack {
         return true
     }
 
-    /** Downloads what [langs] need and is not already intact. Returns (ok, message for the user). */
+    /** Files fetched at once. */
+    private const val PARALLEL = 4
+
+    private fun mb(bytes: Long) = (bytes + 500_000) / 1_000_000
+
+    /**
+     * Fetches [files] [parallel] at a time. [fetch] gets each file and a counter
+     * for the bytes as they arrive, and returns null when the file is in place, or
+     * what went wrong. [status] hears "Downloading the translation pack: X of Y MB"
+     * a few times a second. The first failure is the answer; files still on their
+     * way finish, and are kept for next time if they arrived whole.
+     */
+    fun fetchAll(
+        files: List<PackFile>,
+        parallel: Int,
+        status: (String) -> Unit,
+        fetch: (PackFile, (Long) -> Unit) -> String?,
+    ): Pair<Boolean, String> {
+        val total = files.sumOf { it.size }
+        val got = AtomicLong(0)
+        val lastSaid = AtomicLong(0)
+        val failed = AtomicReference<String?>(null)
+        fun say(force: Boolean) {
+            val now = System.nanoTime()
+            val last = lastSaid.get()
+            if (force || (now - last > 250_000_000L && lastSaid.compareAndSet(last, now))) {
+                status("Downloading the translation pack: ${mb(got.get())} of ${mb(total)} MB")
+            }
+        }
+        val pool = Executors.newFixedThreadPool(parallel.coerceIn(1, files.size.coerceAtLeast(1)))
+        try {
+            val jobs = files.map { f ->
+                pool.submit {
+                    if (failed.get() != null) return@submit
+                    val why = try {
+                        fetch(f) { n -> got.addAndGet(n); say(false) }
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "translation pack: ${f.name}", t)
+                        "${f.name}: ${t.message ?: t.javaClass.simpleName}"
+                    }
+                    if (why != null) failed.compareAndSet(null, why)
+                }
+            }
+            jobs.forEach { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+        failed.get()?.let { return false to "Translation pack download failed: $it" }
+        say(true)
+        return true to "The translation pack is ready"
+    }
+
+    /** Downloads what [langs] need and is not already intact, several files at once. Returns (ok, message for the user). */
     fun download(ctx: Context, langs: Set<String>, status: (String) -> Unit): Pair<Boolean, String> {
         val dir = dir(ctx)
         val client = OkHttpClient.Builder()
@@ -119,22 +175,18 @@ object TranslatePack {
             .readTimeout(120, TimeUnit.SECONDS)
             .build()
         val needed = filesFor(langs).filterNot { isIntact(dir, it) }
-        return try {
-            needed.forEachIndexed { i, f ->
-                status("Downloading the translation pack (${i + 1} of ${needed.size})...")
-                client.newCall(Request.Builder().url(BASE + f.name).build()).execute().use { resp ->
-                    if (!resp.isSuccessful) return false to "Translation pack download failed: ${f.name} answered ${resp.code}"
-                    if (!install(dir, f, resp.body.byteStream())) {
-                        return false to "Translation pack download failed: ${f.name} arrived damaged. Try again"
-                    }
+        status("Downloading the translation pack...")
+        val result = fetchAll(needed, PARALLEL, status) { f, onBytes ->
+            client.newCall(Request.Builder().url(BASE + f.name).build()).execute().use { resp ->
+                when {
+                    !resp.isSuccessful -> "${f.name} answered ${resp.code}"
+                    !install(dir, f, resp.body.byteStream(), onBytes) -> "${f.name} arrived damaged. Try again"
+                    else -> null
                 }
             }
-            Log.i(TAG, "translation pack ready for $langs (${needed.size} files fetched)")
-            true to "The translation pack is ready"
-        } catch (t: Throwable) {
-            Log.e(TAG, "translation pack download failed", t)
-            false to "Translation pack download failed: ${t.message}"
         }
+        if (result.first) Log.i(TAG, "translation pack ready for $langs (${needed.size} files fetched)")
+        return result
     }
 
     fun delete(ctx: Context) {

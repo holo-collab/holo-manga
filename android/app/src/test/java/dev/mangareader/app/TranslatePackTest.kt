@@ -8,6 +8,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class TranslatePackTest {
     private fun tmp(): File = Files.createTempDirectory("tlpack").toFile()
@@ -68,5 +70,38 @@ class TranslatePackTest {
             TranslatePack.filesFor(setOf("ja")).map { it.name },
         )
         assertEquals(8, TranslatePack.filesFor(setOf("zh", "ko", "ja", "xx")).size)
+    }
+
+    private fun files(n: Int) = (1..n).map { TranslatePack.PackFile("f$it", 10, "x") }
+
+    @Test
+    fun files_download_at_the_same_time() {
+        // Each fetch waits until all four have started: one after another, this never finishes.
+        val started = CountDownLatch(4)
+        val (ok, msg) = TranslatePack.fetchAll(files(4), parallel = 4, status = {}) { _, _ ->
+            started.countDown()
+            if (started.await(5, TimeUnit.SECONDS)) null else "the others never started"
+        }
+        assertTrue(msg, ok)
+    }
+
+    @Test
+    fun a_failed_file_fails_the_pack_and_says_which() {
+        val (ok, msg) = TranslatePack.fetchAll(files(3), parallel = 3, status = {}) { f, _ ->
+            if (f.name == "f2") "f2 answered 404" else null
+        }
+        assertFalse(ok)
+        assertEquals("Translation pack download failed: f2 answered 404", msg)
+    }
+
+    @Test
+    fun progress_counts_megabytes_across_files() {
+        val seen = mutableListOf<String>()
+        val big = (1..2).map { TranslatePack.PackFile("f$it", 3_000_000, "x") }
+        TranslatePack.fetchAll(big, parallel = 2, status = { synchronized(seen) { seen.add(it) } }) { f, got ->
+            got(f.size)
+            null
+        }
+        assertEquals("Downloading the translation pack: 6 of 6 MB", seen.last())
     }
 }
