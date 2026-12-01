@@ -342,7 +342,7 @@ fn back_from_the_reader_restores_the_manga_page_then_the_list() {
 
 fn updates_with_one_entry(db: &MangaDb) -> AppState {
     let (mut st, _m) = library_and_manga(db);
-    st.updates = db.list_updates(120).unwrap();
+    st.updates = db.list_updates(120, 0).unwrap();
     st.clock_ms = 2;
     st.screen = Screen::Main(MainTab::Updates);
     st

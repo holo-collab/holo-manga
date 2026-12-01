@@ -54,6 +54,27 @@ impl ReaderMode {
     }
 }
 
+/// Whether a title, source or extension is manga or anime. Stored as 0 / 1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaKind {
+    #[default]
+    Manga,
+    Anime,
+}
+
+impl MediaKind {
+    pub fn as_i32(self) -> i32 {
+        match self {
+            MediaKind::Manga => 0,
+            MediaKind::Anime => 1,
+        }
+    }
+
+    pub fn from_i32(v: i32) -> MediaKind {
+        if v == 1 { MediaKind::Anime } else { MediaKind::Manga }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SourceInfo {
     pub id: i64,
@@ -64,6 +85,12 @@ pub struct SourceInfo {
     pub is_nsfw: bool,
     pub is_local: bool,
     pub base_url: String,
+    /// 0 manga, 1 anime.
+    #[serde(default)]
+    pub kind: i32,
+    /// The extension has its own settings screen.
+    #[serde(default)]
+    pub configurable: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -105,6 +132,9 @@ pub struct MangaItem {
     pub latest_upload_ms: i64,
     #[serde(default)]
     pub has_started: bool,
+    /// 0 manga, 1 anime.
+    #[serde(default)]
+    pub kind: i32,
 }
 
 impl MangaItem {
@@ -213,6 +243,9 @@ pub struct RepoExtension {
     pub installed_code: i64,
     #[serde(default)]
     pub source_ids: Vec<i64>,
+    /// 0 manga, 1 anime.
+    #[serde(default)]
+    pub kind: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,6 +397,8 @@ pub struct AppSettings {
     pub update_skip_unread: bool,
     pub npu_upscale: bool,
     pub npu_model_realesrgan: bool,
+    /// The Manga / Anime switch in the main screens.
+    pub media_kind: MediaKind,
 }
 
 impl Default for AppSettings {
@@ -387,6 +422,7 @@ impl Default for AppSettings {
             update_skip_completed: false,
             update_skip_not_started: false,
             update_skip_unread: false,
+            media_kind: MediaKind::Manga,
             npu_upscale: false,
             npu_model_realesrgan: true,
         }

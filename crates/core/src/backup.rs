@@ -488,8 +488,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
         stats.category_count += 1;
     }
 
-    let library = db.list_library_filtered(is_private, None, "").map_err(|e| e.to_string())?;
-    let history = if is_private { Vec::new() } else { db.list_history(5000).unwrap_or_default() };
+    let library = db.list_library_filtered(is_private, None, "", 0).map_err(|e| e.to_string())?;
+    let history = if is_private { Vec::new() } else { db.list_history(5000, 0).unwrap_or_default() };
     let mut hist_by_manga: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
     for h in history {
         hist_by_manga.entry(h.manga_id).or_default().push((h.chapter_url, h.last_read_ms));
@@ -618,7 +618,7 @@ mod tests {
         assert_eq!(restored.manga_count, 1);
         assert_eq!(restored.chapter_count, 1);
         assert_eq!(restored.repo_count, 1);
-        let lib = db2.list_library(None, "").unwrap();
+        let lib = db2.list_library(None, "", 0).unwrap();
         assert_eq!(lib.len(), 1);
         assert_eq!(lib[0].title, "Berserk");
         assert_eq!(lib[0].unread_count, 0);
@@ -659,7 +659,7 @@ mod tests {
         .unwrap();
         let pchs = db1.list_chapters(priv_m.id).unwrap();
         db1.update_chapter_progress(pchs[0].id, priv_m.id, 7, 15, true, 9000, false).unwrap();
-        assert_eq!(db1.list_history(10).unwrap().len(), 0);
+        assert_eq!(db1.list_history(10, 0).unwrap().len(), 0);
         let _ = norm;
 
         let p_normal = std::env::temp_dir().join("holo_test_norm.tachibk");
@@ -675,8 +675,8 @@ mod tests {
         let _ = std::fs::remove_file(&p_normal);
         let _ = std::fs::remove_file(&p_priv);
 
-        let norm_lib = db2.list_library(None, "").unwrap();
-        let priv_lib = db2.list_private_library("").unwrap();
+        let norm_lib = db2.list_library(None, "", 0).unwrap();
+        let priv_lib = db2.list_private_library("", 0).unwrap();
         assert_eq!(norm_lib.len(), 1);
         assert_eq!(norm_lib[0].title, "Normal Manga");
         assert!(!norm_lib[0].is_private);
@@ -684,7 +684,7 @@ mod tests {
         assert_eq!(priv_lib[0].title, "Private SY Manga");
         assert!(priv_lib[0].is_private);
         assert_eq!(priv_lib[0].unread_count, 0);
-        assert_eq!(db2.list_history(10).unwrap().len(), 0);
+        assert_eq!(db2.list_history(10, 0).unwrap().len(), 0);
     }
 
     #[test]
@@ -735,12 +735,12 @@ mod tests {
         assert_eq!(stats.category_count, 0);
         assert!(db_mut.list_categories().unwrap().is_empty());
 
-        let norm = db_mut.list_library(None, "").unwrap();
+        let norm = db_mut.list_library(None, "", 0).unwrap();
         assert_eq!(norm.len(), 1);
         assert_eq!(norm[0].title, "Existing Normal Title");
         assert!(!norm[0].is_private);
 
-        let priv_lib = db_mut.list_private_library("").unwrap();
+        let priv_lib = db_mut.list_private_library("", 0).unwrap();
         assert_eq!(priv_lib.len(), 1);
         assert_eq!(priv_lib[0].title, "Fav Private Entry");
     }

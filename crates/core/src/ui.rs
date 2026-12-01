@@ -740,13 +740,13 @@ impl AppState {
         self.settings = db.load_settings();
         self.categories = db.list_categories().unwrap_or_default();
         self.reload_library(db);
-        self.updates = db.list_updates(120).unwrap_or_default();
-        self.history = db.list_history(120).unwrap_or_default();
+        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.history = db.list_history(120, self.kind()).unwrap_or_default();
         self.repos = db.list_repos().unwrap_or_default();
         self.backup_source_names = db.list_source_names();
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
         self.private_vault_exists = security::has_vault(db);
-        self.private_count = db.count_private_library();
+        self.private_count = db.count_private_library(self.kind());
         if let Some(cid) = self.active_category {
             if cid != 0 && !self.categories.iter().any(|c| c.id == cid) {
                 self.active_category = None;
@@ -1049,7 +1049,7 @@ impl AppState {
         let removed = db.clear_private_library().unwrap_or(0);
         self.private_library.clear();
         self.private_query.clear();
-        self.private_count = db.count_private_library();
+        self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         self.toast(format!("Cleared {removed} private manga (Normal Library untouched)"));
     }
@@ -1061,7 +1061,7 @@ impl AppState {
         self.private_query.clear();
         self.pending_private_action = None;
         self.clear_private_armed = false;
-        self.private_count = db.count_private_library();
+        self.private_count = db.count_private_library(self.kind());
 
         let reading_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
         if reading_private {
@@ -1096,9 +1096,9 @@ impl AppState {
             m.in_library = true;
             m.is_private = next_private;
             self.reload_library(db);
-            self.history = db.list_history(120).unwrap_or_default();
-            self.updates = db.list_updates(120).unwrap_or_default();
-            self.private_count = db.count_private_library();
+            self.history = db.list_history(120, self.kind()).unwrap_or_default();
+            self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+            self.private_count = db.count_private_library(self.kind());
             if self.private_unlocked {
                 self.reload_private_library(db);
             }
@@ -1643,7 +1643,7 @@ impl AppState {
         sync.last_title = title;
         if sync.pending.is_empty() {
             let done = self.lib_sync.take().unwrap_or_default();
-            self.updates = db.list_updates(120).unwrap_or_default();
+            self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
             self.reload_library(db);
             if self.private_unlocked {
                 self.reload_private_library(db);
@@ -1907,10 +1907,10 @@ impl AppState {
                 self.reload_library(db);
             }
             MainTab::Updates => {
-                self.updates = db.list_updates(120).unwrap_or_default();
+                self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
             }
             MainTab::History => {
-                self.history = db.list_history(120).unwrap_or_default();
+                self.history = db.list_history(120, self.kind()).unwrap_or_default();
             }
             MainTab::Browse => {
                 if self.browse_subtab == BrowseSubTab::Extensions && self.repo_extensions.is_empty() {
@@ -1921,7 +1921,7 @@ impl AppState {
             }
             MainTab::More => {
                 self.private_vault_exists = security::has_vault(db);
-                self.private_count = db.count_private_library();
+                self.private_count = db.count_private_library(self.kind());
             }
         }
         self.refresh_secure_screen();
@@ -2106,7 +2106,7 @@ impl AppState {
                         if self.private_unlocked {
                             self.reload_private_library(db);
                         }
-                        self.private_count = db.count_private_library();
+                        self.private_count = db.count_private_library(self.kind());
                         self.toast(format!("Migrated \"{}\" ({} chapters)", migrated.title, chapters.len()));
                         self.handle_back(db);
                     }
@@ -2145,7 +2145,7 @@ impl AppState {
                 if self.private_unlocked {
                     self.reload_private_library(db);
                 }
-                self.private_count = db.count_private_library();
+                self.private_count = db.count_private_library(self.kind());
             }
         }
     }
@@ -2164,21 +2164,26 @@ impl AppState {
             if self.private_unlocked {
                 self.reload_private_library(db);
             }
-            self.private_count = db.count_private_library();
+            self.private_count = db.count_private_library(self.kind());
             self.refresh_secure_screen();
             self.toast(if next { "Added to Library" } else { "Removed from Library" });
         }
     }
 
+    /// 0 while the Manga side is showing, 1 for Anime.
+    pub fn kind(&self) -> i32 {
+        self.settings.media_kind.as_i32()
+    }
+
     /// Reloads the library; with DEDUP on, badges count each chapter once.
     fn reload_library(&mut self, db: &MangaDb) {
-        let mut lib = db.list_library(None, "").unwrap_or_default();
+        let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();
         self.apply_dedup_counts(&mut lib, db);
         self.library = lib;
     }
 
     fn reload_private_library(&mut self, db: &MangaDb) {
-        let mut lib = db.list_private_library("").unwrap_or_default();
+        let mut lib = db.list_private_library("", self.kind()).unwrap_or_default();
         self.apply_dedup_counts(&mut lib, db);
         self.private_library = lib;
     }
@@ -2689,8 +2694,8 @@ impl AppState {
             if self.private_unlocked {
                 self.reload_private_library(db);
             }
-            self.private_count = db.count_private_library();
-            self.history = db.list_history(120).unwrap_or_default();
+            self.private_count = db.count_private_library(self.kind());
+            self.history = db.list_history(120, self.kind()).unwrap_or_default();
         }
         if let Some((prev, prev_scroll)) = self.back_stack.pop() {
             self.screen = prev;
@@ -4626,6 +4631,7 @@ impl AppState {
                     is_nsfw: false,
                     is_local: true,
                     base_url: String::new(),
+                    ..Default::default()
                 },
             );
         }
@@ -4713,7 +4719,7 @@ mod tests {
         let migrated = db.migrate_manga(m1.id, &new_m, &new_chs, true, true, true, 20).unwrap();
         assert_eq!(migrated.source_id, 2);
         assert_eq!(migrated.unread_count, 1);
-        let lib = db.list_library(None, "").unwrap();
+        let lib = db.list_library(None, "", 0).unwrap();
         assert_eq!(lib.len(), 1);
         assert_eq!(lib[0].source_id, 2);
     }
@@ -4965,7 +4971,7 @@ mod tests {
             &db,
         );
         st.save_reader_progress(500, &db);
-        assert!(db.list_history(10).unwrap().is_empty());
+        assert!(db.list_history(10, 0).unwrap().is_empty());
 
         // Locking clears in-memory private state, exits private screens, and clears FLAG_SECURE
         st.cmds.clear();
@@ -5086,3 +5092,7 @@ pub fn deduplicate_chapters(chapters: &[ChapterItem]) -> Vec<ChapterItem> {
 #[cfg(test)]
 #[path = "ui_fix_tests.rs"]
 mod fix_tests;
+
+#[cfg(test)]
+#[path = "anime_tests.rs"]
+mod anime_tests;

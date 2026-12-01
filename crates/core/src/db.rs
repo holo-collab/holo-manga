@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
     AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, LibraryDisplay, LibrarySort,
-    MangaItem, ReaderMode, UpdateEntry,
+    MangaItem, MediaKind, ReaderMode, UpdateEntry,
 };
 
 pub struct MangaDb {
@@ -121,13 +121,19 @@ impl MangaDb {
         // Upgrade existing DBs cleanly if `date_added` column did not exist yet.
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN date_added INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0", []);
+        // Anime support: 0 manga, 1 anime. Old rows are manga.
+        let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN kind INTEGER NOT NULL DEFAULT 0", []);
+        // Where an episode was left off, and its length (milliseconds).
+        let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0", []);
+        let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0", []);
+        self.conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);")?;
         Ok(())
     }
 
     pub fn upsert_manga(&self, m: &MangaItem) -> rusqlite::Result<MangaItem> {
         self.conn.execute(
-            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, reader_mode)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "INSERT INTO manga (source_id, url, title, author, artist, description, genre, status, thumbnail_url, in_library, is_private, category_id, reader_mode, kind)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
              ON CONFLICT(source_id, url) DO UPDATE SET
                title = CASE WHEN excluded.title != '' THEN excluded.title ELSE manga.title END,
                author = CASE WHEN excluded.author != '' THEN excluded.author ELSE manga.author END,
@@ -150,6 +156,7 @@ impl MangaDb {
                 if m.is_private { 1 } else { 0 },
                 m.category_id,
                 m.reader_mode,
+                m.kind,
             ],
         )?;
         self.get_manga_by_source_url(m.source_id, &m.url)?
@@ -167,7 +174,7 @@ impl MangaDb {
                         COALESCE((SELECT MAX(h.last_read_ms) FROM history h WHERE h.manga_id = m.id), 0),
                         COALESCE(MAX(c.date_upload), 0),
                         COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0),
-                        m.is_private
+                        m.is_private, m.kind
                  FROM manga m
                  LEFT JOIN chapters c ON c.manga_id = m.id
                  WHERE m.id = ?1
@@ -189,7 +196,7 @@ impl MangaDb {
                         COALESCE((SELECT MAX(h.last_read_ms) FROM history h WHERE h.manga_id = m.id), 0),
                         COALESCE(MAX(c.date_upload), 0),
                         COALESCE(MAX(CASE WHEN c.read != 0 OR c.last_page_read > 0 THEN 1 ELSE 0 END), 0),
-                        m.is_private
+                        m.is_private, m.kind
                  FROM manga m
                  LEFT JOIN chapters c ON c.manga_id = m.id
                  WHERE m.source_id = ?1 AND m.url = ?2
@@ -224,11 +231,11 @@ impl MangaDb {
         Ok(())
     }
 
-    pub fn count_private_library(&self) -> usize {
+    pub fn count_private_library(&self, kind: i32) -> usize {
         self.conn
             .query_row(
-                "SELECT COUNT(*) FROM manga WHERE in_library = 1 AND is_private = 1",
-                [],
+                "SELECT COUNT(*) FROM manga WHERE in_library = 1 AND is_private = 1 AND kind = ?1",
+                params![kind],
                 |r| r.get::<_, i64>(0),
             )
             .unwrap_or(0)
@@ -327,12 +334,12 @@ impl MangaDb {
         Ok(out)
     }
 
-    pub fn list_library(&self, category_id: Option<i64>, query: &str) -> rusqlite::Result<Vec<MangaItem>> {
-        self.list_library_filtered(false, category_id, query)
+    pub fn list_library(&self, category_id: Option<i64>, query: &str, kind: i32) -> rusqlite::Result<Vec<MangaItem>> {
+        self.list_library_filtered(false, category_id, query, kind)
     }
 
-    pub fn list_private_library(&self, query: &str) -> rusqlite::Result<Vec<MangaItem>> {
-        self.list_library_filtered(true, None, query)
+    pub fn list_private_library(&self, query: &str, kind: i32) -> rusqlite::Result<Vec<MangaItem>> {
+        self.list_library_filtered(true, None, query, kind)
     }
 
     pub fn list_library_filtered(
@@ -340,6 +347,7 @@ impl MangaDb {
         is_private: bool,
         category_id: Option<i64>,
         query: &str,
+        kind: i32,
     ) -> rusqlite::Result<Vec<MangaItem>> {
         let priv_i = if is_private { 1i32 } else { 0i32 };
         let q = format!("%{}%", query.trim().to_lowercase());
@@ -366,11 +374,11 @@ impl MangaDb {
                    COALESCE(h.max_read, 0),
                    COALESCE(c.max_upload, 0),
                    COALESCE(c.started, 0),
-                   m.is_private
+                   m.is_private, m.kind
             FROM manga m
             LEFT JOIN ch_agg c ON c.manga_id = m.id
             LEFT JOIN h_agg h ON h.manga_id = m.id
-            WHERE m.in_library = 1 AND m.is_private = ?1 AND m.category_id = ?2 AND LOWER(m.title) LIKE ?3
+            WHERE m.in_library = 1 AND m.is_private = ?1 AND m.category_id = ?2 AND LOWER(m.title) LIKE ?3 AND m.kind = ?4
             ORDER BY LOWER(m.title) ASC";
         let sql_all = "
             WITH ch_agg AS (
@@ -395,11 +403,11 @@ impl MangaDb {
                    COALESCE(h.max_read, 0),
                    COALESCE(c.max_upload, 0),
                    COALESCE(c.started, 0),
-                   m.is_private
+                   m.is_private, m.kind
             FROM manga m
             LEFT JOIN ch_agg c ON c.manga_id = m.id
             LEFT JOIN h_agg h ON h.manga_id = m.id
-            WHERE m.in_library = 1 AND m.is_private = ?1 AND LOWER(m.title) LIKE ?2
+            WHERE m.in_library = 1 AND m.is_private = ?1 AND LOWER(m.title) LIKE ?2 AND m.kind = ?3
             ORDER BY LOWER(m.title) ASC";
         let mut stmt = if category_id.is_some() {
             self.conn.prepare(sql_with_cat)?
@@ -407,9 +415,9 @@ impl MangaDb {
             self.conn.prepare(sql_all)?
         };
         let rows = if let Some(cid) = category_id {
-            stmt.query_map(params![priv_i, cid, q], row_to_manga)?
+            stmt.query_map(params![priv_i, cid, q, kind], row_to_manga)?
         } else {
-            stmt.query_map(params![priv_i, q], row_to_manga)?
+            stmt.query_map(params![priv_i, q, kind], row_to_manga)?
         };
         let mut out = Vec::new();
         for r in rows {
@@ -669,17 +677,17 @@ impl MangaDb {
         Ok(())
     }
 
-    pub fn list_history(&self, limit: usize) -> rusqlite::Result<Vec<HistoryEntry>> {
+    pub fn list_history(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<HistoryEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
                     c.id, c.url, c.name, c.last_page_read, h.last_read_ms
              FROM history h
              JOIN chapters c ON c.id = h.chapter_id
              JOIN manga m ON m.id = h.manga_id
-             WHERE m.is_private = 0
+             WHERE m.is_private = 0 AND m.kind = ?2
              ORDER BY h.last_read_ms DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
+        let rows = stmt.query_map(params![limit as i64, kind], |r| {
             Ok(HistoryEntry {
                 manga_id: r.get(0)?,
                 source_id: r.get(1)?,
@@ -714,16 +722,16 @@ impl MangaDb {
         Ok(n)
     }
 
-    pub fn list_updates(&self, limit: usize) -> rusqlite::Result<Vec<UpdateEntry>> {
+    pub fn list_updates(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<UpdateEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
                     c.id, c.url, c.name, c.date_fetch, c.read
              FROM chapters c
              JOIN manga m ON m.id = c.manga_id
-             WHERE m.in_library = 1 AND m.is_private = 0
+             WHERE m.in_library = 1 AND m.is_private = 0 AND m.kind = ?2
              ORDER BY c.date_fetch DESC, c.source_order ASC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![limit as i64], |r| {
+        let rows = stmt.query_map(params![limit as i64, kind], |r| {
             Ok(UpdateEntry {
                 manga_id: r.get(0)?,
                 source_id: r.get(1)?,
@@ -842,6 +850,7 @@ impl MangaDb {
                         "auto_dual_page" => s.auto_dual_page = row.1 == "1",
                         "auto_webtoon" => s.auto_webtoon = row.1 == "1",
                         "dedup_chapters" => s.dedup_chapters = row.1 == "1",
+                        "media_kind" => s.media_kind = MediaKind::from_i32(row.1.parse().unwrap_or(0)),
                         "update_skip_completed" => s.update_skip_completed = row.1 == "1",
                         "update_skip_not_started" => s.update_skip_not_started = row.1 == "1",
                         "update_skip_unread" => s.update_skip_unread = row.1 == "1",
@@ -872,6 +881,7 @@ impl MangaDb {
             ("auto_dual_page", if s.auto_dual_page { "1" } else { "0" }.to_string()),
             ("auto_webtoon", if s.auto_webtoon { "1" } else { "0" }.to_string()),
             ("dedup_chapters", if s.dedup_chapters { "1" } else { "0" }.to_string()),
+            ("media_kind", s.media_kind.as_i32().to_string()),
             ("update_skip_completed", if s.update_skip_completed { "1" } else { "0" }.to_string()),
             ("update_skip_not_started", if s.update_skip_not_started { "1" } else { "0" }.to_string()),
             ("update_skip_unread", if s.update_skip_unread { "1" } else { "0" }.to_string()),
@@ -909,6 +919,7 @@ fn row_to_manga(r: &rusqlite::Row<'_>) -> rusqlite::Result<MangaItem> {
         latest_upload_ms: r.get(17)?,
         has_started: r.get::<_, i32>(18)? != 0,
         is_private: r.get::<_, i32>(19)? != 0,
+        kind: r.get(20)?,
     })
 }
 
@@ -942,11 +953,11 @@ mod tests {
         assert_eq!(list[0].name, "Ch 2");
 
         db.update_chapter_progress(list[1].id, m.id, 14, 18, true, 2000, true).unwrap();
-        let lib = db.list_library(None, "").unwrap();
+        let lib = db.list_library(None, "", 0).unwrap();
         assert_eq!(lib.len(), 1);
         assert_eq!(lib[0].unread_count, 1);
 
-        let hist = db.list_history(10).unwrap();
+        let hist = db.list_history(10, 0).unwrap();
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0].chapter_name, "Ch 1");
         assert_eq!(hist[0].last_page_read, 14);
@@ -986,11 +997,11 @@ mod tests {
         let chs = db.list_chapters(priv_m.id).unwrap();
         db.update_chapter_progress(chs[0].id, priv_m.id, 5, 10, true, 900, true).unwrap();
 
-        assert_eq!(db.list_library(None, "").unwrap().len(), 1);
-        assert_eq!(db.list_private_library("").unwrap().len(), 1);
-        assert_eq!(db.count_private_library(), 1);
-        assert!(db.list_updates(20).unwrap().is_empty());
-        assert!(db.list_history(20).unwrap().is_empty());
+        assert_eq!(db.list_library(None, "", 0).unwrap().len(), 1);
+        assert_eq!(db.list_private_library("", 0).unwrap().len(), 1);
+        assert_eq!(db.count_private_library(0), 1);
+        assert!(db.list_updates(20, 0).unwrap().is_empty());
+        assert!(db.list_history(20, 0).unwrap().is_empty());
         let saved_chs = db.list_chapters(priv_m.id).unwrap();
         assert!(saved_chs[0].read);
         assert_eq!(saved_chs[0].last_page_read, 5);
@@ -999,15 +1010,15 @@ mod tests {
         db.sync_chapters(norm.id, &[ChapterItem { url: "/nc1".into(), name: "Ch 1".into(), ..Default::default() }], 600).unwrap();
         let nchs = db.list_chapters(norm.id).unwrap();
         db.update_chapter_progress(nchs[0].id, norm.id, 3, 10, false, 1000, true).unwrap();
-        assert_eq!(db.list_history(20).unwrap().len(), 1);
+        assert_eq!(db.list_history(20, 0).unwrap().len(), 1);
         db.set_manga_private(norm.id, true, true).unwrap();
-        assert!(db.list_history(20).unwrap().is_empty());
-        assert_eq!(db.count_private_library(), 2);
+        assert!(db.list_history(20, 0).unwrap().is_empty());
+        assert_eq!(db.count_private_library(0), 2);
 
         // Moving one back to normal and clearing private leaves normal intact
         db.set_manga_private(norm.id, true, false).unwrap();
         assert_eq!(db.clear_private_library().unwrap(), 1);
-        assert_eq!(db.count_private_library(), 0);
-        assert_eq!(db.list_library(None, "").unwrap().len(), 1);
+        assert_eq!(db.count_private_library(0), 0);
+        assert_eq!(db.list_library(None, "", 0).unwrap().len(), 1);
     }
 }

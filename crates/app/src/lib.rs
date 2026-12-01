@@ -403,6 +403,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 is_nsfw: false,
                                 is_local: true,
                                 base_url: String::new(),
+                                ..Default::default()
                             },
                         );
                     }
