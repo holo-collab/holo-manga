@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use jni::objects::{Global, JByteArray, JClass, JFloatArray, JObject, JString, JValue};
+use jni::objects::{Global, JByteArray, JByteBuffer, JClass, JFloatArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use ndk_sys::ANativeWindow;
@@ -39,6 +39,8 @@ enum Msg {
     HosterLoaded { token: String, json: String, error: String },
     SubtitleLoaded { url: String, text: String, error: String },
     PipMode(bool),
+    Av1Mode(bool),
+    Av1FrameReady,
     PipAction(i32),
     ClosePlayer,
     PlayerLevels { volume: f32, brightness: f32 },
@@ -172,6 +174,29 @@ struct Engine {
     queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>,
 }
 
+/// Software AV1 decoding for phones whose chip can't play AV1 (ported from video-rs).
+/// Kotlin's Av1FallbackPlayer feeds packets on its decode thread, picks frames off the
+/// FIFO on its present thread at the right time, and the GL thread uploads the one
+/// handed over in `pending_gl`.
+struct Av1Bridge {
+    dec: Mutex<Option<holo_av1::Av1Decoder>>,
+    /// Decoded frames waiting their turn (at most 3, to keep memory small).
+    fifo: (Mutex<VecDeque<holo_av1::Av1Frame>>, Condvar),
+    pending_gl: Mutex<Option<holo_av1::Av1Frame>>,
+    abort: std::sync::atomic::AtomicBool,
+}
+
+static AV1: OnceLock<Av1Bridge> = OnceLock::new();
+
+fn av1_bridge() -> &'static Av1Bridge {
+    AV1.get_or_init(|| Av1Bridge {
+        dec: Mutex::new(None),
+        fifo: (Mutex::new(VecDeque::with_capacity(4)), Condvar::new()),
+        pending_gl: Mutex::new(None),
+        abort: std::sync::atomic::AtomicBool::new(false),
+    })
+}
+
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 static JVM: OnceLock<JavaVM> = OnceLock::new();
 
@@ -299,6 +324,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // Subtitles: the parsed document for the player's current text (by generation),
     // the rasteriser (made on first use, it loads system fonts), and the last playback
     // report with when it came, so cues move smoothly between the 500 ms reports.
+    let mut av1_mode = false;
+    let mut av1_frame_pending = false;
     let mut sub_doc: Option<(u64, holo_media::ass::SubtitleDoc)> = None;
     let mut ass_comp: Option<holo_media::ass_render::AssCompositor> = None;
     let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
@@ -406,6 +433,20 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(d) = db.as_ref() {
                         state.on_playback_completed(d);
                     }
+                    dirty = true;
+                }
+                Msg::Av1Mode(on) => {
+                    av1_mode = on;
+                    if !on {
+                        av1_frame_pending = false;
+                        if let Some(vp) = video_pass.as_mut() {
+                            vp.clear_yuv();
+                        }
+                    }
+                    dirty = true;
+                }
+                Msg::Av1FrameReady => {
+                    av1_frame_pending = true;
                     dirty = true;
                 }
                 Msg::PipMode(on) => {
@@ -762,7 +803,33 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     {
                         let rect = draw_ui::video_rect(state.width, state.height, p.video_w, p.video_h);
                         let screen = (w.max(1) as u32, h.max(1) as u32);
-                        vp.draw_video(g.gl(), rect, screen, &st_matrix);
+                        if av1_frame_pending {
+                            av1_frame_pending = false;
+                            if let Some(frame) = av1_bridge().pending_gl.lock().unwrap().take()
+                                && let Some((y, u, v, ys, uvs)) = frame.planes()
+                            {
+                                vp.upload_yuv_planes(
+                                    g.gl(),
+                                    (frame.width(), frame.height()),
+                                    frame.uv_size(),
+                                    frame.bpc(),
+                                    ys,
+                                    uvs,
+                                    y,
+                                    u,
+                                    v,
+                                    frame.is_bt2020(),
+                                    frame.is_full_range(),
+                                    frame.cdef_meta(),
+                                    frame.grain(),
+                                );
+                            }
+                        }
+                        if av1_mode && vp.has_yuv() {
+                            vp.draw_yuv(g.gl(), rect, screen);
+                        } else {
+                            vp.draw_video(g.gl(), rect, screen, &st_matrix);
+                        }
                         // Subtitles over the picture.
                         if sub_doc.as_ref().map(|(g, _)| *g) != Some(p.sub_gen) {
                             vp.clear_subtitle();
@@ -2086,3 +2153,157 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePlayerLevels(
 ) {
     send(Msg::PlayerLevels { volume, brightness });
 }
+
+// ---- Software AV1 (Kotlin object dev.mangareader.app.Av1Native) ----
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_open(_env: EnvUnowned<'_>, _this: JObject<'_>, width: jint, height: jint) -> jboolean {
+    let b = av1_bridge();
+    b.abort.store(false, std::sync::atomic::Ordering::SeqCst);
+    {
+        let (lock, cv) = &b.fifo;
+        lock.lock().unwrap().clear();
+        cv.notify_all();
+    }
+    *b.pending_gl.lock().unwrap() = None;
+    // Same defaults as video-rs: hybrid GPU film grain on, 7 threads, frame delay 4.
+    match holo_av1::Av1Decoder::open(width.max(0) as u32, height.max(0) as u32, true, 7, 4) {
+        Ok(dec) => {
+            *b.dec.lock().unwrap() = Some(dec);
+            send(Msg::Av1Mode(true));
+            true
+        }
+        Err(e) => {
+            log::error!("AV1 fallback open failed: {e}");
+            false
+        }
+    }
+}
+
+/// One compressed packet from Kotlin's direct ByteBuffer (no copy). Waits while 3
+/// decoded frames are queued so memory stays small and no packet is dropped.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_feed(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    buf: JByteBuffer<'_>,
+    len: jint,
+    pts_us: jlong,
+) -> jint {
+    let b = av1_bridge();
+    {
+        let (lock, cv) = &b.fifo;
+        let mut q = lock.lock().unwrap();
+        while q.len() >= 3 && !b.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            let (q2, _) = cv.wait_timeout(q, Duration::from_millis(50)).unwrap();
+            q = q2;
+        }
+        if b.abort.load(std::sync::atomic::Ordering::SeqCst) {
+            return 0;
+        }
+    }
+    let outcome = env.with_env(|env| -> jni::errors::Result<jint> {
+        let sz = len.max(0) as usize;
+        if sz == 0 {
+            return Ok(0);
+        }
+        let ptr = env.get_direct_buffer_address(&buf)?;
+        let cap = env.get_direct_buffer_capacity(&buf)?;
+        if ptr.is_null() || sz > cap {
+            return Ok(0);
+        }
+        let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, sz) };
+        let mut frames = Vec::with_capacity(2);
+        if let Some(dec) = b.dec.lock().unwrap().as_mut() {
+            dec.decode_packet(slice, pts_us, &mut frames);
+        }
+        let n = frames.len() as jint;
+        if !frames.is_empty() {
+            let (lock, cv) = &b.fifo;
+            let mut q = lock.lock().unwrap();
+            q.extend(frames);
+            cv.notify_all();
+        }
+        Ok(n)
+    });
+    outcome.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_drain(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jint {
+    let b = av1_bridge();
+    let mut frames = Vec::new();
+    if let Some(dec) = b.dec.lock().unwrap().as_mut() {
+        dec.drain_eof(&mut frames);
+    }
+    let n = frames.len() as jint;
+    if !frames.is_empty() {
+        let (lock, cv) = &b.fifo;
+        lock.lock().unwrap().extend(frames);
+        cv.notify_all();
+    }
+    n
+}
+
+/// The next frame's time in microseconds, waiting up to `timeout_ms`; -1 when none.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_peekPts(_env: EnvUnowned<'_>, _this: JObject<'_>, timeout_ms: jint) -> jlong {
+    let b = av1_bridge();
+    let (lock, cv) = &b.fifo;
+    let mut q = lock.lock().unwrap();
+    if q.is_empty() && timeout_ms > 0 {
+        let (q2, _) = cv.wait_timeout(q, Duration::from_millis(timeout_ms as u64)).unwrap();
+        q = q2;
+    }
+    q.front().map_or(-1, |f| f.pts_us())
+}
+
+/// Hands the next frame to the GL thread to show.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_present(_env: EnvUnowned<'_>, _this: JObject<'_>) -> jboolean {
+    let b = av1_bridge();
+    let frame = {
+        let (lock, cv) = &b.fifo;
+        let mut q = lock.lock().unwrap();
+        let f = q.pop_front();
+        cv.notify_all();
+        f
+    };
+    match frame {
+        Some(f) => {
+            *b.pending_gl.lock().unwrap() = Some(f);
+            send(Msg::Av1FrameReady);
+            true
+        }
+        None => false,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_flush(_env: EnvUnowned<'_>, _this: JObject<'_>) {
+    let b = av1_bridge();
+    if let Some(dec) = b.dec.lock().unwrap().as_mut() {
+        dec.flush();
+    }
+    {
+        let (lock, cv) = &b.fifo;
+        lock.lock().unwrap().clear();
+        cv.notify_all();
+    }
+    *b.pending_gl.lock().unwrap() = None;
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_Av1Native_close(_env: EnvUnowned<'_>, _this: JObject<'_>) {
+    let b = av1_bridge();
+    b.abort.store(true, std::sync::atomic::Ordering::SeqCst);
+    {
+        let (lock, cv) = &b.fifo;
+        lock.lock().unwrap().clear();
+        cv.notify_all();
+    }
+    *b.pending_gl.lock().unwrap() = None;
+    *b.dec.lock().unwrap() = None;
+    send(Msg::Av1Mode(false));
+}
+

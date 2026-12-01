@@ -14,6 +14,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 
@@ -43,8 +44,14 @@ class PlayerHost(
     private var videoH = 0
     private var pending: (() -> Unit)? = null
     @Volatile private var playingNow = false
+    private var currentUrl = ""
+    /** The software AV1 player, once this video needed it. */
+    private var av1: Av1FallbackPlayer? = null
+    private var av1Tried = false
+    private val probeThread = HandlerThread("holo-av1-probe").apply { start() }
+    private val probeHandler = Handler(probeThread.looper)
 
-    val isPlaying: Boolean get() = playingNow
+    val isPlaying: Boolean get() = av1?.isPlaying ?: playingNow
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -95,6 +102,8 @@ class PlayerHost(
             }
         }
         release()
+        currentUrl = url
+        av1Tried = false
         onState(false, true, resumeMs, 0, videoW, videoH)
         val p = ExoPlayer.Builder(context).build()
         player = p
@@ -120,9 +129,20 @@ class PlayerHost(
                 }
             }
 
+            override fun onTracksChanged(tracks: Tracks) {
+                val video = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }.flatMap { g ->
+                    (0 until g.length).map { g.getTrackFormat(it).sampleMimeType.orEmpty() to g.isTrackSupported(it) }
+                }
+                if (player === p && needsAv1Fallback(video)) switchToAv1(p)
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 Log.e(TAG, "Playback failed for $url", error)
                 playingNow = false
+                if (player === p && !av1Tried && error.errorCode in DECODER_ERRORS) {
+                    switchToAv1(p, error)
+                    return
+                }
                 onError("${error.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')} — try another server")
             }
         })
@@ -136,33 +156,113 @@ class PlayerHost(
         main.post(ticker)
     }
 
+    /**
+     * This phone can't decode the video's AV1 track: look at the file off the main
+     * thread and, if it is AV1, hand it to the software decoder at the same spot.
+     * [error] is reported instead when the file turns out not to be AV1.
+     */
+    private fun switchToAv1(p: ExoPlayer, error: PlaybackException? = null) {
+        if (av1Tried) return
+        av1Tried = true
+        val url = currentUrl
+        val posMs = p.currentPosition
+        main.removeCallbacks(ticker)
+        p.release()
+        player = null
+        playingNow = false
+        probeHandler.post {
+            var w = 0
+            var h = 0
+            var durMs = 0L
+            val ex = android.media.MediaExtractor()
+            try {
+                ex.setDataSource(url)
+                for (i in 0 until ex.trackCount) {
+                    val f = ex.getTrackFormat(i)
+                    if (Av1Native.isAv1(f.getString(android.media.MediaFormat.KEY_MIME))) {
+                        w = if (f.containsKey(android.media.MediaFormat.KEY_WIDTH)) f.getInteger(android.media.MediaFormat.KEY_WIDTH) else 1920
+                        h = if (f.containsKey(android.media.MediaFormat.KEY_HEIGHT)) f.getInteger(android.media.MediaFormat.KEY_HEIGHT) else 1080
+                        if (f.containsKey(android.media.MediaFormat.KEY_DURATION)) durMs = f.getLong(android.media.MediaFormat.KEY_DURATION) / 1000
+                        break
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "AV1 probe failed for $url", e)
+            } finally {
+                try { ex.release() } catch (_: RuntimeException) {}
+            }
+            main.post {
+                if (currentUrl != url) return@post
+                if (w <= 0) {
+                    val why = error?.errorCodeName?.removePrefix("ERROR_CODE_")?.lowercase()?.replace('_', ' ') ?: "video not supported"
+                    onError("$why — try another server")
+                    return@post
+                }
+                videoW = w
+                videoH = h
+                val a = Av1FallbackPlayer(url, w, h, durMs, posMs, onState, onCompleted)
+                if (a.start()) {
+                    av1 = a
+                    Log.i(TAG, "AV1 software decoding ${w}x$h")
+                } else {
+                    onError("AV1 decoder failed to start — try another server")
+                }
+            }
+        }
+    }
+
     private fun report(p: ExoPlayer) {
         val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         playingNow = p.isPlaying
         onState(p.isPlaying, p.playbackState == Player.STATE_BUFFERING, p.currentPosition, dur, videoW, videoH)
     }
 
-    fun pause() = main.post { player?.let { it.playWhenReady = false; report(it) } }
+    fun pause() {
+        main.post {
+            av1?.setPaused(true)
+            player?.let { it.playWhenReady = false; report(it) }
+        }
+    }
 
-    fun resume() = main.post { player?.let { it.playWhenReady = true; report(it) } }
+    fun resume() {
+        main.post {
+            av1?.setPaused(false)
+            player?.let { it.playWhenReady = true; report(it) }
+        }
+    }
 
-    fun seekTo(ms: Long) = main.post { player?.let { it.seekTo(ms.coerceAtLeast(0)); report(it) } }
+    fun seekTo(ms: Long) {
+        main.post {
+            av1?.seekTo(ms)
+            player?.let { it.seekTo(ms.coerceAtLeast(0)); report(it) }
+        }
+    }
 
-    fun setSpeed(speed: Float) = main.post { player?.playbackParameters = PlaybackParameters(speed) }
+    fun setSpeed(speed: Float) {
+        main.post {
+            av1?.setSpeed(speed)
+            player?.playbackParameters = PlaybackParameters(speed)
+        }
+    }
 
     /** Position and length right now (main thread only), for saving on exit. */
     fun snapshot(): Pair<Long, Long> {
+        av1?.let { return Pair(it.currentPosMs, 0L) }
         val p = player ?: return Pair(-1L, 0L)
         val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         return Pair(p.currentPosition, dur)
     }
 
-    fun stop() = main.post { release() }
+    fun stop() {
+        main.post { release() }
+    }
 
     private fun release() {
         main.removeCallbacks(ticker)
         pending = null
         playingNow = false
+        currentUrl = ""
+        av1?.let { a -> av1 = null; probeHandler.post { a.stop() } }
         val p = player
         player = null
         videoW = 0
@@ -172,5 +272,21 @@ class PlayerHost(
 
     companion object {
         private const val TAG = "HoloPlayer"
+
+        private val DECODER_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+        )
+
+        /**
+         * ExoPlayer plays sound only when no video track can be decoded. Switch to the
+         * software decoder when that happens and one of the tracks is AV1.
+         * [videoTracks] is (sample MIME type, the phone can decode it).
+         */
+        fun needsAv1Fallback(videoTracks: List<Pair<String, Boolean>>): Boolean =
+            videoTracks.any { Av1Native.isAv1(it.first) && !it.second } && videoTracks.none { it.second }
     }
 }

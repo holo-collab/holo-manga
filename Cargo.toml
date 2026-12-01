@@ -17,3 +17,7 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
+
+# The software AV1 decoder is far too slow at "s"; video-rs ships it at 3.
+[profile.release.package.rav1d]
+opt-level = 3

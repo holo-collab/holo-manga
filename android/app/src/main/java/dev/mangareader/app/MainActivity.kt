@@ -120,7 +120,9 @@ class MainActivity : Activity() {
             applicationContext,
             onState = { playing, buffering, pos, dur, w, h ->
                 nativePlaybackState(playing, buffering, pos, dur, w, h)
-                onPlayerStateForPip(playing, w, h)
+                // The AV1 player reports from its own threads; window changes belong on main.
+                if (Looper.myLooper() == Looper.getMainLooper()) onPlayerStateForPip(playing, w, h)
+                else main.post { onPlayerStateForPip(playing, w, h) }
             },
             onError = { nativePlaybackError(it) },
             onCompleted = { nativePlaybackCompleted() },
