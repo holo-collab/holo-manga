@@ -1,6 +1,7 @@
 //! Translation settings and readiness.
 
 use super::*;
+use super::ui_translate_runs;
 use holo_translate::lines::Script;
 
 /// Rows of Settings → Translation, in order. Drawing and taps both use these.
@@ -318,11 +319,21 @@ impl AppState {
     /// The translate button on a chapter row. Waits for a download or
     /// sharpening to finish first; a second tap within 4 s cancels a running
     /// translation, or translates a translated chapter again.
-    pub fn on_translate_button(&mut self, ch: &ChapterItem, _db: &MangaDb, now_ms: u64) {
-        let armed = self.translate_armed.is_some_and(|(id, t)| id == ch.id && now_ms.saturating_sub(t) <= 4_000);
+    pub fn on_translate_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
+        let Some(manga) = self.manga_of(ch).cloned() else { return };
+        self.press_translate(ch, &manga, db, now_ms, false);
+    }
+
+    /// `force` translates again without asking, as "Try again" on a log page does.
+    pub(super) fn press_translate(&mut self, ch: &ChapterItem, manga: &MangaItem, db: &MangaDb, now_ms: u64, force: bool) {
+        let armed = force || self.translate_armed.is_some_and(|(id, t)| id == ch.id && now_ms.saturating_sub(t) <= 4_000);
         if self.translate_jobs.contains_key(&ch.id) {
+            if force {
+                self.toast(format!("{} is already being translated", ch.name));
+                return;
+            }
             if armed {
-                self.cancel_translate(ch.id);
+                self.cancel_translate(ch.id, db);
                 return;
             }
             self.translate_armed = Some((ch.id, now_ms));
@@ -344,8 +355,7 @@ impl AppState {
             self.toast("Only downloaded folders can be translated");
             return;
         }
-        let Some(manga) = self.manga_of(ch).cloned() else { return };
-        let script = match self.script_for_manga(&manga) {
+        let script = match self.script_for_manga(manga) {
             Ok(s) => s,
             Err(why) => {
                 self.toast(why);
@@ -358,13 +368,17 @@ impl AppState {
             return;
         }
         self.translate_armed = None;
-        self.translate_jobs.insert(ch.id, TranslateJob { script, dir: dl.to_string(), sharpen_after: false });
+        let run_id = db.add_translate_run(ch.id, manga.id, &manga.title, &ch.name, ui_translate_runs::wall_ms()).unwrap_or(0);
+        let title = format!("{} · {}", manga.title, ch.name);
+        self.translate_jobs.insert(ch.id, TranslateJob { script, dir: dl.to_string(), sharpen_after: false, run_id, title, started: false });
         if dl.is_empty() {
             if !self.downloading_chapters.contains_key(&ch.id) {
                 self.queue_chapter_download(ch);
             }
             if !self.downloading_chapters.contains_key(&ch.id) {
-                self.translate_jobs.remove(&ch.id); // could not download: its toast says why
+                // Could not download: its toast says why.
+                self.translate_jobs.remove(&ch.id);
+                self.finish_run(run_id, "failed", "the chapter could not be downloaded", 0, db);
                 return;
             }
             self.translate_after.insert(ch.id);
@@ -393,39 +407,62 @@ impl AppState {
     }
 
     /// Forgets a translation still waiting for its download.
-    pub(super) fn drop_waiting_translate(&mut self, chapter_id: i64) {
-        if self.translate_after.remove(&chapter_id) {
-            self.translate_jobs.remove(&chapter_id);
+    pub(super) fn drop_waiting_translate(&mut self, chapter_id: i64, why: &str, db: &MangaDb) {
+        if self.translate_after.remove(&chapter_id)
+            && let Some(job) = self.translate_jobs.remove(&chapter_id)
+        {
+            self.finish_run(job.run_id, "failed", why, 0, db);
         }
     }
 
-    pub fn cancel_translate(&mut self, chapter_id: i64) {
+    pub fn cancel_translate(&mut self, chapter_id: i64, db: &MangaDb) {
         self.translate_armed = None;
         self.translate_after.remove(&chapter_id);
-        self.translate_jobs.remove(&chapter_id);
+        if let Some(job) = self.translate_jobs.remove(&chapter_id) {
+            self.finish_run(job.run_id, "cancelled", "", 0, db);
+        }
         if self.translating.remove(&chapter_id).is_some() {
             self.cmds.push(AppCmd::CancelTranslate { chapter_id });
         }
+        self.cmds.push(AppCmd::TranslateNoticeGone { chapter_id });
         self.toast("Translation cancelled");
     }
 
     pub fn on_chapter_translate_progress(&mut self, chapter_id: i64, done: usize, total: usize) {
         // Only chapters still running: a report can arrive just after a cancel.
-        if let Some(p) = self.translating.get_mut(&chapter_id) {
-            *p = (done, total);
+        let Some(p) = self.translating.get_mut(&chapter_id) else { return };
+        *p = (done, total);
+        if let Some(job) = self.translate_jobs.get_mut(&chapter_id) {
+            job.started = true;
+        }
+        if total > 0 {
+            let title = format!("Translating {}", self.notice_title(chapter_id));
+            self.translate_notice(chapter_id, title, format!("Page {done} of {total}"), true);
         }
     }
 
     /// The worker finished a chapter (`translated` boxes lettered), or stopped with `error`.
-    pub fn on_chapter_translated(&mut self, chapter_id: i64, error: Option<String>, translated: usize) {
+    pub fn on_chapter_translated(&mut self, chapter_id: i64, error: Option<String>, translated: usize, db: &MangaDb) {
         self.translated_marks.borrow_mut().remove(&chapter_id);
         let was_running = self.translating.remove(&chapter_id).is_some();
         let Some(job) = self.translate_jobs.remove(&chapter_id) else { return };
         let ok = error.is_none();
+        match &error {
+            Some(e) => self.finish_run_logged(job.run_id, "failed", e, 0, job.started, db),
+            None => self.finish_run(job.run_id, "done", "", translated, db),
+        }
         match error {
             Some(_) if !was_running => {}
-            Some(e) => self.toast(format!("Translation stopped: {e}")),
-            None => self.toast(format!("Chapter translated · {translated} speech boxes")),
+            Some(e) => {
+                self.toast(format!("Translation stopped: {e}"));
+                let title = format!("Translation failed: {}", job.title);
+                self.translate_notice(chapter_id, title, format!("{e} · tap to see what happened"), false);
+            }
+            None => {
+                self.toast(format!("Chapter translated · {translated} speech boxes"));
+                let title = format!("Translated: {}", job.title);
+                self.translate_notice(chapter_id, title, format!("{translated} speech boxes lettered"), false);
+            }
         }
         if job.sharpen_after {
             // Sharpening was put off for the translation: do it now, translated pages too.
@@ -461,7 +498,12 @@ impl AppState {
     /// The chapter row's word on translation, if any.
     pub fn chapter_translate_text(&self, ch: &ChapterItem) -> Option<String> {
         if let Some(&(done, total)) = self.translating.get(&ch.id) {
-            return Some(if total > 0 { format!("Translating {done}/{total}") } else { "Translating...".into() });
+            let started = self.translate_jobs.get(&ch.id).is_some_and(|j| j.started);
+            return Some(match (started, total) {
+                (false, _) => "Waiting to translate".into(),
+                (true, 0) => "Translating...".into(),
+                (true, _) => format!("Translating {done}/{total}"),
+            });
         }
         if self.translate_after.contains(&ch.id) {
             return Some("Waiting to translate".into());
@@ -490,6 +532,12 @@ pub struct TranslateJob {
     pub dir: String,
     /// Sharpening was put off until the translation is done.
     pub sharpen_after: bool,
+    /// Its row on the Translations page.
+    pub run_id: i64,
+    /// "Manga · Chapter", for the notification.
+    pub title: String,
+    /// The worker has begun on it (it may wait behind another chapter).
+    pub started: bool,
 }
 
 fn is_translated_dir(dl: &str) -> bool {

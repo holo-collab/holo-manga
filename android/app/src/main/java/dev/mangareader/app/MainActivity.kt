@@ -96,6 +96,7 @@ class MainActivity : Activity() {
         },
     )
     private lateinit var libraryNotifier: LibraryUpdateNotifier
+    private lateinit var translateNotifier: TranslateNotifier
     private val searchPool = Executors.newFixedThreadPool(6)
     // Search all sources: six at a time, each given 20 s, and searches the
     // person has since replaced are dropped before they start.
@@ -122,6 +123,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         libraryNotifier = LibraryUpdateNotifier(this)
+        translateNotifier = TranslateNotifier(this)
         extHost = ExtensionHost(applicationContext)
         playerHost = PlayerHost(
             applicationContext,
@@ -335,6 +337,10 @@ class MainActivity : Activity() {
     }
 
     private fun handleBackupIntent(intent: Intent) {
+        if (intent.getBooleanExtra(TranslateNotifier.EXTRA_OPEN, false)) {
+            intent.removeExtra(TranslateNotifier.EXTRA_OPEN)
+            nativeOpenTranslations()
+        }
         val path = intent.getStringExtra("restore_backup")
         if (!path.isNullOrBlank() && File(path).isFile) {
             main.post { showRestoreDestinationDialog(path) }
@@ -620,6 +626,14 @@ class MainActivity : Activity() {
         main.post { libraryNotifier.progress(done, total, title, anime) }
     }
 
+    fun onTranslateNotice(chapterId: Long, title: String, text: String, active: Boolean, done: Int, total: Int) {
+        main.post { translateNotifier.show(chapterId, title, text, active, done, total) }
+    }
+
+    fun onTranslateNoticeGone(chapterId: Long) {
+        main.post { translateNotifier.gone(chapterId) }
+    }
+
     fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
         main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles, anime) }
     }
@@ -788,6 +802,7 @@ class MainActivity : Activity() {
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()
     private external fun nativeWebViewClosed()
+    private external fun nativeOpenTranslations()
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {

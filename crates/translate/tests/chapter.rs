@@ -41,6 +41,28 @@ impl Ask for Chatter {
     }
 }
 
+/// Refuses every time, counting how often it was asked.
+#[derive(Default)]
+struct CountingRefuser {
+    asked: usize,
+}
+
+impl Ask for CountingRefuser {
+    fn ask(&mut self, _: &str, _: &str) -> Result<String, AskError> {
+        self.asked += 1;
+        Ok("I'm sorry, but I can't help with translating this content.".into())
+    }
+}
+
+/// Answers with chatter that is not a refusal, and never a numbered line.
+struct Rambling;
+
+impl Ask for Rambling {
+    fn ask(&mut self, _: &str, _: &str) -> Result<String, AskError> {
+        Ok("What lovely pages! The art is wonderful.".into())
+    }
+}
+
 struct NoKey;
 
 impl Ask for NoKey {
@@ -173,8 +195,69 @@ fn failed_request_leaves_no_note() {
 fn replies_with_no_lines_are_an_error() {
     let Some(mut m) = models() else { return };
     let dir = chapter_copy("chatter", 2);
-    let e = run(&dir, &mut m, &mut Chatter, &AtomicBool::new(false)).unwrap_err();
+    let e = run(&dir, &mut m, &mut Rambling, &AtomicBool::new(false)).unwrap_err();
     assert!(e.to_string().contains("no translated lines"), "{e}");
     assert!(!chapter::is_translated(&dir));
     assert!(no_parts(&dir));
+}
+
+/// Keeps the log lines a run writes.
+#[derive(Default)]
+struct Recorder {
+    lines: Vec<String>,
+}
+
+impl chapter::Report for Recorder {
+    fn progress(&mut self, _done: usize, _total: usize) {}
+    fn log(&mut self, line: String) {
+        self.lines.push(line);
+    }
+}
+
+fn run_logged(dir: &Path, m: &mut Models, ask: &mut dyn Ask) -> (anyhow::Result<Note>, String) {
+    let mut rec = Recorder::default();
+    let r = chapter::translate(dir, m, ask, ("x", "y"), &opts(), &mut rec, &AtomicBool::new(false));
+    (r, rec.lines.join("\n"))
+}
+
+#[test]
+fn the_log_tells_what_happened() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("log", 2);
+    let (r, log) = run_logged(&dir, &mut m, &mut FakeAsk { asked: 0 });
+    r.unwrap();
+    assert!(log.contains("Page 1 of 2:"), "{log}");
+    assert!(log.contains("Asked about pages 1-2"), "{log}");
+    assert!(log.contains("Reply in"), "{log}");
+    assert!(log.contains("Lettered"), "{log}");
+}
+
+#[test]
+fn a_refusal_in_plain_words_is_named_and_quoted() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("refuse", 2);
+    let (r, log) = run_logged(&dir, &mut m, &mut Chatter);
+    let e = format!("{:#}", r.unwrap_err());
+    assert!(e.contains("refused"), "{e}");
+    assert!(log.contains("I'm sorry, I can only help"), "the reply is quoted: {log}");
+}
+
+#[test]
+fn a_service_error_is_in_the_log() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("nokey", 1);
+    let (r, log) = run_logged(&dir, &mut m, &mut NoKey);
+    assert!(r.is_err());
+    assert!(log.contains("the service refused the key: invalid key"), "{log}");
+}
+
+#[test]
+fn a_refusal_before_anything_is_translated_stops_at_once() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("refuse-early", 4); // two requests' worth at 2 pages a request
+    let mut ask = CountingRefuser::default();
+    let (r, log) = run_logged(&dir, &mut m, &mut ask);
+    assert!(format!("{:#}", r.unwrap_err()).contains("refused"));
+    assert_eq!(ask.asked, 1, "no second request after a refusal: {log}");
+    assert!(!log.contains("Page 3 of 4"), "later pages are not read: {log}");
 }

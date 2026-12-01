@@ -45,6 +45,8 @@ enum Msg {
     PipAction(i32),
     ClosePlayer,
     WebViewClosed,
+    /// A translation notification was tapped.
+    OpenTranslations,
     PlayerLevels { volume: f32, brightness: f32 },
     Init {
         data_dir: PathBuf,
@@ -194,6 +196,10 @@ enum Msg {
         chapter_id: i64,
         error: Option<String>,
         translated: usize,
+    },
+    ChapterTranslateLog {
+        chapter_id: i64,
+        line: String,
     },
     TranslateChecked {
         ok: bool,
@@ -524,6 +530,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_webview_closed();
                     dirty = true;
                 }
+                Msg::OpenTranslations => {
+                    if let Some(d) = db.as_ref()
+                        && state.screen != Screen::Translations
+                        && state.screen != Screen::Reader
+                        && state.screen != Screen::Player
+                    {
+                        state.open_translations(d);
+                    }
+                    dirty = true;
+                }
                 Msg::ClosePlayer => {
                     if state.screen == Screen::Player
                         && let Some(d) = db.as_ref()
@@ -820,7 +836,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::ChapterTranslated { chapter_id, error, translated } => {
-                    state.on_chapter_translated(chapter_id, error, translated);
+                    if let Some(d) = db.as_ref() {
+                        state.on_chapter_translated(chapter_id, error, translated, d);
+                    }
+                    dirty = true;
+                }
+                Msg::ChapterTranslateLog { chapter_id, line } => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_chapter_translate_log(chapter_id, line, d);
+                    }
                     dirty = true;
                 }
                 Msg::TranslateChecked { ok, message } => {
@@ -1606,6 +1630,26 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                         JValue::Bool(anime),
                     ],
                 )?;
+            }
+            AppCmd::TranslateNotice { chapter_id, title, text, active, done, total } => {
+                let jt = env.new_string(&title)?;
+                let jx = env.new_string(&text)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onTranslateNotice"),
+                    jni_sig!("(JLjava/lang/String;Ljava/lang/String;ZII)V"),
+                    &[
+                        JValue::Long(chapter_id),
+                        JValue::Object(&jt),
+                        JValue::Object(&jx),
+                        JValue::Bool(active),
+                        JValue::Int(done as i32),
+                        JValue::Int(total as i32),
+                    ],
+                )?;
+            }
+            AppCmd::TranslateNoticeGone { chapter_id } => {
+                env.call_method(obj, jni_str!("onTranslateNoticeGone"), jni_sig!("(J)V"), &[JValue::Long(chapter_id)])?;
             }
             AppCmd::CopyToClipboard { label, text } => {
                 let jl = env.new_string(&label)?;
@@ -2417,6 +2461,11 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePipAction(_en
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeWebViewClosed(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
     send(Msg::WebViewClosed);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeOpenTranslations(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::OpenTranslations);
 }
 
 #[unsafe(no_mangle)]

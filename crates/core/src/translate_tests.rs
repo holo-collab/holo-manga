@@ -202,7 +202,7 @@ fn translated_then_sharpened() {
     st.on_translate_button(&ch, &db, 1_000);
     st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
     st.cmds.clear();
-    st.on_chapter_translated(ch.id, None, 12);
+    st.on_chapter_translated(ch.id, None, 12, &db);
     let dirs: Vec<&str> = st
         .cmds
         .iter()
@@ -226,7 +226,7 @@ fn translate_waits_for_sharpening() {
     st.on_chapter_sharpened(ch.id, 1, None);
     assert_eq!(count(&st, |c| matches!(c, AppCmd::TranslateChapter { dir, .. } if *dir == tc.path())), 1);
     st.cmds.clear();
-    st.on_chapter_translated(ch.id, None, 3);
+    st.on_chapter_translated(ch.id, None, 3, &db);
     assert_eq!(count(&st, |c| matches!(c, AppCmd::SharpenChapter { .. })), 0, "already sharpened");
 }
 
@@ -245,7 +245,7 @@ fn second_tap_cancels() {
     assert_eq!(count(&st, |c| matches!(c, AppCmd::CancelTranslate { chapter_id } if *chapter_id == ch.id)), 1);
     assert!(!st.translating.contains_key(&ch.id));
     // The worker's late "stopped" report says nothing more.
-    st.on_chapter_translated(ch.id, Some("cancelled".into()), 0);
+    st.on_chapter_translated(ch.id, Some("cancelled".into()), 0, &db);
     assert!(!st.active_toast().unwrap_or_default().contains("Translation stopped"));
 }
 
@@ -255,7 +255,7 @@ fn failure_reason_is_shown() {
     let tc = TempChapter::new("fail");
     ch.downloaded_path = tc.path();
     st.on_translate_button(&ch, &db, 1_000);
-    st.on_chapter_translated(ch.id, Some("the service refused the key: invalid".into()), 0);
+    st.on_chapter_translated(ch.id, Some("the service refused the key: invalid".into()), 0, &db);
     assert_eq!(st.active_toast().unwrap(), "Translation stopped: the service refused the key: invalid");
     assert!(!st.translating.contains_key(&ch.id));
     assert!(!st.chapter_is_translated(&ch));
@@ -352,7 +352,7 @@ fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32, at: u64) {
 /// The middle of the first chapter row on the details page.
 fn first_row_y(st: &AppState) -> f32 {
     let d = st.density;
-    st.header_bottom() + st.detail_ch_hdr_y.max(320.0 * d) + 48.0 * d + 30.0 * d
+    st.header_bottom() + st.detail_ch_hdr_y.max(DETAIL_CH_HDR_MIN * d) + 48.0 * d + 30.0 * d
 }
 
 #[test]
@@ -394,13 +394,15 @@ fn chapter_rows_say_where_translation_is() {
     st.on_translate_button(&ch, &db, 1_000);
     assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Waiting to translate"));
     st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
+    assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Waiting to translate"), "sent, but the worker has not begun");
+    st.on_chapter_translate_log(ch.id, "Started".into(), &db);
     assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Translating..."));
     st.on_chapter_translate_progress(ch.id, 3, 20);
     assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Translating 3/20"));
     let tc = TempChapter::new("marks");
     tc.finish();
     ch.downloaded_path = tc.path();
-    st.on_chapter_translated(ch.id, None, 5);
+    st.on_chapter_translated(ch.id, None, 5, &db);
     assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Translated"));
 }
 
@@ -413,11 +415,138 @@ fn reader_switch_only_for_translated_chapters() {
     st.open_reader(m.clone(), db.list_chapters(m.id).unwrap(), 0);
     assert!(st.reader_translate_switch().is_none(), "no translation yet");
     tc.finish();
-    st.on_chapter_translated(ch.id, None, 3); // forgets what it knew about the chapter
+    st.on_chapter_translated(ch.id, None, 3, &db); // forgets what it knew about the chapter
     let r = st.reader_translate_switch().expect("switch once translated");
     st.reader.as_mut().unwrap().hud_visible = true;
     st.cmds.clear();
     tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 9_000);
     assert!(!st.settings.show_translated);
     assert_eq!(count(&st, |c| matches!(c, AppCmd::LoadDownloadedPages { translated: false, .. })), 1);
+}
+
+// ---- What happened to each translation: kept, shown and notified ----
+
+fn pressed(name: &str) -> (MangaDb, AppState, ChapterItem, TempChapter) {
+    let (db, mut st, mut ch) = detail_state();
+    let tc = TempChapter::new(name);
+    ch.downloaded_path = tc.path();
+    st.on_translate_button(&ch, &db, 1_000);
+    (db, st, ch, tc)
+}
+
+fn notice(st: &AppState) -> Option<(String, String, bool)> {
+    st.cmds.iter().rev().find_map(|c| match c {
+        AppCmd::TranslateNotice { title, text, active, .. } => Some((title.clone(), text.clone(), *active)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_pressed_chapter_is_recorded_as_waiting() {
+    let (db, st, ch, _tc) = pressed("rec");
+    let runs = db.list_translate_runs(50).unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!((runs[0].chapter_id, runs[0].status.as_str()), (ch.id, "waiting"));
+    assert_eq!((runs[0].manga_title.as_str(), runs[0].chapter_name.as_str()), ("T", "Ch 1"));
+    assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Waiting to translate"), "not started by the worker yet");
+}
+
+#[test]
+fn log_lines_are_kept_and_mark_it_running() {
+    let (db, mut st, ch, _tc) = pressed("log");
+    st.on_chapter_translate_log(ch.id, "Started with anthropic · model m".into(), &db);
+    st.on_chapter_translate_progress(ch.id, 1, 5);
+    let run = &db.list_translate_runs(50).unwrap()[0];
+    assert_eq!(run.status, "running");
+    assert!(run.log.contains("Started with anthropic"), "{}", run.log);
+    assert_eq!(st.chapter_translate_text(&ch).as_deref(), Some("Translating 1/5"));
+    let (title, text, active) = notice(&st).expect("a notification");
+    assert!(active);
+    assert_eq!(title, "Translating T · Ch 1");
+    assert!(text.contains("Page 1 of 5"), "{text}");
+}
+
+#[test]
+fn a_failure_keeps_its_reason_and_says_so() {
+    let (db, mut st, ch, _tc) = pressed("fail2");
+    st.on_chapter_translate_log(ch.id, "Started".into(), &db);
+    st.on_chapter_translated(ch.id, Some("the model refused to translate. It said: no".into()), 0, &db);
+    let run = &db.list_translate_runs(50).unwrap()[0];
+    assert_eq!(run.status, "failed");
+    assert_eq!(run.error, "the model refused to translate. It said: no");
+    assert!(run.finished_ms > 0);
+    let (title, text, active) = notice(&st).unwrap();
+    assert!(!active);
+    assert_eq!(title, "Translation failed: T · Ch 1");
+    assert!(text.contains("refused"), "{text}");
+}
+
+#[test]
+fn a_cancelled_run_says_cancelled() {
+    let (db, mut st, ch, _tc) = pressed("cancel2");
+    st.cancel_translate(ch.id, &db);
+    assert_eq!(db.list_translate_runs(50).unwrap()[0].status, "cancelled");
+}
+
+#[test]
+fn runs_left_open_when_the_app_closed_say_so() {
+    let (db, _st, _ch, _tc) = pressed("closed");
+    let mut fresh = AppState::new(3.0);
+    fresh.load_from_db(&db);
+    let run = &db.list_translate_runs(50).unwrap()[0];
+    assert_eq!(run.status, "stopped");
+    assert_eq!(run.error, "the app was closed before it finished");
+}
+
+#[test]
+fn the_translations_page_lists_runs_and_opens_a_log() {
+    let (db, mut st, ch, _tc) = pressed("page");
+    st.on_chapter_translate_log(ch.id, "Page 1 of 1: 3 text boxes".into(), &db);
+    st.on_chapter_translated(ch.id, Some("timed out".into()), 0, &db);
+    st.open_translations(&db);
+    assert_eq!(st.screen, Screen::Translations);
+    assert_eq!(st.translate_runs.len(), 1);
+    let y = st.header_bottom() + TL_RUN_ROW_H * st.density * 0.5;
+    st.handle_tap(st.width * 0.5, y, 0, &db);
+    assert_eq!(st.screen, Screen::TranslationLog);
+    assert_eq!(st.translate_log_run.as_ref().map(|r| r.chapter_id), Some(ch.id));
+    st.cmds.clear();
+    st.copy_translate_log();
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CopyToClipboard { text, .. } if text.contains("Page 1 of 1") && text.contains("timed out"))));
+}
+
+#[test]
+fn retry_queues_the_chapter_again_from_the_log_page() {
+    let (db, mut st, ch, _tc) = pressed("retry");
+    db.set_chapter_downloaded(ch.id, &_tc.path()).ok();
+    st.on_chapter_translated(ch.id, Some("timed out".into()), 0, &db);
+    st.detail_manga = None; // the log page is reached from anywhere
+    st.open_translations(&db);
+    let run = st.translate_runs[0].clone();
+    st.open_translate_log(run.id, &db);
+    st.cmds.clear();
+    st.retry_translate_run(&db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::TranslateChapter { chapter_id, .. } if *chapter_id == ch.id)));
+    assert_eq!(db.list_translate_runs(50).unwrap().len(), 2, "a new run is recorded");
+    let shown = st.translate_log_run.as_ref().map(|r| r.id);
+    assert_ne!(shown, Some(run.id), "the page follows the new run");
+    assert_eq!(st.screen, Screen::TranslationLog);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Translations, "back goes to the list, not to the old run");
+}
+
+#[test]
+fn a_failure_the_worker_explained_is_not_written_twice() {
+    let (db, mut st, ch, _tc) = pressed("twice");
+    st.on_chapter_translate_log(ch.id, "Stopped after 9 s: the model refused".into(), &db);
+    st.on_chapter_translated(ch.id, Some("the model refused".into()), 0, &db);
+    let log = db.list_translate_runs(50).unwrap()[0].log.clone();
+    assert_eq!(log.matches("the model refused").count(), 1, "{log}");
+}
+
+#[test]
+fn a_failure_before_the_worker_began_is_written() {
+    let (db, mut st, ch, _tc) = pressed("early");
+    st.on_chapter_translated(ch.id, Some("no pack".into()), 0, &db);
+    assert!(db.list_translate_runs(50).unwrap()[0].log.contains("Failed: no pack"));
 }

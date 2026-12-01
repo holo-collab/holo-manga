@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{FilterRow, SourceFilter, 
+use manga_core::ui::{FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -111,6 +111,14 @@ pub fn draw_app(
                 None => "Migrate".into(),
             };
             draw_sub_header(gl, r, batch, st, &title, &[]);
+        }
+        Screen::Translations => {
+            draw_translations(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Translations", &[]);
+        }
+        Screen::TranslationLog => {
+            draw_translation_log(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Translation details", &[]);
         }
         Screen::Languages => {
             draw_languages(gl, r, batch, st);
@@ -1176,7 +1184,7 @@ fn draw_main_content(
             // 1:1 Mihon More tab in clean Dark Holo style!
             let header_h = 92.0 * d;
             let row_h = 58.0 * d;
-            let total_h = header_h + row_h * 7.0 + 60.0 * d;
+            let total_h = header_h + row_h * 8.0 + 60.0 * d;
             st.max_scroll = (total_h - view_h).max(0.0);
 
             let mut y = hb - st.scroll_y;
@@ -1221,6 +1229,11 @@ fn draw_main_content(
             y += row_h;
             // Data and storage (Backup & Restore!)
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Storage, "Data and storage", "Create & restore .tachibk backup, local folder");
+            y += row_h;
+            // Translations: what ran, and why one failed
+            let running = st.translating.len();
+            let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
+            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Translations", &tl_sub);
             y += row_h;
 
             batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
@@ -2294,7 +2307,7 @@ fn draw_manga_detail(
         st.max_scroll = (visible_chs.len() as f32 * ch_h + 96.0 * d - list_view_h).max(0.0);
         (left_w + d, st.width - left_w - d, hb, hb + 48.0 * d - st.scroll_y, hb + 48.0 * d)
     } else {
-        let hdr_local = cur_local.max(290.0 * d);
+        let hdr_local = cur_local.max(manga_core::ui::DETAIL_CH_HDR_MIN * d);
         st.detail_ch_hdr_y = hdr_local;
         let total_h = hdr_local + 48.0 * d + visible_chs.len() as f32 * ch_h + 96.0 * d;
         st.max_scroll = (total_h - view_h).max(0.0);
@@ -2684,6 +2697,85 @@ fn draw_languages(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &
         r.text(gl, batch, &meta, st.width - 16.0 * d - mw, cy + 5.0 * d, 12.0 * d, 120.0 * d, Rgba::hex(SUB), Weight::Regular);
         batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(DIV), 0.0);
     }
+}
+
+fn tl_status_colour(status: &str) -> u32 {
+    match status {
+        "done" => GREEN,
+        "running" => HOLO,
+        "waiting" | "cancelled" => SUB,
+        _ => RED,
+    }
+}
+
+fn draw_translations(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    if st.translate_runs.is_empty() {
+        st.max_scroll = 0.0;
+        let msg = "No translations yet";
+        let sub = "Tap TL on a chapter to translate it";
+        let mw = r.measure(msg, 16.0 * d, st.width, Weight::Bold);
+        let sw = r.measure(sub, 12.5 * d, st.width - 36.0 * d, Weight::Regular);
+        r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, 16.0 * d, st.width, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, sub, (st.width - sw) * 0.5, hb + view_h * 0.40 + 26.0 * d, 12.5 * d, st.width - 36.0 * d, Rgba::hex(SUB), Weight::Regular);
+        return;
+    }
+    let row_h = TL_RUN_ROW_H * d;
+    st.max_scroll = (st.translate_runs.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
+    for (i, run) in st.translate_runs.iter().enumerate() {
+        let y = hb + i as f32 * row_h - st.scroll_y;
+        if y + row_h < hb || y > st.height {
+            continue;
+        }
+        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(BG), 0.0);
+        let w = st.width - 70.0 * d;
+        r.text(gl, batch, &run.manga_title, 16.0 * d, y + 24.0 * d, 14.0 * d, w, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, &run.chapter_name, 16.0 * d, y + 43.0 * d, 12.0 * d, w, Rgba::hex(SUB), Weight::Regular);
+        let line = run_status_line(run, st.translating.get(&run.chapter_id).copied());
+        r.text(gl, batch, &line, 16.0 * d, y + 63.0 * d, 12.0 * d, w, Rgba::hex(tl_status_colour(&run.status)), Weight::Bold);
+        let when = clock_hms(run.created_ms, st.tz_offset_ms);
+        let ww = r.measure(&when[..5], 11.0 * d, 60.0 * d, Weight::Regular);
+        r.text(gl, batch, &when[..5], st.width - ww - 32.0 * d, y + 24.0 * d, 11.0 * d, 60.0 * d, Rgba::hex(DIM), Weight::Regular);
+        r.text(gl, batch, ">", st.width - 24.0 * d, y + 43.0 * d, 14.0 * d, 20.0 * d, Rgba::hex(SUB), Weight::Bold);
+    }
+}
+
+fn draw_translation_log(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let Some(run) = st.translate_log_run.clone() else { return };
+    for (rect, _, label) in st.translate_log_buttons() {
+        batch.rect(rect, Rgba::hex(HOLO).with_alpha(0.16), 4.0 * d);
+        let lw = r.measure(label, 13.0 * d, rect.w, Weight::Bold);
+        r.text(gl, batch, label, rect.x + (rect.w - lw) * 0.5, rect.y + rect.h * 0.5 + 5.0 * d, 13.0 * d, rect.w, Rgba::hex(HOLO), Weight::Bold);
+    }
+    let w = st.width - 32.0 * d;
+    let mut y = hb + 64.0 * d - st.scroll_y;
+    let title = format!("{} · {}", run.manga_title, run.chapter_name);
+    let n = draw_wrapped_text(gl, r, batch, &title, 16.0 * d, y + 18.0 * d, 15.0 * d, 20.0 * d, w, 3, Rgba::hex(WHITE), Weight::Bold);
+    y += n as f32 * 20.0 * d + 10.0 * d;
+    let line = run_status_line(&run, st.translating.get(&run.chapter_id).copied());
+    let n = draw_wrapped_text(gl, r, batch, &line, 16.0 * d, y + 14.0 * d, 13.0 * d, 18.0 * d, w, 8, Rgba::hex(tl_status_colour(&run.status)), Weight::Bold);
+    y += n as f32 * 18.0 * d + 14.0 * d;
+    batch.rect(Rect::new(16.0 * d, y, w, d), Rgba::hex(DIV), 0.0);
+    y += 10.0 * d;
+    if run.log.trim().is_empty() {
+        r.text(gl, batch, "Nothing has happened yet.", 16.0 * d, y + 16.0 * d, 12.5 * d, w, Rgba::hex(SUB), Weight::Regular);
+        y += 24.0 * d;
+    }
+    for entry in run.log.lines().filter(|l| !l.trim().is_empty()) {
+        let (stamp, text) = entry.split_once("  ").unwrap_or(("", entry));
+        let sw = 62.0 * d;
+        let col = if text.starts_with("Failed") || text.contains("refus") || text.starts_with("No reply") { RED } else { SUB };
+        r.text(gl, batch, stamp, 16.0 * d, y + 15.0 * d, 11.0 * d, sw, Rgba::hex(DIM), Weight::Regular);
+        let n = draw_wrapped_text(gl, r, batch, text, 16.0 * d + sw, y + 15.0 * d, 12.0 * d, 17.0 * d, w - sw, 40, Rgba::hex(col), Weight::Regular);
+        y += n.max(1) as f32 * 17.0 * d + 6.0 * d;
+    }
+    let content_h = y + st.scroll_y - hb + 24.0 * d;
+    st.max_scroll = (content_h - view_h).max(0.0);
 }
 
 fn draw_update_errors(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {

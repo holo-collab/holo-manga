@@ -143,7 +143,40 @@ fn remove_parts(out: &Path) {
     }
 }
 
-/// Translate every page of the chapter in `dir`. `progress(done, total)` is
+/// What a run tells the app: pages read so far, and log lines a person can
+/// read to see what happened (what was sent, what came back, what failed).
+/// A plain `FnMut(done, total)` closure takes the progress and drops the log.
+pub trait Report {
+    fn progress(&mut self, done: usize, total: usize);
+    fn log(&mut self, line: String);
+}
+
+impl<F: FnMut(usize, usize)> Report for F {
+    fn progress(&mut self, done: usize, total: usize) {
+        self(done, total)
+    }
+    fn log(&mut self, _line: String) {}
+}
+
+/// The first `n` characters of a reply, on one line, for the log.
+fn excerpt(s: &str, n: usize) -> String {
+    let one: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= n {
+        one
+    } else {
+        format!("{}…", one.chars().take(n).collect::<String>())
+    }
+}
+
+/// Whether a reply with no numbered lines reads like the model saying no.
+fn sounds_like_refusal(reply: &str) -> bool {
+    let r = reply.to_lowercase();
+    ["i'm sorry", "i am sorry", "i can't", "i cannot", "i can only", "i won't", "unable to", "not able to", "can't help", "cannot help", "against my", "i apologize"]
+        .iter()
+        .any(|w| r.contains(w))
+}
+
+/// Translate every page of the chapter in `dir`. `report.progress(done, total)` is
 /// called after each page is read. Setting `cancel` stops the run before the
 /// next page; a stopped or failed run leaves no note and no `.part` files.
 pub fn translate(
@@ -152,7 +185,7 @@ pub fn translate(
     ask: &mut dyn Ask,
     provider_label: (&str, &str),
     opts: &Options,
-    progress: &mut dyn FnMut(usize, usize),
+    report: &mut dyn Report,
     cancel: &AtomicBool,
 ) -> Result<Note> {
     let out = translated_dir(dir);
@@ -161,9 +194,11 @@ pub fn translate(
         std::fs::remove_dir_all(&out).with_context(|| format!("cannot clear {}", out.display()))?;
     }
     std::fs::create_dir_all(&out).with_context(|| format!("cannot create {}", out.display()))?;
-    let result = run(dir, &out, models, ask, opts, progress, cancel);
+    let started = std::time::Instant::now();
+    let result = run(dir, &out, models, ask, opts, report, cancel);
     match result {
         Ok((boxes, translated)) => {
+            report.log(format!("Done in {} s: {translated} of {boxes} text boxes lettered", started.elapsed().as_secs()));
             let note = Note {
                 language: opts.language.clone(),
                 provider: provider_label.0.to_string(),
@@ -177,6 +212,7 @@ pub fn translate(
         }
         Err(e) => {
             remove_parts(&out);
+            report.log(format!("Stopped after {} s: {e:#}", started.elapsed().as_secs()));
             Err(e)
         }
     }
@@ -190,7 +226,7 @@ fn run(
     models: &mut Models,
     ask: &mut dyn Ask,
     opts: &Options,
-    progress: &mut dyn FnMut(usize, usize),
+    report: &mut dyn Report,
     cancel: &AtomicBool,
 ) -> Result<(usize, usize)> {
     let files = pages(dir)?;
@@ -201,6 +237,9 @@ fn run(
     let (mut boxes, mut translated) = (0, 0);
     // Replies asked for, and numbered lines found in them.
     let (mut asked, mut answered) = (0, 0);
+    // The last reply that had no numbered lines, for the error.
+    let mut empty_reply: Option<String> = None;
+    report.log(format!("{total} pages, {} a request, into {}", opts.pages_per_request.max(1), opts.language));
     let group = opts.pages_per_request.max(1);
     for (g, chunk) in files.chunks(group).enumerate() {
         let mut read: Vec<(usize, PathBuf, Vec<u8>, image::RgbImage, PageText)> = Vec::new();
@@ -213,8 +252,9 @@ fn run(
             let im = img::load(path)?;
             let text = page::read_page(models, &im, opts.script)?;
             boxes += text.boxes.len();
+            report.log(format!("Page {n} of {total}: {} text boxes", text.boxes.len()));
             read.push((n, path.clone(), bytes, im, text));
-            progress(n, total);
+            report.progress(n, total);
         }
         if cancel.load(Ordering::SeqCst) {
             bail!("translation was cancelled");
@@ -227,11 +267,33 @@ fn run(
             if let Some(n) = &notes {
                 user = format!("Notes from earlier pages: {n}\n\n{user}");
             }
-            let reply = ask.ask(&system, &user).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let first = read.first().map_or(0, |r| r.0);
+            let last = read.last().map_or(0, |r| r.0);
+            let sent: usize = with_text.iter().map(|(_, t)| t.boxes.len()).sum();
+            report.log(format!("Asked about pages {first}-{last}: {sent} text boxes, {} characters", user.chars().count()));
+            let t = std::time::Instant::now();
+            let reply = match ask.ask(&system, &user) {
+                Ok(r) => r,
+                Err(e) => {
+                    report.log(format!("No reply after {} s: {e}", t.elapsed().as_secs()));
+                    return Err(anyhow::anyhow!("{e}"));
+                }
+            };
             if let Some(n) = prompt::notes(&reply) {
                 notes = Some(n);
             }
             let lines = prompt::parse(&reply);
+            report.log(format!("Reply in {} s: {} of {sent} lines translated. It begins: {}", t.elapsed().as_secs(), lines.len(), excerpt(&reply, 300)));
+            if lines.is_empty() {
+                if sounds_like_refusal(&reply) {
+                    report.log("That reply has no translated lines and reads like the model refusing.".into());
+                    if answered == 0 {
+                        // Nothing has worked yet: asking about the rest would only be refused too.
+                        bail!("the model refused to translate. It said: {}", excerpt(&reply, 160));
+                    }
+                }
+                empty_reply = Some(reply.clone());
+            }
             asked += 1;
             answered += lines.len();
             lines
@@ -248,10 +310,14 @@ fn run(
             translated += lines.len();
             let done = render::render(im, text, &lines, &font);
             write_page(out, &name, &encode(&done, bytes)?)?;
+            report.log(format!("Lettered page {n}: {} text boxes", lines.len()));
         }
     }
     if asked > 0 && answered == 0 {
         // Marking this done would leave a chapter that looks translated and is not.
+        if let Some(r) = empty_reply.filter(|r| sounds_like_refusal(r)) {
+            bail!("the model refused to translate. It said: {}", excerpt(&r, 160));
+        }
         bail!("the service's replies had no translated lines; check the model in the translation settings");
     }
     Ok((boxes, translated))

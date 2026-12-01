@@ -48,6 +48,8 @@ pub enum Job {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Progress { chapter_id: i64, done: usize, total: usize },
+    /// A line for the chapter's translation log, for a person to read.
+    Log { chapter_id: i64, line: String },
     Translated { chapter_id: i64, error: Option<String>, translated: usize },
     Checked { ok: bool, message: String },
     Pack { installed: Vec<Script>, key_set: bool },
@@ -56,7 +58,7 @@ pub enum Event {
 /// What actually reads, asks and letters. `Real` on the phone; tests use a stand-in.
 pub trait Backend: Send {
     /// Translate one chapter; returns the boxes lettered.
-    fn translate(&mut self, job: &TranslateJob, p: Provider, progress: &mut dyn FnMut(usize, usize), cancel: &AtomicBool) -> Result<usize, String>;
+    fn translate(&mut self, job: &TranslateJob, p: Provider, report: &mut dyn crate::chapter::Report, cancel: &AtomicBool) -> Result<usize, String>;
     fn check(&mut self, p: &Provider) -> Result<(), String>;
     fn remember(&mut self, p: &Provider) -> Result<(), String>;
     /// Nothing to do for a while: close the models to give their memory back.
@@ -130,6 +132,21 @@ pub fn service_label(kind: Kind) -> &'static str {
     }
 }
 
+/// Sends a run's progress and log lines on as events.
+struct ToEvents<'a, F: Fn(Event)> {
+    chapter_id: i64,
+    events: &'a F,
+}
+
+impl<F: Fn(Event)> crate::chapter::Report for ToEvents<'_, F> {
+    fn progress(&mut self, done: usize, total: usize) {
+        (self.events)(Event::Progress { chapter_id: self.chapter_id, done, total });
+    }
+    fn log(&mut self, line: String) {
+        (self.events)(Event::Log { chapter_id: self.chapter_id, line });
+    }
+}
+
 /// The chapter running now and the flag that stops it.
 type Running = Arc<Mutex<Option<(i64, Arc<AtomicBool>)>>>;
 
@@ -166,14 +183,22 @@ impl Worker {
                             let id = j.chapter_id;
                             let stop = Arc::new(AtomicBool::new(false));
                             *cur2.lock().unwrap() = Some((id, Arc::clone(&stop)));
+                            let say = |line: String| events(Event::Log { chapter_id: id, line });
                             let result = if c2.lock().unwrap().contains(&id) {
                                 Err("translation was cancelled".to_string())
                             } else {
-                                provider(&data_dir, &j.service).and_then(|p| {
-                                    log::info!("translating {}", describe(&j, &p));
-                                    let mut progress = |done, total| events(Event::Progress { chapter_id: id, done, total });
-                                    backend.translate(&j, p, &mut progress, &stop)
-                                })
+                                match provider(&data_dir, &j.service) {
+                                    Err(e) => {
+                                        say(format!("Could not start: {e}"));
+                                        Err(e)
+                                    }
+                                    Ok(p) => {
+                                        log::info!("translating {}", describe(&j, &p));
+                                        say(format!("Started with {} · model {}", service_label(p.kind), p.model));
+                                        let mut report = ToEvents { chapter_id: id, events: &events };
+                                        backend.translate(&j, p, &mut report, &stop)
+                                    }
+                                }
                             };
                             *cur2.lock().unwrap() = None;
                             c2.lock().unwrap().remove(&id);
@@ -237,7 +262,7 @@ impl Real {
 }
 
 impl Backend for Real {
-    fn translate(&mut self, job: &TranslateJob, p: Provider, progress: &mut dyn FnMut(usize, usize), cancel: &AtomicBool) -> Result<usize, String> {
+    fn translate(&mut self, job: &TranslateJob, p: Provider, report: &mut dyn crate::chapter::Report, cancel: &AtomicBool) -> Result<usize, String> {
         let label = (service_label(p.kind), p.model.clone());
         // Look the service up before any model opens.
         let mut http = crate::provider::Http::new(p).map_err(|e| e.to_string())?;
@@ -248,7 +273,7 @@ impl Backend for Real {
         }
         let models = &mut self.models.as_mut().expect("opened above").1;
         let opts = crate::chapter::Options { language: job.language.clone(), script: job.script, pages_per_request: job.pages.max(1) };
-        crate::chapter::translate(&job.dir, models, &mut http, (label.0, &label.1), &opts, progress, cancel)
+        crate::chapter::translate(&job.dir, models, &mut http, (label.0, &label.1), &opts, report, cancel)
             .map(|note| note.translated)
             .map_err(|e| format!("{e:#}"))
     }
@@ -299,7 +324,7 @@ mod tests {
         started: Arc<AtomicBool>,
     }
     impl Backend for Fake {
-        fn translate(&mut self, j: &TranslateJob, p: Provider, progress: &mut dyn FnMut(usize, usize), cancel: &AtomicBool) -> Result<usize, String> {
+        fn translate(&mut self, j: &TranslateJob, p: Provider, report: &mut dyn crate::chapter::Report, cancel: &AtomicBool) -> Result<usize, String> {
             assert_eq!(p.key, "sk-abc");
             self.ran.lock().unwrap().push(j.chapter_id);
             self.started.store(true, Ordering::SeqCst);
@@ -309,7 +334,8 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
-            progress(1, 1);
+            report.log("read 1 page".into());
+            report.progress(1, 1);
             Ok(7)
         }
         fn check(&mut self, _p: &Provider) -> Result<(), String> {
@@ -336,8 +362,37 @@ mod tests {
         (w, rx, d)
     }
 
+    /// The next event other than a log line.
     fn next(rx: &Receiver<Event>) -> Event {
-        rx.recv_timeout(Duration::from_secs(5)).expect("no event within 5 s")
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).expect("no event within 5 s") {
+                Event::Log { .. } => continue,
+                e => return e,
+            }
+        }
+    }
+
+    #[test]
+    fn a_run_s_log_lines_come_through() {
+        let (w, rx, _d) = start("log", Fake::default(), Duration::from_secs(60), true);
+        w.send(Job::Translate(job(4)));
+        let mut lines = Vec::new();
+        loop {
+            match rx.recv_timeout(Duration::from_secs(5)).expect("event") {
+                Event::Log { chapter_id: 4, line } => lines.push(line),
+                Event::Translated { .. } => break,
+                _ => {}
+            }
+        }
+        assert_eq!(lines, vec!["Started with anthropic · model m".to_string(), "read 1 page".to_string()]);
+    }
+
+    #[test]
+    fn a_missing_key_is_logged() {
+        let (w, rx, _d) = start("nokeylog", Fake::default(), Duration::from_secs(60), false);
+        w.send(Job::Translate(job(5)));
+        let first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(first, Event::Log { chapter_id: 5, ref line } if line.starts_with("Could not start: ")), "{first:?}");
     }
 
     #[test]

@@ -27,6 +27,7 @@ fn to_msg(e: Event) -> Msg {
     match e {
         Event::Progress { chapter_id, done, total } => Msg::ChapterTranslateProgress { chapter_id, done, total },
         Event::Translated { chapter_id, error, translated } => Msg::ChapterTranslated { chapter_id, error, translated },
+        Event::Log { chapter_id, line } => Msg::ChapterTranslateLog { chapter_id, line },
         Event::Checked { ok, message } => Msg::TranslateChecked { ok, message },
         Event::Pack { installed, key_set } => Msg::TranslatePack { installed, key_set },
     }

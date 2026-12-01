@@ -164,6 +164,10 @@ pub enum Screen {
     Languages,
     /// Many manga being matched and moved at once.
     BulkMigrate,
+    /// Every translation pressed, newest first.
+    Translations,
+    /// One translation's step-by-step log.
+    TranslationLog,
 }
 
 #[derive(Clone, Debug)]
@@ -221,6 +225,21 @@ pub enum AppCmd {
     },
     /// Stop a running translation.
     CancelTranslate {
+        chapter_id: i64,
+    },
+    /// Show or update the notification for a chapter's translation. `active`
+    /// while it runs (with a progress bar from `done`/`total`); otherwise it
+    /// is the result, which the person can swipe away.
+    TranslateNotice {
+        chapter_id: i64,
+        title: String,
+        text: String,
+        active: bool,
+        done: usize,
+        total: usize,
+    },
+    /// Take a chapter's translation notification away.
+    TranslateNoticeGone {
         chapter_id: i64,
     },
     DownloadChapter {
@@ -406,6 +425,8 @@ pub const PROMPT_FILTER_TEXT: i32 = 6;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
+/// The chapter list never starts higher than this on a phone-width manga page (dp).
+pub const DETAIL_CH_HDR_MIN: f32 = 290.0;
 
 /// A key or password: shown as `***` when printed, so it never reaches a log.
 #[derive(Clone, PartialEq, Eq)]
@@ -437,6 +458,9 @@ pub use ui_update_errors::*;
 #[path = "ui_translate.rs"]
 mod ui_translate;
 pub use ui_translate::*;
+#[path = "ui_translate_runs.rs"]
+mod ui_translate_runs;
+pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
 
 pub const EXT_LANG_CHIPS: [&str; 4] = ["NEED", "LANG", "ALL", "INST"];
 
@@ -810,6 +834,12 @@ pub struct AppState {
     pub translate_jobs: HashMap<i64, TranslateJob>,
     /// A translate button tapped once: (chapter id, time); a second tap soon after cancels or re-runs.
     pub translate_armed: Option<(i64, u64)>,
+    /// The Translations page's rows, newest first.
+    pub translate_runs: Vec<crate::model::TranslateRun>,
+    /// The run whose log is open.
+    pub translate_log_run: Option<crate::model::TranslateRun>,
+    /// Runs left open by a closed app were marked this session.
+    pub translate_runs_checked: bool,
     /// Whether each chapter has a finished translation on disk, as last read;
     /// forgotten when a chapter is downloaded, translated or deleted.
     pub translated_marks: std::cell::RefCell<HashMap<i64, bool>>,
@@ -951,6 +981,9 @@ impl AppState {
             translate_after: HashSet::new(),
             translate_jobs: HashMap::new(),
             translate_armed: None,
+            translate_runs: Vec::new(),
+            translate_log_run: None,
+            translate_runs_checked: false,
             translated_marks: Default::default(),
             npu_ready: false,
             npu_installing: false,
@@ -981,6 +1014,7 @@ impl AppState {
 
     pub fn load_from_db(&mut self, db: &MangaDb) {
         self.settings = db.load_settings();
+        self.stop_runs_left_open(db);
         self.categories = db.list_categories().unwrap_or_default();
         self.reload_library(db);
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
@@ -3023,7 +3057,7 @@ impl AppState {
             return;
         }
         if self.translate_jobs.contains_key(&ch.id) {
-            self.cancel_translate(ch.id);
+            self.cancel_translate(ch.id, db);
         }
         self.translated_marks.borrow_mut().remove(&ch.id);
         self.cmds.push(AppCmd::DeleteDownloadedChapter {
@@ -3091,7 +3125,7 @@ impl AppState {
             && id == ch.id
             && now_ms.saturating_sub(t) <= 4_000
         {
-            self.cancel_download(ch.id);
+            self.cancel_download(ch.id, db);
             return;
         }
         self.download_cancel_armed = Some((ch.id, now_ms));
@@ -3105,9 +3139,9 @@ impl AppState {
         self.toast(format!("{progress} · tap again to cancel"));
     }
 
-    pub fn cancel_download(&mut self, chapter_id: i64) {
+    pub fn cancel_download(&mut self, chapter_id: i64, db: &MangaDb) {
         self.download_cancel_armed = None;
-        self.drop_waiting_translate(chapter_id);
+        self.drop_waiting_translate(chapter_id, "the download was cancelled", db);
         if self.downloading_chapters.remove(&chapter_id).is_some() {
             self.cmds.push(AppCmd::CancelDownload { chapter_id });
             self.toast("Download cancelled");
@@ -3124,7 +3158,7 @@ impl AppState {
     pub fn on_chapter_download_done(&mut self, chapter_id: i64, local_dir: String, error: Option<String>, db: &MangaDb) {
         let was_running = self.downloading_chapters.remove(&chapter_id).is_some();
         if let Some(err) = error {
-            self.drop_waiting_translate(chapter_id);
+            self.drop_waiting_translate(chapter_id, &format!("the download failed: {err}"), db);
             if !was_running {
                 return; // cancelled: the user already saw "Download cancelled"
             }
@@ -4471,6 +4505,12 @@ impl AppState {
                         self.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
                         return;
                     }
+                    cur += row_h;
+                    // Row 5: Translations (what ran, and why one failed)
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        self.open_translations(db);
+                        return;
+                    }
                     cur += row_h + 12.0 * d; // divider gap
                     // Row 5: Settings
                     if rel_y >= cur && rel_y < cur + row_h {
@@ -4936,7 +4976,7 @@ impl AppState {
                 let (ch_hdr_top, ch_top, ch_rel_y) = if two_pane {
                     (0.0f32, 48.0 * d, y - hb)
                 } else {
-                    let hdr = self.detail_ch_hdr_y.max(320.0 * d);
+                    let hdr = self.detail_ch_hdr_y.max(DETAIL_CH_HDR_MIN * d);
                     (hdr, hdr + 48.0 * d, y - hb + self.scroll_y)
                 };
 
@@ -4997,6 +5037,8 @@ impl AppState {
             Screen::SourceFilters => self.handle_filters_tap(x, y),
             Screen::Languages => self.handle_languages_tap(y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
+            Screen::Translations => self.handle_translations_tap(y, db),
+            Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
             Screen::Reader | Screen::Player => {}
         }
     }

@@ -1122,3 +1122,27 @@ fn closing_web_view_refreshes_a_failed_manga_page() {
     st.on_webview_closed();
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
 }
+
+/// A manga with no description has its chapter list drawn right under the
+/// action bar; a tap on the first row must open that row.
+#[test]
+fn a_short_manga_page_opens_the_chapter_tapped() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2160.0;
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "K".into(), ..Default::default() }).unwrap();
+    let chs = [("/c2", "Ch.2", 2.0), ("/c1", "Ch.1", 1.0)]
+        .map(|(u, n, k)| ChapterItem { url: u.into(), name: n.into(), chapter_number: k, ..Default::default() });
+    db.sync_chapters(m.id, &chs, 100).unwrap();
+    st.open_manga_detail(m, &db);
+    let d = st.density;
+    // What drawing sets for a page with no description and one row of genres.
+    st.detail_ch_hdr_y = (252.0 + 34.0f32).max(DETAIL_CH_HDR_MIN) * d;
+    let first_row_top = st.header_bottom() + DETAIL_CH_HDR_MIN * d + 48.0 * d + 20.0 * d;
+    st.on_touch(0, 300.0, first_row_top, 0, &db);
+    st.on_touch(2, 300.0, first_row_top, 40, &db);
+    assert_eq!(st.screen, Screen::Reader);
+    let ch = st.reader.as_ref().and_then(|r| r.chapter()).map(|c| c.name.clone());
+    assert_eq!(ch.as_deref(), Some("Ch.2"), "the row drawn first is the one opened");
+}

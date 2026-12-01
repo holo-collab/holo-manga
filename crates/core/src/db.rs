@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
     AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, LibraryDisplay, LibrarySort,
-    MangaItem, MediaKind, ReaderMode, UpdateEntry,
+    MangaItem, MediaKind, ReaderMode, TranslateRun, UpdateEntry,
 };
 
 pub struct MangaDb {
@@ -127,7 +127,94 @@ impl MangaDb {
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0", []);
         self.conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_manga_kind ON manga(kind, in_library, is_private);")?;
+        // Every translation pressed: its state, why it failed, and its log.
+        self.conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS translate_runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chapter_id INTEGER NOT NULL,
+                manga_id INTEGER NOT NULL,
+                manga_title TEXT NOT NULL DEFAULT '',
+                chapter_name TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'waiting',
+                error TEXT NOT NULL DEFAULT '',
+                lettered INTEGER NOT NULL DEFAULT 0,
+                created_ms INTEGER NOT NULL DEFAULT 0,
+                finished_ms INTEGER NOT NULL DEFAULT 0,
+                log TEXT NOT NULL DEFAULT ''
+            );",
+        )?;
         Ok(())
+    }
+
+    /// Records a translation that was just pressed; returns its id.
+    pub fn add_translate_run(&self, chapter_id: i64, manga_id: i64, manga_title: &str, chapter_name: &str, now_ms: i64) -> rusqlite::Result<i64> {
+        self.conn.execute(
+            "INSERT INTO translate_runs (chapter_id, manga_id, manga_title, chapter_name, created_ms) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![chapter_id, manga_id, manga_title, chapter_name, now_ms],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        // Keep the newest 200.
+        self.conn.execute("DELETE FROM translate_runs WHERE id <= ?1", params![id - 200])?;
+        Ok(id)
+    }
+
+    /// Adds a line to a run's log; a waiting run is now running.
+    pub fn log_translate_run(&self, id: i64, line: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE translate_runs SET log = log || ?2, status = CASE status WHEN 'waiting' THEN 'running' ELSE status END WHERE id = ?1",
+            params![id, format!("{line}\n")],
+        )?;
+        Ok(())
+    }
+
+    /// Ends a run: "done", "failed" or "cancelled".
+    pub fn finish_translate_run(&self, id: i64, status: &str, error: &str, lettered: usize, now_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE translate_runs SET status = ?2, error = ?3, lettered = ?4, finished_ms = ?5 WHERE id = ?1",
+            params![id, status, error, lettered as i64, now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Runs the app was closed in the middle of. Called once at start.
+    pub fn stop_unfinished_translate_runs(&self, now_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "UPDATE translate_runs SET status = 'stopped', error = 'the app was closed before it finished', finished_ms = ?1
+             WHERE status IN ('waiting', 'running')",
+            params![now_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn list_translate_runs(&self, limit: usize) -> rusqlite::Result<Vec<TranslateRun>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, chapter_id, manga_id, manga_title, chapter_name, status, error, lettered, created_ms, finished_ms, log
+             FROM translate_runs ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], |r| {
+            Ok(TranslateRun {
+                id: r.get(0)?,
+                chapter_id: r.get(1)?,
+                manga_id: r.get(2)?,
+                manga_title: r.get(3)?,
+                chapter_name: r.get(4)?,
+                status: r.get(5)?,
+                error: r.get(6)?,
+                lettered: r.get::<_, i64>(7)? as usize,
+                created_ms: r.get(8)?,
+                finished_ms: r.get(9)?,
+                log: r.get(10)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn get_chapter(&self, chapter_id: i64) -> rusqlite::Result<Option<ChapterItem>> {
+        let manga_id: Option<i64> =
+            self.conn.query_row("SELECT manga_id FROM chapters WHERE id = ?1", params![chapter_id], |r| r.get(0)).optional()?;
+        let Some(mid) = manga_id else { return Ok(None) };
+        Ok(self.list_chapters(mid)?.into_iter().find(|c| c.id == chapter_id))
     }
 
     pub fn upsert_manga(&self, m: &MangaItem) -> rusqlite::Result<MangaItem> {

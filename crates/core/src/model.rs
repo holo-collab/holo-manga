@@ -504,3 +504,21 @@ impl Default for AppSettings {
         }
     }
 }
+
+/// One translation that was pressed, as the Translations page shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TranslateRun {
+    pub id: i64,
+    pub chapter_id: i64,
+    pub manga_id: i64,
+    pub manga_title: String,
+    pub chapter_name: String,
+    /// "waiting", "running", "done", "failed", "cancelled" or "stopped".
+    pub status: String,
+    pub error: String,
+    pub lettered: usize,
+    pub created_ms: i64,
+    pub finished_ms: i64,
+    /// One line per step, each starting with the time.
+    pub log: String,
+}
