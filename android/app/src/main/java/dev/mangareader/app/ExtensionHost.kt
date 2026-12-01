@@ -8,7 +8,15 @@ import android.graphics.BitmapFactory
 import android.os.Build
 import android.util.Log
 import dalvik.system.PathClassLoader
+import eu.kanade.tachiyomi.animesource.AnimeCatalogueSource
+import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.AnimeSourceFactory
+import eu.kanade.tachiyomi.animesource.ConfigurableAnimeSource
+import eu.kanade.tachiyomi.animesource.model.SAnime
+import eu.kanade.tachiyomi.animesource.model.SEpisode
+import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.network.NetworkHelper
+import eu.kanade.tachiyomi.source.ConfigurableSource
 import eu.kanade.tachiyomi.source.CatalogueSource
 import eu.kanade.tachiyomi.source.Source
 import eu.kanade.tachiyomi.source.SourceFactory
@@ -38,7 +46,21 @@ class ExtensionHost(private val context: Context) {
         private const val META_CLASS = "tachiyomi.extension.class"
         private const val META_NSFW = "tachiyomi.extension.nsfw"
         private const val PRIVATE_EXT_SUFFIX = ".ext"
+        private const val ANIME_FEATURE = "tachiyomi.animeextension"
+        private const val ANIME_META_CLASS = "tachiyomi.animeextension.class"
+        private const val ANIME_META_NSFW = "tachiyomi.animeextension.nsfw"
     }
+
+    data class LoadedAnime(
+        val source: AnimeSource,
+        val pkgName: String,
+        val isNsfw: Boolean,
+    )
+
+    private val animeSources = ConcurrentHashMap<Long, LoadedAnime>()
+
+    /** The source object behind an id, manga or anime (for settings screens). */
+    fun sourceObject(sourceId: Long): Any? = resolveSource(sourceId)?.source ?: animeSources[sourceId]?.source
 
     data class LoadedSource(
         val source: Source,
@@ -62,6 +84,7 @@ class ExtensionHost(private val context: Context) {
      */
     fun reloadExtensions(): String {
         sources.clear()
+        animeSources.clear()
         sourceAliases.clear()
         installedVersions.clear()
 
@@ -156,15 +179,38 @@ class ExtensionHost(private val context: Context) {
                 put("is_nsfw", ls.isNsfw)
                 put("is_local", false)
                 put("base_url", http?.baseUrl ?: "")
+                put("kind", 0)
+                put("configurable", s is ConfigurableSource)
             })
         }
-        Log.i(TAG, "Loaded ${sources.size} Mihon sources from ${candidates.size} extension APKs")
+        val sortedAnime = animeSources.values.sortedWith(
+            compareBy<LoadedAnime>({ it.source.lang.lowercase() }, { it.source.name.lowercase() })
+        )
+        for (la in sortedAnime) {
+            val s = la.source
+            arr.put(JSONObject().apply {
+                put("id", s.id)
+                put("name", s.name)
+                put("lang", s.lang)
+                put("pkg_name", la.pkgName)
+                put("supports_latest", (s as? AnimeCatalogueSource)?.supportsLatest ?: false)
+                put("is_nsfw", la.isNsfw)
+                put("is_local", false)
+                put("base_url", (s as? AnimeHttpSource)?.baseUrl ?: "")
+                put("kind", 1)
+                put("configurable", s is ConfigurableAnimeSource)
+            })
+        }
+        Log.i(TAG, "Loaded ${sources.size} Mihon sources and ${animeSources.size} anime sources from ${candidates.size} extension APKs")
         return arr.toString()
     }
 
     private fun isExtension(pi: PackageInfo): Boolean {
-        return pi.reqFeatures?.any { it.name == EXTENSION_FEATURE } == true
+        return pi.reqFeatures?.any { it.name == EXTENSION_FEATURE || it.name == ANIME_FEATURE } == true
     }
+
+    private fun isAnimeExtension(pi: PackageInfo): Boolean =
+        pi.reqFeatures?.any { it.name == ANIME_FEATURE } == true
 
     private fun versionCodeOf(pi: PackageInfo): Long {
         return if (Build.VERSION.SDK_INT >= 28) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
@@ -172,8 +218,10 @@ class ExtensionHost(private val context: Context) {
 
     private fun loadExtensionPackage(pi: PackageInfo, apkPath: String) {
         val meta = pi.applicationInfo?.metaData ?: return
-        val classNames = meta.getString(META_CLASS)?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
-        val isNsfw = meta.getInt(META_NSFW, 0) == 1
+        val anime = isAnimeExtension(pi)
+        val classNames = meta.getString(if (anime) ANIME_META_CLASS else META_CLASS)
+            ?.split(";")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: return
+        val isNsfw = meta.getInt(if (anime) ANIME_META_NSFW else META_NSFW, 0) == 1
         val libDir = pi.applicationInfo?.nativeLibraryDir
         try {
             val loader = PathClassLoader(apkPath, libDir, context.classLoader)
@@ -188,6 +236,12 @@ class ExtensionHost(private val context: Context) {
                                 sources[s.id] = LoadedSource(s, pi.packageName, isNsfw)
                             }
                         }
+                        is AnimeSource -> animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw)
+                        is AnimeSourceFactory -> {
+                            for (s in obj.createSources()) {
+                                animeSources[s.id] = LoadedAnime(s, pi.packageName, isNsfw)
+                            }
+                        }
                         else -> Log.w(TAG, "Unknown extension class type: $fqcn")
                     }
                 } catch (t: Throwable) {
@@ -200,6 +254,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int): Triple<String, Boolean, String> {
+        animeSources[sourceId]?.let { return fetchAnimeFeed(sourceId, it, feedKind, query, page) }
         val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "Source not found")
         val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
         return try {
@@ -262,7 +317,57 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
+    private fun fetchAnimeFeed(sourceId: Long, la: LoadedAnime, feedKind: Int, query: String, page: Int): Triple<String, Boolean, String> {
+        return try {
+            val ap = kotlinx.coroutines.runBlocking {
+                when (feedKind) {
+                    0 -> la.source.getPopularAnime(page)
+                    1 -> la.source.getLatestUpdates(page)
+                    else -> la.source.getSearchAnime(page, query, la.source.getFilterList())
+                }
+            }
+            val arr = JSONArray()
+            for (a in ap.animes) arr.put(animeToJson(sourceId, a))
+            Triple(arr.toString(), ap.hasNextPage, "")
+        } catch (t: Throwable) {
+            Log.e(TAG, "fetchAnimeFeed($sourceId) failed", t)
+            Triple("[]", false, friendlyError(t))
+        }
+    }
+
+    private fun fetchAnimeDetails(sourceId: Long, la: LoadedAnime, url: String): Pair<String, String> =
+        withSourceUpdatePermit(sourceId) {
+            synchronized(mangaLock(sourceId, url)) {
+                try {
+                    val req = SAnime.create().apply { this.url = url; title = "" }
+                    val details = kotlinx.coroutines.runBlocking { la.source.getAnimeDetails(req) }
+                    if (details.url.isEmpty()) details.url = url
+                    Pair(animeToJson(sourceId, details).toString(), "")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "fetchAnimeDetails($sourceId) failed", t)
+                    Pair("{}", friendlyError(t))
+                }
+            }
+        }
+
+    private fun fetchEpisodes(sourceId: Long, la: LoadedAnime, url: String): Pair<String, String> =
+        withSourceUpdatePermit(sourceId) {
+            synchronized(mangaLock(sourceId, url)) {
+                try {
+                    val req = SAnime.create().apply { this.url = url; title = "" }
+                    val list = kotlinx.coroutines.runBlocking { la.source.getEpisodeList(req) }
+                    val arr = JSONArray()
+                    for (e in list) arr.put(episodeToJson(e))
+                    Pair(arr.toString(), "")
+                } catch (t: Throwable) {
+                    Log.e(TAG, "fetchEpisodes($sourceId) failed", t)
+                    Pair("[]", friendlyError(t))
+                }
+            }
+        }
+
     fun fetchMangaDetails(sourceId: Long, mangaUrl: String): Pair<String, String> {
+        animeSources[sourceId]?.let { return fetchAnimeDetails(sourceId, it, mangaUrl) }
         val loaded = resolveSource(sourceId) ?: return Pair("{}", "Source not found")
         return withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, mangaUrl)) {
@@ -285,6 +390,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchChapters(sourceId: Long, mangaUrl: String): Pair<String, String> {
+        animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl) }
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return withSourceUpdatePermit(sourceId) {
             synchronized(mangaLock(sourceId, mangaUrl)) {
@@ -515,6 +621,7 @@ class ExtensionHost(private val context: Context) {
     fun fetchCoverRgba(sourceId: Long, coverUrl: String): Triple<Int, Int, ByteArray>? {
         if (coverUrl.isBlank()) return null
         val http = resolveSource(sourceId)?.source as? HttpSource
+        val animeHttp = animeSources[sourceId]?.source as? AnimeHttpSource
         return try {
             val hash = coverUrl.hashCode().toUInt().toString(16) + "_" + coverUrl.length
             val cacheFile = File(coverCacheDir(), hash)
@@ -524,8 +631,10 @@ class ExtensionHost(private val context: Context) {
                 val reqBuilder = Request.Builder().url(coverUrl)
                 if (http != null) {
                     reqBuilder.headers(http.headers)
+                } else if (animeHttp != null) {
+                    reqBuilder.headers(animeHttp.headers)
                 }
-                val client = http?.client ?: network.client
+                val client = http?.client ?: animeHttp?.client ?: network.client
                 val downloaded = client.newCall(reqBuilder.build()).execute().use { resp ->
                     if (!resp.isSuccessful) return null
                     resp.body.bytes()
@@ -594,6 +703,8 @@ class ExtensionHost(private val context: Context) {
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val pkg = o.optString("pkg", "")
+                // Torrent-based anime extensions are left out (spec non-goal).
+                if (o.optInt("torrent", 0) == 1) continue
                 val sids = JSONArray()
                 val srcs = o.optJSONArray("sources")
                 if (srcs != null) {
@@ -603,7 +714,8 @@ class ExtensionHost(private val context: Context) {
                     }
                 }
                 out.put(JSONObject().apply {
-                    put("name", o.optString("name", "").removePrefix("Tachiyomi: "))
+                    put("name", o.optString("name", "").removePrefix("Tachiyomi: ").removePrefix("Aniyomi: "))
+                    put("kind", if (pkg.contains(".animeextension.")) 1 else 0)
                     put("pkg", pkg)
                     put("apk", o.optString("apk", ""))
                     put("lang", o.optString("lang", ""))
@@ -737,8 +849,9 @@ class ExtensionHost(private val context: Context) {
                                 else -> langs.first()
                             }
                             out.put(JSONObject().apply {
-                                put("name", name.removePrefix("Tachiyomi: "))
+                                put("name", name.removePrefix("Tachiyomi: ").removePrefix("Aniyomi: "))
                                 put("pkg", pkg)
+                                put("kind", if (pkg.contains(".animeextension.")) 1 else 0)
                                 put("apk", apkUrl)
                                 put("lang", primaryLang)
                                 put("code", code)
@@ -869,6 +982,27 @@ class ExtensionHost(private val context: Context) {
         put("genre", m.genre ?: "")
         put("status", m.status)
         put("thumbnail_url", m.thumbnail_url ?: "")
+    }
+
+    private fun animeToJson(sourceId: Long, a: SAnime): JSONObject = JSONObject().apply {
+        put("source_id", sourceId)
+        put("url", a.url)
+        put("title", a.title)
+        put("author", a.author ?: "")
+        put("artist", a.artist ?: "")
+        put("description", a.description ?: "")
+        put("genre", a.genre ?: "")
+        put("status", a.status)
+        put("thumbnail_url", a.thumbnail_url ?: "")
+        put("kind", 1)
+    }
+
+    private fun episodeToJson(e: SEpisode): JSONObject = JSONObject().apply {
+        put("url", e.url)
+        put("name", e.name)
+        put("scanlator", e.scanlator ?: "")
+        put("chapter_number", e.episode_number.toDouble())
+        put("date_upload", e.date_upload)
     }
 
     private fun chapterToJson(c: SChapter): JSONObject = JSONObject().apply {
