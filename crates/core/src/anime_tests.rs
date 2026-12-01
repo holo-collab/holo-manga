@@ -215,3 +215,39 @@ fn episode_download_buttons_wait_for_stage_four() {
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. })), "episodes are not page downloads");
     assert!(st.downloading_chapters.is_empty());
 }
+
+fn update_flags(st: &AppState) -> Vec<bool> {
+    st.cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::LibraryUpdateProgress { anime, .. } | AppCmd::LibraryUpdateDone { anime, .. } => Some(*anime),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn anime_update_messages_say_anime_and_episodes() {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    add_title(&db, 9, "/anime", 1);
+    st.set_media_kind(MediaKind::Anime, &db);
+    let n = st.queue_library_sync();
+    assert_eq!(n, 1);
+    assert_eq!(st.library_sync_message(n), "Checking 1 anime for new episodes");
+    assert_eq!(st.library_sync_message(0), "Already checking for new episodes");
+    assert_eq!(update_flags(&st), vec![true]);
+    st.on_chapters_loaded(9, "/anime", vec![], None, 1, &db);
+    assert_eq!(update_flags(&st), vec![true, true], "the summary says episodes too");
+}
+
+#[test]
+fn manga_update_messages_unchanged() {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), ..Default::default() }];
+    add_title(&db, 5, "/manga", 0);
+    st.reload_library(&db);
+    let n = st.queue_library_sync();
+    assert_eq!(st.library_sync_message(n), "Checking 1 manga for new chapters");
+    assert_eq!(update_flags(&st), vec![false]);
+}

@@ -62,14 +62,14 @@ class LibraryUpdateNotifier(private val activity: Activity) {
         return b.setSmallIcon(R.drawable.ic_stat_sync).setContentIntent(open).setColor(0xFF33B5E5.toInt())
     }
 
-    fun progress(done: Int, total: Int, title: String) {
+    fun progress(done: Int, total: Int, title: String, anime: Boolean) {
         if (done == 0) ensurePermission()
         // Android drops updates posted too often; a few a second is plenty.
         val now = SystemClock.elapsedRealtime()
         if (done != 0 && done != total && now - lastPost < 400) return
         lastPost = now
         val n = builder(CH_PROGRESS)
-            .setContentTitle("Checking for new chapters ($done of $total)")
+            .setContentTitle(progressTitle(done, total, anime))
             .setContentText(title)
             .setProgress(total.coerceAtLeast(1), done, false)
             .setOngoing(true)
@@ -78,18 +78,14 @@ class LibraryUpdateNotifier(private val activity: Activity) {
         post(ID_PROGRESS, n)
     }
 
-    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String) {
+    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
         nm.cancel(ID_PROGRESS)
         if (newChapters == 0 && failed == 0) return
-        val head = when {
-            newChapters == 0 -> "No new chapters"
-            newChapters == 1 -> "1 new chapter"
-            else -> "$newChapters new chapters" + if (updatedManga > 1) " in $updatedManga manga" else ""
-        }
+        val head = summaryTitle(newChapters, updatedManga, anime)
         val names = titles.split('\n').filter { it.isNotBlank() }
         var text = names.take(5).joinToString(", ") + if (names.size > 5) " and ${names.size - 5} more" else ""
         if (failed > 0) {
-            val f = if (failed == 1) "1 manga couldn't be checked" else "$failed manga couldn't be checked"
+            val f = failedLine(failed, anime)
             text = if (text.isEmpty()) f else "$text\n$f"
         }
         val n = builder(CH_DONE)
@@ -111,6 +107,22 @@ class LibraryUpdateNotifier(private val activity: Activity) {
     }
 
     companion object {
+        fun progressTitle(done: Int, total: Int, anime: Boolean): String =
+            "Checking for new ${if (anime) "episodes" else "chapters"} ($done of $total)"
+
+        fun summaryTitle(newItems: Int, updatedTitles: Int, anime: Boolean): String {
+            val one = if (anime) "episode" else "chapter"
+            val what = if (anime) "anime" else "manga"
+            return when {
+                newItems == 0 -> "No new ${one}s"
+                newItems == 1 -> "1 new $one"
+                else -> "$newItems new ${one}s" + if (updatedTitles > 1) " in $updatedTitles $what" else ""
+            }
+        }
+
+        fun failedLine(failed: Int, anime: Boolean): String =
+            "$failed ${if (anime) "anime" else "manga"} couldn't be checked"
+
         private const val CH_PROGRESS = "library_update_progress"
         private const val CH_DONE = "library_update_done"
         private const val ID_PROGRESS = 4101

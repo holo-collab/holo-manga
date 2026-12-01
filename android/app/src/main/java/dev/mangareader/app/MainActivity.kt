@@ -581,12 +581,12 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onLibraryUpdateProgress(done: Int, total: Int, title: String) {
-        main.post { libraryNotifier.progress(done, total, title) }
+    fun onLibraryUpdateProgress(done: Int, total: Int, title: String, anime: Boolean) {
+        main.post { libraryNotifier.progress(done, total, title, anime) }
     }
 
-    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String) {
-        main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles) }
+    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
+        main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles, anime) }
     }
 
     fun onFetchRepoIndex(repoUrl: String) {

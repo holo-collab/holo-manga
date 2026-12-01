@@ -1333,26 +1333,27 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetSecureScreen(secure) => {
                 env.call_method(obj, jni_str!("onSetSecureScreen"), jni_sig!("(Z)V"), &[JValue::Bool(secure)])?;
             }
-            AppCmd::LibraryUpdateProgress { done, total, title } => {
+            AppCmd::LibraryUpdateProgress { done, total, title, anime } => {
                 let jt = env.new_string(&title)?;
                 env.call_method(
                     obj,
                     jni_str!("onLibraryUpdateProgress"),
-                    jni_sig!("(IILjava/lang/String;)V"),
-                    &[JValue::Int(done as i32), JValue::Int(total as i32), JValue::Object(&jt)],
+                    jni_sig!("(IILjava/lang/String;Z)V"),
+                    &[JValue::Int(done as i32), JValue::Int(total as i32), JValue::Object(&jt), JValue::Bool(anime)],
                 )?;
             }
-            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles } => {
+            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime } => {
                 let jt = env.new_string(titles.join("\n"))?;
                 env.call_method(
                     obj,
                     jni_str!("onLibraryUpdateDone"),
-                    jni_sig!("(IIILjava/lang/String;)V"),
+                    jni_sig!("(IIILjava/lang/String;Z)V"),
                     &[
                         JValue::Int(new_chapters as i32),
                         JValue::Int(updated_manga as i32),
                         JValue::Int(failed as i32),
                         JValue::Object(&jt),
+                        JValue::Bool(anime),
                     ],
                 )?;
             }

@@ -273,6 +273,8 @@ pub enum AppCmd {
         done: usize,
         total: usize,
         title: String,
+        /// Anime side: the words say episodes, not chapters.
+        anime: bool,
     },
     /// The library update finished: replace the progress notification with a summary.
     LibraryUpdateDone {
@@ -280,6 +282,7 @@ pub enum AppCmd {
         updated_manga: usize,
         failed: usize,
         titles: Vec<String>,
+        anime: bool,
     },
     SetKeepScreenOn(bool),
     InstallNpuRuntime,
@@ -339,6 +342,8 @@ pub struct LibrarySync {
     pub pending: HashSet<(i64, String)>,
     /// Title of the manga that answered last, for the notification.
     pub last_title: String,
+    /// Started on the Anime side.
+    pub anime: bool,
 }
 
 /// A line in the Updates list: a day heading or an update (index into `updates`).
@@ -1638,8 +1643,9 @@ impl AppState {
             }
         }
         if count > 0 {
-            self.lib_sync = Some(LibrarySync { total: count, pending, ..Default::default() });
-            self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new() });
+            let anime = self.kind() == 1;
+            self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
+            self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
         }
         count
     }
@@ -1647,14 +1653,15 @@ impl AppState {
     /// What to tell the user after pressing update; `n` is what `queue_library_sync` returned.
     pub fn library_sync_message(&self, n: usize) -> String {
         let k = self.lib_sync_skipped;
+        let (what, new) = if self.kind() == 1 { ("anime", "episodes") } else { ("manga", "chapters") };
         if n > 0 && k > 0 {
-            format!("Checking {n} manga for new chapters ({k} skipped by your settings)")
+            format!("Checking {n} {what} for new {new} ({k} skipped by your settings)")
         } else if n > 0 {
-            format!("Checking {n} manga for new chapters")
+            format!("Checking {n} {what} for new {new}")
         } else if self.lib_sync.is_some() {
-            "Already checking for new chapters".into()
+            format!("Already checking for new {new}")
         } else if k > 0 {
-            format!("Nothing to check: all {k} manga are skipped by your settings")
+            format!("Nothing to check: all {k} {what} are skipped by your settings")
         } else {
             "Install matching extensions to check updates".into()
         }
@@ -1689,12 +1696,14 @@ impl AppState {
                 updated_manga: done.updated_titles.len(),
                 failed: done.failed,
                 titles: done.updated_titles,
+                anime: done.anime,
             });
         } else {
             self.cmds.push(AppCmd::LibraryUpdateProgress {
                 done: sync.done,
                 total: sync.total,
                 title: sync.last_title.clone(),
+                anime: sync.anime,
             });
         }
     }
