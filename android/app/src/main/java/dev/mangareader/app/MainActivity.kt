@@ -532,6 +532,32 @@ class MainActivity : Activity() {
         reportPlayerLevels()
     }
 
+    /** Downloads a subtitle file with the video's headers (and the app's cookies). */
+    fun onFetchSubtitle(url: String, headersJson: String) {
+        updatePool.execute {
+            var text = ""
+            var err = ""
+            try {
+                val b = okhttp3.Request.Builder().url(url)
+                try {
+                    val o = org.json.JSONObject(headersJson)
+                    for (k in o.keys()) b.header(k, o.getString(k))
+                } catch (_: Exception) {}
+                extHost.httpClient().newCall(b.build()).execute().use { r ->
+                    if (!r.isSuccessful) {
+                        err = "HTTP ${r.code}"
+                    } else {
+                        val body = r.body
+                        if (body.contentLength() > 8L * 1024 * 1024) err = "file too large" else text = body.string()
+                    }
+                }
+            } catch (e: Exception) {
+                err = e.message ?: e.javaClass.simpleName
+            }
+            nativeSubtitleLoaded(url, text, err)
+        }
+    }
+
     fun onLoadHoster(token: String) {
         updatePool.execute {
             val (json, err) = extHost.loadHoster(token)
@@ -605,6 +631,7 @@ class MainActivity : Activity() {
     private external fun nativePlaybackCompleted()
     private external fun nativeVideoFrame()
     private external fun nativeHosterLoaded(token: String, json: String, error: String)
+    private external fun nativeSubtitleLoaded(url: String, text: String, error: String)
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {

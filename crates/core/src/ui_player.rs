@@ -33,9 +33,68 @@ impl AppState {
         Rect::new(self.width - 60.0 * d, self.top_ins + 8.0 * d, 48.0 * d, 48.0 * d)
     }
 
+    /// Folded phones get a narrower quality button showing only "1080p".
+    pub fn player_narrow_bar(&self) -> bool {
+        self.width / self.density.max(0.1) < 480.0
+    }
+
     pub fn player_quality_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(self.width - 210.0 * d, self.top_ins + 12.0 * d, 140.0 * d, 40.0 * d)
+        let w = if self.player_narrow_bar() { 84.0 } else { 140.0 } * d;
+        Rect::new(self.width - 70.0 * d - w, self.top_ins + 12.0 * d, w, 40.0 * d)
+    }
+
+    /// The CC button left of the quality button; only when the video has subtitle tracks.
+    pub fn player_subs_rect(&self) -> Rect {
+        let d = self.density;
+        let q = self.player_quality_rect();
+        Rect::new(q.x - 56.0 * d, q.y, 48.0 * d, 40.0 * d)
+    }
+
+    pub fn player_shows_subs_button(&self) -> bool {
+        self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty())
+    }
+
+    /// Kotlin's answer to `FetchSubtitle`. Answers for a track no longer chosen are dropped.
+    pub fn on_subtitle_loaded(&mut self, url: &str, text: &str, err: &str) {
+        let Some(p) = self.player.as_mut() else { return };
+        let wanted = p.sub_track.and_then(|i| p.current_video().and_then(|v| v.subtitles.get(i)).map(|t| t.url.clone()));
+        if wanted.as_deref() != Some(url) {
+            return;
+        }
+        if !err.is_empty() || text.trim().is_empty() {
+            self.toast(&format!("Subtitles didn't load: {}", if err.is_empty() { "empty file" } else { err }));
+            return;
+        }
+        p.sub_text = Some(text.to_string());
+        p.sub_gen += 1;
+    }
+
+    /// CC button: next track, and after the last one, off.
+    fn player_cycle_subs(&mut self, now: u64) {
+        let Some(p) = self.player.as_mut() else { return };
+        let Some(v) = p.current_video() else { return };
+        let n = v.subtitles.len();
+        if n == 0 {
+            return;
+        }
+        let next = match p.sub_track {
+            None => Some(0),
+            Some(i) if i + 1 < n => Some(i + 1),
+            Some(_) => None,
+        };
+        let fetch = next.and_then(|i| v.subtitles.get(i)).map(|t| (t.url.clone(), t.lang.clone(), v.headers.clone()));
+        p.sub_track = next;
+        p.sub_text = None;
+        p.sub_gen += 1;
+        p.osd_until = now + 3_500;
+        match fetch {
+            Some((url, lang, headers)) => {
+                self.toast(&format!("Subtitles: {}", if lang.is_empty() { "track" } else { lang.as_str() }));
+                self.cmds.push(AppCmd::FetchSubtitle { url, headers });
+            }
+            None => self.toast("Subtitles off"),
+        }
     }
 
     pub fn player_play_rect(&self) -> Rect {
@@ -261,6 +320,8 @@ impl AppState {
         let back = self.player_back_rect();
         let lock = self.player_lock_rect();
         let quality = self.player_quality_rect();
+        let subs = self.player_subs_rect();
+        let subs_shown = self.player_shows_subs_button();
         let play = self.player_play_rect();
         let skip_b = self.player_skip_rect(-1);
         let skip_f = self.player_skip_rect(1);
@@ -339,6 +400,10 @@ impl AppState {
                 p.locked = true;
                 p.osd_visible = false;
                 p.lock_hint_until = now + 2_000;
+                return;
+            }
+            if subs_shown && subs.contains(x, y) {
+                self.player_cycle_subs(now);
                 return;
             }
             if quality.contains(x, y) {

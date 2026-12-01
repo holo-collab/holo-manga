@@ -222,6 +222,8 @@ pub enum AppCmd {
     ResolveVideo { token: String },
     /// Starts Android's player on an address with the extension's request headers.
     PlayVideo { url: String, headers: Vec<(String, String)>, resume_ms: i64, title: String },
+    /// Download a subtitle file with the video's headers; answered by `on_subtitle_loaded`.
+    FetchSubtitle { url: String, headers: Vec<(String, String)> },
     /// Stops playback and releases the player.
     StopPlayer,
     PausePlayer,
@@ -2375,6 +2377,13 @@ impl AppState {
         p.buffering = true;
         p.started = true;
         let title = format!("{} · {}", p.manga.title, p.episode().name);
+        // Subtitles: the setting decides whether a track starts on; English first.
+        p.sub_track = if self.settings.player_subs_on { crate::player::default_sub_track(&video.subtitles) } else { None };
+        p.sub_text = None;
+        p.sub_gen += 1;
+        if let Some(t) = p.sub_track.and_then(|i| video.subtitles.get(i)) {
+            self.cmds.push(AppCmd::FetchSubtitle { url: t.url.clone(), headers: video.headers.clone() });
+        }
         self.cmds.push(AppCmd::PlayVideo { url: video.url, headers: video.headers, resume_ms: p.resume_ms, title });
     }
 

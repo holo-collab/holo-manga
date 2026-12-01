@@ -2779,7 +2779,10 @@ fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
     let playing = p.playing;
     let (pos, dur) = (p.position_ms, p.duration_ms);
     let hud = p.hud.map(|(h, _)| h);
-    let quality = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
+    let mut quality = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
+    if st.player_narrow_bar() {
+        quality = quality.split_whitespace().next().unwrap_or("Server").to_string();
+    }
     let has_next = p.has_next_episode();
     let has_prev = p.has_prev_episode();
     let drawer = p.drawer_open;
@@ -2793,7 +2796,9 @@ fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
         let top = st.top_ins;
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
         draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(WHITE));
-        let tw = (st.player_quality_rect().x - 72.0 * d).max(60.0 * d);
+        let subs_shown = st.player_shows_subs_button();
+        let right_edge = if subs_shown { st.player_subs_rect().x } else { st.player_quality_rect().x };
+        let tw = (right_edge - 72.0 * d).max(60.0 * d);
         r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, tw, Rgba::hex(HOLO), Weight::Regular);
         let q = st.player_quality_rect();
@@ -2802,6 +2807,17 @@ fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
         r.text(gl, batch, &quality, q.x + ((q.w - qw) * 0.5).max(6.0 * d), q.y + 25.0 * d, 12.5 * d, q.w - 12.0 * d, Rgba::hex(HOLO), Weight::Bold);
         let l = st.player_lock_rect();
         draw_menu_icon(batch, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(WHITE));
+        if subs_shown {
+            let c = st.player_subs_rect();
+            let on = st.player.as_ref().is_some_and(|p| p.sub_track.is_some());
+            let col = if on { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
+            batch.outline(Rect::new(c.x + 6.0 * d, c.y + 8.0 * d, c.w - 12.0 * d, c.h - 16.0 * d), col, 3.0 * d, 1.5 * d);
+            let cw = r.measure("CC", 12.0 * d, c.w, Weight::Bold);
+            r.text(gl, batch, "CC", c.x + (c.w - cw) * 0.5, c.y + 25.0 * d, 12.0 * d, c.w, col, Weight::Bold);
+            if !on {
+                batch.line(c.x + 8.0 * d, c.y + c.h - 9.0 * d, c.x + c.w - 8.0 * d, c.y + 9.0 * d, 1.5 * d, col);
+            }
+        }
 
         // Centre: −skip, play / pause, +skip.
         if !busy {

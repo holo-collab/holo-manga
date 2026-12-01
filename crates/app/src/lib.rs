@@ -37,6 +37,7 @@ enum Msg {
     PlaybackCompleted,
     VideoFrame,
     HosterLoaded { token: String, json: String, error: String },
+    SubtitleLoaded { url: String, text: String, error: String },
     PlayerLevels { volume: f32, brightness: f32 },
     Init {
         data_dir: PathBuf,
@@ -292,6 +293,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut dirty = false;
     // Player: the OES texture Android's player draws into, and its latest transform.
     let mut video_pass: Option<VideoPass> = None;
+    // Subtitles: the parsed document for the player's current text (by generation),
+    // the rasteriser (made on first use, it loads system fonts), and the last playback
+    // report with when it came, so cues move smoothly between the 500 ms reports.
+    let mut sub_doc: Option<(u64, holo_media::ass::SubtitleDoc)> = None;
+    let mut ass_comp: Option<holo_media::ass_render::AssCompositor> = None;
+    let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
     let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     let mut st_array: Option<Global<JFloatArray<'static>>> = None;
     let mut video_frame_pending = false;
@@ -396,6 +403,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(d) = db.as_ref() {
                         state.on_playback_completed(d);
                     }
+                    dirty = true;
+                }
+                Msg::SubtitleLoaded { url, text, error } => {
+                    state.on_subtitle_loaded(&url, &text, &error);
                     dirty = true;
                 }
                 Msg::HosterLoaded { token, json, error } => {
@@ -725,13 +736,46 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         g.gl().clear_color(0.0, 0.0, 0.0, 1.0);
                         g.gl().clear(glow::COLOR_BUFFER_BIT);
                     }
-                    if let Some(vp) = video_pass.as_ref()
+                    if let Some(vp) = video_pass.as_mut()
                         && let Some(p) = state.player.as_ref()
                         && p.video_w > 0
                         && p.current.is_some()
                     {
                         let rect = draw_ui::video_rect(state.width, state.height, p.video_w, p.video_h);
-                        vp.draw_video(g.gl(), rect, (w.max(1) as u32, h.max(1) as u32), &st_matrix);
+                        let screen = (w.max(1) as u32, h.max(1) as u32);
+                        vp.draw_video(g.gl(), rect, screen, &st_matrix);
+                        // Subtitles over the picture.
+                        if sub_doc.as_ref().map(|(g, _)| *g) != Some(p.sub_gen) {
+                            vp.clear_subtitle();
+                            sub_doc = Some((p.sub_gen, match p.sub_text.as_deref() {
+                                Some(t) => holo_media::ass::SubtitleDoc::parse_auto(t),
+                                None => holo_media::ass::SubtitleDoc::default(),
+                            }));
+                        }
+                        if p.sub_text.is_some()
+                            && let Some((_, doc)) = sub_doc.as_ref()
+                        {
+                            if sub_anchor.0 != p.position_ms {
+                                sub_anchor = (p.position_ms, std::time::Instant::now());
+                            }
+                            let live = if p.playing && !p.buffering {
+                                p.position_ms + (sub_anchor.1.elapsed().as_millis() as f32 * p.speed) as i64
+                            } else {
+                                p.position_ms
+                            };
+                            let comp = ass_comp.get_or_insert_with(holo_media::ass_render::AssCompositor::new);
+                            if let Some((sw, sh, rgba, changed)) =
+                                comp.render(doc, live, 0, rect.2.max(1.0) as u32, rect.3.max(1.0) as u32, 100)
+                                && changed
+                            {
+                                if sw == 0 {
+                                    vp.clear_subtitle();
+                                } else {
+                                    vp.upload_subtitle(g.gl(), sw, sh, rgba);
+                                }
+                            }
+                            vp.draw_subtitle(g.gl(), rect, screen);
+                        }
                     }
                 }
                 draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
@@ -934,6 +978,18 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     jni_str!("onPlayVideo"),
                     jni_sig!("(Ljava/lang/String;Ljava/lang/String;JLjava/lang/String;)V"),
                     &[JValue::Object(&ju), JValue::Object(&jh), JValue::Long(resume_ms), JValue::Object(&jt)],
+                )?;
+            }
+            AppCmd::FetchSubtitle { url, headers } => {
+                let map: serde_json::Map<String, serde_json::Value> =
+                    headers.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();
+                let ju = env.new_string(&url)?;
+                let jh = env.new_string(serde_json::Value::Object(map).to_string())?;
+                env.call_method(
+                    obj,
+                    jni_str!("onFetchSubtitle"),
+                    jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[JValue::Object(&ju), JValue::Object(&jh)],
                 )?;
             }
             AppCmd::StopPlayer => {
@@ -1966,6 +2022,20 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeHosterLoaded(
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::HosterLoaded { token: jstr(env, &token), json: jstr(env, &json), error: jstr(env, &error) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSubtitleLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    url: JString<'_>,
+    text: JString<'_>,
+    error: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::SubtitleLoaded { url: jstr(env, &url), text: jstr(env, &text), error: jstr(env, &error) });
         Ok(())
     });
 }

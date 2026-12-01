@@ -100,6 +100,12 @@ pub struct PlayerState {
     pub saved_pos: i64,
     /// This episode has been marked watched during this viewing.
     pub watched_marked: bool,
+    /// Chosen subtitle track (index into the current video's subtitles), None = off.
+    pub sub_track: Option<usize>,
+    /// The chosen track's text once fetched; the app parses and draws it.
+    pub sub_text: Option<String>,
+    /// Bumped whenever `sub_text` changes, so the app re-parses only then.
+    pub sub_gen: u64,
 }
 
 impl PlayerState {
@@ -143,6 +149,9 @@ impl PlayerState {
             started: false,
             saved_pos: resume_ms,
             watched_marked: read,
+            sub_track: None,
+            sub_text: None,
+            sub_gen: 0,
         }
     }
 
@@ -199,6 +208,18 @@ impl PlayerState {
         let (s, v) = self.current?;
         self.servers.get(s)?.videos.get(v)
     }
+}
+
+/// The subtitle track to show first: English if there is one, else the first.
+pub fn default_sub_track(tracks: &[Track]) -> Option<usize> {
+    if tracks.is_empty() {
+        return None;
+    }
+    let english = tracks.iter().position(|t| {
+        let l = t.lang.trim().to_ascii_lowercase();
+        l.starts_with("english") || l == "en" || l.starts_with("en-") || l.starts_with("en_")
+    });
+    Some(english.unwrap_or(0))
 }
 
 /// The video to start with: the one the extension marks preferred, else the first

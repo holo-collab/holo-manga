@@ -410,3 +410,77 @@ fn half_watched_episode_shows_progress() {
     let watched = ChapterItem { position_ms: 1_400_000, duration_ms: 1_440_000, read: true, ..Default::default() };
     assert_eq!(AppState::episode_progress(&watched), None);
 }
+
+// ---- Task 5: subtitles ----
+
+const SUB_SERVERS: &str = r#"[
+ {"name":"HD-1","lazy":false,"token":"9|0","videos":[
+   {"token":"9|0|0","title":"1080p","url":"https://v/1080.m3u8","preferred":false,"headers":{"Referer":"https://site/"},
+    "subtitles":[{"url":"https://v/fr.vtt","lang":"French"},{"url":"https://v/en.vtt","lang":"English"}],"audio":[]}]}
+]"#;
+
+fn sub_cmd(st: &AppState) -> Option<String> {
+    st.cmds.iter().rev().find_map(|c| match c { AppCmd::FetchSubtitle { url, .. } => Some(url.clone()), _ => None })
+}
+
+fn play_with_subs(db: &MangaDb, st: &mut AppState, m: &MangaItem) {
+    open_episode(st, db, m, 1);
+    st.on_videos_loaded(SUB_SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/1080.m3u8","subtitles":[{"url":"https://v/fr.vtt","lang":"French"},{"url":"https://v/en.vtt","lang":"English"}],"headers":{"Referer":"https://site/"}}"#, "");
+}
+
+#[test]
+fn subtitle_tracks_listed_from_video() {
+    let (db, mut st, m) = anime_state();
+    play_with_subs(&db, &mut st, &m);
+    let langs: Vec<String> = st.player.as_ref().unwrap().current_video().unwrap().subtitles.iter().map(|t| t.lang.clone()).collect();
+    assert_eq!(langs, vec!["French", "English"]);
+    assert!(st.player_shows_subs_button());
+}
+
+#[test]
+fn default_track_follows_setting_and_english_first() {
+    let (db, mut st, m) = anime_state();
+    play_with_subs(&db, &mut st, &m);
+    assert_eq!(st.player.as_ref().unwrap().sub_track, Some(1));
+    assert_eq!(sub_cmd(&st).as_deref(), Some("https://v/en.vtt"));
+    let headers = st.cmds.iter().find_map(|c| match c { AppCmd::FetchSubtitle { headers, .. } => Some(headers.clone()), _ => None }).unwrap();
+    assert!(headers.iter().any(|(k, v)| k == "Referer" && v == "https://site/"));
+
+    let (db, mut st, m) = anime_state();
+    st.settings.player_subs_on = false;
+    play_with_subs(&db, &mut st, &m);
+    assert_eq!(st.player.as_ref().unwrap().sub_track, None);
+    assert_eq!(sub_cmd(&st), None);
+}
+
+#[test]
+fn subtitle_text_arrives_for_the_chosen_track_only() {
+    let (db, mut st, m) = anime_state();
+    play_with_subs(&db, &mut st, &m);
+    let gen0 = st.player.as_ref().unwrap().sub_gen;
+    st.on_subtitle_loaded("https://v/fr.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nBonjour", "");
+    assert!(st.player.as_ref().unwrap().sub_text.is_none(), "a late answer for another track is dropped");
+    st.on_subtitle_loaded("https://v/en.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nHello", "");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.sub_text.as_deref().unwrap().contains("Hello"));
+    assert_eq!(p.sub_gen, gen0 + 1);
+}
+
+#[test]
+fn subs_button_cycles_tracks_and_off() {
+    let (db, mut st, m) = anime_state();
+    play_with_subs(&db, &mut st, &m);
+    st.on_playback_state(true, false, 60_000, 1_440_000, 1920, 1080, &db);
+    st.on_subtitle_loaded("https://v/en.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nHello", "");
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000); // controls on
+    let r = st.player_subs_rect();
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000); // English → off
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.sub_track, None);
+    assert!(p.sub_text.is_none());
+    st.cmds.clear();
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 12_000); // off → French
+    assert_eq!(st.player.as_ref().unwrap().sub_track, Some(0));
+    assert_eq!(sub_cmd(&st).as_deref(), Some("https://v/fr.vtt"));
+}
