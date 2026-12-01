@@ -20,6 +20,23 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
   - Anime, episodes and watch positions are included in `.tachibk` backups.
 - **Mihon/Tachiyomi Compatibility**: Loads installed Mihon 1.x extension APKs (`ExtensionHost.kt`), supports `.tachibk` backup export/import, repo management, chapter deduplication (`DEDUP`), and offline chapter downloads.
 
+## Samples
+
+### Manga page sharpening (4x)
+The same spots on one page, enlarged 4x: the page's own pixels, a plain enlarge with no AI, and the two models the reader offers. XLSR keeps screentone and shading; Real-ESRGAN gives the cleanest ink lines and text but smooths shading away. Both run the same on the graphics chip and the optional AI chip.
+
+![Eye and glasses](.github/readme/upscale-face.png)
+![Speech bubble text](.github/readme/upscale-text.png)
+![Hair lines](.github/readme/upscale-hair.png)
+
+### Anime4K in the player
+A 360p stream on a 1080p screen, paused on the same shot, without and with Anime4K.
+
+![Bookshelves](.github/readme/anime4k-shelves.png)
+![Character and picture frame](.github/readme/anime4k-character.png)
+
+<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi) and *Frieren: Beyond Journey's End* (Madhouse), shown only to compare the upscalers. All rights belong to their owners.</sub>
+
 ## Building
 
 ### Prerequisites
