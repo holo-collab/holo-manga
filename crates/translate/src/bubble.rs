@@ -131,9 +131,5 @@ fn fill_holes(m: &Mask) -> Mask {
             stack.push(i + w);
         }
     }
-    let mut out = Mask::new(w, h);
-    for i in 0..w * h {
-        out.bits[i] = !outside[i];
-    }
-    out
+    Mask { w, h, bits: outside.iter().map(|o| !o).collect() }
 }

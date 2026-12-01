@@ -86,15 +86,14 @@ fn strip_kind(en: &str) -> &str {
     let mut t = en.trim();
     loop {
         let low = t.to_lowercase();
-        if t.starts_with('[') {
-            if let Some(end) = t.find(']') {
+        if t.starts_with('[')
+            && let Some(end) = t.find(']') {
                 let inside = &low[1..end];
                 if inside.contains("room for") || KINDS.iter().any(|k| inside.trim() == *k || inside.starts_with(&format!("{k},"))) {
                     t = t[end + 1..].trim_start();
                     continue;
                 }
             }
-        }
         let Some(k) = KINDS.iter().find(|k| low.starts_with(&format!("{k}:"))) else { break };
         t = t[k.len() + 1..].trim_start();
     }

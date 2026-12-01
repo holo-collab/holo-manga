@@ -130,6 +130,9 @@ fn join_close(rr: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
     out
 }
 
+/// A line found while cutting: (across start, across end, along start, along end).
+type Seg = (usize, usize, usize, usize);
+
 /// Split `box_` into lines from the letters inside it. Korean is lettered
 /// across; Chinese and Japanese mostly down, so across must win clearly.
 pub fn cut(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
@@ -138,7 +141,7 @@ pub fn cut(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
     let on = |x: usize, y: usize| letters.get(x0 + x, y0 + y);
     let choices: &[bool] = if script == Script::Korean { &[false] } else { &[true, false] };
     // (score, vertical, segments as (across start, across end, along start, along end))
-    let mut best: Option<(f64, bool, Vec<(usize, usize, usize, usize)>)> = None;
+    let mut best: Option<(f64, bool, Vec<Seg>)> = None;
     for &vertical in choices {
         let (across, along) = if vertical { (bw, bh) } else { (bh, bw) };
         let at = |a: usize, l: usize| if vertical { on(a, l) } else { on(l, a) };

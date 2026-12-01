@@ -117,6 +117,7 @@ pub fn telea(img: &mut [u8], mask: &[bool], w: usize, h: usize, radius: i32) {
 /// One pixel's colour, averaged from the settled pixels within `radius`,
 /// leaning on the ones that are nearest, most in line with the hole's edge,
 /// and closest along it.
+#[allow(clippy::too_many_arguments)] // a straight port of OpenCV's routine
 fn paint(img: &mut [u8], f: &[u8], t: &[f32], w: usize, h: usize, x: i32, y: i32, radius: i32) {
     let idx = |xx: i32, yy: i32| (yy as usize) * w + xx as usize;
     let inside = |xx: i32, yy: i32| xx >= 0 && yy >= 0 && xx < w as i32 && yy < h as i32;

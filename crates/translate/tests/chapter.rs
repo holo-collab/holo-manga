@@ -21,13 +21,11 @@ impl Ask for FakeAsk {
         self.asked += 1;
         let mut out = String::new();
         for l in user.lines() {
-            if let Some((key, _)) = l.split_once("  ") {
-                if let Some((p, b)) = key.split_once('-') {
-                    if p.parse::<usize>().is_ok() && b.parse::<usize>().is_ok() {
+            if let Some((key, _)) = l.split_once("  ")
+                && let Some((p, b)) = key.split_once('-')
+                    && p.parse::<usize>().is_ok() && b.parse::<usize>().is_ok() {
                         out += &format!("{p}-{b} T{p}.{b}\n");
                     }
-                }
-            }
         }
         out += "notes: none\n";
         Ok(out)

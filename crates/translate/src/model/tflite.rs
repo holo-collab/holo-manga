@@ -213,11 +213,10 @@ unsafe fn open_inner(model: &Path, backend: Backend) -> Result<Box<dyn Model>> {
         // and one not keeping a cache should not be mixed in the same process,
         // and the cache is worth far more than the last few operations: the
         // models take minutes to prepare and seconds to run.
-        if std::env::var("MANGATL_ALSO_GPU").is_ok() {
-            if let Ok(d) = gpu_delegate() {
+        if std::env::var("MANGATL_ALSO_GPU").is_ok()
+            && let Ok(d) = gpu_delegate() {
                 (l.options_add_delegate)(opts, d);
             }
-        }
     } else if backend == Backend::Gpu {
         match gpu_delegate() {
             Ok(d) => (l.options_add_delegate)(opts, d),
