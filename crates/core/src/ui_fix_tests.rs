@@ -1082,3 +1082,46 @@ fn tapping_a_repo_card_elsewhere_does_nothing() {
     assert_eq!(db.list_repos().unwrap().len(), 2);
     assert!(st.cmds.iter().all(|c| !matches!(c, AppCmd::FetchRepoIndex { .. })));
 }
+
+#[test]
+fn closing_web_view_reloads_a_list_that_failed() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.open_source(SourceInfo { id: 7, name: "Src".into(), ..Default::default() });
+    st.on_source_feed_loaded(7, 1, vec![], false, Some("Cloudflare: open WebView".into()), &db);
+    st.cmds.clear();
+    st.on_webview_closed();
+    assert_eq!(fetch_feed_pages(&st), vec![1], "the first page is asked for again");
+    assert!(st.browse_error.is_none());
+    assert!(st.browse_loading);
+}
+
+#[test]
+fn closing_web_view_retries_the_failed_next_page() {
+    let (db, mut st) = browse_state();
+    st.load_more_browse();
+    st.on_source_feed_loaded(7, 2, vec![], false, Some("HTTP 403".into()), &db);
+    st.cmds.clear();
+    st.on_webview_closed();
+    assert_eq!(fetch_feed_pages(&st), vec![2]);
+}
+
+#[test]
+fn closing_web_view_leaves_a_working_list_alone() {
+    let (_db, mut st) = browse_state();
+    st.on_webview_closed();
+    assert!(fetch_feed_pages(&st).is_empty());
+}
+
+#[test]
+fn closing_web_view_refreshes_a_failed_manga_page() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    let m = db.upsert_manga(&MangaItem { source_id: 7, url: "/m".into(), title: "M".into(), ..Default::default() }).unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_loading = false;
+    st.detail_error = Some("Cloudflare".into());
+    st.cmds.clear();
+    st.on_webview_closed();
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+}

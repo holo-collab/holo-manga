@@ -2836,7 +2836,10 @@ fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
             let cw = r.measure("CC", 12.0 * d, c.w, Weight::Bold);
             r.text(gl, batch, "CC", c.x + (c.w - cw) * 0.5, c.y + 25.0 * d, 12.0 * d, c.w, col, Weight::Bold);
             if !on {
-                batch.line(c.x + 8.0 * d, c.y + c.h - 9.0 * d, c.x + c.w - 8.0 * d, c.y + 9.0 * d, 1.5 * d, col);
+                // A dark edge under a white slash reads over any picture.
+                let (x0, y0, x1, y1) = (c.x + 7.0 * d, c.y + c.h - 7.0 * d, c.x + c.w - 7.0 * d, c.y + 7.0 * d);
+                batch.stroke(x0, y0, x1, y1, 5.0 * d, Rgba::hex(0x111111));
+                batch.stroke(x0, y0, x1, y1, 2.5 * d, Rgba::hex(WHITE));
             }
         }
 

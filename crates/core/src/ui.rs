@@ -196,6 +196,10 @@ pub enum AppCmd {
     DeleteDownloadedChapter {
         downloaded_path: String,
     },
+    /// Stop a queued or running chapter / episode download and throw away what it fetched.
+    CancelDownload {
+        chapter_id: i64,
+    },
     /// Save one episode's video (and its subtitles) for offline viewing.
     DownloadEpisode {
         source_id: i64,
@@ -647,6 +651,8 @@ pub struct AppState {
     pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
     pub downloading_chapters: HashMap<i64, (i32, i32)>,
+    /// A running download whose button was tapped once: (chapter id, time); a second tap soon after cancels it.
+    pub download_cancel_armed: Option<(i64, u64)>,
     /// Manga IDs that currently have at least one downloaded chapter on disk
     pub downloaded_manga_ids: HashSet<i64>,
 
@@ -758,6 +764,7 @@ impl AppState {
             scrubbing: false,
             ext_view_cache: None,
             downloading_chapters: HashMap::new(),
+            download_cancel_armed: None,
             downloaded_manga_ids: HashSet::new(),
             npu_status_text: "LiteRT CPU 4x".into(),
             npu_ready: false,
@@ -2054,6 +2061,25 @@ impl AppState {
         self.load_more_browse();
     }
 
+    /// The web view was closed. People open it to get past a site check (Cloudflare,
+    /// a login), so whatever failed to load on the screen underneath is asked for again.
+    pub fn on_webview_closed(&mut self) {
+        match self.screen {
+            Screen::SourceBrowse if self.browse_error.is_some() && !self.browse_loading => {
+                if self.browse_items.is_empty() {
+                    let (feed, query) = (self.browse_feed, self.browse_query.clone());
+                    self.set_browse_feed(feed, query);
+                } else {
+                    self.retry_browse();
+                }
+            }
+            Screen::MangaDetail if self.detail_error.is_some() && !self.detail_loading => {
+                self.refresh_detail_manga();
+            }
+            _ => {}
+        }
+    }
+
     /// Top of the line under the results that shows loading / retry.
     pub fn browse_footer_y(&self, grid_top: f32) -> f32 {
         let n = self.browse_items.len();
@@ -2666,13 +2692,57 @@ impl AppState {
         }
     }
 
+    /// The download button at the end of a chapter / episode row: download, delete, or
+    /// for a running download show its progress, and cancel it on a second tap within 4 s.
+    pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
+        if !ch.downloaded_path.is_empty() {
+            self.delete_chapter_download(ch, db);
+            return;
+        }
+        let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) else {
+            self.download_cancel_armed = None;
+            self.queue_chapter_download(ch);
+            return;
+        };
+        if let Some((id, t)) = self.download_cancel_armed
+            && id == ch.id
+            && now_ms.saturating_sub(t) <= 4_000
+        {
+            self.cancel_download(ch.id);
+            return;
+        }
+        self.download_cancel_armed = Some((ch.id, now_ms));
+        let progress = if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) {
+            format!("{}: {}", ch.name, Self::episode_download_text(done, total).1)
+        } else if total > 0 {
+            format!("Downloading {} ({done}/{total})", ch.name)
+        } else {
+            format!("Downloading {}", ch.name)
+        };
+        self.toast(format!("{progress} · tap again to cancel"));
+    }
+
+    pub fn cancel_download(&mut self, chapter_id: i64) {
+        self.download_cancel_armed = None;
+        if self.downloading_chapters.remove(&chapter_id).is_some() {
+            self.cmds.push(AppCmd::CancelDownload { chapter_id });
+            self.toast("Download cancelled");
+        }
+    }
+
     pub fn on_chapter_download_progress(&mut self, chapter_id: i64, done: i32, total: i32) {
-        self.downloading_chapters.insert(chapter_id, (done, total));
+        // Only rows still downloading: a report can arrive just after a cancel.
+        if let Some(p) = self.downloading_chapters.get_mut(&chapter_id) {
+            *p = (done, total);
+        }
     }
 
     pub fn on_chapter_download_done(&mut self, chapter_id: i64, local_dir: String, error: Option<String>, db: &MangaDb) {
-        self.downloading_chapters.remove(&chapter_id);
+        let was_running = self.downloading_chapters.remove(&chapter_id).is_some();
         if let Some(err) = error {
+            if !was_running {
+                return; // cancelled: the user already saw "Download cancelled"
+            }
             self.toast(format!("Download failed: {err}"));
             return;
         }
@@ -4475,20 +4545,7 @@ impl AppState {
                     let visible = self.visible_detail_chapters();
                     if let Some(target_ch) = visible.get(row).cloned() {
                         if x > self.width - 58.0 * d {
-                            if !target_ch.downloaded_path.is_empty() {
-                                self.delete_chapter_download(&target_ch, db);
-                            } else if let Some(&(done, total)) = self.downloading_chapters.get(&target_ch.id) {
-                                if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) {
-                                    let line = Self::episode_download_text(done, total).1;
-                                    self.toast(format!("{}: {line}", target_ch.name));
-                                } else if total > 0 {
-                                    self.toast(format!("Downloading {} ({done}/{total})...", target_ch.name));
-                                } else {
-                                    self.toast(format!("Downloading {}...", target_ch.name));
-                                }
-                            } else {
-                                self.queue_chapter_download(&target_ch);
-                            }
+                            self.on_download_button(&target_ch, db, now_ms);
                         } else {
                             let reader_chs = self.deduped_detail_chapters();
                             if let Some(actual_idx) = reader_chs.iter().position(|c| c.id == target_ch.id && c.url == target_ch.url) {

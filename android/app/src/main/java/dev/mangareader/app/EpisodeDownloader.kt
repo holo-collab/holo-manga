@@ -39,12 +39,15 @@ class EpisodeDownloader(
         episodeUrl: String,
         quality: String,
         root: File,
+        isCancelled: () -> Boolean = { false },
         onProgress: (Int, Int) -> Unit,
     ): Pair<String, String> {
         val finalDir = File(root, "s$sourceId/m$mangaId/c$chapterId")
         val partDir = File(finalDir.parentFile, "c$chapterId.part")
+        cancelled = isCancelled
         return try {
             val chosen = choose(sourceId, episodeUrl, quality) ?: return Pair("", "No downloadable video for this episode")
+            checkCancelled()
             partDir.mkdirs()
             val video = if (looksHls(chosen.title, chosen.url)) {
                 downloadHls(chosen, partDir, onProgress)
@@ -76,9 +79,21 @@ class EpisodeDownloader(
             }
             Pair(finalDir.absolutePath, "")
         } catch (t: Throwable) {
+            if (t is DownloadCancelled) {
+                // Cancelled on purpose: nothing to resume later.
+                partDir.deleteRecursively()
+                return Pair("", "Cancelled")
+            }
             Log.e(TAG, "episode $chapterId failed", t)
             Pair("", t.message ?: t.javaClass.simpleName)
         }
+    }
+
+    /** The running download's cancel check (one download at a time per downloader). */
+    @Volatile private var cancelled: () -> Boolean = { false }
+
+    private fun checkCancelled() {
+        if (cancelled()) throw DownloadCancelled()
     }
 
     /** Lists the episode's videos and resolves them in [downloadOrder] until a plain file turns up. */
@@ -165,6 +180,7 @@ class EpisodeDownloader(
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
+                            checkCancelled()
                             if (first) {
                                 first = false
                                 if (String(buf, 0, minOf(n, 7)) == "#EXTM3U") return null
@@ -215,6 +231,7 @@ class EpisodeDownloader(
                 bytes += init.size
             }
             for (i in start until pl.pieces.size) {
+                checkCancelled()
                 val p = pl.pieces[i]
                 var data = fetchBytes(p.url, c.headers)
                 p.key?.let { k ->

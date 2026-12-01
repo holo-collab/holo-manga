@@ -43,6 +43,7 @@ enum Msg {
     Av1FrameReady,
     PipAction(i32),
     ClosePlayer,
+    WebViewClosed,
     PlayerLevels { volume: f32, brightness: f32 },
     Init {
         data_dir: PathBuf,
@@ -459,6 +460,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::PipAction(a) => {
                     state.on_pip_action(a);
+                    dirty = true;
+                }
+                Msg::WebViewClosed => {
+                    state.on_webview_closed();
                     dirty = true;
                 }
                 Msg::ClosePlayer => {
@@ -1250,6 +1255,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                 )?;
             }
             AppCmd::LoadDownloadedEpisode { .. } => {}
+            AppCmd::CancelDownload { chapter_id } => {
+                env.call_method(obj, jni_str!("onCancelDownload"), jni_sig!("(J)V"), &[JValue::Long(chapter_id)])?;
+            }
             AppCmd::ClearAllDownloads => {
                 env.call_method(obj, jni_str!("onClearAllDownloads"), jni_sig!("()V"), &[])?;
             }
@@ -2205,6 +2213,11 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePipMode(_env:
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePipAction(_env: EnvUnowned<'_>, _cls: JClass<'_>, action: jint) {
     send(Msg::PipAction(action));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeWebViewClosed(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    send(Msg::WebViewClosed);
 }
 
 #[unsafe(no_mangle)]

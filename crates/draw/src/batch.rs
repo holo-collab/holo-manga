@@ -71,6 +71,18 @@ impl Batch {
         self.rect(r, color, 0.0);
     }
 
+    /// A line at any angle, drawn as round dots close enough to read as one stroke.
+    /// Use opaque colours: where dots overlap, see-through ones would show bumps.
+    pub fn stroke(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, color: Rgba) {
+        let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+        let steps = (len / (width * 0.25).max(0.5)).ceil().max(1.0) as usize;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+            self.rect(Rect::new(x - width / 2.0, y - width / 2.0, width, width), color, width / 2.0);
+        }
+    }
+
     /// A soft halo `spread` px wide around `r`.
     pub fn glow(&mut self, r: Rect, color: Rgba, radius: f32, spread: f32) {
         let g = Rect::new(r.x - spread, r.y - spread, r.w + spread * 2.0, r.h + spread * 2.0);
@@ -96,6 +108,22 @@ mod tests {
     fn only(b: &Batch) -> Instance {
         assert_eq!(b.instances().len(), 1);
         b.instances()[0]
+    }
+
+    #[test]
+    fn stroke_follows_a_diagonal_from_end_to_end() {
+        let mut b = Batch::new();
+        b.stroke(0.0, 30.0, 30.0, 0.0, 4.0, Rgba::hex(0xFFFFFF));
+        let dots = b.instances();
+        assert!(dots.len() >= 20, "close enough together to read as one line");
+        let centre = |i: &Instance| (i.rect[0] + i.rect[2] / 2.0, i.rect[1] + i.rect[3] / 2.0);
+        assert_eq!(centre(&dots[0]), (0.0, 30.0));
+        assert_eq!(centre(dots.last().unwrap()), (30.0, 0.0));
+        for d in dots {
+            let (x, y) = centre(d);
+            assert!((x + y - 30.0).abs() < 1e-3, "every dot sits on the line");
+            assert_eq!((d.rect[2], d.rect[3], d.params[0]), (4.0, 4.0, 2.0), "round dots as wide as the line");
+        }
     }
 
     #[test]

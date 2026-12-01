@@ -358,9 +358,31 @@ class MainActivity : Activity() {
                 requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
             setSystemBarsHidden(on)
+            setPlayerBackExclusion(on)
             if (Build.VERSION.SDK_INT >= 31) {
                 try { setPictureInPictureParams(pipParams()) } catch (_: Exception) {}
             }
+        }
+    }
+
+    private val backExclusionUpdater = View.OnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
+        if (Build.VERSION.SDK_INT >= 29) {
+            val e = PlayerGestures.backExclusion(r - l, b - t, resources.displayMetrics.density)
+            v.systemGestureExclusionRects = listOf(android.graphics.Rect(e[0], e[1], e[2], e[3]))
+        }
+    }
+
+    /** While the player is open, a drag that starts at the screen edge near the seek bar seeks instead of going Back. */
+    private fun setPlayerBackExclusion(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val v = window.decorView
+        v.removeOnLayoutChangeListener(backExclusionUpdater)
+        if (on) {
+            v.addOnLayoutChangeListener(backExclusionUpdater)
+            val e = PlayerGestures.backExclusion(v.width, v.height, resources.displayMetrics.density)
+            v.systemGestureExclusionRects = listOf(android.graphics.Rect(e[0], e[1], e[2], e[3]))
+        } else {
+            v.systemGestureExclusionRects = emptyList()
         }
     }
 
@@ -751,6 +773,7 @@ class MainActivity : Activity() {
     private external fun nativePipMode(on: Boolean)
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()
+    private external fun nativeWebViewClosed()
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {
@@ -814,6 +837,8 @@ class MainActivity : Activity() {
             dlg.setContentView(box)
             dlg.setOnDismissListener {
                 CookieManager.getInstance().flush()
+                // Whatever failed behind it (often a site check) gets loaded again.
+                nativeWebViewClosed()
             }
             dlg.show()
         }
@@ -1119,9 +1144,21 @@ class MainActivity : Activity() {
         ioPool.execute { extHost.clearCoverCache() }
     }
 
+    private val downloadCancels = DownloadCancels()
+
+    fun onCancelDownload(chapterId: Long) {
+        downloadCancels.cancel(chapterId)
+    }
+
     fun onDownloadChapter(sourceId: Long, mangaId: Long, chapterId: Long, chapterUrl: String, chapterName: String) {
+        val ticket = downloadCancels.ticket(chapterId)
         downloadPool.execute {
-            val (localDir, err) = extHost.downloadChapter(sourceId, mangaId, chapterId, chapterUrl) { done, total ->
+            val cancelled = { downloadCancels.isCancelled(chapterId, ticket) }
+            if (cancelled()) {
+                nativeChapterDownloadDone(chapterId, "", "Cancelled")
+                return@execute
+            }
+            val (localDir, err) = extHost.downloadChapter(sourceId, mangaId, chapterId, chapterUrl, cancelled) { done, total ->
                 nativeChapterDownloadProgress(chapterId, done, total)
             }
             nativeChapterDownloadDone(chapterId, localDir, err)
@@ -1140,9 +1177,15 @@ class MainActivity : Activity() {
     }
 
     fun onDownloadEpisode(sourceId: Long, mangaId: Long, chapterId: Long, episodeUrl: String, episodeName: String, quality: String) {
+        val ticket = downloadCancels.ticket(chapterId)
         episodePool.execute {
+            val cancelled = { downloadCancels.isCancelled(chapterId, ticket) }
+            if (cancelled()) {
+                nativeChapterDownloadDone(chapterId, "", "Cancelled")
+                return@execute
+            }
             val (dir, err) = episodeDownloader.download(
-                sourceId, mangaId, chapterId, episodeUrl, quality, extHost.downloadsRoot(),
+                sourceId, mangaId, chapterId, episodeUrl, quality, extHost.downloadsRoot(), cancelled,
             ) { doneKb, totalKb -> nativeChapterDownloadProgress(chapterId, doneKb, totalKb) }
             nativeChapterDownloadDone(chapterId, dir, err)
         }

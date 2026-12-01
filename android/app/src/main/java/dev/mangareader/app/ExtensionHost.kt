@@ -642,6 +642,7 @@ class ExtensionHost(private val context: Context) {
         mangaId: Long,
         chapterId: Long,
         chapterUrl: String,
+        isCancelled: () -> Boolean = { false },
         onProgress: (Int, Int) -> Unit,
     ): Pair<String, String> {
         val loaded = resolveSource(sourceId) ?: return Pair("", "Source not found")
@@ -666,6 +667,7 @@ class ExtensionHost(private val context: Context) {
             onProgress(0, pages.size)
 
             for ((idx, page) in pages.withIndex()) {
+                if (isCancelled()) throw DownloadCancelled()
                 val p = Page(idx, page.url, page.imageUrl)
                 val rawBytes = withSourcePagePermit(sourceId) {
                     if (p.imageUrl.isNullOrEmpty() && http != null) {

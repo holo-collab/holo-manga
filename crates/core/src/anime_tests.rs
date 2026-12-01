@@ -319,3 +319,68 @@ fn private_anime_lists_on_anime_side_only() {
     assert!(st.private_library.is_empty(), "the Manga side's private library has no anime");
     assert_eq!(st.private_count, 0);
 }
+
+fn downloading_episode() -> (MangaDb, AppState, ChapterItem) {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let a = add_title(&db, 9, "/anime", 1);
+    st.open_manga_detail(a.clone(), &db);
+    st.detail_chapters = db.list_chapters(a.id).unwrap();
+    let ch = st.detail_chapters[0].clone();
+    st.on_download_button(&ch, &db, 1_000);
+    st.on_chapter_download_progress(ch.id, 48 * 1024, 109 * 1024);
+    st.cmds.clear();
+    (db, st, ch)
+}
+
+fn cancel_cmds(st: &AppState) -> Vec<i64> {
+    st.cmds.iter().filter_map(|c| match c { AppCmd::CancelDownload { chapter_id } => Some(*chapter_id), _ => None }).collect()
+}
+
+#[test]
+fn second_tap_on_a_running_download_cancels_it() {
+    let (db, mut st, ch) = downloading_episode();
+    st.on_download_button(&ch, &db, 2_000);
+    assert!(cancel_cmds(&st).is_empty(), "one tap only shows the progress");
+    assert!(st.active_toast().is_some_and(|t| t.contains("48 of 109 MB") && t.contains("tap again to cancel")));
+    st.on_download_button(&ch, &db, 3_500);
+    assert_eq!(cancel_cmds(&st), vec![ch.id]);
+    assert!(!st.downloading_chapters.contains_key(&ch.id));
+    assert_eq!(st.active_toast(), Some("Download cancelled"));
+}
+
+#[test]
+fn a_slow_second_tap_does_not_cancel() {
+    let (db, mut st, ch) = downloading_episode();
+    st.on_download_button(&ch, &db, 2_000);
+    st.on_download_button(&ch, &db, 7_000);
+    assert!(cancel_cmds(&st).is_empty());
+    assert!(st.downloading_chapters.contains_key(&ch.id));
+}
+
+#[test]
+fn reports_after_cancelling_are_ignored() {
+    let (db, mut st, ch) = downloading_episode();
+    st.on_download_button(&ch, &db, 2_000);
+    st.on_download_button(&ch, &db, 2_500);
+    st.on_chapter_download_progress(ch.id, 60 * 1024, 109 * 1024);
+    assert!(!st.downloading_chapters.contains_key(&ch.id), "late progress does not bring the row back");
+    st.on_chapter_download_done(ch.id, String::new(), Some("Cancelled".into()), &db);
+    assert_eq!(st.active_toast(), Some("Download cancelled"), "no failure message");
+    assert!(db.list_chapters(ch.manga_id).unwrap()[0].downloaded_path.is_empty());
+}
+
+#[test]
+fn manga_downloads_cancel_the_same_way() {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), ..Default::default() }];
+    let m = add_title(&db, 5, "/manga", 0);
+    st.open_manga_detail(m.clone(), &db);
+    st.detail_chapters = db.list_chapters(m.id).unwrap();
+    let ch = st.detail_chapters[0].clone();
+    st.on_download_button(&ch, &db, 1_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. })));
+    st.on_download_button(&ch, &db, 2_000);
+    st.on_download_button(&ch, &db, 2_500);
+    assert_eq!(cancel_cmds(&st), vec![ch.id]);
+}
