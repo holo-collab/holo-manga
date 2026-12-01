@@ -1,0 +1,280 @@
+//! Translation settings and readiness.
+
+use super::*;
+use holo_translate::lines::Script;
+
+/// Rows of Settings → Translation, in order. Drawing and taps both use these.
+pub const TR_PACK: usize = 0;
+pub const TR_JAPANESE: usize = 1;
+pub const TR_KOREAN: usize = 2;
+pub const TR_CHINESE: usize = 3;
+pub const TR_LANGUAGE: usize = 4;
+pub const TR_SERVICE: usize = 5;
+pub const TR_ADDRESS: usize = 6;
+pub const TR_KEY: usize = 7;
+pub const TR_MODEL: usize = 8;
+pub const TR_CHECK: usize = 9;
+pub const TR_PAGES: usize = 10;
+pub const TR_SHOW: usize = 11;
+pub const TR_COUNT: usize = 12;
+
+/// The languages people can translate into. The lettering font is Latin only.
+pub const TRANSLATE_LANGUAGES: [&str; 2] = ["English", "Indonesian"];
+const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
+const SOURCES: [(&str, Script, &str); 3] =
+    [("ja", Script::Japanese, "Japanese"), ("ko", Script::Korean, "Korean"), ("zh", Script::Chinese, "Chinese")];
+
+/// What the right-hand side of a settings row shows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RowEnd {
+    Toggle(bool),
+    Value(String),
+    Action(&'static str),
+}
+
+pub fn service_name(kind: &str) -> &'static str {
+    match kind {
+        "openai" => "OpenAI-compatible",
+        "anthropic" => "Anthropic",
+        "gemini" => "Google Gemini",
+        _ => "Not set",
+    }
+}
+
+pub fn script_name(s: Script) -> &'static str {
+    SOURCES.iter().find(|x| x.1 == s).map_or("", |x| x.2)
+}
+
+impl AppState {
+    fn source_ticked(&self, code: &str) -> bool {
+        self.settings.translate_sources.split(',').any(|c| c.trim() == code)
+    }
+
+    /// The rows of Settings → Translation: title, explanation, right-hand side.
+    pub fn translation_rows(&self) -> Vec<(String, String, RowEnd)> {
+        let s = &self.settings;
+        let pack = if self.translate_pack_busy {
+            ("Downloading...".to_string(), RowEnd::Value("...".into()))
+        } else if self.translate_pack.is_empty() {
+            ("Not downloaded. Needed to read the pages on this phone".to_string(), RowEnd::Action("Download"))
+        } else {
+            let names: Vec<&str> = self.translate_pack.iter().map(|x| script_name(*x)).collect();
+            (format!("Reads {}. Tap to add ticked languages, tap twice to delete", names.join(", ")), RowEnd::Value("Ready".into()))
+        };
+        let tick = |code: &str, name: &str| {
+            (format!("Read {name}"), "Downloads this language's reader with the pack".to_string(), RowEnd::Toggle(self.source_ticked(code)))
+        };
+        let openai = s.translate_kind == "openai";
+        let rows = vec![
+            ("Translation pack".to_string(), pack.0, pack.1),
+            tick("ja", "Japanese"),
+            tick("ko", "Korean"),
+            tick("zh", "Chinese"),
+            ("Translate into".into(), "Language the translation is written in".into(), RowEnd::Value(s.translate_language.clone())),
+            ("Service".into(), "Where the words are sent; you bring your own".into(), RowEnd::Value(service_name(&s.translate_kind).into())),
+            (
+                "Address".into(),
+                if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { "Only for OpenAI-compatible services".into() },
+                RowEnd::Action(">"),
+            ),
+            ("Key".into(), "Kept on this phone, sent only to the service".into(), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
+            ("Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action(">")),
+            (
+                "Check connection".into(),
+                if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { "Sends one short request".into() },
+                RowEnd::Action(">"),
+            ),
+            ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
+            ("Show translated pages".into(), "Read the translation when a chapter has one".into(), RowEnd::Toggle(s.show_translated)),
+        ];
+        debug_assert_eq!(rows.len(), TR_COUNT);
+        rows
+    }
+
+    /// A tap on row `idx` of Settings → Translation.
+    pub fn on_translation_row(&mut self, idx: usize, db: &MangaDb) {
+        match idx {
+            TR_PACK => self.on_pack_row(),
+            TR_JAPANESE | TR_KOREAN | TR_CHINESE => {
+                let code = SOURCES[idx - TR_JAPANESE].0;
+                let mut ticked: Vec<&str> = SOURCES.iter().map(|x| x.0).filter(|c| self.source_ticked(c)).collect();
+                if ticked.contains(&code) {
+                    ticked.retain(|c| *c != code);
+                } else {
+                    ticked.push(code);
+                }
+                // Keep the usual order whatever order they were ticked in.
+                let ordered: Vec<&str> = SOURCES.iter().map(|x| x.0).filter(|c| ticked.contains(c)).collect();
+                self.settings.translate_sources = ordered.join(",");
+                let _ = db.save_settings(&self.settings);
+            }
+            TR_LANGUAGE => {
+                let i = TRANSLATE_LANGUAGES.iter().position(|l| *l == self.settings.translate_language).unwrap_or(0);
+                self.settings.translate_language = TRANSLATE_LANGUAGES[(i + 1) % TRANSLATE_LANGUAGES.len()].into();
+                let _ = db.save_settings(&self.settings);
+            }
+            TR_SERVICE => {
+                self.settings.translate_kind = match self.settings.translate_kind.as_str() {
+                    "openai" => "anthropic",
+                    "anthropic" => "gemini",
+                    _ => "openai",
+                }
+                .into();
+                self.settings.translate_checked = false;
+                let _ = db.save_settings(&self.settings);
+            }
+            TR_ADDRESS => {
+                if self.settings.translate_kind != "openai" {
+                    self.toast("Only OpenAI-compatible services need an address");
+                    return;
+                }
+                self.cmds.push(AppCmd::ShowTextPrompt {
+                    kind: PROMPT_TRANSLATE_ADDRESS,
+                    title: "Service address".into(),
+                    hint: "https://openrouter.ai/api".into(),
+                    initial: self.settings.translate_address.clone(),
+                });
+            }
+            TR_KEY => self.cmds.push(AppCmd::ShowTextPrompt {
+                kind: PROMPT_TRANSLATE_KEY,
+                title: "Service key".into(),
+                hint: "Paste the key from your service".into(),
+                initial: String::new(),
+            }),
+            TR_MODEL => self.cmds.push(AppCmd::ShowTextPrompt {
+                kind: PROMPT_TRANSLATE_MODEL,
+                title: "Model".into(),
+                hint: "The model name your service uses".into(),
+                initial: self.settings.translate_model.clone(),
+            }),
+            TR_CHECK => {
+                if let Err(why) = self.service_filled_in() {
+                    self.toast(why);
+                    return;
+                }
+                if !self.translate_checking {
+                    self.translate_checking = true;
+                    self.cmds.push(AppCmd::CheckTranslateProvider);
+                    self.toast("Checking the connection...");
+                }
+            }
+            TR_PAGES => {
+                let i = PAGES_CHOICES.iter().position(|p| *p == self.settings.translate_pages).unwrap_or(1);
+                self.settings.translate_pages = PAGES_CHOICES[(i + 1) % PAGES_CHOICES.len()];
+                let _ = db.save_settings(&self.settings);
+            }
+            TR_SHOW => self.toggle_show_translated(db),
+            _ => {}
+        }
+    }
+
+    fn on_pack_row(&mut self) {
+        if self.translate_pack_busy {
+            self.toast("The translation pack is downloading...");
+            return;
+        }
+        let wanted: Vec<Script> = SOURCES.iter().filter(|x| self.source_ticked(x.0)).map(|x| x.1).collect();
+        if wanted.is_empty() {
+            self.toast("Tick at least one language to read first");
+            return;
+        }
+        let complete = wanted.iter().all(|s| self.translate_pack.contains(s));
+        if complete {
+            if self.translate_delete_armed.is_some_and(|t| self.clock_ms.saturating_sub(t) <= 4_000) {
+                self.translate_delete_armed = None;
+                self.translate_pack_busy = true;
+                self.cmds.push(AppCmd::DeleteTranslatePack);
+                self.toast("Deleting the translation pack...");
+            } else {
+                self.translate_delete_armed = Some(self.clock_ms);
+                self.toast("The pack is ready · tap again to delete it");
+            }
+            return;
+        }
+        self.translate_pack_busy = true;
+        self.cmds.push(AppCmd::DownloadTranslatePack { langs: self.settings.translate_sources.clone() });
+        self.toast("Downloading the translation pack...");
+    }
+
+    pub(super) fn on_translate_prompt(&mut self, kind: i32, text: String, db: &MangaDb) {
+        match kind {
+            PROMPT_TRANSLATE_ADDRESS => self.settings.translate_address = text,
+            PROMPT_TRANSLATE_MODEL => self.settings.translate_model = text,
+            PROMPT_TRANSLATE_KEY => {
+                self.cmds.push(AppCmd::SetTranslateKey { key: Secret(text) });
+                self.translate_key_set = true;
+            }
+            _ => return,
+        }
+        self.settings.translate_checked = false;
+        let _ = db.save_settings(&self.settings);
+    }
+
+    /// Everything the service needs is filled in.
+    fn service_filled_in(&self) -> Result<(), String> {
+        let s = &self.settings;
+        let missing = s.translate_kind.is_empty()
+            || s.translate_model.trim().is_empty()
+            || !self.translate_key_set
+            || (s.translate_kind == "openai" && s.translate_address.trim().is_empty());
+        if missing { Err("Set up a translation service in Settings".into()) } else { Ok(()) }
+    }
+
+    /// Whether translate buttons work, or the first thing missing.
+    pub fn translate_ready(&self) -> Result<(), String> {
+        if self.translate_pack.is_empty() {
+            return Err("Download the translation pack in Settings".into());
+        }
+        self.service_filled_in()?;
+        if !self.settings.translate_checked {
+            return Err("Check the connection in Settings".into());
+        }
+        Ok(())
+    }
+
+    /// Which reader a manga needs, from its source's language. A local folder
+    /// says nothing about its language, so it gets the only reader there is.
+    pub fn script_for_manga(&self, m: &MangaItem) -> Result<Script, String> {
+        let from_source = if m.source_id == LOCAL_SOURCE_ID {
+            None
+        } else {
+            self.resolve_source_info(m.source_id).and_then(|s| Script::from_lang(&s.lang))
+        };
+        match from_source {
+            Some(s) if self.translate_pack.contains(&s) => Ok(s),
+            Some(s) => Err(format!(
+                "The {} reader isn't downloaded. Tick {} in Settings → Translation and download the pack",
+                script_name(s),
+                script_name(s)
+            )),
+            None if self.translate_pack.len() == 1 => Ok(self.translate_pack[0]),
+            None => Err("Translation works on Japanese, Korean and Chinese sources".into()),
+        }
+    }
+
+    /// The app finished Check connection.
+    pub fn on_translate_checked(&mut self, ok: bool, message: String, db: &MangaDb) {
+        self.translate_checking = false;
+        self.settings.translate_checked = ok;
+        let _ = db.save_settings(&self.settings);
+        if ok {
+            self.toast("The translation service works");
+        } else {
+            self.toast(format!("Connection failed: {message}"));
+        }
+    }
+
+    /// What the downloaded pack reads, and whether a key is saved.
+    pub fn on_translate_pack(&mut self, installed: Vec<Script>, key_set: bool) {
+        self.translate_pack = installed;
+        self.translate_key_set = key_set;
+        self.translate_pack_busy = false;
+    }
+
+    /// Show translated or original pages; reloads the open chapter's pages.
+    pub fn toggle_show_translated(&mut self, db: &MangaDb) {
+        self.settings.show_translated = !self.settings.show_translated;
+        let _ = db.save_settings(&self.settings);
+        self.toast(if self.settings.show_translated { "Showing translated pages" } else { "Showing the original pages" });
+    }
+}

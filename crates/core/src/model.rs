@@ -429,6 +429,21 @@ pub struct AppSettings {
     /// Player: which upscaler enlarges low-resolution video on the graphics chip, a key
     /// from [`PLAYER_UPSCALERS`].
     pub player_upscaler: String,
+    /// Translation: the language to translate into ("English" or "Indonesian").
+    pub translate_language: String,
+    /// Translation: source languages whose readers to download, e.g. "ja,ko,zh".
+    pub translate_sources: String,
+    /// Translation service: "openai", "anthropic", "gemini", or "" before one is picked.
+    pub translate_kind: String,
+    /// Translation service address (OpenAI-compatible services only).
+    pub translate_address: String,
+    pub translate_model: String,
+    /// The service passed Check connection with the settings as they are now.
+    pub translate_checked: bool,
+    /// Pages sent to the service in one request.
+    pub translate_pages: u32,
+    /// Read translated pages when a chapter has them.
+    pub show_translated: bool,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -475,6 +490,14 @@ impl Default for AppSettings {
             npu_upscale: false,
             npu_model_realesrgan: true,
             download_sharpen: false,
+            translate_language: "English".into(),
+            translate_sources: "ja,ko,zh".into(),
+            translate_kind: String::new(),
+            translate_address: String::new(),
+            translate_model: String::new(),
+            translate_checked: false,
+            translate_pages: 4,
+            show_translated: true,
         }
     }
 }

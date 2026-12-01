@@ -92,17 +92,19 @@ pub enum SettingsSection {
     Player,
     Browse,
     DataStorage,
+    Translation,
     About,
 }
 
 impl SettingsSection {
-    pub const HUB: [SettingsSection; 6] = [
+    pub const HUB: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::Library,
         SettingsSection::Reader,
         SettingsSection::Player,
         SettingsSection::Browse,
         SettingsSection::DataStorage,
+        SettingsSection::Translation,
     ];
 
     pub fn title(self) -> &'static str {
@@ -113,6 +115,7 @@ impl SettingsSection {
             SettingsSection::Player => "Player",
             SettingsSection::Browse => "Browse",
             SettingsSection::DataStorage => "Data and storage",
+            SettingsSection::Translation => "Translation",
             SettingsSection::About => "About",
         }
     }
@@ -125,6 +128,7 @@ impl SettingsSection {
             SettingsSection::Player => "Anime quality, skip length, mark watched, subtitles, upscaler",
             SettingsSection::Browse => "Extension repos, 18+ sources, language",
             SettingsSection::DataStorage => "Create & restore .tachibk backup, local folder, cache",
+            SettingsSection::Translation => "Translate downloaded chapters with your own service",
             SettingsSection::About => "Holo Manga version & engine details",
         }
     }
@@ -309,6 +313,17 @@ pub enum AppCmd {
     },
     SetKeepScreenOn(bool),
     InstallNpuRuntime,
+    /// Keep the translation service's key in the app's private files.
+    SetTranslateKey {
+        key: Secret,
+    },
+    /// Send one small request to the translation service and report `TranslateChecked`.
+    CheckTranslateProvider,
+    /// Download the translation pack for these source languages ("ja,ko,zh").
+    DownloadTranslatePack {
+        langs: String,
+    },
+    DeleteTranslatePack,
     PromptPrivateSetup {
         error: String,
     },
@@ -349,6 +364,23 @@ pub enum PendingPrivateAction {
 
 pub const PROMPT_ADD_REPO: i32 = 1;
 pub const PROMPT_ADD_CATEGORY: i32 = 2;
+pub const PROMPT_TRANSLATE_ADDRESS: i32 = 3;
+pub const PROMPT_TRANSLATE_KEY: i32 = 4;
+pub const PROMPT_TRANSLATE_MODEL: i32 = 5;
+
+/// A key or password: shown as `***` when printed, so it never reaches a log.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("***")
+    }
+}
+
+#[path = "ui_translate.rs"]
+mod ui_translate;
+pub use ui_translate::*;
 
 pub const EXT_LANG_CHIPS: [&str; 6] = ["NEED", "EN", "ALL", "JA", "ID", "INST"];
 
@@ -668,6 +700,16 @@ pub struct AppState {
 
     // Qualcomm QNN NPU / LiteRT runtime state
     pub npu_status_text: String,
+    /// Languages the downloaded translation pack can read.
+    pub translate_pack: Vec<holo_translate::lines::Script>,
+    /// A key for the translation service is saved (the key itself stays with the app).
+    pub translate_key_set: bool,
+    /// A pack download or delete is running.
+    pub translate_pack_busy: bool,
+    /// Check connection is running.
+    pub translate_checking: bool,
+    /// When the pack row was last tapped, so a second tap within 4 s deletes it.
+    pub translate_delete_armed: Option<u64>,
     pub npu_ready: bool,
     pub npu_installing: bool,
 
@@ -779,6 +821,11 @@ impl AppState {
             download_cancel_armed: None,
             downloaded_manga_ids: HashSet::new(),
             npu_status_text: "LiteRT CPU 4x".into(),
+            translate_pack: Vec::new(),
+            translate_key_set: false,
+            translate_pack_busy: false,
+            translate_checking: false,
+            translate_delete_armed: None,
             npu_ready: false,
             npu_installing: false,
             scroll_y: 0.0,
@@ -4347,6 +4394,7 @@ impl AppState {
                         }
                         _ => {}
                     },
+                    SettingsSection::Translation => self.on_translation_row(idx, db),
                     SettingsSection::DataStorage => match idx {
                         0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
                         1 => {
@@ -5194,6 +5242,9 @@ impl AppState {
                 self.cmds.push(AppCmd::FetchRepoIndex { repo_url: trimmed });
                 self.toast("Repo added — fetching index...");
             }
+            PROMPT_TRANSLATE_ADDRESS | PROMPT_TRANSLATE_KEY | PROMPT_TRANSLATE_MODEL => {
+                self.on_translate_prompt(kind, trimmed, db);
+            }
             PROMPT_ADD_CATEGORY => {
                 if db.add_category(&trimmed).is_ok() {
                     self.categories = db.list_categories().unwrap_or_default();
@@ -5690,3 +5741,6 @@ mod anime_tests;
 mod player_tests;
 #[path = "ui_player.rs"]
 mod ui_player;
+#[cfg(test)]
+#[path = "translate_tests.rs"]
+mod translate_tests;

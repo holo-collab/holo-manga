@@ -1445,6 +1445,11 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetKeepScreenOn(on) => {
                 env.call_method(obj, jni_str!("onSetKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
+            // Filled in by the translation worker and the pack download.
+            AppCmd::SetTranslateKey { .. }
+            | AppCmd::CheckTranslateProvider
+            | AppCmd::DownloadTranslatePack { .. }
+            | AppCmd::DeleteTranslatePack => {}
             AppCmd::InstallNpuRuntime => {
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
             }

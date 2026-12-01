@@ -880,6 +880,14 @@ impl MangaDb {
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
                         "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
                         "download_sharpen" => s.download_sharpen = row.1 == "1",
+                        "translate_language" => s.translate_language = row.1.clone(),
+                        "translate_sources" => s.translate_sources = row.1.clone(),
+                        "translate_kind" => s.translate_kind = row.1.clone(),
+                        "translate_address" => s.translate_address = row.1.clone(),
+                        "translate_model" => s.translate_model = row.1.clone(),
+                        "translate_checked" => s.translate_checked = row.1 == "1",
+                        "translate_pages" => s.translate_pages = row.1.parse().unwrap_or(4).clamp(1, 16),
+                        "show_translated" => s.show_translated = row.1 == "1",
                         _ => {}
                     }
                 }
@@ -920,6 +928,14 @@ impl MangaDb {
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
             ("download_sharpen", if s.download_sharpen { "1" } else { "0" }.to_string()),
+            ("translate_language", s.translate_language.clone()),
+            ("translate_sources", s.translate_sources.clone()),
+            ("translate_kind", s.translate_kind.clone()),
+            ("translate_address", s.translate_address.clone()),
+            ("translate_model", s.translate_model.clone()),
+            ("translate_checked", if s.translate_checked { "1" } else { "0" }.to_string()),
+            ("translate_pages", s.translate_pages.to_string()),
+            ("show_translated", if s.show_translated { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

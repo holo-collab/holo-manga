@@ -2314,6 +2314,7 @@ fn draw_settings_hub(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
             SettingsSection::Player => MenuIcon::Reader,
             SettingsSection::Browse => MenuIcon::Browse,
             SettingsSection::DataStorage => MenuIcon::Storage,
+            SettingsSection::Translation => MenuIcon::Browse,
             SettingsSection::About => MenuIcon::About,
         };
         draw_menu_icon(batch, 30.0 * d, y + row_h * 0.5, d, icon, Rgba::hex(HOLO));
@@ -2341,7 +2342,19 @@ fn draw_settings_sub(
         Action(&'static str),
     }
 
+    let translation = st.translation_rows();
     let rows: Vec<(&str, String, RowKind)> = match sec {
+        SettingsSection::Translation => translation
+            .iter()
+            .map(|(t, s, end)| {
+                let k = match end {
+                    manga_core::ui::RowEnd::Toggle(on) => RowKind::Toggle(*on),
+                    manga_core::ui::RowEnd::Value(v) => RowKind::Value(v.clone()),
+                    manga_core::ui::RowEnd::Action(a) => RowKind::Action(a),
+                };
+                (t.as_str(), s.clone(), k)
+            })
+            .collect(),
         SettingsSection::Appearance => vec![
             ("Library display mode", st.settings.library_display.label().into(), RowKind::Value(st.settings.library_display.label().into())),
             ("Grid columns", format!("{} columns (auto-expands on Fold)", st.settings.library_columns), RowKind::Value(format!("{}x", st.settings.library_columns))),
