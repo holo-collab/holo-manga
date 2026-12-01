@@ -1114,7 +1114,7 @@ fn draw_main_content(
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Settings, "Settings", "Appearance, Library, Reader, Browse");
             y += row_h;
             // About
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::About, "About", "Holo Manga 0.2.0 · Rust GPU + Mihon");
+            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::About, "About", "Holo Manga 0.3.0 · Rust GPU + Mihon");
         }
     }
 }
@@ -2348,7 +2348,7 @@ fn draw_settings_sub(
             ),
         ],
         SettingsSection::About => vec![
-            ("Holo Manga (manga-reader-rs)", "v0.2.0 · Pure Rust GPU UI + Mihon 1.6 Extension Host".into(), RowKind::Action("")),
+            ("Holo Manga (manga-reader-rs)", "v0.3.0 · Pure Rust GPU UI + Mihon 1.6 Extension Host".into(), RowKind::Action("")),
             ("Renderer", "OpenGL ES 3.0 · Single-call instanced batch + 16-slot LRU PagePass".into(), RowKind::Action("")),
             ("Library stats", format!("{} library manga · {} installed sources", st.library.len(), st.sources.len()), RowKind::Action("")),
         ],
