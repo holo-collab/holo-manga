@@ -56,3 +56,53 @@ pub fn resize_linear(img: &RgbImage, nw: u32, nh: u32) -> RgbImage {
     }
     out
 }
+
+/// Shrink by averaging, the way OpenCV's INTER_AREA does.
+///
+/// The weighting has to be fractional. Averaging whole source pixels is close
+/// but not the same, and the difference was enough to push a balloon at 0.40
+/// confidence below the 0.35 threshold and lose it.
+pub fn area_resize(img: &RgbImage, nw: u32, nh: u32) -> RgbImage {
+    let (w, h) = img.dimensions();
+    if nw >= w || nh >= h {
+        return resize_linear(img, nw, nh);
+    }
+    let sx = w as f64 / nw as f64;
+    let sy = h as f64 / nh as f64;
+    let mut out = RgbImage::new(nw, nh);
+    for oy in 0..nh {
+        let fy0 = oy as f64 * sy;
+        let fy1 = fy0 + sy;
+        let y0 = fy0.floor() as u32;
+        let y1 = (fy1.ceil() as u32).min(h);
+        for ox in 0..nw {
+            let fx0 = ox as f64 * sx;
+            let fx1 = fx0 + sx;
+            let x0 = fx0.floor() as u32;
+            let x1 = (fx1.ceil() as u32).min(w);
+            let (mut r, mut g, mut b, mut tot) = (0f64, 0f64, 0f64, 0f64);
+            for y in y0..y1 {
+                // how much of this row falls inside the destination pixel
+                let wy = (fy1.min((y + 1) as f64) - fy0.max(y as f64)).max(0.0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                for x in x0..x1 {
+                    let wx = (fx1.min((x + 1) as f64) - fx0.max(x as f64)).max(0.0);
+                    if wx <= 0.0 {
+                        continue;
+                    }
+                    let a = wx * wy;
+                    let p = img.get_pixel(x, y);
+                    r += p[0] as f64 * a;
+                    g += p[1] as f64 * a;
+                    b += p[2] as f64 * a;
+                    tot += a;
+                }
+            }
+            let f = |v: f64| (v / tot).round().clamp(0.0, 255.0) as u8;
+            out.put_pixel(ox, oy, image::Rgb([f(r), f(g), f(b)]));
+        }
+    }
+    out
+}

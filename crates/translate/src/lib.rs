@@ -11,6 +11,7 @@ pub mod inpaint;
 pub mod mask;
 pub mod model;
 pub mod sorter;
+pub mod tracer;
 
 use std::path::PathBuf;
 
