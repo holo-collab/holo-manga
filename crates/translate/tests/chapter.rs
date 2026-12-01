@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Answers every box it is sent with "T<page>.<box>".
+#[derive(Default)]
 struct FakeAsk {
     asked: usize,
 }
@@ -38,6 +39,25 @@ struct Chatter;
 impl Ask for Chatter {
     fn ask(&mut self, _: &str, _: &str) -> Result<String, AskError> {
         Ok("I'm sorry, I can only help with that if you tell me more.".into())
+    }
+}
+
+/// Answers like FakeAsk and keeps what each request carried from before.
+#[derive(Default)]
+struct Remembering {
+    inner: FakeAsk,
+    seen: Vec<Vec<(String, String)>>,
+    users: Vec<String>,
+}
+
+impl Ask for Remembering {
+    fn ask(&mut self, system: &str, user: &str) -> Result<String, AskError> {
+        self.ask_after(system, &[], user)
+    }
+    fn ask_after(&mut self, system: &str, earlier: &[holo_translate::provider::Turn], user: &str) -> Result<String, AskError> {
+        self.seen.push(earlier.iter().map(|t| (t.user.clone(), t.assistant.clone())).collect());
+        self.users.push(user.to_string());
+        self.inner.ask(system, user)
     }
 }
 
@@ -260,4 +280,20 @@ fn a_refusal_before_anything_is_translated_stops_at_once() {
     assert!(format!("{:#}", r.unwrap_err()).contains("refused"));
     assert_eq!(ask.asked, 1, "no second request after a refusal: {log}");
     assert!(!log.contains("Page 3 of 4"), "later pages are not read: {log}");
+}
+
+#[test]
+fn each_request_carries_the_chapter_so_far() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("conversation", 5); // three requests at 2 pages each (2, 2, 1)
+    let mut ask = Remembering::default();
+    let (r, _log) = run_logged(&dir, &mut m, &mut ask);
+    r.unwrap();
+    assert_eq!(ask.seen.len(), 3);
+    assert!(ask.seen[0].is_empty(), "the first request starts the conversation");
+    assert_eq!(ask.seen[1].len(), 1);
+    assert_eq!(ask.seen[1][0].0, ask.users[0], "the earlier pages, word for word");
+    assert!(ask.seen[1][0].1.contains("T1."), "and the model's own answer to them: {}", ask.seen[1][0].1);
+    assert_eq!(ask.seen[2].len(), 2);
+    assert_eq!(ask.seen[2][0], ask.seen[1][0], "earlier turns never change, so the service can reuse them");
 }

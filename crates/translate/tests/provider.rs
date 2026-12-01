@@ -41,10 +41,10 @@ fn anthropic_request_shape() {
     let b = body(&r);
     assert_eq!(b["model"], "m");
     assert!(b["max_tokens"].as_u64().unwrap() > 0);
-    assert_eq!(b["system"], "SYS");
+    assert_eq!(b["system"][0]["text"], "SYS");
     assert_eq!(b["messages"].as_array().unwrap().len(), 1);
     assert_eq!(b["messages"][0]["role"], "user");
-    assert_eq!(b["messages"][0]["content"], "USER");
+    assert_eq!(b["messages"][0]["content"][0]["text"], "USER");
     assert!(b.get("temperature").is_none());
 }
 
@@ -158,4 +158,55 @@ fn remembered_address_is_used_when_lookup_fails() {
     assert_eq!(again, vec![good], "the address seen before is used");
     let never = provider::resolve_with("never-seen.test", 443, |_, _| Err(std::io::Error::other("no lookups")));
     assert!(matches!(never, Err(AskError::Network(_))));
+}
+
+fn earlier() -> Vec<provider::Turn> {
+    vec![provider::Turn { user: "U1".into(), assistant: "A1".into() }, provider::Turn { user: "U2".into(), assistant: "A2".into() }]
+}
+
+#[test]
+fn openai_conversation_carries_earlier_turns_in_order() {
+    let r = provider::build_conversation(&p(Kind::OpenAi, "https://example.test"), "SYS", &earlier(), "U3");
+    let b = body(&r);
+    let roles: Vec<&str> = b["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "user", "assistant", "user"]);
+    let text: Vec<&str> = b["messages"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap()).collect();
+    assert_eq!(text, ["SYS", "U1", "A1", "U2", "A2", "U3"]);
+}
+
+#[test]
+fn anthropic_conversation_marks_where_to_cache() {
+    let r = provider::build_conversation(&p(Kind::Anthropic, ""), "SYS", &earlier(), "U3");
+    let b = body(&r);
+    assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral", "the instructions are the same for every chapter");
+    let m = b["messages"].as_array().unwrap();
+    let roles: Vec<&str> = m.iter().map(|x| x["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "user", "assistant", "user"]);
+    assert_eq!(m[4]["content"][0]["text"], "U3");
+    assert_eq!(m[4]["content"][0]["cache_control"]["type"], "ephemeral", "the newest turn ends what the next request reuses");
+    assert!(m[0]["content"][0].get("cache_control").is_none(), "only two marks, well under the limit of four");
+    assert_eq!(m[1]["content"][0]["text"], "A1");
+}
+
+#[test]
+fn gemini_conversation_uses_model_turns() {
+    let r = provider::build_conversation(&p(Kind::Gemini, ""), "SYS", &earlier(), "U3");
+    let b = body(&r);
+    let roles: Vec<&str> = b["contents"].as_array().unwrap().iter().map(|x| x["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "model", "user", "model", "user"]);
+    assert_eq!(b["contents"][3]["parts"][0]["text"], "A2");
+}
+
+#[test]
+fn an_earlier_turn_is_sent_the_same_each_time() {
+    // What the cache depends on: turn one reads the same in request two and request three.
+    let one = &earlier()[..1];
+    let two = &earlier()[..];
+    for kind in [Kind::OpenAi, Kind::Anthropic, Kind::Gemini] {
+        let a = body(&provider::build_conversation(&p(kind, "https://example.test"), "SYS", one, "U2"));
+        let b = body(&provider::build_conversation(&p(kind, "https://example.test"), "SYS", two, "U3"));
+        let list = |v: &serde_json::Value| v.get("messages").or(v.get("contents")).unwrap().as_array().unwrap().clone();
+        let first = |v: &serde_json::Value| list(v).into_iter().take(if kind == Kind::OpenAi { 3 } else { 2 }).collect::<Vec<_>>();
+        assert_eq!(first(&a), first(&b), "{kind:?}");
+    }
 }

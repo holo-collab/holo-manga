@@ -119,34 +119,65 @@ fn headers(p: &Provider) -> Vec<(String, String)> {
     h
 }
 
+/// One earlier exchange in a chapter: the pages sent, and the model's answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Turn {
+    pub user: String,
+    pub assistant: String,
+}
+
 pub fn build_ask(p: &Provider, system: &str, user: &str) -> HttpRequest {
+    build_conversation(p, system, &[], user)
+}
+
+/// The next request in a chapter's conversation: the instructions, every
+/// earlier exchange exactly as it was, then the new pages. Earlier turns are
+/// never changed, so a service that keeps the start of a request it has seen
+/// (OpenAI and Gemini on their own, Anthropic where it is marked, local
+/// servers that reuse their cache) only has to read the new pages.
+pub fn build_conversation(p: &Provider, system: &str, earlier: &[Turn], user: &str) -> HttpRequest {
     let (url, body) = match p.kind {
-        Kind::OpenAi => (
-            format!("{}/chat/completions", openai_base(&p.address)),
-            json!({
-                "model": p.model,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
-            }),
-        ),
-        Kind::Anthropic => (
-            format!("{ANTHROPIC}/messages"),
-            json!({
-                "model": p.model,
-                "max_tokens": MAX_TOKENS,
-                "system": system,
-                "messages": [{"role": "user", "content": user}],
-            }),
-        ),
-        Kind::Gemini => (
-            format!("{GEMINI}/models/{}:generateContent", p.model),
-            json!({
-                "systemInstruction": {"parts": [{"text": system}]},
-                "contents": [{"role": "user", "parts": [{"text": user}]}],
-            }),
-        ),
+        Kind::OpenAi => {
+            let mut messages = vec![json!({"role": "system", "content": system})];
+            for t in earlier {
+                messages.push(json!({"role": "user", "content": t.user}));
+                messages.push(json!({"role": "assistant", "content": t.assistant}));
+            }
+            messages.push(json!({"role": "user", "content": user}));
+            (format!("{}/chat/completions", openai_base(&p.address)), json!({"model": p.model, "messages": messages}))
+        }
+        Kind::Anthropic => {
+            let text = |t: &str| json!([{"type": "text", "text": t}]);
+            let mut messages = Vec::new();
+            for t in earlier {
+                messages.push(json!({"role": "user", "content": text(&t.user)}));
+                messages.push(json!({"role": "assistant", "content": text(&t.assistant)}));
+            }
+            // Mark the end of this request: the next one starts the same way
+            // and is read from the cache up to here.
+            messages.push(json!({"role": "user", "content": [{"type": "text", "text": user, "cache_control": {"type": "ephemeral"}}]}));
+            (
+                format!("{ANTHROPIC}/messages"),
+                json!({
+                    "model": p.model,
+                    "max_tokens": MAX_TOKENS,
+                    "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                    "messages": messages,
+                }),
+            )
+        }
+        Kind::Gemini => {
+            let mut contents = Vec::new();
+            for t in earlier {
+                contents.push(json!({"role": "user", "parts": [{"text": t.user}]}));
+                contents.push(json!({"role": "model", "parts": [{"text": t.assistant}]}));
+            }
+            contents.push(json!({"role": "user", "parts": [{"text": user}]}));
+            (
+                format!("{GEMINI}/models/{}:generateContent", p.model),
+                json!({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents}),
+            )
+        }
     };
     HttpRequest { method: "POST", url, headers: headers(p), body: Some(body.to_string()) }
 }
@@ -244,6 +275,13 @@ pub fn parse_models(kind: Kind, body: &str) -> Vec<String> {
 
 pub trait Ask {
     fn ask(&mut self, system: &str, user: &str) -> Result<String, AskError>;
+
+    /// The next request in a chapter, carrying the earlier exchanges. Stand-ins
+    /// that do not care about them answer as `ask` would.
+    fn ask_after(&mut self, system: &str, earlier: &[Turn], user: &str) -> Result<String, AskError> {
+        let _ = earlier;
+        self.ask(system, user)
+    }
 }
 
 /// Hands out the addresses looked up when `Http` was made. On some phones,
@@ -377,7 +415,11 @@ impl Http {
 
 impl Ask for Http {
     fn ask(&mut self, system: &str, user: &str) -> Result<String, AskError> {
-        let r = build_ask(&self.p, system, user);
+        self.ask_after(system, &[], user)
+    }
+
+    fn ask_after(&mut self, system: &str, earlier: &[Turn], user: &str) -> Result<String, AskError> {
+        let r = build_conversation(&self.p, system, earlier, user);
         let mut last = None;
         for attempt in 0..=RETRIES {
             if attempt > 0 {

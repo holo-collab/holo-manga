@@ -169,6 +169,18 @@ fn excerpt(s: &str, n: usize) -> String {
 }
 
 /// Whether a reply with no numbered lines reads like the model saying no.
+/// How much of the chapter so far goes with each request. Past this the
+/// oldest exchanges are left off, which costs the service's cache one miss.
+const HISTORY_CHARS: usize = 40_000;
+
+/// Drop the oldest exchanges until the rest fit in `budget` characters.
+fn keep_within(earlier: &mut Vec<crate::provider::Turn>, budget: usize) {
+    let size = |e: &[crate::provider::Turn]| e.iter().map(|t| t.user.chars().count() + t.assistant.chars().count()).sum::<usize>();
+    while earlier.len() > 1 && size(earlier) > budget {
+        earlier.remove(0);
+    }
+}
+
 fn sounds_like_refusal(reply: &str) -> bool {
     let r = reply.to_lowercase();
     ["i'm sorry", "i am sorry", "i can't", "i cannot", "i can only", "i won't", "unable to", "not able to", "can't help", "cannot help", "against my", "i apologize"]
@@ -233,7 +245,8 @@ fn run(
     let total = files.len();
     let font = Font::load()?;
     let system = prompt::system(&opts.language);
-    let mut notes: Option<String> = None;
+    // The chapter so far, sent with each request so names and voices carry on.
+    let mut earlier: Vec<crate::provider::Turn> = Vec::new();
     let (mut boxes, mut translated) = (0, 0);
     // Replies asked for, and numbered lines found in them.
     let (mut asked, mut answered) = (0, 0);
@@ -263,25 +276,24 @@ fn run(
         let replies = if with_text.is_empty() {
             BTreeMap::new()
         } else {
-            let mut user = prompt::user_text(&with_text);
-            if let Some(n) = &notes {
-                user = format!("Notes from earlier pages: {n}\n\n{user}");
-            }
+            let user = prompt::user_text(&with_text);
             let first = read.first().map_or(0, |r| r.0);
             let last = read.last().map_or(0, |r| r.0);
             let sent: usize = with_text.iter().map(|(_, t)| t.boxes.len()).sum();
-            report.log(format!("Asked about pages {first}-{last}: {sent} text boxes, {} characters", user.chars().count()));
+            let context = match earlier.len() {
+                0 => String::new(),
+                1 => ", with the earlier exchange".to_string(),
+                n => format!(", with the {n} earlier exchanges"),
+            };
+            report.log(format!("Asked about pages {first}-{last}: {sent} text boxes, {} characters{context}", user.chars().count()));
             let t = std::time::Instant::now();
-            let reply = match ask.ask(&system, &user) {
+            let reply = match ask.ask_after(&system, &earlier, &user) {
                 Ok(r) => r,
                 Err(e) => {
                     report.log(format!("No reply after {} s: {e}", t.elapsed().as_secs()));
                     return Err(anyhow::anyhow!("{e}"));
                 }
             };
-            if let Some(n) = prompt::notes(&reply) {
-                notes = Some(n);
-            }
             let lines = prompt::parse(&reply);
             report.log(format!("Reply in {} s: {} of {sent} lines translated. It begins: {}", t.elapsed().as_secs(), lines.len(), excerpt(&reply, 300)));
             if lines.is_empty() {
@@ -296,6 +308,12 @@ fn run(
             }
             asked += 1;
             answered += lines.len();
+            // Only answers that translated something are carried on: a refusal
+            // or chatter would steer the rest of the chapter.
+            if !lines.is_empty() {
+                earlier.push(crate::provider::Turn { user, assistant: reply });
+                keep_within(&mut earlier, HISTORY_CHARS);
+            }
             lines
         };
         for (n, path, bytes, im, text) in &read {
@@ -321,4 +339,28 @@ fn run(
         bail!("the service's replies had no translated lines; check the model in the translation settings");
     }
     Ok((boxes, translated))
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    use crate::provider::Turn;
+
+    fn t(n: usize) -> Turn {
+        Turn { user: "u".repeat(n), assistant: "a".repeat(n) }
+    }
+
+    #[test]
+    fn the_oldest_exchanges_go_first() {
+        let mut e = vec![t(10), t(20), t(30)];
+        keep_within(&mut e, 110);
+        assert_eq!(e, vec![t(20), t(30)]);
+    }
+
+    #[test]
+    fn the_newest_exchange_stays_even_when_too_big() {
+        let mut e = vec![t(10), t(500)];
+        keep_within(&mut e, 100);
+        assert_eq!(e, vec![t(500)]);
+    }
 }
