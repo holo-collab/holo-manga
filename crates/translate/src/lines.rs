@@ -150,6 +150,18 @@ type Seg = (usize, usize, usize, usize);
 /// Split `box_` into lines from the letters inside it. Korean is lettered
 /// across; Chinese and Japanese mostly down, so across must win clearly.
 pub fn cut(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
+    cut_with(letters, box_, script, true)
+}
+
+/// As `cut`, but rows split by a small gap are left apart. Rows of letters
+/// set close together (captions on artwork often are) look the same to `cut`
+/// as one Korean line cut by the gaps inside its letters; reading the block
+/// both ways tells them apart.
+pub fn cut_apart(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
+    cut_with(letters, box_, script, false)
+}
+
+fn cut_with(letters: &Mask, box_: [usize; 4], script: Script, join: bool) -> Lines {
     let [x0, y0, x1, y1] = box_;
     let (bw, bh) = (x1 - x0, y1 - y0);
     let on = |x: usize, y: usize| letters.get(x0 + x, y0 + y);
@@ -161,7 +173,7 @@ pub fn cut(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
         let at = |a: usize, l: usize| if vertical { on(a, l) } else { on(l, a) };
         let profile: Vec<u32> = (0..across).map(|a| (0..along).filter(|&l| at(a, l)).count() as u32).collect();
         let mut rr = runs(&profile, 2);
-        if !vertical {
+        if !vertical && join {
             rr = join_close(rr);
         }
         let mut segs = Vec::new();

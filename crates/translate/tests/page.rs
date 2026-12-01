@@ -90,3 +90,27 @@ mod with_models {
         assert_eq!(ns, (1..=got.boxes.len()).collect::<Vec<_>>());
     }
 }
+
+/// Captions on artwork set their two lines a few pixels apart; read as one
+/// squashed line they lost letters and whole lines.
+#[test]
+fn close_set_caption_lines_are_read_whole() {
+    let a = holo_translate::assets();
+    let dir = a.join("data/layout");
+    if std::env::var("MANGATL_TFLITE_LIB").is_err() || !dir.join("ja-p02.png").is_file() {
+        eprintln!("assets or MANGATL_TFLITE_LIB missing — skipping");
+        return;
+    }
+    let mut models = holo_translate::pack::open_models(&a.join("pack"), Script::Japanese).unwrap();
+    let mut all = String::new();
+    for f in ["ja-p00.png", "ja-p02.png"] {
+        let im = holo_translate::img::load(&dir.join(f)).unwrap();
+        for b in page::read_page(&mut models, &im, Script::Japanese).unwrap().boxes {
+            all += &b.text;
+            all.push('\n');
+        }
+    }
+    for want in ["引退前の最後の日", "になると思う", "コーヒーの匂いがする", "子どもだ"] {
+        assert!(all.contains(want), "{want:?} not read; got:\n{all}");
+    }
+}

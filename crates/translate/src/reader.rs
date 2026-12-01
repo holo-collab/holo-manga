@@ -36,6 +36,12 @@ impl Reader {
     /// thickness in this block; the crop keeps a margin of 15% of it so letters
     /// touching the edge are not clipped.
     pub fn read(&mut self, page: &RgbImage, line: [usize; 4], vertical: bool, thickness: usize) -> Result<String> {
+        self.read_scored(page, line, vertical, thickness).map(|(t, _)| t)
+    }
+
+    /// As `read`, with how sure the reader was: the average certainty of the
+    /// letters it kept, from 0 to 1 (0 when it kept none).
+    pub fn read_scored(&mut self, page: &RgbImage, line: [usize; 4], vertical: bool, thickness: usize) -> Result<(String, f32)> {
         let (pw, ph) = (page.width() as usize, page.height() as usize);
         let m = thickness * 15 / 100;
         let x0 = line[0].saturating_sub(m);
@@ -43,7 +49,7 @@ impl Reader {
         let x1 = (line[2] + m).min(pw);
         let y1 = (line[3] + m).min(ph);
         if x1 <= x0 || y1 <= y0 {
-            return Ok(String::new());
+            return Ok((String::new(), 0.0));
         }
         let mut crop = imageops::crop_imm(page, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
         if vertical {
@@ -74,13 +80,16 @@ impl Reader {
         // Best guess per step; repeats and "nothing here" (0) are dropped.
         let mut text = String::new();
         let mut prev = usize::MAX;
+        let (mut sure, mut kept) = (0f32, 0usize);
         for row in probs.chunks(classes) {
-            let best = row.iter().enumerate().fold((0, f32::MIN), |b, (i, &v)| if v > b.1 { (i, v) } else { b }).0;
+            let (best, p) = row.iter().enumerate().fold((0, f32::MIN), |b, (i, &v)| if v > b.1 { (i, v) } else { b });
             if best != prev && best != 0 {
                 text += &self.chars[best - 1];
+                sure += p;
+                kept += 1;
             }
             prev = best;
         }
-        Ok(text.trim().to_string())
+        Ok((text.trim().to_string(), if kept == 0 { 0.0 } else { sure / kept as f32 }))
     }
 }

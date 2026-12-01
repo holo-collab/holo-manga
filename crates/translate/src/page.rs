@@ -123,21 +123,20 @@ pub fn read_page(models: &mut Models, page: &RgbImage, script: Script) -> Result
     let mut boxes = Vec::new();
     for f in &texts {
         let letters = lines::letters_only(&ink, &gray, w, f.box_);
-        let cut = lines::cut(&letters, f.box_, script);
-        if cut.boxes.is_empty() {
+        let joined = lines::cut(&letters, f.box_, script);
+        if joined.boxes.is_empty() {
             continue;
         }
-        let mut th: Vec<usize> = cut.boxes.iter().map(|q| (q[2] - q[0]).min(q[3] - q[1])).collect();
-        th.sort_unstable();
-        let thickness = th[th.len() / 2];
-        let mut parts = Vec::new();
-        for q in &cut.boxes {
-            let t = models.reader.read(page, *q, cut.vertical, thickness)?;
-            if !t.is_empty() {
-                parts.push(t);
+        let (mut text, sure) = read_lines(models, page, &joined)?;
+        // Rows a few pixels apart may be two lines, or one Korean line cut by
+        // the gaps in its letters. Read it both ways and keep the surer one.
+        let apart = lines::cut_apart(&letters, f.box_, script);
+        if apart.boxes != joined.boxes {
+            let (t, s) = read_lines(models, page, &apart)?;
+            if s > sure {
+                text = t;
             }
         }
-        let text = parts.join(" ");
         if is_junk(&text, script) {
             continue;
         }
@@ -166,6 +165,26 @@ pub fn read_page(models: &mut Models, page: &RgbImage, script: Script) -> Result
         b.n = k + 1;
     }
     Ok(PageText { boxes: sorted, bubbles, ink })
+}
+
+/// Read a block's lines in order. Returns the text and how sure the reader
+/// was on average, each line counting by its number of letters.
+fn read_lines(models: &mut Models, page: &RgbImage, cut: &lines::Lines) -> Result<(String, f32)> {
+    let mut th: Vec<usize> = cut.boxes.iter().map(|q| (q[2] - q[0]).min(q[3] - q[1])).collect();
+    th.sort_unstable();
+    let thickness = th[th.len() / 2];
+    let mut parts = Vec::new();
+    let (mut sure, mut letters) = (0f32, 0usize);
+    for q in &cut.boxes {
+        let (t, s) = models.reader.read_scored(page, *q, cut.vertical, thickness)?;
+        if !t.is_empty() {
+            let n = t.chars().filter(|c| !c.is_whitespace()).count();
+            sure += s * n as f32;
+            letters += n;
+            parts.push(t);
+        }
+    }
+    Ok((parts.join(" "), if letters == 0 { 0.0 } else { sure / letters as f32 }))
 }
 
 fn intersect(a: [usize; 4], b: [usize; 4]) -> [usize; 4] {

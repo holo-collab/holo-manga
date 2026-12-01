@@ -81,3 +81,53 @@ fn short_line_beside_long_ones_is_kept() {
     assert_eq!(l.boxes.len(), 4, "{:?}", l.boxes);
     assert!(l.boxes[0][1] < 230, "first line starts near the top: {:?}", l.boxes);
 }
+
+/// Rows of square "letters" `size` px tall, starting at each of `tops`, across a 600-px box.
+fn rows_of_letters(tops: &[usize], size: usize) -> Mask {
+    let mut m = Mask::new(600, 300);
+    for &top in tops {
+        for x0 in (20..560).step_by(size + 6) {
+            for y in top..top + size {
+                for x in x0..x0 + size {
+                    // hollow squares, like the strokes of a letter
+                    if y < top + 5 || y >= top + size - 5 || x < x0 + 5 || x >= x0 + size - 5 {
+                        m.set(x, y, true);
+                    }
+                }
+            }
+        }
+    }
+    m
+}
+
+#[test]
+fn tightly_spaced_lines_stay_apart() {
+    // Captions on artwork set their lines 3-4 px apart; a stray dot (the
+    // tail of a small kana) bridges the gap.
+    for script in [Script::Japanese, Script::Korean, Script::Chinese] {
+        let mut m = rows_of_letters(&[40, 84], 40);
+        m.set(100, 81, true);
+        m.set(100, 82, true);
+        m.set(100, 83, true);
+        // `cut` joins them, as it must for a Korean line cut by the gaps in
+        // its letters; `cut_apart` keeps them, and reading decides.
+        assert_eq!(lines::cut(&m, [0, 0, 600, 300], script).boxes.len(), 1, "{script:?}");
+        let l = lines::cut_apart(&m, [0, 0, 600, 300], script);
+        assert!(!l.vertical, "{script:?}");
+        assert_eq!(l.boxes.len(), 2, "{script:?}: {:?}", l.boxes);
+    }
+}
+
+#[test]
+fn a_sliver_cut_off_a_korean_line_is_joined_back() {
+    // One 40-px line whose letters all have a gap near the bottom: the
+    // 9-px piece below it belongs to the same line.
+    let mut m = rows_of_letters(&[40], 40);
+    for y in 68..71 {
+        for x in 0..600 {
+            m.set(x, y, false);
+        }
+    }
+    let l = lines::cut(&m, [0, 0, 600, 300], Script::Korean);
+    assert_eq!(l.boxes.len(), 1, "{:?}", l.boxes);
+}
