@@ -6,6 +6,7 @@
 //! Only words leave the phone, never pictures.
 
 pub mod bubble;
+pub mod chapter;
 pub mod font;
 pub mod img;
 pub mod inpaint;
