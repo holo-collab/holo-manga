@@ -114,3 +114,25 @@ fn close_set_caption_lines_are_read_whole() {
         assert!(all.contains(want), "{want:?} not read; got:\n{all}");
     }
 }
+
+/// A two-letter name in a column, read with its letters turned on their
+/// side, came out as another name: sideways, 早 looks like 叶.
+#[test]
+fn a_short_column_is_read_with_its_letters_upright() {
+    let a = holo_translate::assets();
+    let dir = a.join("data/layout");
+    if std::env::var("MANGATL_TFLITE_LIB").is_err() || !dir.join("zh-p01.jpg").is_file() {
+        eprintln!("assets or MANGATL_TFLITE_LIB missing — skipping");
+        return;
+    }
+    let mut models = holo_translate::pack::open_models(&a.join("pack"), Script::Chinese).unwrap();
+    let mut read = |f: &str| -> String {
+        let im = holo_translate::img::load(&dir.join(f)).unwrap();
+        page::read_page(&mut models, &im, Script::Chinese).unwrap().boxes.iter().map(|b| b.text.clone() + "\n").collect()
+    };
+    let p0 = read("zh-p00.jpg");
+    assert!(p0.contains("早苗"), "the name was misread:\n{p0}");
+    assert!(p0.contains("我也没做什么…"), "a column's dots turned into something else:\n{p0}");
+    let p1 = read("zh-p01.jpg");
+    assert!(p1.contains("你们"), "a longer column changed:\n{p1}");
+}

@@ -176,7 +176,18 @@ fn read_lines(models: &mut Models, page: &RgbImage, cut: &lines::Lines) -> Resul
     let mut parts = Vec::new();
     let (mut sure, mut letters) = (0f32, 0usize);
     for q in &cut.boxes {
-        let (t, s) = models.reader.read_scored(page, *q, cut.vertical, thickness)?;
+        let (mut t, mut s) = models.reader.read_scored(page, *q, cut.vertical, thickness)?;
+        // A column of one or two letters is read upright too; the upright
+        // reading wins only when it is clearly surer and changes letters,
+        // not just punctuation (a column's ⋮ reads as ： when upright).
+        let (cw, ch) = (q[2] - q[0], q[3] - q[1]);
+        if cut.vertical && ch as f32 <= 2.6 * cw as f32 {
+            let (u, us) = models.reader.read_upright(page, *q, thickness)?;
+            let letters = |x: &str| x.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+            if us >= s + 0.25 && !letters(&u).is_empty() && letters(&u) != letters(&t) {
+                (t, s) = (u, us);
+            }
+        }
         if !t.is_empty() {
             let n = t.chars().filter(|c| !c.is_whitespace()).count();
             sure += s * n as f32;
