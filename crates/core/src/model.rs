@@ -424,6 +424,8 @@ pub struct AppSettings {
     pub player_watched_pct: i32,
     /// Player: show subtitles when the video has them.
     pub player_subs_on: bool,
+    /// Player: sharpen and enlarge low-resolution anime with Anime4K on the graphics chip.
+    pub player_anime4k: bool,
 }
 
 impl Default for AppSettings {
@@ -452,6 +454,7 @@ impl Default for AppSettings {
             player_skip_s: 10,
             player_watched_pct: 90,
             player_subs_on: true,
+            player_anime4k: false,
             npu_upscale: false,
             npu_model_realesrgan: true,
         }

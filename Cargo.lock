@@ -505,8 +505,8 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "holo-av1"
-version = "0.1.0"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.1.0#29f8275f089ffff7cca8b721c01cc38fa96429d2"
+version = "0.2.0"
+source = "git+https://github.com/adiirfan/holo-player?tag=v0.2.0#ec11ff275dc17fcec95b3a03d5a21b6f030372e5"
 dependencies = [
  "libc",
  "log",
@@ -515,8 +515,8 @@ dependencies = [
 
 [[package]]
 name = "holo-media"
-version = "0.1.0"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.1.0#29f8275f089ffff7cca8b721c01cc38fa96429d2"
+version = "0.2.0"
+source = "git+https://github.com/adiirfan/holo-player?tag=v0.2.0#ec11ff275dc17fcec95b3a03d5a21b6f030372e5"
 dependencies = [
  "ab_glyph",
  "ureq",
@@ -524,8 +524,8 @@ dependencies = [
 
 [[package]]
 name = "holo-video-gl"
-version = "0.1.0"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.1.0#29f8275f089ffff7cca8b721c01cc38fa96429d2"
+version = "0.2.0"
+source = "git+https://github.com/adiirfan/holo-player?tag=v0.2.0#ec11ff275dc17fcec95b3a03d5a21b6f030372e5"
 dependencies = [
  "glow",
  "log",
@@ -1045,7 +1045,7 @@ dependencies = [
 [[package]]
 name = "rav1d"
 version = "1.1.1"
-source = "git+https://github.com/adiirfan/holo-player?tag=v0.1.0#29f8275f089ffff7cca8b721c01cc38fa96429d2"
+source = "git+https://github.com/adiirfan/holo-player?tag=v0.2.0#ec11ff275dc17fcec95b3a03d5a21b6f030372e5"
 dependencies = [
  "assert_matches",
  "atomig",

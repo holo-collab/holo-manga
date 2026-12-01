@@ -330,6 +330,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut ass_comp: Option<holo_media::ass_render::AssCompositor> = None;
     let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
     let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    // Anime4K upscaler: built on first use; runs once per new frame.
+    let mut anime4k: Option<holo_video_gl::anime4k::Anime4k> = None;
+    let mut anime4k_failed = false;
+    let mut anime4k_frame = false;
     let mut st_array: Option<Global<JFloatArray<'static>>> = None;
     let mut video_frame_pending = false;
 
@@ -789,6 +793,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if video_frame_pending {
                         video_frame_pending = false;
                         update_video_texture(activity.as_ref(), &mut st_array, &mut st_matrix);
+                        anime4k_frame = true;
                     }
                     use glow::HasContext;
                     unsafe {
@@ -825,7 +830,39 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 );
                             }
                         }
-                        if av1_mode && vp.has_yuv() {
+                        let use_a4k = state.settings.player_anime4k
+                            && !anime4k_failed
+                            && !(av1_mode && vp.has_yuv())
+                            && AppState::anime4k_worth_it(p.video_h, rect.3);
+                        if use_a4k && anime4k.is_none() {
+                            match holo_video_gl::anime4k::Anime4k::new(g.gl()) {
+                                Ok(a) => anime4k = Some(a),
+                                Err(e) => {
+                                    log::warn!("Anime4K unavailable: {e}");
+                                    anime4k_failed = true;
+                                    send(Msg::Toast("Anime4K does not work on this phone; playing without it".into()));
+                                }
+                            }
+                        }
+                        let mut drawn = false;
+                        if let Some(a) = anime4k.as_mut() {
+                            if use_a4k {
+                                if anime4k_frame || !a.has_output() {
+                                    anime4k_frame = false;
+                                    if let Err(e) = a.process_oes(g.gl(), vp.oes_texture(), &st_matrix, p.video_w as u32, p.video_h as u32) {
+                                        log::warn!("Anime4K frame skipped: {e}");
+                                    }
+                                }
+                                if a.has_output() {
+                                    a.draw(g.gl(), rect, screen);
+                                    drawn = true;
+                                }
+                            } else if a.has_output() {
+                                a.clear(g.gl());
+                            }
+                        }
+                        if drawn {
+                        } else if av1_mode && vp.has_yuv() {
                             vp.draw_yuv(g.gl(), rect, screen);
                         } else {
                             vp.draw_video(g.gl(), rect, screen, &st_matrix);

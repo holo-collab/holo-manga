@@ -122,7 +122,7 @@ impl SettingsSection {
             SettingsSection::Appearance => "Display mode, grid columns, badges",
             SettingsSection::Library => "Categories, sorting, tabs, what updates check",
             SettingsSection::Reader => "Reading mode, keep screen on",
-            SettingsSection::Player => "Anime quality, skip length, mark watched, subtitles",
+            SettingsSection::Player => "Anime quality, skip length, mark watched, subtitles, upscaler",
             SettingsSection::Browse => "Extension repos, 18+ sources, language",
             SettingsSection::DataStorage => "Create & restore .tachibk backup, local folder, cache",
             SettingsSection::About => "Holo Manga version & engine details",
@@ -2369,6 +2369,12 @@ impl AppState {
         }
     }
 
+    /// Anime4K is worth running when the picture is shown at 1.2x its height or more
+    /// (the rule Anime4K's own shaders use).
+    pub fn anime4k_worth_it(video_h: i32, shown_h: f32) -> bool {
+        video_h > 0 && shown_h >= video_h as f32 * 1.2
+    }
+
     /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
     pub fn on_videos_loaded(&mut self, json: &str, err: &str) {
         let quality = self.settings.player_quality.clone();
@@ -4183,6 +4189,7 @@ impl AppState {
                                 self.settings.player_watched_pct = W[(cur + 1) % W.len()];
                             }
                             3 => self.settings.player_subs_on = !self.settings.player_subs_on,
+                            4 => self.settings.player_anime4k = !self.settings.player_anime4k,
                             _ => return,
                         }
                         let _ = db.save_settings(&self.settings);

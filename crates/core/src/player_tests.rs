@@ -509,6 +509,20 @@ fn player_settings_rows_change_settings() {
     assert_eq!(db.load_settings().player_watched_pct, 95);
     tap_row(&mut st, 3);
     assert!(!db.load_settings().player_subs_on);
+    assert!(!st.settings.player_anime4k, "the upscaler starts off");
+    tap_row(&mut st, 4);
+    assert!(db.load_settings().player_anime4k);
+    tap_row(&mut st, 4);
+    assert!(!db.load_settings().player_anime4k);
+}
+
+#[test]
+fn anime4k_runs_only_when_the_picture_is_enlarged() {
+    // Anime4K's own rule: worth it when the picture is shown at 1.2x its size or more.
+    assert!(AppState::anime4k_worth_it(720, 1080.0));
+    assert!(!AppState::anime4k_worth_it(1080, 1080.0));
+    assert!(!AppState::anime4k_worth_it(1000, 1150.0));
+    assert!(!AppState::anime4k_worth_it(0, 1080.0));
 }
 
 // ---- Task 6: picture-in-picture and the player screen ----

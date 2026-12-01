@@ -870,6 +870,7 @@ impl MangaDb {
                         "player_skip_s" => s.player_skip_s = row.1.parse().unwrap_or(10).clamp(1, 120),
                         "player_watched_pct" => s.player_watched_pct = row.1.parse().unwrap_or(90).clamp(50, 100),
                         "player_subs_on" => s.player_subs_on = row.1 == "1",
+                        "player_anime4k" => s.player_anime4k = row.1 == "1",
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
                         "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
                         _ => {}
@@ -905,6 +906,7 @@ impl MangaDb {
             ("player_skip_s", s.player_skip_s.to_string()),
             ("player_watched_pct", s.player_watched_pct.to_string()),
             ("player_subs_on", if s.player_subs_on { "1" } else { "0" }.to_string()),
+            ("player_anime4k", if s.player_anime4k { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
         ] {
