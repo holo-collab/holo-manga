@@ -37,7 +37,7 @@ The same spots on one page, enlarged 4x: the page's own pixels, a plain enlarge 
 ![Hair lines](.github/readme/upscale-hair.png)
 
 ### Translation: local model vs cloud model
-Six pages each from one Japanese, one Korean and one Chinese chapter, translated twice by the app with the same settings: once by a local model (Qwen3.8 Flash Next, 3-bit, thinking off) and once by a cloud model (Claude Sonnet 5.5). The last column is the published English edition of the same chapter, for reference.
+Six pages each from one Japanese, one Korean and one Chinese chapter, translated twice by the app with the same settings: once by a local model (Qwen3.8 Flash Next, abliterated, IQ3_S, thinking off) and once by a cloud model (Claude Sonnet 5.5). The last column is the published English edition of the same chapter, for reference.
 
 ![Japanese page](.github/readme/translate-ja.jpg)
 ![Korean page](.github/readme/translate-ko.jpg)
