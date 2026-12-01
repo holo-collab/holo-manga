@@ -2424,6 +2424,7 @@ fn draw_settings_sub(
             ("Holo Manga (manga-reader-rs)", "v0.4.0 · Pure Rust GPU UI + Mihon 1.6 Extension Host".into(), RowKind::Action("")),
             ("Renderer", "OpenGL ES 3.0 · Single-call instanced batch + 16-slot LRU PagePass".into(), RowKind::Action("")),
             ("Library stats", format!("{} library manga · {} installed sources", st.library.len(), st.sources.len()), RowKind::Action("")),
+            ("Open-source licenses", "The open-source software this app is built with".into(), RowKind::Action("VIEW")),
         ],
     };
 

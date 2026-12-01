@@ -731,3 +731,18 @@ fn another_episode_does_not_use_this_ones_link() {
     open_episode(&mut st, &db, &m, 0);
     assert_eq!(fetch_count(&st), 1);
 }
+
+#[test]
+fn about_has_a_licenses_row_that_opens_the_license_page() {
+    let (db, mut st, _m) = anime_state();
+    st.screen = Screen::SettingsSub(SettingsSection::About);
+    let (d, hb) = (st.density, st.header_bottom());
+    let y = hb + 3.5 * 68.0 * d;
+    st.on_touch(0, 300.0, y, 10_000, &db);
+    st.on_touch(2, 300.0, y, 10_040, &db);
+    let opened: Vec<(String, String)> = st.cmds.iter().filter_map(|c| match c {
+        AppCmd::OpenWebView { url, title } => Some((url.clone(), title.clone())),
+        _ => None,
+    }).collect();
+    assert_eq!(opened, vec![("file:///android_asset/licenses.html".to_string(), "Open-source licenses".to_string())]);
+}

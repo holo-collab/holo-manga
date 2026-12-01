@@ -1,6 +1,6 @@
 # Holo Manga (`manga-reader-rs`)
 
-Pure Rust OpenGL ES 3.0 manga reader for Android with a Mihon/Tachiyomi extension compatibility host, offline CBZ/downloaded chapter support, and on-device Qualcomm Snapdragon NPU 4x AI super-resolution.
+Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/Tachiyomi and Aniyomi extension compatibility host, offline CBZ/downloaded chapter and episode support, and on-device Qualcomm Snapdragon NPU 4x AI super-resolution.
 
 ## Features
 - **Pure Rust Dark Holo UI & GPU Renderer**: Single-call instanced OpenGL ES 3.0 batch renderer (`manga-draw` + `manga-platform`) with 120Hz ViewPager-style page drags, spline fling physics, and dual-page auto-spread on foldable / tablet displays (`>= 580dp`).
@@ -8,6 +8,15 @@ Pure Rust OpenGL ES 3.0 manga reader for Android with a Mihon/Tachiyomi extensio
 - **On-Device AI Upscaler (`manga-app/src/upscale.rs`)**:
   - Executes quantized `Real-ESRGAN-General-x4v3` and `XLSR` (`w8a8`, `128x128 -> 512x512` overlapping tiles) directly in Rust via `LiteRT 1.4.2` C API (`libtensorflowlite_jni.so`) and `Qualcomm QNN Delegate 2.51.0` (`libQnnTFLiteDelegate.so`).
   - Uses Hexagon HTP NPU on supported Snapdragon chips (`V68`–`V81`) with automatic LiteRT XNNPACK CPU fallback and on-demand chip-matched runtime installer (`NpuRuntime.kt`).
+- **Anime (Aniyomi extensions)**:
+  - Installs and runs Aniyomi anime extension APKs alongside manga extensions; the library has separate **Manga** and **Anime** tabs, and library updates and their notifications count episodes.
+  - **Player** (`holo-player` video crates + AndroidX Media3): GPU-drawn controls, server and quality picker, subtitles, skip back/forward buttons (length set in settings), swipes for brightness and volume, a screen lock, previous/next episode, and resume from where you stopped. Episodes are marked watched past a set point.
+  - **Stream relay** (`StreamProxy.kt`): plays HLS and MP4 streams through a local relay that adds the extension's headers and cookies, unlocks AES-128 HLS pieces, and fixes audio the phone can't play as-is.
+  - **Read-ahead** (`ReadAhead.kt`): once an episode starts, the rest of it is fetched in the background (two connections at most, so sites don't refuse), so seeking is instant and the episode keeps playing if the connection drops. Reopening an episode reuses saved video links and stored pieces.
+  - **Episode downloads** (`EpisodeDownloader.kt`): HLS and MP4 episodes with subtitles for offline viewing, with resume after a failed try and cancel from the episode row.
+  - **Anime4K upscaling**: optional GPU sharpening for low-resolution video, applied only when the picture is enlarged.
+  - **AV1 software fallback**: phones without a hardware AV1 decoder play AV1 streams through `rav1d`.
+  - Anime, episodes and watch positions are included in `.tachibk` backups.
 - **Mihon/Tachiyomi Compatibility**: Loads installed Mihon 1.x extension APKs (`ExtensionHost.kt`), supports `.tachibk` backup export/import, repo management, chapter deduplication (`DEDUP`), and offline chapter downloads.
 
 ## Building
@@ -37,3 +46,10 @@ cd android
 ```
 
 The release APK is written to `android/app/build/outputs/apk/release/app-release.apk`.
+
+### 3. Open-source licenses page
+The in-app licenses page (Settings → About → Open-source licenses) is `android/app/src/main/assets/licenses.html`. Regenerate it after changing Rust or Android dependencies:
+```sh
+python3 tools/gen-licenses.py
+```
+It lists every Rust crate linked into the app, every Android library in the APK, code adapted from Mihon and Aniyomi, and the bundled models, with their license texts.

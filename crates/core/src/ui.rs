@@ -4370,7 +4370,14 @@ impl AppState {
                         }
                         let _ = db.save_settings(&self.settings);
                     }
-                    SettingsSection::About => {}
+                    SettingsSection::About => {
+                        if idx == 3 {
+                            self.cmds.push(AppCmd::OpenWebView {
+                                url: "file:///android_asset/licenses.html".into(),
+                                title: "Open-source licenses".into(),
+                            });
+                        }
+                    }
                 }
             }
             Screen::Categories => {
