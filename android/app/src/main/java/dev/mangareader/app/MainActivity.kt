@@ -1128,6 +1128,26 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Episodes download one at a time: they are large, and sites limit how fast one client pulls. */
+    private val episodePool = Executors.newSingleThreadExecutor()
+    private val episodeDownloader by lazy {
+        EpisodeDownloader(
+            extHost.httpClient().newBuilder().cache(null).readTimeout(60, java.util.concurrent.TimeUnit.SECONDS).build(),
+            fetchVideos = { s, u -> extHost.fetchVideos(s, u, "d") },
+            loadHoster = { t -> extHost.loadHoster(t) },
+            resolveVideo = { t -> extHost.resolveVideo(t) },
+        )
+    }
+
+    fun onDownloadEpisode(sourceId: Long, mangaId: Long, chapterId: Long, episodeUrl: String, episodeName: String, quality: String) {
+        episodePool.execute {
+            val (dir, err) = episodeDownloader.download(
+                sourceId, mangaId, chapterId, episodeUrl, quality, extHost.downloadsRoot(),
+            ) { doneKb, totalKb -> nativeChapterDownloadProgress(chapterId, doneKb, totalKb) }
+            nativeChapterDownloadDone(chapterId, dir, err)
+        }
+    }
+
     fun onClearAllDownloads() {
         ioPool.execute { extHost.clearAllDownloads() }
     }

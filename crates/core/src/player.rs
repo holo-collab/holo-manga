@@ -299,3 +299,38 @@ pub fn parse_servers(json: &str) -> Vec<Server> {
         })
         .collect()
 }
+
+/// Turns a downloaded episode's `episode.json` (in folder `dir`) into the server list
+/// `FetchVideos` would give: one server, "Downloaded", with the saved file and subtitles.
+pub fn downloaded_servers_json(dir: &str, episode_json: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(episode_json).ok()?;
+    let file = |name: &str| format!("file://{}/{}", dir.trim_end_matches('/'), name);
+    let video = v.get("video")?.as_str().filter(|s| !s.is_empty())?;
+    let subs: Vec<serde_json::Value> = v
+        .get("subtitles")
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|t| {
+                    let f = t.get("file")?.as_str()?;
+                    Some(serde_json::json!({ "url": file(f), "lang": t.get("lang").and_then(|l| l.as_str()).unwrap_or("") }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let out = serde_json::json!([{
+        "name": "Downloaded",
+        "lazy": false,
+        "token": "local|0",
+        "videos": [{
+            "token": format!("{LOCAL_TOKEN}0|0"),
+            "title": v.get("title").and_then(|t| t.as_str()).unwrap_or("Downloaded"),
+            "url": file(video),
+            "preferred": true,
+            "headers": {},
+            "subtitles": subs,
+            "audio": [],
+        }],
+    }]);
+    Some(out.to_string())
+}

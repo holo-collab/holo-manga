@@ -4471,7 +4471,10 @@ impl AppState {
                             if !target_ch.downloaded_path.is_empty() {
                                 self.delete_chapter_download(&target_ch, db);
                             } else if let Some(&(done, total)) = self.downloading_chapters.get(&target_ch.id) {
-                                if total > 0 {
+                                if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) {
+                                    let line = Self::episode_download_text(done, total).1;
+                                    self.toast(format!("{}: {line}", target_ch.name));
+                                } else if total > 0 {
                                     self.toast(format!("Downloading {} ({done}/{total})...", target_ch.name));
                                 } else {
                                     self.toast(format!("Downloading {}...", target_ch.name));

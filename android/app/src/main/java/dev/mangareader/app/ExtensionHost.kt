@@ -386,7 +386,7 @@ class ExtensionHost(private val context: Context) {
      * `[{"name","lazy","token","videos":[video…]}]`. Older extensions that only list videos
      * come back as one server named "". Lazy servers have no videos until [loadHoster].
      */
-    fun fetchVideos(sourceId: Long, episodeUrl: String): Pair<String, String> {
+    fun fetchVideos(sourceId: Long, episodeUrl: String, tag: String = ""): Pair<String, String> {
         val la = animeSources[sourceId] ?: return Pair("[]", "Source not found")
         return try {
             val ep = SEpisode.create().apply { url = episodeUrl; name = "" }
@@ -405,10 +405,14 @@ class ExtensionHost(private val context: Context) {
                     sorted.toHosterList()
                 }
             }
-            videoCache.keys.removeIf { it.startsWith("$sourceId|") }
+            // The player's handles (digits after the source) and a download's (its tag) are kept apart.
+            videoCache.keys.removeIf { k ->
+                val rest = k.removePrefix("$sourceId|")
+                rest != k && if (tag.isEmpty()) rest.firstOrNull()?.isDigit() == true else rest.startsWith(tag)
+            }
             val arr = JSONArray()
             hosters.forEachIndexed { hi, h ->
-                val hTok = "$sourceId|$hi"
+                val hTok = "$sourceId|$tag$hi"
                 val videos = h.videoList ?: if (h.lazy) null else try {
                     kotlinx.coroutines.runBlocking { src.getVideoList(h) }
                         .let { if (src is AnimeHttpSource) with(src) { it.sortVideos() } else it }
@@ -622,6 +626,8 @@ class ExtensionHost(private val context: Context) {
     private fun coverCacheDir(): File = File(context.cacheDir, "covers").apply { mkdirs() }
 
     private fun downloadsRootDir(): File = File(context.filesDir, "downloads").apply { mkdirs() }
+
+    fun downloadsRoot(): File = downloadsRootDir()
 
     fun clearAllDownloads() {
         downloadsRootDir().deleteRecursively()

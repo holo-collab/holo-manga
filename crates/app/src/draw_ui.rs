@@ -1960,8 +1960,11 @@ fn draw_manga_detail(
         let text_max_w = (st.width - nx - 64.0 * d).max(60.0);
         r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, 14.0 * d, text_max_w, tc, Weight::Bold);
         let mut sub = String::new();
+        let anime_row = st.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
         if !ch.downloaded_path.is_empty() {
             sub.push_str("Downloaded");
+        } else if anime_row && let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
+            sub.push_str(&AppState::episode_download_text(done, total).1);
         }
         if !ch.scanlator.is_empty() {
             if !sub.is_empty() {
@@ -1995,7 +1998,13 @@ fn draw_manga_detail(
         let btn_cx = st.width - 30.0 * d;
         let btn_cy = cy + ch_h * 0.5;
         if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
-            let pct_lbl = if total > 0 { format!("{done}/{total}") } else { "...".to_string() };
+            let pct_lbl = if anime_row {
+                AppState::episode_download_text(done, total).0
+            } else if total > 0 {
+                format!("{done}/{total}")
+            } else {
+                "...".to_string()
+            };
             batch.rect(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.20), 4.0 * d);
             batch.outline(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
             let plw = r.measure(&pct_lbl, 10.0 * d, 40.0 * d, Weight::Bold);

@@ -941,6 +941,31 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             });
             true
         }
+        AppCmd::LoadDownloadedEpisode { path } => {
+            let dir = path.clone();
+            thread::spawn(move || {
+                let (json, error) = match std::fs::read_to_string(Path::new(&dir).join("episode.json")) {
+                    Ok(desc) => match manga_core::player::downloaded_servers_json(&dir, &desc) {
+                        Some(j) => (j, String::new()),
+                        None => ("[]".to_string(), "The download is damaged; delete it and download again".to_string()),
+                    },
+                    Err(_) => ("[]".to_string(), "The downloaded file is missing; delete it and download again".to_string()),
+                };
+                send(Msg::VideosLoaded { json, error });
+            });
+            true
+        }
+        AppCmd::FetchSubtitle { url, .. } if url.starts_with("file://") => {
+            let u = url.clone();
+            thread::spawn(move || {
+                let (text, error) = match std::fs::read(u.trim_start_matches("file://")) {
+                    Ok(b) => (String::from_utf8_lossy(&b).into_owned(), String::new()),
+                    Err(e) => (String::new(), e.to_string()),
+                };
+                send(Msg::SubtitleLoaded { url: u, text, error });
+            });
+            true
+        }
         AppCmd::FetchPageImage { source_id, page_key, page_index, image_url, .. }
             if *source_id == LOCAL_SOURCE_ID || image_url.starts_with("file://") =>
         {
@@ -1169,6 +1194,25 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     ],
                 )?;
             }
+            AppCmd::DownloadEpisode { source_id, manga_id, chapter_id, episode_url, episode_name, quality } => {
+                let ju = env.new_string(&episode_url)?;
+                let jn = env.new_string(&episode_name)?;
+                let jq = env.new_string(&quality)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onDownloadEpisode"),
+                    jni_sig!("(JJJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
+                    &[
+                        JValue::Long(source_id),
+                        JValue::Long(manga_id),
+                        JValue::Long(chapter_id),
+                        JValue::Object(&ju),
+                        JValue::Object(&jn),
+                        JValue::Object(&jq),
+                    ],
+                )?;
+            }
+            AppCmd::LoadDownloadedEpisode { .. } => {}
             AppCmd::ClearAllDownloads => {
                 env.call_method(obj, jni_str!("onClearAllDownloads"), jni_sig!("()V"), &[])?;
             }

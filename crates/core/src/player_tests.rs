@@ -578,3 +578,19 @@ fn downloaded_episode_plays_from_disk() {
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { url, .. } if url == "file:///data/dl/c1/video.ts")));
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSubtitle { url, .. } if url == "file:///data/dl/c1/sub0.vtt")));
 }
+
+#[test]
+fn saved_episode_description_becomes_one_local_server() {
+    let desc = r#"{"video":"video.ts","title":"720p (HLS)","subtitles":[{"file":"sub0.vtt","lang":"English"}]}"#;
+    let json = crate::player::downloaded_servers_json("/data/dl/c1", desc).expect("valid description");
+    let servers = crate::player::parse_servers(&json);
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].name, "Downloaded");
+    let v = &servers[0].videos[0];
+    assert!(v.token.starts_with(crate::player::LOCAL_TOKEN));
+    assert_eq!(v.url, "file:///data/dl/c1/video.ts");
+    assert_eq!(v.title, "720p (HLS)");
+    assert_eq!(v.subtitles, vec![crate::player::Track { url: "file:///data/dl/c1/sub0.vtt".into(), lang: "English".into() }]);
+    assert!(crate::player::downloaded_servers_json("/d", "not json").is_none());
+    assert!(crate::player::downloaded_servers_json("/d", "{}").is_none(), "no video file named");
+}
