@@ -32,6 +32,15 @@ impl Ask for FakeAsk {
     }
 }
 
+/// Answers with chatter and never a numbered line.
+struct Chatter;
+
+impl Ask for Chatter {
+    fn ask(&mut self, _: &str, _: &str) -> Result<String, AskError> {
+        Ok("I'm sorry, I can only help with that if you tell me more.".into())
+    }
+}
+
 struct NoKey;
 
 impl Ask for NoKey {
@@ -157,5 +166,15 @@ fn failed_request_leaves_no_note() {
     let e = run(&dir, &mut m, &mut NoKey, &AtomicBool::new(false)).unwrap_err();
     assert!(e.to_string().contains("key"), "{e}");
     assert!(!dir.join(".tl.json").exists());
+    assert!(no_parts(&dir));
+}
+
+#[test]
+fn replies_with_no_lines_are_an_error() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("chatter", 2);
+    let e = run(&dir, &mut m, &mut Chatter, &AtomicBool::new(false)).unwrap_err();
+    assert!(e.to_string().contains("no translated lines"), "{e}");
+    assert!(!chapter::is_translated(&dir));
     assert!(no_parts(&dir));
 }

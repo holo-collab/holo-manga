@@ -199,6 +199,8 @@ fn run(
     let system = prompt::system(&opts.language);
     let mut notes: Option<String> = None;
     let (mut boxes, mut translated) = (0, 0);
+    // Replies asked for, and numbered lines found in them.
+    let (mut asked, mut answered) = (0, 0);
     let group = opts.pages_per_request.max(1);
     for (g, chunk) in files.chunks(group).enumerate() {
         let mut read: Vec<(usize, PathBuf, Vec<u8>, image::RgbImage, PageText)> = Vec::new();
@@ -229,7 +231,10 @@ fn run(
             if let Some(n) = prompt::notes(&reply) {
                 notes = Some(n);
             }
-            prompt::parse(&reply)
+            let lines = prompt::parse(&reply);
+            asked += 1;
+            answered += lines.len();
+            lines
         };
         for (n, path, bytes, im, text) in &read {
             let name = path.file_name().unwrap().to_string_lossy().to_string();
@@ -244,6 +249,10 @@ fn run(
             let done = render::render(im, text, &lines, &font);
             write_page(out, &name, &encode(&done, bytes)?)?;
         }
+    }
+    if asked > 0 && answered == 0 {
+        // Marking this done would leave a chapter that looks translated and is not.
+        bail!("the service's replies had no translated lines; check the model in the translation settings");
     }
     Ok((boxes, translated))
 }
