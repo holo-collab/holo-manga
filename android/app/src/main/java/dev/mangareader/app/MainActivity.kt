@@ -654,6 +654,7 @@ class MainActivity : Activity() {
                 .callTimeout(0, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                 .build(),
+            java.io.File(cacheDir, "read-ahead"),
         )
     }
 

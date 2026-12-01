@@ -7,6 +7,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.BufferedInputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetAddress
@@ -25,8 +26,14 @@ import java.util.concurrent.Executors
  * rewritten so their pieces, keys and variant playlists also come through the relay.
  * MP4 range requests pass straight through, so seeking works.
  */
-class StreamProxy(private val client: OkHttpClient) {
-    private class Session(val headers: Headers)
+class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: File? = null) {
+    private class Session(val headers: Headers) {
+        /** The stream being read ahead, by its playlist address, and each piece's place in it. */
+        var ahead: ReadAhead? = null
+        var aheadUrl: String? = null
+        var index: Map<String, Int> = emptyMap()
+        var pieceType = "video/mp2t"
+    }
 
     private val sessions = ConcurrentHashMap<String, Session>()
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "holo-relay").apply { isDaemon = true } }
@@ -35,13 +42,78 @@ class StreamProxy(private val client: OkHttpClient) {
     /** Returns the local address MediaPlayer should open for [url]. */
     fun register(url: String, headers: Map<String, String>): String {
         val port = ensureServer()
-        sessions.clear() // one video at a time
+        clear() // one video at a time
         val id = UUID.randomUUID().toString().replace("-", "")
         sessions[id] = Session(Headers.Builder().apply { headers.forEach { (k, v) -> add(k, v) } }.build())
         return localUrl(port, id, url)
     }
 
-    fun clear() = sessions.clear()
+    fun clear() {
+        sessions.values.forEach { s -> synchronized(s) { s.ahead?.close() } }
+        sessions.clear()
+    }
+
+    /**
+     * Starts fetching a stream's pieces ahead of the player, into one folder per stream
+     * (the last stream's folder stays, so reopening it is instant; any older one goes).
+     */
+    private fun startReadAhead(s: Session, upstream: String, text: String, base: String) {
+        val root = readAheadRoot ?: return
+        if (!text.contains("#EXTINF")) return // a list of qualities, not of pieces
+        synchronized(s) {
+            if (s.aheadUrl == upstream) return
+            val list = ArrayList<Pair<String, Key?>>()
+            rewritePlaylist(text, base, onPiece = { u, k -> list += u to k }) { _, _ -> "" }
+            if (list.isEmpty()) return
+            root.mkdirs()
+            if (root.usableSpace < (1L shl 30)) {
+                Log.i(TAG, "read-ahead off: under 1 GB free")
+                return
+            }
+            val name = Integer.toHexString(upstream.hashCode()) + "-" + list.size
+            root.listFiles()?.filter { it.name != name }?.forEach { it.deleteRecursively() }
+            s.ahead?.close()
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            s.index = list.withIndex().associate { (i, p) -> p.first to i }
+            s.pieceType = if (text.contains("#EXT-X-MAP")) "video/mp4" else "video/mp2t"
+            s.aheadUrl = upstream
+            s.ahead = ReadAhead(File(root, name), list.size, fetch = { i -> fetchPiece(list[i].first, list[i].second, s) },
+                onCaughtUp = { n -> Log.i(TAG, "read-ahead caught up: $n of ${list.size} pieces stored, ${android.os.SystemClock.elapsedRealtime() - t0} ms after start") })
+        }
+    }
+
+    /** One piece as the player should get it: decrypted (with the audio label fixed) when the stream is locked. */
+    private fun fetchPiece(url: String, key: Key?, s: Session): ByteArray {
+        val data = client.newCall(Request.Builder().url(url).headers(s.headers).build()).execute().use { r ->
+            if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
+            r.body.bytes()
+        }
+        if (key == null) return data
+        val k = keyFor(key.url, s)
+        return decryptAes128(data, k, pickIv(data, k, key.ivHex, url)).also { patchAacMainToLc(it) }
+    }
+
+    private fun keyFor(keyUrl: String, s: Session): ByteArray =
+        keyCache[keyUrl] ?: client.newCall(Request.Builder().url(keyUrl).headers(s.headers).build()).execute().use { r ->
+            if (!r.isSuccessful) throw java.io.IOException("key HTTP ${r.code}")
+            r.body.bytes()
+        }.also { keyCache[keyUrl] = it }
+
+    /** Answers a piece request from the read-ahead; false when this piece is not part of one. */
+    private fun fromReadAhead(out: OutputStream, method: String, upstream: String, s: Session): Boolean {
+        if (method != "GET") return false
+        val (ra, i, type) = synchronized(s) { Triple(s.ahead, s.index[upstream], s.pieceType) }
+        if (ra == null || i == null) return false
+        val data = try {
+            ra.get(i)
+        } catch (e: java.io.IOException) {
+            Log.w(TAG, "read-ahead piece $i: ${e.message}")
+            respond(out, 502, "Bad Gateway", emptyList(), null)
+            return true
+        }
+        respond(out, 200, "OK", listOf("Content-Type" to type, "Content-Length" to data.size.toString()), data.inputStream())
+        return true
+    }
 
     private fun b64(v: String) = Base64.encodeToString(v.toByteArray(), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
     private fun unb64(v: String) = String(Base64.decode(v, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING))
@@ -111,6 +183,7 @@ class StreamProxy(private val client: OkHttpClient) {
                     return
                 }
                 val keyUrl = query["k"]?.let { try { unb64(it) } catch (_: Exception) { null } }
+                if (range == null && fromReadAhead(out, method, upstream, session)) return
                 if (keyUrl != null) {
                     relayDecrypted(out, method, upstream, keyUrl, query["iv"].orEmpty(), session)
                 } else {
@@ -125,6 +198,7 @@ class StreamProxy(private val client: OkHttpClient) {
     private fun relay(out: OutputStream, method: String, upstream: String, range: String?, s: Session, id: String, port: Int) {
         if (method == "GET" && range == null) {
             freshPlaylist(upstream)?.let { pl ->
+                startReadAhead(s, upstream, pl.text, pl.finalUrl)
                 val rewritten = rewritePlaylist(pl.text, pl.finalUrl) { u, k -> localUrl(port, id, u, k) }.toByteArray()
                 respond(out, 200, "OK", listOf("Content-Type" to "application/vnd.apple.mpegurl", "Content-Length" to rewritten.size.toString()), rewritten.inputStream())
                 return
@@ -146,6 +220,7 @@ class StreamProxy(private val client: OkHttpClient) {
                 val text = body.string()
                 val base = resp.request.url.toString()
                 playlists[upstream] = CachedPlaylist(text, base, android.os.SystemClock.elapsedRealtime())
+                startReadAhead(s, upstream, text, base)
                 val rewritten = rewritePlaylist(text, base) { u, k -> localUrl(port, id, u, k) }.toByteArray()
                 respond(out, 200, "OK", listOf("Content-Type" to "application/vnd.apple.mpegurl", "Content-Length" to rewritten.size.toString()), rewritten.inputStream())
                 return
@@ -171,10 +246,7 @@ class StreamProxy(private val client: OkHttpClient) {
 
     /** An AES-128 piece: fetched whole, decrypted here, sent as plain MPEG-TS. */
     private fun relayDecrypted(out: OutputStream, method: String, upstream: String, keyUrl: String, ivHex: String, s: Session) {
-        val key = keyCache[keyUrl] ?: client.newCall(Request.Builder().url(keyUrl).headers(s.headers).build()).execute().use { r ->
-            if (!r.isSuccessful) throw java.io.IOException("key HTTP ${r.code}")
-            r.body.bytes()
-        }.also { keyCache[keyUrl] = it }
+        val key = keyFor(keyUrl, s)
         val plain = pieces.get(upstream) ?: run {
             val data = client.newCall(Request.Builder().url(upstream).headers(s.headers).build()).execute().use { r ->
                 if (!r.isSuccessful) {
@@ -365,7 +437,7 @@ class StreamProxy(private val client: OkHttpClient) {
          * and its IV (the line's IV, else the piece's sequence number), so the relay
          * decrypts and the player gets plain pieces.
          */
-        fun rewritePlaylist(text: String, base: String, proxied: (String, Key?) -> String): String {
+        fun rewritePlaylist(text: String, base: String, onPiece: (String, Key?) -> Unit = { _, _ -> }, proxied: (String, Key?) -> String): String {
             val baseUrl = base.toHttpUrlOrNull()
             fun abs(u: String): String = baseUrl?.resolve(u)?.toString() ?: u
             var seq = 0L
@@ -394,6 +466,7 @@ class StreamProxy(private val client: OkHttpClient) {
                     line.startsWith("#") -> out.append(URI_ATTR.replace(line) { m -> "URI=\"${proxied(abs(m.groupValues[1]), null)}\"" })
                     else -> {
                         val k = keyUri?.let { Key(it, keyIv ?: seq.toString(16)) }
+                        onPiece(abs(line.trim()), k)
                         out.append(proxied(abs(line.trim()), k))
                         seq++
                     }
