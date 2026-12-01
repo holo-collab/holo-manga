@@ -398,6 +398,9 @@ impl std::fmt::Debug for Secret {
 
 #[path = "ui_update_errors.rs"]
 mod ui_update_errors;
+#[path = "ui_search_page.rs"]
+mod ui_search_page;
+pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_H as SEARCH_COVER_H};
 pub use ui_update_errors::*;
 #[path = "ui_translate.rs"]
 mod ui_translate;
@@ -652,20 +655,29 @@ pub struct AppState {
     pub browse_query: String,
     pub browse_page: i32,
     pub browse_has_next: bool,
+    /// Where the newest page of results starts in `browse_items`. Once it is
+    /// on screen the page after it is fetched, so one page is always ready.
+    pub browse_last_page_start: usize,
     pub browse_loading: bool,
     pub browse_items: Vec<MangaItem>,
     pub browse_error: Option<String>,
 
-    // Global Search state (source_id -> (source_name, loading, items))
+    // Search all sources: one group per source, answers to `global_query` only.
     pub global_query: String,
-    pub global_results: Vec<(i64, String, bool, Vec<MangaItem>)>,
+    pub global_results: Vec<SearchGroup>,
+    /// How far each source's row of covers has been swiped.
+    pub search_row_offsets: HashMap<i64, f32>,
+    /// The row a finger went down on, and its offset then.
+    pub search_row_drag: Option<(i64, f32)>,
+    /// Whether that finger is swiping sideways (decided on the first move).
+    pub search_row_sideways: Option<bool>,
 
     // Migration state (1:1 Mihon Browse -> Migrate)
     pub migrate_source_id: i64,
     pub migrate_source_name: String,
     pub migrate_manga: Option<MangaItem>,
     pub migrate_query: String,
-    pub migrate_results: Vec<(i64, String, bool, Vec<MangaItem>)>,
+    pub migrate_results: Vec<SearchGroup>,
     pub migrate_confirm: Option<MigrateConfirmState>,
 
     // Active Manga Detail state
@@ -775,6 +787,8 @@ pub struct AppState {
 
     // Toast
     pub toast_msg: String,
+    /// Extensions being downloaded right now, by package name.
+    pub ext_installing: HashSet<String>,
     pub toast_until: Option<Instant>,
 
     // Outbound commands for Android host
@@ -817,11 +831,15 @@ impl AppState {
             browse_query: String::new(),
             browse_page: 1,
             browse_has_next: false,
+            browse_last_page_start: 0,
             browse_loading: false,
             browse_items: Vec::new(),
             browse_error: None,
             global_query: String::new(),
             global_results: Vec::new(),
+            search_row_offsets: HashMap::new(),
+            search_row_drag: None,
+            search_row_sideways: None,
             migrate_source_id: 0,
             migrate_source_name: String::new(),
             migrate_manga: None,
@@ -891,6 +909,7 @@ impl AppState {
             clear_private_armed: false,
             last_secure_screen: false,
             toast_msg: String::new(),
+            ext_installing: HashSet::new(),
             toast_until: None,
             cmds: Vec::new(),
         }
@@ -1403,8 +1422,10 @@ impl AppState {
         }
         let n = missing.len();
         for (ext, _) in missing {
-            let apk_url = Self::extension_apk_url(&ext);
-            self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+            if self.ext_installing.insert(ext.pkg.clone()) {
+                let apk_url = Self::extension_apk_url(&ext);
+                self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+            }
         }
         self.toast(format!("Installing {n} missing extensions..."));
     }
@@ -1924,9 +1945,11 @@ impl AppState {
     pub fn start_global_search(&mut self, query: String) {
         self.global_query = query.clone();
         self.global_results.clear();
+        self.search_row_offsets.clear();
+        self.scroll_y = 0.0;
         let targets: Vec<SourceInfo> = self.all_searchable_sources();
         for src in &targets {
-            self.global_results.push((src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase()), true, Vec::new()));
+            self.global_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
             self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
         }
         if self.screen != Screen::GlobalSearch {
@@ -1948,6 +1971,8 @@ impl AppState {
     pub fn run_migrate_search(&mut self, query: String) {
         self.migrate_query = query.clone();
         self.migrate_results.clear();
+        self.search_row_offsets.clear();
+        self.scroll_y = 0.0;
         let old_sid = self.migrate_manga.as_ref().map(|m| m.source_id).unwrap_or(-1);
         let targets: Vec<SourceInfo> = self
             .all_searchable_sources()
@@ -1959,50 +1984,8 @@ impl AppState {
             return;
         }
         for src in &targets {
-            self.migrate_results.push((
-                src.id,
-                format!("{} ({})", src.name, src.lang.to_ascii_uppercase()),
-                true,
-                Vec::new(),
-            ));
+            self.migrate_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
             self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
-        }
-    }
-
-    pub fn on_global_search_loaded(&mut self, source_id: i64, items: Vec<MangaItem>) {
-        let sort_groups = |groups: &mut Vec<(i64, String, bool, Vec<MangaItem>)>| {
-            groups.sort_by_key(|(_, name, loading, list)| {
-                let bucket = if !list.is_empty() {
-                    0u8
-                } else if *loading {
-                    1u8
-                } else {
-                    2u8
-                };
-                (bucket, name.to_lowercase())
-            });
-        };
-        let mut hit_global = false;
-        for (sid, _, loading, list) in &mut self.global_results {
-            if *sid == source_id {
-                *loading = false;
-                *list = items.clone();
-                hit_global = true;
-            }
-        }
-        if hit_global {
-            sort_groups(&mut self.global_results);
-        }
-        let mut hit_migrate = false;
-        for (sid, _, loading, list) in &mut self.migrate_results {
-            if *sid == source_id {
-                *loading = false;
-                *list = items.clone();
-                hit_migrate = true;
-            }
-        }
-        if hit_migrate {
-            sort_groups(&mut self.migrate_results);
         }
     }
 
@@ -2211,6 +2194,15 @@ impl AppState {
         });
     }
 
+    /// Open a source already searching for `query` (a heading on the search-all page).
+    pub fn open_source_search(&mut self, source: SourceInfo, query: String) {
+        self.close_inline_search();
+        self.active_source = Some(source);
+        self.push_screen(Screen::SourceBrowse);
+        self.set_browse_feed(BrowseFeed::Search, query);
+        self.sync_inline_search();
+    }
+
     pub fn set_browse_feed(&mut self, feed: BrowseFeed, query: String) {
         let Some(src) = self.active_source.as_ref() else { return };
         let sid = src.id;
@@ -2240,13 +2232,17 @@ impl AppState {
         });
     }
 
-    /// Endless scrolling: ask for the next page once the end of the results is
-    /// within a screen of view (or the results don't fill the screen yet).
+    /// Endless scrolling, one page ahead: as soon as the newest page comes into
+    /// view, the page after it is fetched. Results are laid out evenly, so the
+    /// newest page starts at its share of the full height.
     pub fn maybe_load_more_browse(&mut self, view_h: f32) {
         if self.screen != Screen::SourceBrowse || self.browse_error.is_some() || self.browse_items.is_empty() {
             return;
         }
-        if self.scroll_y + view_h >= self.max_scroll {
+        let total_h = self.max_scroll.max(0.0) + view_h;
+        let start = self.browse_last_page_start.min(self.browse_items.len()) as f32;
+        let newest_top = total_h * start / self.browse_items.len() as f32;
+        if self.scroll_y + view_h >= newest_top {
             self.load_more_browse();
         }
     }
@@ -2308,6 +2304,9 @@ impl AppState {
         self.browse_error = error;
         if page <= 1 {
             self.browse_items.clear();
+        }
+        if !items.is_empty() {
+            self.browse_last_page_start = self.browse_items.len();
         }
         for mut m in items {
             if let Ok(Some(saved)) = db.get_manga_by_source_url(m.source_id, &m.url) {
@@ -3638,6 +3637,8 @@ impl AppState {
                 self.touch.last_y = y;
                 self.touch.moved = false;
                 self.touch.last_ms = now_ms;
+                self.search_row_sideways = None;
+                self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 self.touch.vel_x = 0.0;
                 self.touch.vel_y = 0.0;
                 // Preserve running momentum for rapid consecutive flicks in the same direction (like Android RecyclerView/Mihon!)
@@ -3715,6 +3716,8 @@ impl AppState {
                     if zoomed_pan {
                         self.clamp_reader_pan();
                     }
+                } else if self.touch.moved && self.drag_search_row(x, y) {
+                    // A row of covers follows the finger; the page stays put.
                 } else if self.touch.moved {
                     if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
                         // Pull to refresh: dragging down at the top of a manga page.
@@ -3793,6 +3796,8 @@ impl AppState {
                                 r.strip_vel = v.clamp(-28000.0, 28000.0);
                             }
                         }
+                    } else if self.search_row_sideways == Some(true) {
+                        self.fling_vel = 0.0;
                     } else {
                         let mut v = self.touch.vel_y * 1.15;
                         if v.signum() == self.touch.prev_fling_vel.signum() && self.touch.prev_fling_vel.abs() > 300.0 {
@@ -4674,58 +4679,8 @@ impl AppState {
                     }
                 }
             }
-            Screen::MigrateSearch => {
-                let rel_y = y - hb + self.scroll_y;
-                let mut cur = 0.0f32;
-                let header_h = 34.0 * d;
-                let row_h = 68.0 * d;
-                for (_, sname, loading, items) in &self.migrate_results {
-                    cur += header_h;
-                    if *loading || items.is_empty() {
-                        cur += 44.0 * d;
-                        continue;
-                    }
-                    let count = items.len().min(6);
-                    if rel_y >= cur && rel_y < cur + count as f32 * row_h {
-                        let idx = ((rel_y - cur) / row_h) as usize;
-                        if let (Some(old_m), Some(new_m)) = (self.migrate_manga.clone(), items.get(idx).cloned()) {
-                            self.migrate_confirm = Some(MigrateConfirmState {
-                                old_manga: old_m,
-                                new_manga: new_m,
-                                new_source_name: sname.clone(),
-                                migrate_chapters: true,
-                                migrate_categories: true,
-                                delete_old: true,
-                                migrating: false,
-                            });
-                            return;
-                        }
-                    }
-                    cur += count as f32 * row_h;
-                }
-            }
-            Screen::GlobalSearch => {
-                let rel_y = y - hb + self.scroll_y;
-                let mut cur = 0.0f32;
-                let header_h = 34.0 * d;
-                let row_h = 68.0 * d;
-                for (_, _, loading, items) in &self.global_results {
-                    cur += header_h;
-                    if *loading || items.is_empty() {
-                        cur += 44.0 * d;
-                        continue;
-                    }
-                    let count = items.len().min(6);
-                    if rel_y >= cur && rel_y < cur + count as f32 * row_h {
-                        let idx = ((rel_y - cur) / row_h) as usize;
-                        if let Some(m) = items.get(idx).cloned() {
-                            self.open_manga_detail(m, db);
-                            return;
-                        }
-                    }
-                    cur += count as f32 * row_h;
-                }
-            }
+            Screen::MigrateSearch => self.search_page_tap(x, y, true, db),
+            Screen::GlobalSearch => self.search_page_tap(x, y, false, db),
             Screen::SourceBrowse => {
                 let bar_h = 42.0 * d;
                 if y < hb + bar_h {
@@ -5116,10 +5071,37 @@ impl AppState {
         let idx = (ext_y / row_h) as usize;
         let filtered = self.filtered_repo_extensions();
         if let Some(ext) = filtered.get(idx).cloned() {
-            let apk_url = Self::extension_apk_url(&ext);
-            self.toast(format!("Installing {}...", ext.name));
-            self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+            self.tap_repo_extension(ext);
         }
+    }
+
+    /// The button on an extension's row: install or update it, once.
+    pub fn tap_repo_extension(&mut self, ext: RepoExtension) {
+        if ext.installed_code > 0 && ext.installed_code >= ext.code {
+            self.toast(format!("{} is up to date", ext.name));
+            return;
+        }
+        if !self.ext_installing.insert(ext.pkg.clone()) {
+            self.toast(format!("{} is still installing", ext.name));
+            return;
+        }
+        let verb = if ext.installed_code > 0 { "Updating" } else { "Installing" };
+        self.toast(format!("{verb} {}...", ext.name));
+        let apk_url = Self::extension_apk_url(&ext);
+        self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+    }
+
+    /// The phone finished (or gave up on) installing `pkg`.
+    pub fn on_extension_installed(&mut self, pkg: &str, ok: bool, why: &str) {
+        self.ext_installing.remove(pkg);
+        let ext = self.repo_extensions.iter().find(|e| e.pkg == pkg);
+        let name = ext.map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        let msg = match (ok, ext) {
+            (true, Some(e)) if e.installed_code > 0 => format!("{name} updated to v{}", e.version),
+            (true, _) => format!("{name} installed"),
+            (false, _) => format!("Couldn't install {name}: {why}"),
+        };
+        self.toast(msg);
     }
 
     pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {
@@ -5918,3 +5900,6 @@ mod search_tests;
 #[cfg(test)]
 #[path = "update_errors_tests.rs"]
 mod update_errors_tests;
+#[cfg(test)]
+#[path = "ext_install_tests.rs"]
+mod ext_install_tests;

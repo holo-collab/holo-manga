@@ -113,9 +113,16 @@ enum Msg {
     PromptResult { kind: i32, text: String },
     InlineSearchChanged(String),
     InlineSearchSubmit(String),
+    ExtensionInstalled {
+        pkg: String,
+        ok: bool,
+        msg: String,
+    },
     GlobalSearchLoaded {
         source_id: i64,
+        query: String,
         items_json: String,
+        error: Option<String>,
     },
     RestoreBackup {
         path: String,
@@ -705,9 +712,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_inline_search_submit(text);
                     dirty = true;
                 }
-                Msg::GlobalSearchLoaded { source_id, items_json } => {
+                Msg::ExtensionInstalled { pkg, ok, msg } => {
+                    state.on_extension_installed(&pkg, ok, &msg);
+                    dirty = true;
+                }
+                Msg::GlobalSearchLoaded { source_id, query, items_json, error } => {
                     let items: Vec<MangaItem> = serde_json::from_str(&items_json).unwrap_or_default();
-                    state.on_global_search_loaded(source_id, items);
+                    state.on_global_search_loaded(source_id, &query, items, error);
                     dirty = true;
                 }
                 Msg::RestoreBackup { path, to_private } => {
@@ -2021,16 +2032,35 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInlineSearchS
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeExtensionInstalled(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    pkg: JString<'_>,
+    ok: jboolean,
+    msg: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::ExtensionInstalled { pkg: jstr(env, &pkg), ok, msg: jstr(env, &msg) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeGlobalSearchLoaded(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
     source_id: jlong,
+    query: JString<'_>,
     items_json: JString<'_>,
+    error: JString<'_>,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let error = jstr(env, &error);
         send(Msg::GlobalSearchLoaded {
             source_id,
+            query: jstr(env, &query),
             items_json: jstr(env, &items_json),
+            error: (!error.is_empty()).then_some(error),
         });
         Ok(())
     });

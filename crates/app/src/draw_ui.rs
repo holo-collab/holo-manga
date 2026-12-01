@@ -243,6 +243,12 @@ fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.stroke(gx + a * k, gy + a * k, gx + b * k, gy + b * k, 2.4 * d, col);
 }
 
+/// A small ">" pointing right, centred on (cx, cy).
+fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    batch.stroke(cx - 2.5 * d, cy - 5.5 * d, cx + 3.0 * d, cy, 2.2 * d, col);
+    batch.stroke(cx + 3.0 * d, cy, cx - 2.5 * d, cy + 5.5 * d, 2.2 * d, col);
+}
+
 fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.rect(Rect::new(cx - 8.5 * d, cy - 5.5 * d, 17.0 * d, 2.0 * d), col, 0.8 * d);
     batch.rect(Rect::new(cx - 5.5 * d, cy - 0.5 * d, 11.0 * d, 2.0 * d), col, 0.8 * d);
@@ -1775,62 +1781,88 @@ fn draw_grouped_search(
     st: &mut AppState,
     is_migrate: bool,
 ) {
+    use manga_core::ui::{SearchRow, SEARCH_CARD_W, SEARCH_COVER_H};
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let groups = if is_migrate { st.migrate_results.clone() } else { st.global_results.clone() };
-    let header_h = 34.0 * d;
-    let row_h = 68.0 * d;
-    let mut y = hb - st.scroll_y;
-    let start_y = y;
+    let query = if is_migrate { st.migrate_query.clone() } else { st.global_query.clone() };
+    let top = hb - st.scroll_y;
+
+    let layout = st.search_page_layout(is_migrate);
+    let mut bottom = 0.0f32;
+    for (ry, rh, row) in layout {
+        bottom = ry + rh;
+        let y = top + ry;
+        if y + rh < hb || y > st.height {
+            continue;
+        }
+        match row {
+            SearchRow::Chips => {
+                let lbl = format!("LANG: {}", st.source_lang_filter);
+                let chip = Rect::new(16.0 * d, y + 8.0 * d, 88.0 * d, 28.0 * d);
+                batch.rect(chip, Rgba::hex(HOLO).with_alpha(0.18), 14.0 * d);
+                let lw = r.measure(&lbl, 11.5 * d, 84.0 * d, Weight::Bold);
+                r.text(gl, batch, &lbl, chip.x + (chip.w - lw) * 0.5, y + 26.5 * d, 11.5 * d, 84.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                if !groups.is_empty() {
+                    let sum = st.search_summary(is_migrate);
+                    r.text(gl, batch, &sum, 116.0 * d, y + 26.5 * d, 12.0 * d, st.width - 132.0 * d, Rgba::hex(SUB), Weight::Regular);
+                }
+            }
+            SearchRow::Header(i) => {
+                let Some(g) = groups.get(i) else { continue };
+                r.text(gl, batch, &g.name, 16.0 * d, y + 26.0 * d, 14.0 * d, st.width - 80.0 * d, Rgba::hex(WHITE), Weight::Bold);
+                if !is_migrate {
+                    draw_chevron_right(batch, st.width - 24.0 * d, y + 20.0 * d, d, Rgba::hex(SUB));
+                }
+            }
+            SearchRow::Carousel(i) => {
+                let Some(g) = groups.get(i) else { continue };
+                let off = st.search_row_offset(g.source_id);
+                for (k, item) in g.items.iter().enumerate() {
+                    let x = st.search_card_x(k) - off;
+                    let w = SEARCH_CARD_W * d;
+                    if x + w < 0.0 || x > st.width {
+                        continue;
+                    }
+                    let cov = Rect::new(x, y + 4.0 * d, w, SEARCH_COVER_H * d);
+                    batch.rect(cov, Rgba::hex(CARD), 4.0 * d);
+                    let key = item.cover_key();
+                    if let Some(uv) = r.icon_uv(&key) {
+                        batch.image(cov, uv, 4.0 * d, 1.0);
+                    } else {
+                        st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
+                    }
+                    if item.in_library {
+                        let tag = Rect::new(x + 4.0 * d, y + 8.0 * d, 62.0 * d, 18.0 * d);
+                        batch.rect(tag, Rgba::hex(HOLO), 3.0 * d);
+                        r.text(gl, batch, "In library", tag.x + 5.0 * d, tag.y + 13.0 * d, 10.0 * d, tag.w - 8.0 * d, Rgba::hex(BAR), Weight::Bold);
+                    }
+                    draw_wrapped_text(gl, r, batch, &item.title, x, y + 4.0 * d + cov.h + 16.0 * d, 12.0 * d, 15.0 * d, w, 2, Rgba::hex(WHITE), Weight::Regular);
+                }
+            }
+            SearchRow::Line(i) => {
+                let Some(g) = groups.get(i) else { continue };
+                let (status, col) = if g.loading {
+                    ("Searching…".to_string(), Rgba::hex(SUB))
+                } else if let Some(e) = &g.error {
+                    (format!("Failed: {e}"), Rgba::hex(0xE57373))
+                } else {
+                    ("No results".to_string(), Rgba::hex(DIM))
+                };
+                let name_w = (st.width * 0.45).min(220.0 * d);
+                r.text(gl, batch, &g.name, 16.0 * d, y + 25.0 * d, 13.0 * d, name_w, Rgba::hex(SUB), Weight::Bold);
+                r.text(gl, batch, &status, 28.0 * d + name_w, y + 25.0 * d, 12.5 * d, st.width - name_w - 44.0 * d, col, Weight::Regular);
+            }
+        }
+    }
 
     if groups.is_empty() {
-        let msg = "No installed sources to search";
+        let msg = if query.trim().is_empty() { "Type a title to search every source" } else { "No installed sources to search" };
         let mw = r.measure(msg, 15.0 * d, st.width, Weight::Regular);
         r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.4, 15.0 * d, st.width, Rgba::hex(SUB), Weight::Regular);
-        st.max_scroll = 0.0;
-        return;
     }
-
-    for (_, sname, loading, items) in &groups {
-        if y + header_h >= hb && y <= st.height {
-            batch.rect(Rect::new(0.0, y, st.width, header_h), Rgba::hex(0x111111), 0.0);
-            r.text(gl, batch, sname, 16.0 * d, y + 23.0 * d, 12.5 * d, st.width - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
-        }
-        y += header_h;
-        if *loading {
-            if y + 44.0 * d >= hb && y <= st.height {
-                r.text(gl, batch, "Searching...", 16.0 * d, y + 26.0 * d, 12.5 * d, st.width - 32.0 * d, Rgba::hex(SUB), Weight::Regular);
-            }
-            y += 44.0 * d;
-            continue;
-        }
-        if items.is_empty() {
-            if y + 44.0 * d >= hb && y <= st.height {
-                r.text(gl, batch, "No results", 16.0 * d, y + 26.0 * d, 12.5 * d, st.width - 32.0 * d, Rgba::hex(DIM), Weight::Regular);
-            }
-            y += 44.0 * d;
-            continue;
-        }
-        for item in items.iter().take(6) {
-            if y + row_h >= hb && y <= st.height {
-                batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(CARD), 0.0);
-                let thumb = Rect::new(14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
-                batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
-                let key = item.cover_key();
-                if let Some(uv) = r.icon_uv(&key) {
-                    batch.image(thumb, uv, 3.0 * d, 1.0);
-                } else {
-                    st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
-                }
-                r.text(gl, batch, &item.title, 62.0 * d, y + 32.0 * d, 14.5 * d, st.width - 120.0 * d, Rgba::hex(WHITE), Weight::Bold);
-                let tag = if is_migrate { "SELECT" } else { ">" };
-                r.text(gl, batch, tag, st.width - 62.0 * d, y + 38.0 * d, 11.5 * d, 50.0 * d, Rgba::hex(HOLO), Weight::Bold);
-            }
-            y += row_h;
-        }
-    }
-    st.max_scroll = ((y - start_y) + 24.0 * d - view_h).max(0.0);
+    st.max_scroll = (bottom + 24.0 * d - view_h).max(0.0);
 }
 
 fn draw_manga_detail(
@@ -2312,7 +2344,9 @@ fn draw_extensions_body(
             let sub_col = if need_cnt > 0 { Rgba::hex(ORANGE) } else { Rgba::hex(SUB) };
             r.text(gl, batch, &sub, cx + 66.0 * d, y + 48.0 * d, 11.0 * d, cw - 168.0 * d, sub_col, if need_cnt > 0 { Weight::Bold } else { Weight::Regular });
 
-            let (lbl, col) = if ext.installed_code >= ext.code && ext.installed_code > 0 {
+            let (lbl, col) = if st.ext_installing.contains(&ext.pkg) {
+                ("INSTALLING", SUB)
+            } else if ext.installed_code >= ext.code && ext.installed_code > 0 {
                 ("INSTALLED", GREEN)
             } else if ext.installed_code > 0 {
                 ("UPDATE", ORANGE)

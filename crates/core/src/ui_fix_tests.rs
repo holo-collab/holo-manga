@@ -49,15 +49,12 @@ fn failed_cover_waits_before_retrying() {
 }
 
 #[test]
-fn browse_loads_next_page_near_the_bottom_only() {
+fn browse_keeps_one_page_ahead_and_asks_once() {
     let (_db, mut st) = browse_state();
     st.max_scroll = 5000.0;
     st.scroll_y = 0.0;
     st.maybe_load_more_browse(2000.0);
-    assert!(fetch_feed_pages(&st).is_empty(), "far from the bottom");
-    st.scroll_y = 3500.0;
-    st.maybe_load_more_browse(2000.0);
-    assert_eq!(fetch_feed_pages(&st), vec![2]);
+    assert_eq!(fetch_feed_pages(&st), vec![2], "page 2 while page 1 is read");
     st.maybe_load_more_browse(2000.0);
     assert_eq!(fetch_feed_pages(&st), vec![2], "not twice while loading");
 }

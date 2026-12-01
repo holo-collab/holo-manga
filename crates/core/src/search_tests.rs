@@ -123,3 +123,134 @@ fn closing_a_source_search_goes_back_to_popular() {
     assert_eq!(st.browse_feed, BrowseFeed::Popular);
     assert!(!st.search_active);
 }
+
+// ---- The search-all-sources page ----
+
+fn page_state() -> (MangaDb, AppState) {
+    let (db, mut st) = state_with_library();
+    st.sources = vec![
+        SourceInfo { id: 5, name: "Five".into(), lang: "en".into(), ..Default::default() },
+        SourceInfo { id: 6, name: "Six".into(), lang: "en".into(), ..Default::default() },
+    ];
+    st.source_lang_filter = "ALL".into();
+    st.switch_main_tab(MainTab::Browse, &db);
+    st.start_global_search("solo".into());
+    (db, st)
+}
+
+fn found(source: i64, n: usize) -> Vec<MangaItem> {
+    (0..n).map(|i| MangaItem { source_id: source, url: format!("/s{source}/{i}"), title: format!("Hit {i}"), ..Default::default() }).collect()
+}
+
+fn group(st: &AppState, id: i64) -> SearchGroup {
+    st.global_results.iter().find(|g| g.source_id == id).cloned().unwrap()
+}
+
+/// Where row `want` of the page sits on screen.
+fn row_y(st: &AppState, want: impl Fn(&SearchRow) -> bool) -> f32 {
+    let (y, h, _) = st.search_page_layout(false).into_iter().find(|r| want(&r.2)).unwrap();
+    st.header_bottom() + y + h * 0.5 - st.scroll_y
+}
+
+#[test]
+fn answers_to_an_older_search_are_ignored() {
+    let (_db, mut st) = page_state();
+    st.start_global_search("frieren".into());
+    st.on_global_search_loaded(5, "solo", found(5, 3), None);
+    assert!(group(&st, 5).loading, "still waiting for the new search");
+    st.on_global_search_loaded(5, "frieren", found(5, 3), None);
+    assert_eq!(group(&st, 5).items.len(), 3);
+}
+
+#[test]
+fn a_failed_source_says_why() {
+    let (_db, mut st) = page_state();
+    st.on_global_search_loaded(6, "solo", vec![], Some("Timed out after 20 s".into()));
+    let g = group(&st, 6);
+    assert!(!g.loading);
+    assert_eq!(g.error.as_deref(), Some("Timed out after 20 s"));
+}
+
+#[test]
+fn sources_with_results_come_first() {
+    let (_db, mut st) = page_state();
+    st.on_global_search_loaded(6, "solo", found(6, 2), None);
+    assert_eq!(st.global_results[0].source_id, 6);
+    st.on_global_search_loaded(5, "solo", vec![], None);
+    assert_eq!(st.global_results.iter().map(|g| g.source_id).collect::<Vec<_>>(), vec![6, 5]);
+}
+
+#[test]
+fn a_row_of_results_swipes_sideways() {
+    let (db, mut st) = page_state();
+    st.on_global_search_loaded(5, "solo", found(5, 12), None);
+    let y = row_y(&st, |r| matches!(r, SearchRow::Carousel(_)));
+    st.on_touch(0, 900.0, y, 0, &db);
+    st.on_touch(1, 700.0, y + 5.0, 16, &db);
+    st.on_touch(1, 500.0, y + 8.0, 32, &db);
+    st.on_touch(2, 500.0, y + 8.0, 48, &db);
+    assert!(st.search_row_offset(5) > 300.0, "moved {}", st.search_row_offset(5));
+    assert_eq!(st.scroll_y, 0.0, "the page did not scroll");
+    assert_eq!(st.screen, Screen::GlobalSearch, "a swipe opens nothing");
+}
+
+#[test]
+fn a_cover_opens_its_manga() {
+    let (db, mut st) = page_state();
+    st.on_global_search_loaded(5, "solo", found(5, 4), None);
+    let y = row_y(&st, |r| matches!(r, SearchRow::Carousel(_)));
+    let x = st.search_card_x(1) + 20.0 * st.density;
+    st.handle_tap(x, y, 0, &db);
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.detail_manga.as_ref().map(|m| m.title.as_str()), Some("Hit 1"));
+}
+
+#[test]
+fn a_source_heading_opens_that_source_with_the_search() {
+    let (db, mut st) = page_state();
+    st.on_global_search_loaded(5, "solo", found(5, 4), None);
+    let y = row_y(&st, |r| matches!(r, SearchRow::Header(_)));
+    st.handle_tap(st.width * 0.5, y, 0, &db);
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert_eq!(st.browse_feed, BrowseFeed::Search);
+    assert_eq!(st.browse_query, "solo");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { source_id: 5, query, .. } if query == "solo")));
+}
+
+// ---- Browsing a source: the next page is always one ahead ----
+
+fn page_asks(st: &AppState) -> Vec<i32> {
+    st.cmds.iter().filter_map(|c| match c { AppCmd::FetchSourceFeed { page, .. } => Some(*page), _ => None }).collect()
+}
+
+fn browsing() -> (MangaDb, AppState) {
+    let (db, mut st) = state_with_library();
+    let src = st.sources[0].clone();
+    st.open_source(src);
+    st.on_source_feed_loaded(5, 1, found(5, 20), true, None, &db);
+    st.cmds.clear();
+    (db, st)
+}
+
+#[test]
+fn the_second_page_loads_while_the_first_is_read() {
+    let (_db, mut st) = browsing();
+    st.max_scroll = 3000.0; // twenty results run well past the screen
+    st.maybe_load_more_browse(1000.0);
+    assert_eq!(page_asks(&st), vec![2], "page 2 asked for at once");
+}
+
+#[test]
+fn the_third_page_waits_until_the_second_comes_into_view() {
+    let (db, mut st) = browsing();
+    st.max_scroll = 3000.0;
+    st.maybe_load_more_browse(1000.0);
+    st.on_source_feed_loaded(5, 2, found(5, 20), true, None, &db);
+    st.cmds.clear();
+    st.max_scroll = 7000.0; // forty results: page 2 starts half way, at 4000
+    st.maybe_load_more_browse(1000.0);
+    assert!(page_asks(&st).is_empty(), "page 2 not in view yet");
+    st.scroll_y = 3100.0;
+    st.maybe_load_more_browse(1000.0);
+    assert_eq!(page_asks(&st), vec![3]);
+}

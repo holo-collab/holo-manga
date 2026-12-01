@@ -28,6 +28,7 @@ import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.model.SChapter
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.online.HttpSource
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -93,6 +94,7 @@ class ExtensionHost(private val context: Context) {
      * Discovers and instantiates all installed Tachiyomi / Mihon extensions (system APKs + private `.ext`).
      * Returns a JSON array describing all loaded sources for Rust.
      */
+    @Synchronized
     fun reloadExtensions(): String {
         sources.clear()
         animeSources.clear()
@@ -1017,25 +1019,60 @@ class ExtensionHost(private val context: Context) {
      * Downloads an extension APK directly as a private read-only `.ext` in `filesDir/exts/`
      * (no system package installer prompt needed!) and immediately reloads extensions.
      */
+    /**
+     * Downloads an extension next to the one in use, checks it is the extension
+     * asked for, then swaps it in. A failed or junk download leaves the old one
+     * working. Returns (ok, why it failed).
+     */
     fun installPrivateExtension(apkUrl: String, pkgName: String): Pair<Boolean, String> {
+        val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
+        val part = File(privateExtDir(), "$safePkg.part")
         return try {
-            val bytes = network.client.newCall(Request.Builder().url(apkUrl).build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                resp.body.bytes()
+            val host = apkUrl.toHttpUrlOrNull()?.host ?: "the repo"
+            network.client.newCall(Request.Builder().url(apkUrl).build()).execute().use { resp ->
+                if (!resp.isSuccessful) return Pair(false, "HTTP ${resp.code} from $host")
+                part.delete()
+                part.outputStream().use { out -> resp.body.byteStream().copyTo(out) }
             }
-            val safePkg = pkgName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            val target = File(privateExtDir(), "$safePkg$PRIVATE_EXT_SUFFIX")
-            if (target.exists()) {
-                target.setWritable(true, false)
-                target.delete()
+            val flags = PackageManager.GET_CONFIGURATIONS or PackageManager.GET_META_DATA
+            @Suppress("DEPRECATION")
+            val pi = if (Build.VERSION.SDK_INT >= 33) {
+                context.packageManager.getPackageArchiveInfo(part.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+            } else {
+                context.packageManager.getPackageArchiveInfo(part.absolutePath, flags)
             }
-            target.writeBytes(bytes)
+            if (pi == null || !isExtension(pi)) {
+                part.delete()
+                return Pair(false, "the download from $host is not an extension")
+            }
+            if (pi.packageName != pkgName) {
+                part.delete()
+                return Pair(false, "the download is ${pi.packageName}, not $pkgName")
+            }
             // Android 14+ requires dynamically loaded DEX files to be read-only
-            target.setWritable(false, false)
-            Pair(true, "Installed $pkgName")
+            part.setWritable(false, false)
+            if (target.exists()) target.setWritable(true, false)
+            if (!part.renameTo(target)) {
+                part.delete()
+                return Pair(false, "could not replace the old copy")
+            }
+            Pair(true, "")
         } catch (t: Throwable) {
             Log.e(TAG, "installPrivateExtension($pkgName) failed", t)
-            Pair(false, friendlyError(t))
+            part.delete()
+            Pair(false, installError(t))
+        }
+    }
+
+    /** A reason a person can read: never a bare number or an empty line. */
+    private fun installError(t: Throwable): String {
+        val msg = t.message?.trim().orEmpty()
+        val kind = t.javaClass.simpleName
+        return when {
+            msg.isEmpty() -> kind
+            msg.none { it.isLetter() } -> "$kind $msg"
+            else -> friendlyError(t)
         }
     }
 

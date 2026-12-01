@@ -70,6 +70,7 @@ class MainActivity : Activity() {
         init {
             System.loadLibrary("mangareader")
         }
+        private const val GLOBAL_SEARCH_LIMIT_S = 20L
         private const val REQ_PICK_FOLDER = 301
         private const val REQ_RESTORE_BACKUP = 302
         private const val REQ_CREATE_BACKUP = 303
@@ -96,6 +97,11 @@ class MainActivity : Activity() {
     )
     private lateinit var libraryNotifier: LibraryUpdateNotifier
     private val searchPool = Executors.newFixedThreadPool(6)
+    // Search all sources: six at a time, each given 20 s, and searches the
+    // person has since replaced are dropped before they start.
+    private val globalSearchPool = Executors.newFixedThreadPool(6)
+    private val globalSearchWorkers = Executors.newCachedThreadPool()
+    @Volatile private var latestGlobalSearch = ""
     private val downloadPool = Executors.newFixedThreadPool(3)
     private lateinit var extHost: ExtensionHost
     private lateinit var playerHost: PlayerHost
@@ -467,6 +473,8 @@ class MainActivity : Activity() {
         try { unregisterReceiver(pipReceiver) } catch (_: Exception) {}
         updateLanes.values.forEach { it.shutdownNow() }
         searchPool.shutdownNow()
+        globalSearchPool.shutdownNow()
+        globalSearchWorkers.shutdownNow()
         downloadPool.shutdownNow()
         super.onDestroy()
     }
@@ -621,7 +629,7 @@ class MainActivity : Activity() {
     fun onInstallExtension(apkUrl: String, pkgName: String) {
         ioPool.execute {
             val (ok, msg) = extHost.installPrivateExtension(apkUrl, pkgName)
-            nativeToast(msg)
+            nativeExtensionInstalled(pkgName, ok, msg)
             if (ok) {
                 val json = extHost.reloadExtensions()
                 nativeSourcesLoaded(json)
@@ -931,9 +939,22 @@ class MainActivity : Activity() {
     }
 
     fun onFetchGlobalSearch(sourceId: Long, query: String) {
-        searchPool.execute {
-            val (json, _, _) = extHost.fetchSourceFeed(sourceId, 2, query, 1)
-            nativeGlobalSearchLoaded(sourceId, json)
+        latestGlobalSearch = query
+        globalSearchPool.execute {
+            if (query != latestGlobalSearch) return@execute
+            val job = globalSearchWorkers.submit<Triple<String, Boolean, String>> {
+                extHost.fetchSourceFeed(sourceId, 2, query, 1)
+            }
+            val (json, err) = try {
+                val (j, _, e) = job.get(GLOBAL_SEARCH_LIMIT_S, java.util.concurrent.TimeUnit.SECONDS)
+                j to e
+            } catch (_: java.util.concurrent.TimeoutException) {
+                job.cancel(true)
+                "[]" to "Timed out after $GLOBAL_SEARCH_LIMIT_S s"
+            } catch (t: Throwable) {
+                "[]" to (t.cause?.message ?: t.message ?: "Search failed")
+            }
+            nativeGlobalSearchLoaded(sourceId, query, json, err)
         }
     }
 
@@ -1725,7 +1746,8 @@ class MainActivity : Activity() {
     private external fun nativeBack()
     private external fun nativeSourcesLoaded(json: String)
     private external fun nativeSourceFeedLoaded(sourceId: Long, page: Int, itemsJson: String, hasNext: Boolean, error: String)
-    private external fun nativeGlobalSearchLoaded(sourceId: Long, itemsJson: String)
+    private external fun nativeExtensionInstalled(pkg: String, ok: Boolean, msg: String)
+    private external fun nativeGlobalSearchLoaded(sourceId: Long, query: String, itemsJson: String, error: String)
     private external fun nativeMangaDetailsLoaded(mangaJson: String, error: String)
     private external fun nativeChaptersLoaded(sourceId: Long, mangaUrl: String, chaptersJson: String, error: String)
     private external fun nativePageListLoaded(sourceId: Long, chapterUrl: String, pagesJson: String, error: String)
