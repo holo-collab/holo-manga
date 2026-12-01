@@ -40,6 +40,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 class ExtensionHost(private val context: Context) {
     companion object {
+        /** The live host, so the extension settings screen can reach the loaded sources. */
+        @Volatile var current: ExtensionHost? = null
         private const val TAG = "HoloMangaExt"
         const val UPDATES_PER_SOURCE = 1
         private const val EXTENSION_FEATURE = "tachiyomi.extension"
@@ -61,6 +63,9 @@ class ExtensionHost(private val context: Context) {
 
     /** The source object behind an id, manga or anime (for settings screens). */
     fun sourceObject(sourceId: Long): Any? = resolveSource(sourceId)?.source ?: animeSources[sourceId]?.source
+
+    fun sourceName(sourceId: Long): String =
+        resolveSource(sourceId)?.source?.name ?: animeSources[sourceId]?.source?.name ?: "Extension settings"
 
     data class LoadedSource(
         val source: Source,

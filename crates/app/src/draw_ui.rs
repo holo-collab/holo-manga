@@ -996,7 +996,11 @@ fn draw_main_content(
                             let lw = r.measure(&lang, 11.0 * d, 40.0 * d, Weight::Bold);
                             r.text(gl, batch, &lang, cx + 14.0 * d + (44.0 * d - lw) * 0.5, y + 35.0 * d, 11.0 * d, 40.0 * d, Rgba::hex(pill_col), Weight::Bold);
 
-                            let right_reserve = if src.supports_latest { 96.0 * d } else { 40.0 * d };
+                            let right_reserve = if src.supports_latest { 96.0 * d } else { 40.0 * d } + if src.configurable { 48.0 * d } else { 0.0 };
+                            if src.configurable {
+                                let gx = st.source_gear_left(src);
+                                draw_menu_icon(batch, gx + 20.0 * d, y + 31.0 * d, d, MenuIcon::Settings, Rgba::hex(SUB));
+                            }
                             r.text(gl, batch, &src.name, cx + 70.0 * d, y + 29.0 * d, 15.0 * d, cw - 70.0 * d - right_reserve, Rgba::hex(WHITE), Weight::Bold);
                             let meta = if !src.base_url.is_empty() {
                                 src.base_url.trim_start_matches("https://").trim_start_matches("http://").to_string()
@@ -2015,8 +2019,9 @@ fn draw_manga_detail(
     let filt_col = if st.detail_unread_only { HOLO } else { SUB };
     let fx = st.width - 138.0 * d;
     batch.rect(Rect::new(fx, ch_hdr_screen_y + 11.0 * d, 58.0 * d, 26.0 * d), Rgba::hex(filt_col).with_alpha(if st.detail_unread_only { 0.22 } else { 0.10 }), 3.0 * d);
-    let flw = r.measure("UNREAD", 10.0 * d, 54.0 * d, Weight::Bold);
-    r.text(gl, batch, "UNREAD", fx + (58.0 * d - flw) * 0.5, ch_hdr_screen_y + 28.0 * d, 10.0 * d, 54.0 * d, Rgba::hex(filt_col), Weight::Bold);
+    let unread_lbl = if st.detail_unit_plural() == "episodes" { "UNSEEN" } else { "UNREAD" };
+    let flw = r.measure(unread_lbl, 10.0 * d, 54.0 * d, Weight::Bold);
+    r.text(gl, batch, unread_lbl, fx + (58.0 * d - flw) * 0.5, ch_hdr_screen_y + 28.0 * d, 10.0 * d, 54.0 * d, Rgba::hex(filt_col), Weight::Bold);
 
     let sort_lbl = if st.detail_chapters_asc { "OLDEST" } else { "NEWEST" };
     let sx = st.width - 74.0 * d;
@@ -2180,7 +2185,7 @@ fn draw_extensions_body(
     // Built once and reused while scrolling; only the rows on screen are drawn.
     let filtered = st.extensions_view();
     let hdr = if st.ext_query.is_empty() {
-        format!("EXTENSIONS ({} of {})", filtered.len(), st.repo_extensions.len())
+        format!("EXTENSIONS ({} of {})", filtered.len(), st.repo_extensions.iter().filter(|e| e.kind == st.kind()).count())
     } else {
         format!("SEARCH \"{}\" ({})", st.ext_query, filtered.len())
     };

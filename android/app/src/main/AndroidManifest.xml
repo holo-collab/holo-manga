@@ -36,5 +36,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".ExtensionSettingsActivity"
+            android:exported="false"
+            android:theme="@style/HoloSettingsTheme" />
     </application>
 </manifest>

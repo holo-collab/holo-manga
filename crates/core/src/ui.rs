@@ -211,6 +211,8 @@ pub enum AppCmd {
     FetchRepoIndex {
         repo_url: String,
     },
+    /// Opens an extension's own settings page (quality, language and so on).
+    OpenSourceSettings { source_id: i64 },
     InstallExtension {
         apk_url: String,
         pkg_name: String,
@@ -2228,6 +2230,13 @@ impl AppState {
         }
     }
 
+    /// Left edge of the settings gear on a Browse → Sources row (40dp wide),
+    /// just left of the Latest button or the arrow.
+    pub fn source_gear_left(&self, src: &SourceInfo) -> f32 {
+        let d = self.density;
+        self.width - if src.supports_latest { 124.0 * d } else { 60.0 * d }
+    }
+
     /// MANGA, ANIME or MANGA + ANIME for a repo, from the extensions it lists;
     /// empty while its list has not loaded.
     pub fn repo_kind_label(&self, repo: &ExtensionRepo) -> &'static str {
@@ -2343,6 +2352,10 @@ impl AppState {
             return;
         }
         let Some(m) = self.detail_manga.as_ref() else { return };
+        if m.kind == 1 {
+            self.toast("Episode downloads arrive in a later update");
+            return;
+        }
         if m.source_id == LOCAL_SOURCE_ID {
             self.toast("Local chapters are already on device");
             return;
@@ -2364,6 +2377,10 @@ impl AppState {
 
     pub fn queue_batch_download_unread(&mut self) {
         let Some(m) = self.detail_manga.as_ref() else { return };
+        if m.kind == 1 {
+            self.toast("Episode downloads arrive in a later update");
+            return;
+        }
         if m.source_id == LOCAL_SOURCE_ID {
             self.toast("Local chapters are already on device");
             return;
@@ -3621,7 +3638,10 @@ impl AppState {
                         if rel_y >= offset + sec_h {
                             let idx = ((rel_y - offset - sec_h) / row_h) as usize;
                             if let Some(src) = visible_sources.get(idx).cloned() {
-                                if src.supports_latest && x > self.width - 84.0 * d {
+                                let gx = self.source_gear_left(&src);
+                                if src.configurable && x >= gx && x < gx + 40.0 * d {
+                                    self.cmds.push(AppCmd::OpenSourceSettings { source_id: src.id });
+                                } else if src.supports_latest && x > self.width - 84.0 * d {
                                     self.open_source_with_feed(src, BrowseFeed::Latest);
                                 } else {
                                     self.open_source_with_feed(src, BrowseFeed::Popular);

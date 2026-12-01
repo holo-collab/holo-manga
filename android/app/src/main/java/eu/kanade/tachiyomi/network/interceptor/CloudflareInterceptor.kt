@@ -1,30 +1,131 @@
 package eu.kanade.tachiyomi.network.interceptor
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import eu.kanade.tachiyomi.network.AndroidCookieJar
+import okhttp3.Cookie
 import okhttp3.Interceptor
+import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Matches Mihon's `eu.kanade.tachiyomi.network.interceptor.CloudflareInterceptor`
- * which extensions like MangaDex check for in `network.client.interceptors`.
+ * (extensions like MangaDex look for it in `network.client.interceptors`).
+ *
+ * When a site answers with Cloudflare's check page, the page is opened in a hidden
+ * WebView with the same User-Agent; Cloudflare's script runs there and sets a
+ * `cf_clearance` cookie in the shared cookie store, and the request is sent again.
+ * Only one check runs per site at a time; a check that needs a person (a tick box)
+ * times out and the caller is told to tap WEB.
  */
 class CloudflareInterceptor(
     private val context: Context,
     private val cookieJar: AndroidCookieJar,
     private val defaultUserAgentProvider: () -> String,
 ) : Interceptor {
+    private val main = Handler(Looper.getMainLooper())
+
     override fun intercept(chain: Interceptor.Chain): Response {
-        val response = chain.proceed(chain.request())
+        val request = chain.request()
+        val response = chain.proceed(request)
+        if (!isChallenge(response)) return response
         val code = response.code
-        val server = response.header("Server").orEmpty()
-        if ((code == 403 || code == 503) &&
-            (server.contains("cloudflare", ignoreCase = true) || response.header("cf-mitigated") != null)
-        ) {
-            response.close()
+        response.close()
+        // Never block the main thread waiting on a WebView that needs that same thread.
+        if (Looper.myLooper() == Looper.getMainLooper()) {
             throw IOException("Cloudflare protection ($code) — tap WEB to verify")
         }
-        return response
+        val host = request.url.host
+        val lock = synchronized(hostLocks) { hostLocks.getOrPut(host) { Any() } }
+        synchronized(lock) {
+            // Another request may have solved this site while we waited.
+            val retry = chain.proceed(request)
+            if (!isChallenge(retry)) return retry
+            retry.close()
+            val old = clearance(request)
+            if (!solveInWebView(request, old)) {
+                throw IOException("Cloudflare protection ($code) — tap WEB to verify")
+            }
+        }
+        return chain.proceed(request)
+    }
+
+    private fun isChallenge(r: Response): Boolean {
+        val server = r.header("Server").orEmpty()
+        return (r.code == 403 || r.code == 503) &&
+            (server.contains("cloudflare", ignoreCase = true) || r.header("cf-mitigated") != null)
+    }
+
+    private fun clearance(request: Request): Cookie? =
+        cookieJar.get(request.url).firstOrNull { it.name == "cf_clearance" }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun solveInWebView(request: Request, old: Cookie?): Boolean {
+        val latch = CountDownLatch(1)
+        var solved = false
+        var webView: WebView? = null
+        val url = request.url.toString()
+        val headers = request.headers.toMultimap()
+            .filterKeys { !it.equals("cookie", true) && !it.equals("user-agent", true) }
+            .mapValues { it.value.firstOrNull().orEmpty() }
+        val ua = request.header("User-Agent") ?: defaultUserAgentProvider()
+        main.post {
+            try {
+                val wv = WebView(context)
+                webView = wv
+                wv.settings.javaScriptEnabled = true
+                wv.settings.domStorageEnabled = true
+                wv.settings.userAgentString = ua
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, finishedUrl: String) {
+                        val now = clearance(request)
+                        if (now != null && now != old) {
+                            solved = true
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onReceivedHttpError(view: WebView, req: WebResourceRequest, resp: WebResourceResponse) {
+                        // A main-page error that isn't the check page means there is nothing to solve.
+                        if (req.isForMainFrame && resp.statusCode !in listOf(403, 503)) latch.countDown()
+                    }
+                }
+                wv.loadUrl(url, headers)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Cloudflare WebView failed to start", e)
+                latch.countDown()
+            }
+        }
+        // Poll the cookie too: some check pages set it without another page load.
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS
+        while (!solved && System.currentTimeMillis() < deadline) {
+            if (latch.await(500, TimeUnit.MILLISECONDS)) break
+            val now = clearance(request)
+            if (now != null && now != old) solved = true
+        }
+        main.post {
+            webView?.run {
+                stopLoading()
+                destroy()
+            }
+        }
+        Log.i(TAG, "Cloudflare check for ${request.url.host}: ${if (solved) "passed" else "not passed"}")
+        return solved
+    }
+
+    companion object {
+        private const val TAG = "HoloMangaExt"
+        private const val TIMEOUT_MS = 30_000L
+        private val hostLocks = HashMap<String, Any>()
     }
 }

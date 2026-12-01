@@ -170,3 +170,47 @@ fn repo_page_labels_anime_repos() {
     assert_eq!(st.repo_kind_label(&repo("https://x/both/index.pb")), "MANGA + ANIME");
     assert_eq!(st.repo_kind_label(&repo("https://x/empty/index.pb")), "");
 }
+
+#[test]
+fn gear_opens_settings_only_for_configurable_sources() {
+    let (db, mut st) = ui_state();
+    st.source_lang_filter = "ALL".into();
+    st.screen = Screen::Main(MainTab::Browse);
+    st.browse_subtab = BrowseSubTab::Sources;
+    st.sources = vec![
+        SourceInfo { id: 21, name: "A Plain".into(), lang: "en".into(), supports_latest: true, ..Default::default() },
+        SourceInfo { id: 22, name: "B Configurable".into(), lang: "en".into(), supports_latest: true, configurable: true, ..Default::default() },
+    ];
+    let d = st.density;
+    let first_row_mid = st.header_bottom() + 42.0 * d + 30.0 * d + 32.0 * d;
+    let settings_cmds = |st: &AppState| {
+        st.cmds.iter().filter_map(|c| match c { AppCmd::OpenSourceSettings { source_id } => Some(*source_id), _ => None }).collect::<Vec<_>>()
+    };
+    for (row, src) in st.filtered_sources().into_iter().enumerate() {
+        st.cmds.clear();
+        let gx = st.source_gear_left(&src) + 20.0 * d;
+        st.handle_tap(gx, first_row_mid + row as f32 * 64.0 * d, 0, &db);
+        if src.configurable {
+            assert_eq!(settings_cmds(&st), vec![src.id]);
+            assert!(!matches!(st.screen, Screen::SourceBrowse), "the gear does not open the source");
+        } else {
+            assert!(settings_cmds(&st).is_empty());
+        }
+        st.screen = Screen::Main(MainTab::Browse);
+    }
+}
+
+#[test]
+fn episode_download_buttons_wait_for_stage_four() {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let a = add_title(&db, 9, "/anime", 1);
+    st.open_manga_detail(a.clone(), &db);
+    st.detail_chapters = db.list_chapters(a.id).unwrap();
+    st.cmds.clear();
+    let ch = st.detail_chapters[0].clone();
+    st.queue_chapter_download(&ch);
+    st.queue_batch_download_unread();
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. })), "episodes are not page downloads");
+    assert!(st.downloading_chapters.is_empty());
+}

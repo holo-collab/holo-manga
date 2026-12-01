@@ -114,6 +114,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         libraryNotifier = LibraryUpdateNotifier(this)
         extHost = ExtensionHost(applicationContext)
+        ExtensionHost.current = extHost
         val density = resources.displayMetrics.density
 
         scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
@@ -479,6 +480,17 @@ class MainActivity : Activity() {
                 val json = extHost.reloadExtensions()
                 nativeSourcesLoaded(json)
             }
+        }
+    }
+
+    fun onOpenSourceSettings(sourceId: Long) {
+        main.post {
+            val name = extHost.sourceName(sourceId)
+            startActivity(
+                android.content.Intent(this, ExtensionSettingsActivity::class.java)
+                    .putExtra(ExtensionSettingsActivity.EXTRA_SOURCE_ID, sourceId)
+                    .putExtra(ExtensionSettingsActivity.EXTRA_TITLE, name),
+            )
         }
     }
 

@@ -950,6 +950,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Object(&ju)],
                 )?;
             }
+            AppCmd::OpenSourceSettings { source_id } => {
+                env.call_method(obj, jni_str!("onOpenSourceSettings"), jni_sig!("(J)V"), &[JValue::Long(source_id)])?;
+            }
             AppCmd::InstallExtension { apk_url, pkg_name } => {
                 let ju = env.new_string(&apk_url)?;
                 let jp = env.new_string(&pkg_name)?;
