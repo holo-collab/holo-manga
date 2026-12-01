@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. The translation service key never leaves the phone;
+     the translation pack is large and can be downloaded again. -->
+<full-backup-content>
+    <exclude domain="file" path="secrets/" />
+    <exclude domain="file" path="translate/" />
+</full-backup-content>

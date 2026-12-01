@@ -1221,6 +1221,23 @@ class MainActivity : Activity() {
         }
     }
 
+    fun onDownloadTranslatePack(langs: String) {
+        ioPool.execute {
+            val want = langs.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val (_, msg) = TranslatePack.download(this, want) { status -> nativeToast(status) }
+            nativeTranslatePackChanged()
+            nativeToast(msg)
+        }
+    }
+
+    fun onDeleteTranslatePack() {
+        ioPool.execute {
+            TranslatePack.delete(this)
+            nativeTranslatePackChanged()
+            nativeToast("Translation pack deleted")
+        }
+    }
+
     // --- Holo Security Private Library: Hardware TEE BiometricPrompt, FLAG_SECURE & Dark Holo Dialogs ---
 
     fun onSetSecureScreen(secure: Boolean) {
@@ -1691,6 +1708,7 @@ class MainActivity : Activity() {
         ready: Boolean,
     )
     private external fun nativeNpuUpdated(status: String, ready: Boolean)
+    private external fun nativeTranslatePackChanged()
     private external fun nativeSurfaceReady(surface: Surface)
     private external fun nativeSurfaceDestroyed()
     private external fun nativeInsets(top: Int, bottom: Int)

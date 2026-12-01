@@ -1490,13 +1490,18 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::SetKeepScreenOn(on) => {
                 env.call_method(obj, jni_str!("onSetKeepScreenOn"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
-            // Handled by translate::handle once the worker runs; the pack download is in Kotlin.
+            // Handled by translate::handle once the worker runs.
             AppCmd::SetTranslateKey { .. }
             | AppCmd::CheckTranslateProvider
-            | AppCmd::DownloadTranslatePack { .. }
-            | AppCmd::DeleteTranslatePack
             | AppCmd::TranslateChapter { .. }
             | AppCmd::CancelTranslate { .. } => {}
+            AppCmd::DownloadTranslatePack { langs } => {
+                let jl = env.new_string(&langs)?;
+                env.call_method(obj, jni_str!("onDownloadTranslatePack"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jl)])?;
+            }
+            AppCmd::DeleteTranslatePack => {
+                env.call_method(obj, jni_str!("onDeleteTranslatePack"), jni_sig!("()V"), &[])?;
+            }
             AppCmd::InstallNpuRuntime => {
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
             }
@@ -2201,6 +2206,12 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInitNpu(
         });
         Ok(())
     });
+}
+
+/// The translation pack was downloaded or deleted: report what it reads now.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTranslatePackChanged(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    translate::pack_changed();
 }
 
 #[unsafe(no_mangle)]

@@ -50,6 +50,13 @@ pub fn pack_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("translate")
 }
 
+/// Asks the worker to report the pack again, after it was downloaded or deleted.
+pub fn pack_changed() {
+    if let Some(t) = TRANSLATOR.get() {
+        t.worker.send(Job::Pack);
+    }
+}
+
 /// Handles a translation command. False for every other command.
 pub fn handle(cmd: &AppCmd, state: &AppState) -> bool {
     let Some(t) = TRANSLATOR.get() else { return false };

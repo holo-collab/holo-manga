@@ -18,6 +18,8 @@
     <application
         android:name=".MangaApp"
         android:allowBackup="true"
+        android:fullBackupContent="@xml/backup_rules"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:largeHeap="true"
         android:icon="@drawable/ic_launcher"
         android:label="Holo Manga"
