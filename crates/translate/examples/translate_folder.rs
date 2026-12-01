@@ -8,16 +8,14 @@
 //!     {"kind": "openai" | "anthropic" | "gemini", "address": "https://...",
 //!      "key_file": "/path/to/key", "model": "..."}
 //!
-//! The models come from `HOLO_TL_ASSETS` (see `holo_translate::assets`).
+//! The models come from the translation pack in `HOLO_TL_PACK`, or `pack` under
+//! `HOLO_TL_ASSETS` (see `holo_translate::assets`).
 //! Results land in `<chapter dir>/.tl/`.
 
 use anyhow::{Context, Result, bail};
 use holo_translate::chapter::{self, Options};
 use holo_translate::lines::Script;
-use holo_translate::page::Models;
 use holo_translate::provider::{self, Ask, AskError, Http, Kind, Provider};
-use holo_translate::reader::Reader;
-use holo_translate::model;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
@@ -67,12 +65,7 @@ fn main() -> Result<()> {
         bail!("usage: translate_folder <chapter dir> <ja|zh|ko> [--fake] [--provider-file <json>] [--language <name>] [--pages <n>]");
     }
     let dir = PathBuf::from(&args[0]);
-    let (script, reader, dict) = match args[1].as_str() {
-        "ja" => (Script::Japanese, "ja_manga.onnx", "ja.dict.txt"),
-        "zh" => (Script::Chinese, "v6small.onnx", "zh.dict.txt"),
-        "ko" => (Script::Korean, "ko.onnx", "ko.dict.txt"),
-        s => bail!("unknown script {s:?}: use ja, zh or ko"),
-    };
+    let script = Script::from_lang(&args[1]).with_context(|| format!("unknown script {:?}: use ja, zh or ko", args[1]))?;
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let fake = args.iter().any(|a| a == "--fake");
     let language = flag("--language").unwrap_or_else(|| "English".into());
@@ -90,12 +83,9 @@ fn main() -> Result<()> {
         (Box::new(Http::new(p).map_err(|e| anyhow::anyhow!("{e}"))?), label)
     };
 
-    let m = holo_translate::assets().join("models");
-    let mut models = Models {
-        sorter: model::open(&m.join("v4s_float_0514.onnx"))?,
-        tracer: model::open(&m.join("ctm384.onnx"))?,
-        reader: Reader::open(model::open(&m.join(reader))?, &m.join(dict))?,
-    };
+    // The same pack the app downloads: `HOLO_TL_PACK`, or `pack` under the test assets.
+    let pack = std::env::var("HOLO_TL_PACK").map(PathBuf::from).unwrap_or_else(|_| holo_translate::assets().join("pack"));
+    let mut models = holo_translate::pack::open_models(&pack, script)?;
     let opts = Options { language, script, pages_per_request };
     let started = std::time::Instant::now();
     let note = chapter::translate(

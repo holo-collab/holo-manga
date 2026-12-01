@@ -1,6 +1,6 @@
 # Holo Manga (`manga-reader-rs`)
 
-Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/Tachiyomi and Aniyomi extension compatibility host, offline CBZ/downloaded chapter and episode support, and on-device Qualcomm Snapdragon NPU 4x AI super-resolution.
+Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/Tachiyomi and Aniyomi extension compatibility host, offline CBZ/downloaded chapter and episode support, manga translation into English or Indonesian, and on-device Qualcomm Snapdragon NPU 4x AI super-resolution.
 
 ## Features
 - **Pure Rust Dark Holo UI & GPU Renderer**: Single-call instanced OpenGL ES 3.0 batch renderer (`manga-draw` + `manga-platform`) with 120Hz ViewPager-style page drags, spline fling physics, and dual-page auto-spread on foldable / tablet displays (`>= 580dp`).
@@ -10,6 +10,12 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
   - Runs on the graphics chip by default through Google's open-source LiteRT GPU delegate (`libtensorflowlite_gpu_jni.so`), with the LiteRT XNNPACK CPU as a last resort.
   - Optional: **Sharpen downloaded chapters** sharpens each page once after it downloads and saves it at 2x as JPEG, so reading it later needs no upscaling (pages already 2600 px or larger are kept as they are).
   - Optional: on supported Snapdragon chips (Hexagon `V68`–`V81`), Settings → Reader can download Qualcomm's QNN runtime and LiteRT delegate (2.51.0) from Maven Central (`NpuRuntime.kt`) to run on the faster AI chip. These Qualcomm files are not open source and are never packed into the APK.
+- **Manga translation (`holo-translate` crate)**:
+  - The **TL** button on a chapter downloads it, finds the speech balloons, reads the Japanese, Korean or Chinese text on the phone, and letters the English or Indonesian translation back into the balloons. Originals are kept; **TL ON / OFF** in the reader switches between them.
+  - Only the words leave the phone. They go to a service you set up in Settings → Translation: any OpenAI-compatible server (including one you run yourself), Anthropic or Gemini, with your own key, which is never put in backups. The model is picked from the service's own list.
+  - A chapter is sent as one conversation, so names and tone stay the same from page to page, and the next pages are read while a request is out.
+  - The reading models are a separate download, one per language. On supported Snapdragon phones they run on the AI chip, using the same optional Qualcomm runtime as page sharpening.
+  - More → Translations lists every run with a step-by-step log, so a refusal or a failed request can be seen and retried.
 - **Anime (Aniyomi extensions)**:
   - Installs and runs Aniyomi anime extension APKs alongside manga extensions; the library has separate **Manga** and **Anime** tabs, and library updates and their notifications count episodes.
   - **Player** (`holo-player` video crates + AndroidX Media3): GPU-drawn controls, server and quality picker, subtitles, skip back/forward buttons (length set in settings), swipes for brightness and volume, a screen lock, previous/next episode, and resume from where you stopped. Episodes are marked watched past a set point.
@@ -30,6 +36,20 @@ The same spots on one page, enlarged 4x: the page's own pixels, a plain enlarge 
 ![Speech bubble text](.github/readme/upscale-text.png)
 ![Hair lines](.github/readme/upscale-hair.png)
 
+### Translation: local model vs cloud model
+Six pages each from one Japanese, one Korean and one Chinese chapter, translated twice by the app with the same settings: once by a local model (Qwen3.8 Flash Next, 3-bit, thinking off) and once by a cloud model (Claude Sonnet 5.5). The last column is the published English edition of the same chapter, for reference.
+
+![Japanese page](.github/readme/translate-ja.jpg)
+![Korean page](.github/readme/translate-ko.jpg)
+![Chinese page](.github/readme/translate-zh.jpg)
+
+- Both are readable and follow the story. On plain dialogue they are close to each other and to the published English.
+- The cloud model got names and odd words right where the local one guessed: "Joyo? Joyo? No!!" (local: "Where'd you go?! Hey!! Stop it!!"), "kopi luwak" (local: "Coppelact"), "Here, your lunch." (local: "Lunchtime!").
+- It also caught tone better. 无所谓个头啊 became "What do you mean, it doesn't matter?" (published: "The hell it is."; local: "Like you didn't care at all!").
+- The local model was right once where the cloud one slipped: 退前の最後の日 is "my last day before retirement" (published: "the last day before I retire from duty"); the cloud model wrote "before we leave".
+- Given text the phone misread, the cloud model left it alone and the local model guessed.
+- Both inherit the phone's reading mistakes, since they are sent the same words: the name 早苗 (Sanae) was read as 叶曲, and both wrote "Yequ". Lettering drawn into the artwork (그렇 겠죠, "Yeah, I know.") is not picked up at all.
+
 ### Anime4K in the player
 A 360p stream on a 1080p screen, paused on the same shot, without and with Anime4K.
 
@@ -42,7 +62,7 @@ A 1080p frame shrunk to 360p and compressed like a low-quality stream, then enla
 ![Eyes](.github/readme/video-upscalers-eyes.png)
 ![Shop corner](.github/readme/video-upscalers-shop.png)
 
-<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. All rights belong to their owners.</sub>
+<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, as found on MangaDex, shown only to compare the translations. All rights belong to their owners.</sub>
 
 ## Building
 
