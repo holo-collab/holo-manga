@@ -65,7 +65,8 @@ def copyright_lines(texts):
     seen, out = set(), []
     for text in texts:
         for line in text.splitlines():
-            line = line.strip()
+            # Some licence files are written as source comments ("// Copyright ...").
+            line = line.strip().lstrip("/#*").strip()
             if COPYRIGHT.match(line) and "copyright notice" not in line.lower() and "copyright owner" not in line.lower() \
                     and "copyright license" not in line.lower() and line not in seen and len(line) < 200:
                 seen.add(line)
@@ -135,11 +136,20 @@ def rust_entries(t):
         out.append(e)
 
         if p["name"] == "holo-video-gl":
-            a4k = os.path.join(os.path.dirname(p["manifest_path"]), "shaders", "anime4k", "LICENSE")
-            if os.path.exists(a4k):
-                text = open(a4k, encoding="utf-8").read()
-                out.append(entry("Anime4K shaders", "", "MIT", "https://github.com/bloc97/Anime4K", [text],
-                                 [t.add("Anime4K — LICENSE", text)], "Built into holo-video-gl."))
+            shaders = os.path.join(os.path.dirname(p["manifest_path"]), "shaders")
+            for folder, name, lic, url, note in [
+                ("anime4k", "Anime4K shaders", "MIT", "https://github.com/bloc97/Anime4K", "Built into holo-video-gl."),
+                ("sgsr", "Snapdragon Game Super Resolution 1", "BSD-3-Clause",
+                 "https://github.com/SnapdragonStudios/snapdragon-gsr", "Built into holo-video-gl."),
+                ("fsr", "AMD FidelityFX Super Resolution 1", "MIT", "https://github.com/GPUOpen-Effects/FidelityFX-FSR",
+                 "Ported to OpenGL ES in holo-video-gl."),
+                ("nis", "NVIDIA Image Scaling", "MIT", "https://github.com/NVIDIAGameWorks/NVIDIAImageScaling",
+                 "Adapted for OpenGL ES in holo-video-gl."),
+            ]:
+                path = os.path.join(shaders, folder, "LICENSE")
+                if os.path.exists(path):
+                    text = open(path, encoding="utf-8").read()
+                    out.append(entry(name, "", lic, url, [text], [t.add(f"{name} — LICENSE", text)], note))
         if p["name"] == "libsqlite3-sys":
             out.append(entry("SQLite", "", "blessing (public domain)", "https://sqlite.org/copyright.html", [],
                              [t.standard("blessing")], "Built in through libsqlite3-sys."))

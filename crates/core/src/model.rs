@@ -426,8 +426,23 @@ pub struct AppSettings {
     pub player_watched_pct: i32,
     /// Player: show subtitles when the video has them.
     pub player_subs_on: bool,
-    /// Player: sharpen and enlarge low-resolution anime with Anime4K on the graphics chip.
-    pub player_anime4k: bool,
+    /// Player: which upscaler enlarges low-resolution video on the graphics chip, a key
+    /// from [`PLAYER_UPSCALERS`].
+    pub player_upscaler: String,
+}
+
+/// The player's upscalers, in the order the settings row cycles through them.
+pub const PLAYER_UPSCALERS: [(&str, &str); 5] = [
+    ("off", "Off"),
+    ("anime4k", "Anime4K"),
+    ("gsr", "Snapdragon GSR"),
+    ("fsr", "AMD FSR"),
+    ("nis", "NVIDIA NIS"),
+];
+
+/// The name shown for an upscaler key; anything unknown counts as off.
+pub fn player_upscaler_name(key: &str) -> &'static str {
+    PLAYER_UPSCALERS.iter().find(|(k, _)| *k == key).map_or("Off", |(_, n)| n)
 }
 
 impl Default for AppSettings {
@@ -456,7 +471,7 @@ impl Default for AppSettings {
             player_skip_s: 10,
             player_watched_pct: 90,
             player_subs_on: true,
-            player_anime4k: false,
+            player_upscaler: "off".into(),
             npu_upscale: false,
             npu_model_realesrgan: true,
             download_sharpen: false,

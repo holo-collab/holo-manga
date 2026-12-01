@@ -2420,7 +2420,7 @@ impl AppState {
         }
     }
 
-    /// Anime4K is worth running when the picture is shown at 1.2x its height or more
+    /// An upscaler is worth running when the picture is shown at 1.2x its height or more
     /// (the rule Anime4K's own shaders use).
     pub fn anime4k_worth_it(video_h: i32, shown_h: f32) -> bool {
         video_h > 0 && shown_h >= video_h as f32 * 1.2
@@ -4416,7 +4416,11 @@ impl AppState {
                                 self.settings.player_watched_pct = W[(cur + 1) % W.len()];
                             }
                             3 => self.settings.player_subs_on = !self.settings.player_subs_on,
-                            4 => self.settings.player_anime4k = !self.settings.player_anime4k,
+                            4 => {
+                                let all = crate::model::PLAYER_UPSCALERS;
+                                let cur = all.iter().position(|(k, _)| *k == self.settings.player_upscaler).unwrap_or(0);
+                                self.settings.player_upscaler = all[(cur + 1) % all.len()].0.to_string();
+                            }
                             _ => return,
                         }
                         let _ = db.save_settings(&self.settings);

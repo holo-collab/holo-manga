@@ -509,11 +509,31 @@ fn player_settings_rows_change_settings() {
     assert_eq!(db.load_settings().player_watched_pct, 95);
     tap_row(&mut st, 3);
     assert!(!db.load_settings().player_subs_on);
-    assert!(!st.settings.player_anime4k, "the upscaler starts off");
-    tap_row(&mut st, 4);
-    assert!(db.load_settings().player_anime4k);
-    tap_row(&mut st, 4);
-    assert!(!db.load_settings().player_anime4k);
+    assert_eq!(st.settings.player_upscaler, "off", "the upscaler starts off");
+    for want in ["anime4k", "gsr", "fsr", "nis", "off"] {
+        tap_row(&mut st, 4);
+        assert_eq!(db.load_settings().player_upscaler, want);
+    }
+}
+
+#[test]
+fn an_old_anime4k_switch_carries_over_to_the_upscaler_choice() {
+    let db = MangaDb::open_in_memory().unwrap();
+    db.conn().execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('player_anime4k', '1')", []).unwrap();
+    assert_eq!(db.load_settings().player_upscaler, "anime4k");
+    let mut s = db.load_settings();
+    s.player_upscaler = "fsr".into();
+    db.save_settings(&s).unwrap();
+    assert_eq!(db.load_settings().player_upscaler, "fsr", "a saved choice wins over the old switch");
+}
+
+#[test]
+fn every_upscaler_has_a_name_for_the_settings_row() {
+    for (key, name) in crate::model::PLAYER_UPSCALERS {
+        assert!(!key.is_empty() && !name.is_empty());
+    }
+    assert_eq!(crate::model::player_upscaler_name("gsr"), "Snapdragon GSR");
+    assert_eq!(crate::model::player_upscaler_name("something-old"), "Off");
 }
 
 #[test]

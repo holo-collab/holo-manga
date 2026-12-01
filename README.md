@@ -16,7 +16,7 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
   - **Stream relay** (`StreamProxy.kt`): plays HLS and MP4 streams through a local relay that adds the extension's headers and cookies, unlocks AES-128 HLS pieces, and fixes audio the phone can't play as-is.
   - **Read-ahead** (`ReadAhead.kt`): once an episode starts, the rest of it is fetched in the background (two connections at most, so sites don't refuse), so seeking is instant and the episode keeps playing if the connection drops. Reopening an episode reuses saved video links and stored pieces.
   - **Episode downloads** (`EpisodeDownloader.kt`): HLS and MP4 episodes with subtitles for offline viewing, with resume after a failed try and cancel from the episode row.
-  - **Anime4K upscaling**: optional GPU sharpening for low-resolution video, applied only when the picture is enlarged.
+  - **Video upscaler**: optional GPU sharpening for low-resolution video, applied only when the picture is enlarged. Pick Anime4K, Snapdragon GSR 1, AMD FSR 1 or NVIDIA NIS in Settings → Player (the last three need OpenGL ES 3.1).
   - **AV1 software fallback**: phones without a hardware AV1 decoder play AV1 streams through `rav1d`.
   - Anime, episodes and watch positions are included in `.tachibk` backups.
 - **Mihon/Tachiyomi Compatibility**: Loads installed Mihon 1.x extension APKs (`ExtensionHost.kt`), supports `.tachibk` backup export/import, repo management, chapter deduplication (`DEDUP`), and offline chapter downloads.
@@ -36,7 +36,13 @@ A 360p stream on a 1080p screen, paused on the same shot, without and with Anime
 ![Bookshelves](.github/readme/anime4k-shelves.png)
 ![Character and picture frame](.github/readme/anime4k-character.png)
 
-<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi) and *Frieren: Beyond Journey's End* (Madhouse), shown only to compare the upscalers. All rights belong to their owners.</sub>
+### All four video upscalers
+A 1080p frame shrunk to 360p and compressed like a low-quality stream, then enlarged back to 1080p by each upscaler on a Snapdragon 845 phone. Anime4K draws the boldest lines; GSR and FSR stay closest to the original; NIS enlarges at most 2x and leaves the rest to a plain stretch.
+
+![Eyes](.github/readme/video-upscalers-eyes.png)
+![Shop corner](.github/readme/video-upscalers-shop.png)
+
+<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. All rights belong to their owners.</sub>
 
 ## Building
 

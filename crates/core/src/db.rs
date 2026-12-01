@@ -839,6 +839,7 @@ impl MangaDb {
 
     pub fn load_settings(&self) -> AppSettings {
         let mut s = AppSettings::default();
+        let (mut old_anime4k, mut saw_upscaler) = (false, false);
         if let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings") {
             if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                 for row in rows.flatten() {
@@ -870,7 +871,12 @@ impl MangaDb {
                         "player_skip_s" => s.player_skip_s = row.1.parse().unwrap_or(10).clamp(1, 120),
                         "player_watched_pct" => s.player_watched_pct = row.1.parse().unwrap_or(90).clamp(50, 100),
                         "player_subs_on" => s.player_subs_on = row.1 == "1",
-                        "player_anime4k" => s.player_anime4k = row.1 == "1",
+                        "player_upscaler" => {
+                            s.player_upscaler = row.1.clone();
+                            saw_upscaler = true;
+                        }
+                        // Before there was a choice, Anime4K was an on/off switch.
+                        "player_anime4k" => old_anime4k = row.1 == "1",
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
                         "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
                         "download_sharpen" => s.download_sharpen = row.1 == "1",
@@ -878,6 +884,9 @@ impl MangaDb {
                     }
                 }
             }
+        }
+        if old_anime4k && !saw_upscaler {
+            s.player_upscaler = "anime4k".into();
         }
         s
     }
@@ -907,7 +916,7 @@ impl MangaDb {
             ("player_skip_s", s.player_skip_s.to_string()),
             ("player_watched_pct", s.player_watched_pct.to_string()),
             ("player_subs_on", if s.player_subs_on { "1" } else { "0" }.to_string()),
-            ("player_anime4k", if s.player_anime4k { "1" } else { "0" }.to_string()),
+            ("player_upscaler", s.player_upscaler.clone()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
             ("download_sharpen", if s.download_sharpen { "1" } else { "0" }.to_string()),

@@ -358,7 +358,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // Anime4K upscaler: built on first use; runs once per new frame.
     let mut anime4k: Option<holo_video_gl::anime4k::Anime4k> = None;
     let mut anime4k_failed = false;
-    let mut anime4k_frame = false;
+    // A new video frame arrived since the upscaler last ran.
+    let mut upscale_frame = false;
+    let mut spatial: Option<holo_video_gl::spatial::Spatial> = None;
+    let mut spatial_failed: Vec<holo_video_gl::spatial::SpatialKind> = Vec::new();
     let mut st_array: Option<Global<JFloatArray<'static>>> = None;
     let mut video_frame_pending = false;
 
@@ -826,7 +829,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if video_frame_pending {
                         video_frame_pending = false;
                         update_video_texture(activity.as_ref(), &mut st_array, &mut st_matrix);
-                        anime4k_frame = true;
+                        upscale_frame = true;
                     }
                     use glow::HasContext;
                     unsafe {
@@ -863,10 +866,31 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 );
                             }
                         }
-                        let use_a4k = state.settings.player_anime4k
-                            && !anime4k_failed
-                            && !(av1_mode && vp.has_yuv())
-                            && AppState::anime4k_worth_it(p.video_h, rect.3);
+                        let worth = !(av1_mode && vp.has_yuv()) && AppState::anime4k_worth_it(p.video_h, rect.3);
+                        let use_a4k = state.settings.player_upscaler == "anime4k" && !anime4k_failed && worth;
+                        use holo_video_gl::spatial::{Spatial, SpatialKind};
+                        let want_spatial = match state.settings.player_upscaler.as_str() {
+                            "gsr" => Some(SpatialKind::Gsr),
+                            "fsr" => Some(SpatialKind::Fsr),
+                            "nis" => Some(SpatialKind::Nis),
+                            _ => None,
+                        }
+                        .filter(|k| worth && !spatial_failed.contains(k));
+                        if spatial.as_ref().map(|s| s.kind()) != want_spatial {
+                            if let Some(old) = spatial.take() {
+                                old.delete(g.gl());
+                            }
+                            if let Some(kind) = want_spatial {
+                                match Spatial::new(g.gl(), kind) {
+                                    Ok(s) => spatial = Some(s),
+                                    Err(e) => {
+                                        log::warn!("{} unavailable: {e}", kind.name());
+                                        spatial_failed.push(kind);
+                                        send(Msg::Toast(format!("{} does not work on this phone; playing without it", kind.name())));
+                                    }
+                                }
+                            }
+                        }
                         if use_a4k && anime4k.is_none() {
                             match holo_video_gl::anime4k::Anime4k::new(g.gl()) {
                                 Ok(a) => anime4k = Some(a),
@@ -878,10 +902,22 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             }
                         }
                         let mut drawn = false;
+                        if let Some(sp) = spatial.as_mut() {
+                            if upscale_frame || !sp.has_output() || !sp.made_for(rect) {
+                                upscale_frame = false;
+                                if let Err(e) = sp.process_oes(g.gl(), vp.oes_texture(), &st_matrix, p.video_w as u32, p.video_h as u32, rect) {
+                                    log::warn!("{} frame skipped: {e}", sp.kind().name());
+                                }
+                            }
+                            if sp.has_output() {
+                                sp.draw(g.gl(), rect, screen);
+                                drawn = true;
+                            }
+                        }
                         if let Some(a) = anime4k.as_mut() {
                             if use_a4k {
-                                if anime4k_frame || !a.has_output() {
-                                    anime4k_frame = false;
+                                if upscale_frame || !a.has_output() {
+                                    upscale_frame = false;
                                     if let Err(e) = a.process_oes(g.gl(), vp.oes_texture(), &st_matrix, p.video_w as u32, p.video_h as u32) {
                                         log::warn!("Anime4K frame skipped: {e}");
                                     }
@@ -2436,4 +2472,3 @@ pub extern "system" fn Java_dev_mangareader_app_Av1Native_close(_env: EnvUnowned
     *b.dec.lock().unwrap() = None;
     send(Msg::Av1Mode(false));
 }
-

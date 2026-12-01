@@ -2401,7 +2401,11 @@ fn draw_settings_sub(
             ("Double-tap skip", "How far a double tap on either side jumps".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s))),
             ("Mark watched at", "An episode counts as watched past this point".into(), RowKind::Value(format!("{} %", st.settings.player_watched_pct))),
             ("Subtitles by default", "Turn on the English (or first) subtitle track when a video has them".into(), RowKind::Toggle(st.settings.player_subs_on)),
-            ("Anime4K upscaler", "Sharpens and enlarges low-resolution anime on the graphics chip; uses more battery".into(), RowKind::Toggle(st.settings.player_anime4k)),
+            (
+                "Video upscaler",
+                "Sharpens and enlarges low-resolution video on the graphics chip; uses more battery".into(),
+                RowKind::Value(manga_core::model::player_upscaler_name(&st.settings.player_upscaler).into()),
+            ),
         ],
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action(">")),
