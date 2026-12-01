@@ -1,0 +1,26 @@
+[package]
+name = "holo-translate"
+version.workspace = true
+edition.workspace = true
+description = "Reads the text on downloaded comic pages, has an online model of the user's choosing translate the words, and letters the translation back onto the pages."
+
+[lib]
+name = "holo_translate"
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+ab_glyph = "0.2.32"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+libloading = "0.8"
+
+# ONNX Runtime runs the models on a computer, for tests and the desktop runner.
+# The phone uses LiteRT instead, which the app already ships.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+ort = { version = "=2.0.0-rc.13", optional = true, features = ["download-binaries"] }
+
+[features]
+default = []
+onnx = ["dep:ort"]

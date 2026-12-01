@@ -4,6 +4,7 @@ members = [
     "crates/draw",
     "crates/platform",
     "crates/app",
+    "crates/translate",
 ]
 resolver = "2"
 
