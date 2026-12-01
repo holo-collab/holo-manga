@@ -133,7 +133,12 @@ pub struct Lite {
     what: String,
     runs: std::cell::Cell<u32>,
     spent: std::cell::Cell<std::time::Duration>,
+    /// Helpers running parts of the model elsewhere; freed after the interpreter.
+    delegates: Vec<Delegate>,
 }
+
+/// A delegate and the function that frees it.
+type Delegate = (Ptr, unsafe extern "C" fn(Ptr));
 
 
 
@@ -142,6 +147,9 @@ impl Drop for Lite {
         let l = LIB.get().expect("the library was loaded to get here");
         unsafe {
             (l.interp_delete)(self.interp);
+            for (d, free) in self.delegates.drain(..) {
+                free(d);
+            }
             (l.model_delete)(self.model);
         }
     }
@@ -154,12 +162,56 @@ unsafe impl Send for Lite {}
 // The graphics chip and the neural unit are reached through delegates the app
 // loads itself (see `upscale.rs` in the app crate); wiring them in here is part
 // two of the translation work. Until then everything runs on the processor.
-unsafe fn qnn_delegate(_model: &Path) -> Result<Ptr> {
+unsafe fn qnn_delegate(_model: &Path) -> Result<Delegate> {
     bail!("the neural unit is not wired up for translation")
 }
 
-unsafe fn gpu_delegate() -> Result<Ptr> {
-    bail!("the graphics chip is not wired up for translation yet")
+/// LiteRT's graphics-chip options (`tensorflow/lite/delegates/gpu/delegate_options.h`),
+/// as in the app's page sharpener.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GpuOptions {
+    is_precision_loss_allowed: i32,
+    inference_preference: i32,
+    inference_priority1: i32,
+    inference_priority2: i32,
+    inference_priority3: i32,
+    experimental_flags: i64,
+    max_delegated_partitions: i32,
+    serialization_dir: *const c_char,
+    model_token: *const c_char,
+    first_delegate_node_index: c_int,
+    last_delegate_node_index: c_int,
+    gpu_invoke_loop_times: c_int,
+}
+
+const GPU_SUSTAINED_SPEED: i32 = 1;
+
+static GPU_LIB: std::sync::OnceLock<std::result::Result<libloading::Library, String>> = std::sync::OnceLock::new();
+
+/// The graphics chip's delegate, from `libtensorflowlite_gpu_jni.so` (or
+/// `MANGATL_TFLITE_GPU_LIB`). Half precision is allowed: the tracer only asks
+/// whether each pixel is over one half.
+unsafe fn gpu_delegate() -> Result<Delegate> {
+    let lib = GPU_LIB.get_or_init(|| {
+        let name = std::env::var("MANGATL_TFLITE_GPU_LIB").unwrap_or_else(|_| "libtensorflowlite_gpu_jni.so".into());
+        libloading::Library::new(&name).map_err(|e| format!("{name}: {e}"))
+    });
+    let lib = match lib {
+        Ok(l) => l,
+        Err(e) => bail!("the graphics chip library is missing: {e}"),
+    };
+    let defaults: libloading::Symbol<unsafe extern "C" fn() -> GpuOptions> = lib.get(b"TfLiteGpuDelegateOptionsV2Default")?;
+    let create: libloading::Symbol<unsafe extern "C" fn(*const GpuOptions) -> Ptr> = lib.get(b"TfLiteGpuDelegateV2Create")?;
+    let free: libloading::Symbol<unsafe extern "C" fn(Ptr)> = lib.get(b"TfLiteGpuDelegateV2Delete")?;
+    let mut o = defaults();
+    o.is_precision_loss_allowed = 1;
+    o.inference_preference = GPU_SUSTAINED_SPEED;
+    let d = create(&o);
+    if d.is_null() {
+        bail!("the graphics chip would not start");
+    }
+    Ok((d, *free))
 }
 
 fn library() -> String {
@@ -194,9 +246,18 @@ unsafe fn open_inner(model: &Path, backend: Backend) -> Result<Box<dyn Model>> {
     }
     let opts = (l.options_create)();
     (l.options_threads)(opts, 8);
+    let mut delegates: Vec<Delegate> = Vec::new();
+    let free_all = |ds: &mut Vec<Delegate>| {
+        for (d, free) in ds.drain(..) {
+            free(d);
+        }
+    };
     if backend == Backend::Npu {
         match qnn_delegate(model) {
-            Ok(d) => (l.options_add_delegate)(opts, d),
+            Ok(d) => {
+                (l.options_add_delegate)(opts, d.0);
+                delegates.push(d);
+            }
             Err(e) => {
                 (l.options_delete)(opts);
                 (l.model_delete)(m);
@@ -215,11 +276,15 @@ unsafe fn open_inner(model: &Path, backend: Backend) -> Result<Box<dyn Model>> {
         // models take minutes to prepare and seconds to run.
         if std::env::var("MANGATL_ALSO_GPU").is_ok()
             && let Ok(d) = gpu_delegate() {
-                (l.options_add_delegate)(opts, d);
+                (l.options_add_delegate)(opts, d.0);
+                delegates.push(d);
             }
     } else if backend == Backend::Gpu {
         match gpu_delegate() {
-            Ok(d) => (l.options_add_delegate)(opts, d),
+            Ok(d) => {
+                (l.options_add_delegate)(opts, d.0);
+                delegates.push(d);
+            }
             Err(e) => {
                 (l.options_delete)(opts);
                 (l.model_delete)(m);
@@ -232,11 +297,13 @@ unsafe fn open_inner(model: &Path, backend: Backend) -> Result<Box<dyn Model>> {
     // The interpreter copies what it needs out of the options.
     (l.options_delete)(opts);
     if interp.is_null() {
+        free_all(&mut delegates);
         (l.model_delete)(m);
         bail!("the model was refused");
     }
     if (l.allocate)(interp) != 0 {
         (l.interp_delete)(interp);
+        free_all(&mut delegates);
         (l.model_delete)(m);
         bail!("the tensors could not be sized");
     }
@@ -257,6 +324,7 @@ unsafe fn open_inner(model: &Path, backend: Backend) -> Result<Box<dyn Model>> {
             .unwrap_or_else(|| "model".into()),
         runs: std::cell::Cell::new(0),
         spent: std::cell::Cell::new(std::time::Duration::ZERO),
+        delegates,
     }))
 }
 

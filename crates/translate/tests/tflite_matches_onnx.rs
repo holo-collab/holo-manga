@@ -86,3 +86,13 @@ fn readers_match() {
         assert_eq!(got, want, "{page}");
     }
 }
+
+#[test]
+fn pack_opens_without_a_graphics_chip() {
+    let Some(p) = pack() else { return };
+    // No graphics-chip library on a computer: the tracer falls back to the processor.
+    let mut m = holo_translate::pack::open_models(&p, Script::Korean).unwrap();
+    let page = img::load(&holo_translate::assets().join("data/ko/8034447a/p01.jpg")).unwrap();
+    let got = holo_translate::page::read_page(&mut m, &page, Script::Korean).unwrap();
+    assert!(got.boxes.iter().any(|b| b.text.contains("부끄럽")), "{:?}", got.boxes.iter().map(|b| &b.text).collect::<Vec<_>>());
+}

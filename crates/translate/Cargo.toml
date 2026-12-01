@@ -9,6 +9,7 @@ name = "holo_translate"
 
 [dependencies]
 anyhow = "1"
+log = "0.4"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 ab_glyph = "0.2.32"
 serde = { version = "1", features = ["derive"] }

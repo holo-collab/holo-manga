@@ -256,6 +256,57 @@ impl ureq::unversioned::resolver::Resolver for Fixed {
     }
 }
 
+/// Addresses seen for each host, kept for the life of the process.
+static SEEN: std::sync::Mutex<Vec<(String, u16, Vec<SocketAddr>)>> = std::sync::Mutex::new(Vec::new());
+
+/// Look `host` up with `lookup`, remembering what it found. When the lookup
+/// fails, the addresses found earlier are used instead: on some phones,
+/// opening a model on the neural unit breaks lookups for good.
+pub fn resolve_with(
+    host: &str,
+    port: u16,
+    lookup: impl Fn(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
+) -> Result<Vec<SocketAddr>, AskError> {
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    match lookup(host, port) {
+        Ok(found) if !found.is_empty() => {
+            seen.retain(|(h, p, _)| !(h == host && *p == port));
+            seen.push((host.to_string(), port, found.clone()));
+            Ok(found)
+        }
+        other => {
+            if let Some((_, _, a)) = seen.iter().find(|(h, p, _)| h == host && *p == port) {
+                return Ok(a.clone());
+            }
+            let why = match other {
+                Err(e) => e.to_string(),
+                Ok(_) => "no addresses".into(),
+            };
+            Err(AskError::Network(format!("cannot find {host}: {why}")))
+        }
+    }
+}
+
+fn system_lookup(host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+    Ok((host, port).to_socket_addrs()?.collect())
+}
+
+/// Where requests for `p` go: (host, port).
+fn endpoint(p: &Provider) -> Result<(String, u16), AskError> {
+    let url = build_ask(p, "", "").url;
+    let uri: ureq::http::Uri = url.parse().map_err(|_| AskError::Network(format!("not a web address: {url}")))?;
+    let host = uri.host().ok_or_else(|| AskError::Network(format!("no host in {url}")))?.to_string();
+    let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("http") { 80 } else { 443 });
+    Ok((host, port))
+}
+
+/// Look the service up now and keep its addresses, so later requests still
+/// reach it if lookups stop working. Call before any model opens.
+pub fn remember(p: &Provider) -> Result<(), AskError> {
+    let (host, port) = endpoint(p)?;
+    resolve_with(&host, port, system_lookup).map(|_| ())
+}
+
 pub struct Http {
     p: Provider,
     agent: ureq::Agent,
@@ -267,17 +318,8 @@ const RETRIES: usize = 2;
 impl Http {
     /// Look the service up now; call this before opening any model.
     pub fn new(p: Provider) -> Result<Http, AskError> {
-        let url = build_ask(&p, "", "").url;
-        let uri: ureq::http::Uri = url.parse().map_err(|_| AskError::Network(format!("not a web address: {url}")))?;
-        let host = uri.host().ok_or_else(|| AskError::Network(format!("no host in {url}")))?;
-        let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("http") { 80 } else { 443 });
-        let addrs: Vec<SocketAddr> = (host, port)
-            .to_socket_addrs()
-            .map_err(|e| AskError::Network(format!("cannot find {host}: {e}")))?
-            .collect();
-        if addrs.is_empty() {
-            return Err(AskError::Network(format!("cannot find {host}")));
-        }
+        let (host, port) = endpoint(&p)?;
+        let addrs = resolve_with(&host, port, system_lookup)?;
         let config = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(TIMEOUT)).build();
         let agent = ureq::Agent::with_parts(config, ureq::unversioned::transport::DefaultConnector::new(), Fixed(addrs));
         Ok(Http { p, agent })

@@ -147,3 +147,15 @@ fn http_talks_to_a_local_server() {
     assert!(seen[1].starts_with("POST /v1/chat/completions"));
     assert!(seen[1].contains("Bearer k") && seen[1].contains("USER"));
 }
+
+#[test]
+fn remembered_address_is_used_when_lookup_fails() {
+    use std::net::SocketAddr;
+    let good: SocketAddr = "127.0.0.1:9".parse().unwrap();
+    let found = provider::resolve_with("remember.test", 443, |_, _| Ok(vec![good])).unwrap();
+    assert_eq!(found, vec![good]);
+    let again = provider::resolve_with("remember.test", 443, |_, _| Err(std::io::Error::other("no lookups"))).unwrap();
+    assert_eq!(again, vec![good], "the address seen before is used");
+    let never = provider::resolve_with("never-seen.test", 443, |_, _| Err(std::io::Error::other("no lookups")));
+    assert!(matches!(never, Err(AskError::Network(_))));
+}

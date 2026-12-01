@@ -9,6 +9,20 @@ pub enum Script {
     Korean,
 }
 
+impl Script {
+    /// The script of a source's language code (`ja`, `ko`, `zh`, `zh-Hant`, `zh-hk`, …).
+    pub fn from_lang(lang: &str) -> Option<Script> {
+        let l = lang.to_ascii_lowercase();
+        let base = l.split(['-', '_']).next().unwrap_or("");
+        match base {
+            "ja" => Some(Script::Japanese),
+            "ko" => Some(Script::Korean),
+            "zh" => Some(Script::Chinese),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Lines {
     pub vertical: bool,
