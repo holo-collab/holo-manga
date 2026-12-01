@@ -47,7 +47,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // Qualcomm XLSR 4x Super-Resolution (LiteRT C API + QNN NPU Delegate loaded in pure Rust)
     implementation("com.google.ai.edge.litert:litert:1.4.2")
-    implementation("com.qualcomm.qti:qnn-litert-delegate:2.51.0")
+    implementation("com.google.ai.edge.litert:litert-gpu:1.4.2")
+    // Qualcomm's QNN delegate is not open source: NpuRuntime downloads it with the QNN runtime.
 
     // Mihon / Tachiyomi extension binary-compatible host dependencies
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")

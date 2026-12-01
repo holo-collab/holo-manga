@@ -6,8 +6,9 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
 - **Pure Rust Dark Holo UI & GPU Renderer**: Single-call instanced OpenGL ES 3.0 batch renderer (`manga-draw` + `manga-platform`) with 120Hz ViewPager-style page drags, spline fling physics, and dual-page auto-spread on foldable / tablet displays (`>= 580dp`).
 - **Dual-Page & Paged Reader**: RTL, LTR, Vertical Webtoon, and Dual-Page modes with focal-point pinch zoom, double-tap zoom, seamless previous/next chapter transitions, and quick HUD toggles.
 - **On-Device AI Upscaler (`manga-app/src/upscale.rs`)**:
-  - Executes quantized `Real-ESRGAN-General-x4v3` and `XLSR` (`w8a8`, `128x128 -> 512x512` overlapping tiles) directly in Rust via `LiteRT 1.4.2` C API (`libtensorflowlite_jni.so`) and `Qualcomm QNN Delegate 2.51.0` (`libQnnTFLiteDelegate.so`).
-  - Uses Hexagon HTP NPU on supported Snapdragon chips (`V68`–`V81`) with automatic LiteRT XNNPACK CPU fallback and on-demand chip-matched runtime installer (`NpuRuntime.kt`).
+  - Executes quantized `Real-ESRGAN-General-x4v3` and `XLSR` (`w8a8`, `128x128 -> 512x512` overlapping tiles) directly in Rust via the `LiteRT 1.4.2` C API (`libtensorflowlite_jni.so`).
+  - Runs on the graphics chip by default through Google's open-source LiteRT GPU delegate (`libtensorflowlite_gpu_jni.so`), with the LiteRT XNNPACK CPU as a last resort.
+  - Optional: on supported Snapdragon chips (Hexagon `V68`–`V81`), Settings → Reader can download Qualcomm's QNN runtime and LiteRT delegate (2.51.0) from Maven Central (`NpuRuntime.kt`) to run on the faster AI chip. These Qualcomm files are not open source and are never packed into the APK.
 - **Anime (Aniyomi extensions)**:
   - Installs and runs Aniyomi anime extension APKs alongside manga extensions; the library has separate **Manga** and **Anime** tabs, and library updates and their notifications count episodes.
   - **Player** (`holo-player` video crates + AndroidX Media3): GPU-drawn controls, server and quality picker, subtitles, skip back/forward buttons (length set in settings), swipes for brightness and volume, a screen lock, previous/next episode, and resume from where you stopped. Episodes are marked watched past a set point.

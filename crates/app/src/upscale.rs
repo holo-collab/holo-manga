@@ -1,7 +1,8 @@
-//! Pure Rust XLSR 4x Super-Resolution Engine using LiteRT C API + Qualcomm QNN NPU Delegate.
+//! Pure Rust XLSR 4x Super-Resolution Engine using LiteRT C API: the GPU delegate by default, the
+//! Qualcomm QNN NPU delegate when its files were downloaded (optional), the CPU as a last resort.
 //!
 //! Dynamically loads `libtensorflowlite_jni.so` (LiteRT 1.4.2) and `libQnnTFLiteDelegate.so`
-//! (QNN 2.51.0) via `libc::dlopen`/`dlsym`, embeds Qualcomm AI Hub's official quantized `xlsr_w8a8.tflite`
+//! (QNN 2.51.0, downloaded with the QNN runtime) via `libc::dlopen`/`dlsym`, embeds Qualcomm AI Hub's official quantized `xlsr_w8a8.tflite`
 //! (46.5 KB, `128x128 -> 512x512`), and executes overlap-tiled 4x upscaling directly on the
 //! Snapdragon Hexagon HTP NPU (with automatic LiteRT XNNPACK CPU fallback).
 
@@ -107,6 +108,28 @@ pub struct TfLiteQnnDelegateOptions {
     graph_priority: c_int,
 }
 
+/// LiteRT's GPU delegate options (`tensorflow/lite/delegates/gpu/delegate_options.h`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct TfLiteGpuDelegateOptionsV2 {
+    is_precision_loss_allowed: i32,
+    inference_preference: i32,
+    inference_priority1: i32,
+    inference_priority2: i32,
+    inference_priority3: i32,
+    experimental_flags: i64,
+    max_delegated_partitions: i32,
+    serialization_dir: *const c_char,
+    model_token: *const c_char,
+    first_delegate_node_index: c_int,
+    last_delegate_node_index: c_int,
+    gpu_invoke_loop_times: c_int,
+}
+
+const GPU_SUSTAINED_SPEED: i32 = 1;
+const GPU_FLAG_ENABLE_QUANT: i64 = 1 << 0;
+const GPU_FLAG_ENABLE_SERIALIZATION: i64 = 1 << 3;
+
 #[derive(Clone, Debug, Default)]
 pub struct RuntimeConfig {
     pub native_lib_dir: String,
@@ -118,7 +141,20 @@ pub struct RuntimeConfig {
 pub enum UpscaleBackend {
     Unavailable,
     LiteRtCpu,
+    LiteRtGpu,
     QualcommQnnNpu,
+}
+
+/// The order to try: the AI chip only when its Qualcomm files were downloaded (it is
+/// optional), then the graphics chip (Google's open-source LiteRT GPU delegate), then the CPU.
+fn backend_order(npu_downloaded: bool) -> Vec<UpscaleBackend> {
+    let mut v = Vec::new();
+    if npu_downloaded {
+        v.push(UpscaleBackend::QualcommQnnNpu);
+    }
+    v.push(UpscaleBackend::LiteRtGpu);
+    v.push(UpscaleBackend::LiteRtCpu);
+    v
 }
 
 #[repr(C)]
@@ -154,12 +190,12 @@ struct Engine {
     fns: Option<LiteRtFns>,
     model: *mut c_void,
     interpreter: *mut c_void,
-    qnn_delegate: *mut c_void,
-    qnn_delete: Option<unsafe extern "C" fn(*mut c_void)>,
+    delegate: *mut c_void,
+    delegate_delete: Option<unsafe extern "C" fn(*mut c_void)>,
     backend: UpscaleBackend,
     desired_realesrgan: bool,
     loaded_realesrgan: bool,
-    // Keep C strings alive while QNN delegate is active
+    // Keep C strings alive while a delegate is active
     _keep_alive: Vec<CString>,
     in_buf: Vec<u8>,
     out_buf: Vec<u8>,
@@ -181,8 +217,8 @@ impl Engine {
             fns: None,
             model: std::ptr::null_mut(),
             interpreter: std::ptr::null_mut(),
-            qnn_delegate: std::ptr::null_mut(),
-            qnn_delete: None,
+            delegate: std::ptr::null_mut(),
+            delegate_delete: None,
             backend: UpscaleBackend::Unavailable,
             desired_realesrgan: true,
             loaded_realesrgan: true,
@@ -202,11 +238,11 @@ impl Engine {
                     (fns.interpreter_delete)(self.interpreter);
                     self.interpreter = std::ptr::null_mut();
                 }
-                if !self.qnn_delegate.is_null() {
-                    if let Some(del) = self.qnn_delete {
-                        del(self.qnn_delegate);
+                if !self.delegate.is_null() {
+                    if let Some(del) = self.delegate_delete {
+                        del(self.delegate);
                     }
-                    self.qnn_delegate = std::ptr::null_mut();
+                    self.delegate = std::ptr::null_mut();
                 }
                 if !self.model.is_null() {
                     (fns.model_delete)(self.model);
@@ -244,28 +280,37 @@ impl Engine {
         self.model = model;
         self.loaded_realesrgan = use_realesrgan;
 
-        // Try Qualcomm QNN Hexagon HTP NPU first if QNN HTP libs are installed on disk!
-        if let Some((del, del_fn, keep)) = try_create_qnn_delegate(&self.cfg, token_str) {
+        let npu_downloaded = !self.cfg.npu_lib_dir.is_empty()
+            && ["libQnnHtp.so", "libQnnTFLiteDelegate.so"].iter().all(|f| Path::new(&self.cfg.npu_lib_dir).join(f).is_file());
+        let order = backend_order(npu_downloaded);
+        for backend in order {
+            let made = match backend {
+                UpscaleBackend::QualcommQnnNpu => try_create_qnn_delegate(&self.cfg, token_str),
+                UpscaleBackend::LiteRtGpu => try_create_gpu_delegate(&self.cfg, token_str),
+                _ => break,
+            };
+            let Some((del, del_fn, keep)) = made else { continue };
             let opts = unsafe { (fns.options_create)() };
             unsafe { (fns.options_add_delegate)(opts, del) };
             let interp = unsafe { (fns.interpreter_create)(self.model, opts) };
             unsafe { (fns.options_delete)(opts) };
             if !interp.is_null() && unsafe { (fns.allocate_tensors)(interp) } == K_TFLITE_OK {
+                let chip = if backend == UpscaleBackend::LiteRtGpu { "LiteRT GPU" } else { "Qualcomm QNN HTP NPU" };
                 self.interpreter = interp;
-                self.qnn_delegate = del;
-                self.qnn_delete = Some(del_fn);
+                self.delegate = del;
+                self.delegate_delete = Some(del_fn);
                 self._keep_alive = keep;
-                self.backend = UpscaleBackend::QualcommQnnNpu;
+                self.backend = backend;
                 self.configure_tensor_buffers();
-                self.status_detail = format!("Qualcomm QNN HTP NPU ({model_name}) active");
-                log::info!("{model_name} 4x Upscaler initialized on Qualcomm QNN HTP NPU!");
+                self.status_detail = format!("{chip} ({model_name}) active");
+                log::info!("{model_name} 4x Upscaler initialized on {chip}");
                 return Ok(());
             }
             if !interp.is_null() {
                 unsafe { (fns.interpreter_delete)(interp) };
             }
             unsafe { del_fn(del) };
-            log::warn!("QNN HTP delegate init failed — falling back to LiteRT XNNPACK CPU");
+            log::warn!("{backend:?} init failed — trying the next one");
         }
 
         // Universal fallback: LiteRT 4-thread CPU XNNPACK
@@ -651,13 +696,13 @@ fn try_create_qnn_delegate(
         }
     }
 
-    let del_path = if !cfg.native_lib_dir.is_empty()
-        && Path::new(&cfg.native_lib_dir).join("libQnnTFLiteDelegate.so").is_file()
-    {
-        format!("{}/libQnnTFLiteDelegate.so", cfg.native_lib_dir)
-    } else {
-        "libQnnTFLiteDelegate.so".into()
-    };
+    // Qualcomm's delegate is downloaded next to the QNN runtime; it is not packed into the APK.
+    let del_path = [qnn_dir, cfg.native_lib_dir.as_str()]
+        .into_iter()
+        .filter(|d| !d.is_empty())
+        .map(|d| format!("{d}/libQnnTFLiteDelegate.so"))
+        .find(|p| Path::new(p).is_file())
+        .unwrap_or_else(|| "libQnnTFLiteDelegate.so".into());
     let lib = dlopen_path(&del_path, libc::RTLD_NOW | libc::RTLD_LOCAL);
     if lib.is_null() {
         log::warn!("libQnnTFLiteDelegate.so not loaded from {del_path}");
@@ -708,6 +753,52 @@ fn try_create_qnn_delegate(
     Some((delegate, delete_fn, keep))
 }
 
+/// Google's open-source GPU delegate, shipped in the APK by `litert-gpu`. Compiled GPU
+/// programs are kept in the cache folder so later starts are quick.
+fn try_create_gpu_delegate(
+    cfg: &RuntimeConfig,
+    token_str: &str,
+) -> Option<(*mut c_void, unsafe extern "C" fn(*mut c_void), Vec<CString>)> {
+    let path = if cfg.native_lib_dir.is_empty() {
+        "libtensorflowlite_gpu_jni.so".to_string()
+    } else {
+        format!("{}/libtensorflowlite_gpu_jni.so", cfg.native_lib_dir)
+    };
+    let lib = dlopen_path(&path, libc::RTLD_NOW | libc::RTLD_LOCAL);
+    if lib.is_null() {
+        log::warn!("libtensorflowlite_gpu_jni.so not loaded from {path}");
+        return None;
+    }
+    let defaults: unsafe extern "C" fn() -> TfLiteGpuDelegateOptionsV2 =
+        unsafe { dlsym_fn(lib, "TfLiteGpuDelegateOptionsV2Default") }.ok()?;
+    let create_fn: unsafe extern "C" fn(*const TfLiteGpuDelegateOptionsV2) -> *mut c_void =
+        unsafe { dlsym_fn(lib, "TfLiteGpuDelegateV2Create") }.ok()?;
+    let delete_fn: unsafe extern "C" fn(*mut c_void) = unsafe { dlsym_fn(lib, "TfLiteGpuDelegateV2Delete") }.ok()?;
+
+    let mut keep = Vec::new();
+    let mut opts = unsafe { defaults() };
+    opts.is_precision_loss_allowed = 1; // half precision: the pictures are 8-bit anyway
+    opts.inference_preference = GPU_SUSTAINED_SPEED;
+    opts.experimental_flags |= GPU_FLAG_ENABLE_QUANT;
+    if !cfg.cache_dir.is_empty() {
+        let dir = format!("{}/gpu", cfg.cache_dir);
+        let _ = std::fs::create_dir_all(&dir);
+        let dir = CString::new(dir).ok()?;
+        let token = CString::new(format!("{token_str}_gpu")).ok()?;
+        opts.serialization_dir = dir.as_ptr();
+        opts.model_token = token.as_ptr();
+        opts.experimental_flags |= GPU_FLAG_ENABLE_SERIALIZATION;
+        keep.push(dir);
+        keep.push(token);
+    }
+    let delegate = unsafe { create_fn(&opts) };
+    if delegate.is_null() {
+        log::warn!("TfLiteGpuDelegateV2Create returned null");
+        return None;
+    }
+    Some((delegate, delete_fn, keep))
+}
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     use std::mem::{align_of, offset_of, size_of};
@@ -744,6 +835,24 @@ mod tests {
         assert_eq!(offset_of!(TfLiteQnnDelegateOptions, cache_dir), 136);
         assert_eq!(offset_of!(TfLiteQnnDelegateOptions, model_token), 144);
         assert_eq!(offset_of!(TfLiteQnnDelegateOptions, graph_priority), 184);
+    }
+
+    #[test]
+    fn gpu_delegate_options_matches_aarch64_c_abi() {
+        assert_eq!(size_of::<TfLiteGpuDelegateOptionsV2>(), 72);
+        assert_eq!(offset_of!(TfLiteGpuDelegateOptionsV2, inference_priority3), 16);
+        assert_eq!(offset_of!(TfLiteGpuDelegateOptionsV2, experimental_flags), 24);
+        assert_eq!(offset_of!(TfLiteGpuDelegateOptionsV2, max_delegated_partitions), 32);
+        assert_eq!(offset_of!(TfLiteGpuDelegateOptionsV2, serialization_dir), 40);
+        assert_eq!(offset_of!(TfLiteGpuDelegateOptionsV2, model_token), 48);
+        assert_eq!(offset_of!(TfLiteGpuDelegateOptionsV2, gpu_invoke_loop_times), 64);
+    }
+
+    #[test]
+    fn the_ai_chip_is_only_tried_once_downloaded() {
+        use UpscaleBackend::*;
+        assert_eq!(backend_order(false), vec![LiteRtGpu, LiteRtCpu]);
+        assert_eq!(backend_order(true), vec![QualcommQnnNpu, LiteRtGpu, LiteRtCpu]);
     }
 
     #[test]

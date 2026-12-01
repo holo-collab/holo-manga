@@ -281,6 +281,18 @@ def copied_entries(t):
     ]
 
 
+def on_request_entries():
+    """Qualcomm's AI chip files: not in the APK, downloaded from Maven Central only when the user asks."""
+    note = ("Not part of the app. Downloaded from Maven Central only if you tap INSTALL under Settings → Reader "
+            "to run page sharpening on the AI chip. Its license is in the downloaded package.")
+    return [
+        entry("Qualcomm QNN runtime", "2.51.0", "Qualcomm license (not open source)",
+              "https://central.sonatype.com/artifact/com.qualcomm.qti/qnn-runtime", [], [], note),
+        entry("Qualcomm QNN delegate for LiteRT", "2.51.0", "Qualcomm license (not open source)",
+              "https://central.sonatype.com/artifact/com.qualcomm.qti/qnn-litert-delegate", [], [], note),
+    ]
+
+
 def model_entries(t):
     out = []
     for name, url, fname, note in [
@@ -373,14 +385,15 @@ def main():
         ("Android libraries", "", android_open),
         ("Code adapted from other projects", "", copied_entries(t)),
         ("Bundled models", "", model_entries(t)),
-        ("Not open source", "Included so the page sharpening can run on Snapdragon's AI chip. "
-         "Listed here so the list of what ships is complete.", not_open),
+        ("Not open source, included in the app", "", not_open),
+        ("Not open source, downloaded only if you choose", "", on_request_entries()),
     ]
+    sections = [sec for sec in sections if sec[2]]
     page = render(sections, t)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     with open(OUT, "w", encoding="utf-8") as f:
         f.write(page)
-    unknown = [i["name"] for title, _, items in sections if title != "Not open source"
+    unknown = [i["name"] for title, _, items in sections if not title.startswith("Not open source")
                for i in items if "unknown" in i["license"] or not i["texts"]]
     print(f"wrote {os.path.relpath(OUT, ROOT)}: {sum(len(s[2]) for s in sections)} entries, "
           f"{len(t.items)} license texts, {len(page) // 1024} KB")

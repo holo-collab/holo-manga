@@ -15,11 +15,33 @@ import java.util.zip.ZipInputStream
  * Instead of bloating the APK with +90 MB of every Hexagon Skel (V68..V81), Holo Manga detects the
  * device's Snapdragon chip (e.g., SM8850 -> V81) and extracts only the 5 matching QNN `.so` files
  * directly from Maven Central into `filesDir/npu/arm64-v8a/`.
+ *
+ * Qualcomm's LiteRT delegate (`libQnnTFLiteDelegate.so`) comes the same way rather than inside
+ * the APK: it is not open source, so the app itself ships none of Qualcomm's code.
  */
 object NpuRuntime {
     private const val TAG = "HoloMangaNpu"
     private const val QNN_AAR_URL =
         "https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-runtime/2.51.0/qnn-runtime-2.51.0.aar"
+    private const val DELEGATE_AAR_URL =
+        "https://repo1.maven.org/maven2/com/qualcomm/qti/qnn-litert-delegate/2.51.0/qnn-litert-delegate-2.51.0.aar"
+
+    /** Each archive to download, and the files to take out of it, for Hexagon [hex]. */
+    fun downloads(hex: String): Map<String, Set<String>> = mapOf(
+        QNN_AAR_URL to setOf(
+            "jni/arm64-v8a/libQnnHtp.so",
+            "jni/arm64-v8a/libQnnSystem.so",
+            "jni/arm64-v8a/libQnnHtpPrepare.so",
+            "jni/arm64-v8a/libQnnHtp${hex}Stub.so",
+            "jni/arm64-v8a/libQnnHtp${hex}Skel.so",
+        ),
+        DELEGATE_AAR_URL to setOf("jni/arm64-v8a/libQnnTFLiteDelegate.so"),
+    )
+
+    /** Everything the NPU needs for Hexagon [hex] is in [dir]. */
+    fun isComplete(dir: File, hex: String): Boolean =
+        listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtp${hex}Stub.so", "libQnnHtp${hex}Skel.so", "libQnnTFLiteDelegate.so")
+            .all { File(dir, it).isFile }
 
     data class ChipInfo(
         val isQualcomm: Boolean,
@@ -73,19 +95,15 @@ object NpuRuntime {
     fun isInstalled(ctx: Context): Boolean {
         val chip = detectChip()
         val hex = chip.hexVer ?: return false
-        val d = npuDir(ctx)
-        return File(d, "libQnnHtp.so").isFile &&
-            File(d, "libQnnSystem.so").isFile &&
-            File(d, "libQnnHtp${hex}Stub.so").isFile &&
-            File(d, "libQnnHtp${hex}Skel.so").isFile
+        return isComplete(npuDir(ctx), hex)
     }
 
     fun statusSummary(ctx: Context): String {
         val chip = detectChip()
         return when {
-            !chip.isQualcomm -> "${chip.label} (LiteRT CPU 4x)"
-            isInstalled(ctx) -> "${chip.label} · NPU Ready"
-            else -> "${chip.label} · Tap INSTALL for Hexagon ${chip.hexVer}"
+            !chip.isQualcomm -> "${chip.label} · using the graphics chip"
+            isInstalled(ctx) -> "${chip.label} · AI chip ready"
+            else -> "Optional, faster: tap INSTALL to download Qualcomm's AI chip files. Uses the graphics chip until then"
         }
     }
 
@@ -93,13 +111,6 @@ object NpuRuntime {
         val chip = detectChip()
         val hex = chip.hexVer
             ?: return false to "Unsupported NPU chip (${chip.label}); LiteRT CPU 4x works automatically"
-        val wanted = setOf(
-            "jni/arm64-v8a/libQnnHtp.so",
-            "jni/arm64-v8a/libQnnSystem.so",
-            "jni/arm64-v8a/libQnnHtpPrepare.so",
-            "jni/arm64-v8a/libQnnHtp${hex}Stub.so",
-            "jni/arm64-v8a/libQnnHtp${hex}Skel.so",
-        )
         val outDir = npuDir(ctx)
         val tmpDir = File(ctx.filesDir, "npu/tmp_${hex}").apply {
             deleteRecursively()
@@ -112,7 +123,7 @@ object NpuRuntime {
                 .readTimeout(120, TimeUnit.SECONDS)
                 .build()
             val extracted = HashSet<String>()
-            client.newCall(Request.Builder().url(QNN_AAR_URL).build()).execute().use { resp ->
+            for ((url, wanted) in downloads(hex)) client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
                 if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
                 val body = resp.body.byteStream()
                 ZipInputStream(body.buffered(64 * 1024)).use { zis ->
@@ -132,7 +143,7 @@ object NpuRuntime {
                     }
                 }
             }
-            if (!extracted.contains("libQnnHtp.so") || !extracted.contains("libQnnHtp${hex}Skel.so")) {
+            if (!extracted.contains("libQnnHtp.so") || !extracted.contains("libQnnHtp${hex}Skel.so") || !extracted.contains("libQnnTFLiteDelegate.so")) {
                 tmpDir.deleteRecursively()
                 return false to "Missing Hexagon $hex binaries in QNN archive"
             }
