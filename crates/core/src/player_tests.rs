@@ -557,3 +557,24 @@ fn pip_mode_hides_controls_and_ignores_touches() {
     st.player_tick(12_500);
     assert!(st.player_osd_visible());
 }
+
+#[test]
+fn downloaded_episode_plays_from_disk() {
+    let (db, mut st, m) = anime_state();
+    let ep = db.list_chapters(m.id).unwrap()[1].clone();
+    db.set_chapter_downloaded(ep.id, "/data/dl/c1").unwrap();
+    st.cmds.clear();
+    open_episode(&mut st, &db, &m, 1);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::LoadDownloadedEpisode { path } if path == "/data/dl/c1")));
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { .. })), "no network needed");
+    st.cmds.clear();
+    st.on_videos_loaded(
+        r#"[{"name":"Downloaded","lazy":false,"token":"local|0","videos":[
+            {"token":"local|0|0","title":"720p","url":"file:///data/dl/c1/video.ts","headers":{},
+             "subtitles":[{"url":"file:///data/dl/c1/sub0.vtt","lang":"English"}],"audio":[]}]}]"#,
+        "",
+    );
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { .. })));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { url, .. } if url == "file:///data/dl/c1/video.ts")));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSubtitle { url, .. } if url == "file:///data/dl/c1/sub0.vtt")));
+}

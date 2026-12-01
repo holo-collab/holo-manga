@@ -201,19 +201,65 @@ fn gear_opens_settings_only_for_configurable_sources() {
     }
 }
 
+fn episode_cmds(st: &AppState) -> Vec<(i64, String, String)> {
+    st.cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::DownloadEpisode { chapter_id, episode_url, quality, .. } => Some((*chapter_id, episode_url.clone(), quality.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn episode_download_buttons_wait_for_stage_four() {
+fn episode_download_queues_episode_command() {
     let (db, mut st) = ui_state();
     st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    st.settings.player_quality = "720p".into();
     let a = add_title(&db, 9, "/anime", 1);
     st.open_manga_detail(a.clone(), &db);
     st.detail_chapters = db.list_chapters(a.id).unwrap();
     st.cmds.clear();
     let ch = st.detail_chapters[0].clone();
     st.queue_chapter_download(&ch);
-    st.queue_batch_download_unread();
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. })), "episodes are not page downloads");
-    assert!(st.downloading_chapters.is_empty());
+    assert_eq!(episode_cmds(&st), vec![(ch.id, "/anime/1".to_string(), "720p".to_string())]);
+    assert!(st.downloading_chapters.contains_key(&ch.id));
+    st.cmds.clear();
+    st.queue_chapter_download(&ch);
+    assert!(episode_cmds(&st).is_empty(), "a running download is not queued twice");
+}
+
+#[test]
+fn batch_download_takes_unwatched_episodes() {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let a = add_title(&db, 9, "/anime", 1);
+    db.sync_chapters(
+        a.id,
+        &[
+            ChapterItem { url: "/anime/1".into(), name: "1".into(), chapter_number: 1.0, ..Default::default() },
+            ChapterItem { url: "/anime/2".into(), name: "2".into(), chapter_number: 2.0, ..Default::default() },
+        ],
+        2,
+    )
+    .unwrap();
+    let first = db.list_chapters(a.id).unwrap().into_iter().find(|c| c.url == "/anime/1").unwrap();
+    db.set_chapter_read(first.id, true).unwrap();
+    st.open_manga_detail(a.clone(), &db);
+    st.detail_chapters = db.list_chapters(a.id).unwrap();
+    st.cmds.clear();
+    st.queue_batch_download_unread();
+    let urls: Vec<String> = episode_cmds(&st).into_iter().map(|c| c.1).collect();
+    assert_eq!(urls, vec!["/anime/2".to_string()]);
+    assert_eq!(st.active_toast(), Some("Downloading 1 unwatched episode..."));
+}
+
+#[test]
+fn episode_progress_text() {
+    assert_eq!(AppState::episode_download_text(120 * 1024, 350 * 1024), ("34%".to_string(), "Downloading · 120 of 350 MB".to_string()));
+    assert_eq!(AppState::episode_download_text(5 * 1024, 0), ("...".to_string(), "Downloading · 5 MB".to_string()));
+    assert_eq!(AppState::episode_download_text(0, 0), ("...".to_string(), "Downloading".to_string()));
 }
 
 fn update_flags(st: &AppState) -> Vec<bool> {

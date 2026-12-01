@@ -5,6 +5,9 @@
 use crate::model::{ChapterItem, MangaItem};
 use crate::ui::Screen;
 
+/// Token prefix of a downloaded episode's video: it plays as is, with no resolving.
+pub const LOCAL_TOKEN: &str = "local|";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Track {
     pub url: String,

@@ -196,6 +196,19 @@ pub enum AppCmd {
     DeleteDownloadedChapter {
         downloaded_path: String,
     },
+    /// Save one episode's video (and its subtitles) for offline viewing.
+    DownloadEpisode {
+        source_id: i64,
+        manga_id: i64,
+        chapter_id: i64,
+        episode_url: String,
+        episode_name: String,
+        quality: String,
+    },
+    /// Read a downloaded episode's description and answer like `FetchVideos`.
+    LoadDownloadedEpisode {
+        path: String,
+    },
     ClearAllDownloads,
     FetchPageImage {
         source_id: i64,
@@ -2331,6 +2344,7 @@ impl AppState {
     pub fn open_player(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
         let Some(ep) = episodes.get(idx) else { return };
         let url = ep.url.clone();
+        let downloaded = ep.downloaded_path.clone();
         let source_id = manga.source_id;
         let back = if self.screen == Screen::Player {
             self.player.as_ref().map(|p| p.return_to.clone()).unwrap_or(Screen::MangaDetail)
@@ -2348,7 +2362,11 @@ impl AppState {
             p.pip = was_pip;
         }
         self.screen = Screen::Player;
-        self.cmds.push(AppCmd::FetchVideos { source_id, episode_url: url });
+        if downloaded.is_empty() {
+            self.cmds.push(AppCmd::FetchVideos { source_id, episode_url: url });
+        } else {
+            self.cmds.push(AppCmd::LoadDownloadedEpisode { path: downloaded });
+        }
     }
 
     /// Kotlin's answer to `FetchVideos`: pick a video and resolve it.
@@ -2366,8 +2384,12 @@ impl AppState {
                 p.error = None;
                 p.loading = true;
                 p.current = Some((s, v));
-                let token = p.servers[s].videos[v].token.clone();
-                self.cmds.push(AppCmd::ResolveVideo { token });
+                let video = p.servers[s].videos[v].clone();
+                if video.token.starts_with(crate::player::LOCAL_TOKEN) {
+                    self.start_video(video);
+                } else {
+                    self.cmds.push(AppCmd::ResolveVideo { token: video.token });
+                }
             }
             None => p.error = Some("This episode has no videos".into()),
         }
@@ -2384,6 +2406,13 @@ impl AppState {
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
         let video = crate::player::parse_video(&v);
+        self.start_video(video);
+    }
+
+    /// Plays a video that has its address: a resolved one, or a downloaded file.
+    pub(crate) fn start_video(&mut self, video: crate::player::VideoOption) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.loading = false;
         if video.url.is_empty() {
             p.error = Some("The server gave no video address".into());
             return;
@@ -2513,10 +2542,6 @@ impl AppState {
             return;
         }
         let Some(m) = self.detail_manga.as_ref() else { return };
-        if m.kind == 1 {
-            self.toast("Episode downloads arrive in a later update");
-            return;
-        }
         if m.source_id == LOCAL_SOURCE_ID {
             self.toast("Local chapters are already on device");
             return;
@@ -2526,6 +2551,11 @@ impl AppState {
             return;
         }
         self.downloading_chapters.insert(ch.id, (0, 0));
+        if m.kind == 1 {
+            self.cmds.push(self.episode_download_cmd(m.source_id, m.id, ch));
+            self.toast(format!("Downloading {}...", ch.name));
+            return;
+        }
         self.cmds.push(AppCmd::DownloadChapter {
             source_id: m.source_id,
             manga_id: m.id,
@@ -2538,10 +2568,7 @@ impl AppState {
 
     pub fn queue_batch_download_unread(&mut self) {
         let Some(m) = self.detail_manga.as_ref() else { return };
-        if m.kind == 1 {
-            self.toast("Episode downloads arrive in a later update");
-            return;
-        }
+        let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
             self.toast("Local chapters are already on device");
             return;
@@ -2560,10 +2587,18 @@ impl AppState {
             .take(5)
             .collect();
         if targets.is_empty() {
-            self.toast("No unread chapters left to download");
+            self.toast(if anime { "No unwatched episodes left to download" } else { "No unread chapters left to download" });
             return;
         }
         let n = targets.len();
+        if anime {
+            for ch in &targets {
+                self.downloading_chapters.insert(ch.id, (0, 0));
+                self.cmds.push(self.episode_download_cmd(source_id, manga_id, ch));
+            }
+            self.toast(if n == 1 { "Downloading 1 unwatched episode...".to_string() } else { format!("Downloading {n} unwatched episodes...") });
+            return;
+        }
         for ch in targets {
             self.downloading_chapters.insert(ch.id, (0, 0));
             self.cmds.push(AppCmd::DownloadChapter {
@@ -2601,6 +2636,30 @@ impl AppState {
         self.toast(format!("Deleted download: {}", ch.name));
     }
 
+    fn episode_download_cmd(&self, source_id: i64, manga_id: i64, ch: &ChapterItem) -> AppCmd {
+        AppCmd::DownloadEpisode {
+            source_id,
+            manga_id,
+            chapter_id: ch.id,
+            episode_url: ch.url.clone(),
+            episode_name: ch.name.clone(),
+            quality: self.settings.player_quality.clone(),
+        }
+    }
+
+    /// An episode row's download progress, reported in KB: (button label, line under the name).
+    pub fn episode_download_text(done_kb: i32, total_kb: i32) -> (String, String) {
+        let mb = |kb: i32| (kb.max(0) as f64 / 1024.0).round() as i64;
+        if total_kb > 0 {
+            let pct = (done_kb.max(0) as f64 * 100.0 / total_kb as f64).floor().min(100.0) as i64;
+            (format!("{pct}%"), format!("Downloading · {} of {} MB", mb(done_kb), mb(total_kb)))
+        } else if done_kb > 0 {
+            ("...".into(), format!("Downloading · {} MB", mb(done_kb)))
+        } else {
+            ("...".into(), "Downloading".into())
+        }
+    }
+
     pub fn on_chapter_download_progress(&mut self, chapter_id: i64, done: i32, total: i32) {
         self.downloading_chapters.insert(chapter_id, (done, total));
     }
@@ -2628,7 +2687,8 @@ impl AppState {
                 }
             }
         }
-        self.toast("Chapter downloaded for offline reading");
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        self.toast(if anime { "Episode downloaded for offline viewing" } else { "Chapter downloaded for offline reading" });
     }
 
     pub fn on_page_list_loaded(
