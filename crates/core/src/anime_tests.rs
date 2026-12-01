@@ -391,3 +391,96 @@ fn manga_downloads_cancel_the_same_way() {
     st.on_download_button(&ch, &db, 2_500);
     assert_eq!(cancel_cmds(&st), vec![ch.id]);
 }
+
+// ---- Sharpening downloaded chapters ----
+
+fn downloaded_manga_chapter(sharpen: bool, kind: i32) -> (MangaDb, AppState, ChapterItem) {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), ..Default::default() }];
+    st.settings.download_sharpen = sharpen;
+    st.settings.npu_model_realesrgan = true;
+    let m = add_title(&db, 5, "/manga", kind);
+    st.open_manga_detail(m.clone(), &db);
+    st.detail_chapters = db.list_chapters(m.id).unwrap();
+    let ch = st.detail_chapters[0].clone();
+    st.on_download_button(&ch, &db, 1_000);
+    st.cmds.clear();
+    (db, st, ch)
+}
+
+fn sharpen_cmds(st: &AppState) -> Vec<(i64, String, bool)> {
+    st.cmds.iter().filter_map(|c| match c {
+        AppCmd::SharpenChapter { chapter_id, downloaded_path, realesrgan } => Some((*chapter_id, downloaded_path.clone(), *realesrgan)),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn a_finished_download_is_sharpened_when_the_option_is_on() {
+    let (db, mut st, ch) = downloaded_manga_chapter(true, 0);
+    st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
+    assert_eq!(sharpen_cmds(&st), vec![(ch.id, "/dl/c1".to_string(), true)]);
+    assert!(st.sharpening_chapters.contains(&ch.id));
+    assert_eq!(st.active_toast(), Some("Chapter downloaded. Sharpening its pages..."));
+}
+
+#[test]
+fn downloads_are_not_sharpened_with_the_option_off_or_for_episodes() {
+    let (db, mut st, ch) = downloaded_manga_chapter(false, 0);
+    st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
+    assert!(sharpen_cmds(&st).is_empty());
+    let (db, mut st, ep) = downloaded_manga_chapter(true, 1);
+    st.on_chapter_download_done(ep.id, "/dl/e1".into(), None, &db);
+    assert!(sharpen_cmds(&st).is_empty());
+}
+
+#[test]
+fn sharpening_reports_when_done_or_failed() {
+    let (db, mut st, ch) = downloaded_manga_chapter(true, 0);
+    st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
+    st.on_chapter_sharpened(ch.id, 22, None);
+    assert!(!st.sharpening_chapters.contains(&ch.id));
+    assert_eq!(st.active_toast(), Some("Sharpened 22 pages"));
+    st.sharpening_chapters.insert(ch.id);
+    st.on_chapter_sharpened(ch.id, 3, Some("004.png: the upscaler gave no picture".into()));
+    assert_eq!(st.active_toast(), Some("Sharpening stopped: 004.png: the upscaler gave no picture. The chapter still reads normally."));
+}
+
+#[test]
+fn a_chapter_being_sharpened_is_read_online_meanwhile() {
+    let dir = std::env::temp_dir().join(format!("sharpening-open-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (db, mut st, ch) = downloaded_manga_chapter(true, 0);
+    st.on_chapter_download_done(ch.id, dir.to_string_lossy().into_owned(), None, &db);
+    st.cmds.clear();
+    st.open_reader(st.detail_manga.clone().unwrap(), st.detail_chapters.clone(), 0);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageList { .. })));
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::LoadDownloadedPages { .. })));
+}
+
+#[test]
+fn a_sharpened_chapter_is_not_upscaled_again_while_reading() {
+    let dir = std::env::temp_dir().join(format!("sharpened-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (db, mut st, ch) = downloaded_manga_chapter(true, 0);
+    st.on_chapter_download_done(ch.id, dir.to_string_lossy().into_owned(), None, &db);
+    st.on_chapter_sharpened(ch.id, 1, None);
+    st.open_reader(st.detail_manga.clone().unwrap(), st.detail_chapters.clone(), 0);
+    assert!(!st.reader_chapter_presharpened(), "no marker yet");
+    std::fs::write(dir.join(crate::sharpen::MARKER), "2x").unwrap();
+    assert!(st.reader_chapter_presharpened());
+}
+
+#[test]
+fn reader_settings_switch_turns_download_sharpening_on_and_off() {
+    let (db, mut st) = ui_state();
+    st.screen = Screen::SettingsSub(SettingsSection::Reader);
+    let (d, hb) = (st.density, st.header_bottom());
+    let y = hb + 7.5 * 68.0 * d;
+    st.on_touch(0, 300.0, y, 10_000, &db);
+    st.on_touch(2, 300.0, y, 10_040, &db);
+    assert!(db.load_settings().download_sharpen);
+    st.on_touch(0, 300.0, y, 11_000, &db);
+    st.on_touch(2, 300.0, y, 11_040, &db);
+    assert!(!db.load_settings().download_sharpen);
+}

@@ -1961,7 +1961,9 @@ fn draw_manga_detail(
         r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, 14.0 * d, text_max_w, tc, Weight::Bold);
         let mut sub = String::new();
         let anime_row = st.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
-        if !ch.downloaded_path.is_empty() {
+        if st.sharpening_chapters.contains(&ch.id) {
+            sub.push_str("Downloaded · Sharpening...");
+        } else if !ch.downloaded_path.is_empty() {
             sub.push_str("Downloaded");
         } else if anime_row && let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
             sub.push_str(&AppState::episode_download_text(done, total).1);
@@ -2358,7 +2360,7 @@ fn draw_settings_sub(
             ("Default reading mode", st.settings.default_reader_mode.label().into(), RowKind::Value(st.settings.default_reader_mode.label().into())),
             ("Auto dual-page on unfold", "Show 2 pages side-by-side when unfolded / tablet".into(), RowKind::Toggle(st.settings.auto_dual_page)),
             ("Keep screen on", "Prevent sleep while reading".into(), RowKind::Toggle(st.settings.keep_screen_on)),
-            ("AI Upscaler (4x)", "Sharpens pages 4x on the graphics chip (online & downloaded)".into(), RowKind::Toggle(st.settings.npu_upscale)),
+            ("AI Upscaler (4x)", "Sharpens pages 4x while you read (online & downloaded)".into(), RowKind::Toggle(st.settings.npu_upscale)),
             (
                 "Upscaler model",
                 if st.settings.npu_model_realesrgan {
@@ -2383,6 +2385,11 @@ fn draw_settings_sub(
                 "Detect webtoons automatically",
                 "Manhwa and long-strip comics open in webtoon mode, unless you picked a mode for them".into(),
                 RowKind::Toggle(st.settings.auto_webtoon),
+            ),
+            (
+                "Sharpen downloaded chapters",
+                "Sharpens each page once after it downloads and saves it at 2x (uses more space)".into(),
+                RowKind::Toggle(st.settings.download_sharpen),
             ),
         ],
         SettingsSection::Player => vec![

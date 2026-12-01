@@ -8,6 +8,7 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
 - **On-Device AI Upscaler (`manga-app/src/upscale.rs`)**:
   - Executes quantized `Real-ESRGAN-General-x4v3` and `XLSR` (`w8a8`, `128x128 -> 512x512` overlapping tiles) directly in Rust via the `LiteRT 1.4.2` C API (`libtensorflowlite_jni.so`).
   - Runs on the graphics chip by default through Google's open-source LiteRT GPU delegate (`libtensorflowlite_gpu_jni.so`), with the LiteRT XNNPACK CPU as a last resort.
+  - Optional: **Sharpen downloaded chapters** sharpens each page once after it downloads and saves it at 2x as JPEG, so reading it later needs no upscaling (pages already 2600 px or larger are kept as they are).
   - Optional: on supported Snapdragon chips (Hexagon `V68`–`V81`), Settings → Reader can download Qualcomm's QNN runtime and LiteRT delegate (2.51.0) from Maven Central (`NpuRuntime.kt`) to run on the faster AI chip. These Qualcomm files are not open source and are never packed into the APK.
 - **Anime (Aniyomi extensions)**:
   - Installs and runs Aniyomi anime extension APKs alongside manga extensions; the library has separate **Manga** and **Anime** tabs, and library updates and their notifications count episodes.

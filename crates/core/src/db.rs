@@ -873,6 +873,7 @@ impl MangaDb {
                         "player_anime4k" => s.player_anime4k = row.1 == "1",
                         "npu_upscale" => s.npu_upscale = row.1 == "1",
                         "npu_model_realesrgan" => s.npu_model_realesrgan = row.1 == "1",
+                        "download_sharpen" => s.download_sharpen = row.1 == "1",
                         _ => {}
                     }
                 }
@@ -909,6 +910,7 @@ impl MangaDb {
             ("player_anime4k", if s.player_anime4k { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
+            ("download_sharpen", if s.download_sharpen { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

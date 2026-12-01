@@ -168,6 +168,11 @@ enum Msg {
         h: u32,
         rgba: Vec<u8>,
     },
+    ChapterSharpened {
+        chapter_id: i64,
+        pages: usize,
+        error: Option<String>,
+    },
     Toast(String),
 }
 
@@ -243,6 +248,12 @@ enum UpscaleJob {
         use_realesrgan: bool,
     },
     Reload,
+    /// A whole downloaded chapter, sharpened in place (queued behind pages being read).
+    Chapter {
+        chapter_id: i64,
+        dir: String,
+        realesrgan: bool,
+    },
 }
 
 static UPSCALE_QUEUE: OnceLock<Arc<(Mutex<VecDeque<UpscaleJob>>, Condvar)>> = OnceLock::new();
@@ -255,8 +266,10 @@ fn enqueue_upscale(job: UpscaleJob, priority: bool) {
             if guard.iter().any(|j| matches!(j, UpscaleJob::Page { page_key: k, .. } if k == page_key)) {
                 return;
             }
-            while guard.len() >= 24 {
-                guard.pop_back();
+            // Drop the newest page jobs past 24; never a chapter job.
+            while guard.iter().filter(|j| matches!(j, UpscaleJob::Page { .. })).count() >= 24 {
+                let Some(i) = guard.iter().rposition(|j| matches!(j, UpscaleJob::Page { .. })) else { break };
+                guard.remove(i);
             }
         }
         if priority {
@@ -297,6 +310,17 @@ fn spawn_worker() {
                     Some(UpscaleJob::Page { page_key, page_index, w, h, rgba, use_realesrgan }) => {
                         if let Some((ow, oh, up)) = upscale::upscale_page_rgba(w, h, &rgba, use_realesrgan) {
                             send(Msg::PageUpscaled { page_key, page_index, w: ow, h: oh, rgba: up });
+                        }
+                    }
+                    Some(UpscaleJob::Chapter { chapter_id, dir, realesrgan }) => {
+                        let t0 = std::time::Instant::now();
+                        let result = manga_core::sharpen::sharpen_folder(Path::new(&dir), &mut |w, h, rgba: &[u8]| {
+                            upscale::upscale_page_rgba(w, h, rgba, realesrgan)
+                        });
+                        log::info!("sharpened chapter {chapter_id}: {result:?} in {:.1}s", t0.elapsed().as_secs_f32());
+                        match result {
+                            Ok(pages) => send(Msg::ChapterSharpened { chapter_id, pages, error: None }),
+                            Err(e) => send(Msg::ChapterSharpened { chapter_id, pages: 0, error: Some(e) }),
                         }
                     }
                     None => {}
@@ -604,7 +628,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         // Records the size; may switch a long-strip manga to webtoon mode.
                         state.on_page_size(&page_key, page_index, w, h, d);
                     }
-                    if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 {
+                    if state.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !state.reader_chapter_presharpened() {
                         let prio = (page_index - cur_pg).abs() <= 2;
                         enqueue_upscale(
                             UpscaleJob::Page {
@@ -743,6 +767,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if ready {
                         enqueue_upscale(UpscaleJob::Reload, true);
                     }
+                    dirty = true;
+                }
+                Msg::ChapterSharpened { chapter_id, pages, error } => {
+                    state.on_chapter_sharpened(chapter_id, pages, error);
                     dirty = true;
                 }
                 Msg::PageUpscaled { page_key, page_index, w, h, rgba } => {
@@ -1020,6 +1048,13 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
             });
             true
         }
+        AppCmd::SharpenChapter { chapter_id, downloaded_path, realesrgan } => {
+            enqueue_upscale(
+                UpscaleJob::Chapter { chapter_id: *chapter_id, dir: downloaded_path.clone(), realesrgan: *realesrgan },
+                false,
+            );
+            true
+        }
         AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path } => {
             let sid = *source_id;
             let url = chapter_url.clone();
@@ -1219,7 +1254,7 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Long(source_id), JValue::Object(&ju)],
                 )?;
             }
-            AppCmd::LoadDownloadedPages { .. } | AppCmd::DeleteDownloadedChapter { .. } => {}
+            AppCmd::LoadDownloadedPages { .. } | AppCmd::DeleteDownloadedChapter { .. } | AppCmd::SharpenChapter { .. } => {}
             AppCmd::DownloadChapter { source_id, manga_id, chapter_id, chapter_url, chapter_name } => {
                 let ju = env.new_string(&chapter_url)?;
                 let jn = env.new_string(&chapter_name)?;

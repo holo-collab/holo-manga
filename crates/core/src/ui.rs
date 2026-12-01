@@ -230,6 +230,12 @@ pub enum AppCmd {
         url: String,
         title: String,
     },
+    /// Sharpen a downloaded chapter's pages in place (2x), then report `ChapterSharpened`.
+    SharpenChapter {
+        chapter_id: i64,
+        downloaded_path: String,
+        realesrgan: bool,
+    },
     FetchRepoIndex {
         repo_url: String,
     },
@@ -653,6 +659,8 @@ pub struct AppState {
     pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
     pub downloading_chapters: HashMap<i64, (i32, i32)>,
+    /// Downloaded chapters whose pages are being sharpened; they read online meanwhile.
+    pub sharpening_chapters: HashSet<i64>,
     /// A running download whose button was tapped once: (chapter id, time); a second tap soon after cancels it.
     pub download_cancel_armed: Option<(i64, u64)>,
     /// Manga IDs that currently have at least one downloaded chapter on disk
@@ -767,6 +775,7 @@ impl AppState {
             scrubbing: false,
             ext_view_cache: None,
             downloading_chapters: HashMap::new(),
+            sharpening_chapters: HashSet::new(),
             download_cancel_armed: None,
             downloaded_manga_ids: HashSet::new(),
             npu_status_text: "LiteRT CPU 4x".into(),
@@ -2630,6 +2639,7 @@ impl AppState {
         let source_id = manga.source_id;
         let ch_url = ch.url.clone();
         let dl_path = ch.downloaded_path.clone();
+        let from_download = self.read_from_download(ch.id, &dl_path);
         self.reader = Some(ReaderState {
             manga,
             chapters,
@@ -2659,7 +2669,7 @@ impl AppState {
         if self.settings.keep_screen_on {
             self.cmds.push(AppCmd::SetKeepScreenOn(true));
         }
-        if !dl_path.is_empty() && std::path::Path::new(&dl_path).is_dir() {
+        if from_download {
             self.cmds.push(AppCmd::LoadDownloadedPages {
                 source_id,
                 chapter_url: ch_url,
@@ -2870,7 +2880,39 @@ impl AppState {
             }
         }
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        if !anime && self.settings.download_sharpen {
+            self.sharpening_chapters.insert(chapter_id);
+            self.cmds.push(AppCmd::SharpenChapter {
+                chapter_id,
+                downloaded_path: local_dir,
+                realesrgan: self.settings.npu_model_realesrgan,
+            });
+            self.toast("Chapter downloaded. Sharpening its pages...");
+            return;
+        }
         self.toast(if anime { "Episode downloaded for offline viewing" } else { "Chapter downloaded for offline reading" });
+    }
+
+    /// A downloaded chapter finished sharpening (`pages` changed), or stopped with `error`.
+    pub fn on_chapter_sharpened(&mut self, chapter_id: i64, pages: usize, error: Option<String>) {
+        self.sharpening_chapters.remove(&chapter_id);
+        match error {
+            None => self.toast(format!("Sharpened {pages} pages")),
+            Some(e) => self.toast(format!("Sharpening stopped: {e}. The chapter still reads normally.")),
+        }
+    }
+
+    /// The open chapter's pages were sharpened when it downloaded: no need to upscale them.
+    pub fn reader_chapter_presharpened(&self) -> bool {
+        self.reader
+            .as_ref()
+            .and_then(|r| r.chapter())
+            .is_some_and(|c| !c.downloaded_path.is_empty() && crate::sharpen::is_sharpened(std::path::Path::new(&c.downloaded_path)))
+    }
+
+    /// Read a chapter from its download, unless it is missing or still being sharpened.
+    fn read_from_download(&self, chapter_id: i64, dl_path: &str) -> bool {
+        !dl_path.is_empty() && std::path::Path::new(dl_path).is_dir() && !self.sharpening_chapters.contains(&chapter_id)
     }
 
     pub fn on_page_list_loaded(
@@ -3085,7 +3127,7 @@ impl AppState {
     }
 
     pub fn reader_switch_chapter_at(&mut self, delta_idx: isize, open_at_end: bool, now_ms: i64, db: &MangaDb) {
-        let (source_id, next_url, next_name, dl_path) = {
+        let (source_id, next_url, next_name, dl_path, next_id) = {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
@@ -3107,11 +3149,11 @@ impl AppState {
             r.loading_pages = true;
             r.error = None;
             let ch = &r.chapters[r.chapter_idx];
-            (r.manga.source_id, ch.url.clone(), ch.name.clone(), ch.downloaded_path.clone())
+            (r.manga.source_id, ch.url.clone(), ch.name.clone(), ch.downloaded_path.clone(), ch.id)
         };
         self.toast(next_name);
         self.save_reader_progress(now_ms, db);
-        if !dl_path.is_empty() && std::path::Path::new(&dl_path).is_dir() {
+        if self.read_from_download(next_id, &dl_path) {
             self.cmds.push(AppCmd::LoadDownloadedPages {
                 source_id,
                 chapter_url: next_url,
@@ -4258,6 +4300,15 @@ impl AppState {
                                 self.toast("Downloading Qualcomm QNN NPU runtime...");
                                 self.cmds.push(AppCmd::InstallNpuRuntime);
                             }
+                        }
+                        7 => {
+                            self.settings.download_sharpen = !self.settings.download_sharpen;
+                            let _ = db.save_settings(&self.settings);
+                            self.toast(if self.settings.download_sharpen {
+                                "New downloads will be sharpened and saved at 2x"
+                            } else {
+                                "Downloads are saved as they are"
+                            });
                         }
                         6 => {
                             self.settings.auto_webtoon = !self.settings.auto_webtoon;

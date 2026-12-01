@@ -414,6 +414,8 @@ pub struct AppSettings {
     pub update_skip_unread: bool,
     pub npu_upscale: bool,
     pub npu_model_realesrgan: bool,
+    /// Sharpen a chapter's pages once after it downloads, saving them at 2x.
+    pub download_sharpen: bool,
     /// The Manga / Anime switch in the main screens.
     pub media_kind: MediaKind,
     /// Player: preferred quality ("" = the extension's choice / highest), e.g. "720p".
@@ -457,6 +459,7 @@ impl Default for AppSettings {
             player_anime4k: false,
             npu_upscale: false,
             npu_model_realesrgan: true,
+            download_sharpen: false,
         }
     }
 }
