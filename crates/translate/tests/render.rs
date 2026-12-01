@@ -139,3 +139,41 @@ fn a_bubble_is_wiped_and_lettered() {
         }
     }
 }
+
+#[test]
+fn two_texts_in_one_balloon_share_it() {
+    // One wide balloon holding two columns of writing side by side.
+    use holo_translate::bubble::Shape;
+    let (w, h) = (500u32, 500u32);
+    let page = RgbImage::from_pixel(w, h, Rgb([255, 255, 255]));
+    let bb = [50usize, 100, 450, 400];
+    let mut sm = Mask::new(bb[2] - bb[0], bb[3] - bb[1]);
+    for y in 0..sm.h {
+        for x in 0..sm.w {
+            let (dx, dy) = ((x as f32 - 200.0) / 200.0, (y as f32 - 150.0) / 150.0);
+            sm.set(x, y, dx * dx + dy * dy < 1.0);
+        }
+    }
+    let left = [110usize, 150, 210, 350];
+    let right = [290usize, 150, 390, 350];
+    let text = PageText {
+        boxes: vec![
+            TextBox { n: 1, kind: Kind::TextInBubble, box_: right, text: "그게".into(), bubble: Some(0) },
+            TextBox { n: 2, kind: Kind::TextInBubble, box_: left, text: "아직".into(), bubble: Some(0) },
+        ],
+        bubbles: vec![Shape { box_: bb, mask: sm }],
+        ink: Mask::new(w as usize, h as usize),
+    };
+    let font = Font::load().unwrap();
+    // Lettering only the left box must stay in the left half of the balloon,
+    // since the right half belongs to the other box.
+    let lines = BTreeMap::from([(1usize, "Right side words here".to_string()), (2usize, "Left side words here".to_string())]);
+    let both = render(&page, &text, &lines, &font);
+    let only_left = render(&page, &text, &BTreeMap::from([(2usize, "Left side words here".to_string())]), &font);
+    let dark_x = |im: &RgbImage| im.enumerate_pixels().filter(|(_, _, p)| luma(p) < 128).map(|(x, _, _)| x as usize).collect::<Vec<_>>();
+    let xs = dark_x(&only_left);
+    assert!(!xs.is_empty());
+    assert!(xs.iter().all(|&x| x < 250), "left text crossed into the right half: max x {}", xs.iter().max().unwrap());
+    let xs = dark_x(&both);
+    assert!(xs.iter().any(|&x| x > 250) && xs.iter().any(|&x| x < 250));
+}

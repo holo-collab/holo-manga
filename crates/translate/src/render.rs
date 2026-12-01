@@ -58,21 +58,19 @@ fn row_runs(shape: &Mask, y0: usize, y1: usize) -> Vec<Option<(usize, usize)>> {
                 if cur.is_none() {
                     cur = Some(x);
                 }
-            } else if let Some(s) = cur.take() {
-                if x - s > best {
+            } else if let Some(s) = cur.take()
+                && x - s > best {
                     best = x - s;
                     start = s;
                     found = Some((s, x));
                 }
-            }
         }
-        if let Some(s) = cur {
-            if shape.w - s > best {
+        if let Some(s) = cur
+            && shape.w - s > best {
                 best = shape.w - s;
                 start = s;
                 found = Some((s, shape.w));
             }
-        }
         let _ = (best, start);
         runs[y - y0] = found;
     }
@@ -209,13 +207,12 @@ pub fn fit_text_to_shape(
                 continue;
             }
             let ws: Vec<f32> = bands.iter().map(|(w, _)| *w).collect();
-            if let Some(lines) = wrap_bands(text, font, size as f32, &ws) {
-                if !lines.is_empty() && lines.len() as i64 <= n {
+            if let Some(lines) = wrap_bands(text, font, size as f32, &ws)
+                && !lines.is_empty() && lines.len() as i64 <= n {
                     let used = bands[..lines.len()].to_vec();
                     let top2 = mid_y - lines.len() as i64 * lh / 2;
                     return Some(Fitted { size: size as f32, lh, lines, top: top2, used });
                 }
-            }
         }
         size -= 1;
     }
@@ -301,7 +298,10 @@ fn wipe(px: &mut [u8], w: usize, h: usize, b: &TextBox, shape: Option<&Shape>, i
             }
         }
     }
-    let darker_than = |ground: [u8; 3]| if n == 0 { luma(ground) >= 128 } else { (sum / n) as u32 <= luma(ground) };
+    let darker_than = |ground: [u8; 3]| match sum.checked_div(n) {
+        None => luma(ground) >= 128,
+        Some(mean) => mean as u32 <= luma(ground),
+    };
     if b.kind == Kind::TextOnArt {
         let ground = median_colour(px, (ry0..ry1).flat_map(|y| (rx0..rx1).map(move |x| (x, y))).filter(|&(x, y)| !m.get(x - rx0, y - ry0)).map(|(x, y)| at(x, y)));
         if m.bits.iter().any(|v| *v) {
@@ -433,6 +433,23 @@ pub fn render(page: &RgbImage, text: &PageText, lines: &BTreeMap<usize, String>,
         let [x0, y0, x1, y1] = b.box_;
         let (area, cap) = match (shape_of(b), b.kind) {
             (Some(s), _) => {
+                // Other writing in the same balloon, lettered or left as drawn,
+                // keeps its share: each point goes to the nearest box.
+                let mates: Vec<[usize; 4]> =
+                    text.boxes.iter().filter(|o| o.n != b.n && o.bubble == b.bubble).map(|o| o.box_).collect();
+                let mut own = s.mask.clone();
+                if !mates.is_empty() {
+                    for y in 0..own.h {
+                        for x in 0..own.w {
+                            let (px_, py_) = (s.box_[0] + x, s.box_[1] + y);
+                            let d = box_dist(&b.box_, px_, py_);
+                            if own.get(x, y) && mates.iter().any(|m| box_dist(m, px_, py_) < d) {
+                                own.set(x, y, false);
+                            }
+                        }
+                    }
+                }
+                let s = &Shape { box_: s.box_, mask: own };
                 // inside the balloon, a few pixels off its outline
                 let e = mask::erode_cross(&s.mask, 3);
                 let m = if e.bits.iter().any(|v| *v) { e } else { s.mask.clone() };
