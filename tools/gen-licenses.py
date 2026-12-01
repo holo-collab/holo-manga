@@ -303,6 +303,31 @@ def on_request_entries():
     ]
 
 
+def font_entries(t):
+    text = open(os.path.join(ROOT, "crates", "translate", "assets", "OFL.txt"), encoding="utf-8").read()
+    return [entry("Comic Neue", "", "OFL-1.1", "https://github.com/crozynski/comicneue", [text],
+                  [t.add("Comic Neue — OFL", text)], "The lettering on translated pages.")]
+
+
+def translate_model_entries(t):
+    """The translation pack: open models, downloaded only when the user asks."""
+    apache, mit = t.standard("Apache-2.0"), t.standard("MIT")
+    note = ("Not part of the app. Downloaded from the Holo Manga translation pack on Hugging Face only if you "
+            "download it under Settings → Translation. Converted by this project from the release named. ")
+    return [
+        entry("comic-text-and-bubble-detector (RT-DETR v4-s)", "", "Apache-2.0",
+              "https://huggingface.co/ogkalu/comic-text-and-bubble-detector", [], [apache], note + "Finds the text on a page."),
+        entry("comic-text-mask", "", "MIT", "https://huggingface.co/TareHimself/comic-text-mask", [], [mit],
+              note + "Marks the letters to wipe."),
+        entry("PP-OCRv6 small, manga (Japanese reader)", "", "Apache-2.0",
+              "https://huggingface.co/fumetodev/PP-OCRv6_small_rec_manga", [], [apache], note + "Reads Japanese lines."),
+        entry("PP-OCRv6 small (Chinese reader)", "", "Apache-2.0",
+              "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx", [], [apache], note + "Reads Chinese lines."),
+        entry("Korean PP-OCRv5 mobile (Korean reader)", "", "Apache-2.0",
+              "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec", [], [apache], note + "Reads Korean lines."),
+    ]
+
+
 def model_entries(t):
     out = []
     for name, url, fname, note in [
@@ -395,6 +420,8 @@ def main():
         ("Android libraries", "", android_open),
         ("Code adapted from other projects", "", copied_entries(t)),
         ("Bundled models", "", model_entries(t)),
+        ("Bundled font", "", font_entries(t)),
+        ("Translation models, downloaded only if you choose", "", translate_model_entries(t)),
         ("Not open source, included in the app", "", not_open),
         ("Not open source, downloaded only if you choose", "", on_request_entries()),
     ]
