@@ -4,6 +4,7 @@
 // A window program on Windows: no console window opens beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod awake;
 mod browser;
 mod bundle;
 mod convert;
@@ -181,6 +182,36 @@ fn browser_program(parts: Option<&Path>) -> PathBuf {
 }
 
 /// Opens an address in the computer's own browser.
+/// Private manga stay out of screenshots and screen sharing, as the phone keeps them out of
+/// its screenshots. Windows can do this for a window; Linux desktops have no such request.
+fn hide_from_capture(window: &Window, on: bool) {
+    #[cfg(windows)]
+    {
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn SetWindowDisplayAffinity(hwnd: isize, affinity: u32) -> i32;
+        }
+        const WDA_NONE: u32 = 0;
+        const WDA_MONITOR: u32 = 1; // older Windows: shows black instead of leaving the window out
+        const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
+        if let Ok(h) = window.window_handle()
+            && let RawWindowHandle::Win32(w) = h.as_raw()
+        {
+            let hwnd = w.hwnd.get();
+            unsafe {
+                if !on {
+                    SetWindowDisplayAffinity(hwnd, WDA_NONE);
+                } else if SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) == 0 {
+                    SetWindowDisplayAffinity(hwnd, WDA_MONITOR);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (window, on);
+}
+
 fn open_in_browser(url: &str) {
     let r = if cfg!(windows) {
         std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn()
@@ -260,6 +291,7 @@ struct App {
     host: Host,
     translator: translator::Translator,
     sharpen: sharpen::Worker,
+    awake: awake::Awake,
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
@@ -388,6 +420,12 @@ impl App {
                     self.state.on_webview_closed();
                 }
                 AppCmd::ExitApp => self.quit = true,
+                AppCmd::SetKeepScreenOn(on) => self.awake.set(on),
+                AppCmd::SetSecureScreen(on) => {
+                    if let Some(g) = self.gfx.as_ref() {
+                        hide_from_capture(&g.window, on);
+                    }
+                }
                 AppCmd::CopyToClipboard { text, .. } => self.copy(&text),
                 AppCmd::ShowSelectableText { body, .. } => self.copy(&body),
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
@@ -1020,6 +1058,7 @@ fn main() {
         host,
         translator,
         sharpen,
+        awake: awake::Awake::new(),
         state,
         db,
         gfx: None,

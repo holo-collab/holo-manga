@@ -668,6 +668,14 @@ impl Host {
                 };
                 s.send(Msg::Videos { json, err });
             }),
+            AppCmd::ClearCoverCache => self.lists.run(move || {
+                // The covers come back from their sources as the library is shown again.
+                if let Ok(files) = std::fs::read_dir(s.data.join("covers")) {
+                    for f in files.flatten() {
+                        let _ = std::fs::remove_file(f.path());
+                    }
+                }
+            }),
             AppCmd::CancelDownload { chapter_id } => {
                 s.cancelled.lock().unwrap().insert(chapter_id);
                 // An episode downloads inside the helper: tell it too, if it's running.
@@ -990,6 +998,22 @@ mod tests {
         assert_eq!(kept.len(), 1);
         let small = image::load_from_memory(&std::fs::read(&kept[0]).unwrap()).unwrap();
         assert_eq!((small.width(), small.height()), (COVER_PX, COVER_PX), "only the small square is kept");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clearing_the_cover_cache_empties_the_covers_folder() {
+        let dir = data("clearcov");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::FetchCoverImage { source_id: 9, cover_key: "k".into(), url: "https://c/1.png".into() });
+        let _ = next(&rx);
+        assert_eq!(std::fs::read_dir(dir.join("covers")).unwrap().count(), 1);
+        assert!(host.handle(AppCmd::ClearCoverCache).is_none(), "handled here");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while dir.join("covers").exists() && std::fs::read_dir(dir.join("covers")).unwrap().count() > 0 {
+            assert!(Instant::now() < deadline, "the covers are still there");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
