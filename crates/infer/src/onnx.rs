@@ -9,6 +9,8 @@ pub struct Tensor {
     pub dims: Vec<i64>,
     /// Floats, or whole numbers stored as floats (shapes, scales and indices are small).
     pub data: Vec<f32>,
+    /// Stored as whole numbers (or yes/no) in the file.
+    pub int: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,7 +199,7 @@ fn parse_tensor(bytes: &[u8]) -> Result<(String, Tensor), String> {
     if want as usize != data.len() {
         return Err(format!("{name}: holds {} numbers for shape {dims:?}", data.len()));
     }
-    Ok((name, Tensor { dims, data }))
+    Ok((name, Tensor { dims, data, int: kind != 1 }))
 }
 
 enum Val<'a> {

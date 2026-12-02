@@ -1,14 +1,18 @@
-//! Runs small ONNX image models on the graphics card, any brand, through wgpu.
+//! Runs ONNX models on the graphics card, any brand, through wgpu.
 //!
-//! A model is read once ([`Model::load`]): its weights go to the card and its steps become a
-//! list of card programs. Each picture size gets a plan the first time it is seen: the size
-//! of every value in between, and which card memory holds it (memory is reused as soon as a
-//! value has been read for the last time). Running a plan is one batch of card work.
+//! A model is read once ([`Model::load`]): its convolution weights go to the card packed for
+//! the card's programs, and each convolution takes along the activation that only it feeds.
+//! Each set of input sizes gets a plan the first time it is seen ([`plan`]): the size of every
+//! value in between, small shape arithmetic worked out on the processor, the card programs in
+//! order, and which card memory holds each value (memory is reused as soon as a value has been
+//! read for the last time). Running a plan is one batch of card work.
 
 pub mod onnx;
+mod plan;
 
-use onnx::{Attr, Graph, Node, Tensor};
+use onnx::{Attr, Node, Tensor};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use wgpu::util::DeviceExt;
 
 /// The graphics card the models run on.
@@ -56,6 +60,8 @@ enum Act {
     Relu,
     PRelu,
     Clip(f32, f32),
+    Sigmoid,
+    HardSigmoid(f32, f32),
 }
 
 impl Act {
@@ -65,104 +71,116 @@ impl Act {
             Act::Relu => (1, 0.0, 0.0),
             Act::PRelu => (2, 0.0, 0.0),
             Act::Clip(lo, hi) => (3, lo, hi),
+            Act::Sigmoid => (4, 0.0, 0.0),
+            Act::HardSigmoid(a, b) => (5, a, b),
         }
     }
 }
 
-/// One step, independent of the picture size. Values are numbered.
-enum Op {
-    Conv { x: usize, y: usize, w: wgpu::Buffer, b: wgpu::Buffer, slope: Option<wgpu::Buffer>, cin: usize, cout: usize, k: [usize; 2], pads: [usize; 4], group: usize, act: Act },
-    Act { x: usize, y: usize, act: Act, slope: Option<wgpu::Buffer> },
-    DepthToSpace { x: usize, y: usize, b: usize, dcr: bool },
-    Resize { x: usize, y: usize, s: usize },
-    Add { a: usize, b: usize, y: usize },
-    Concat { xs: Vec<usize>, y: usize },
+/// A number tensor known on the processor: a stored weight, or shape arithmetic.
+#[derive(Clone, Debug)]
+struct Host {
+    dims: Vec<usize>,
+    data: Vec<f32>,
+    int: bool,
 }
 
-/// A size-specific plan: card memory for each value and the prepared programs.
-struct Plan {
-    shapes: Vec<[usize; 3]>,
-    steps: Vec<Step>,
-    slots: Vec<usize>,
-    buffers: Vec<wgpu::Buffer>,
-    staging: wgpu::Buffer,
-    /// For pictures in and out as 8-bit RGBA: where they're put and taken from.
-    rgba: Option<(wgpu::Buffer, wgpu::Buffer)>,
-}
-
+/// One step of the model, with its values numbered.
 struct Step {
-    pipeline: usize,
-    bind: wgpu::BindGroup,
-    groups: [u32; 3],
+    node: Node,
+    ins: Vec<Option<usize>>,
+    outs: Vec<usize>,
 }
+
+/// A convolution's weights, packed for the card when the model is read.
+struct ConvPrep {
+    w: wgpu::Buffer,
+    b: wgpu::Buffer,
+    slope: Option<wgpu::Buffer>,
+    act: Act,
+    /// Where the answer goes: the convolution's own output, or its activation's.
+    out: usize,
+    cin_g: usize,
+    cout: usize,
+    k: [usize; 2],
+    group: usize,
+    /// Weights four output channels to a vec4 (else one at a time, in the file's order).
+    vec4: bool,
+}
+
+/// The card programs: one module per file.
+const CONV: usize = 0;
+const TILED: usize = 1;
+const OPS: usize = 2;
+const RGBA_IN: usize = 3;
+const RGBA_OUT: usize = 4;
+
+type Key = (Vec<Vec<usize>>, bool);
+
+/// Numbers with their shape.
+pub type Tensors = Vec<(Vec<f32>, Vec<usize>)>;
 
 pub struct Model {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    ops: Vec<Op>,
+    steps: Vec<Step>,
     names: Vec<String>,
-    input: usize,
-    output: usize,
-    pipelines: Vec<wgpu::ComputePipeline>,
-    /// The fast convolution was built (not on DirectX 12, whose old shader compiler takes
+    consts: Vec<Option<Arc<Host>>>,
+    inputs: Vec<usize>,
+    outputs: Vec<usize>,
+    convs: HashMap<usize, ConvPrep>,
+    /// The fast convolution is used (not on DirectX 12, whose old shader compiler takes
     /// over half a minute on it).
     fast_conv: bool,
     dummy: wgpu::Buffer,
-    plans: HashMap<([usize; 3], bool), Plan>,
+    modules: Vec<wgpu::ShaderModule>,
+    pipes: Mutex<HashMap<String, wgpu::ComputePipeline>>,
+    /// Stored weights sent to the card the first time a plan needs them.
+    stored: Mutex<HashMap<usize, wgpu::Buffer>>,
+    plans: HashMap<Key, plan::Plan>,
 }
 
-const CONV: usize = 0;
-const D2S: usize = 1;
-const RESIZE: usize = 2;
-const ADD: usize = 3;
-const COPY: usize = 4;
-const ACT: usize = 5;
-const CONV3: usize = 6;
-const CONV1: usize = 7;
-const RGBA_IN: usize = 8;
-const RGBA_OUT: usize = 9;
-
 impl Model {
-    /// Reads a model file and sends its weights to the card.
+    /// Reads a model file and sends its convolution weights to the card.
     pub fn load(gpu: &Gpu, bytes: &[u8]) -> Result<Model, String> {
         let g = onnx::parse(bytes)?;
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
-        // A program the card's compiler refuses becomes an error here, not a crash.
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let conv = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("conv"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/conv.wgsl").into()) });
-        let fast_conv = gpu.backend != "Dx12";
-        let tiled = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("conv_tiled"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/conv_tiled.wgsl").into()) });
-        let rgba_in = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rgba_in"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rgba_in.wgsl").into()) });
-        let rgba_out = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rgba_out"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rgba_out.wgsl").into()) });
-        let misc = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("misc"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/misc.wgsl").into()) });
-        let pipe_with = |m: &wgpu::ShaderModule, entry: &str, constants: &[(&str, f64)]| {
-            let _t = Timed(entry.to_string(), std::time::Instant::now());
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                module: m,
-                entry_point: Some(entry),
-                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-                cache: None,
-            })
-        };
-        let pipe = |m: &wgpu::ShaderModule, entry: &str| pipe_with(m, entry, &[]);
-        let pipelines = vec![
-            pipe(&conv, "main"), pipe(&misc, "depth_to_space"), pipe(&misc, "resize_nearest"), pipe(&misc, "add"), pipe(&misc, "copy"), pipe(&misc, "act"),
-            // On DirectX 12 the plain program stands in for the fast one.
-            if fast_conv { pipe_with(&tiled, "main", &[("KH", 3.0), ("KW", 3.0)]) } else { pipe(&conv, "main") },
-            if fast_conv { pipe_with(&tiled, "main", &[("KH", 1.0), ("KW", 1.0)]) } else { pipe(&conv, "main") },
-            pipe(&rgba_in, "main"),
-            pipe(&rgba_out, "main"),
+        let module = |label: &str, src: &str| device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) });
+        let modules = vec![
+            module("conv", include_str!("shaders/conv.wgsl")),
+            module("conv_tiled", include_str!("shaders/conv_tiled.wgsl")),
+            module("ops", include_str!("shaders/ops.wgsl")),
+            module("rgba_in", include_str!("shaders/rgba_in.wgsl")),
+            module("rgba_out", include_str!("shaders/rgba_out.wgsl")),
         ];
-        if let Some(e) = pollster::block_on(validation.pop()).or(pollster::block_on(internal.pop())) {
-            return Err(format!("the card can't build the programs: {e}"));
+        if let Some(e) = pollster::block_on(validation.pop()) {
+            return Err(format!("the card can't read the programs: {e}"));
         }
         let dummy = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-        let mut m = Model { device, queue, ops: vec![], names: vec![], input: 0, output: 0, pipelines, fast_conv, dummy, plans: HashMap::new() };
-        m.lower(&g)?;
+        let mut m = Model {
+            device,
+            queue,
+            steps: vec![],
+            names: vec![],
+            consts: vec![],
+            inputs: vec![],
+            outputs: vec![],
+            convs: HashMap::new(),
+            fast_conv: gpu.backend != "Dx12",
+            dummy,
+            modules,
+            pipes: Mutex::new(HashMap::new()),
+            stored: Mutex::new(HashMap::new()),
+            plans: HashMap::new(),
+        };
+        m.read(g)?;
         Ok(m)
+    }
+
+    /// The model's input names, in the order [`Model::run_many`] takes them.
+    pub fn input_names(&self) -> Vec<&str> {
+        self.inputs.iter().map(|&v| self.names[v].as_str()).collect()
     }
 
     fn value(&mut self, name: &str) -> usize {
@@ -170,6 +188,7 @@ impl Model {
             Some(i) => i,
             None => {
                 self.names.push(name.to_string());
+                self.consts.push(None);
                 self.names.len() - 1
             }
         }
@@ -180,138 +199,180 @@ impl Model {
         self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(data), usage: wgpu::BufferUsages::STORAGE })
     }
 
-    /// Turns the model's steps into card steps, joining each convolution with the
-    /// activation that only it feeds.
-    fn lower(&mut self, g: &Graph) -> Result<(), String> {
-        let [input] = g.inputs.as_slice() else { return Err(format!("models with {} inputs aren't supported", g.inputs.len())) };
-        let [output] = g.outputs.as_slice() else { return Err(format!("models with {} outputs aren't supported", g.outputs.len())) };
-        let mut consts: HashMap<String, Tensor> = g.weights.clone();
-        for n in g.nodes.iter().filter(|n| n.op == "Constant") {
-            if let Some(Attr::Tensor(t)) = n.attrs.get("value") {
-                consts.insert(n.outputs[0].clone(), t.clone());
-            } else if let Some(v) = n.float("value_float") {
-                consts.insert(n.outputs[0].clone(), Tensor { dims: vec![], data: vec![v] });
+    /// Numbers the values, keeps the stored ones on the processor, and prepares the
+    /// convolutions (each joined with the activation that only it feeds).
+    fn read(&mut self, g: onnx::Graph) -> Result<(), String> {
+        let mut consts: HashMap<String, Tensor> = g.weights;
+        let mut nodes = vec![];
+        for n in g.nodes {
+            if n.op == "Constant" {
+                let t = match (n.attrs.get("value"), n.attrs.get("value_float"), n.attrs.get("value_int"), n.attrs.get("value_floats"), n.attrs.get("value_ints")) {
+                    (Some(Attr::Tensor(t)), ..) => t.clone(),
+                    (_, Some(Attr::Float(v)), ..) => Tensor { dims: vec![], data: vec![*v], int: false },
+                    (_, _, Some(Attr::Int(v)), ..) => Tensor { dims: vec![], data: vec![*v as f32], int: true },
+                    (_, _, _, Some(Attr::Floats(v)), _) => Tensor { dims: vec![v.len() as i64], data: v.clone(), int: false },
+                    (.., Some(Attr::Ints(v))) => Tensor { dims: vec![v.len() as i64], data: v.iter().map(|&x| x as f32).collect(), int: true },
+                    _ => return Err(format!("{}: a constant of a kind that isn't supported", n.name)),
+                };
+                consts.insert(n.outputs[0].clone(), t);
+            } else {
+                nodes.push(n);
             }
         }
-        let uses = |name: &str| g.nodes.iter().filter(|n| n.inputs.iter().any(|i| i == name)).count() + usize::from(name == output);
-        self.input = self.value(input);
-        let mut skip = vec![false; g.nodes.len()];
-        for (i, n) in g.nodes.iter().enumerate() {
-            if skip[i] || n.op == "Constant" {
+        for name in &g.inputs {
+            let v = self.value(name);
+            self.inputs.push(v);
+        }
+        for (name, t) in &consts {
+            let v = self.value(name);
+            self.consts[v] = Some(Arc::new(Host { dims: t.dims.iter().map(|&d| d as usize).collect(), data: t.data.clone(), int: t.int }));
+        }
+        let uses = |name: &str| nodes.iter().filter(|n| n.inputs.iter().any(|i| i == name)).count() + usize::from(g.outputs.iter().any(|o| o == name));
+        let mut skip = vec![false; nodes.len()];
+        let mut fused_out: HashMap<usize, String> = HashMap::new();
+        let mut preps: Vec<(usize, Act, Option<Vec<f32>>)> = vec![];
+        for (i, n) in nodes.iter().enumerate() {
+            if n.op != "Conv" || skip[i] {
                 continue;
             }
-            let get = |k: usize| -> Result<&Tensor, String> { n.inputs.get(k).and_then(|name| consts.get(name)).ok_or(format!("{}: input {k} must be stored in the model", n.name)) };
-            match n.op.as_str() {
-                "Conv" => {
-                    let w = get(1)?;
-                    let [cout, cin_g, kh, kw] = dims4(&w.dims, &n.name)?;
-                    let group = n.int("group", 1) as usize;
-                    if n.ints("strides").is_some_and(|s| s.iter().any(|&v| v != 1)) || n.ints("dilations").is_some_and(|s| s.iter().any(|&v| v != 1)) {
-                        return Err(format!("{}: only stride 1 and dilation 1 are supported", n.name));
-                    }
-                    let cout_g = cout / group;
-                    if group > 1 && cout_g % 4 != 0 {
-                        return Err(format!("{}: groups of {cout_g} outputs aren't supported", n.name));
-                    }
-                    let pads = match n.ints("pads") {
-                        Some([t, l, b, r]) => [*t as usize, *l as usize, *b as usize, *r as usize],
-                        None => [0; 4],
-                        Some(p) => return Err(format!("{}: pads {p:?}", n.name)),
-                    };
-                    let cout4 = cout.div_ceil(4);
-                    // Weights as [cout4][cin_g][kh][kw][4 outputs].
-                    let mut wt = vec![0f32; cout4 * cin_g * kh * kw * 4];
-                    for o in 0..cout {
-                        for c in 0..cin_g {
-                            for k in 0..kh * kw {
-                                wt[(((o / 4) * cin_g + c) * kh * kw + k) * 4 + o % 4] = w.data[(o * cin_g + c) * kh * kw + k];
-                            }
-                        }
-                    }
-                    let mut bias = vec![0f32; cout4 * 4];
-                    if n.inputs.len() > 2 && !n.inputs[2].is_empty() {
-                        bias[..cout].copy_from_slice(&get(2)?.data);
-                    }
-                    // The activation that only this step feeds rides along.
-                    let mut out = n.outputs[0].clone();
-                    let (mut act, mut slope) = (Act::None, None);
-                    if uses(&out) == 1
-                        && let Some((j, next)) = g.nodes.iter().enumerate().skip(i + 1).find(|(_, m)| m.inputs.first() == Some(&out))
-                        && let Some(a) = activation(next, &consts)?
-                    {
-                        act = a;
-                        if a == Act::PRelu {
-                            let s = consts.get(&next.inputs[1]).ok_or(format!("{}: slope must be stored", next.name))?;
-                            let mut padded = vec![0f32; cout4 * 4];
-                            if s.data.len() == 1 {
-                                padded[..cout].fill(s.data[0]);
-                            } else {
-                                padded[..cout].copy_from_slice(&s.data);
-                            }
-                            slope = Some(self.upload(&padded));
-                        }
-                        skip[j] = true;
-                        out = next.outputs[0].clone();
-                    }
-                    let (x, y) = (self.value(&n.inputs[0]), self.value(&out));
-                    let (w, b) = (self.upload(&wt), self.upload(&bias));
-                    self.ops.push(Op::Conv { x, y, w, b, slope, cin: cin_g * group, cout, k: [kh, kw], pads, group, act });
+            let out = &n.outputs[0];
+            let next = if uses(out) == 1
+                && let Some((j, next)) = nodes.iter().enumerate().skip(i + 1).find(|(_, m)| m.inputs.first() == Some(out))
+                && let Some(a) = activation(next, &consts)?
+            {
+                Some((j, next, a))
+            } else {
+                None
+            };
+            match next {
+                // A PRelu's slopes ride along only when they're stored.
+                Some((j, next, a)) if a != Act::PRelu || next.inputs.get(1).is_some_and(|s| consts.contains_key(s)) => {
+                    let slope = (a == Act::PRelu).then(|| consts[&next.inputs[1]].data.clone());
+                    skip[j] = true;
+                    fused_out.insert(i, next.outputs[0].clone());
+                    preps.push((i, a, slope));
                 }
-                "Relu" | "PRelu" | "Clip" => {
-                    let act = activation(n, &consts)?.ok_or(format!("{}: unsupported activation", n.name))?;
-                    let slope = if act == Act::PRelu { Some(self.upload(&get(1)?.data)) } else { None };
-                    let (x, y) = (self.value(&n.inputs[0]), self.value(&n.outputs[0]));
-                    self.ops.push(Op::Act { x, y, act, slope });
-                }
-                "DepthToSpace" => {
-                    let b = n.int("blocksize", 0) as usize;
-                    let dcr = n.text("mode").as_deref() != Some("CRD");
-                    let (x, y) = (self.value(&n.inputs[0]), self.value(&n.outputs[0]));
-                    self.ops.push(Op::DepthToSpace { x, y, b, dcr });
-                }
-                "Resize" | "Upsample" => {
-                    if n.text("mode").as_deref().unwrap_or("nearest") != "nearest" {
-                        return Err(format!("{}: only nearest-neighbour enlarging is supported", n.name));
-                    }
-                    let scales = n.inputs.get(if n.op == "Upsample" { 1 } else { 2 }).and_then(|s| consts.get(s)).ok_or(format!("{}: scales must be stored", n.name))?;
-                    let s = match scales.data.as_slice() {
-                        [1.0, 1.0, a, b] if a == b && a.fract() == 0.0 && *a >= 1.0 => *a as usize,
-                        d => return Err(format!("{}: scales {d:?} aren't supported", n.name)),
-                    };
-                    let (x, y) = (self.value(&n.inputs[0]), self.value(&n.outputs[0]));
-                    self.ops.push(Op::Resize { x, y, s });
-                }
-                "Add" => {
-                    let (a, b, y) = (self.value(&n.inputs[0]), self.value(&n.inputs[1]), self.value(&n.outputs[0]));
-                    self.ops.push(Op::Add { a, b, y });
-                }
-                "Concat" => {
-                    if n.int("axis", 0) != 1 {
-                        return Err(format!("{}: joining along axis {} isn't supported", n.name, n.int("axis", 0)));
-                    }
-                    let xs = n.inputs.iter().map(|i| self.value(i)).collect();
-                    let y = self.value(&n.outputs[0]);
-                    self.ops.push(Op::Concat { xs, y });
-                }
-                "Identity" => {
-                    let (x, y) = (self.value(&n.inputs[0]), self.value(&n.outputs[0]));
-                    self.ops.push(Op::Act { x, y, act: Act::None, slope: None });
-                }
-                other => return Err(format!("{}: the step {other} isn't supported yet", n.name)),
+                _ => preps.push((i, Act::None, None)),
             }
         }
-        self.output = self.value(output);
+        for (k, n) in nodes.iter().enumerate() {
+            if skip[k] {
+                continue;
+            }
+            let ins = n.inputs.iter().map(|s| if s.is_empty() { None } else { Some(self.value(s)) }).collect();
+            let outs = match fused_out.get(&k) {
+                Some(o) => vec![self.value(o)],
+                None => n.outputs.iter().enumerate().map(|(j, s)| if s.is_empty() { self.value(&format!("{}#unused{j}", n.name)) } else { self.value(s) }).collect(),
+            };
+            if let Some((_, act, slope)) = preps.iter().find(|p| p.0 == k) {
+                let prep = self.prepare_conv(n, &consts, *act, slope.as_deref(), outs[0])?;
+                let at = self.steps.len();
+                self.convs.insert(at, prep);
+            }
+            self.steps.push(Step { node: n.clone(), ins, outs });
+        }
+        for name in &g.outputs {
+            let v = self.value(name);
+            self.outputs.push(v);
+        }
         Ok(())
     }
 
-    /// Runs the model on one picture given as channels x height x width numbers.
-    pub fn run(&mut self, input: &[f32], shape: [usize; 3]) -> Result<(Vec<f32>, [usize; 3]), String> {
-        if input.len() != shape.iter().product::<usize>() {
-            return Err(format!("{} numbers for shape {shape:?}", input.len()));
+    fn prepare_conv(&self, n: &Node, consts: &HashMap<String, Tensor>, act: Act, slope: Option<&[f32]>, out: usize) -> Result<ConvPrep, String> {
+        let w = n.inputs.get(1).and_then(|s| consts.get(s)).ok_or(format!("{}: the filter weights must be stored in the model", n.name))?;
+        let [cout, cin_g, kh, kw] = match w.dims.as_slice() {
+            [a, b, c, d] => [*a as usize, *b as usize, *c as usize, *d as usize],
+            d => return Err(format!("{}: filter weights of shape {d:?} (only pictures are supported)", n.name)),
+        };
+        let group = n.int("group", 1) as usize;
+        let cout_g = cout / group;
+        let vec4 = group == 1 || cout_g.is_multiple_of(4);
+        let cout4 = cout.div_ceil(4);
+        let wt = if vec4 {
+            // [cout4][cin_g][kh][kw][4 outputs].
+            let mut wt = vec![0f32; cout4 * cin_g * kh * kw * 4];
+            for o in 0..cout {
+                for c in 0..cin_g {
+                    for k in 0..kh * kw {
+                        wt[(((o / 4) * cin_g + c) * kh * kw + k) * 4 + o % 4] = w.data[(o * cin_g + c) * kh * kw + k];
+                    }
+                }
+            }
+            wt
+        } else {
+            let mut wt = w.data.clone();
+            wt.resize(wt.len().div_ceil(4) * 4, 0.0);
+            wt
+        };
+        let mut bias = vec![0f32; cout4 * 4];
+        if let Some(b) = n.inputs.get(2).filter(|s| !s.is_empty()) {
+            bias[..cout].copy_from_slice(&consts.get(b).ok_or(format!("{}: the bias must be stored in the model", n.name))?.data);
         }
-        let bytes = self.go((shape, false), bytemuck::cast_slice(input))?;
-        let out = bytemuck::cast_slice::<u8, f32>(&bytes).to_vec();
-        Ok((out, self.plans[&(shape, false)].shapes[self.output]))
+        let slope = slope.map(|s| {
+            let mut padded = vec![0f32; cout4 * 4];
+            if s.len() == 1 {
+                padded[..cout].fill(s[0]);
+            } else {
+                padded[..cout].copy_from_slice(&s[..cout]);
+            }
+            self.upload(&padded)
+        });
+        Ok(ConvPrep { w: self.upload(&wt), b: self.upload(&bias), slope, act, out, cin_g, cout, k: [kh, kw], group, vec4 })
+    }
+
+    /// A card program, built the first time it's needed.
+    fn pipe(&self, module: usize, entry: &str, constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+        let key = format!("{module}/{entry}/{constants:?}");
+        let mut pipes = self.pipes.lock().unwrap();
+        if let Some(p) = pipes.get(&key) {
+            return p.clone();
+        }
+        let started = std::time::Instant::now();
+        let p = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: None,
+            module: &self.modules[module],
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+            cache: None,
+        });
+        if std::env::var_os("HOLO_INFER_TIMING").is_some() {
+            eprintln!("built {key} in {:.0} ms", started.elapsed().as_secs_f64() * 1e3);
+        }
+        pipes.insert(key, p.clone());
+        p
+    }
+
+    /// Runs a picture model (one input, one output, both pictures) on one picture given as
+    /// channels x height x width numbers.
+    pub fn run(&mut self, input: &[f32], shape: [usize; 3]) -> Result<(Vec<f32>, [usize; 3]), String> {
+        let [c, h, w] = shape;
+        let mut out = self.run_many(&[(input, &[1, c, h, w])])?;
+        match (out.pop(), out.is_empty()) {
+            (Some((data, s)), true) => match s.as_slice() {
+                [1, c, h, w] => Ok((data, [*c, *h, *w])),
+                s => Err(format!("the answer has shape {s:?}, not one picture")),
+            },
+            _ => Err("the model doesn't give one answer".into()),
+        }
+    }
+
+    /// Runs the model on its inputs (numbers and their shape, in the order of
+    /// [`Model::input_names`]); gives each output's numbers and shape.
+    pub fn run_many(&mut self, inputs: &[(&[f32], &[usize])]) -> Result<Tensors, String> {
+        if inputs.len() != self.inputs.len() {
+            return Err(format!("the model takes {} inputs, not {}", self.inputs.len(), inputs.len()));
+        }
+        for (data, shape) in inputs {
+            if data.len() != shape.iter().product::<usize>() {
+                return Err(format!("{} numbers for shape {shape:?}", data.len()));
+            }
+        }
+        let key = (inputs.iter().map(|(_, s)| s.to_vec()).collect(), false);
+        let bytes: Vec<&[u8]> = inputs.iter().map(|(d, _)| bytemuck::cast_slice::<f32, u8>(d)).collect();
+        let outs = self.go(&key, &bytes)?;
+        let plan = &self.plans[&key];
+        Ok(outs.into_iter().zip(&plan.outputs).map(|(b, o)| (bytemuck::cast_slice::<u8, f32>(&b).to_vec(), o.shape.clone())).collect())
     }
 
     /// Runs a model that takes and gives three-channel pictures on 8-bit RGBA pixels; the
@@ -320,44 +381,45 @@ impl Model {
         if rgba.len() != w * h * 4 {
             return Err(format!("{} bytes for {w}x{h}", rgba.len()));
         }
-        let key = ([3, h, w], true);
-        let out = self.go(key, rgba)?;
-        let [_, oh, ow] = self.plans[&key].shapes[self.output];
-        Ok((out, ow, oh))
+        let key = (vec![vec![1, 3, h, w]], true);
+        let mut out = self.go(&key, &[rgba])?;
+        let [_, _, oh, ow] = self.plans[&key].outputs[0].shape[..] else { return Err("the answer isn't a picture".into()) };
+        Ok((out.remove(0), ow, oh))
     }
 
-    /// Plans if needed, puts `input` in, runs, and reads the answer's bytes back.
-    fn go(&mut self, key: ([usize; 3], bool), input: &[u8]) -> Result<Vec<u8>, String> {
-        if !self.plans.contains_key(&key) {
-            // Each plan holds card memory; pages come in a few sizes, so two are kept.
+    /// Plans if needed, puts the inputs in, runs, and reads each answer's bytes back.
+    fn go(&mut self, key: &Key, inputs: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+        if !self.plans.contains_key(key) {
+            // Each plan holds card memory; inputs come in a few sizes, so two are kept.
             if self.plans.len() >= 2 {
                 self.plans.clear();
             }
+            let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
             let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let plan = self.plan(key.0, key.1);
-            if let Some(e) = pollster::block_on(validation.pop()).or(pollster::block_on(memory.pop())) {
-                return Err(format!("the card couldn't prepare a {:?} picture: {e}", key.0));
+            let plan = plan::plan(self, &key.0, key.1);
+            let e = pollster::block_on(validation.pop()).or(pollster::block_on(memory.pop())).or(pollster::block_on(internal.pop()));
+            if let Some(e) = e {
+                return Err(format!("the card couldn't prepare inputs of size {:?}: {e}", key.0));
             }
-            self.plans.insert(key, plan?);
+            self.plans.insert(key.clone(), plan?);
         }
-        let plan = &self.plans[&key];
-        let (into, from) = match &plan.rgba {
-            Some((i, o)) => (i, o),
-            None => (&plan.buffers[plan.slots[self.input]], &plan.buffers[plan.slots[self.output]]),
-        };
-        self.queue.write_buffer(into, 0, input);
+        let plan = &self.plans[key];
+        for (buf, data) in plan.inputs.iter().zip(inputs) {
+            self.queue.write_buffer(buf, 0, data);
+        }
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             for s in &plan.steps {
-                pass.set_pipeline(&self.pipelines[s.pipeline]);
+                pass.set_pipeline(&s.pipe);
                 pass.set_bind_group(0, &s.bind, &[]);
                 pass.dispatch_workgroups(s.groups[0], s.groups[1], s.groups[2]);
             }
         }
-        let bytes = plan.staging.size();
-        enc.copy_buffer_to_buffer(from, 0, &plan.staging, 0, bytes);
+        for o in &plan.outputs {
+            enc.copy_buffer_to_buffer(&o.from, 0, &plan.staging, o.at, o.bytes);
+        }
         self.queue.submit([enc.finish()]);
         let slice = plan.staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -367,7 +429,7 @@ impl Model {
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the graphics card stopped: {e}"))?;
         rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("couldn't read the answer back: {e}"))?;
         let view = slice.get_mapped_range().map_err(|e| format!("couldn't read the answer back: {e:?}"))?;
-        let out = view.to_vec();
+        let out = plan.outputs.iter().map(|o| view[o.at as usize..(o.at + o.bytes) as usize].to_vec()).collect();
         drop(view);
         plan.staging.unmap();
         Ok(out)
@@ -377,239 +439,6 @@ impl Model {
     pub fn trim(&mut self) {
         self.plans.clear();
     }
-
-    fn plan(&self, shape: [usize; 3], rgba: bool) -> Result<Plan, String> {
-        let n = self.names.len();
-        let mut shapes = vec![[0usize; 3]; n];
-        shapes[self.input] = shape;
-        let inputs_of = |op: &Op| -> Vec<usize> {
-            match op {
-                Op::Conv { x, .. } | Op::Act { x, .. } | Op::DepthToSpace { x, .. } | Op::Resize { x, .. } => vec![*x],
-                Op::Add { a, b, .. } => vec![*a, *b],
-                Op::Concat { xs, .. } => xs.clone(),
-            }
-        };
-        let output_of = |op: &Op| match op {
-            Op::Conv { y, .. } | Op::Act { y, .. } | Op::DepthToSpace { y, .. } | Op::Resize { y, .. } | Op::Add { y, .. } | Op::Concat { y, .. } => *y,
-        };
-        // Sizes.
-        for op in &self.ops {
-            let s = |v: usize| shapes[v];
-            let out = match op {
-                Op::Conv { x, cin, cout, k, pads, .. } => {
-                    let [c, h, w] = s(*x);
-                    if c != *cin {
-                        return Err(format!("a step expects {cin} channels and gets {c}"));
-                    }
-                    let oh = (h + pads[0] + pads[2]).checked_sub(k[0] - 1).ok_or("the picture is smaller than a filter")?;
-                    let ow = (w + pads[1] + pads[3]).checked_sub(k[1] - 1).ok_or("the picture is smaller than a filter")?;
-                    [*cout, oh, ow]
-                }
-                Op::Act { x, .. } => s(*x),
-                Op::DepthToSpace { x, b, .. } => {
-                    let [c, h, w] = s(*x);
-                    if c % (b * b) != 0 {
-                        return Err(format!("{c} channels don't split into {b}x{b} blocks"));
-                    }
-                    [c / (b * b), h * b, w * b]
-                }
-                Op::Resize { x, s: k, .. } => {
-                    let [c, h, w] = s(*x);
-                    [c, h * k, w * k]
-                }
-                Op::Add { a, b, .. } => {
-                    if s(*a) != s(*b) {
-                        return Err(format!("adding {:?} to {:?}", s(*a), s(*b)));
-                    }
-                    s(*a)
-                }
-                Op::Concat { xs, .. } => {
-                    let [_, h, w] = s(xs[0]);
-                    if xs.iter().any(|&v| s(v)[1..] != [h, w]) {
-                        return Err("joining pictures of different sizes".into());
-                    }
-                    [xs.iter().map(|&v| s(v)[0]).sum(), h, w]
-                }
-            };
-            shapes[output_of(op)] = out;
-        }
-        // Memory: each value gets a slot; a slot is free again after its value's last read.
-        let mut last = vec![0usize; n];
-        for (i, op) in self.ops.iter().enumerate() {
-            for v in inputs_of(op) {
-                last[v] = i;
-            }
-        }
-        last[self.output] = usize::MAX;
-        last[self.input] = last[self.input].max(0);
-        let mut slots = vec![usize::MAX; n];
-        let mut sizes: Vec<usize> = vec![];
-        let mut free: Vec<usize> = vec![];
-        let take = |bytes: usize, free: &mut Vec<usize>, sizes: &mut Vec<usize>| -> usize {
-            // The smallest free slot that's big enough, else a new one.
-            if let Some(k) = free.iter().enumerate().filter(|(_, s)| sizes[**s] >= bytes).min_by_key(|(_, s)| sizes[**s]).map(|(k, _)| k) {
-                return free.swap_remove(k);
-            }
-            sizes.push(bytes);
-            sizes.len() - 1
-        };
-        let bytes = |v: usize| shapes[v].iter().product::<usize>().max(1) * 4;
-        slots[self.input] = take(bytes(self.input), &mut free, &mut sizes);
-        for (i, op) in self.ops.iter().enumerate() {
-            let y = output_of(op);
-            slots[y] = take(bytes(y), &mut free, &mut sizes);
-            for v in inputs_of(op) {
-                if last[v] == i && slots[v] != usize::MAX && !free.contains(&slots[v]) {
-                    free.push(slots[v]);
-                }
-            }
-        }
-        let buffers: Vec<wgpu::Buffer> = sizes
-            .iter()
-            .map(|&s| {
-                self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: None,
-                    size: s as u64,
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-                    mapped_at_creation: false,
-                })
-            })
-            .collect();
-        let [oc, oh, ow] = shapes[self.output];
-        if rgba && (shape[0] != 3 || oc != 3) {
-            return Err(format!("RGBA pictures need three channels in and out, not {} and {oc}", shape[0]));
-        }
-        let storage = |size: usize| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: None,
-                size: size.max(4) as u64,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
-                mapped_at_creation: false,
-            })
-        };
-        let rgba = rgba.then(|| (storage(shape[1] * shape[2] * 4), storage(oh * ow * 4)));
-        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: if rgba.is_some() { (oh * ow * 4) as u64 } else { bytes(self.output) as u64 },
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        // Programs.
-        let buf = |v: usize| &buffers[slots[v]];
-        let mut steps = vec![];
-        if let Some((pix, _)) = &rgba {
-            let n = shape[1] * shape[2];
-            let bind = self.bind(RGBA_IN, &[n as u32, 0, 0, 0], &[(1, pix), (3, buf(self.input))]);
-            steps.push(Step { pipeline: RGBA_IN, bind, groups: spread(n) });
-        }
-        for op in &self.ops {
-            match op {
-                Op::Conv { x, y, w, b, slope, cin, cout, k, pads, group, act } => {
-                    let [_, h, wd] = shapes[*x];
-                    let [_, oh, ow] = shapes[*y];
-                    let (code, lo, hi) = act.code();
-                    let cout4 = cout.div_ceil(4);
-                    let p: [u32; 16] = [
-                        *cin as u32, *cout as u32, h as u32, wd as u32,
-                        oh as u32, ow as u32, k[0] as u32, k[1] as u32,
-                        pads[0] as u32, pads[1] as u32, (cin / group) as u32, (cout / group) as u32,
-                        code, lo.to_bits(), hi.to_bits(), cout4 as u32,
-                    ];
-                    let slope = slope.as_ref().unwrap_or(&self.dummy);
-                    // 3x3 and 1x1 filters without groups take the fast program.
-                    let tiled = match k {
-                        [3, 3] => Some(CONV3),
-                        [1, 1] => Some(CONV1),
-                        _ => None,
-                    };
-                    let (pipeline, groups) = if let Some(t) = tiled.filter(|_| *group == 1 && self.fast_conv) {
-                        (t, [ow.div_ceil(16) as u32, oh.div_ceil(32) as u32, cout4.div_ceil(4) as u32])
-                    } else {
-                        (CONV, [ow.div_ceil(8) as u32, oh.div_ceil(8) as u32, cout4 as u32])
-                    };
-                    let bind = self.bind(pipeline, &p, &[(1, buf(*x)), (2, w), (3, b), (4, slope), (5, buf(*y))]);
-                    steps.push(Step { pipeline, bind, groups });
-                }
-                Op::Act { x, y, act, slope } => {
-                    let [c, h, w] = shapes[*y];
-                    let (code, lo, hi) = act.code();
-                    let p = misc_params(c * h * w, [c, h, w], 0, 0, code, 0, lo, hi);
-                    let bind = self.bind(ACT, &p, &[(1, buf(*x)), (3, buf(*y)), (4, slope.as_ref().unwrap_or(&self.dummy))]);
-                    steps.push(Step { pipeline: ACT, bind, groups: spread(c * h * w) });
-                }
-                Op::DepthToSpace { x, y, b, dcr } => {
-                    let [c, h, w] = shapes[*y];
-                    let p = misc_params(c * h * w, [c, h, w], *b, 0, 0, u32::from(*dcr), 0.0, 0.0);
-                    let bind = self.bind(D2S, &p, &[(1, buf(*x)), (3, buf(*y))]);
-                    steps.push(Step { pipeline: D2S, bind, groups: spread(c * h * w) });
-                }
-                Op::Resize { x, y, s } => {
-                    let [c, h, w] = shapes[*y];
-                    let p = misc_params(c * h * w, [c, h, w], *s, 0, 0, 0, 0.0, 0.0);
-                    let bind = self.bind(RESIZE, &p, &[(1, buf(*x)), (3, buf(*y))]);
-                    steps.push(Step { pipeline: RESIZE, bind, groups: spread(c * h * w) });
-                }
-                Op::Add { a, b, y } => {
-                    let [c, h, w] = shapes[*y];
-                    let p = misc_params(c * h * w, [c, h, w], 0, 0, 0, 0, 0.0, 0.0);
-                    let bind = self.bind(ADD, &p, &[(1, buf(*a)), (2, buf(*b)), (3, buf(*y))]);
-                    steps.push(Step { pipeline: ADD, bind, groups: spread(c * h * w) });
-                }
-                Op::Concat { xs, y } => {
-                    let mut off = 0;
-                    for &x in xs {
-                        let [c, h, w] = shapes[x];
-                        let p = misc_params(c * h * w, [c, h, w], 0, off, 0, 0, 0.0, 0.0);
-                        let bind = self.bind(COPY, &p, &[(1, buf(x)), (3, buf(*y))]);
-                        steps.push(Step { pipeline: COPY, bind, groups: spread(c * h * w) });
-                        off += c * h * w;
-                    }
-                }
-            }
-        }
-        if let Some((_, pix)) = &rgba {
-            let n = oh * ow;
-            let bind = self.bind(RGBA_OUT, &[n as u32, 0, 0, 0], &[(1, buf(self.output)), (3, pix)]);
-            steps.push(Step { pipeline: RGBA_OUT, bind, groups: spread(n) });
-        }
-        Ok(Plan { shapes, steps, slots, buffers, staging, rgba })
-    }
-
-    fn bind(&self, pipeline: usize, params: &[u32], bufs: &[(u32, &wgpu::Buffer)]) -> wgpu::BindGroup {
-        let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(params), usage: wgpu::BufferUsages::UNIFORM });
-        let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }];
-        entries.extend(bufs.iter().map(|(i, b)| wgpu::BindGroupEntry { binding: *i, resource: b.as_entire_binding() }));
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipelines[pipeline].get_bind_group_layout(0), entries: &entries })
-    }
-}
-
-/// HOLO_INFER_TIMING=1 prints how long each program takes to build.
-struct Timed(String, std::time::Instant);
-impl Drop for Timed {
-    fn drop(&mut self) {
-        if std::env::var_os("HOLO_INFER_TIMING").is_some() {
-            eprintln!("built {} in {:.0} ms", self.0, self.1.elapsed().as_secs_f64() * 1e3);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn misc_params(n: usize, [c, h, w]: [usize; 3], b: usize, off: usize, act: u32, mode: u32, lo: f32, hi: f32) -> [u32; 12] {
-    [n as u32, c as u32, h as u32, w as u32, b as u32, off as u32, act, mode, lo.to_bits(), hi.to_bits(), 0, 0]
-}
-
-/// Workgroups of 256 for n numbers, over two dimensions when there are many.
-fn spread(n: usize) -> [u32; 3] {
-    let groups = n.div_ceil(256) as u32;
-    let x = groups.min(65535);
-    [x, groups.div_ceil(x.max(1)), 1]
-}
-
-fn dims4(d: &[i64], name: &str) -> Result<[usize; 4], String> {
-    match d {
-        [a, b, c, e] => Ok([*a as usize, *b as usize, *c as usize, *e as usize]),
-        _ => Err(format!("{name}: filter weights of shape {d:?}")),
-    }
 }
 
 /// An activation step, if `n` is one this engine joins onto a convolution.
@@ -617,14 +446,19 @@ fn activation(n: &Node, consts: &HashMap<String, Tensor>) -> Result<Option<Act>,
     Ok(match n.op.as_str() {
         "Relu" => Some(Act::Relu),
         "PRelu" => Some(Act::PRelu),
+        "Sigmoid" => Some(Act::Sigmoid),
+        "HardSigmoid" => Some(Act::HardSigmoid(n.float("alpha").unwrap_or(0.2), n.float("beta").unwrap_or(0.5))),
         "Clip" => {
-            let bound = |k: usize, attr: &str, default: f32| -> Result<f32, String> {
+            let bound = |k: usize, attr: &str, default: f32| -> Result<Option<f32>, String> {
                 match n.inputs.get(k).filter(|s| !s.is_empty()) {
-                    Some(name) => consts.get(name).and_then(|t| t.data.first().copied()).ok_or(format!("{}: limits must be stored", n.name)),
-                    None => Ok(n.float(attr).unwrap_or(default)),
+                    Some(name) => Ok(consts.get(name).and_then(|t| t.data.first().copied())),
+                    None => Ok(Some(n.float(attr).unwrap_or(default))),
                 }
             };
-            Some(Act::Clip(bound(1, "min", f32::MIN)?, bound(2, "max", f32::MAX)?))
+            match (bound(1, "min", f32::MIN)?, bound(2, "max", f32::MAX)?) {
+                (Some(lo), Some(hi)) => Some(Act::Clip(lo, hi)),
+                _ => None,
+            }
         }
         _ => None,
     })
