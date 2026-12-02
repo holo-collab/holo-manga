@@ -1,0 +1,631 @@
+//! Holo Manga on Windows and Linux: the phone app's screens in a window, answered by
+//! Mihon and Aniyomi extensions through `manga-ext-host`.
+
+mod convert;
+mod host;
+mod input;
+mod memos;
+mod prompt;
+mod script;
+
+use glutin::config::{ConfigTemplateBuilder, GlConfig};
+use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version};
+use glutin::display::{GetGlDisplay, GlDisplay};
+use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
+use glutin_winit::{DisplayBuilder, GlWindow};
+use host::{Host, Msg};
+use input::{Touch, Velocity, Wheel};
+use manga_core::db::MangaDb;
+use manga_core::model::MangaItem;
+use manga_core::ui::{AppCmd, AppState};
+use manga_draw::batch::Batch;
+use manga_ext_host::helper::{Handlers, Launch};
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+use manga_ui::draw_ui;
+use prompt::Prompt;
+use script::{ScriptKey, Step};
+use std::collections::VecDeque;
+use raw_window_handle::HasWindowHandle;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, NamedKey};
+use winit::window::{Window, WindowId};
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+#[cfg(unix)]
+fn local_utc_offset_ms() -> i64 {
+    unsafe {
+        let t: libc::time_t = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&t, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64 * 1000
+    }
+}
+
+#[cfg(not(unix))]
+fn local_utc_offset_ms() -> i64 {
+    0
+}
+
+/// Where the app keeps its library, extensions and covers.
+fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("HOLO_DATA") {
+        return d.into();
+    }
+    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home).join("Holo Manga")
+    } else if cfg!(target_os = "macos") {
+        home().join("Library/Application Support/Holo Manga")
+    } else {
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("holo-manga")
+    }
+}
+
+/// How to start the extension helper: Java and the helper's jars, looked for beside the
+/// program first, then where a source checkout builds them.
+fn helper_launch(data: &Path) -> Launch {
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
+    let libs = std::env::var_os("HOLO_HELPER_DIR")
+        .map(PathBuf::from)
+        .or_else(|| Some(exe_dir.join("helper")).filter(|d| d.is_dir()))
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/ext-helper/build/dist"));
+    let java_name = if cfg!(windows) { "java.exe" } else { "java" };
+    let java = std::env::var_os("HOLO_JAVA")
+        .map(PathBuf::from)
+        .or_else(|| Some(exe_dir.join("jre/bin").join(java_name)).filter(|p| p.is_file()))
+        .or_else(|| std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin").join(java_name)).filter(|p| p.is_file()))
+        .unwrap_or_else(|| java_name.into());
+    Launch::java(&java, &libs, &data.join("helper"))
+}
+
+/// Opens an address in the computer's own browser.
+fn open_in_browser(url: &str) {
+    let r = if cfg!(windows) {
+        std::process::Command::new("cmd").args(["/c", "start", "", url]).spawn()
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg(url).spawn()
+    } else {
+        std::process::Command::new("xdg-open").arg(url).spawn()
+    };
+    if let Err(e) = r {
+        log::warn!("couldn't open {url}: {e}");
+    }
+}
+
+/// The window and its drawing. Fields go in this order on purpose: the drawing is let go
+/// before the surface, and the surface before the window, or closing crashes.
+struct Gfx {
+    renderer: Renderer,
+    pages: PagePass,
+    gl: glow::Context,
+    ctx: PossiblyCurrentContext,
+    surface: Surface<WindowSurface>,
+    window: Window,
+}
+
+impl Gfx {
+    fn new(el: &ActiveEventLoop) -> Result<Gfx, String> {
+        let attrs = Window::default_attributes().with_title("Holo Manga").with_inner_size(LogicalSize::new(1280.0, 820.0));
+        let template = ConfigTemplateBuilder::new().with_alpha_size(8);
+        let (window, config) = DisplayBuilder::new()
+            .with_window_attributes(Some(attrs))
+            .build(el, template, |configs| configs.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).unwrap())
+            .map_err(|e| format!("no graphics setup fits this window: {e}"))?;
+        let window = window.ok_or("the window wasn't made")?;
+        let raw = window.window_handle().map_err(|e| e.to_string())?.as_raw();
+        let display = config.display();
+        // The app's shaders are OpenGL ES 3.
+        let ctx_attrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 0)))).build(Some(raw));
+        let not_current = unsafe { display.create_context(&config, &ctx_attrs) }.map_err(|e| format!("OpenGL ES 3 isn't available: {e}"))?;
+        let surf_attrs = window.build_surface_attributes(Default::default()).map_err(|e| e.to_string())?;
+        let surface = unsafe { display.create_window_surface(&config, &surf_attrs) }.map_err(|e| e.to_string())?;
+        let ctx = not_current.make_current(&surface).map_err(|e| e.to_string())?;
+        let _ = surface.set_swap_interval(&ctx, SwapInterval::Wait(NonZeroU32::new(1).unwrap()));
+        let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s) as *const _) };
+        let renderer = Renderer::new(&gl, RendererConfig::GALLERY);
+        let pages = PagePass::new(&gl);
+        Ok(Gfx { renderer, pages, gl, ctx, surface, window })
+    }
+
+    fn size(&self) -> (u32, u32) {
+        let s = self.window.inner_size();
+        (s.width.max(1), s.height.max(1))
+    }
+}
+
+struct App {
+    host: Host,
+    state: AppState,
+    db: MangaDb,
+    gfx: Option<Gfx>,
+    batch: Batch,
+    dirty: bool,
+    cursor: (f32, f32),
+    pressed: bool,
+    vel: Velocity,
+    wheel: Wheel,
+    prompt: Option<Prompt>,
+    /// The person's own size setting on top of the screen's.
+    scale: f32,
+    quit: bool,
+    /// A test script's steps still to run, and when the next may run.
+    script: VecDeque<Step>,
+    next_step_ms: u64,
+    /// Save the next frame here.
+    shot: Option<PathBuf>,
+}
+
+impl App {
+    fn touch(&mut self, t: Touch) {
+        let now = now_ms();
+        match t {
+            Touch::Down(x, y) => self.state.on_touch(0, x, y, now, &self.db),
+            Touch::Move(x, y) => self.state.on_touch(1, x, y, now, &self.db),
+            Touch::Up { x, y, vx, vy } => self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db),
+        }
+        self.dirty = true;
+    }
+
+    fn back(&mut self) {
+        self.state.handle_back(&self.db);
+        if self.state.reader.is_none()
+            && let Some(g) = self.gfx.as_mut()
+        {
+            g.pages.clear_all(&g.gl);
+        }
+        self.dirty = true;
+    }
+
+    fn set_density(&mut self) {
+        if let Some(g) = self.gfx.as_ref() {
+            self.state.density = (g.window.scale_factor() as f32 * self.scale).max(0.5);
+            self.wheel = Wheel::new(10.0 * self.state.density);
+        }
+    }
+
+    /// Hands the app's requests to the extension host; the rest are the window's.
+    fn flush(&mut self) {
+        let cmds: Vec<AppCmd> = self.state.cmds.drain(..).collect();
+        for cmd in cmds {
+            let Some(cmd) = self.host.handle(cmd) else { continue };
+            match cmd {
+                AppCmd::ShowTextPrompt { kind, title, hint, initial } => self.prompt = Some(Prompt::dialog(kind, title, hint, initial)),
+                AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
+                    self.prompt = show.then(|| Prompt::inline(initial, hint, focus, (left_px, top_px, right_px, height_px)));
+                }
+                AppCmd::OpenWebView { url, .. } => {
+                    open_in_browser(&url);
+                    self.state.on_webview_closed();
+                }
+                AppCmd::ExitApp => self.quit = true,
+                _ => {}
+            }
+            self.dirty = true;
+        }
+    }
+
+    fn answer(&mut self, msg: Msg) {
+        let now = now_ms();
+        let db = &self.db;
+        let st = &mut self.state;
+        match msg {
+            Msg::Sources(list) => {
+                st.sources = list;
+                st.sync_installed_flags();
+            }
+            Msg::Feed { source_id, page, items, more, err } => st.on_source_feed_loaded(source_id, page, items, more, err, db),
+            Msg::GlobalSearch { source_id, query, items, err } => st.on_global_search_loaded(source_id, &query, items, err),
+            Msg::Details { item, err } => st.on_manga_details_loaded(if err.is_some() { MangaItem::default() } else { *item }, err, db),
+            Msg::Chapters { source_id, url, chapters, err } => st.on_chapters_loaded(source_id, &url, chapters, err, now as i64, db),
+            Msg::PageList { source_id, url, pages, err } => st.on_page_list_loaded(source_id, &url, pages, err, now as i64, db),
+            Msg::Page { key, index, w, h, rgba } => {
+                st.on_page_arrived(&key, index);
+                match self.gfx.as_mut() {
+                    Some(g) => g.pages.upload_rgba(&g.gl, key.clone(), w, h, &rgba),
+                    None => {
+                        if let Some(r) = st.reader.as_mut() {
+                            r.requested_pages.remove(&key);
+                        }
+                    }
+                }
+                st.on_page_size(&key, index, w, h, db);
+            }
+            Msg::PageFailed { key, index, err } => st.on_page_failed(&key, index, err),
+            Msg::Cover { key, w, h, rgba } => {
+                let ok = w > 0 && h > 0;
+                if ok && let Some(g) = self.gfx.as_mut() {
+                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, 192);
+                    g.renderer.icon(&g.gl, &key, &sq, 192, 192);
+                }
+                st.on_cover_result(&key, ok);
+            }
+            Msg::Repo(Ok(list)) => st.merge_repo_extensions(list),
+            Msg::Repo(Err(e)) => st.toast(format!("Repo error: {e}")),
+            Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
+            Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
+            Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
+            Msg::Toast(t) => st.toast(t),
+        }
+        self.dirty = true;
+    }
+
+    fn draw(&mut self) {
+        let Some(g) = self.gfx.as_mut() else { return };
+        let (w, h) = g.size();
+        self.state.width = w as f32;
+        self.state.height = h as f32;
+        use glow::HasContext;
+        unsafe {
+            g.gl.viewport(0, 0, w as i32, h as i32);
+            g.gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            g.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
+        if let Some(p) = self.prompt.as_ref() {
+            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
+        }
+        if let Some(file) = self.shot.take() {
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            unsafe {
+                g.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+            }
+            // OpenGL reads bottom row first.
+            let row = (w * 4) as usize;
+            let flipped: Vec<u8> = px.chunks(row).rev().flatten().copied().collect();
+            match image::save_buffer(&file, &flipped, w, h, image::ColorType::Rgba8) {
+                Ok(()) => log::info!("saved {}", file.display()),
+                Err(e) => log::warn!("couldn't save {}: {e}", file.display()),
+            }
+        }
+        if let Err(e) = g.surface.swap_buffers(&g.ctx) {
+            log::warn!("couldn't show the frame: {e}");
+        }
+        self.dirty = g.renderer.wants_redraw();
+    }
+
+    /// Runs the test script's steps that are due.
+    fn run_script(&mut self, now: u64) {
+        while self.shot.is_none() && now >= self.next_step_ms {
+            let Some(step) = self.script.pop_front() else { return };
+            let d = self.state.density;
+            self.next_step_ms = now + 60;
+            match step {
+                Step::Wait(ms) => self.next_step_ms = now + ms,
+                Step::Click(x, y) => {
+                    self.cursor = (x * d, y * d);
+                    self.touch(Touch::Down(x * d, y * d));
+                    self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 });
+                }
+                Step::Scroll(turns) => {
+                    let (x, y) = self.cursor;
+                    for t in self.wheel.scroll(x, y, 0.0, turns * 60.0 * d, now) {
+                        self.touch(t);
+                    }
+                }
+                Step::Drag(x, y, dx, dy) => {
+                    self.touch(Touch::Down(x * d, y * d));
+                    for i in 1..=10 {
+                        let f = i as f32 / 10.0;
+                        self.touch(Touch::Move((x + dx * f) * d, (y + dy * f) * d));
+                    }
+                    self.touch(Touch::Up { x: (x + dx) * d, y: (y + dy) * d, vx: 0.0, vy: 0.0 });
+                }
+                Step::Type(t) => {
+                    self.prompt_key(&Key::Character(t.as_str().into()), Some(&t));
+                }
+                Step::Key(k) => {
+                    let named = match k {
+                        ScriptKey::Enter => NamedKey::Enter,
+                        ScriptKey::Escape => NamedKey::Escape,
+                        ScriptKey::Backspace => NamedKey::Backspace,
+                    };
+                    if !self.prompt_key(&Key::Named(named), None) && named == NamedKey::Escape {
+                        self.back();
+                    }
+                }
+                Step::Shot(file) => {
+                    self.shot = Some(file.into());
+                    self.dirty = true;
+                }
+                Step::Quit => self.quit = true,
+            }
+        }
+    }
+
+    /// Keys while a text box is open; false when the box doesn't want them.
+    fn prompt_key(&mut self, key: &Key, text: Option<&str>) -> bool {
+        let Some(p) = self.prompt.as_mut().filter(|p| p.focused) else { return false };
+        match key {
+            Key::Named(NamedKey::Enter) => {
+                let (kind, text, inline) = (p.kind, p.text.clone(), p.inline.is_some());
+                if inline {
+                    p.focused = false;
+                    self.state.on_inline_search_submit(text);
+                } else {
+                    self.prompt = None;
+                    self.state.on_prompt_result(kind, text, &self.db);
+                }
+            }
+            Key::Named(NamedKey::Escape) => {
+                if p.inline.is_some() {
+                    p.focused = false;
+                } else {
+                    self.prompt = None;
+                }
+            }
+            Key::Named(NamedKey::Backspace) => {
+                p.text.pop();
+                if p.inline.is_some() {
+                    let t = p.text.clone();
+                    self.state.on_inline_search_changed(t);
+                }
+            }
+            _ => {
+                let Some(t) = text.filter(|t| !t.chars().any(char::is_control)) else { return true };
+                p.text.push_str(t);
+                if p.inline.is_some() {
+                    let t = p.text.clone();
+                    self.state.on_inline_search_changed(t);
+                }
+            }
+        }
+        self.dirty = true;
+        true
+    }
+}
+
+impl ApplicationHandler<Msg> for App {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.gfx.is_some() {
+            return;
+        }
+        match Gfx::new(el) {
+            Ok(g) => {
+                self.gfx = Some(g);
+                self.set_density();
+                self.state.queue_reader_preloads();
+                self.dirty = true;
+            }
+            Err(e) => {
+                eprintln!("Holo Manga couldn't open its window: {e}");
+                el.exit();
+            }
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => el.exit(),
+            WindowEvent::Resized(s) => {
+                if let Some(g) = self.gfx.as_ref()
+                    && let (Some(w), Some(h)) = (NonZeroU32::new(s.width), NonZeroU32::new(s.height))
+                {
+                    g.surface.resize(&g.ctx, w, h);
+                }
+                self.dirty = true;
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.set_density();
+                self.dirty = true;
+            }
+            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = (position.x as f32, position.y as f32);
+                if self.pressed {
+                    self.vel.add(now_ms(), self.cursor.0, self.cursor.1);
+                    self.touch(Touch::Move(self.cursor.0, self.cursor.1));
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => match (button, state) {
+                (MouseButton::Left, ElementState::Pressed) => {
+                    let (x, y) = self.cursor;
+                    if let Some(p) = self.prompt.as_mut() {
+                        match p.inline_rect(self.state.width) {
+                            // A click in the search box types into it.
+                            Some(r) if r.contains(x, y) => {
+                                p.focused = true;
+                                self.dirty = true;
+                                return;
+                            }
+                            Some(_) => p.focused = false,
+                            // A dialog box keeps the clicks to itself.
+                            None => return,
+                        }
+                    }
+                    self.pressed = true;
+                    self.vel.clear();
+                    self.vel.add(now_ms(), x, y);
+                    self.touch(Touch::Down(x, y));
+                }
+                (MouseButton::Left, ElementState::Released) if self.pressed => {
+                    self.pressed = false;
+                    let (vx, vy) = self.vel.get(now_ms());
+                    self.touch(Touch::Up { x: self.cursor.0, y: self.cursor.1, vx, vy });
+                }
+                (MouseButton::Back, ElementState::Pressed) => self.back(),
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta, .. } => {
+                if self.pressed {
+                    return;
+                }
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * 60.0 * self.state.density, y * 60.0 * self.state.density),
+                    MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
+                };
+                let (x, y) = self.cursor;
+                for t in self.wheel.scroll(x, y, dx, dy, now_ms()) {
+                    self.touch(t);
+                }
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                if self.prompt_key(&event.logical_key, event.text.as_deref()) {
+                    return;
+                }
+                if let Key::Named(NamedKey::Escape | NamedKey::BrowserBack) = event.logical_key {
+                    self.back();
+                }
+            }
+            _ => {}
+        }
+        if self.quit {
+            el.exit();
+        }
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.gfx = None;
+    }
+
+    fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
+        self.answer(msg);
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        let now = now_ms();
+        self.state.clock_ms = now;
+        self.state.tz_offset_ms = local_utc_offset_ms();
+        for t in self.wheel.tick(now) {
+            self.touch(t);
+        }
+        if self.gfx.is_some() {
+            self.run_script(now);
+        }
+        if self.state.pending_center_tap.is_some() {
+            self.state.tick_taps(now);
+            self.dirty = true;
+        }
+        if self.state.needs_scroll_frame() {
+            self.state.step_scroll();
+            self.dirty = true;
+        }
+        self.flush();
+        if self.quit {
+            return el.exit();
+        }
+        let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.active_toast().is_some();
+        if (self.dirty || animating)
+            && let Some(g) = self.gfx.as_ref()
+        {
+            g.window.request_redraw();
+        }
+        let waiting_on_time = animating || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
+        el.set_control_flow(if waiting_on_time { ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)) } else { ControlFlow::Wait });
+    }
+}
+
+/// Prints the app's log to the terminal (`HOLO_LOG=debug` for more).
+struct Logger(log::LevelFilter);
+
+impl log::Log for Logger {
+    fn enabled(&self, m: &log::Metadata) -> bool {
+        m.level() <= self.0
+    }
+    fn log(&self, r: &log::Record) {
+        if self.enabled(r.metadata()) {
+            eprintln!("{} {}: {}", r.level(), r.target(), r.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+fn main() {
+    let level = match std::env::var("HOLO_LOG").as_deref() {
+        Ok("debug") => log::LevelFilter::Debug,
+        Ok("trace") => log::LevelFilter::Trace,
+        _ => log::LevelFilter::Info,
+    };
+    let _ = log::set_logger(Box::leak(Box::new(Logger(level)))).map(|_| log::set_max_level(level));
+
+    let data = data_dir();
+    if let Err(e) = std::fs::create_dir_all(&data) {
+        eprintln!("Holo Manga couldn't make its folder {}: {e}", data.display());
+        std::process::exit(1);
+    }
+    let event_loop = match EventLoop::<Msg>::with_user_event().build() {
+        Ok(el) => el,
+        Err(e) => {
+            eprintln!("Holo Manga couldn't start its window system: {e}");
+            std::process::exit(1);
+        }
+    };
+    let proxy = Mutex::new(event_loop.create_proxy());
+    let send: host::Sender = Arc::new(move |m| {
+        let _ = proxy.lock().unwrap().send_event(m);
+    });
+    let notices = send.clone();
+    let handlers = Handlers {
+        on_event: Arc::new(move |e| {
+            if e["event"] == "notice"
+                && let Some(t) = e["text"].as_str()
+            {
+                notices(Msg::Toast(t.to_string()));
+            }
+        }),
+        on_log: Arc::new(|l| {
+            if l.starts_with("E/") || l.starts_with("W/") {
+                eprintln!("[extensions] {l}");
+            }
+        }),
+        ..Handlers::default()
+    };
+    let host = Host::start(helper_launch(&data), handlers, &data, send);
+
+    let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
+        eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
+        MangaDb::open_in_memory().expect("a library in memory")
+    });
+    let scale = std::env::var("HOLO_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
+    let mut state = AppState::new(scale);
+    state.load_from_db(&db);
+    state.cmds.push(AppCmd::ReloadExtensions);
+    if !state.library.is_empty() {
+        for repo in state.repos.clone() {
+            state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+        }
+    }
+    let script = match std::env::var_os("HOLO_SCRIPT") {
+        Some(f) => match std::fs::read_to_string(&f).map_err(|e| e.to_string()).and_then(|t| script::parse(&t)) {
+            Ok(steps) => steps.into(),
+            Err(e) => {
+                eprintln!("The test script {} can't be used: {e}", Path::new(&f).display());
+                std::process::exit(2);
+            }
+        },
+        None => VecDeque::new(),
+    };
+    let mut app = App {
+        host,
+        state,
+        db,
+        gfx: None,
+        batch: Batch::new(),
+        dirty: true,
+        cursor: (0.0, 0.0),
+        pressed: false,
+        vel: Velocity::default(),
+        wheel: Wheel::new(10.0),
+        prompt: None,
+        scale,
+        quit: false,
+        script,
+        next_step_ms: 0,
+        shot: None,
+    };
+    if let Err(e) = event_loop.run_app(&mut app) {
+        eprintln!("Holo Manga stopped: {e}");
+    }
+}

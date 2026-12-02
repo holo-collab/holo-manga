@@ -1,0 +1,28 @@
+[package]
+name = "holo-desktop"
+edition.workspace = true
+version.workspace = true
+description = "Holo Manga for Windows and Linux: the phone app's screens in a desktop window, with Mihon and Aniyomi extensions"
+
+[[bin]]
+name = "holo-desktop"
+path = "src/main.rs"
+
+[dependencies]
+manga-core = { path = "../core" }
+manga-draw = { path = "../draw" }
+manga-platform = { path = "../platform" }
+manga-ui = { path = "../ui" }
+manga-ext-host = { path = "../ext-host" }
+glow = "0.18"
+winit = "0.30"
+glutin = "0.32"
+glutin-winit = "0.5"
+raw-window-handle = "0.6"
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+log = "0.4"
+ureq = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
