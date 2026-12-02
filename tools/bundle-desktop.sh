@@ -69,6 +69,20 @@ for info in z.infolist():
     with z.open(info) as src, open(dest, 'wb') as dst:
         dst.write(src.read())
 EOF
+    # mpv's engine for the app's own video player: the LGPL build (never the usual GPL
+    # one), kept as its own file so it can be swapped. Source: github.com/mpv-player/mpv
+    # at 6a98198312, built by github.com/zhongfly/mpv-winbuild with its LGPL patch.
+    mpv_7z=mpv-dev-lgpl-x86_64-20261202-git-6a98198312.7z
+    mpv_sha=b975591edd1e6053f525cbe02b48e7b7c2f5f76f68e72ace2b53dc1806e1dd3c
+    if [ ! -f "$cache/$mpv_7z" ]; then
+        curl -fsSL --max-time 900 -o "$cache/$mpv_7z.tmp" \
+            "https://github.com/zhongfly/mpv-winbuild/releases/download/2026-12-02-6a98198312/$mpv_7z" \
+            || { echo "couldn't download mpv's engine" >&2; exit 1; }
+        mv -f "$cache/$mpv_7z.tmp" "$cache/$mpv_7z"
+    fi
+    echo "$mpv_sha  $cache/$mpv_7z" | sha256sum -c --quiet || { echo "mpv's engine isn't the tested file" >&2; exit 1; }
+    7z e -y -o"$stage" "$cache/$mpv_7z" libmpv-2.dll >/dev/null
+    strings -n 8 "$stage/libmpv-2.dll" | grep -q -- "-Dgpl=false" || { echo "mpv's engine isn't the LGPL build" >&2; exit 1; }
     target_dir=$root/target/$triple/release
     build=(cargo xwin build -q --release --target $triple -p holo-desktop)
     out=$root/dist/holo-manga-windows-x64.exe

@@ -1,6 +1,8 @@
-//! The player: mpv draws each frame into a texture at the video's own size, RTX Video
-//! Super Resolution enlarges it on the card to the window's size, and the window shows
-//! the result. It takes mpv's own command line, so the app starts it the way it starts mpv.
+//! The app's video player, with mpv's engine inside. On any graphics card mpv draws each
+//! frame straight into the window. With an RTX card and NVIDIA's libraries, mpv draws
+//! at the video's own size instead, RTX Video Super Resolution enlarges it on the card to
+//! the window's size, and RTX Video Frame Generation can add frames between. It takes
+//! mpv's own command line, so the app starts it the way it starts mpv.
 
 use crate::cuda::{Cuda, DevPtr, Resource};
 use crate::mpv::{Event, Kind, Mpv, Value};
@@ -31,8 +33,10 @@ pub struct Options {
     /// List options changed after mpv starts: (option, how, value), e.g. ("vf", "append", ..).
     pub lists: Vec<(String, String, String)>,
     pub files: Vec<String>,
-    /// Where NVIDIA's libraries are (`--rtx-libs=`).
+    /// Where NVIDIA's libraries are (`--rtx-libs=`); none plays without RTX.
     pub libs: Option<PathBuf>,
+    /// mpv's library to use instead of the system's (`--holo-mpv=`).
+    pub mpv_lib: Option<PathBuf>,
     /// RTX Video Super Resolution's quality, 0-4 (`--rtx-quality=`).
     pub quality: u32,
     /// Frames shown for each frame of the video, 2-5, made by RTX Video Frame Generation;
@@ -65,6 +69,7 @@ pub fn parse(args: &[String]) -> Options {
         };
         match name.as_str() {
             "rtx-libs" => o.libs = Some(PathBuf::from(value)),
+            "holo-mpv" => o.mpv_lib = Some(PathBuf::from(value)),
             "rtx-quality" => o.quality = value.parse().unwrap_or(4).min(4),
             "rtx-frames" => o.frames = value.parse().ok().filter(|n| (2..=5).contains(n)).unwrap_or(0),
             _ => match name.rsplit_once('-').filter(|(_, how)| LIST_ACTIONS.contains(how)) {
@@ -231,11 +236,25 @@ struct Stats {
     dump: Option<PathBuf>,
 }
 
+/// The NVIDIA side: the card's CUDA and the video effects.
+struct Rtx {
+    cuda: Cuda,
+    vfx: Arc<Vfx>,
+}
+
+impl Rtx {
+    fn open(libs: &std::path::Path) -> Result<Rtx, String> {
+        // The effects first: a missing folder shouldn't wake the card.
+        let vfx = Arc::new(Vfx::open(libs)?);
+        Ok(Rtx { cuda: Cuda::new()?, vfx })
+    }
+}
+
 struct App {
     opts: Options,
     mpv: Mpv,
-    cuda: Cuda,
-    vfx: Arc<Vfx>,
+    /// None plays without RTX: mpv draws straight into the window.
+    rtx: Option<Rtx>,
     proxy: EventLoopProxy<Wake>,
     gfx: Option<Gfx>,
     frames: Option<FrameGen>,
@@ -336,8 +355,9 @@ impl App {
         let _ = surface.set_swap_interval(&ctx, SwapInterval::DontWait);
         let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
-        if !renderer.contains("NVIDIA") {
-            return Err(format!("the window is drawn by {renderer}, not the NVIDIA card"));
+        if self.rtx.is_some() && !renderer.contains("NVIDIA") {
+            eprintln!("the window is drawn by {renderer}, not the NVIDIA card, so this plays without RTX");
+            self.rtx = None;
         }
         let gfx = Gfx { window, surface, ctx, display, gl, small: None, up: None };
         let proxy = self.proxy.clone();
@@ -354,35 +374,36 @@ impl App {
 
     /// Makes the textures match the video and window sizes.
     fn fit(&mut self, settled: bool) -> Result<(), String> {
-        let Some(g) = &mut self.gfx else { return Ok(()) };
+        let (Some(g), Some(rtx)) = (&mut self.gfx, &self.rtx) else { return Ok(()) };
+        let (cuda, vfx) = (&rtx.cuda, &rtx.vfx);
         let (vw, vh) = self.video;
         if g.small.as_ref().is_some_and(|t| (t.w, t.h) != (vw, vh)) {
             let t = g.small.take().unwrap();
-            g.drop_target(&self.cuda, t);
+            g.drop_target(cuda, t);
         }
         if g.small.is_none() && vw > 0 {
-            g.small = Some(g.target(&self.cuda, vw, vh, false)?);
+            g.small = Some(g.target(cuda, vw, vh, false)?);
         }
-        let want_frames = self.opts.frames >= 2 && self.vfx.can_generate_frames() && vw > 0;
+        let want_frames = self.opts.frames >= 2 && vfx.can_generate_frames() && vw > 0;
         if self.frames.as_ref().is_some_and(|f| !want_frames || (f.w, f.h) != (vw, vh)) {
             let f = self.frames.take().unwrap();
             for p in [f.prev, f.cur, f.mid] {
-                self.cuda.free(p);
+                cuda.free(p);
             }
         }
         if want_frames && self.frames.is_none() {
             let bytes = (vw * vh * 4) as usize;
-            let (prev, cur, mid) = (self.cuda.alloc(bytes)?, self.cuda.alloc(bytes)?, self.cuda.alloc(bytes)?);
-            let effect = Effect::new(&self.vfx, "VideoFrameGeneration")?;
+            let (prev, cur, mid) = (cuda.alloc(bytes)?, cuda.alloc(bytes)?, cuda.alloc(bytes)?);
+            let effect = Effect::new(vfx, "VideoFrameGeneration")?;
             effect.set_u32("InputWidth", vw)?;
             effect.set_u32("InputHeight", vh)?;
             effect.set_u32("Mode", 1)?;
             effect.set_u32("AutomaticShotChangeDetectionEnabled", 1)?;
             let pitch = (vw * 4) as i32;
             let mut images = Box::new([
-                self.vfx.image(vw, vh, pitch, prev, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
-                self.vfx.image(vw, vh, pitch, cur, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
-                self.vfx.image(vw, vh, pitch, mid, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+                vfx.image(vw, vh, pitch, prev, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+                vfx.image(vw, vh, pitch, cur, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+                vfx.image(vw, vh, pitch, mid, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
             ]);
             effect.set_image("SrcImage0", &mut images[0])?;
             effect.set_image("SrcImage1", &mut images[1])?;
@@ -399,23 +420,23 @@ impl App {
             return Ok(());
         }
         if let Some(u) = g.up.take() {
-            self.cuda.free(u.input);
-            self.cuda.free(u.output);
-            g.drop_target(&self.cuda, u.big);
+            cuda.free(u.input);
+            cuda.free(u.output);
+            g.drop_target(cuda, u.big);
         }
         let Some((ow, oh)) = want else { return Ok(()) };
-        let effect = Effect::new(&self.vfx, "VideoSuperRes")?;
+        let effect = Effect::new(vfx, "VideoSuperRes")?;
         effect.set_u32("QualityLevel", self.opts.quality)?;
-        let input = self.cuda.alloc((vw * vh * 4) as usize)?;
-        let output = self.cuda.alloc((ow * oh * 4) as usize)?;
+        let input = cuda.alloc((vw * vh * 4) as usize)?;
+        let output = cuda.alloc((ow * oh * 4) as usize)?;
         let mut images = Box::new([
-            self.vfx.image(vw, vh, (vw * 4) as i32, input, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
-            self.vfx.image(ow, oh, (ow * 4) as i32, output, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            vfx.image(vw, vh, (vw * 4) as i32, input, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            vfx.image(ow, oh, (ow * 4) as i32, output, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
         ]);
         effect.set_image("SrcImage0", &mut images[0])?;
         effect.set_image("DstImage0", &mut images[1])?;
         effect.load()?;
-        let big = g.target(&self.cuda, ow, oh, true)?;
+        let big = g.target(cuda, ow, oh, true)?;
         g.up = Some(Upscaler { effect, input, output, _images: images, big });
         Ok(())
     }
@@ -429,6 +450,7 @@ impl App {
             self.mpv.draw(0, ww as i32, wh as i32)?;
             return self.present();
         };
+        let cuda = &self.rtx.as_ref().ok_or("no RTX")?.cuda;
         let fresh = self.mpv.next_is_new();
         self.mpv.draw(small.fbo.0.get(), small.w as i32, small.h as i32)?;
         self.stats.frames += 1;
@@ -436,15 +458,15 @@ impl App {
         if self.frames.is_none() {
             if let Some(u) = &g.up {
                 let mut both = [small.shared, u.big.shared];
-                self.cuda.map(&mut both)?;
+                cuda.map(&mut both)?;
                 let run = (|| {
-                    let a = self.cuda.array(small.shared)?;
-                    self.cuda.texture_to_memory(a, u.input, (small.w * 4) as usize, (small.w * 4) as usize, small.h as usize)?;
+                    let a = cuda.array(small.shared)?;
+                    cuda.texture_to_memory(a, u.input, (small.w * 4) as usize, (small.w * 4) as usize, small.h as usize)?;
                     u.effect.run()?;
-                    let b = self.cuda.array(u.big.shared)?;
-                    self.cuda.memory_to_texture(u.output, (u.big.w * 4) as usize, b, (u.big.w * 4) as usize, u.big.h as usize)
+                    let b = cuda.array(u.big.shared)?;
+                    cuda.memory_to_texture(u.output, (u.big.w * 4) as usize, b, (u.big.w * 4) as usize, u.big.h as usize)
                 })();
-                self.cuda.unmap(&mut both)?;
+                cuda.unmap(&mut both)?;
                 run?;
                 self.timed(t)?;
             }
@@ -485,7 +507,7 @@ impl App {
         self.show(f.cur)?;
         self.dump_target("rtx-after.ppm");
         if fresh {
-            self.cuda.copy(f.prev, f.cur, (f.w * f.h * 4) as usize)?;
+            cuda.copy(f.prev, f.cur, (f.w * f.h * 4) as usize)?;
         }
         let f = self.frames.as_mut().unwrap();
         if fresh {
@@ -505,8 +527,10 @@ impl App {
 
     /// Counts an enlarged frame, waiting for the card when timing.
     fn timed(&mut self, since: Instant) -> Result<(), String> {
-        if self.stats.timed {
-            self.cuda.synchronize()?;
+        if self.stats.timed
+            && let Some(r) = &self.rtx
+        {
+            r.cuda.synchronize()?;
         }
         self.stats.upscaled += 1;
         self.stats.upscale_time += since.elapsed();
@@ -516,10 +540,11 @@ impl App {
     /// Copies mpv's frame into card memory.
     fn grab(&self, to: DevPtr) -> Result<(), String> {
         let small = self.gfx.as_ref().and_then(|g| g.small.as_ref()).ok_or("no frame")?;
+        let cuda = &self.rtx.as_ref().ok_or("no RTX")?.cuda;
         let mut r = [small.shared];
-        self.cuda.map(&mut r)?;
-        let run = self.cuda.array(small.shared).and_then(|a| self.cuda.texture_to_memory(a, to, (small.w * 4) as usize, (small.w * 4) as usize, small.h as usize));
-        self.cuda.unmap(&mut r)?;
+        cuda.map(&mut r)?;
+        let run = cuda.array(small.shared).and_then(|a| cuda.texture_to_memory(a, to, (small.w * 4) as usize, (small.w * 4) as usize, small.h as usize));
+        cuda.unmap(&mut r)?;
         run
     }
 
@@ -527,18 +552,19 @@ impl App {
     fn show(&self, from: DevPtr) -> Result<(), String> {
         let g = self.gfx.as_ref().ok_or("no window")?;
         let small = g.small.as_ref().ok_or("no frame")?;
+        let cuda = &self.rtx.as_ref().ok_or("no RTX")?.cuda;
         let (target, source) = match &g.up {
             Some(u) => {
-                self.cuda.copy(u.input, from, (small.w * small.h * 4) as usize)?;
+                cuda.copy(u.input, from, (small.w * small.h * 4) as usize)?;
                 u.effect.run()?;
                 (&u.big, u.output)
             }
             None => (small, from),
         };
         let mut r = [target.shared];
-        self.cuda.map(&mut r)?;
-        let run = self.cuda.array(target.shared).and_then(|a| self.cuda.memory_to_texture(source, (target.w * 4) as usize, a, (target.w * 4) as usize, target.h as usize));
-        self.cuda.unmap(&mut r)?;
+        cuda.map(&mut r)?;
+        let run = cuda.array(target.shared).and_then(|a| cuda.memory_to_texture(source, (target.w * 4) as usize, a, (target.w * 4) as usize, target.h as usize));
+        cuda.unmap(&mut r)?;
         run
     }
 
@@ -651,7 +677,7 @@ impl App {
 
     /// Where a window position lands on mpv's frame (its on-screen controls live there).
     fn to_frame(&self, x: f64, y: f64) -> (i32, i32) {
-        let Some(g) = &self.gfx else { return (x as i32, y as i32) };
+        let Some(g) = self.gfx.as_ref().filter(|g| g.small.is_some()) else { return (x as i32, y as i32) };
         let (ww, wh) = g.size();
         let (vw, vh) = if self.video.0 > 0 { self.video } else { (ww, wh) };
         let (bx, by, bw, bh) = letterbox(vw, vh, ww, wh);
@@ -709,7 +735,9 @@ impl ApplicationHandler<Wake> for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if let Err(e) = self.present() {
+                // Without RTX, mpv draws at the window's size, so a new size needs a new drawing.
+                let r = if self.rtx.is_some() { self.present() } else { self.render() };
+                if let Err(e) = r {
                     self.fail(el, e);
                 }
             }
@@ -772,7 +800,7 @@ impl ApplicationHandler<Wake> for App {
         let mut next = None;
         // Window resizes settle before the upscaler is rebuilt for the new size.
         let settle = self.resized_at + Duration::from_millis(300);
-        if let Some(g) = &self.gfx {
+        if let Some(g) = self.gfx.as_ref().filter(|_| self.rtx.is_some()) {
             let (ww, wh) = g.size();
             let want = upscale_size(self.video.0, self.video.1, ww, wh);
             if want != g.up.as_ref().map(|u| (u.big.w, u.big.h)) {
@@ -803,20 +831,24 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
-        if let Some(f) = self.frames.take() {
+        let (frames, gfx) = (self.frames.take(), self.gfx.take());
+        if gfx.is_some() {
+            self.mpv.stop_drawing();
+        }
+        let Some(r) = &self.rtx else { return };
+        if let Some(f) = frames {
             for p in [f.prev, f.cur, f.mid] {
-                self.cuda.free(p);
+                r.cuda.free(p);
             }
         }
-        if let Some(g) = self.gfx.take() {
-            self.mpv.stop_drawing();
+        if let Some(g) = gfx {
             if let Some(u) = g.up {
-                self.cuda.free(u.input);
-                self.cuda.free(u.output);
-                self.cuda.unregister(u.big.shared);
+                r.cuda.free(u.input);
+                r.cuda.free(u.output);
+                r.cuda.unregister(u.big.shared);
             }
             if let Some(s) = g.small {
-                self.cuda.unregister(s.shared);
+                r.cuda.unregister(s.shared);
             }
         }
     }
@@ -839,6 +871,7 @@ fn wait_until(t: Instant) {
 }
 
 /// Points OpenGL at the NVIDIA card on computers with two graphics chips.
+#[cfg(target_os = "linux")]
 fn prefer_nvidia() {
     let set = |k: &str, v: &str| {
         if std::env::var_os(k).is_none() {
@@ -858,14 +891,22 @@ fn prefer_nvidia() {
 
 /// Plays what the command line names. Returns mpv's way of ending: Ok, or why it couldn't.
 pub fn play(args: &[String]) -> Result<(), String> {
-    prefer_nvidia();
     let opts = parse(args);
-    let libs = opts.libs.clone().ok_or("--rtx-libs=<folder of NVIDIA's libraries> is missing")?;
-    let cuda = Cuda::new()?;
-    let vfx = Arc::new(Vfx::open(&libs)?);
+    // OpenGL is pointed at the NVIDIA card only when RTX will use it and its driver is here.
+    #[cfg(target_os = "linux")]
+    if opts.libs.as_ref().is_some_and(|l| l.is_dir()) && unsafe { libloading::Library::new("libcuda.so.1") }.is_ok() {
+        prefer_nvidia();
+    }
+    let rtx = opts.libs.as_deref().and_then(|libs| match Rtx::open(libs) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            eprintln!("{e}, so this plays without RTX");
+            None
+        }
+    });
     let el = EventLoop::<Wake>::with_user_event().build().map_err(|e| e.to_string())?;
     let proxy = el.create_proxy();
-    let mut mpv = Mpv::new()?;
+    let mut mpv = Mpv::new(opts.mpv_lib.as_deref())?;
     let has = |n: &str| opts.set.iter().any(|(k, _)| k == n);
     for (k, v) in [("vo", "libmpv"), ("idle", "once"), ("input-default-bindings", "yes"), ("osc", "yes"), ("hwdec", "auto-safe")] {
         if k == "vo" || !has(k) {
@@ -902,8 +943,7 @@ pub fn play(args: &[String]) -> Result<(), String> {
     let mut app = App {
         opts,
         mpv,
-        cuda,
-        vfx,
+        rtx,
         proxy,
         gfx: None,
         frames: None,
@@ -960,6 +1000,7 @@ mod tests {
             "--rtx-libs=/opt/vfx",
             "--rtx-quality=2",
             "--rtx-frames=3",
+            "--holo-mpv=/app/libmpv-2.dll",
             "http://127.0.0.1:5000/v",
             "--",
             "--odd-name.mkv",
@@ -974,6 +1015,8 @@ mod tests {
         assert_eq!(o.libs, Some(PathBuf::from("/opt/vfx")));
         assert_eq!(o.quality, 2);
         assert_eq!(o.frames, 3);
+        assert_eq!(o.mpv_lib, Some(PathBuf::from("/app/libmpv-2.dll")));
+        assert_eq!(parse(&[]).libs, None, "no NVIDIA libraries: plays without RTX");
         assert_eq!(parse(&["--rtx-frames=9".to_string()]).frames, 0, "2 to 5 only");
         assert_eq!(parse(&[]).quality, 4, "best quality unless asked");
     }

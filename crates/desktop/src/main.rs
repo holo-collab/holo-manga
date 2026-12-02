@@ -195,6 +195,20 @@ fn browser_program(parts: Option<&Path>) -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name))).unwrap_or_else(|| name.into())
 }
 
+/// mpv's engine for the app's own player: HOLO_MPV_LIB if set; on Windows the LGPL build
+/// that comes with the app, unpacked with the other parts or beside the program. None
+/// uses the system's (Linux).
+fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("HOLO_MPV_LIB") {
+        return Some(p.into());
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("libmpv-2.dll")));
+    parts.map(|p| p.join("libmpv-2.dll")).into_iter().chain(beside).find(|p| p.is_file())
+}
+
 /// Opens an address in the computer's own browser.
 /// Private manga stay out of screenshots and screen sharing, as the phone keeps them out of
 /// its screenshots. Windows can do this for a window; Linux desktops have no such request.
@@ -224,6 +238,23 @@ fn hide_from_capture(window: &Window, on: bool) {
     }
     #[cfg(not(windows))]
     let _ = (window, on);
+}
+
+/// The desktop's open-source licenses page, made by `tools/gen-licenses.py --desktop`.
+static LICENSES: &str = include_str!("../assets/licenses.html");
+
+/// What the browser opens for a page the app asks for: the phone's built-in licenses page
+/// becomes the desktop's, written into the data folder; other pages stay as they are.
+fn desktop_page(url: &str, data: &Path) -> String {
+    if url != "file:///android_asset/licenses.html" {
+        return url.to_string();
+    }
+    let out = data.join("licenses.html");
+    let write = std::fs::create_dir_all(data).and_then(|_| std::fs::write(&out, LICENSES));
+    if let Err(e) = write {
+        log::warn!("couldn't write the licenses page: {e}");
+    }
+    out.display().to_string()
 }
 
 fn open_in_browser(url: &str) {
@@ -352,8 +383,10 @@ struct App {
     /// For answers from threads the window starts (file choosers).
     send: host::Sender,
     clipboard: Option<arboard::Clipboard>,
-    /// A video in the outside player.
+    /// A video playing, in the app's own player or mpv or VLC.
     playing: Option<player::Playing>,
+    /// mpv's engine that came with the app (Windows), for the app's own player.
+    mpv_lib: Option<PathBuf>,
     /// NVIDIA's RTX video files are being downloaded.
     rtx_getting: bool,
     /// A source's settings, open over the app; and the setting being typed, if any.
@@ -405,7 +438,8 @@ impl App {
     }
 
     /// mpv options for the player settings: upscaler, smooth motion, skip and subtitles.
-    fn look(st: &manga_core::ui::AppState) -> Vec<String> {
+    /// `outside`: for mpv outside the app, which does RTX through Windows' video processor.
+    fn look(st: &manga_core::ui::AppState, outside: bool) -> Vec<String> {
         let s = &st.settings;
         let dir = data_dir().join("shaders");
         if s.player_upscaler != "off" && !s.player_upscaler.is_empty() && let Err(e) = player::write_shaders(&dir) {
@@ -413,7 +447,9 @@ impl App {
             return Vec::new();
         }
         let mut a = player::look_args(&s.player_upscaler, s.player_smooth, &dir);
-        a.extend(player::rtx_args(st.rtx_video && s.player_upscaler == "rtx", st.rtx_hdr && s.player_rtx_hdr));
+        if outside {
+            a.extend(player::rtx_args(st.rtx_video && s.player_upscaler == "rtx", st.rtx_hdr && s.player_rtx_hdr));
+        }
         match player::control_args(s.player_skip_s, s.player_subs_on, &data_dir().join("mpv")) {
             Ok(c) => a.extend(c),
             Err(e) => log::warn!("couldn't write the player's keys: {e}"),
@@ -421,10 +457,31 @@ impl App {
         a
     }
 
-    /// Linux with RTX chosen: the app itself plays, as the RTX player, once NVIDIA's files
-    /// are here. Returns the program, NVIDIA's libraries, and where it writes its errors.
-    #[cfg(target_os = "linux")]
-    fn rtx_player(&mut self) -> Option<(PathBuf, PathBuf, PathBuf)> {
+    /// The app's own player, unless mpv or VLC is chosen or mpv's engine isn't here.
+    /// Returns the program, NVIDIA's libraries when RTX plays, and where it writes errors.
+    #[cfg(any(target_os = "linux", windows))]
+    fn own_player(&mut self) -> Option<(PathBuf, Option<PathBuf>, PathBuf)> {
+        if self.state.settings.player_external {
+            return None;
+        }
+        // The engine that came with the app is checked by name, not loaded into the app.
+        if !self.mpv_lib.as_ref().is_some_and(|p| p.is_file()) && !holo_rtx_player::mpv::available(None) {
+            log::info!("mpv's engine (libmpv) isn't here, so videos open in mpv or VLC");
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        Some((exe, self.rtx_libs(), data_dir().join("player.log")))
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    fn own_player(&mut self) -> Option<(PathBuf, Option<PathBuf>, PathBuf)> {
+        None
+    }
+
+    /// NVIDIA's libraries for the player when RTX is chosen and they're here; fetches them
+    /// if missing (this video then plays without RTX).
+    #[cfg(any(target_os = "linux", windows))]
+    fn rtx_libs(&mut self) -> Option<PathBuf> {
         let st = &self.state;
         if !(st.rtx_video && st.settings.player_upscaler == "rtx") {
             return None;
@@ -440,17 +497,7 @@ impl App {
             });
             return None;
         }
-        if !holo_rtx_player::mpv::available() {
-            self.state.toast("RTX playback needs mpv's library (libmpv; on Fedora, the mpv-libs package), so this plays without RTX");
-            return None;
-        }
-        let exe = std::env::current_exe().ok()?;
-        Some((exe, rtx_files::libs(&data), data.join("rtx-player.log")))
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    fn rtx_player(&mut self) -> Option<(PathBuf, PathBuf, PathBuf)> {
-        None
+        Some(rtx_files::libs(&data))
     }
 
     /// Downloads NVIDIA's RTX video files once, from NVIDIA.
@@ -513,7 +560,7 @@ impl App {
                     self.prompt = show.then(|| Prompt::inline(initial, hint, focus, (left_px, top_px, right_px, height_px)));
                 }
                 AppCmd::OpenWebView { url, .. } => {
-                    open_in_browser(&url);
+                    open_in_browser(&desktop_page(&url, &data_dir()));
                     self.state.on_webview_closed();
                 }
                 AppCmd::ExitApp => self.quit = true,
@@ -666,10 +713,10 @@ impl App {
             Msg::Rtx { video, hdr, card } => {
                 st.rtx_video = video;
                 st.rtx_hdr = hdr;
-                // Pages use NVIDIA's files wherever there's a card; on Linux video does too,
-                // through the app's own player with its in-between frames.
+                // Pages use NVIDIA's files wherever there's a card; video does too, through
+                // the app's own player with its in-between frames.
                 st.rtx_pages = card && cfg!(any(target_os = "linux", windows));
-                st.rtx_frames = video && cfg!(target_os = "linux");
+                st.rtx_frames = video && cfg!(any(target_os = "linux", windows));
                 #[cfg(any(target_os = "linux", windows))]
                 {
                     st.rtx_files_needed = st.rtx_pages && !rtx_files::ready(&data_dir());
@@ -720,12 +767,13 @@ impl App {
             Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
             Msg::PlayAt { url, title, resume_ms, hold } => {
-                let mut look = App::look(st);
                 let smooth = st.settings.player_smooth;
+                let own = self.own_player();
+                let mut look = App::look(&self.state, own.is_none());
                 let mut errors = None;
-                let found = match self.rtx_player() {
-                    Some((program, libs, log)) => {
-                        look = player::rtx_player_args(&look, &libs, smooth);
+                let found = match own {
+                    Some((program, rtx, log)) => {
+                        look = player::own_player_args(&look, rtx.as_deref(), smooth, self.mpv_lib.as_deref());
                         errors = Some(log);
                         Some((player::Kind::Mpv, program))
                     }
@@ -1072,10 +1120,10 @@ impl log::Log for Logger {
 }
 
 fn main() {
-    // The app starts itself as the RTX video player (Linux), with mpv's command line.
-    #[cfg(target_os = "linux")]
-    if std::env::args().any(|a| a == "--rtx-player") {
-        let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--rtx-player").collect();
+    // The app starts itself as its video player, with mpv's command line.
+    #[cfg(any(target_os = "linux", windows))]
+    if std::env::args().nth(1).as_deref() == Some("--holo-player") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
         if let Err(e) = holo_rtx_player::play::play(&args) {
             eprintln!("{e}");
             std::process::exit(1);
@@ -1217,6 +1265,7 @@ fn main() {
         send: window_send,
         clipboard: None,
         playing: None,
+        mpv_lib: mpv_library(parts.as_deref()),
         rtx_getting: false,
         settings: None,
         editing_setting: None,
@@ -1228,6 +1277,17 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_licenses_page_is_written_out_for_the_browser() {
+        let data = std::env::temp_dir().join(format!("holo-licenses-{}", std::process::id()));
+        let opened = super::desktop_page("file:///android_asset/licenses.html", &data);
+        assert_eq!(std::path::Path::new(&opened), data.join("licenses.html"));
+        let page = std::fs::read_to_string(&opened).unwrap();
+        assert!(page.contains("mpv (libmpv)") && page.contains("FFmpeg") && page.contains("GNU LESSER GENERAL PUBLIC LICENSE"));
+        assert_eq!(super::desktop_page("https://example.org/help", &data), "https://example.org/help", "other pages are opened as they are");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn dates_come_out_right_including_a_leap_day() {
         assert_eq!(super::date_of(1_796_239_800_000), (2026, 12, 2, 19, 30));

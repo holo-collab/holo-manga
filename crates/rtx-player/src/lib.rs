@@ -1,10 +1,10 @@
-//! NVIDIA's RTX Video Super Resolution and Frame Generation for the app: pages on Linux and
-//! Windows, and on Linux a video player that runs them on each frame. NVIDIA's libraries are
-//! downloaded when first chosen, not shipped.
+//! The desktop app's video player, with mpv's engine inside, and NVIDIA's RTX Video Super
+//! Resolution and Frame Generation for it and for pages. NVIDIA's libraries are downloaded
+//! when first chosen, not shipped.
 pub mod cuda;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod mpv;
 pub mod page;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 pub mod play;
 pub mod vfx;

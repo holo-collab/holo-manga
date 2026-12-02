@@ -1,4 +1,4 @@
-//! NVIDIA's video libraries for RTX pages (Linux and Windows) and the Linux RTX player.
+//! NVIDIA's video libraries for RTX pages and the app's player, on Linux and Windows.
 //! They are NVIDIA's to hand out, so the app fetches them from NVIDIA's own package server
 //! the first time RTX is chosen, and keeps only the files it opens.
 
@@ -28,7 +28,7 @@ pub fn libs(data: &Path) -> PathBuf {
 }
 
 pub fn ready(data: &Path) -> bool {
-    let frames = cfg!(windows) || libs(data).join("libnvVFXVideoFrameGeneration.so").is_file();
+    let frames = libs(data).join(if cfg!(windows) { "nvVFXVideoFrameGeneration.dll" } else { "libnvVFXVideoFrameGeneration.so" }).is_file();
     dir(data).join("complete").is_file() && frames
 }
 
@@ -38,11 +38,11 @@ pub fn wanted(name: &str) -> bool {
 }
 
 /// The libraries sit in two folders on Linux that find each other by their places, so both
-/// are kept as laid out. Windows has no RTX player, so no frame generation there.
+/// are kept as laid out.
 fn wanted_for(name: &str, windows: bool) -> bool {
     let in_libs = name.starts_with("nvvfx/libs/") || name.starts_with("nvidia_vfx.libs/");
     if windows {
-        in_libs && name.ends_with(".dll") && !name.contains("FrameGeneration")
+        in_libs && name.ends_with(".dll")
     } else {
         in_libs && name.contains(".so")
     }
@@ -139,10 +139,10 @@ mod tests {
     }
 
     #[test]
-    fn windows_keeps_its_dlls_and_leaves_frame_generation_behind() {
+    fn windows_keeps_its_dlls_frame_generation_included() {
         assert!(wanted_for("nvvfx/libs/nvVFXVideoSuperRes.dll", true));
         assert!(wanted_for("nvvfx/libs/cudart64_12.dll", true));
-        assert!(!wanted_for("nvvfx/libs/nvVFXVideoFrameGeneration.dll", true), "Windows has no RTX player to use it");
+        assert!(wanted_for("nvvfx/libs/nvVFXVideoFrameGeneration.dll", true), "the player makes smooth motion with it");
         assert!(!wanted_for("nvvfx/_ext.pyd", true));
         assert!(wanted_for("nvvfx/libs/libnvVFXVideoFrameGeneration.so", false), "Linux plays with it");
         assert!(!wanted_for("nvvfx/libs/nvVFXVideoSuperRes.dll", false));

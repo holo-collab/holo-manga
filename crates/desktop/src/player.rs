@@ -114,9 +114,9 @@ pub fn mpv_rtx(version: &str) -> (bool, bool) {
 }
 
 /// Asks the computer once what RTX can do here: (video, HDR, card). The card comes from
-/// the NVIDIA driver's `nvidia-smi`; on Windows video also needs an mpv new enough, as
-/// Windows' video processor does the work there. On Linux the app's own RTX player does
-/// it, without HDR. HOLO_RTX=1 says yes to all, to look at the settings.
+/// the NVIDIA driver's `nvidia-smi`; the app's own player does RTX video with it. HDR is
+/// only through mpv outside the app on Windows, and needs an mpv new enough. HOLO_RTX=1
+/// says yes to all, to look at the settings.
 pub fn rtx_check() -> (bool, bool, bool) {
     if std::env::var("HOLO_RTX").as_deref() == Ok("1") {
         return (true, true, true);
@@ -139,22 +139,32 @@ pub fn rtx_check() -> (bool, bool, bool) {
         return (false, false, false);
     }
     if cfg!(target_os = "linux") {
-        // The app plays RTX video itself there, through mpv's library: no HDR window yet.
         return (true, false, true);
     }
-    let Some((Kind::Mpv, mpv)) = find() else { return (false, false, true) };
-    let (video, hdr) = mpv_rtx(&run(&mpv, &["--version"]));
-    (video, hdr, true)
+    let Some((Kind::Mpv, mpv)) = find() else { return (true, false, true) };
+    let (_, hdr) = mpv_rtx(&run(&mpv, &["--version"]));
+    (true, hdr, true)
 }
 
-/// The options for the app's own RTX player (Linux): the usual mpv ones, without mpv's
-/// frame blending, as the player makes `smooth` frames for each one itself.
-pub fn rtx_player_args(look: &[String], libs: &Path, smooth: u32) -> Vec<String> {
-    let blending = look_args("off", smooth.max(2), Path::new(""));
-    let mut a: Vec<String> = look.iter().filter(|x| !blending.contains(x)).cloned().collect();
-    a.extend(["--rtx-player".to_string(), format!("--rtx-libs={}", libs.display())]);
-    if smooth >= 2 {
-        a.push(format!("--rtx-frames={smooth}"));
+/// The command line for the app's own player: the usual mpv options. With NVIDIA's
+/// libraries (`rtx`) it enlarges each frame and makes `smooth` frames for each one itself,
+/// so mpv's frame blending is left out; without, mpv blends and runs the shaders itself.
+/// `mpv`: the engine file that came with the app (Windows).
+pub fn own_player_args(look: &[String], rtx: Option<&Path>, smooth: u32, mpv: Option<&Path>) -> Vec<String> {
+    let mut a = vec!["--holo-player".to_string()];
+    match rtx {
+        Some(libs) => {
+            let blending = look_args("off", smooth.max(2), Path::new(""));
+            a.extend(look.iter().filter(|x| !blending.contains(x)).cloned());
+            a.push(format!("--rtx-libs={}", libs.display()));
+            if smooth >= 2 {
+                a.push(format!("--rtx-frames={smooth}"));
+            }
+        }
+        None => a.extend(look.iter().cloned()),
+    }
+    if let Some(m) = mpv {
+        a.push(format!("--holo-mpv={}", m.display()));
     }
     a
 }
@@ -327,7 +337,7 @@ impl Playing {
             if !status.success()
                 && let Some(why) = errors.and_then(|p| last_line(&p))
             {
-                send(Msg::Toast(format!("The RTX player stopped: {why}")));
+                send(Msg::Toast(format!("The player stopped: {why}")));
             }
             send(Msg::PlayerClosed);
         });
@@ -455,14 +465,20 @@ mod look_tests {
     }
 
     #[test]
-    fn the_rtx_player_makes_the_smooth_motion_frames_itself() {
+    fn the_apps_own_player_gets_mpvs_options_and_makes_rtx_frames_itself() {
         let look = look_args("rtx", 3, Path::new("/d"));
-        let a = rtx_player_args(&look, Path::new("/data/rtx-video/nvvfx/libs"), 3);
-        assert_eq!(a, ["--rtx-player", "--rtx-libs=/data/rtx-video/nvvfx/libs", "--rtx-frames=3"], "mpv's own blending is left out");
-        assert!(!rtx_player_args(&look_args("rtx", 0, Path::new("/d")), Path::new("/l"), 0).iter().any(|x| x.starts_with("--rtx-frames")));
+        let a = own_player_args(&look, Some(Path::new("/data/rtx-video/nvvfx/libs")), 3, None);
+        assert_eq!(a, ["--holo-player", "--rtx-libs=/data/rtx-video/nvvfx/libs", "--rtx-frames=3"], "mpv's own blending is left out");
+        assert!(!own_player_args(&look_args("rtx", 0, Path::new("/d")), Some(Path::new("/l")), 0, None).iter().any(|x| x.starts_with("--rtx-frames")));
         let mut keys = vec!["--input-conf=/x/input.conf".to_string()];
         keys.extend(look_args("rtx", 2, Path::new("/d")));
-        assert_eq!(rtx_player_args(&keys, Path::new("/l"), 2)[0], "--input-conf=/x/input.conf", "other options stay");
+        assert_eq!(own_player_args(&keys, Some(Path::new("/l")), 2, None)[1], "--input-conf=/x/input.conf", "other options stay");
+        let plain = look_args("fsr", 2, Path::new("/d"));
+        let a = own_player_args(&plain, None, 2, Some(Path::new(r"C:\Holo\libmpv-2.dll")));
+        assert_eq!(a[0], "--holo-player");
+        assert!(plain.iter().all(|x| a.contains(x)), "without RTX, mpv blends the frames and runs the shaders itself");
+        assert!(a.contains(&r"--holo-mpv=C:\Holo\libmpv-2.dll".to_string()), "the engine that came with the app");
+        assert!(!a.iter().any(|x| x.starts_with("--rtx-")));
     }
 
     #[test]

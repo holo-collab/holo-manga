@@ -1,8 +1,10 @@
-//! mpv, opened at run time from the system's libmpv, drawing each frame into an OpenGL
-//! texture the player owns. Declarations follow mpv's client.h, render.h and render_gl.h.
+//! mpv's engine (libmpv), opened at run time, drawing each frame into an OpenGL texture
+//! the player owns or straight into its window. Linux uses the system's copy; Windows the
+//! LGPL build that comes with the app. Declarations follow mpv's client.h, render.h and render_gl.h.
 
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::path::Path;
 
 type Handle = *mut c_void;
 type RenderCtx = *mut c_void;
@@ -118,20 +120,38 @@ fn cstr(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap()
 }
 
+#[cfg(windows)]
+const NAMES: [&str; 2] = ["libmpv-2.dll", "mpv-2.dll"];
+#[cfg(not(windows))]
 const NAMES: [&str; 3] = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"];
 
-/// Whether mpv's library is installed.
-pub fn available() -> bool {
-    NAMES.iter().any(|n| unsafe { Library::new(n).is_ok() })
+/// mpv's library: the file `at` if given and there, else the system's.
+fn open(at: Option<&Path>) -> Option<Library> {
+    if let Some(p) = at.filter(|p| p.is_file()) {
+        #[cfg(windows)]
+        let lib = unsafe {
+            use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as WinLib};
+            WinLib::load_with_flags(p, LOAD_WITH_ALTERED_SEARCH_PATH).map(Into::into)
+        };
+        #[cfg(not(windows))]
+        let lib = unsafe { Library::new(p) };
+        if let Ok(l) = lib {
+            return Some(l);
+        }
+    }
+    NAMES.iter().find_map(|n| unsafe { Library::new(n).ok() })
+}
+
+/// Whether mpv's library is here: the file `at`, or the system's.
+pub fn available(at: Option<&Path>) -> bool {
+    open(at).is_some()
 }
 
 impl Mpv {
-    /// Opens libmpv and makes a player that has not started yet.
-    pub fn new() -> Result<Mpv, String> {
-        let lib = NAMES
-            .iter()
-            .find_map(|n| unsafe { Library::new(n).ok() })
-            .ok_or("mpv's library (libmpv) is not installed")?;
+    /// Opens libmpv (the file `at`, else the system's) and makes a player that has not
+    /// started yet.
+    pub fn new(at: Option<&Path>) -> Result<Mpv, String> {
+        let lib = open(at).ok_or("mpv's library (libmpv) is not installed")?;
         fn f<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
             let n = format!("{name}\0");
             unsafe { lib.get::<T>(n.as_bytes()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
@@ -197,6 +217,18 @@ impl Mpv {
         let mut v: i64 = 0;
         let r = unsafe { (self.calls.get_property)(self.h, n.as_ptr(), FORMAT_INT64, (&mut v as *mut i64).cast()) };
         (r >= 0).then_some(v)
+    }
+
+    pub fn get_string(&self, name: &str) -> Option<String> {
+        let n = cstr(name);
+        let mut v: *mut c_char = std::ptr::null_mut();
+        let r = unsafe { (self.calls.get_property)(self.h, n.as_ptr(), FORMAT_STRING, (&mut v as *mut *mut c_char).cast()) };
+        if r < 0 || v.is_null() {
+            return None;
+        }
+        let s = unsafe { CStr::from_ptr(v) }.to_string_lossy().into_owned();
+        unsafe { (self.calls.free)(v.cast()) };
+        Some(s)
     }
 
     /// Calls `f` from mpv's own thread whenever it has news; then call `next_event` until Other.

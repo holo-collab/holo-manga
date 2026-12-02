@@ -962,6 +962,7 @@ impl MangaDb {
                         "player_watched_pct" => s.player_watched_pct = row.1.parse().unwrap_or(90).clamp(50, 100),
                         "player_subs_on" => s.player_subs_on = row.1 == "1",
                         "player_rtx_hdr" => s.player_rtx_hdr = row.1 == "1",
+                        "player_external" => s.player_external = row.1 == "1",
                         "player_smooth" => {
                             // "1" is the old on/off switch.
                             s.player_smooth = match row.1.as_str() {
@@ -1030,6 +1031,7 @@ impl MangaDb {
             ("player_upscaler", s.player_upscaler.clone()),
             ("player_smooth", s.player_smooth.to_string()),
             ("player_rtx_hdr", if s.player_rtx_hdr { "1" } else { "0" }.to_string()),
+            ("player_external", if s.player_external { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
             ("sharpen_rtx", if s.sharpen_rtx { "1" } else { "0" }.to_string()),

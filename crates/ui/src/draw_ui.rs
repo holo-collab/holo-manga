@@ -3065,7 +3065,7 @@ fn draw_settings_sub(
                 RowKind::Value(if st.settings.player_quality.is_empty() { "Best".into() } else { st.settings.player_quality.clone() }),
             ),
             if st.desktop {
-                ("Arrow-key skip", "How far the left and right arrow keys jump in mpv".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
+                ("Arrow-key skip", "How far the left and right arrow keys jump".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
             } else {
                 ("Double-tap skip", "How far a double tap on either side jumps".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
             },
@@ -3097,10 +3097,17 @@ fn draw_settings_sub(
                 }),
             ),
             ];
-            if st.desktop && st.rtx_hdr {
+            if st.desktop {
+                rows.push((
+                    "Use mpv or VLC instead",
+                    "Open videos in mpv or VLC installed on this computer, not Holo's own player".into(),
+                    RowKind::Toggle(st.settings.player_external),
+                ));
+            }
+            if st.desktop && st.rtx_hdr && st.settings.player_external {
                 rows.push((
                     "RTX HDR",
-                    "Turns ordinary video into HDR. Needs HDR switched on in Windows display settings".into(),
+                    "Turns ordinary video into HDR in mpv. Needs HDR switched on in Windows display settings".into(),
                     RowKind::Toggle(st.settings.player_rtx_hdr),
                 ));
             }

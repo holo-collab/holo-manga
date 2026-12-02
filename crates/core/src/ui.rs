@@ -2310,7 +2310,8 @@ impl AppState {
                     _ => 0,
                 }
             }
-            6 if self.desktop && self.rtx_hdr => self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr,
+            6 if self.desktop => self.settings.player_external = !self.settings.player_external,
+            7 if self.desktop && self.rtx_hdr && self.settings.player_external => self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr,
             _ => return,
         }
         let _ = db.save_settings(&self.settings);

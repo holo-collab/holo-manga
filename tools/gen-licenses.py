@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Writes android/app/src/main/assets/licenses.html, the app's open-source licenses page.
+With --desktop, writes crates/desktop/assets/licenses.html for the Linux and Windows app
+instead (it also runs the desktop extension helper's Gradle build).
 
 It lists everything that ships inside the app: the Rust libraries built into
 libmangareader.so, the Android libraries packed into the APK, code copied in from
@@ -30,6 +32,7 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEXTS = os.path.join(ROOT, "tools", "license-texts")
 OUT = os.path.join(ROOT, "android", "app", "src", "main", "assets", "licenses.html")
+OUT_DESKTOP = os.path.join(ROOT, "crates", "desktop", "assets", "licenses.html")
 GRADLE_CACHE = os.path.expanduser("~/.gradle/caches/modules-2/files-2.1")
 LICENSE_NAME = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|UNLICENSE)", re.I)
 COPYRIGHT = re.compile(r"^\s*(copyright\b.*\d|copyright\s+(\(c\)|©)\s+\w|\(c\)\s*\d|©)", re.I)
@@ -83,26 +86,29 @@ def entry(name, version, license_expr, url, texts, text_ids, note=""):
 
 # ---- Rust libraries ----
 
-def rust_entries(t):
-    meta = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--format-version", "1", "--filter-platform", "aarch64-linux-android"], cwd=ROOT))
-    pkgs = {p["id"]: p for p in meta["packages"]}
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    root = next(p["id"] for p in meta["packages"] if p["name"] == "manga-app")
+def rust_entries(t, root_name="manga-app", platforms=("aarch64-linux-android",)):
+    pkgs, seen = {}, set()
+    for platform in platforms:
+        meta = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--format-version", "1", "--filter-platform", platform], cwd=ROOT))
+        pkgs.update({p["id"]: p for p in meta["packages"]})
+        nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
+        root = next(p["id"] for p in meta["packages"] if p["name"] == root_name)
 
-    def is_proc_macro(p):
-        return any("proc-macro" in tg["kind"] for tg in p["targets"])
+        def is_proc_macro(p):
+            return any("proc-macro" in tg["kind"] for tg in p["targets"])
 
-    # Only what is linked into the app: normal dependencies, not build tools or macros.
-    seen, stack = set(), [root]
-    while stack:
-        i = stack.pop()
-        if i in seen:
-            continue
-        seen.add(i)
-        for d in nodes[i]["deps"]:
-            if any(k["kind"] is None for k in d["dep_kinds"]) and not is_proc_macro(pkgs[d["pkg"]]):
-                stack.append(d["pkg"])
+        # Only what is linked into the app: normal dependencies, not build tools or macros.
+        stack, here = [root], set()
+        while stack:
+            i = stack.pop()
+            if i in here:
+                continue
+            here.add(i)
+            for d in nodes[i]["deps"]:
+                if any(k["kind"] is None for k in d["dep_kinds"]) and not is_proc_macro(pkgs[d["pkg"]]):
+                    stack.append(d["pkg"])
+        seen |= here
 
     out = []
     for i in seen:
@@ -161,7 +167,7 @@ def rust_entries(t):
 POM_LICENSES = [("apache", "Apache-2.0"), ("mit", "MIT"), ("bsd 3", "BSD-3-Clause"), ("bsd-3", "BSD-3-Clause")]
 # Google and JetBrains publish these without license details in the files Gradle keeps.
 GROUP_LICENSES = [("androidx.", "Apache-2.0"), ("com.google.guava", "Apache-2.0"), ("org.jetbrains.kotlin", "Apache-2.0")]
-EXTRA_TEXTS = {("uy.kohesive.injekt", None): "injekt.txt", ("org.brotli", None): "brotli.txt"}
+EXTRA_TEXTS = {("uy.kohesive.injekt", None): "injekt.txt", ("org.brotli", None): "brotli.txt", ("org.json", None): "json-java.txt"}
 NOT_OPEN = {"com.qualcomm.qti"}
 # Who makes them, for Apache-licensed packages whose files carry no notice of their own.
 MAKERS = [("androidx.", "The Android Open Source Project"), ("com.squareup.", "Square, Inc."),
@@ -174,13 +180,14 @@ FRIENDLY = {
     "org.jetbrains.kotlinx": "Kotlin coroutines and serialization", "org.jsoup": "jsoup",
     "org.nanohttpd": "NanoHTTPD", "uy.kohesive.injekt": "Injekt",
     "com.qualcomm.qti": "Qualcomm QNN delegate for LiteRT",
+    "de.femtopedia.dex2jar": "dex2jar", "org.json": "JSON-java", "org.ow2.asm": "ASM",
 }
 
 
-def gradle_coords():
+def gradle_coords(project="android", task=":app:dependencies", config="releaseRuntimeClasspath"):
     out = subprocess.check_output(
-        ["sh", "gradlew", ":app:dependencies", "--configuration", "releaseRuntimeClasspath", "-q"],
-        cwd=os.path.join(ROOT, "android"), text=True)
+        ["sh", "gradlew", task, "--configuration", config, "-q"],
+        cwd=os.path.join(ROOT, project), text=True)
     coords = set()
     for m in re.finditer(r"([\w.\-]+):([\w.\-]+):([\w.\-]+)(?: -> ([\w.\-]+))?", out):
         coords.add((m.group(1), m.group(2), m.group(4) or m.group(3)))
@@ -229,9 +236,9 @@ def license_files_inside(path):
     return found
 
 
-def gradle_entries(t):
+def gradle_entries(t, coords=None):
     groups = {}
-    for g, a, v in gradle_coords():
+    for g, a, v in coords if coords is not None else gradle_coords():
         files = packaged_files(g, a, v)
         if not files:
             continue
@@ -345,6 +352,101 @@ def model_entries(t):
     return out
 
 
+# ---- The desktop app ----
+
+MPV_COMMIT = "6a981983120a7008d206bfd754837749ab8ea128"
+FFMPEG_COMMIT = "a2c031c45"
+# Built into libmpv-2.dll beside mpv and FFmpeg, from the build recipe's package list.
+ENGINE_PARTS = ("aom, bzip2, curl, dav1d, fontconfig, FreeType, FriBidi, HarfBuzz, LAME, Little CMS, libaribcaption, "
+                "libarchive, libass, libbluray, libbs2b, libiconv, libjpeg-turbo, libjxl, libmodplug, libmysofa, "
+                "libopenmpt, libplacebo, libpng, libsixel, libsoxr, libva, libvpl, libvpx, libwebp, libxml2, LuaJIT, "
+                "MuJS, OpenSSL, Opus, SDL2, shaderc, Speex, SPIRV-Cross, subrandr, SVT-AV1, uchardet, Vorbis, "
+                "Vulkan loader, zimg, zlib")
+
+
+def engine_entries(t):
+    """mpv's engine in the Windows app: the LGPL build, kept as its own file."""
+    mpv_text = open(os.path.join(TEXTS, "extra", "mpv-LGPL-2.1.txt"), encoding="utf-8").read()
+    lgpl3 = open(os.path.join(TEXTS, "extra", "ffmpeg-LGPL-3.0.txt"), encoding="utf-8").read()
+    gpl3 = open(os.path.join(TEXTS, "extra", "ffmpeg-GPL-3.0.txt"), encoding="utf-8").read()
+    where = ("Windows only: the file libmpv-2.dll among the app's parts, which the app unpacks into its data folder. "
+             "It stays its own file: you may replace it with your own build of the same mpv version, and nothing in "
+             "the app's terms forbids changing it or taking it apart to fix it. On Linux the app uses the mpv "
+             "library already on the computer instead. ")
+    recipe = ("Built as an LGPL build (-Dgpl=false, FFmpeg without --enable-gpl) by "
+              "https://github.com/zhongfly/mpv-winbuild, release 2026-12-02-6a98198312, from the recipe at "
+              "https://github.com/shinchiro/mpv-winbuild-cmake with its compile-lgpl-libmpv.patch. ")
+    return [
+        entry("mpv (libmpv)", MPV_COMMIT[:10], "LGPL-2.1-or-later", f"https://github.com/mpv-player/mpv/tree/{MPV_COMMIT}",
+              ["Copyright © the mpv developers, and the MPlayer and mplayer2 developers before them"],
+              [t.add("mpv — LICENSE.LGPL", mpv_text)],
+              "The video engine inside the app's player. " + where + recipe +
+              f"Source: https://github.com/mpv-player/mpv/tree/{MPV_COMMIT}"),
+        entry("FFmpeg", FFMPEG_COMMIT, "LGPL-3.0-or-later", f"https://github.com/FFmpeg/FFmpeg/tree/{FFMPEG_COMMIT}",
+              ["Copyright © the FFmpeg developers"],
+              [t.add("FFmpeg — COPYING.LGPLv3", lgpl3), t.add("FFmpeg — COPYING.GPLv3 (part of the LGPL version 3)", gpl3)],
+              "Reads and decodes the video, built into libmpv-2.dll. " + recipe +
+              f"Source: https://github.com/FFmpeg/FFmpeg/tree/{FFMPEG_COMMIT}. "
+              "Also built into that file, each under its own open-source license (see its source): " + ENGINE_PARTS + "."),
+    ]
+
+
+def shader_entries(t):
+    d = os.path.join(ROOT, "crates", "desktop", "assets", "mpv")
+    anime = open(os.path.join(d, "LICENSE-Anime4K"), encoding="utf-8").read()
+
+    def header(f):
+        lines = []
+        for line in open(os.path.join(d, f), encoding="utf-8"):
+            if not line.startswith("//"):
+                break
+            lines.append(line[2:].strip())
+        return "\n".join(lines).strip()
+
+    out = [entry("Anime4K shaders", "", "MIT", "https://github.com/bloc97/Anime4K", [anime],
+                 [t.add("Anime4K — LICENSE", anime)], "Video upscaler shaders run by the player.")]
+    for f, name, url in [("FSR.glsl", "AMD FidelityFX Super Resolution 1", "https://github.com/GPUOpen-Effects/FidelityFX-FSR"),
+                         ("NVScaler.glsl", "NVIDIA Image Scaling", "https://github.com/NVIDIAGameWorks/NVIDIAImageScaling")]:
+        text = header(f)
+        out.append(entry(name, "", "MIT", url, [text], [t.add(f"{name} — notice in {f}", text)],
+                         "Video upscaler shader run by the player."))
+    return out
+
+
+def java_entries():
+    return [entry("Eclipse Temurin (Java runtime)", "25", "GPL-2.0 with Classpath Exception", "https://adoptium.net",
+                  ["Copyright © Oracle and/or its affiliates, and the OpenJDK contributors"], [],
+                  "Runs the manga and anime extensions. Packed with the app as its own folder (jre); its license "
+                  "texts are in that folder's legal directory.")]
+
+
+def nvidia_entries():
+    return [entry("NVIDIA Video Effects (RTX Video Super Resolution and Frame Generation)", "0.2.0.0",
+                  "NVIDIA license (not open source)", "https://pypi.nvidia.com/nvidia-vfx/", [], [],
+                  "Not part of the app. Downloaded from NVIDIA's own package server only if you choose NVIDIA RTX "
+                  "for pages or video on a computer with an RTX card. Its license is in the downloaded package.")]
+
+
+def desktop_main():
+    t = Texts()
+    rust = rust_entries(t, "holo-desktop", ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"))
+    helper = gradle_coords("desktop/ext-helper", "dependencies", "runtimeClasspath")
+    java_open, java_not_open = gradle_entries(t, helper)
+    sections = [
+        ("Built into the app (Rust)", "", rust),
+        ("The video engine (Windows)", "", engine_entries(t)),
+        ("Extension helper (Java)", "", java_open + java_entries()),
+        ("Code adapted from other projects", "", copied_entries(t)),
+        ("Video upscaler shaders", "", shader_entries(t)),
+        ("Bundled models", "", model_entries(t)),
+        ("Bundled font", "", font_entries(t)),
+        ("Translation models, downloaded only if you choose", "", translate_model_entries(t)),
+        ("Not open source, included in the app", "", java_not_open),
+        ("Not open source, downloaded only if you choose", "", nvidia_entries()),
+    ]
+    write(OUT_DESKTOP, [sec for sec in sections if sec[2]], t)
+
+
 # ---- The page ----
 
 CSS = """
@@ -429,14 +531,18 @@ def main():
         ("Not open source, included in the app", "", not_open),
         ("Not open source, downloaded only if you choose", "", on_request_entries()),
     ]
-    sections = [sec for sec in sections if sec[2]]
+    write(OUT, [sec for sec in sections if sec[2]], t)
+
+
+def write(out, sections, t):
     page = render(sections, t)
-    os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    with open(OUT, "w", encoding="utf-8") as f:
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with open(out, "w", encoding="utf-8") as f:
         f.write(page)
+    # The Java runtime's texts are in its own folder, not repeated here.
     unknown = [i["name"] for title, _, items in sections if not title.startswith("Not open source")
-               for i in items if "unknown" in i["license"] or not i["texts"]]
-    print(f"wrote {os.path.relpath(OUT, ROOT)}: {sum(len(s[2]) for s in sections)} entries, "
+               for i in items if ("unknown" in i["license"] or not i["texts"]) and not i["name"].startswith("Eclipse Temurin")]
+    print(f"wrote {os.path.relpath(out, ROOT)}: {sum(len(s[2]) for s in sections)} entries, "
           f"{len(t.items)} license texts, {len(page) // 1024} KB")
     if unknown:
         print("check these, no license found:", ", ".join(unknown))
@@ -444,4 +550,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    desktop_main() if "--desktop" in sys.argv[1:] else main()
