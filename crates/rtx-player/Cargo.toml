@@ -1,0 +1,11 @@
+[package]
+name = "holo-rtx-player"
+version.workspace = true
+edition.workspace = true
+description = "Linux add-on: plays video through mpv with NVIDIA's RTX upscaler on each frame"
+
+[dependencies]
+libloading = "0.8"
+
+[dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

@@ -1716,6 +1716,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "holo-rtx-player"
+version = "0.5.3"
+dependencies = [
+ "image",
+ "libloading 0.8.9",
+]
+
+[[package]]
 name = "holo-translate"
 version = "0.5.3"
 dependencies = [
