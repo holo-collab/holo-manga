@@ -178,6 +178,10 @@ pub fn key_name(key: &Key, mods: ModifiersState) -> Option<String> {
     Some(name)
 }
 
+/// mpv's command to let go of every key held: `keyup` with an empty name. Without the
+/// name, mpv crashes.
+const RELEASE_ALL_KEYS: [&str; 2] = ["keyup", ""];
+
 #[derive(Debug)]
 enum Wake {
     Events,
@@ -448,6 +452,7 @@ impl App {
         let Some(small) = &g.small else {
             let (ww, wh) = g.size();
             self.mpv.draw(0, ww as i32, wh as i32)?;
+            self.stats.frames += 1;
             return self.present();
         };
         let cuda = &self.rtx.as_ref().ok_or("no RTX")?.cuda;
@@ -743,7 +748,7 @@ impl ApplicationHandler<Wake> for App {
             }
             WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
             WindowEvent::Focused(false) => {
-                let _ = self.mpv.command(&["keyup"]);
+                let _ = self.mpv.command(&RELEASE_ALL_KEYS);
                 self.held.clear();
             }
             WindowEvent::KeyboardInput { event, .. } => {

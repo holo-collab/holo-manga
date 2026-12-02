@@ -108,7 +108,9 @@ pub struct Mpv {
     h: Handle,
     rc: RenderCtx,
     wakers: Vec<*mut Box<dyn Fn() + Send + Sync>>,
-    _lib: Library,
+    /// Never unloaded: threads mpv's parts start can outlive mpv_terminate_destroy, and
+    /// would run into unloaded code.
+    _lib: std::mem::ManuallyDrop<Library>,
 }
 
 unsafe extern "C" fn trampoline(d: *mut c_void) {
@@ -180,7 +182,7 @@ impl Mpv {
         if h.is_null() {
             return Err("mpv would not start".into());
         }
-        Ok(Mpv { calls, h, rc: std::ptr::null_mut(), wakers: vec![], _lib: lib })
+        Ok(Mpv { calls, h, rc: std::ptr::null_mut(), wakers: vec![], _lib: std::mem::ManuallyDrop::new(lib) })
     }
 
     fn check(&self, r: c_int, what: &str) -> Result<(), String> {
