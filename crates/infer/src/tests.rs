@@ -81,7 +81,7 @@ fn memory_is_reused_once_a_value_is_finished_with() {
     let Some(gpu) = gpu() else { return };
     let mut m = Model::load(&gpu, ESRGAN).unwrap();
     m.run(&noise(3 * 16 * 16, 1), [3, 16, 16]).unwrap();
-    let plan = &m.plans[&[3, 16, 16]];
+    let plan = &m.plans[&([3, 16, 16], false)];
     // Dozens of values pass through, but only a few are alive at once.
     assert!(m.names.len() > 30, "{} values", m.names.len());
     assert!(plan.buffers.len() <= 5, "{} slots", plan.buffers.len());
@@ -94,4 +94,31 @@ fn an_unsupported_step_is_named() {
     let Ok(bytes) = std::fs::read(std::env::var("HOME").unwrap_or_default() + "/ocr-bench/pack-onnx/reader-ja.onnx") else { return };
     let err = Model::load(&gpu, &bytes).err().expect("should be refused");
     assert!(err.contains("supported"), "{err}");
+}
+
+/// Pictures can go in and come out as 8-bit RGBA, converted on the card, and give the
+/// same pixels as converting the numbers on the processor.
+#[test]
+fn rgba_in_and_out_matches_converting_by_hand() {
+    let Some(gpu) = gpu() else { return };
+    let (w, h) = (23usize, 17usize);
+    let rgba: Vec<u8> = (0..w * h * 4).map(|i| if i % 4 == 3 { 255 } else { (i * 37 % 256) as u8 }).collect();
+    let mut m = Model::load(&gpu, XLSR).unwrap();
+    let mut chw = vec![0f32; 3 * w * h];
+    for p in 0..w * h {
+        for c in 0..3 {
+            chw[c * w * h + p] = rgba[p * 4 + c] as f32 / 255.0;
+        }
+    }
+    let (f, [_, oh, ow]) = m.run(&chw, [3, h, w]).unwrap();
+    let mut want = vec![255u8; ow * oh * 4];
+    for p in 0..ow * oh {
+        for c in 0..3 {
+            want[p * 4 + c] = (f[c * ow * oh + p] * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let (got, gw, gh) = m.run_rgba(&rgba, w, h).unwrap();
+    assert_eq!((gw, gh), (ow, oh));
+    let off = got.iter().zip(&want).filter(|(a, b)| a.abs_diff(**b) > 0).count();
+    assert!(off <= 2, "{off} numbers differ");
 }

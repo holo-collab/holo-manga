@@ -925,6 +925,9 @@ pub struct AppState {
     pub rtx_video: bool,
     /// ...and RTX HDR, which needs a newer player.
     pub rtx_hdr: bool,
+    /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
+    /// processor; None before the first page.
+    pub sharpen_device: Option<String>,
 }
 
 impl AppState {
@@ -1065,6 +1068,7 @@ impl AppState {
             desktop: false,
             rtx_video: false,
             rtx_hdr: false,
+            sharpen_device: None,
         }
     }
 
@@ -2299,6 +2303,15 @@ impl AppState {
             _ => return,
         }
         let _ = db.save_settings(&self.settings);
+    }
+
+    /// Desktop: where sharpening runs, as (short value, sentence).
+    pub fn sharpen_where(&self) -> (String, String) {
+        match self.sharpen_device.as_deref() {
+            None => ("Auto".into(), "The graphics card when there is one, else the processor".into()),
+            Some("") => ("CPU".into(), "On this computer's processor".into()),
+            Some(card) => ("GPU".into(), format!("On the graphics card: {card}")),
+        }
     }
 
     /// The player settings' next upscaler. The desktop has no Snapdragon GSR.
@@ -4822,7 +4835,10 @@ impl AppState {
                                 "Model: XLSR 4x"
                             });
                         }
-                        5 if self.desktop => self.toast("Sharpening runs on this computer's processor"),
+                        5 if self.desktop => {
+                            let t = self.sharpen_where().1;
+                            self.toast(t)
+                        }
                         5 => {
                             if self.npu_installing {
                                 self.toast("Downloading Qualcomm QNN NPU runtime...");

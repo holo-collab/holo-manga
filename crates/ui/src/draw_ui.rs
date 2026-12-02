@@ -3027,7 +3027,10 @@ fn draw_settings_sub(
                 RowKind::Value(if st.settings.npu_model_realesrgan { "Real-ESRGAN".into() } else { "XLSR".into() }),
             ),
             if st.desktop {
-                ("Where sharpening runs", "On this computer's processor".into(), RowKind::Value("CPU".into()))
+                {
+                    let (short, long) = st.sharpen_where();
+                    ("Where sharpening runs", long, RowKind::Value(short))
+                }
             } else {
             (
                 "Qualcomm AI chip (optional)",

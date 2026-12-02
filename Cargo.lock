@@ -1674,6 +1674,7 @@ version = "0.5.3"
 dependencies = [
  "anyhow",
  "arboard",
+ "holo-infer",
  "holo-translate",
  "image",
  "libc",

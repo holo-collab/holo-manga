@@ -568,6 +568,7 @@ impl App {
                     }
                 }
             }
+            Msg::Sharpened(sharpen::Done::Device(name)) => st.sharpen_device = Some(name),
             Msg::Sharpened(sharpen::Done::Chapter { chapter_id, result }) => match result {
                 Ok(pages) => st.on_chapter_sharpened(chapter_id, pages, None),
                 Err(e) => st.on_chapter_sharpened(chapter_id, 0, Some(e)),

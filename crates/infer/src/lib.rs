@@ -81,6 +81,8 @@ struct Plan {
     slots: Vec<usize>,
     buffers: Vec<wgpu::Buffer>,
     staging: wgpu::Buffer,
+    /// For pictures in and out as 8-bit RGBA: where they're put and taken from.
+    rgba: Option<(wgpu::Buffer, wgpu::Buffer)>,
 }
 
 struct Step {
@@ -98,7 +100,7 @@ pub struct Model {
     output: usize,
     pipelines: Vec<wgpu::ComputePipeline>,
     dummy: wgpu::Buffer,
-    plans: HashMap<[usize; 3], Plan>,
+    plans: HashMap<([usize; 3], bool), Plan>,
 }
 
 const CONV: usize = 0;
@@ -107,6 +109,10 @@ const RESIZE: usize = 2;
 const ADD: usize = 3;
 const COPY: usize = 4;
 const ACT: usize = 5;
+const CONV3: usize = 6;
+const CONV1: usize = 7;
+const RGBA_IN: usize = 8;
+const RGBA_OUT: usize = 9;
 
 impl Model {
     /// Reads a model file and sends its weights to the card.
@@ -114,18 +120,28 @@ impl Model {
         let g = onnx::parse(bytes)?;
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
         let conv = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("conv"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/conv.wgsl").into()) });
+        let tiled = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("conv_tiled"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/conv_tiled.wgsl").into()) });
+        let rgba_in = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rgba_in"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rgba_in.wgsl").into()) });
+        let rgba_out = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rgba_out"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rgba_out.wgsl").into()) });
         let misc = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("misc"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/misc.wgsl").into()) });
-        let pipe = |m: &wgpu::ShaderModule, entry: &str| {
+        let pipe_with = |m: &wgpu::ShaderModule, entry: &str, constants: &[(&str, f64)]| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
                 module: m,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
                 cache: None,
             })
         };
-        let pipelines = vec![pipe(&conv, "main"), pipe(&misc, "depth_to_space"), pipe(&misc, "resize_nearest"), pipe(&misc, "add"), pipe(&misc, "copy"), pipe(&misc, "act")];
+        let pipe = |m: &wgpu::ShaderModule, entry: &str| pipe_with(m, entry, &[]);
+        let pipelines = vec![
+            pipe(&conv, "main"), pipe(&misc, "depth_to_space"), pipe(&misc, "resize_nearest"), pipe(&misc, "add"), pipe(&misc, "copy"), pipe(&misc, "act"),
+            pipe_with(&tiled, "main", &[("KH", 3.0), ("KW", 3.0)]),
+            pipe_with(&tiled, "main", &[("KH", 1.0), ("KW", 1.0)]),
+            pipe(&rgba_in, "main"),
+            pipe(&rgba_out, "main"),
+        ];
         let dummy = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
         let mut m = Model { device, queue, ops: vec![], names: vec![], input: 0, output: 0, pipelines, dummy, plans: HashMap::new() };
         m.lower(&g)?;
@@ -276,12 +292,39 @@ impl Model {
         if input.len() != shape.iter().product::<usize>() {
             return Err(format!("{} numbers for shape {shape:?}", input.len()));
         }
-        if !self.plans.contains_key(&shape) {
-            let plan = self.plan(shape)?;
-            self.plans.insert(shape, plan);
+        let bytes = self.go((shape, false), bytemuck::cast_slice(input))?;
+        let out = bytemuck::cast_slice::<u8, f32>(&bytes).to_vec();
+        Ok((out, self.plans[&(shape, false)].shapes[self.output]))
+    }
+
+    /// Runs a model that takes and gives three-channel pictures on 8-bit RGBA pixels; the
+    /// card does the converting, so only bytes cross over. The alpha that comes back is opaque.
+    pub fn run_rgba(&mut self, rgba: &[u8], w: usize, h: usize) -> Result<(Vec<u8>, usize, usize), String> {
+        if rgba.len() != w * h * 4 {
+            return Err(format!("{} bytes for {w}x{h}", rgba.len()));
         }
-        let plan = &self.plans[&shape];
-        self.queue.write_buffer(&plan.buffers[plan.slots[self.input]], 0, bytemuck::cast_slice(input));
+        let key = ([3, h, w], true);
+        let out = self.go(key, rgba)?;
+        let [_, oh, ow] = self.plans[&key].shapes[self.output];
+        Ok((out, ow, oh))
+    }
+
+    /// Plans if needed, puts `input` in, runs, and reads the answer's bytes back.
+    fn go(&mut self, key: ([usize; 3], bool), input: &[u8]) -> Result<Vec<u8>, String> {
+        if !self.plans.contains_key(&key) {
+            // Each plan holds card memory; pages come in a few sizes, so two are kept.
+            if self.plans.len() >= 2 {
+                self.plans.clear();
+            }
+            let plan = self.plan(key.0, key.1)?;
+            self.plans.insert(key, plan);
+        }
+        let plan = &self.plans[&key];
+        let (into, from) = match &plan.rgba {
+            Some((i, o)) => (i, o),
+            None => (&plan.buffers[plan.slots[self.input]], &plan.buffers[plan.slots[self.output]]),
+        };
+        self.queue.write_buffer(into, 0, input);
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
@@ -291,11 +334,10 @@ impl Model {
                 pass.dispatch_workgroups(s.groups[0], s.groups[1], s.groups[2]);
             }
         }
-        let out_shape = plan.shapes[self.output];
-        let bytes = (out_shape.iter().product::<usize>() * 4) as u64;
-        enc.copy_buffer_to_buffer(&plan.buffers[plan.slots[self.output]], 0, &plan.staging, 0, bytes);
+        let bytes = plan.staging.size();
+        enc.copy_buffer_to_buffer(from, 0, &plan.staging, 0, bytes);
         self.queue.submit([enc.finish()]);
-        let slice = plan.staging.slice(..bytes);
+        let slice = plan.staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
@@ -303,10 +345,10 @@ impl Model {
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the graphics card stopped: {e}"))?;
         rx.recv().map_err(|e| e.to_string())?.map_err(|e| format!("couldn't read the answer back: {e}"))?;
         let view = slice.get_mapped_range().map_err(|e| format!("couldn't read the answer back: {e:?}"))?;
-        let out = bytemuck::cast_slice::<u8, f32>(&view).to_vec();
+        let out = view.to_vec();
         drop(view);
         plan.staging.unmap();
-        Ok((out, out_shape))
+        Ok(out)
     }
 
     /// Forgets the plans (their card memory) but keeps the weights.
@@ -314,7 +356,7 @@ impl Model {
         self.plans.clear();
     }
 
-    fn plan(&self, shape: [usize; 3]) -> Result<Plan, String> {
+    fn plan(&self, shape: [usize; 3], rgba: bool) -> Result<Plan, String> {
         let n = self.names.len();
         let mut shapes = vec![[0usize; 3]; n];
         shapes[self.input] = shape;
@@ -411,15 +453,33 @@ impl Model {
                 })
             })
             .collect();
+        let [oc, oh, ow] = shapes[self.output];
+        if rgba && (shape[0] != 3 || oc != 3) {
+            return Err(format!("RGBA pictures need three channels in and out, not {} and {oc}", shape[0]));
+        }
+        let storage = |size: usize| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: size.max(4) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            })
+        };
+        let rgba = rgba.then(|| (storage(shape[1] * shape[2] * 4), storage(oh * ow * 4)));
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: bytes(self.output) as u64,
+            size: if rgba.is_some() { (oh * ow * 4) as u64 } else { bytes(self.output) as u64 },
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         // Programs.
         let buf = |v: usize| &buffers[slots[v]];
         let mut steps = vec![];
+        if let Some((pix, _)) = &rgba {
+            let n = shape[1] * shape[2];
+            let bind = self.bind(RGBA_IN, &[n as u32, 0, 0, 0], &[(1, pix), (3, buf(self.input))]);
+            steps.push(Step { pipeline: RGBA_IN, bind, groups: spread(n) });
+        }
         for op in &self.ops {
             match op {
                 Op::Conv { x, y, w, b, slope, cin, cout, k, pads, group, act } => {
@@ -434,8 +494,19 @@ impl Model {
                         code, lo.to_bits(), hi.to_bits(), cout4 as u32,
                     ];
                     let slope = slope.as_ref().unwrap_or(&self.dummy);
-                    let bind = self.bind(CONV, &p, &[(1, buf(*x)), (2, w), (3, b), (4, slope), (5, buf(*y))]);
-                    steps.push(Step { pipeline: CONV, bind, groups: [ow.div_ceil(8) as u32, oh.div_ceil(8) as u32, cout4 as u32] });
+                    // 3x3 and 1x1 filters without groups take the fast program.
+                    let tiled = match k {
+                        [3, 3] => Some(CONV3),
+                        [1, 1] => Some(CONV1),
+                        _ => None,
+                    };
+                    let (pipeline, groups) = if let Some(t) = tiled.filter(|_| *group == 1) {
+                        (t, [ow.div_ceil(16) as u32, oh.div_ceil(32) as u32, cout4.div_ceil(4) as u32])
+                    } else {
+                        (CONV, [ow.div_ceil(8) as u32, oh.div_ceil(8) as u32, cout4 as u32])
+                    };
+                    let bind = self.bind(pipeline, &p, &[(1, buf(*x)), (2, w), (3, b), (4, slope), (5, buf(*y))]);
+                    steps.push(Step { pipeline, bind, groups });
                 }
                 Op::Act { x, y, act, slope } => {
                     let [c, h, w] = shapes[*y];
@@ -474,7 +545,12 @@ impl Model {
                 }
             }
         }
-        Ok(Plan { shapes, steps, slots, buffers, staging })
+        if let Some((_, pix)) = &rgba {
+            let n = oh * ow;
+            let bind = self.bind(RGBA_OUT, &[n as u32, 0, 0, 0], &[(1, buf(self.output)), (3, pix)]);
+            steps.push(Step { pipeline: RGBA_OUT, bind, groups: spread(n) });
+        }
+        Ok(Plan { shapes, steps, slots, buffers, staging, rgba })
     }
 
     fn bind(&self, pipeline: usize, params: &[u32], bufs: &[(u32, &wgpu::Buffer)]) -> wgpu::BindGroup {
