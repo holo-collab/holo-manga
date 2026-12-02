@@ -22,6 +22,7 @@ fn a_mihon_extension_is_read_from_its_manifest() {
     let info = apk::read_manifest(&data("mangadex.manifest")).unwrap();
     assert_eq!(info.pkg, "eu.kanade.tachiyomi.extension.all.mangadex");
     assert_eq!(info.version, "1.6.5");
+    assert_eq!(info.code, 106005, "as Keiyoushi's repo lists it");
     assert!(!info.anime);
     assert!(info.nsfw);
     assert_eq!(info.classes, vec!["keiyoushi.source.Generated"]);
@@ -32,6 +33,7 @@ fn an_aniyomi_extension_is_read_from_its_manifest() {
     let info = apk::read_manifest(&data("animepahe.manifest")).unwrap();
     assert_eq!(info.pkg, "eu.kanade.tachiyomi.animeextension.en.animepahe");
     assert_eq!(info.version, "16.59");
+    assert_eq!(info.code, 59, "the number repos compare to offer updates");
     assert!(info.anime);
     assert_eq!(info.classes, vec![".ExtensionGenerated"]);
     assert_eq!(info.class_names(), vec!["eu.kanade.tachiyomi.animeextension.en.animepahe.ExtensionGenerated"]);

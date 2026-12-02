@@ -9,6 +9,8 @@ use std::io::Read;
 pub struct ExtInfo {
     pub pkg: String,
     pub version: String,
+    /// The version as a number, which repos list to offer updates.
+    pub code: i64,
     pub anime: bool,
     pub nsfw: bool,
     /// Class names as written in the manifest (a leading "." means "inside `pkg`").
@@ -37,6 +39,7 @@ pub fn read_manifest(bytes: &[u8]) -> Result<ExtInfo, String> {
     let elements = parse(bytes)?;
     let mut pkg = String::new();
     let mut version = String::new();
+    let mut code = 0;
     let mut anime = None;
     let mut meta = HashMap::new();
     for (tag, attrs) in &elements {
@@ -44,6 +47,7 @@ pub fn read_manifest(bytes: &[u8]) -> Result<ExtInfo, String> {
             "manifest" => {
                 pkg = attrs.get("package").cloned().unwrap_or_default();
                 version = attrs.get("versionName").cloned().unwrap_or_default();
+                code = attrs.get("versionCode").and_then(|c| c.parse().ok()).unwrap_or(0);
             }
             "uses-feature" => match attrs.get("name").map(String::as_str) {
                 Some("tachiyomi.extension") => anime = Some(false),
@@ -74,7 +78,7 @@ pub fn read_manifest(bytes: &[u8]) -> Result<ExtInfo, String> {
         return Err("the extension names no classes".into());
     }
     let nsfw = meta.get(&format!("{prefix}.nsfw")).is_some_and(|v| v == "1" || v == "true");
-    Ok(ExtInfo { pkg, version, anime, nsfw, classes })
+    Ok(ExtInfo { pkg, version, code, anime, nsfw, classes })
 }
 
 fn u16_at(b: &[u8], o: usize) -> Result<u16, String> {
