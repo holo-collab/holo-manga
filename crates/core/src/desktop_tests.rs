@@ -79,3 +79,72 @@ fn the_desktop_more_page_has_no_translations_row_so_settings_follows_data_and_st
 fn the_phone_more_page_keeps_its_translations_row() {
     assert!(matches!(tap_more_row(false, 2.0), Screen::Translations), "{:?}", tap_more_row(false, 2.0));
 }
+
+fn reader(db: &MangaDb, mode: ReaderMode) -> AppState {
+    let mut st = library(true, 1280.0);
+    let m = db
+        .upsert_manga(&MangaItem { source_id: 9, url: "/m".into(), title: "M".into(), ..Default::default() })
+        .unwrap();
+    db.sync_chapters(m.id, &[ChapterItem { url: "/c".into(), name: "1".into(), ..Default::default() }], 1).unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    st.open_reader(m, chs, 0);
+    let pages = (0..3).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
+    st.on_page_list_loaded(9, "/c", pages, None, 1, db);
+    st.reader.as_mut().unwrap().mode = mode;
+    st.settings.auto_dual_page = false; // one page at a time
+    st
+}
+
+fn page(st: &AppState) -> usize {
+    st.reader.as_ref().unwrap().current_page
+}
+
+#[test]
+fn the_arrow_keys_turn_pages_the_way_the_pages_read() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut ltr = reader(&db, ReaderMode::Ltr);
+    assert!(ltr.reader_key(ReaderKey::Right, 0, &db));
+    assert_eq!(page(&ltr), 1);
+    ltr.reader_key(ReaderKey::Left, 0, &db);
+    assert_eq!(page(&ltr), 0);
+
+    let mut rtl = reader(&db, ReaderMode::Rtl);
+    rtl.reader_key(ReaderKey::Left, 0, &db);
+    assert_eq!(page(&rtl), 1, "right to left: the left arrow goes forward");
+}
+
+#[test]
+fn space_and_page_down_always_go_forward_and_home_end_jump() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader(&db, ReaderMode::Rtl);
+    st.reader_key(ReaderKey::Space, 0, &db);
+    st.reader_key(ReaderKey::PageDown, 0, &db);
+    assert_eq!(page(&st), 2);
+    st.reader_key(ReaderKey::PageUp, 0, &db);
+    assert_eq!(page(&st), 1);
+    st.reader_key(ReaderKey::Home, 0, &db);
+    assert_eq!(page(&st), 0);
+    st.reader_key(ReaderKey::End, 0, &db);
+    assert_eq!(page(&st), 2);
+}
+
+#[test]
+fn in_the_long_strip_the_keys_scroll_by_most_of_a_screen() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader(&db, ReaderMode::Webtoon);
+    st.reader.as_mut().unwrap().strip_max_scroll = 10_000.0;
+    st.reader_key(ReaderKey::Space, 0, &db);
+    let once = st.reader.as_ref().unwrap().strip_scroll;
+    assert!(once > st.height * 0.8 && once < st.height, "{once}");
+    st.reader_key(ReaderKey::Up, 0, &db);
+    assert!(st.reader.as_ref().unwrap().strip_scroll < once);
+    st.reader_key(ReaderKey::End, 0, &db);
+    assert_eq!(st.reader.as_ref().unwrap().strip_scroll, 10_000.0);
+}
+
+#[test]
+fn keys_do_nothing_outside_the_reader() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    assert!(!st.reader_key(ReaderKey::Right, 0, &db));
+}

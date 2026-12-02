@@ -65,9 +65,44 @@ fn local_utc_offset_ms() -> i64 {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn local_utc_offset_ms() -> i64 {
+    #[repr(C)]
+    struct TimeZoneInformation {
+        bias: i32,
+        standard_name: [u16; 32],
+        standard_date: [u16; 8],
+        standard_bias: i32,
+        daylight_name: [u16; 32],
+        daylight_date: [u16; 8],
+        daylight_bias: i32,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetTimeZoneInformation(info: *mut TimeZoneInformation) -> u32;
+    }
+    unsafe {
+        let mut info: TimeZoneInformation = std::mem::zeroed();
+        let mode = GetTimeZoneInformation(&mut info);
+        offset_from_windows_bias(info.bias, info.standard_bias, info.daylight_bias, mode)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 fn local_utc_offset_ms() -> i64 {
     0
+}
+
+/// Windows counts minutes to add to local time to reach UTC, with a summer change on top
+/// when it answers 2 (daylight time) and a winter one when it answers 1.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn offset_from_windows_bias(bias: i32, standard: i32, daylight: i32, mode: u32) -> i64 {
+    let extra = match mode {
+        1 => standard,
+        2 => daylight,
+        _ => 0,
+    };
+    -((bias + extra) as i64) * 60_000
 }
 
 /// The local date and time now: (year, month, day, hour, minute).
@@ -247,6 +282,38 @@ impl App {
             Touch::Up { x, y, vx, vy } => self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db),
         }
         self.dirty = true;
+    }
+
+    /// A key press: the open prompt takes it first, then going back, full screen and the reader.
+    fn key(&mut self, key: &Key, text: Option<&str>) {
+        if self.prompt_key(key, text) {
+            return;
+        }
+        match key {
+            Key::Named(NamedKey::Escape | NamedKey::BrowserBack) => match self.settings.as_mut() {
+                Some(p) => {
+                    if p.back() {
+                        self.settings = None;
+                    }
+                    self.dirty = true;
+                }
+                None => self.back(),
+            },
+            Key::Named(NamedKey::F11) => {
+                if let Some(g) = self.gfx.as_ref() {
+                    let full = g.window.fullscreen().is_some();
+                    g.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
+                }
+            }
+            _ if self.settings.is_none() => {
+                if let Some(k) = input::reader_key_for(key)
+                    && self.state.reader_key(k, now_ms() as i64, &self.db)
+                {
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
     }
 
     fn back(&mut self) {
@@ -518,10 +585,12 @@ impl App {
                         ScriptKey::Enter => NamedKey::Enter,
                         ScriptKey::Escape => NamedKey::Escape,
                         ScriptKey::Backspace => NamedKey::Backspace,
+                        ScriptKey::Right => NamedKey::ArrowRight,
+                        ScriptKey::Left => NamedKey::ArrowLeft,
+                        ScriptKey::Space => NamedKey::Space,
+                        ScriptKey::F11 => NamedKey::F11,
                     };
-                    if !self.prompt_key(&Key::Named(named), None) && named == NamedKey::Escape {
-                        self.back();
-                    }
+                    self.key(&Key::Named(named), None);
                 }
                 Step::Shot(file) => {
                     self.shot = Some(file.into());
@@ -681,20 +750,7 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
-                if self.prompt_key(&event.logical_key, event.text.as_deref()) {
-                    return;
-                }
-                if let Key::Named(NamedKey::Escape | NamedKey::BrowserBack) = event.logical_key {
-                    match self.settings.as_mut() {
-                        Some(p) => {
-                            if p.back() {
-                                self.settings = None;
-                            }
-                            self.dirty = true;
-                        }
-                        None => self.back(),
-                    }
-                }
+                self.key(&event.logical_key, event.text.as_deref());
             }
             _ => {}
         }
@@ -894,5 +950,17 @@ mod tests {
     fn dates_come_out_right_including_a_leap_day() {
         assert_eq!(super::date_of(1_796_239_800_000), (2026, 12, 2, 19, 30));
         assert_eq!(super::date_of(1_709_164_860_000), (2024, 2, 29, 0, 1));
+    }
+
+    #[test]
+    fn windows_time_zone_minutes_become_an_offset_east_of_utc() {
+        const HOUR: i64 = 3_600_000;
+        // Singapore: 480 minutes ahead, no summer time.
+        assert_eq!(super::offset_from_windows_bias(-480, 0, 0, 0), 8 * HOUR);
+        // New York in summer: 300 behind, an hour less in daylight time.
+        assert_eq!(super::offset_from_windows_bias(300, 0, -60, 2), -4 * HOUR);
+        assert_eq!(super::offset_from_windows_bias(300, 0, -60, 1), -5 * HOUR);
+        // Unknown answer from Windows: the standard offset.
+        assert_eq!(super::offset_from_windows_bias(-420, 0, -60, 0xFFFF_FFFF), 7 * HOUR);
     }
 }

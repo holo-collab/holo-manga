@@ -472,6 +472,9 @@ pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;
+#[path = "ui_keys.rs"]
+mod ui_keys;
+pub use ui_keys::ReaderKey;
 #[path = "ui_translate.rs"]
 mod ui_translate;
 pub use ui_translate::*;

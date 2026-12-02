@@ -19,6 +19,10 @@ pub enum ScriptKey {
     Enter,
     Escape,
     Backspace,
+    Right,
+    Left,
+    Space,
+    F11,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +62,10 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 "enter" => Ok(Step::Key(ScriptKey::Enter)),
                 "esc" => Ok(Step::Key(ScriptKey::Escape)),
                 "backspace" => Ok(Step::Key(ScriptKey::Backspace)),
+                "right" => Ok(Step::Key(ScriptKey::Right)),
+                "left" => Ok(Step::Key(ScriptKey::Left)),
+                "space" => Ok(Step::Key(ScriptKey::Space)),
+                "f11" => Ok(Step::Key(ScriptKey::F11)),
                 _ => Err("key is enter, esc or backspace".to_string()),
             },
             "shot" if !rest.is_empty() => Ok(Step::Shot(rest.to_string())),
@@ -76,6 +84,8 @@ mod tests {
 
     #[test]
     fn steps_are_read_one_a_line_skipping_notes_and_blanks() {
+        let keys = parse("key right\nkey left\nkey space\nkey f11\n").unwrap();
+        assert_eq!(keys, vec![Step::Key(ScriptKey::Right), Step::Key(ScriptKey::Left), Step::Key(ScriptKey::Space), Step::Key(ScriptKey::F11)]);
         let s = parse("wait 300\n\n# a note\nclick 10 20.5\nmove 5 6\nscroll -3\ndrag 1 2 3 -4\ntype One Piece\nkey esc\nshot a b.png\nquit\n").unwrap();
         assert_eq!(
             s,

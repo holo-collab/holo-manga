@@ -2262,7 +2262,7 @@ fn draw_manga_detail(
     let status = format!("{}  ·  {}", m.status_label(), src_name);
     r.text(gl, batch, &status, tx, meta_y, 12.0 * d, tw, Rgba::hex(HOLO), Weight::Bold);
     meta_y += 18.0 * d;
-    r.text(gl, batch, "Tap title or author to copy", tx, meta_y, 10.0 * d, tw, Rgba::hex(DIM), Weight::Regular);
+    r.text(gl, batch, if st.desktop { "Click title or author to copy" } else { "Tap title or author to copy" }, tx, meta_y, 10.0 * d, tw, Rgba::hex(DIM), Weight::Regular);
 
     // 5-Icon Dark Holo Action Bar: In library | Private | Migrate | WebView | Copy
     let act_y = info_y0 + 180.0 * d;

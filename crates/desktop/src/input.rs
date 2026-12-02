@@ -99,9 +99,44 @@ impl Velocity {
     }
 }
 
+/// The reader's key for a key press, if it has one.
+pub fn reader_key_for(key: &winit::keyboard::Key) -> Option<manga_core::ui::ReaderKey> {
+    use manga_core::ui::ReaderKey as R;
+    use winit::keyboard::{Key, NamedKey as N};
+    match key {
+        Key::Named(N::ArrowLeft) => Some(R::Left),
+        Key::Named(N::ArrowRight) => Some(R::Right),
+        Key::Named(N::ArrowUp) => Some(R::Up),
+        Key::Named(N::ArrowDown) => Some(R::Down),
+        Key::Named(N::PageUp) => Some(R::PageUp),
+        Key::Named(N::PageDown) => Some(R::PageDown),
+        Key::Named(N::Space) => Some(R::Space),
+        Key::Named(N::Home) => Some(R::Home),
+        Key::Named(N::End) => Some(R::End),
+        Key::Character(c) if c.as_str() == " " => Some(R::Space),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use manga_core::ui::ReaderKey;
+    use winit::keyboard::{Key, NamedKey};
+
+    #[test]
+    fn reading_keys_are_the_arrows_page_keys_space_home_and_end() {
+        let k = |n| reader_key_for(&Key::Named(n));
+        assert_eq!(k(NamedKey::ArrowRight), Some(ReaderKey::Right));
+        assert_eq!(k(NamedKey::ArrowLeft), Some(ReaderKey::Left));
+        assert_eq!(k(NamedKey::ArrowDown), Some(ReaderKey::Down));
+        assert_eq!(k(NamedKey::PageUp), Some(ReaderKey::PageUp));
+        assert_eq!(k(NamedKey::Space), Some(ReaderKey::Space));
+        assert_eq!(k(NamedKey::End), Some(ReaderKey::End));
+        assert_eq!(reader_key_for(&Key::Character(" ".into())), Some(ReaderKey::Space));
+        assert_eq!(k(NamedKey::Enter), None);
+        assert_eq!(reader_key_for(&Key::Character("a".into())), None);
+    }
 
     #[test]
     fn small_wheel_turns_send_nothing_and_are_forgotten_after_a_pause() {
