@@ -10,6 +10,7 @@ mod convert;
 mod host;
 mod input;
 mod memos;
+mod pickers;
 mod prompt;
 mod script;
 mod source_list;
@@ -18,13 +19,13 @@ use host::{Host, Msg};
 use input::{Touch, Velocity, Wheel};
 use manga_core::db::MangaDb;
 use manga_core::model::MangaItem;
-use manga_core::ui::{AppCmd, AppState};
+use manga_core::ui::{AppCmd, AppState, PendingPrivateAction};
 use manga_draw::batch::Batch;
 use manga_ext_host::helper::{Handlers, Launch};
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
 use manga_ui::draw_ui;
-use prompt::Prompt;
+use prompt::{Answer, Prompt};
 use script::{ScriptKey, Step};
 use std::collections::VecDeque;
 use manga_platform::Gl;
@@ -61,6 +62,28 @@ fn local_utc_offset_ms() -> i64 {
 #[cfg(not(unix))]
 fn local_utc_offset_ms() -> i64 {
     0
+}
+
+/// The local date and time now: (year, month, day, hour, minute).
+fn local_time() -> (i32, u32, u32, u32, u32) {
+    date_of(now_ms() as i64 + local_utc_offset_ms())
+}
+
+/// Milliseconds since 1970 to (year, month, day, hour, minute).
+fn date_of(ms: i64) -> (i32, u32, u32, u32, u32) {
+    let days = ms.div_euclid(86_400_000);
+    let mins = ms.rem_euclid(86_400_000) / 60_000;
+    // Days since 1970 to a calendar date (Howard Hinnant's method).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = (yoe + era * 400 + if m <= 2 { 1 } else { 0 }) as i32;
+    (y, m, d, (mins / 60) as u32, (mins % 60) as u32)
 }
 
 /// Where the app keeps its library, extensions and covers.
@@ -199,6 +222,9 @@ struct App {
     next_step_ms: u64,
     /// Save the next frame here.
     shot: Option<PathBuf>,
+    /// For answers from threads the window starts (file choosers).
+    send: host::Sender,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 impl App {
@@ -244,9 +270,47 @@ impl App {
                     self.state.on_webview_closed();
                 }
                 AppCmd::ExitApp => self.quit = true,
+                AppCmd::CopyToClipboard { text, .. } => self.copy(&text),
+                AppCmd::ShowSelectableText { body, .. } => self.copy(&body),
+                AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
+                AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
+                AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
+                AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
+                AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
+                AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
                 _ => {}
             }
             self.dirty = true;
+        }
+    }
+
+    /// A backup that waited for the private library to unlock.
+    fn run_pending_private_backup(&mut self) {
+        if !self.state.private_unlocked {
+            return;
+        }
+        match self.state.pending_private_action.clone() {
+            Some(PendingPrivateAction::RestoreBackup(path)) => {
+                self.state.pending_private_action = None;
+                self.state.restore_backup(&mut self.db, Path::new(&path), true);
+            }
+            Some(PendingPrivateAction::CreateBackup(path)) => {
+                self.state.pending_private_action = None;
+                self.state.create_backup(&self.db, Path::new(&path), true);
+            }
+            _ => {}
+        }
+    }
+
+    /// Puts text on the clipboard. The clipboard is kept open: on Linux the text is only
+    /// there while the program that put it there is running.
+    fn copy(&mut self, text: &str) {
+        if self.clipboard.is_none() {
+            self.clipboard = arboard::Clipboard::new().map_err(|e| log::warn!("no clipboard: {e}")).ok();
+        }
+        match self.clipboard.as_mut().map(|c| c.set_text(text.to_string())) {
+            Some(Ok(())) => self.state.toast("Copied"),
+            _ => self.state.toast("Couldn't copy"),
         }
     }
 
@@ -277,6 +341,8 @@ impl App {
                 st.on_page_size(&key, index, w, h, db);
             }
             Msg::PageFailed { key, index, err } => st.on_page_failed(&key, index, err),
+            Msg::DownloadProgress { chapter_id, done, total } => st.on_chapter_download_progress(chapter_id, done, total),
+            Msg::DownloadDone { chapter_id, dir, err } => st.on_chapter_download_done(chapter_id, dir, err, db),
             Msg::Cover { key, w, h, rgba } => {
                 let ok = w > 0 && h > 0;
                 if ok && let Some(g) = self.gfx.as_mut() {
@@ -290,6 +356,17 @@ impl App {
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
+            Msg::BackupPicked { path, create, private } => {
+                let action = if create { PendingPrivateAction::CreateBackup(path.clone()) } else { PendingPrivateAction::RestoreBackup(path.clone()) };
+                if private && !st.private_unlocked {
+                    st.request_private_unlock(action);
+                } else if create {
+                    st.create_backup(&self.db, Path::new(&path), private);
+                } else {
+                    st.restore_backup(&mut self.db, Path::new(&path), private);
+                }
+            }
+            Msg::FolderPicked(path) => st.set_local_dir(path, db),
         }
         self.dirty = true;
     }
@@ -386,13 +463,23 @@ impl App {
         let Some(p) = self.prompt.as_mut().filter(|p| p.focused) else { return false };
         match key {
             Key::Named(NamedKey::Enter) => {
-                let (kind, text, inline) = (p.kind, p.text.clone(), p.inline.is_some());
-                if inline {
+                if p.inline.is_some() {
                     p.focused = false;
+                    let text = p.text.clone();
                     self.state.on_inline_search_submit(text);
                 } else {
-                    self.prompt = None;
-                    self.state.on_prompt_result(kind, text, &self.db);
+                    match p.submit() {
+                        None => {}
+                        Some(Answer::Text { kind, text }) => {
+                            self.prompt = None;
+                            self.state.on_prompt_result(kind, text, &self.db);
+                        }
+                        Some(Answer::Password { kind, p1, p2 }) => {
+                            self.prompt = None;
+                            self.state.on_private_password_submit(kind, p1, p2, &self.db);
+                            self.run_pending_private_backup();
+                        }
+                    }
                 }
             }
             Key::Named(NamedKey::Escape) => {
@@ -624,6 +711,7 @@ fn main() {
         let _ = proxy.lock().unwrap().send_event(m);
     });
     let notices = send.clone();
+    let window_send = send.clone();
     // The Java runtime, helper and bot-check window, from inside this program (first start
     // unpacks them).
     let parts = bundle::ready(&data, bundle::PARTS, bundle::PARTS_ID);
@@ -693,8 +781,19 @@ fn main() {
         script,
         next_step_ms: 0,
         shot: None,
+        send: window_send,
+        clipboard: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Holo Manga stopped: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn dates_come_out_right_including_a_leap_day() {
+        assert_eq!(super::date_of(1_796_239_800_000), (2026, 12, 2, 19, 30));
+        assert_eq!(super::date_of(1_709_164_860_000), (2024, 2, 29, 0, 1));
     }
 }

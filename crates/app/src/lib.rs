@@ -17,7 +17,6 @@ use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use ndk_sys::ANativeWindow;
 
-use manga_core::backup;
 use manga_core::db::MangaDb;
 use manga_core::local;
 use manga_core::model::{
@@ -1717,49 +1716,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
     });
 }
 
-fn run_restore_backup(
-    state: &mut AppState,
-    db: &mut MangaDb,
-    path: &str,
-    to_private: bool,
-) {
-    match backup::restore_tachibk_file_to(db, Path::new(path), to_private) {
-        Ok(stats) => {
-            if stats.manga_count + stats.anime_count > 0 && state.settings.downloaded_only {
-                state.settings.downloaded_only = false;
-                let _ = db.save_settings(&state.settings);
-            }
-            state.load_from_db(db);
-            state.requested_covers.clear();
-            state.repo_extensions.clear();
-            for repo in state.repos.clone() {
-                state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-            }
-            if to_private {
-                if state.private_unlocked && state.screen != Screen::PrivateLibrary {
-                    state.push_screen(Screen::PrivateLibrary);
-                }
-                state.scroll_y = 0.0;
-                state.toast(format!(
-                    "Restored {} into Private Library ({} repos)",
-                    stats.titles_label(), stats.repo_count
-                ));
-            } else {
-                state.toast(format!(
-                    "Restored {} ({} repos) — check Browse > Extensions",
-                    stats.titles_label(), stats.repo_count
-                ));
-            }
-            log::info!(
-                "Restored .tachibk (private={}): {} manga, {} anime, {} chapters, {} cats, {} repos, {} history",
-                to_private, stats.manga_count, stats.anime_count, stats.chapter_count, stats.category_count, stats.repo_count, stats.history_count
-            );
-        }
-        Err(e) => {
-            log::error!("Restore failed: {e}");
-            state.toast(format!("Restore failed: {e}"));
-        }
-    }
+fn run_restore_backup(state: &mut AppState, db: &mut MangaDb, path: &str, to_private: bool) {
+    state.restore_backup(db, Path::new(path), to_private);
 }
 
 fn run_create_backup(
@@ -1769,21 +1727,10 @@ fn run_create_backup(
     path: &str,
     is_private: bool,
 ) {
-    match backup::create_tachibk_file_filtered(db, Path::new(path), is_private) {
-        Ok(stats) => {
-            if let Some(act) = activity {
-                notify_backup_created(act, path);
-            }
-            state.toast(if is_private {
-                format!("Private backup created ({})", stats.titles_label())
-            } else {
-                format!("Backup created ({})", stats.titles_label())
-            });
-        }
-        Err(e) => {
-            log::error!("Backup failed: {e}");
-            state.toast(format!("Backup failed: {e}"));
-        }
+    if state.create_backup(db, Path::new(path), is_private)
+        && let Some(act) = activity
+    {
+        notify_backup_created(act, path);
     }
 }
 

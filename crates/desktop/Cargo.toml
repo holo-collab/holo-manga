@@ -23,6 +23,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 log = "0.4"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 ureq = "3"
+arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
