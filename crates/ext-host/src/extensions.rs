@@ -87,17 +87,29 @@ impl Extensions {
         self.ask("feed", json!({"source": source, "kind": kind, "page": page, "query": query}))
     }
 
-    pub fn details(&self, source: i64, url: &str) -> Result<Value, String> {
-        self.ask("details", json!({"source": source, "url": url}))
+    /// What to send about a title or chapter: its address, and its memo if it has one.
+    fn about(source: i64, item: &Value) -> Value {
+        let mut body = json!({"source": source, "url": item["url"]});
+        if let Some(memo) = item.get("memo").filter(|m| !m.is_null()) {
+            body["memo"] = memo.clone();
+        }
+        body
     }
 
-    /// Chapters of a manga, or episodes of an anime.
-    pub fn chapters(&self, source: i64, url: &str) -> Result<Value, String> {
-        self.ask("chapters", json!({"source": source, "url": url}))
+    /// A title's details. [title] is the title as a feed listed it (at least its "url";
+    /// its "memo", which some extensions keep with it, goes back to them).
+    pub fn details(&self, source: i64, title: &Value) -> Result<Value, String> {
+        self.ask("details", Self::about(source, title))
     }
 
-    pub fn pages(&self, source: i64, chapter_url: &str) -> Result<Value, String> {
-        self.ask("pages", json!({"source": source, "url": chapter_url}))
+    /// Chapters of a manga, or episodes of an anime, as listed by a feed (see [details]).
+    pub fn chapters(&self, source: i64, title: &Value) -> Result<Value, String> {
+        self.ask("chapters", Self::about(source, title))
+    }
+
+    /// A chapter's pages; [chapter] as [chapters] listed it.
+    pub fn pages(&self, source: i64, chapter: &Value) -> Result<Value, String> {
+        self.ask("pages", Self::about(source, chapter))
     }
 
     /// Downloads one page (as listed by [pages]) through the extension into [out].
@@ -105,9 +117,9 @@ impl Extensions {
         self.ask("image", json!({"source": source, "page": page, "out": out}))
     }
 
-    /// An episode's servers and their videos.
-    pub fn videos(&self, source: i64, episode_url: &str) -> Result<Value, String> {
-        self.ask("videos", json!({"source": source, "url": episode_url}))
+    /// An episode's servers and their videos; [episode] as [chapters] listed it.
+    pub fn videos(&self, source: i64, episode: &Value) -> Result<Value, String> {
+        self.ask("videos", Self::about(source, episode))
     }
 
     /// The videos of a server that was listed as lazy.

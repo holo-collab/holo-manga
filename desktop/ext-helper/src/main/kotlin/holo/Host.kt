@@ -34,6 +34,10 @@ object Host {
 
     init {
         System.setOut(System.err)
+        // Android sets this to its own HTTP client's identity; some extensions send it (The Library of Ohara).
+        if (System.getProperty("http.agent") == null) {
+            System.setProperty("http.agent", "Dalvik/2.1.0 (Linux; U; Android 15; Pixel 9 Build/AP4A.250105.002)")
+        }
     }
 
     fun send(o: JSONObject) {

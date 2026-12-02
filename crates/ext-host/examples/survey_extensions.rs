@@ -90,7 +90,7 @@ fn try_one(ext: &Extensions, e: &repo::RepoEntry, load_only: bool) -> (&'static 
         Err(err) => return site(err),
     };
     let Some(first) = feed["items"].as_array().and_then(|a| a.first()).cloned() else { return ("EMPTY", "the popular list is empty".into()) };
-    match ext.chapters(s.id, first["url"].as_str().unwrap_or_default()) {
+    match ext.chapters(s.id, &first) {
         Ok(c) => ("OK", format!("{} ({} {})", first["title"].as_str().unwrap_or(""), c.as_array().map_or(0, Vec::len), if s.anime { "episodes" } else { "chapters" })),
         Err(err) => site(err),
     }

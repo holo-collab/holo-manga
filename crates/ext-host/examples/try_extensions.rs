@@ -77,15 +77,13 @@ fn walk(ext: &Extensions, s: &Source) -> Result<(), String> {
     let items = feed["items"].as_array().cloned().unwrap_or_default();
     println!("  popular: {} titles", items.len());
     let first = items.first().ok_or("the popular list is empty")?;
-    let url = first["url"].as_str().unwrap_or_default();
-    let d = timed("details", || ext.details(s.id, url))?;
+    let d = timed("details", || ext.details(s.id, first))?;
     println!("  {}", d["title"]);
-    let list = timed("chapters", || ext.chapters(s.id, url))?;
+    let list = timed("chapters", || ext.chapters(s.id, first))?;
     let ch = list.as_array().and_then(|l| l.last().cloned()).ok_or("no chapters or episodes")?;
-    let ch_url = ch["url"].as_str().unwrap_or_default();
     println!("  {}: {}", if s.anime { "first episode" } else { "first chapter" }, ch["name"]);
     if s.anime {
-        let servers = timed("videos", || ext.videos(s.id, ch_url))?;
+        let servers = timed("videos", || ext.videos(s.id, &ch))?;
         let video: Value = servers.as_array().into_iter().flatten().flat_map(|sv| sv["videos"].as_array().cloned().unwrap_or_default()).next().ok_or("no videos")?;
         println!("  video: {}", video["title"]);
         let v = timed("resolve", || ext.resolve(video["token"].as_str().unwrap_or_default()))?;
@@ -95,7 +93,7 @@ fn walk(ext: &Extensions, s: &Source) -> Result<(), String> {
         println!("  through the relay: {local}");
         check_playback(&local);
     } else {
-        let pages = timed("pages", || ext.pages(s.id, ch_url))?;
+        let pages = timed("pages", || ext.pages(s.id, &ch))?;
         let out = std::env::current_dir().unwrap().join("ext-data/page0");
         // TRY_PAGE picks another page than the first, to look at it in ext-data/page0.
         let which = std::env::var("TRY_PAGE").ok().and_then(|n| n.parse().ok()).unwrap_or(0);

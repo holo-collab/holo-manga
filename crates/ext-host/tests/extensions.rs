@@ -6,7 +6,29 @@ use manga_ext_host::extensions::{Extensions, Feed};
 use manga_ext_host::helper::{Handlers, Launch};
 use manga_ext_host::repo;
 use manga_ext_host::store::Store;
+use serde_json::json;
 use std::sync::Arc;
+use std::time::Duration;
+
+#[test]
+fn titles_and_chapters_go_back_to_the_helper_with_their_memo() {
+    // Some extensions keep extra data (a "memo") with each title and chapter they list, and
+    // need it back when asked about that title or chapter, as Mihon does.
+    let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake_helper.py");
+    let launch = Launch { program: "python3".into(), args: vec![fake.display().to_string()], ready_limit: Duration::from_secs(10) };
+    let root = std::env::temp_dir().join(format!("ext-memo-{}", std::process::id()));
+    let ext = Extensions::start(&launch, Handlers::default(), Store::new(root)).unwrap();
+    let title = json!({"url": "/series/1", "title": "One", "memo": {"slug": "one-abc"}});
+    let chapter = json!({"url": "/series/1/1", "name": "Chapter 1", "memo": {"id": 7}});
+    for sent in [ext.details(3, &title).unwrap(), ext.chapters(3, &title).unwrap()] {
+        assert_eq!((sent["source"].clone(), sent["url"].clone(), sent["memo"].clone()), (json!(3), json!("/series/1"), json!({"slug": "one-abc"})));
+    }
+    for sent in [ext.pages(3, &chapter).unwrap(), ext.videos(3, &chapter).unwrap()] {
+        assert_eq!((sent["url"].clone(), sent["memo"].clone()), (json!("/series/1/1"), json!({"id": 7})));
+    }
+    // Without a memo, none is sent.
+    assert!(ext.details(3, &json!({"url": "/series/2"})).unwrap().get("memo").is_none());
+}
 
 #[test]
 #[ignore]
@@ -27,9 +49,9 @@ fn mangadex_installs_and_reads_a_page_on_desktop() {
     let popular = ext.feed(en.id, Feed::Popular, 1).unwrap();
     let first = &popular["items"][0];
     println!("popular: {} titles, first {}", popular["items"].as_array().unwrap().len(), first["title"]);
-    let chapters = ext.chapters(en.id, first["url"].as_str().unwrap()).unwrap();
+    let chapters = ext.chapters(en.id, first).unwrap();
     let ch = chapters.as_array().unwrap().last().unwrap();
-    let pages = ext.pages(en.id, ch["url"].as_str().unwrap()).unwrap();
+    let pages = ext.pages(en.id, ch).unwrap();
     let out = root.join("page0");
     ext.image(en.id, &pages[0], &out).unwrap();
     let bytes = std::fs::read(&out).unwrap();

@@ -26,6 +26,7 @@ import eu.kanade.tachiyomi.source.online.HttpSource
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.protobuf.ProtoBuf
 import org.json.JSONArray
 import org.json.JSONObject
@@ -115,11 +116,11 @@ private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "convert" -> convert(File(m.getString("apk")), File(m.getString("jar")))
     "load" -> load(m)
     "feed" -> feed(m.getLong("source"), m.getString("kind"), m.optInt("page", 1), m.optString("query"))
-    "details" -> details(m.getLong("source"), m.getString("url"))
-    "chapters" -> chapters(m.getLong("source"), m.getString("url"))
-    "pages" -> pages(m.getLong("source"), m.getString("url"))
+    "details" -> details(m.getLong("source"), m.getString("url"), memoFrom(m))
+    "chapters" -> chapters(m.getLong("source"), m.getString("url"), memoFrom(m))
+    "pages" -> pages(m.getLong("source"), m.getString("url"), memoFrom(m))
     "image" -> image(m.getLong("source"), m.getJSONObject("page"), File(m.getString("out")))
-    "videos" -> videoServers(m.getLong("source"), m.getString("url"))
+    "videos" -> videoServers(m.getLong("source"), m.getString("url"), memoFrom(m))
     "hoster" -> loadHoster(m.getString("token"))
     "resolve" -> resolve(m.getString("token"))
     "relay" -> relay(m.getString("url"), m.optJSONObject("headers")?.let { h -> h.keySet().associateWith { h.getString(it) } } ?: emptyMap())
@@ -188,40 +189,40 @@ private val mangaLocks = ConcurrentHashMap<String, Any>()
 private fun <T> oneAtATime(id: Long, url: String, work: () -> T): T =
     synchronized(mangaLocks.computeIfAbsent("$id|$url") { Any() }) { work() }
 
-private fun details(id: Long, url: String): JSONObject = oneAtATime(id, url) { detailsNow(id, url) }
+private fun details(id: Long, url: String, memo: JsonObject): JSONObject = oneAtATime(id, url) { detailsNow(id, url, memo) }
 
-private fun chapters(id: Long, url: String): JSONArray = oneAtATime(id, url) { chaptersNow(id, url) }
+private fun chapters(id: Long, url: String, memo: JsonObject): JSONArray = oneAtATime(id, url) { chaptersNow(id, url, memo) }
 
-private fun detailsNow(id: Long, url: String): JSONObject = runBlocking {
+private fun detailsNow(id: Long, url: String, memo: JsonObject): JSONObject = runBlocking {
     val l = source(id)
     l.anime?.let { a ->
-        val d = a.getAnimeDetails(SAnime.create().apply { this.url = url; title = "" })
+        val d = a.getAnimeDetails(SAnime.create().apply { this.url = url; title = ""; this.memo = memo })
         if (d.url.isEmpty()) d.url = url
         return@runBlocking animeJson(d)
     }
-    val d = l.manga!!.getMangaUpdate(SManga.create().apply { this.url = url; title = "" }, emptyList(), fetchDetails = true, fetchChapters = false).manga
+    val d = l.manga!!.getMangaUpdate(SManga.create().apply { this.url = url; title = ""; this.memo = memo }, emptyList(), fetchDetails = true, fetchChapters = false).manga
     if (d.url.isEmpty()) d.url = url
     mangaJson(d)
 }
 
-private fun chaptersNow(id: Long, url: String): JSONArray = runBlocking {
+private fun chaptersNow(id: Long, url: String, memo: JsonObject): JSONArray = runBlocking {
     val l = source(id)
     l.anime?.let { a ->
-        val list = a.getEpisodeList(SAnime.create().apply { this.url = url; title = "" })
+        val list = a.getEpisodeList(SAnime.create().apply { this.url = url; title = ""; this.memo = memo })
         return@runBlocking JSONArray(list.map { e ->
             JSONObject().put("url", e.url).put("name", e.name).put("number", e.episode_number.toDouble())
-                .put("scanlator", e.scanlator ?: "").put("date", e.date_upload)
+                .put("scanlator", e.scanlator ?: "").put("date", e.date_upload).putOpt("memo", memoJson(e.memo))
         })
     }
-    val list = l.manga!!.getMangaUpdate(SManga.create().apply { this.url = url; title = "" }, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+    val list = l.manga!!.getMangaUpdate(SManga.create().apply { this.url = url; title = ""; this.memo = memo }, emptyList(), fetchDetails = false, fetchChapters = true).chapters
     JSONArray(list.map { c ->
         JSONObject().put("url", c.url).put("name", c.name).put("number", c.chapter_number.toDouble())
-            .put("scanlator", c.scanlator ?: "").put("date", c.date_upload)
+            .put("scanlator", c.scanlator ?: "").put("date", c.date_upload).putOpt("memo", memoJson(c.memo))
     })
 }
 
-private fun pages(id: Long, url: String): JSONArray = runBlocking {
-    val list = source(id).manga!!.getPageList(SChapter.create().apply { this.url = url; name = "" })
+private fun pages(id: Long, url: String, memo: JsonObject): JSONArray = runBlocking {
+    val list = source(id).manga!!.getPageList(SChapter.create().apply { this.url = url; name = ""; this.memo = memo })
     JSONArray(list.map { p -> JSONObject().put("index", p.index).put("url", p.url).put("image_url", p.imageUrl ?: "") })
 }
 
@@ -242,9 +243,9 @@ private fun image(id: Long, page: JSONObject, out: File): JSONObject = runBlocki
  * An episode's servers and their videos: `[{"name","lazy","token","videos":[...]}]`.
  * Older extensions that only list videos come back as one server named "".
  */
-private fun videoServers(id: Long, url: String): JSONArray = runBlocking {
+private fun videoServers(id: Long, url: String, memo: JsonObject): JSONArray = runBlocking {
     val src = source(id).anime ?: error("Not an anime source")
-    val ep = SEpisode.create().apply { this.url = url; name = "" }
+    val ep = SEpisode.create().apply { this.url = url; name = ""; this.memo = memo }
     val hosters = try {
         val h = src.getHosterList(ep)
         if (src is AnimeHttpSource) with(src) { h.sortHosters() } else h
@@ -332,7 +333,7 @@ private fun fromJson(v: Any): Any = when (v) {
     else -> v
 }
 
-private fun mangaJson(m: SManga) = JSONObject().apply {
+internal fun mangaJson(m: SManga) = JSONObject().apply {
     put("url", m.url)
     put("title", m.title)
     put("author", m.author ?: "")
@@ -341,6 +342,7 @@ private fun mangaJson(m: SManga) = JSONObject().apply {
     put("genre", m.genre ?: "")
     put("status", m.status)
     put("thumbnail_url", m.thumbnail_url ?: "")
+    putOpt("memo", memoJson(m.memo))
 }
 
 private fun animeJson(a: SAnime) = JSONObject().apply {
@@ -351,4 +353,5 @@ private fun animeJson(a: SAnime) = JSONObject().apply {
     put("genre", a.genre ?: "")
     put("status", a.status)
     put("thumbnail_url", a.thumbnail_url ?: "")
+    putOpt("memo", memoJson(a.memo))
 }

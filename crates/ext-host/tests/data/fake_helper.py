@@ -15,6 +15,8 @@ for line in sys.stdin:
     op, i = m.get("op"), m.get("id")
     if op == "echo":
         send({"id": i, "ok": m["value"]})
+    elif op in ("details", "chapters", "pages", "videos"):
+        send({"id": i, "ok": {k: v for k, v in m.items() if k != "id"}})
     elif op == "fail":
         send({"id": i, "err": "the site answered HTTP 500"})
     elif op == "ask_app":
