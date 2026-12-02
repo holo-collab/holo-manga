@@ -20,8 +20,7 @@ static REAL_ESRGAN: &[u8] = include_bytes!("../assets/real_esrgan_general_x4v3.o
 pub enum Model {
     Xlsr,
     RealEsrgan,
-    /// NVIDIA's RTX Video Super Resolution, from the libraries in this folder (Linux).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// NVIDIA's RTX Video Super Resolution, from the libraries in this folder (Linux, Windows).
     Rtx(std::path::PathBuf),
 }
 
@@ -34,7 +33,7 @@ pub struct Sharpener {
     /// Where the last model opened: a card's name, or "" when there's no card to use.
     pub device: Option<String>,
     /// NVIDIA's upscaler, once opened; or why it couldn't be.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     rtx: Option<Result<holo_rtx_player::page::PageUpscaler, String>>,
 }
 
@@ -46,7 +45,7 @@ impl Sharpener {
             model: None,
             allow_software: cfg!(test),
             device: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             rtx: None,
         }
     }
@@ -123,7 +122,7 @@ impl Sharpener {
         None
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn upscale_rtx(&mut self, w: u32, h: u32, rgba: &[u8], libs: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
         use holo_rtx_player::page::{PageUpscaler, page_size};
         let up = self.rtx.get_or_insert_with(|| PageUpscaler::open(libs)).as_mut().ok()?;
@@ -143,7 +142,7 @@ impl Sharpener {
         }
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", windows)))]
     fn upscale_rtx(&mut self, _: u32, _: u32, _: &[u8], _: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
         None
     }
@@ -151,7 +150,7 @@ impl Sharpener {
     /// Closes the model to give its memory back.
     pub fn idle(&mut self) {
         self.model = None;
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         if let Some(Ok(up)) = &mut self.rtx {
             up.release();
         }

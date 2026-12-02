@@ -113,23 +113,17 @@ pub fn mpv_rtx(version: &str) -> (bool, bool) {
     (at_least(0, 39), at_least(0, 42) || (major, minor) == (0, 41) && built_after)
 }
 
-/// Asks the computer once whether RTX video works here: an RTX card (from the NVIDIA
-/// driver's `nvidia-smi`), and on Windows an mpv new enough, as Windows' video processor
-/// does the work there. On Linux the app's own RTX player does it, without HDR.
-/// HOLO_RTX=1 says yes anywhere, to look at the settings.
-pub fn rtx_check() -> (bool, bool) {
+/// Asks the computer once what RTX can do here: (video, HDR, card). The card comes from
+/// the NVIDIA driver's `nvidia-smi`; on Windows video also needs an mpv new enough, as
+/// Windows' video processor does the work there. On Linux the app's own RTX player does
+/// it, without HDR. HOLO_RTX=1 says yes to all, to look at the settings.
+pub fn rtx_check() -> (bool, bool, bool) {
     if std::env::var("HOLO_RTX").as_deref() == Ok("1") {
-        return (true, true);
+        return (true, true, true);
     }
-    if cfg!(target_os = "linux") {
-        // The app plays RTX video itself there, through mpv's library: no HDR window yet.
-        let names = Command::new("nvidia-smi").args(["--query-gpu=name", "--format=csv,noheader"]).stderr(Stdio::null()).output();
-        return (names.is_ok_and(|o| has_rtx(&String::from_utf8_lossy(&o.stdout))), false);
+    if !cfg!(any(target_os = "linux", windows)) {
+        return (false, false, false);
     }
-    if !cfg!(windows) {
-        return (false, false);
-    }
-    let Some((Kind::Mpv, mpv)) = find() else { return (false, false) };
     let run = |program: &Path, args: &[&str]| -> String {
         let mut cmd = Command::new(program);
         cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
@@ -140,10 +134,17 @@ pub fn rtx_check() -> (bool, bool) {
         }
         cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
     };
-    if !has_rtx(&run(Path::new("nvidia-smi"), &["--query-gpu=name", "--format=csv,noheader"])) {
-        return (false, false);
+    let card = has_rtx(&run(Path::new("nvidia-smi"), &["--query-gpu=name", "--format=csv,noheader"]));
+    if !card {
+        return (false, false, false);
     }
-    mpv_rtx(&run(&mpv, &["--version"]))
+    if cfg!(target_os = "linux") {
+        // The app plays RTX video itself there, through mpv's library: no HDR window yet.
+        return (true, false, true);
+    }
+    let Some((Kind::Mpv, mpv)) = find() else { return (false, false, true) };
+    let (video, hdr) = mpv_rtx(&run(&mpv, &["--version"]));
+    (video, hdr, true)
 }
 
 /// The options for the app's own RTX player (Linux): the usual mpv ones, without mpv's

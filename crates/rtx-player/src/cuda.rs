@@ -72,7 +72,7 @@ impl Cuda {
     /// The first card's main context, made current on this thread.
     pub fn new() -> Result<Cuda, String> {
         unsafe {
-            let lib = Library::new("libcuda.so.1").map_err(|e| format!("no NVIDIA driver: {e}"))?;
+            let lib = Library::new(if cfg!(windows) { "nvcuda.dll" } else { "libcuda.so.1" }).map_err(|e| format!("no NVIDIA driver: {e}"))?;
             let init: unsafe extern "C" fn(u32) -> CuResult = sym(&lib, "cuInit")?;
             let device_get: unsafe extern "C" fn(*mut i32, i32) -> CuResult = sym(&lib, "cuDeviceGet")?;
             let retain: unsafe extern "C" fn(*mut *mut c_void, i32) -> CuResult = sym(&lib, "cuDevicePrimaryCtxRetain")?;

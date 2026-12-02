@@ -1,14 +1,22 @@
-//! Linux: NVIDIA's video libraries for the RTX upscaler. They are NVIDIA's to hand out, so
-//! the app fetches them from NVIDIA's own package server the first time RTX is chosen,
-//! and keeps only the files the player opens.
+//! NVIDIA's video libraries for RTX pages (Linux and Windows) and the Linux RTX player.
+//! They are NVIDIA's to hand out, so the app fetches them from NVIDIA's own package server
+//! the first time RTX is chosen, and keeps only the files it opens.
 
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-/// The exact package the player was tested with, and its published fingerprint.
+/// The exact package the app was tested with, and its published fingerprint.
+#[cfg(not(windows))]
 pub const PACKAGE: &str = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
+#[cfg(not(windows))]
 pub const PACKAGE_SHA256: &str = "0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8";
+#[cfg(windows)]
+pub const PACKAGE: &str = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0-cp312-abi3-win_amd64.whl";
+#[cfg(windows)]
+pub const PACKAGE_SHA256: &str = "cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445";
+/// The download's size, for the settings.
+pub const PACKAGE_MB: u32 = if cfg!(windows) { 436 } else { 443 };
 
 pub fn dir(data: &Path) -> PathBuf {
     data.join("rtx-video")
@@ -20,13 +28,24 @@ pub fn libs(data: &Path) -> PathBuf {
 }
 
 pub fn ready(data: &Path) -> bool {
-    dir(data).join("complete").is_file() && libs(data).join("libnvVFXVideoFrameGeneration.so").is_file()
+    let frames = cfg!(windows) || libs(data).join("libnvVFXVideoFrameGeneration.so").is_file();
+    dir(data).join("complete").is_file() && frames
 }
 
-/// Whether the player needs this file from the package. The libraries sit in two folders
-/// that find each other by their places, so both are kept as they are laid out.
+/// Whether the app needs this file from the package.
 pub fn wanted(name: &str) -> bool {
-    (name.starts_with("nvvfx/libs/") || name.starts_with("nvidia_vfx.libs/")) && name.contains(".so")
+    wanted_for(name, cfg!(windows))
+}
+
+/// The libraries sit in two folders on Linux that find each other by their places, so both
+/// are kept as laid out. Windows has no RTX player, so no frame generation there.
+fn wanted_for(name: &str, windows: bool) -> bool {
+    let in_libs = name.starts_with("nvvfx/libs/") || name.starts_with("nvidia_vfx.libs/");
+    if windows {
+        in_libs && name.ends_with(".dll") && !name.contains("FrameGeneration")
+    } else {
+        in_libs && name.contains(".so")
+    }
 }
 
 /// Saves the package from `from` (`size` bytes if known), checks it is NVIDIA's, and
@@ -117,6 +136,16 @@ mod tests {
         assert!(!to.join("package.part").exists(), "the download itself is removed");
         assert!(to.join("complete").is_file());
         let _ = std::fs::remove_dir_all(&to);
+    }
+
+    #[test]
+    fn windows_keeps_its_dlls_and_leaves_frame_generation_behind() {
+        assert!(wanted_for("nvvfx/libs/nvVFXVideoSuperRes.dll", true));
+        assert!(wanted_for("nvvfx/libs/cudart64_12.dll", true));
+        assert!(!wanted_for("nvvfx/libs/nvVFXVideoFrameGeneration.dll", true), "Windows has no RTX player to use it");
+        assert!(!wanted_for("nvvfx/_ext.pyd", true));
+        assert!(wanted_for("nvvfx/libs/libnvVFXVideoFrameGeneration.so", false), "Linux plays with it");
+        assert!(!wanted_for("nvvfx/libs/nvVFXVideoSuperRes.dll", false));
     }
 
     #[test]

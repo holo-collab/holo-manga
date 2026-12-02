@@ -211,6 +211,9 @@ fn choosing_rtx_fetches_nvidias_files_where_they_are_missing() {
     let mut st = library(true, 1280.0);
     st.rtx_video = true;
     st.rtx_files_needed = true;
+    assert_eq!(to_rtx(&mut st), 0, "Windows: the driver does video, the files are only for pages");
+    st.settings.player_upscaler = "off".into();
+    st.rtx_frames = true;
     assert_eq!(to_rtx(&mut st), 1, "Linux before the download: fetch them");
     st.settings.player_upscaler = "off".into();
     st.rtx_files_needed = false;
@@ -240,4 +243,21 @@ fn the_page_upscaler_offers_rtx_where_the_computer_can_run_it() {
     let mut phone = library(false, 1080.0);
     phone.rtx_pages = true;
     assert!(!names(&mut phone).contains(&"NVIDIA RTX"), "never on the phone");
+}
+
+#[test]
+fn nvidias_files_are_fetched_at_start_when_rtx_is_chosen_but_they_are_missing() {
+    let mut st = library(true, 1280.0);
+    st.rtx_pages = true;
+    st.rtx_files_needed = true;
+    assert!(!st.rtx_files_wanted(), "nobody chose RTX: no download");
+    st.settings.sharpen_rtx = true;
+    assert!(st.rtx_files_wanted(), "pages with RTX");
+    st.settings.sharpen_rtx = false;
+    st.settings.player_upscaler = "rtx".into();
+    assert!(!st.rtx_files_wanted(), "Windows video: the driver does it");
+    st.rtx_frames = true;
+    assert!(st.rtx_files_wanted(), "Linux video: the app's own player");
+    st.rtx_files_needed = false;
+    assert!(!st.rtx_files_wanted(), "already here");
 }

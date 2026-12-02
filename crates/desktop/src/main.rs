@@ -17,7 +17,7 @@ mod host;
 mod input;
 mod memos;
 mod pickers;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 mod rtx_files;
 mod player;
 mod prompt;
@@ -140,7 +140,7 @@ fn date_of(ms: i64) -> (i32, u32, u32, u32, u32) {
 /// The page upscaler the settings ask for: NVIDIA RTX once its files are here (until then,
 /// Real-ESRGAN), else the chosen model.
 fn sharpen_model(st: &manga_core::ui::AppState, realesrgan: bool) -> sharpen::Model {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     if st.sharpen_with_rtx() {
         let data = data_dir();
         return if rtx_files::ready(&data) { sharpen::Model::Rtx(rtx_files::libs(&data)) } else { sharpen::Model::RealEsrgan };
@@ -455,13 +455,13 @@ impl App {
 
     /// Downloads NVIDIA's RTX video files once, from NVIDIA.
     fn get_rtx_files(&mut self) {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             if self.rtx_getting || rtx_files::ready(&data_dir()) {
                 return;
             }
             self.rtx_getting = true;
-            self.state.toast("Getting NVIDIA's RTX video files (443 MB, once)");
+            self.state.toast(format!("Getting NVIDIA's RTX video files ({} MB, once)", rtx_files::PACKAGE_MB));
             let send = self.send.clone();
             std::thread::spawn(move || {
                 let r = (|| {
@@ -663,14 +663,19 @@ impl App {
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
             Msg::TranslatePackChanged => self.translator.pack_changed(),
-            Msg::Rtx(video, hdr) => {
+            Msg::Rtx { video, hdr, card } => {
                 st.rtx_video = video;
                 st.rtx_hdr = hdr;
-                #[cfg(target_os = "linux")]
+                // Pages use NVIDIA's files wherever there's a card; on Linux video does too,
+                // through the app's own player with its in-between frames.
+                st.rtx_pages = card && cfg!(any(target_os = "linux", windows));
+                st.rtx_frames = video && cfg!(target_os = "linux");
+                #[cfg(any(target_os = "linux", windows))]
                 {
-                    st.rtx_files_needed = video && !rtx_files::ready(&data_dir());
-                    st.rtx_pages = video;
-                    st.rtx_frames = video;
+                    st.rtx_files_needed = st.rtx_pages && !rtx_files::ready(&data_dir());
+                }
+                if st.rtx_files_wanted() {
+                    st.cmds.push(AppCmd::GetRtxFiles);
                 }
             }
             Msg::RtxFiles(r) => {
@@ -1184,8 +1189,8 @@ fn main() {
     let translator = translator::Translator::start(&data, &state, window_send.clone());
     let rtx_send = window_send.clone();
     std::thread::spawn(move || {
-        let (video, hdr) = player::rtx_check();
-        rtx_send(Msg::Rtx(video, hdr));
+        let (video, hdr, card) = player::rtx_check();
+        rtx_send(Msg::Rtx { video, hdr, card });
     });
     let sharpen_send = window_send.clone();
     let sharpen = sharpen::Worker::start(move |d| sharpen_send(Msg::Sharpened(d)));

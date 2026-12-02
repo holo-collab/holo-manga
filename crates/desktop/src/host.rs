@@ -23,10 +23,10 @@ pub enum Msg {
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.
     TranslatePackChanged,
-    /// What RTX video can do here: (super resolution, HDR).
-    Rtx(bool, bool),
+    /// What RTX can do here: video super resolution and HDR through the player, and whether
+    /// there is an RTX card at all (for pages).
+    Rtx { video: bool, hdr: bool, card: bool },
     /// NVIDIA's RTX video files finished downloading, or why not.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     RtxFiles(Result<(), String>),
     /// A sharpened page or chapter.
     Sharpened(crate::sharpen::Done),

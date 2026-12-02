@@ -2330,6 +2330,12 @@ impl AppState {
         self.desktop && self.rtx_pages && self.settings.sharpen_rtx
     }
 
+    /// NVIDIA's files are missing while a setting needs them: pages with RTX, or RTX video
+    /// through the app's own player.
+    pub fn rtx_files_wanted(&self) -> bool {
+        self.rtx_files_needed && (self.sharpen_with_rtx() || (self.rtx_frames && self.settings.player_upscaler == "rtx"))
+    }
+
     /// The page upscaler's short name.
     pub fn page_upscaler_name(&self) -> &'static str {
         if self.sharpen_with_rtx() {
@@ -2373,7 +2379,8 @@ impl AppState {
             .collect();
         let cur = all.iter().position(|k| *k == self.settings.player_upscaler).unwrap_or(0);
         self.settings.player_upscaler = all[(cur + 1) % all.len()].to_string();
-        if self.settings.player_upscaler == "rtx" && self.rtx_files_needed {
+        // Only the app's own RTX player (Linux) needs NVIDIA's files for video.
+        if self.settings.player_upscaler == "rtx" && self.rtx_frames && self.rtx_files_needed {
             self.cmds.push(AppCmd::GetRtxFiles);
         }
     }

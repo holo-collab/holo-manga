@@ -5,7 +5,7 @@
 // The raw pointers here are the driver's handles, passed back to it, never read.
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
-use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
+use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
 use std::sync::Arc;
@@ -50,17 +50,52 @@ type Handle = *mut c_void;
 
 /// The libraries every effect needs, in the order NVIDIA's own loader opens them (each
 /// needs the ones before).
+#[cfg(not(windows))]
 const CORE: [&str; 14] = [
     "libnppc.so.12", "libnppial.so.12", "libnppicc.so.12", "libnppidei.so.12", "libnppif.so.12", "libnppig.so.12",
     "libnppim.so.12", "libnppist.so.12", "libnppitc.so.12", "libcudnn.so.9", "libNVCVImage.so", "libnvngxruntime.so",
     "libVideoFXLocal.so", "libVideoFX.so",
 ];
 
-/// Each effect's own libraries, opened when present: frame generation is a separate download.
+/// Each effect's own libraries, opened when present.
+#[cfg(not(windows))]
 const EFFECTS: [&str; 5] = [
     "libnvVFXVideoSuperRes.so", "libnvidia-ngx-vsr.so.1.8.3", "libnvVFXVideoFrameGeneration.so",
     "libnvVFXTrueHDR.so", "libnvidia-ngx-truehdr.so.1.2.3",
 ];
+#[cfg(not(windows))]
+const IMAGE_LIB: &str = "libNVCVImage.so";
+#[cfg(not(windows))]
+const EFFECTS_LIB: &str = "libVideoFX.so";
+pub const FRAMES_LIB: &str = if cfg!(windows) { "nvVFXVideoFrameGeneration.dll" } else { "libnvVFXVideoFrameGeneration.so" };
+
+#[cfg(windows)]
+const CORE: [&str; 13] = [
+    "cudart64_12.dll", "nppc64_12.dll", "nppial64_12.dll", "nppicc64_12.dll", "nppidei64_12.dll", "nppif64_12.dll",
+    "nppig64_12.dll", "nppim64_12.dll", "nppist64_12.dll", "nppitc64_12.dll", "NVCVImage.dll", "nvngxruntime.dll",
+    "NVVideoEffects.dll",
+];
+#[cfg(windows)]
+const EFFECTS: [&str; 5] = ["nvVFXVideoSuperRes.dll", "nvngx_vsr.dll", "nvVFXVideoFrameGeneration.dll", "nvVFXTrueHDR.dll", "nvngx_truehdr.dll"];
+#[cfg(windows)]
+const IMAGE_LIB: &str = "NVCVImage.dll";
+#[cfg(windows)]
+const EFFECTS_LIB: &str = "NVVideoEffects.dll";
+
+/// Opens one library so the ones it needs are found beside it, and its names are seen by
+/// the libraries opened after it.
+fn open_lib(path: &Path) -> Result<Library, libloading::Error> {
+    #[cfg(windows)]
+    unsafe {
+        use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as WinLib};
+        WinLib::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH).map(Into::into)
+    }
+    #[cfg(not(windows))]
+    unsafe {
+        use libloading::os::unix::{Library as UnixLib, RTLD_GLOBAL, RTLD_NOW};
+        UnixLib::open(Some(path), RTLD_NOW | RTLD_GLOBAL).map(Into::into)
+    }
+}
 
 pub struct Vfx {
     _libs: Vec<Library>,
@@ -84,7 +119,7 @@ impl Vfx {
     /// Opens the libraries in `dir` (the package's nvvfx/libs folder).
     pub fn open(dir: &Path) -> Result<Vfx, String> {
         let mut libs = vec![];
-        let open = |name: &str| unsafe { Library::open(Some(dir.join(name)), RTLD_NOW | RTLD_GLOBAL) }.map_err(|e| format!("{name}: {e}"));
+        let open = |name: &str| open_lib(&dir.join(name)).map_err(|e| format!("{name}: {e}"));
         for name in CORE {
             libs.push(open(name)?);
         }
@@ -99,7 +134,8 @@ impl Vfx {
             let n = CString::new(name).unwrap();
             unsafe { lib.get::<T>(n.as_bytes_with_nul()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
         }
-        let (im, fx) = (&libs[10], &libs[13]);
+        let at = |name: &str| CORE.iter().position(|n| *n == name).expect("one of CORE");
+        let (im, fx) = (&libs[at(IMAGE_LIB)], &libs[at(EFFECTS_LIB)]);
         Ok(Vfx {
             create: find(fx, "NvVFX_CreateEffect")?,
             destroy: find(fx, "NvVFX_DestroyEffect")?,
@@ -136,7 +172,7 @@ impl Vfx {
 impl Vfx {
     /// Whether frame generation's library is installed.
     pub fn can_generate_frames(&self) -> bool {
-        self.found.contains(&"libnvVFXVideoFrameGeneration.so")
+        self.found.contains(&FRAMES_LIB)
     }
 }
 
