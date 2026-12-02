@@ -73,7 +73,7 @@ fn timed<T>(what: &str, f: impl FnOnce() -> Result<T, String>) -> Result<T, Stri
 }
 
 fn walk(ext: &Extensions, s: &Source) -> Result<(), String> {
-    let feed = timed("popular", || ext.feed(s.id, Feed::Popular, 1))?;
+    let feed = timed("popular", || ext.feed(s.id, Feed::Popular, 1, ""))?;
     let items = feed["items"].as_array().cloned().unwrap_or_default();
     println!("  popular: {} titles", items.len());
     let first = items.first().ok_or("the popular list is empty")?;

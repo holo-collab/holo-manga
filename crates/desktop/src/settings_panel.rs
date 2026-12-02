@@ -1,0 +1,352 @@
+//! A source's own settings (language, image quality, sign-in and so on), which the phone
+//! shows on an Android settings screen. Here they're a panel over the app: the helper
+//! describes the entries, a click changes one, and the helper is told.
+
+use manga_core::ui::AppState;
+use manga_draw::batch::Batch;
+use manga_draw::{Rect, Rgba};
+use manga_platform::fonts::Weight;
+use manga_platform::render::Renderer;
+use serde_json::{Value, json};
+
+const ROW_H: f32 = 60.0;
+const HEADING_H: f32 = 40.0;
+const TOP_H: f32 = 56.0;
+
+/// Where a click landed on the panel.
+#[derive(Debug, PartialEq)]
+pub enum Hit {
+    Close,
+    Line(usize),
+    /// On the panel but on nothing.
+    Panel,
+    /// Outside it: closes it.
+    Outside,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    /// group (a heading), info, switch, list, multi or text.
+    pub kind: String,
+    pub key: String,
+    pub title: String,
+    pub summary: String,
+    pub enabled: bool,
+    pub value: Value,
+    /// For lists: what's shown, and what's stored.
+    pub entries: Vec<String>,
+    pub values: Vec<String>,
+}
+
+/// What a click asks the window to do.
+#[derive(Debug, PartialEq)]
+pub enum Action {
+    Nothing,
+    /// Store this value for the setting, and ask for the entries again.
+    Set { key: String, value: Value },
+    /// Ask for text in a dialog, then store it.
+    EditText { key: String, title: String, current: String },
+}
+
+pub struct SettingsPanel {
+    pub source: i64,
+    pub title: String,
+    pub rows: Vec<Row>,
+    /// The list whose choices are showing instead of the settings, if any.
+    pub choosing: Option<usize>,
+    pub scroll: f32,
+    pub error: String,
+}
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()
+}
+
+impl SettingsPanel {
+    pub fn new(source: i64, title: String, json: &str, error: String) -> SettingsPanel {
+        let rows = serde_json::from_str::<Value>(json)
+            .ok()
+            .and_then(|v| v.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|o| Row {
+                kind: o["kind"].as_str().unwrap_or("info").to_string(),
+                key: o["key"].as_str().unwrap_or("").to_string(),
+                title: o["title"].as_str().unwrap_or("").to_string(),
+                summary: o["summary"].as_str().unwrap_or("").to_string(),
+                enabled: o["enabled"].as_bool().unwrap_or(true),
+                value: o["value"].clone(),
+                entries: strings(&o["entries"]),
+                values: strings(&o["values"]),
+            })
+            .collect();
+        SettingsPanel { source, title, rows, choosing: None, scroll: 0.0, error }
+    }
+
+    /// Takes fresh entries after a change, keeping the place and an open choice list.
+    pub fn refresh(&mut self, json: &str, error: String) {
+        let next = SettingsPanel::new(self.source, std::mem::take(&mut self.title), json, error);
+        self.title = next.title;
+        self.rows = next.rows;
+        self.error = next.error;
+        if self.choosing.is_some_and(|i| i >= self.rows.len()) {
+            self.choosing = None;
+        }
+    }
+
+    /// What's listed now: the settings, or the open list's choices (as rows).
+    pub fn shown(&self) -> Vec<(String, String, Option<bool>)> {
+        match self.choosing.and_then(|i| self.rows.get(i)) {
+            Some(r) => r
+                .entries
+                .iter()
+                .zip(&r.values)
+                .map(|(e, v)| (e.clone(), String::new(), Some(self.is_chosen(r, v))))
+                .collect(),
+            None => self
+                .rows
+                .iter()
+                .map(|r| {
+                    let mark = (r.kind == "switch").then(|| r.value.as_bool().unwrap_or(false));
+                    let summary = match r.kind.as_str() {
+                        "list" => r.values.iter().position(|v| Some(v.as_str()) == r.value.as_str()).and_then(|i| r.entries.get(i)).cloned().unwrap_or_else(|| r.summary.clone()),
+                        _ => r.summary.clone(),
+                    };
+                    (r.title.clone(), summary, mark)
+                })
+                .collect(),
+        }
+    }
+
+    fn is_chosen(&self, r: &Row, v: &str) -> bool {
+        match r.kind.as_str() {
+            "multi" => r.value.as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(v))),
+            _ => r.value.as_str() == Some(v),
+        }
+    }
+
+    /// Whether the line at `i` of [shown] is a heading (drawn smaller, not clickable).
+    pub fn is_heading(&self, i: usize) -> bool {
+        self.choosing.is_none() && self.rows.get(i).is_some_and(|r| r.kind == "group")
+    }
+
+    /// A click on line `i` of [shown].
+    pub fn click(&mut self, i: usize) -> Action {
+        if let Some(li) = self.choosing {
+            let Some(r) = self.rows.get(li) else { return Action::Nothing };
+            let Some(v) = r.values.get(i).cloned() else { return Action::Nothing };
+            let key = r.key.clone();
+            if r.kind == "multi" {
+                let mut now = strings(&r.value);
+                match now.iter().position(|x| *x == v) {
+                    Some(at) => {
+                        now.remove(at);
+                    }
+                    None => now.push(v),
+                }
+                return Action::Set { key, value: json!(now) };
+            }
+            self.choosing = None;
+            return Action::Set { key, value: json!(v) };
+        }
+        let Some(r) = self.rows.get(i).filter(|r| r.enabled && !r.key.is_empty()) else { return Action::Nothing };
+        match r.kind.as_str() {
+            "switch" => Action::Set { key: r.key.clone(), value: json!(!r.value.as_bool().unwrap_or(false)) },
+            "list" | "multi" => {
+                self.choosing = Some(i);
+                Action::Nothing
+            }
+            "text" => Action::EditText { key: r.key.clone(), title: r.title.clone(), current: r.value.as_str().unwrap_or("").to_string() },
+            _ => Action::Nothing,
+        }
+    }
+
+    fn line_h(&self, i: usize, d: f32) -> f32 {
+        if self.is_heading(i) { HEADING_H * d } else { ROW_H * d }
+    }
+
+    /// The panel's box in a window `w` × `h`.
+    pub fn frame(&self, w: f32, h: f32, d: f32) -> Rect {
+        let content: f32 = (0..self.shown().len().max(1)).map(|i| self.line_h(i, d)).sum();
+        let pw = (640.0 * d).min(w - 32.0 * d);
+        let ph = (TOP_H * d + content + 16.0 * d).min(h - 64.0 * d);
+        Rect::new((w - pw) / 2.0, (h - ph) / 2.0, pw, ph)
+    }
+
+    /// Scrolls the list by `dy` pixels, within its length.
+    pub fn scroll_by(&mut self, dy: f32, w: f32, h: f32, d: f32) {
+        let f = self.frame(w, h, d);
+        let content: f32 = (0..self.shown().len()).map(|i| self.line_h(i, d)).sum();
+        let room = f.h - TOP_H * d - 16.0 * d;
+        self.scroll = (self.scroll + dy).clamp(0.0, (content - room).max(0.0));
+    }
+
+    pub fn hit(&self, x: f32, y: f32, w: f32, h: f32, d: f32) -> Hit {
+        let f = self.frame(w, h, d);
+        if !f.contains(x, y) {
+            return Hit::Outside;
+        }
+        if y < f.y + TOP_H * d {
+            return if x > f.x + f.w - TOP_H * d { Hit::Close } else { Hit::Panel };
+        }
+        let mut top = f.y + TOP_H * d - self.scroll;
+        for i in 0..self.shown().len() {
+            let lh = self.line_h(i, d);
+            if y >= top && y < top + lh {
+                return Hit::Line(i);
+            }
+            top += lh;
+        }
+        Hit::Panel
+    }
+
+    pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+        let d = st.density;
+        batch.clear();
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
+        let f = self.frame(st.width, st.height, d);
+        batch.rect(f, Rgba::hex(0x141414), 0.0);
+        batch.outline(f, Rgba::hex(0x262626), 0.0, 1.0 * d);
+        let pad = 20.0 * d;
+        let heading = match self.choosing.and_then(|i| self.rows.get(i)) {
+            Some(row) => row.title.clone(),
+            None => format!("{} settings", self.title),
+        };
+        r.text(gl, batch, &heading, f.x + pad, f.y + 35.0 * d, 18.0 * d, f.w - 2.0 * pad - TOP_H * d, Rgba::hex(0xF5F5F5), Weight::Regular);
+        // The close cross.
+        let cw = r.measure("✕", 18.0 * d, 40.0 * d, Weight::Regular);
+        r.text(gl, batch, "✕", f.x + f.w - (TOP_H * d + cw) / 2.0, f.y + 35.0 * d, 18.0 * d, 40.0 * d, Rgba::hex(0xC8C8C8), Weight::Regular);
+        batch.rect(Rect::new(f.x, f.y + TOP_H * d - d, f.w, d), Rgba::hex(0x262626), 0.0);
+        let list_top = f.y + TOP_H * d;
+        let list_bottom = f.y + f.h - 8.0 * d;
+        let shown = self.shown();
+        if shown.is_empty() {
+            let note = if self.error.is_empty() { "This source has no settings." } else { self.error.as_str() };
+            r.text(gl, batch, note, f.x + pad, list_top + 34.0 * d, 14.0 * d, f.w - 2.0 * pad, Rgba::hex(0x9A9A9A), Weight::Regular);
+        }
+        let mut top = list_top - self.scroll;
+        for (i, (title, summary, mark)) in shown.iter().enumerate() {
+            let lh = self.line_h(i, d);
+            // Only whole lines: nothing spills past the panel's edges.
+            if top >= list_top - 0.5 && top + lh <= list_bottom + 0.5 {
+                let enabled = self.choosing.is_some() || self.rows.get(i).is_none_or(|r| r.enabled);
+                let ink = if enabled { 0xF5F5F5 } else { 0x626262 };
+                if self.is_heading(i) {
+                    r.text(gl, batch, &title.to_uppercase(), f.x + pad, top + 26.0 * d, 12.0 * d, f.w - 2.0 * pad, Rgba::hex(0x33B5E5), Weight::Bold);
+                } else {
+                    let right = if mark.is_some() { 56.0 * d } else { 0.0 };
+                    let one_line = summary.is_empty();
+                    let ty = if one_line { top + lh / 2.0 + 5.0 * d } else { top + 25.0 * d };
+                    r.text(gl, batch, title, f.x + pad, ty, 15.0 * d, f.w - 2.0 * pad - right, Rgba::hex(ink), Weight::Regular);
+                    if !one_line {
+                        r.text(gl, batch, summary, f.x + pad, top + 45.0 * d, 12.5 * d, f.w - 2.0 * pad - right, Rgba::hex(0x9A9A9A), Weight::Regular);
+                    }
+                    if let Some(on) = mark {
+                        let b = Rect::new(f.x + f.w - pad - 20.0 * d, top + lh / 2.0 - 10.0 * d, 20.0 * d, 20.0 * d);
+                        if *on {
+                            batch.rect(b, Rgba::hex(0x33B5E5), 0.0);
+                        } else {
+                            batch.outline(b, Rgba::hex(0x9A9A9A), 0.0, 1.5 * d);
+                        }
+                    }
+                    batch.rect(Rect::new(f.x + pad, top + lh - d, f.w - 2.0 * pad, d), Rgba::hex(0x1C1C1C), 0.0);
+                }
+            }
+            top += lh;
+        }
+        r.draw_layer(gl, batch, (st.width as i32, st.height as i32), false);
+    }
+
+    /// Esc: leaves an open choice list; true if the panel itself should close.
+    pub fn back(&mut self) -> bool {
+        self.choosing.take().is_none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn panel() -> SettingsPanel {
+        let json = json!([
+            {"kind": "group", "key": null, "title": "Reading", "summary": "", "enabled": true, "value": null},
+            {"kind": "switch", "key": "hd", "title": "High quality", "summary": "", "enabled": true, "value": false},
+            {"kind": "list", "key": "lang", "title": "Language", "summary": "%s", "enabled": true, "value": "en",
+             "entries": ["English", "Indonesian"], "values": ["en", "id"]},
+            {"kind": "multi", "key": "tags", "title": "Hide tags", "summary": "", "enabled": true, "value": ["a"],
+             "entries": ["Gore", "Ecchi"], "values": ["a", "b"]},
+            {"kind": "text", "key": "token", "title": "Sign-in token", "summary": "", "enabled": true, "value": "xyz"},
+            {"kind": "switch", "key": "off", "title": "Locked", "summary": "", "enabled": false, "value": true},
+        ]);
+        SettingsPanel::new(7, "MangaDex".into(), &json.to_string(), String::new())
+    }
+
+    #[test]
+    fn the_entries_show_their_current_values() {
+        let p = panel();
+        let shown = p.shown();
+        assert_eq!(shown.len(), 6);
+        assert!(p.is_heading(0) && !p.is_heading(1));
+        assert_eq!(shown[1].2, Some(false), "the switch is off");
+        assert_eq!(shown[2].1, "English", "a list shows its chosen entry");
+    }
+
+    #[test]
+    fn a_switch_flips() {
+        assert_eq!(panel().click(1), Action::Set { key: "hd".into(), value: json!(true) });
+    }
+
+    #[test]
+    fn a_list_opens_its_choices_and_a_choice_is_stored() {
+        let mut p = panel();
+        assert_eq!(p.click(2), Action::Nothing);
+        assert_eq!(p.choosing, Some(2));
+        let shown = p.shown();
+        assert_eq!((shown[0].0.as_str(), shown[0].2), ("English", Some(true)));
+        assert_eq!(p.click(1), Action::Set { key: "lang".into(), value: json!("id") });
+        assert_eq!(p.choosing, None, "back to the settings");
+    }
+
+    #[test]
+    fn a_several_choice_list_stays_open_and_toggles() {
+        let mut p = panel();
+        p.click(3);
+        assert_eq!(p.click(1), Action::Set { key: "tags".into(), value: json!(["a", "b"]) });
+        assert_eq!(p.choosing, Some(3), "still open for more");
+        p.rows[3].value = json!(["a", "b"]);
+        assert_eq!(p.click(0), Action::Set { key: "tags".into(), value: json!(["b"]) });
+    }
+
+    #[test]
+    fn text_is_typed_in_a_dialog() {
+        assert_eq!(panel().click(4), Action::EditText { key: "token".into(), title: "Sign-in token".into(), current: "xyz".into() });
+    }
+
+    #[test]
+    fn headings_and_locked_entries_do_nothing() {
+        let mut p = panel();
+        assert_eq!(p.click(0), Action::Nothing);
+        assert_eq!(p.click(5), Action::Nothing);
+        assert_eq!(p.click(99), Action::Nothing);
+    }
+
+    #[test]
+    fn clicks_find_their_line_below_the_title_bar() {
+        let p = panel();
+        let (w, h, d) = (1280.0, 820.0, 1.0);
+        let f = p.frame(w, h, d);
+        assert_eq!(p.hit(5.0, 5.0, w, h, d), Hit::Outside);
+        assert_eq!(p.hit(f.x + f.w - 10.0, f.y + 10.0, w, h, d), Hit::Close);
+        // The heading is 40 tall, then 60 a line: the switch is the second line.
+        assert_eq!(p.hit(f.x + 50.0, f.y + TOP_H + 41.0, w, h, d), Hit::Line(1));
+        assert_eq!(p.hit(f.x + 50.0, f.y + TOP_H + 39.0, w, h, d), Hit::Line(0));
+    }
+
+    #[test]
+    fn esc_leaves_the_choices_first() {
+        let mut p = panel();
+        p.click(2);
+        assert!(!p.back());
+        assert!(p.back());
+    }
+}

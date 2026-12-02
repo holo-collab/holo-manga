@@ -18,7 +18,10 @@ for line in sys.stdin:
         continue
     op, i = m.get("op"), m.get("id")
     if op == "feed":
-        send({"id": i, "ok": {"items": [{"url": "/t/1", "title": "One", "thumbnail_url": "https://c/1.png", "memo": {"slug": "one"}}], "more": True}})
+        title = m.get("filters") or "One"
+        send({"id": i, "ok": {"items": [{"url": "/t/1", "title": title, "thumbnail_url": "https://c/1.png", "memo": {"slug": "one"}}], "more": True}})
+    elif op == "filters":
+        send({"id": i, "ok": [{"type": "select", "name": "Genre", "values": ["Any", "Action"], "state": 0}]})
     elif op == "chapters":
         send({"id": i, "ok": [{"url": "/c/1", "name": json.dumps(m.get("memo")), "number": 1.0, "date": 5}]})
     elif op == "pages":

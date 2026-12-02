@@ -84,13 +84,20 @@ impl Extensions {
     }
 
     /// `{"items": [manga or anime], "more": bool}`.
-    pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<Value, String> {
+    /// A page of a source's list. `filters` is the source's filter list with the person's
+    /// choices (as [filters] gave it, changed); empty for none. Searches use it.
+    pub fn feed(&self, source: i64, feed: Feed, page: u32, filters: &str) -> Result<Value, String> {
         let (kind, query) = match feed {
             Feed::Popular => ("popular", ""),
             Feed::Latest => ("latest", ""),
             Feed::Search(q) => ("search", q),
         };
-        self.ask("feed", json!({"source": source, "kind": kind, "page": page, "query": query}))
+        self.ask("feed", json!({"source": source, "kind": kind, "page": page, "query": query, "filters": filters}))
+    }
+
+    /// The source's search filters: a list of `{"type", "name", ...}` the app draws.
+    pub fn filters(&self, source: i64) -> Result<Value, String> {
+        self.ask("filters", json!({"source": source}))
     }
 
     /// What to send about a title or chapter: its address, and its memo if it has one.

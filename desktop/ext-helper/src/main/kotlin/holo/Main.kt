@@ -115,7 +115,8 @@ fun main() {
 private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "convert" -> convert(File(m.getString("apk")), File(m.getString("jar")))
     "load" -> load(m)
-    "feed" -> feed(m.getLong("source"), m.getString("kind"), m.optInt("page", 1), m.optString("query"))
+    "feed" -> feed(m.getLong("source"), m.getString("kind"), m.optInt("page", 1), m.optString("query"), m.optString("filters"))
+    "filters" -> filters(m.getLong("source"))
     "details" -> details(m.getLong("source"), m.getString("url"), memoFrom(m))
     "chapters" -> chapters(m.getLong("source"), m.getString("url"), memoFrom(m))
     "pages" -> pages(m.getLong("source"), m.getString("url"), memoFrom(m))
@@ -166,14 +167,18 @@ private fun load(m: JSONObject): JSONArray {
 
 private fun source(id: Long): Loaded = sources[id] ?: throw IllegalArgumentException("Source $id is not loaded")
 
-private fun feed(id: Long, kind: String, page: Int, query: String): JSONObject = runBlocking {
+private fun feed(id: Long, kind: String, page: Int, query: String, filtersJson: String): JSONObject = runBlocking {
     val l = source(id)
     l.anime?.let { a ->
         val cat = a as? AnimeCatalogueSource ?: error("This source can't be browsed")
         val p = when (kind) {
             "popular" -> cat.getPopularAnime(page)
             "latest" -> cat.getLatestUpdates(page)
-            else -> cat.getSearchAnime(page, query, cat.getFilterList())
+            else -> {
+                val filters = cat.getFilterList()
+                if (filtersJson.isNotEmpty()) dev.mangareader.app.SourceFilters.animeApply(filters, filtersJson)
+                cat.getSearchAnime(page, query, filters)
+            }
         }
         return@runBlocking JSONObject().put("items", JSONArray(p.animes.map { animeJson(it) })).put("more", p.hasNextPage)
     }
@@ -181,9 +186,20 @@ private fun feed(id: Long, kind: String, page: Int, query: String): JSONObject =
     val p = when (kind) {
         "popular" -> cat.getPopularManga(page)
         "latest" -> cat.getLatestUpdates(page)
-        else -> cat.getSearchManga(page, query, cat.getFilterList())
+        else -> {
+            val filters = cat.getFilterList()
+            if (filtersJson.isNotEmpty()) dev.mangareader.app.SourceFilters.apply(filters, filtersJson)
+            cat.getSearchManga(page, query, filters)
+        }
     }
     JSONObject().put("items", JSONArray(p.mangas.map { mangaJson(it) })).put("more", p.hasNextPage)
+}
+
+/** The source's search filters, as the list the app draws (see SourceFilters). */
+private fun filters(id: Long): JSONArray {
+    val l = source(id)
+    l.anime?.let { a -> return JSONArray(dev.mangareader.app.SourceFilters.animeToJson((a as? AnimeCatalogueSource)?.getFilterList() ?: return JSONArray())) }
+    return JSONArray(dev.mangareader.app.SourceFilters.toJson((l.manga as? CatalogueSource)?.getFilterList() ?: return JSONArray()))
 }
 
 /** Extensions refuse two requests for the same manga at once, so they wait their turn. */

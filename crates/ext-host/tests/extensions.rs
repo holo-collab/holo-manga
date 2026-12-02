@@ -46,7 +46,7 @@ fn mangadex_installs_and_reads_a_page_on_desktop() {
     let en = sources.iter().find(|s| s.lang == "en").unwrap();
     println!("installed {} {}: {} sources", entry.name, entry.version, sources.len());
 
-    let popular = ext.feed(en.id, Feed::Popular, 1).unwrap();
+    let popular = ext.feed(en.id, Feed::Popular, 1, "").unwrap();
     let first = &popular["items"][0];
     println!("popular: {} titles, first {}", popular["items"].as_array().unwrap().len(), first["title"]);
     let chapters = ext.chapters(en.id, first).unwrap();

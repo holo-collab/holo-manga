@@ -14,6 +14,7 @@ mod pickers;
 mod player;
 mod prompt;
 mod script;
+mod settings_panel;
 mod source_list;
 
 use host::{Host, Msg};
@@ -27,6 +28,10 @@ use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
 use manga_ui::draw_ui;
 use prompt::{Answer, Prompt};
+use settings_panel::{Action, Hit, SettingsPanel};
+
+/// The dialog that types a source setting's text.
+const SETTING_TEXT: i32 = 9001;
 use script::{ScriptKey, Step};
 use std::collections::VecDeque;
 use manga_platform::Gl;
@@ -228,6 +233,9 @@ struct App {
     clipboard: Option<arboard::Clipboard>,
     /// A video in the outside player.
     playing: Option<player::Playing>,
+    /// A source's settings, open over the app; and the setting being typed, if any.
+    settings: Option<SettingsPanel>,
+    editing_setting: Option<String>,
 }
 
 impl App {
@@ -278,6 +286,9 @@ impl App {
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
+                AppCmd::DownloadTranslatePack { .. } | AppCmd::CheckTranslateProvider { .. } | AppCmd::TranslateChapter { .. } => {
+                    self.state.toast("Translation isn't in the desktop version yet");
+                }
                 AppCmd::StopPlayer => {
                     if let Some(p) = self.playing.take() {
                         p.stop();
@@ -295,6 +306,26 @@ impl App {
             }
             self.dirty = true;
         }
+    }
+
+    /// A click meant for the settings panel; true if it took it.
+    fn settings_click(&mut self, x: f32, y: f32) -> bool {
+        let (w, h, d) = (self.state.width, self.state.height, self.state.density);
+        let Some(p) = self.settings.as_mut() else { return false };
+        self.dirty = true;
+        match p.hit(x, y, w, h, d) {
+            Hit::Close | Hit::Outside => self.settings = None,
+            Hit::Panel => {}
+            Hit::Line(i) => match p.click(i) {
+                Action::Nothing => {}
+                Action::Set { key, value } => self.host.set_setting(p.source, key, value),
+                Action::EditText { key, title, current } => {
+                    self.editing_setting = Some(key);
+                    self.prompt = Some(Prompt::dialog(SETTING_TEXT, title, String::new(), current));
+                }
+            },
+        }
+        true
     }
 
     /// A backup that waited for the private library to unlock.
@@ -380,6 +411,13 @@ impl App {
                 }
             }
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
+            Msg::Settings { source, json, err } => match self.settings.as_mut() {
+                Some(p) if p.source == source => p.refresh(&json, err),
+                _ => {
+                    let name = st.sources.iter().find(|s| s.id == source).map(|s| s.name.clone()).unwrap_or_else(|| "Source".into());
+                    self.settings = Some(SettingsPanel::new(source, name, &json, err));
+                }
+            },
             Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
             Msg::PlayAt { url, title, resume_ms, hold } => match player::find() {
@@ -422,6 +460,9 @@ impl App {
         };
         g.gl.begin_frame();
         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
+        if let Some(p) = self.settings.as_ref() {
+            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
+        }
         if let Some(p) = self.prompt.as_ref() {
             p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
         }
@@ -448,6 +489,9 @@ impl App {
                 Step::Wait(ms) => self.next_step_ms = now + ms,
                 Step::Click(x, y) => {
                     self.cursor = (x * d, y * d);
+                    if self.settings_click(x * d, y * d) {
+                        continue;
+                    }
                     self.touch(Touch::Down(x * d, y * d));
                     self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 });
                 }
@@ -500,6 +544,12 @@ impl App {
                 } else {
                     match p.submit() {
                         None => {}
+                        Some(Answer::Text { kind: SETTING_TEXT, text }) => {
+                            self.prompt = None;
+                            if let (Some(key), Some(panel)) = (self.editing_setting.take(), self.settings.as_ref()) {
+                                self.host.set_setting(panel.source, key, serde_json::json!(text));
+                            }
+                        }
                         Some(Answer::Text { kind, text }) => {
                             self.prompt = None;
                             self.state.on_prompt_result(kind, text, &self.db);
@@ -596,6 +646,9 @@ impl ApplicationHandler<Msg> for App {
                             None => return,
                         }
                     }
+                    if self.settings_click(x, y) {
+                        return;
+                    }
                     self.pressed = true;
                     self.vel.clear();
                     self.vel.add(now_ms(), x, y);
@@ -617,6 +670,11 @@ impl ApplicationHandler<Msg> for App {
                     MouseScrollDelta::LineDelta(x, y) => (x * 60.0 * self.state.density, y * 60.0 * self.state.density),
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
                 };
+                if let Some(p) = self.settings.as_mut() {
+                    p.scroll_by(-dy, self.state.width, self.state.height, self.state.density);
+                    self.dirty = true;
+                    return;
+                }
                 let (x, y) = self.cursor;
                 for t in self.wheel.scroll(x, y, dx, dy, now_ms()) {
                     self.touch(t);
@@ -627,7 +685,15 @@ impl ApplicationHandler<Msg> for App {
                     return;
                 }
                 if let Key::Named(NamedKey::Escape | NamedKey::BrowserBack) = event.logical_key {
-                    self.back();
+                    match self.settings.as_mut() {
+                        Some(p) => {
+                            if p.back() {
+                                self.settings = None;
+                            }
+                            self.dirty = true;
+                        }
+                        None => self.back(),
+                    }
                 }
             }
             _ => {}
@@ -814,6 +880,8 @@ fn main() {
         send: window_send,
         clipboard: None,
         playing: None,
+        settings: None,
+        editing_setting: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Holo Manga stopped: {e}");

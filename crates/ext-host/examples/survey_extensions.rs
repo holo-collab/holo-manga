@@ -85,7 +85,7 @@ fn try_one(ext: &Extensions, e: &repo::RepoEntry, load_only: bool) -> (&'static 
             ("FAIL", err)
         }
     };
-    let feed = match ext.feed(s.id, Feed::Popular, 1) {
+    let feed = match ext.feed(s.id, Feed::Popular, 1, "") {
         Ok(f) => f,
         Err(err) => return site(err),
     };

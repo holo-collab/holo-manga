@@ -27,6 +27,8 @@ pub enum Msg {
     PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
     DownloadProgress { chapter_id: i64, done: i32, total: i32 },
     Hoster { token: String, json: String, err: String },
+    /// A source's settings entries (see settings_panel).
+    Settings { source: i64, json: String, err: String },
     Resolved { json: String, err: String },
     /// A video's address ready for the outside player, and the hold that keeps its relay up.
     PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
@@ -336,8 +338,8 @@ impl Shared {
     }
 
     /// A feed page: its titles (notes kept) and whether there are more.
-    fn feed(&self, source: i64, feed: Feed, page: i32) -> Result<(Vec<MangaItem>, bool), String> {
-        let answer = self.ext()?.feed(source, feed, page.max(1) as u32)?;
+    fn feed(&self, source: i64, feed: Feed, page: i32, filters: &str) -> Result<(Vec<MangaItem>, bool), String> {
+        let answer = self.ext()?.feed(source, feed, page.max(1) as u32, filters)?;
         let items = answer["items"].as_array().cloned().unwrap_or_default();
         self.memos.lock().unwrap().remember(source, &items);
         let kind = self.kind_of(source);
@@ -381,6 +383,14 @@ impl Shared {
             Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
             Err(err) => self.send(Msg::PageFailed { key, index, err }),
         }
+    }
+
+    fn send_settings(&self, source: i64) {
+        let (json, err) = match self.ext().and_then(|e| e.settings(source)) {
+            Ok(v) => (v.to_string(), String::new()),
+            Err(e) => ("[]".to_string(), e),
+        };
+        self.send(Msg::Settings { source, json, err });
     }
 
     /// 1 if the source is an anime one, else 0.
@@ -522,6 +532,19 @@ impl Host {
         Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(6, "images"), downloads: Pool::new(2, "downloads") }
     }
 
+    /// Changes one of a source's settings, then sends its entries again.
+    pub fn set_setting(&self, source: i64, key: String, value: Value) {
+        let s = self.shared.clone();
+        self.lists.run(move || {
+            match s.ext().and_then(|e| e.set_setting(source, &key, value)) {
+                Ok(true) => {}
+                Ok(false) => s.send(Msg::Toast("The source didn't take that value".into())),
+                Err(e) => s.send(Msg::Toast(format!("Couldn't change the setting: {e}"))),
+            }
+            s.send_settings(source);
+        });
+    }
+
     /// Keeps the helper from stopping while held; None if it isn't running.
     pub fn hold(&self) -> Option<Hold> {
         let engine = self.shared.engine.lock().unwrap();
@@ -548,23 +571,29 @@ impl Host {
             AppCmd::ReloadExtensions => self.lists.run(move || s.reload()),
             AppCmd::FetchRepoIndex { repo_url } => self.lists.run(move || s.repo(&repo_url)),
             AppCmd::InstallExtension { apk_url, pkg_name } => self.lists.run(move || s.install(&apk_url, &pkg_name)),
-            AppCmd::FetchSourceFeed { source_id, feed, query, page, .. } => self.lists.run(move || {
+            AppCmd::FetchSourceFeed { source_id, feed, query, page, filters } => self.lists.run(move || {
                 let feed = match feed {
                     BrowseFeed::Popular => Feed::Popular,
                     BrowseFeed::Latest => Feed::Latest,
                     BrowseFeed::Search => Feed::Search(&query),
                 };
-                let got = s.feed(source_id, feed, page);
+                let got = s.feed(source_id, feed, page, &filters);
                 let err = some_err(&got);
                 let (items, more) = got.unwrap_or_default();
                 s.send(Msg::Feed { source_id, page, items, more, err });
             }),
             AppCmd::FetchGlobalSearch { source_id, query } | AppCmd::FetchMigrateMatch { source_id, query } => self.lists.run(move || {
-                let got = s.feed(source_id, Feed::Search(&query), 1);
+                let got = s.feed(source_id, Feed::Search(&query), 1, "");
                 let err = some_err(&got);
                 s.send(Msg::GlobalSearch { source_id, query, items: got.map(|g| g.0).unwrap_or_default(), err });
             }),
-            AppCmd::FetchSourceFilters { source_id } => s.send(Msg::Filters { source_id, json: "[]".into() }),
+            AppCmd::FetchSourceFilters { source_id } => self.lists.run(move || {
+                let json = s.ext().and_then(|e| e.filters(source_id)).map(|v| v.to_string()).unwrap_or_else(|e| {
+                    log::warn!("filters for {source_id}: {e}");
+                    "[]".into()
+                });
+                s.send(Msg::Filters { source_id, json });
+            }),
             AppCmd::FetchMangaDetails { source_id, manga_url } => self.lists.run(move || {
                 let got = s.details(source_id, &manga_url);
                 let err = some_err(&got);
@@ -633,6 +662,7 @@ impl Host {
                 };
                 s.send(Msg::Videos { json, err });
             }),
+            AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
             AppCmd::LoadHoster { token } => self.lists.run(move || {
                 let (json, err) = match s.ext().and_then(|e| e.hoster(&token)) {
                     Ok(v) => (v.to_string(), String::new()),
@@ -842,6 +872,21 @@ mod tests {
             assert!(std::time::Instant::now() < give_up, "kept running after the video ended");
             std::thread::sleep(Duration::from_millis(50));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_source_s_filters_come_from_its_extension_and_go_back_with_a_search() {
+        let dir = data("filters");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::FetchSourceFilters { source_id: 9 });
+        let Msg::Filters { source_id, json } = next_not_sources(&rx) else { panic!("not filters") };
+        assert_eq!(source_id, 9);
+        assert!(json.contains("Genre"), "{json}");
+        let chosen = r#"[{"type":"select","name":"Genre","state":1}]"#;
+        host.handle(AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Search, query: String::new(), page: 1, filters: chosen.into() });
+        let Msg::Feed { items, .. } = next_not_sources(&rx) else { panic!("not a feed") };
+        assert_eq!(items[0].title, chosen, "the choices reached the extension");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
