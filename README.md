@@ -37,28 +37,21 @@ The same spots on one page, enlarged 4x: the page's own pixels, a plain enlarge 
 ![Speech bubble text](.github/readme/upscale-text.png)
 ![Hair lines](.github/readme/upscale-hair.png)
 
-### Translation: local model vs cloud model
-Six pages each from one Japanese, one Korean and one Chinese chapter, translated twice by the app with the same settings: once by a local model (Qwen3.8 Flash Next, abliterated, IQ3_S, thinking off) and once by a cloud model (Claude Sonnet 5.5). The last column is the published English edition of the same chapter, for reference.
+### Translation: local, budget cloud and cloud models
+Six pages each from one Japanese, one Korean and one Chinese chapter translated into English, and from one English chapter translated into Indonesian. Each was translated three times by the app with the same settings: by a local model (Qwen3.8 Flash Next, abliterated, IQ3_S, thinking off), by a budget cloud model (GPT 6 Luna, low reasoning) and by a cloud model (Claude Sonnet 5.5). The last column is the published translation of the same chapter, done by people, for reference.
 
 ![Japanese page](.github/readme/translate-ja.jpg)
 ![Korean page](.github/readme/translate-ko.jpg)
 ![Chinese page](.github/readme/translate-zh.jpg)
-
-- Both are readable and follow the story. On plain dialogue they are close to each other and to the published English.
-- The cloud model kept names and odd words right where the local one guessed: "Joyo? Joyo? No!!" (local: "Jojo"), "Sera" (local: "Sela"), "kopi luwak" (local: "Co-pil-ac"), "Oh, it's Touya." (local: "It's Fuyuya...?").
-- It also caught sounds better: a giggle came out as "Heh heh heh." (published: "Tee-hee."; local: "B-b-but it w-was—").
-- Given a scrap of loose text, the cloud model tended to leave it alone and the local model to translate it, sometimes well: "Don't fail and get held back!" (published: "Don't you dare get me held back a year.").
-- Both are only as good as what the phone reads, since they are sent the same words. Two-line captions set close together (どこに行っても / コーヒーの匂いがする！, "No matter where I go, I smell coffee!") and short names written down the page (早苗, Sanae) now read correctly. Lettering drawn into the artwork (그렇 겠죠, "Yeah, I know.") is still not picked up, and white captions on a dark background can still be misread.
-
-### Translation: English into Indonesian
-Six pages of an English chapter translated into Indonesian the same two ways. The last column is a published Indonesian translation of the same chapter, done by people.
-
 ![English page into Indonesian](.github/readme/translate-en-id.jpg)
 
-- The phone reads English lettering well, including all-caps comic fonts. Both models give natural, casual Indonesian close to the published version.
-- The cloud model came closer to the published wording: "Kamu terlalu ceroboh!" for "You're being too careless!", word for word what the human translator wrote (local: "Kau terlalu berani!", too bold).
-- It kept one voice throughout, casual "kamu" and "aku" like the published version, while the local model slipped into formal "Saya" for one line.
-- As in the other chapters, the cloud model left scraps the phone misread alone, and the local model made something up for them: sound marks became "K-K-K-K-K?".
+- All three are readable and follow the story. On plain dialogue they are close to each other and to the published translations.
+- Both cloud models kept names and odd words right where the local one guessed: "kopi luwak" (local: "Co-piracle"), "Oh, it's Touya." (local: "It's Fuyuya."), "Maybe Sera and I..." (local: "Tapun, you and me and Sera").
+- GPT 6 Luna is close to Sonnet on most lines and sometimes catches the tone better: 无所谓个头啊 became ""Didn't do anything," my ass!" (published: "The hell it is."; Sonnet: "What do you mean, "no big deal"?"; local: "It was no big deal at all.").
+- Where the phone misread the text, Sonnet usually left it alone, while Luna and the local model made something up. 嘿嘿嘿 read as 黑黑黑 came out as "Heh heh heh." from Sonnet, "B-b-b-boyfriend?!" from Luna and "Bl-bl-black..." from the local model.
+- Luna also slipped on a few small words: 안녕 선배 ("hi, senpai") became "Bye, senpai!".
+- Into Indonesian, all three wrote natural, casual Indonesian. The cloud models were closest to the published wording: for "You're being too careless!" Sonnet wrote "Kamu terlalu ceroboh!", word for word what the human translator wrote, and Luna "Kau terlalu ceroboh!".
+- All three are only as good as what the phone reads, since they are sent the same words. Two columns set so close that they touch (别擅自 / 上我留级啊, "Don't go making me repeat a year!"), two-line captions set close together (どこに行っても / コーヒーの匂いがする！) now read correctly, and English comic lettering in capitals reads well. Lettering drawn into the artwork (그렇 겠죠, "Yeah, I know.") is still not picked up, and white captions on a dark background can still be misread.
 
 ### Anime4K in the player
 A 360p stream on a 1080p screen, paused on the same shot, without and with Anime4K.
