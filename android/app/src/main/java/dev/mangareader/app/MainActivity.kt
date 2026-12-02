@@ -138,6 +138,7 @@ class MainActivity : Activity() {
             onError = { nativePlaybackError(it) },
             onCompleted = { nativePlaybackCompleted() },
             onFrame = { nativeVideoFrame() },
+            onFrameRate = { nativeVideoFrameRate(it) },
         )
         ExtensionHost.current = extHost
         val pipFilter = android.content.IntentFilter(PIP_ACTION)
@@ -665,10 +666,10 @@ class MainActivity : Activity() {
      * (so a stuck one cannot hold up a retry) and gives up after [EPISODE_STEP_S]
      * seconds with a message, after writing down where it was stuck.
      */
-    private val episodePool = Executors.newCachedThreadPool()
+    private val openPool = Executors.newCachedThreadPool()
 
     private fun <T> withDeadline(what: String, timedOut: T, block: () -> T): T {
-        val job = episodePool.submit(java.util.concurrent.Callable { block() })
+        val job = openPool.submit(java.util.concurrent.Callable { block() })
         return try {
             job.get(EPISODE_STEP_S, java.util.concurrent.TimeUnit.SECONDS)
         } catch (e: java.util.concurrent.TimeoutException) {
@@ -695,7 +696,7 @@ class MainActivity : Activity() {
     }
 
     fun onFetchVideos(sourceId: Long, episodeUrl: String) {
-        episodePool.execute {
+        openPool.execute {
             val (json, err) = withDeadline("Loading the episode's servers", Pair("[]", NO_ANSWER)) {
                 extHost.fetchVideos(sourceId, episodeUrl)
             }
@@ -704,7 +705,7 @@ class MainActivity : Activity() {
     }
 
     fun onResolveVideo(token: String) {
-        episodePool.execute {
+        openPool.execute {
             val (json, err) = withDeadline("Getting the video address", Pair("{}", NO_ANSWER)) {
                 extHost.resolveVideo(token)
             }
@@ -764,7 +765,7 @@ class MainActivity : Activity() {
     }
 
     fun onLoadHoster(token: String) {
-        episodePool.execute {
+        openPool.execute {
             val (json, err) = withDeadline("Loading a server", Pair("[]", NO_ANSWER)) { extHost.loadHoster(token) }
             nativeHosterLoaded(token, json, err)
         }
@@ -844,6 +845,7 @@ class MainActivity : Activity() {
     private external fun nativeWebViewClosed()
     private external fun nativeOpenTranslations()
     private external fun nativePlayerLevels(volume: Float, brightness: Float)
+    private external fun nativeVideoFrameRate(fps: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {
         main.post {

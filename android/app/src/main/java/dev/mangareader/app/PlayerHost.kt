@@ -32,6 +32,8 @@ class PlayerHost(
     private val onError: (String) -> Unit,
     private val onCompleted: () -> Unit,
     private val onFrame: () -> Unit,
+    /** The video's own frame rate once known, or 0. */
+    private val onFrameRate: (Float) -> Unit = {},
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val frameThread = HandlerThread("holo-video-frames").apply { start() }
@@ -42,6 +44,7 @@ class PlayerHost(
     private var player: ExoPlayer? = null
     private var videoW = 0
     private var videoH = 0
+    private var frameRate = 0f
     private var pending: (() -> Unit)? = null
     @Volatile private var playingNow = false
     private var currentUrl = ""
@@ -214,6 +217,11 @@ class PlayerHost(
     private fun report(p: ExoPlayer) {
         val dur = p.duration.takeIf { it != C.TIME_UNSET } ?: 0L
         playingNow = p.isPlaying
+        val fps = p.videoFormat?.frameRate?.takeIf { it > 0f } ?: 0f
+        if (fps != frameRate) {
+            frameRate = fps
+            onFrameRate(fps)
+        }
         onState(p.isPlaying, p.playbackState == Player.STATE_BUFFERING, p.currentPosition, dur, videoW, videoH)
     }
 
@@ -267,6 +275,10 @@ class PlayerHost(
         player = null
         videoW = 0
         videoH = 0
+        if (frameRate != 0f) {
+            frameRate = 0f
+            onFrameRate(0f)
+        }
         p?.release()
     }
 

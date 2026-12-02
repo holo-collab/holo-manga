@@ -431,8 +431,9 @@ pub struct AppSettings {
     /// Player: which upscaler enlarges low-resolution video on the graphics chip, a key
     /// from [`PLAYER_UPSCALERS`].
     pub player_upscaler: String,
-    /// Draw frames in between the video's own so motion looks smoother.
-    pub player_smooth: bool,
+    /// Draw frames in between the video's own so motion looks smoother:
+    /// 0 is off, 2 or 3 shows that many pictures for each video frame.
+    pub player_smooth: u32,
     /// Translation: the language to translate into ("English" or "Indonesian").
     pub translate_language: String,
     /// Translation: source languages whose readers to download, e.g. "ja,ko,zh".
@@ -498,7 +499,7 @@ impl Default for AppSettings {
             player_watched_pct: 90,
             player_subs_on: true,
             player_upscaler: "off".into(),
-            player_smooth: false,
+            player_smooth: 0,
             npu_upscale: false,
             npu_model_realesrgan: true,
             download_sharpen: false,

@@ -406,6 +406,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // Smooth motion: built on first use; fed every new frame, drawn every refresh while moving.
     let mut smooth: Option<holo_video_gl::smooth::Smooth> = None;
     let mut smooth_failed = false;
+    // The refresh rate last asked of the screen for smooth motion (-1: not yet).
+    let mut asked_hz = -1f32;
     let mut smooth_frame = false;
     let clock = std::time::Instant::now();
     // Smooth motion summary for the log: new, repeat, cut, total ms, pictures drawn, since.
@@ -458,6 +460,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::SurfaceReady(win_ptr) => {
                     let ptr = win_ptr as *mut ANativeWindow;
+                    asked_hz = -1.0;
                     if !ptr.is_null() {
                         let res = unsafe {
                             match gfx.as_mut() {
@@ -926,6 +929,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 let (w, h) = g.size();
                 state.width = w.max(1) as f32;
                 state.height = h.max(1) as f32;
+                if state.screen != Screen::Player && asked_hz > 0.0 {
+                    asked_hz = 0.0;
+                    g.set_frame_rate(0.0);
+                }
                 if state.screen == Screen::Player {
                     if video_frame_pending {
                         video_frame_pending = false;
@@ -969,7 +976,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             }
                         }
                         let worth = !(av1_mode && vp.has_yuv()) && AppState::anime4k_worth_it(p.video_h, rect.3);
-                        let use_smooth = state.settings.player_smooth && !smooth_failed && !(av1_mode && vp.has_yuv());
+                        let use_smooth = state.settings.player_smooth > 0 && !smooth_failed && !(av1_mode && vp.has_yuv());
                         let use_a4k = state.settings.player_upscaler == "anime4k" && !anime4k_failed && worth && !use_smooth;
                         use holo_video_gl::spatial::{Spatial, SpatialKind};
                         let want_spatial = match state.settings.player_upscaler.as_str() {
@@ -1019,6 +1026,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             old.delete(g.gl());
                         }
                         if let Some(sm) = smooth.as_mut() {
+                            sm.rate = state.settings.player_smooth;
+                            let fps = f32::from_bits(VIDEO_FPS.load(std::sync::atomic::Ordering::Relaxed));
+                            sm.given_fps = (fps > 1.0).then_some(fps as f64);
                             let now = clock.elapsed().as_secs_f64() * 1000.0;
                             // Leftover work from the last frame first, then the new frame.
                             sm.advance(g.gl(), now);
@@ -1047,6 +1057,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                 }
                             }
                             smooth_moving = sm.moving(now);
+                        }
+                        let want_hz = smooth.as_ref().map_or(0.0, |sm| sm.wanted_refresh());
+                        if want_hz != asked_hz {
+                            asked_hz = want_hz;
+                            let ok = g.set_frame_rate(want_hz);
+                            log::info!("smooth: asked the screen for {want_hz} Hz ({})", if ok { "accepted" } else { "not supported" });
                         }
                         if let Some(sp) = spatial.as_mut() {
                             if upscale_frame || !sp.has_output() || !sp.made_for(rect) {
@@ -2551,6 +2567,15 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSubtitleLoade
         send(Msg::SubtitleLoaded { url: jstr(env, &url), text: jstr(env, &text), error: jstr(env, &error) });
         Ok(())
     });
+}
+
+/// The playing video's own frame rate (f32 bits; 0 when not known).
+static VIDEO_FPS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoFrameRate(_env: EnvUnowned<'_>, _cls: JClass<'_>, fps: jfloat) {
+    log::info!("video frame rate: {fps}");
+    VIDEO_FPS.store(fps.to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
 #[unsafe(no_mangle)]

@@ -3010,8 +3010,11 @@ fn draw_settings_sub(
             ),
             (
                 "Smooth motion",
-                "Draws frames in between for smoother movement; the upscaler is skipped while it is on".into(),
-                RowKind::Toggle(st.settings.player_smooth),
+                "2x: 24 frames a second become 48".into(),
+                RowKind::Value(match st.settings.player_smooth {
+                    0 => "Off".into(),
+                    n => format!("{n}x"),
+                }),
             ),
         ],
         SettingsSection::Browse => vec![

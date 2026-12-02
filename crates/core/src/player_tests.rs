@@ -514,11 +514,18 @@ fn player_settings_rows_change_settings() {
         tap_row(&mut st, 4);
         assert_eq!(db.load_settings().player_upscaler, want);
     }
-    assert!(!st.settings.player_smooth, "smooth motion starts off");
-    tap_row(&mut st, 5);
-    assert!(db.load_settings().player_smooth);
-    tap_row(&mut st, 5);
-    assert!(!db.load_settings().player_smooth);
+    assert_eq!(st.settings.player_smooth, 0, "smooth motion starts off");
+    for want in [2, 3, 0] {
+        tap_row(&mut st, 5);
+        assert_eq!(db.load_settings().player_smooth, want);
+    }
+}
+
+#[test]
+fn an_old_smooth_motion_switch_becomes_2x() {
+    let db = MangaDb::open_in_memory().unwrap();
+    db.set_setting("player_smooth", "1").unwrap();
+    assert_eq!(db.load_settings().player_smooth, 2);
 }
 
 #[test]

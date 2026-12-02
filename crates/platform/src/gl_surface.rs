@@ -17,6 +17,8 @@ pub struct GlSurface {
     context: egl::Context,
     surface: Option<egl::Surface>,
     built_for: (i32, i32),
+    /// The window the surface draws to, held so the refresh rate can be asked for.
+    window: *mut ANativeWindow,
     gl: glow::Context,
 }
 
@@ -51,7 +53,8 @@ impl GlSurface {
         let surface = unsafe { make_surface(&egl, display, config, context, window)? };
         let gl = unsafe { glow::Context::from_loader_function(|name| load_gl(&egl, name)) };
         let built_for = unsafe { (ndk_sys::ANativeWindow_getWidth(window), ndk_sys::ANativeWindow_getHeight(window)) };
-        let me = GlSurface { egl, display, config, context, surface: Some(surface), built_for, gl };
+        unsafe { ndk_sys::ANativeWindow_acquire(window) };
+        let me = GlSurface { egl, display, config, context, surface: Some(surface), built_for, window, gl };
         log::info!("GlSurface: ready {}x{}", built_for.0, built_for.1);
         Ok(me)
     }
@@ -62,6 +65,8 @@ impl GlSurface {
         self.suspend();
         self.surface = Some(unsafe { make_surface(&self.egl, self.display, self.config, self.context, window)? });
         self.built_for = unsafe { (ndk_sys::ANativeWindow_getWidth(window), ndk_sys::ANativeWindow_getHeight(window)) };
+        unsafe { ndk_sys::ANativeWindow_acquire(window) };
+        self.window = window;
         log::info!("GlSurface: resumed {}x{}", self.built_for.0, self.built_for.1);
         Ok(())
     }
@@ -70,6 +75,30 @@ impl GlSurface {
         if let Some(surface) = self.surface.take() {
             let _ = self.egl.make_current(self.display, None, None, None);
             let _ = self.egl.destroy_surface(self.display, surface);
+        }
+        if !self.window.is_null() {
+            unsafe { ndk_sys::ANativeWindow_release(self.window) };
+            self.window = std::ptr::null_mut();
+        }
+    }
+
+    /// Asks the screen to refresh `fps` times a second while this window shows
+    /// video, or 0 to leave it to the system. Does nothing before Android 11.
+    pub fn set_frame_rate(&self, fps: f32) -> bool {
+        type SetFrameRate = unsafe extern "C" fn(*mut ANativeWindow, f32, i8) -> i32;
+        static FUNC: std::sync::OnceLock<Option<SetFrameRate>> = std::sync::OnceLock::new();
+        let f = *FUNC.get_or_init(|| unsafe {
+            let lib = libc::dlopen(c"libnativewindow.so".as_ptr(), libc::RTLD_NOW);
+            if lib.is_null() {
+                return None;
+            }
+            let sym = libc::dlsym(lib, c"ANativeWindow_setFrameRate".as_ptr());
+            (!sym.is_null()).then(|| std::mem::transmute::<*mut c_void, SetFrameRate>(sym))
+        });
+        match f {
+            // 1: the video has a fixed rate, so a whole multiple of it suits best.
+            Some(f) if !self.window.is_null() => unsafe { f(self.window, fps, 1) == 0 },
+            _ => false,
         }
     }
 
