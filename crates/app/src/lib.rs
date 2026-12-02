@@ -2,7 +2,7 @@
 
 #![cfg(target_os = "android")]
 
-mod draw_ui;
+use manga_ui::draw_ui;
 mod translate;
 mod upscale;
 

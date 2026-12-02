@@ -3,6 +3,7 @@ members = [
     "crates/core",
     "crates/draw",
     "crates/platform",
+    "crates/ui",
     "crates/app",
     "crates/translate",
     "crates/ext-host",

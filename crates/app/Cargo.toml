@@ -12,6 +12,7 @@ manga-core = { path = "../core" }
 holo-translate = { path = "../translate" }
 manga-draw = { path = "../draw" }
 manga-platform = { path = "../platform" }
+manga-ui = { path = "../ui" }
 ab_glyph = "0.2.32"
 ndk-sys = "0.6"
 glow = "0.18"

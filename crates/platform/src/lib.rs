@@ -1,7 +1,8 @@
-//! Android graphics glue for Holo Manga (`manga-reader-rs`).
-#![cfg(target_os = "android")]
+//! Graphics for Holo Manga (`manga-reader-rs`): the renderer, page drawing and fonts work
+//! on any system with OpenGL ES 3 (or a translation of it); `gl_surface` is the phone's screen.
 
 pub mod fonts;
+#[cfg(target_os = "android")]
 pub mod gl_surface;
 pub mod holo;
 pub mod page_pass;

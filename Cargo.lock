@@ -1783,6 +1783,7 @@ dependencies = [
  "manga-core",
  "manga-draw",
  "manga-platform",
+ "manga-ui",
  "ndk-sys",
  "serde_json",
 ]
@@ -1842,6 +1843,16 @@ dependencies = [
  "manga-draw",
  "memmap2",
  "ndk-sys",
+]
+
+[[package]]
+name = "manga-ui"
+version = "0.5.3"
+dependencies = [
+ "glow",
+ "manga-core",
+ "manga-draw",
+ "manga-platform",
 ]
 
 [[package]]
