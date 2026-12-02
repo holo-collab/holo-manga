@@ -1,0 +1,884 @@
+//! The app's video engine: mpv's engine plays a video on its own thread, drawing each
+//! frame off screen with OpenGL, and hands the finished pictures to the app, which shows
+//! them inside its own window under the player's controls. With an RTX card and NVIDIA's
+//! libraries, mpv draws at the video's own size, RTX Video Super Resolution enlarges each
+//! frame on the card, and RTX Video Frame Generation can add frames between.
+
+use crate::cuda::{Cuda, DevPtr, Resource};
+use crate::mpv::{Event, Kind, Mpv, Value};
+use crate::vfx::{Effect, NVCV_CHUNKY, NVCV_RGBA, NVCV_U8, NvCVImage, Vfx};
+use glow::HasContext;
+use std::ffi::{CStr, c_char, c_void};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// What to play and how.
+pub struct Options {
+    pub url: String,
+    pub title: String,
+    pub start_ms: i64,
+    /// mpv options, in order, set before it starts.
+    pub set: Vec<(String, String)>,
+    /// List options changed after it starts: (option, how, value), e.g. ("glsl-shaders", "append", ..).
+    pub lists: Vec<(String, String, String)>,
+    /// NVIDIA's libraries; none plays without RTX.
+    pub rtx: Option<PathBuf>,
+    /// RTX Video Super Resolution's quality, 0-4.
+    pub quality: u32,
+    /// Pictures for each video frame, 2-5, made by RTX Video Frame Generation; 0 for none.
+    pub frames: u32,
+    /// mpv's library to use instead of the system's.
+    pub mpv_lib: Option<PathBuf>,
+    /// The size of the picture wanted, in pixels: the app's video area.
+    pub size: (u32, u32),
+    pub host: GlHost,
+}
+
+/// What OpenGL needs to start off screen. Linux picks a graphics chip itself; Windows
+/// needs a window to set OpenGL up with, which the app keeps (hidden) for it.
+#[derive(Clone, Copy)]
+pub struct GlHost {
+    #[cfg(windows)]
+    pub window: raw_window_handle::RawWindowHandle,
+}
+
+// SAFETY: a window handle is only passed to OpenGL, which may use it from any thread.
+unsafe impl Send for GlHost {}
+
+/// News for the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Note {
+    /// Where playback is. Sent when something changes, the position at most four times a second.
+    State { playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: u32, h: u32 },
+    /// A new picture is waiting in `take_frame`.
+    Frame,
+    /// The video played to its end.
+    Ended,
+    /// It couldn't play, and why.
+    Failed(String),
+    /// Something worth a line in the log.
+    Said(String),
+}
+
+/// Requests from the app.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ctl {
+    Pause(bool),
+    Seek(i64),
+    Speed(f32),
+    /// 0 to 1.
+    Volume(f32),
+    /// A subtitle file to show, or none.
+    Subtitle(Option<PathBuf>),
+    /// The video area's new size in pixels.
+    Size(u32, u32),
+    Stop,
+}
+
+/// A finished picture, top row first.
+pub struct Frame {
+    pub w: u32,
+    pub h: u32,
+    pub rgba: Vec<u8>,
+}
+
+enum In {
+    Ctl(Ctl),
+    Mpv,
+    Draw,
+}
+
+#[derive(Default)]
+struct Shared {
+    frame: Mutex<Option<Frame>>,
+    spare: Mutex<Vec<Vec<u8>>>,
+}
+
+/// A video playing. Dropping it stops the video.
+pub struct Engine {
+    tx: Sender<In>,
+    shared: Arc<Shared>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Engine {
+    /// Starts playing on a thread of its own; `note` hears what happens, from that thread.
+    pub fn start(opts: Options, note: impl Fn(Note) + Send + 'static) -> Engine {
+        let (tx, rx) = channel();
+        let shared = Arc::new(Shared::default());
+        let (tx2, shared2) = (tx.clone(), shared.clone());
+        let thread = std::thread::Builder::new()
+            .name("video".into())
+            .spawn(move || {
+                if let Err(e) = run(opts, tx2, rx, shared2, &note) {
+                    note(Note::Failed(e));
+                }
+            })
+            .ok();
+        Engine { tx, shared, thread }
+    }
+
+    pub fn send(&self, c: Ctl) {
+        let _ = self.tx.send(In::Ctl(c));
+    }
+
+    /// The newest picture, if one came since the last call. Hand its memory back with
+    /// `give_back` once it's shown.
+    pub fn take_frame(&self) -> Option<Frame> {
+        self.shared.frame.lock().unwrap().take()
+    }
+
+    pub fn give_back(&self, rgba: Vec<u8>) {
+        let mut spare = self.shared.spare.lock().unwrap();
+        if spare.len() < 3 {
+            spare.push(rgba);
+        }
+    }
+}
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        let _ = self.tx.send(In::Ctl(Ctl::Stop));
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// The size to enlarge a `vw` x `vh` video to for a `ww` x `wh` area: the largest that
+/// fits, at most four times, even sides. None when the video already fills the area.
+pub fn upscale_size(vw: u32, vh: u32, ww: u32, wh: u32) -> Option<(u32, u32)> {
+    if vw == 0 || vh == 0 {
+        return None;
+    }
+    let s = (ww as f64 / vw as f64).min(wh as f64 / vh as f64).min(4.0);
+    if s <= 1.0 {
+        return None;
+    }
+    let even = |x: f64| ((x.round() as u32) & !1).max(2);
+    Some((even(vw as f64 * s), even(vh as f64 * s)))
+}
+
+/// Where a `w` x `h` picture goes in a `ww` x `wh` area, kept in shape and centred:
+/// (x, y, width, height).
+pub fn letterbox(w: u32, h: u32, ww: f32, wh: f32) -> (f32, f32, f32, f32) {
+    if w == 0 || h == 0 {
+        return (0.0, 0.0, ww, wh);
+    }
+    let s = (ww / w as f32).min(wh / h as f32);
+    let (dw, dh) = ((w as f32 * s).round(), (h as f32 * s).round());
+    (((ww - dw) / 2.0).floor(), ((wh - dh) / 2.0).floor(), dw, dh)
+}
+
+/// How many pictures to show for each video frame: the wanted number, but no more than
+/// the screen shows in that time.
+pub fn frames_for(wanted: u32, fps: f64, refresh: Option<f64>) -> u32 {
+    match refresh {
+        Some(r) if fps > 0.0 && r > 0.0 => wanted.min(((r * 1.05) / fps).floor() as u32).max(1),
+        _ => wanted,
+    }
+}
+
+const LIST_ACTIONS: [&str; 8] = ["append", "add", "pre", "set", "clr", "remove", "del", "toggle"];
+
+/// Reads mpv command-line style options (`--name=value`, `--name`, `--no-name`, list
+/// suffixes such as `--glsl-shaders-append=`) into options set before start and lists
+/// changed after.
+#[allow(clippy::type_complexity)]
+pub fn mpv_options(args: &[String]) -> (Vec<(String, String)>, Vec<(String, String, String)>) {
+    let (mut set, mut lists) = (vec![], vec![]);
+    for a in args {
+        let Some(opt) = a.strip_prefix("--").filter(|o| !o.is_empty()) else { continue };
+        let (name, value) = match opt.split_once('=') {
+            Some((n, v)) => (n.to_string(), v.to_string()),
+            None => match opt.strip_prefix("no-") {
+                Some(n) => (n.to_string(), "no".to_string()),
+                None => (opt.to_string(), "yes".to_string()),
+            },
+        };
+        match name.rsplit_once('-').filter(|(_, how)| LIST_ACTIONS.contains(how)) {
+            Some((base, how)) => lists.push((base.to_string(), how.to_string(), value)),
+            None => set.push((name, value)),
+        }
+    }
+    (set, lists)
+}
+
+// ---- OpenGL off screen ----
+
+#[cfg(target_os = "linux")]
+type VideoDisplay = glutin::api::egl::display::Display;
+#[cfg(windows)]
+type VideoDisplay = glutin::api::wgl::display::Display;
+#[cfg(target_os = "linux")]
+type GlContext = glutin::api::egl::context::PossiblyCurrentContext;
+#[cfg(windows)]
+type GlContext = glutin::api::wgl::context::PossiblyCurrentContext;
+
+/// An OpenGL context current on this thread, drawing nowhere but into its own textures.
+/// Linux: on the NVIDIA card when `nvidia`, else the first real (not software) chip.
+#[cfg(target_os = "linux")]
+fn open_gl(_host: &GlHost, nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
+    use glutin::api::egl::device::Device;
+    use glutin::config::{ConfigSurfaceTypes, ConfigTemplateBuilder};
+    use glutin::context::ContextAttributesBuilder;
+    use glutin::prelude::*;
+    let devices: Vec<Device> = Device::query_devices().map_err(|e| format!("no graphics chips: {e}"))?.collect();
+    let real: Vec<&Device> = devices.iter().filter(|d| !d.extensions().contains("EGL_MESA_device_software")).collect();
+    let is_nvidia = |d: &Device| d.vendor().or(d.name()).is_some_and(|v| v.contains("NVIDIA"));
+    let dev = if nvidia { real.iter().copied().find(|d| is_nvidia(d)).or(real.first().copied()) } else { real.first().copied() };
+    let dev = dev.ok_or("no graphics chip for video")?;
+    let display = Box::new(unsafe { VideoDisplay::with_device(dev, None) }.map_err(|e| format!("no OpenGL: {e}"))?);
+    let template = ConfigTemplateBuilder::new().with_surface_type(ConfigSurfaceTypes::empty()).build();
+    let config = unsafe { display.find_configs(template) }.map_err(|e| e.to_string())?.next().ok_or("no OpenGL setup")?;
+    let ctx = unsafe { display.create_context(&config, &ContextAttributesBuilder::new().build(None)) }.map_err(|e| format!("no OpenGL: {e}"))?;
+    let ctx = ctx.make_current_surfaceless().map_err(|e| format!("OpenGL won't start: {e}"))?;
+    Ok((display, ctx))
+}
+
+#[cfg(windows)]
+fn open_gl(host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
+    use glutin::config::ConfigTemplateBuilder;
+    use glutin::context::ContextAttributesBuilder;
+    use glutin::prelude::*;
+    use raw_window_handle::{RawDisplayHandle, WindowsDisplayHandle};
+    let display = Box::new(
+        unsafe { VideoDisplay::new(RawDisplayHandle::Windows(WindowsDisplayHandle::new()), Some(host.window)) }.map_err(|e| format!("no OpenGL: {e}"))?,
+    );
+    let template = ConfigTemplateBuilder::new().compatible_with_native_window(host.window).build();
+    let config = unsafe { display.find_configs(template) }.map_err(|e| e.to_string())?.next().ok_or("no OpenGL setup")?;
+    let ctx = unsafe { display.create_context(&config, &ContextAttributesBuilder::new().build(Some(host.window))) }.map_err(|e| format!("no OpenGL: {e}"))?;
+    let ctx = ctx.make_current_surfaceless().map_err(|e| format!("OpenGL won't start: {e}"))?;
+    Ok((display, ctx))
+}
+
+unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
+    use glutin::prelude::GlDisplay as _;
+    let d = unsafe { &*(ctx as *const VideoDisplay) };
+    d.get_proc_address(unsafe { CStr::from_ptr(name) }) as *mut c_void
+}
+
+/// A texture with a framebuffer around it.
+struct Target {
+    tex: glow::Texture,
+    fbo: glow::Framebuffer,
+    w: u32,
+    h: u32,
+    /// Shared with CUDA, for RTX.
+    shared: Option<Resource>,
+}
+
+fn target(gl: &glow::Context, cuda: Option<&Cuda>, w: u32, h: u32) -> Result<Target, String> {
+    unsafe {
+        let tex = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, h as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        let fbo = gl.create_framebuffer()?;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        let shared = match cuda {
+            Some(c) => Some(c.register_texture(tex.0.get(), false)?),
+            None => None,
+        };
+        Ok(Target { tex, fbo, w, h, shared })
+    }
+}
+
+fn drop_target(gl: &glow::Context, cuda: Option<&Cuda>, t: Target) {
+    if let (Some(c), Some(r)) = (cuda, t.shared) {
+        c.unregister(r);
+    }
+    unsafe {
+        gl.delete_framebuffer(t.fbo);
+        gl.delete_texture(t.tex);
+    }
+}
+
+// ---- RTX ----
+
+/// The NVIDIA side: the card's CUDA and the video effects.
+struct Rtx {
+    cuda: Cuda,
+    vfx: Arc<Vfx>,
+}
+
+struct Upscaler {
+    effect: Effect,
+    input: DevPtr,
+    output: DevPtr,
+    _images: Box<[NvCVImage; 2]>,
+    w: u32,
+    h: u32,
+}
+
+/// RTX Video Frame Generation at the video's own size: the frame before, the frame now,
+/// and the one made between them.
+struct FrameGen {
+    effect: Effect,
+    prev: DevPtr,
+    cur: DevPtr,
+    mid: DevPtr,
+    _images: Box<[NvCVImage; 3]>,
+    w: u32,
+    h: u32,
+    have_prev: bool,
+}
+
+fn make_upscaler(r: &Rtx, quality: u32, (vw, vh): (u32, u32), (ow, oh): (u32, u32)) -> Result<Upscaler, String> {
+    let effect = Effect::new(&r.vfx, "VideoSuperRes")?;
+    effect.set_u32("QualityLevel", quality)?;
+    let input = r.cuda.alloc((vw * vh * 4) as usize)?;
+    let output = match r.cuda.alloc((ow * oh * 4) as usize) {
+        Ok(o) => o,
+        Err(e) => {
+            r.cuda.free(input);
+            return Err(e);
+        }
+    };
+    let made = (|| {
+        let mut images = Box::new([
+            r.vfx.image(vw, vh, (vw * 4) as i32, input, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            r.vfx.image(ow, oh, (ow * 4) as i32, output, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+        ]);
+        effect.set_image("SrcImage0", &mut images[0])?;
+        effect.set_image("DstImage0", &mut images[1])?;
+        effect.load()?;
+        Ok(images)
+    })();
+    match made {
+        Ok(images) => Ok(Upscaler { effect, input, output, _images: images, w: ow, h: oh }),
+        Err(e) => {
+            r.cuda.free(input);
+            r.cuda.free(output);
+            Err(e)
+        }
+    }
+}
+
+/// RTX Video Frame Generation for `w` x `h` frames, with its card memory; none is kept if
+/// it can't be made.
+fn make_frames(r: &Rtx, w: u32, h: u32) -> Result<FrameGen, String> {
+    let bytes = (w * h * 4) as usize;
+    let mut mem = vec![];
+    let made = (|| {
+        for _ in 0..3 {
+            mem.push(r.cuda.alloc(bytes)?);
+        }
+        let (prev, cur, mid) = (mem[0], mem[1], mem[2]);
+        let effect = Effect::new(&r.vfx, "VideoFrameGeneration")?;
+        effect.set_u32("InputWidth", w)?;
+        effect.set_u32("InputHeight", h)?;
+        effect.set_u32("Mode", 1)?;
+        effect.set_u32("AutomaticShotChangeDetectionEnabled", 1)?;
+        let pitch = (w * 4) as i32;
+        let mut images = Box::new([
+            r.vfx.image(w, h, pitch, prev, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            r.vfx.image(w, h, pitch, cur, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            r.vfx.image(w, h, pitch, mid, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+        ]);
+        effect.set_image("SrcImage0", &mut images[0])?;
+        effect.set_image("SrcImage1", &mut images[1])?;
+        effect.set_image("DstImage0", &mut images[2])?;
+        effect.load()?;
+        // Made at a chosen moment between the two frames, not a fixed share.
+        effect.set_u32("FrameMultiplier", 0)?;
+        Ok(FrameGen { effect, prev, cur, mid, _images: images, w, h, have_prev: false })
+    })();
+    if made.is_err() {
+        for p in mem {
+            r.cuda.free(p);
+        }
+    }
+    made
+}
+
+// ---- The thread ----
+
+#[derive(Default, Clone, Copy, PartialEq)]
+struct State {
+    playing: bool,
+    buffering: bool,
+    pos_ms: i64,
+    dur_ms: i64,
+    w: u32,
+    h: u32,
+}
+
+struct Player<'a> {
+    gl: glow::Context,
+    mpv: Mpv,
+    rtx: Option<Rtx>,
+    opts: Options,
+    shared: Arc<Shared>,
+    note: &'a dyn Fn(Note),
+    /// Where mpv draws: the area's size without RTX, the video's own size with it.
+    target: Option<Target>,
+    up: Option<Upscaler>,
+    frames: Option<FrameGen>,
+    video: (u32, u32),
+    fps: f64,
+    speed: f64,
+    paused: bool,
+    live_frames: u32,
+    late_streak: u32,
+    state: State,
+    told: State,
+    told_at: Instant,
+    ended: bool,
+}
+
+fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, note: &dyn Fn(Note)) -> Result<(), String> {
+    // The effects first: a missing folder shouldn't wake the card.
+    let rtx = opts.rtx.as_deref().and_then(|libs| match Vfx::open(libs).and_then(|v| Ok(Rtx { cuda: Cuda::new()?, vfx: Arc::new(v) })) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            note(Note::Said(format!("{e}, so this plays without RTX")));
+            None
+        }
+    });
+    let (display, _ctx) = open_gl(&opts.host, rtx.is_some())?;
+    use glutin::prelude::GlDisplay as _;
+    let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s)) };
+    let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+    note(Note::Said(format!("video drawn by {renderer}")));
+    let rtx = match rtx {
+        Some(_) if !renderer.contains("NVIDIA") => {
+            note(Note::Said(format!("video is drawn by {renderer}, not the NVIDIA card, so this plays without RTX")));
+            None
+        }
+        r => r,
+    };
+    let mut mpv = Mpv::new(opts.mpv_lib.as_deref())?;
+    let has = |n: &str| opts.set.iter().any(|(k, _)| k == n);
+    // The app draws the controls and takes the keys; mpv only plays.
+    for (k, v) in [
+        ("vo", "libmpv"),
+        ("idle", "once"),
+        ("keep-open", "no"),
+        ("osc", "no"),
+        ("osd-level", "0"),
+        ("input-default-bindings", "no"),
+        ("input-vo-keyboard", "no"),
+        ("hwdec", "auto-safe"),
+        ("terminal", "no"),
+    ] {
+        if k == "vo" || !has(k) {
+            mpv.set_option(k, v)?;
+        }
+    }
+    if opts.start_ms > 0 {
+        mpv.set_option("start", &format!("{}", opts.start_ms as f64 / 1000.0))?;
+    }
+    if !opts.title.is_empty() {
+        mpv.set_option("force-media-title", &opts.title)?;
+    }
+    for (k, v) in &opts.set {
+        if !matches!(k.as_str(), "vo" | "force-window" | "input-ipc-server" | "osc") && mpv.set_option(k, v).is_err() {
+            note(Note::Said(format!("mpv refused --{k}={v}")));
+        }
+    }
+    mpv.initialize()?;
+    for (k, how, v) in &opts.lists {
+        if let Err(e) = mpv.command(&["change-list", k, how, v]) {
+            note(Note::Said(e));
+        }
+    }
+    for (name, kind) in [
+        ("dwidth", Kind::Int),
+        ("dheight", Kind::Int),
+        ("time-pos", Kind::Double),
+        ("duration", Kind::Double),
+        ("pause", Kind::Flag),
+        ("paused-for-cache", Kind::Flag),
+        ("seeking", Kind::Flag),
+        ("container-fps", Kind::Double),
+        ("estimated-vf-fps", Kind::Double),
+        ("speed", Kind::Double),
+    ] {
+        mpv.observe(name, kind);
+    }
+    let t = tx.clone();
+    mpv.on_wakeup(move || {
+        let _ = t.send(In::Mpv);
+    });
+    let t = tx.clone();
+    mpv.start_drawing(get_proc, &*display as *const VideoDisplay as *mut c_void, move || {
+        let _ = t.send(In::Draw);
+    })?;
+    mpv.command(&["loadfile", &opts.url])?;
+    let live_frames = opts.frames;
+    let mut p = Player {
+        gl,
+        mpv,
+        rtx,
+        opts,
+        shared,
+        note,
+        target: None,
+        up: None,
+        frames: None,
+        video: (0, 0),
+        fps: 0.0,
+        speed: 1.0,
+        paused: false,
+        live_frames,
+        late_streak: 0,
+        state: State::default(),
+        told: State::default(),
+        told_at: Instant::now(),
+        ended: false,
+    };
+    let result = p.serve(&rx);
+    p.release();
+    result
+}
+
+impl Player<'_> {
+    fn serve(&mut self, rx: &Receiver<In>) -> Result<(), String> {
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                In::Ctl(Ctl::Stop) => break,
+                In::Ctl(c) => self.control(c)?,
+                In::Mpv => {
+                    if self.events()? {
+                        break;
+                    }
+                }
+                In::Draw => {
+                    if self.mpv.frame_waiting() {
+                        self.render()?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn control(&mut self, c: Ctl) -> Result<(), String> {
+        let m = &self.mpv;
+        let r = match c {
+            Ctl::Pause(p) => m.command(&["set", "pause", if p { "yes" } else { "no" }]),
+            Ctl::Seek(ms) => m.command(&["seek", &format!("{}", ms as f64 / 1000.0), "absolute"]),
+            Ctl::Speed(s) => m.command(&["set", "speed", &format!("{s}")]),
+            Ctl::Volume(v) => m.command(&["set", "volume", &format!("{}", (v.clamp(0.0, 1.0) * 100.0).round())]),
+            Ctl::Subtitle(Some(f)) => m.command(&["sub-add", &f.to_string_lossy(), "select"]),
+            Ctl::Subtitle(None) => m.command(&["set", "sid", "no"]),
+            Ctl::Size(w, h) => {
+                self.opts.size = (w.max(2), h.max(2));
+                self.fit()?;
+                // Redraw at the new size even while paused.
+                self.render()
+            }
+            Ctl::Stop => Ok(()),
+        };
+        if let Err(e) = r {
+            (self.note)(Note::Said(e));
+        }
+        Ok(())
+    }
+
+    /// Reads mpv's news; true when the video is over.
+    fn events(&mut self) -> Result<bool, String> {
+        while let Some(e) = self.mpv.next_event() {
+            match e {
+                Event::Shutdown => return Ok(true),
+                Event::Ended(None) => {
+                    self.ended = true;
+                    (self.note)(Note::Ended);
+                    return Ok(true);
+                }
+                Event::Ended(Some(why)) => {
+                    (self.note)(Note::Failed(why));
+                    return Ok(true);
+                }
+                Event::Property(name, v) => match (name.as_str(), v) {
+                    ("dwidth", Value::Int(w)) => self.video.0 = w as u32,
+                    ("dheight", Value::Int(h)) => self.video.1 = h as u32,
+                    ("dwidth" | "dheight", Value::None) => self.video = (0, 0),
+                    ("time-pos", Value::Double(t)) => self.state.pos_ms = (t * 1000.0) as i64,
+                    ("duration", Value::Double(t)) => self.state.dur_ms = (t * 1000.0) as i64,
+                    ("pause", Value::Flag(p)) => self.paused = p,
+                    ("paused-for-cache", Value::Flag(b)) => self.state.buffering = b,
+                    ("container-fps", Value::Double(f)) if f > 0.0 => self.fps = f,
+                    ("estimated-vf-fps", Value::Double(f)) if self.fps <= 0.0 => self.fps = f,
+                    ("speed", Value::Double(s)) => self.speed = s,
+                    _ => {}
+                },
+                Event::Seek => {
+                    if let Some(f) = &mut self.frames {
+                        f.have_prev = false;
+                    }
+                }
+                Event::Other => {}
+            }
+        }
+        self.state.playing = !self.paused;
+        self.state.w = self.video.0;
+        self.state.h = self.video.1;
+        self.tell();
+        self.fit()?;
+        Ok(false)
+    }
+
+    /// Tells the app where playback is: at once when it starts, stops or changes size,
+    /// the position at most four times a second.
+    fn tell(&mut self) {
+        let s = self.state;
+        let moved_only = State { pos_ms: self.told.pos_ms, ..s } == self.told;
+        if s == self.told || (moved_only && self.told_at.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        self.told = s;
+        self.told_at = Instant::now();
+        (self.note)(Note::State { playing: s.playing, buffering: s.buffering, pos_ms: s.pos_ms, dur_ms: s.dur_ms, w: s.w, h: s.h });
+    }
+
+    /// Makes the textures and effects match the video and the area.
+    fn fit(&mut self) -> Result<(), String> {
+        let (vw, vh) = self.video;
+        let (aw, ah) = self.opts.size;
+        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
+        // mpv draws at the video's size for RTX, else at the area's size.
+        let want = match (&self.rtx, vw > 0) {
+            (Some(_), true) => Some((vw, vh)),
+            (Some(_), false) => None,
+            (None, _) => Some((aw, ah)),
+        };
+        if self.target.as_ref().map(|t| (t.w, t.h)) != want {
+            if let Some(t) = self.target.take() {
+                drop_target(&self.gl, cuda, t);
+            }
+            if let Some((w, h)) = want {
+                self.target = Some(target(&self.gl, cuda, w, h)?);
+            }
+        }
+        let Some(r) = &self.rtx else { return Ok(()) };
+        let want_frames = self.opts.frames >= 2 && r.vfx.can_generate_frames() && vw > 0;
+        if self.frames.as_ref().is_some_and(|f| !want_frames || (f.w, f.h) != (vw, vh)) {
+            let f = self.frames.take().unwrap();
+            for p in [f.prev, f.cur, f.mid] {
+                r.cuda.free(p);
+            }
+        }
+        if want_frames && self.frames.is_none() {
+            match make_frames(r, vw, vh) {
+                Ok(f) => self.frames = Some(f),
+                Err(e) => {
+                    // NVIDIA's library refuses some RTX cards; the video plays on, enlarged.
+                    (self.note)(Note::Said(format!("NVIDIA's frame generation won't run on this card ({e}), so this plays without the extra frames")));
+                    self.opts.frames = 0;
+                }
+            }
+        }
+        let want_up = upscale_size(vw, vh, aw, ah);
+        if self.up.as_ref().map(|u| (u.w, u.h)) != want_up {
+            if let Some(u) = self.up.take() {
+                r.cuda.free(u.input);
+                r.cuda.free(u.output);
+            }
+            if let Some(out) = want_up {
+                match make_upscaler(r, self.opts.quality, (vw, vh), out) {
+                    Ok(u) => self.up = Some(u),
+                    Err(e) => (self.note)(Note::Said(format!("RTX Video Super Resolution won't run ({e})"))),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws mpv's frame and hands it (enlarged, and with the frames between) to the app.
+    fn render(&mut self) -> Result<(), String> {
+        let Some(t) = &self.target else {
+            // No picture yet: let mpv count the frame as drawn.
+            return Ok(());
+        };
+        let fresh = self.mpv.next_is_new();
+        self.mpv.draw(t.fbo.0.get(), t.w as i32, t.h as i32, false)?;
+        if self.rtx.is_none() {
+            let (fbo, w, h) = (t.fbo, t.w, t.h);
+            self.publish_fbo(fbo, w, h);
+            self.mpv.swapped();
+            return Ok(());
+        }
+        let r = self.rtx.as_ref().unwrap();
+        let start = Instant::now();
+        // mpv's picture into plain card memory: the frame now.
+        let shared = t.shared.ok_or("no RTX texture")?;
+        let (w, h) = (t.w, t.h);
+        let now = match &self.frames {
+            Some(f) => f.cur,
+            None => match &self.up {
+                Some(u) => u.input,
+                None => {
+                    let (fbo, w, h) = (t.fbo, t.w, t.h);
+                    self.publish_fbo(fbo, w, h);
+                    self.mpv.swapped();
+                    return Ok(());
+                }
+            },
+        };
+        let mut res = [shared];
+        r.cuda.map(&mut res)?;
+        let copied = r.cuda.array(shared).and_then(|a| r.cuda.texture_to_memory(a, now, (w * 4) as usize, (w * 4) as usize, h as usize));
+        r.cuda.unmap(&mut res)?;
+        copied?;
+        if let Some(f) = &self.frames {
+            let period = if self.fps > 0.0 { 1.0 / (self.fps * self.speed.max(0.01)) } else { 0.0 };
+            if fresh && f.have_prev && !self.paused && period > 0.0 {
+                // The frames between are shown first and this one after them, so the
+                // picture runs a fraction of a frame behind the sound.
+                let n = frames_for(self.live_frames, self.fps * self.speed, None);
+                let step = Duration::from_secs_f64(period / n as f64);
+                for k in 1..n {
+                    f.effect.set_f32("Timestep", k as f32 / n as f32)?;
+                    f.effect.run()?;
+                    self.publish_mem(f.mid, w, h)?;
+                    wait_until(start + step * k);
+                }
+                self.late_streak = if start.elapsed().as_secs_f64() > period * 0.95 { self.late_streak + 1 } else { 0 };
+                if self.late_streak >= 3 && self.live_frames > 2 {
+                    self.live_frames -= 1;
+                    self.late_streak = 0;
+                    (self.note)(Note::Said(format!("the card can't keep up: {} pictures for each video frame now", self.live_frames)));
+                }
+            }
+            self.publish_mem(f.cur, w, h)?;
+            if fresh {
+                r.cuda.copy(f.prev, f.cur, (w * h * 4) as usize)?;
+            }
+            if fresh {
+                self.frames.as_mut().unwrap().have_prev = true;
+            }
+        } else {
+            self.publish_mem(now, w, h)?;
+        }
+        self.mpv.swapped();
+        Ok(())
+    }
+
+    /// Hands a video-sized frame in card memory to the app, enlarged if an upscaler is set.
+    fn publish_mem(&self, from: DevPtr, w: u32, h: u32) -> Result<(), String> {
+        let r = self.rtx.as_ref().ok_or("no RTX")?;
+        let (src, ow, oh) = match &self.up {
+            Some(u) => {
+                if from != u.input {
+                    r.cuda.copy(u.input, from, (w * h * 4) as usize)?;
+                }
+                u.effect.run()?;
+                (u.output, u.w, u.h)
+            }
+            None => (from, w, h),
+        };
+        let mut buf = self.buffer(ow, oh);
+        r.cuda.download(&mut buf, src)?;
+        self.publish(Frame { w: ow, h: oh, rgba: buf });
+        Ok(())
+    }
+
+    /// Hands what mpv drew into a framebuffer to the app.
+    fn publish_fbo(&self, fbo: glow::Framebuffer, w: u32, h: u32) {
+        let mut buf = self.buffer(w, h);
+        unsafe {
+            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 4);
+            self.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
+            self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+        }
+        self.publish(Frame { w, h, rgba: buf });
+    }
+
+    fn buffer(&self, w: u32, h: u32) -> Vec<u8> {
+        let n = (w * h * 4) as usize;
+        let mut b = self.shared.spare.lock().unwrap().pop().unwrap_or_default();
+        b.resize(n, 0);
+        b
+    }
+
+    fn publish(&self, f: Frame) {
+        let old = self.shared.frame.lock().unwrap().replace(f);
+        if let Some(o) = old {
+            let mut spare = self.shared.spare.lock().unwrap();
+            if spare.len() < 3 {
+                spare.push(o.rgba);
+            }
+        }
+        (self.note)(Note::Frame);
+    }
+
+    /// Lets go of everything on the card, with OpenGL still current.
+    fn release(&mut self) {
+        self.mpv.stop_drawing();
+        let cuda = self.rtx.as_ref().map(|r| &r.cuda);
+        if let Some(t) = self.target.take() {
+            drop_target(&self.gl, cuda, t);
+        }
+        if let Some(r) = &self.rtx {
+            if let Some(f) = self.frames.take() {
+                for p in [f.prev, f.cur, f.mid] {
+                    r.cuda.free(p);
+                }
+            }
+            if let Some(u) = self.up.take() {
+                r.cuda.free(u.input);
+                r.cuda.free(u.output);
+            }
+        }
+        let _ = self.ended;
+    }
+}
+
+fn wait_until(t: Instant) {
+    let now = Instant::now();
+    if t > now {
+        std::thread::sleep(t - now);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn reads_mpv_options_and_list_changes() {
+        let (set, lists) = mpv_options(&s(&["--interpolation", "--no-osc", "--tscale=oversample", "--glsl-shaders-append=/d/a.glsl", "not-an-option"]));
+        assert_eq!(set, [("interpolation", "yes"), ("osc", "no"), ("tscale", "oversample")].map(|(a, b)| (a.to_string(), b.to_string())));
+        assert_eq!(lists, [("glsl-shaders".to_string(), "append".to_string(), "/d/a.glsl".to_string())]);
+    }
+
+    #[test]
+    fn enlarges_to_fill_the_area_at_most_four_times() {
+        assert_eq!(upscale_size(1280, 720, 3840, 2160), Some((3840, 2160)));
+        assert_eq!(upscale_size(1920, 1080, 1920, 1080), None, "already fills it");
+        assert_eq!(upscale_size(1920, 1080, 1280, 720), None, "the area is smaller");
+        assert_eq!(upscale_size(640, 480, 3840, 2160), Some((2560, 1920)), "four times at most");
+        assert_eq!(upscale_size(1280, 720, 2000, 2000), Some((2000, 1124)), "sides stay even");
+        assert_eq!(upscale_size(0, 0, 3840, 2160), None, "no video yet");
+    }
+
+    #[test]
+    fn makes_no_more_frames_than_the_screen_shows() {
+        assert_eq!(frames_for(5, 24.0, Some(144.0)), 5);
+        assert_eq!(frames_for(5, 24.0, Some(60.0)), 2, "60 a second: 48 fit, 72 don't");
+        assert_eq!(frames_for(3, 23.976, Some(72.0)), 3, "a hair over the screen still counts");
+        assert_eq!(frames_for(2, 60.0, Some(60.0)), 1, "60 a second on a 60 screen: nothing to add");
+        assert_eq!(frames_for(4, 24.0, None), 4, "screen unknown: as asked");
+    }
+
+    #[test]
+    fn keeps_the_picture_in_shape() {
+        assert_eq!(letterbox(1920, 1080, 1920.0, 1200.0), (0.0, 60.0, 1920.0, 1080.0));
+        assert_eq!(letterbox(1440, 1080, 1920.0, 1080.0), (240.0, 0.0, 1440.0, 1080.0));
+        assert_eq!(letterbox(3840, 2160, 1920.0, 1080.0), (0.0, 0.0, 1920.0, 1080.0));
+        assert_eq!(letterbox(0, 0, 800.0, 600.0), (0.0, 0.0, 800.0, 600.0), "nothing yet: the whole area");
+    }
+}

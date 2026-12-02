@@ -70,6 +70,8 @@ pub enum Event {
     /// A jump in the video: the frame before is no neighbour of the next.
     Seek,
     Property(String, Value),
+    /// The file ended: None at its end or when stopped, else why it couldn't play.
+    Ended(Option<String>),
     Other,
 }
 
@@ -246,6 +248,16 @@ impl Mpv {
         match e.id {
             0 => None,
             1 => Some(Event::Shutdown),
+            7 => {
+                #[repr(C)]
+                struct EndFile {
+                    reason: c_int,
+                    error: c_int,
+                }
+                let end = unsafe { &*(e.data as *const EndFile) };
+                // Reason 4 is an error; the others are the end, a stop, a quit or a redirect.
+                Some(Event::Ended((end.reason == 4).then(|| unsafe { CStr::from_ptr((self.calls.error_string)(end.error)) }.to_string_lossy().into_owned())))
+            }
             20 | 21 => Some(Event::Seek),
             22 => {
                 let p = unsafe { &*(e.data as *const RawProperty) };
@@ -305,9 +317,11 @@ impl Mpv {
     }
 
     /// Draws the current frame into framebuffer `fbo`, `w` x `h`, bottom row first.
-    pub fn draw(&self, fbo: u32, w: i32, h: i32) -> Result<(), String> {
+    /// Draws the frame into framebuffer `fbo`. `flip`: bottom row first, as a window
+    /// shows it; without, the top row is first in memory, as pictures are read back.
+    pub fn draw(&self, fbo: u32, w: i32, h: i32, flip: bool) -> Result<(), String> {
         let mut target = GlFbo { fbo: fbo as c_int, w, h, internal_format: 0 };
-        let mut flip: c_int = 1;
+        let mut flip: c_int = flip as c_int;
         let mut params = [
             Param { kind: PARAM_GL_FBO, data: (&mut target as *mut GlFbo).cast() },
             Param { kind: PARAM_FLIP_Y, data: (&mut flip as *mut c_int).cast() },
