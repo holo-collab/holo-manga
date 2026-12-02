@@ -13,6 +13,11 @@ use manga_platform::page_pass::PagePass;
 use manga_platform::render::Renderer;
 
 const BG: u32 = 0x0C0C0C;
+
+/// The screen's background: the phone's near-black, pure black in the desktop window.
+fn bg(st: &AppState) -> u32 {
+    if st.desktop { 0x000000 } else { BG }
+}
 const BAR: u32 = 0x141414;
 const CARD: u32 = 0x181818;
 const DIV: u32 = 0x262626;
@@ -49,7 +54,7 @@ pub fn draw_app(
         return;
     }
 
-    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(BG), 0.0);
+    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
 
     match st.screen.clone() {
         Screen::Main(tab) => {
@@ -2327,7 +2332,7 @@ fn draw_manga_detail(
         if cy + ch_h < ch_clip_top || cy > st.height {
             continue;
         }
-        batch.rect(Rect::new(ch_x, cy, ch_w, ch_h - d), Rgba::hex(BG), 0.0);
+        batch.rect(Rect::new(ch_x, cy, ch_w, ch_h - d), Rgba::hex(bg(st)), 0.0);
         batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - d, ch_w - 32.0 * d, d), Rgba::hex(0x1C1C1C), 0.0);
         if !ch.read {
             batch.rect(Rect::new(ch_x + 16.0 * d, cy + 20.0 * d, 6.0 * d, 6.0 * d), Rgba::hex(HOLO), 3.0 * d);
@@ -2411,7 +2416,7 @@ fn draw_manga_detail(
     }
 
     // Draw Chapters Header bar (pinned at top of right pane on unfolded Fold!)
-    batch.rect(Rect::new(ch_x, ch_hdr_screen_y, ch_w, 48.0 * d), Rgba::hex(BG), 0.0);
+    batch.rect(Rect::new(ch_x, ch_hdr_screen_y, ch_w, 48.0 * d), Rgba::hex(bg(st)), 0.0);
     batch.rect(Rect::new(ch_x, ch_hdr_screen_y + 47.0 * d, ch_w, d), Rgba::hex(DIV), 0.0);
     let dedup_count = if st.settings.dedup_chapters {
         st.deduped_detail_chapters().len()
@@ -2787,7 +2792,7 @@ fn draw_translations(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
         if y + row_h < hb || y > st.height {
             continue;
         }
-        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(BG), 0.0);
+        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
         let w = st.width - 70.0 * d;
         r.text(gl, batch, &run.manga_title, 16.0 * d, y + 24.0 * d, 14.0 * d, w, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &run.chapter_name, 16.0 * d, y + 43.0 * d, 12.0 * d, w, Rgba::hex(SUB), Weight::Regular);
@@ -2855,7 +2860,7 @@ fn draw_update_errors(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, s
                 r.text(gl, batch, &count, st.width - cw - 16.0 * d, y + 29.0 * d, 12.0 * d, 60.0 * d, Rgba::hex(SUB), Weight::Bold);
             }
             UpdateErrorRow::Item(e) => {
-                batch.rect(Rect::new(0.0, y, st.width, rh - d), Rgba::hex(BG), 0.0);
+                batch.rect(Rect::new(0.0, y, st.width, rh - d), Rgba::hex(bg(st)), 0.0);
                 r.text(gl, batch, &e.title, 16.0 * d, y + 25.0 * d, 14.0 * d, st.width - 52.0 * d, Rgba::hex(WHITE), Weight::Bold);
                 r.text(gl, batch, &e.source, 16.0 * d, y + 45.0 * d, 12.0 * d, st.width - 52.0 * d, Rgba::hex(SUB), Weight::Regular);
             }
@@ -2895,7 +2900,7 @@ fn draw_settings_hub(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
 
     for (i, sec) in SettingsSection::HUB.iter().enumerate() {
         let y = hb + i as f32 * row_h - st.scroll_y;
-        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(BG), 0.0);
+        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
         batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(0x1C1C1C), 0.0);
         let icon = match sec {
             SettingsSection::Appearance => MenuIcon::Appearance,
@@ -3052,7 +3057,7 @@ fn draw_settings_sub(
     st.max_scroll = (rows.len() as f32 * row_h - (st.height - st.bot_ins - hb)).max(0.0);
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let y = hb + i as f32 * row_h - st.scroll_y;
-        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(BG), 0.0);
+        batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
         batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(0x1C1C1C), 0.0);
         // The text on the left stops short of a long value on the right.
         let value_w = match kind {
@@ -3614,5 +3619,18 @@ fn draw_player_drawer(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, s
                 r.text(gl, batch, title, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 44.0 * d, Rgba::hex(if on { HOLO } else { WHITE }), Weight::Regular);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+
+    #[test]
+    fn the_desktop_window_is_pure_black_and_the_phone_keeps_its_near_black() {
+        let mut st = AppState::new(1.0);
+        assert_eq!(bg(&st), 0x0C0C0C);
+        st.desktop = true;
+        assert_eq!(bg(&st), 0x000000);
     }
 }

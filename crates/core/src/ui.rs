@@ -902,6 +902,8 @@ pub struct AppState {
 
     // Outbound commands for Android host
     pub cmds: Vec<AppCmd>,
+    /// Running in the desktop window: layouts for a wide window and a mouse.
+    pub desktop: bool,
 }
 
 impl AppState {
@@ -1039,6 +1041,7 @@ impl AppState {
             toast_action: None,
             toast_pressed: false,
             cmds: Vec::new(),
+            desktop: false,
         }
     }
 
@@ -2287,6 +2290,12 @@ impl AppState {
     }
 
     pub fn grid_cols(&self) -> usize {
+        if self.desktop {
+            // As many cards of at least 156 points as fit, with 20-point gaps and
+            // 32-point margins (the approved desktop design).
+            let pts = self.content_width() / self.density;
+            return (((pts - 64.0 + 20.0) / 176.0) as usize).clamp(2, 12);
+        }
         let base = self.settings.library_columns.clamp(2, 5) as usize;
         let dp_w = self.content_width() / self.density;
         if dp_w >= 600.0 {
@@ -6171,3 +6180,7 @@ mod model_picker_tests;
 #[cfg(test)]
 #[path = "bulk_migrate_tests.rs"]
 mod bulk_migrate_tests;
+
+#[cfg(test)]
+#[path = "desktop_tests.rs"]
+mod desktop_tests;

@@ -39,6 +39,14 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+/// Covers are kept as squares this many pixels a side: desktop cards are bigger than the
+/// phone's, so they get more than its 192.
+const COVER_PX: u32 = 320;
+
+/// The picture store: 120 cover slots to start (12 a row on a 4096-wide sheet), growing to
+/// 300; desktop graphics cards all take sheets this size.
+const RENDERER: RendererConfig = RendererConfig { image_atlas: (4096, 3200), image_atlas_max_h: 8192, glyph_atlas: (2048, 2048) };
+
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -145,7 +153,7 @@ impl Gfx {
         let ctx = not_current.make_current(&surface).map_err(|e| e.to_string())?;
         let _ = surface.set_swap_interval(&ctx, SwapInterval::Wait(NonZeroU32::new(1).unwrap()));
         let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s) as *const _) };
-        let renderer = Renderer::new(&gl, RendererConfig::GALLERY);
+        let renderer = Renderer::new(&gl, RENDERER);
         let pages = PagePass::new(&gl);
         Ok(Gfx { renderer, pages, gl, ctx, surface, window })
     }
@@ -257,8 +265,8 @@ impl App {
             Msg::Cover { key, w, h, rgba } => {
                 let ok = w > 0 && h > 0;
                 if ok && let Some(g) = self.gfx.as_mut() {
-                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, 192);
-                    g.renderer.icon(&g.gl, &key, &sq, 192, 192);
+                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
+                    g.renderer.icon(&g.gl, &key, &sq, COVER_PX, COVER_PX);
                 }
                 st.on_cover_result(&key, ok);
             }
@@ -606,6 +614,7 @@ fn main() {
     });
     let scale = std::env::var("HOLO_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
     let mut state = AppState::new(scale);
+    state.desktop = true;
     state.load_from_db(&db);
     state.cmds.push(AppCmd::ReloadExtensions);
     if !state.library.is_empty() {
