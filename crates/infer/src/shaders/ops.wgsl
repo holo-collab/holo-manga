@@ -187,7 +187,8 @@ var<workgroup> tb: array<f32, 256>;
 
 // y = alpha * a x b (+ beta * c), batched with broadcasting over up to four leading dims.
 // q: 0 M, 1 N, 2 K, 3 batches, 4-7 batch dims, 8-11 a batch strides, 12-15 b batch strides,
-// 16 b transposed, 17 alpha, 18 has c, 19 c row stride, 20 c column stride, 21 a transposed, 22 beta.
+// 16 b transposed, 17 alpha, 18 has c, 19 c row stride, 20 c column stride, 21 a transposed, 22 beta,
+// 23-25 an activation on the way out (as unary).
 @compute @workgroup_size(16, 16, 1)
 fn matmul(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: vec3<u32>) {
     let m = q(0u);
@@ -226,7 +227,7 @@ fn matmul(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg:
     if (row < m && col < n) {
         var v = acc * qf(17u);
         if (q(18u) == 1u) { v += qf(22u) * c[row * q(19u) + col * q(20u)]; }
-        y[(wg.z * m + row) * n + col] = v;
+        y[(wg.z * m + row) * n + col] = unary_f(q(23u), v, qf(24u), qf(25u));
     }
 }
 

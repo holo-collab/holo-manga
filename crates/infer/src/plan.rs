@@ -13,9 +13,13 @@ pub(crate) struct Plan {
     /// How many pieces of card memory the values share.
     #[cfg_attr(not(test), allow(dead_code))]
     pub slots: usize,
+    /// Card memory held.
+    pub bytes: u64,
 }
 
 pub(crate) struct CardStep {
+    /// The program's name, for HOLO_INFER_PROFILE.
+    pub entry: String,
     pub pipe: wgpu::ComputePipeline,
     pub bind: wgpu::BindGroup,
     pub groups: [u32; 3],
@@ -71,6 +75,7 @@ impl Work {
 }
 
 struct Pending {
+    entry: String,
     pipe: wgpu::ComputePipeline,
     params: Vec<u32>,
     groups: [u32; 3],
@@ -114,7 +119,7 @@ pub(crate) fn plan(m: &Model, shapes: &[Vec<usize>], rgba: bool) -> Result<Plan,
         let [1, 3, h, w] = shape[..] else { return Err(format!("RGBA pictures are 1x3xHxW, not {shape:?}")) };
         let buf = storage(h * w * 4);
         let pipe = m.pipe(RGBA_IN, "main", &[]);
-        p.pending.push(Pending { pipe, params: vec![(h * w) as u32, 0, 0, 0], groups: spread(h * w), binds: vec![(1, R::B(buf.clone())), (3, R::V(*input))] });
+        p.pending.push(Pending { entry: "rgba_in".into(), pipe, params: vec![(h * w) as u32, 0, 0, 0], groups: spread(h * w), binds: vec![(1, R::B(buf.clone())), (3, R::V(*input))] });
         pix_in = Some(buf);
     }
     for i in 0..m.steps.len() {
@@ -127,7 +132,7 @@ pub(crate) fn plan(m: &Model, shapes: &[Vec<usize>], rgba: bool) -> Result<Plan,
         let out = p.card(*output)?;
         let buf = storage(oh * ow * 4);
         let pipe = m.pipe(RGBA_OUT, "main", &[]);
-        p.pending.push(Pending { pipe, params: vec![(oh * ow) as u32, 0, 0, 0], groups: spread(oh * ow), binds: vec![(1, out), (3, R::B(buf.clone()))] });
+        p.pending.push(Pending { entry: "rgba_out".into(), pipe, params: vec![(oh * ow) as u32, 0, 0, 0], groups: spread(oh * ow), binds: vec![(1, out), (3, R::B(buf.clone()))] });
         pix_out = Some((buf, vec![1, 3, oh, ow]));
     }
     p.finish(pix_in, pix_out)
@@ -274,7 +279,8 @@ impl Planner<'_> {
                 self.host[*v] = None;
                 binds.push((*b, R::V(*v)));
             }
-            self.pending.push(Pending { pipe, params: w.params, groups: w.groups, binds });
+            let entry = format!("{}{}", w.entry, if w.module == TILED { "_tiled" } else if w.module == CONV { "_conv" } else { "" });
+            self.pending.push(Pending { entry, pipe, params: w.params, groups: w.groups, binds });
         }
         Ok(())
     }
@@ -805,6 +811,28 @@ impl Planner<'_> {
         let cout4 = c.cout.div_ceil(4);
         let (code, lo, hi) = c.act.code();
         let plain = st == [1, 1] && dl == [1, 1];
+        // A 1x1 filter is a matrix product; on small pictures the matrix program keeps the
+        // card busier than the picture program, whose blocks would be mostly empty.
+        let as_matrix = match c.act {
+            Act::None => Some(0),
+            Act::Relu => Some(1),
+            Act::Sigmoid => Some(2),
+            Act::HardSigmoid(..) => Some(5),
+            Act::Clip(..) => Some(9),
+            Act::PRelu => None,
+        };
+        if let (Some(wm), Some(act)) = (&c.plain, as_matrix)
+            && plain
+            && pads == [0; 4]
+            && (oh * ow < 4096 || !m.fast_conv)
+        {
+            let hw = oh * ow;
+            let mut params = vec![c.cout as u32, hw as u32, ch as u32, nb as u32, 1, 1, 1, nb as u32, 0, 0, 0, 0, 0, 0, 0, (ch * hw) as u32];
+            params.extend([0, 1f32.to_bits(), 1, 1, 0, 0, 1f32.to_bits(), act, lo.to_bits(), hi.to_bits()]);
+            params.resize(64, 0);
+            let groups = [hw.div_ceil(16) as u32, c.cout.div_ceil(16) as u32, nb as u32];
+            return Ok(Work { module: OPS, entry: "matmul", consts: vec![], params, groups, ins: vec![(2, x)], fixed: vec![(1, wm.clone()), (4, c.b.clone())], outs: vec![(3, c.out)] });
+        }
         let tiled = m.fast_conv && c.group == 1 && plain && c.k[0] <= 3 && c.k[1] <= 3;
         let (module, entry, consts, groups, zg) = if tiled {
             let zg = cout4.div_ceil(4);
@@ -970,7 +998,7 @@ impl Planner<'_> {
                 entries.push(wgpu::BindGroupEntry { binding: *b, resource: buf.as_entire_binding() });
             }
             let bind = m.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &s.pipe.get_bind_group_layout(0), entries: &entries });
-            steps.push(CardStep { pipe: s.pipe, bind, groups: s.groups });
+            steps.push(CardStep { entry: s.entry, pipe: s.pipe, bind, groups: s.groups });
         }
         let mut outputs = vec![];
         let mut at = 0u64;
@@ -1002,7 +1030,8 @@ impl Planner<'_> {
             Some(b) => vec![b],
             None => m.inputs.iter().map(|&v| buffers[slot[v]].clone()).collect(),
         };
-        Ok(Plan { steps, inputs, outputs, staging, slots: buffers.len() })
+        let bytes = sizes.iter().map(|&s| s as u64).sum::<u64>() + staging.size();
+        Ok(Plan { steps, inputs, outputs, staging, slots: buffers.len(), bytes })
     }
 }
 

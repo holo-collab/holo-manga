@@ -2,6 +2,7 @@
 //!
 //!     bench <model.onnx> <size> [runs]          a picture model, pictures as RGBA
 //!     bench <model.onnx> <AxBxCxD> [runs]       any model; a second input gets [640, 640]
+//!     bench <model.onnx> <AxB..,AxB..> [runs]   sizes taken in turn, as lines of text come
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let bytes = std::fs::read(&a[1]).expect("model file");
@@ -11,10 +12,13 @@ fn main() {
     let mut m = holo_infer::Model::load(&gpu, &bytes).unwrap();
     println!("loading: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     let mut run: Box<dyn FnMut() -> f64> = if a[2].contains('x') {
-        let shape: Vec<usize> = a[2].split('x').map(|s| s.parse().unwrap()).collect();
-        let x: Vec<f32> = (0..shape.iter().product::<usize>()).map(|i| (i % 251) as f32 / 251.0).collect();
+        let shapes: Vec<Vec<usize>> = a[2].split(',').map(|s| s.split('x').map(|s| s.parse().unwrap()).collect()).collect();
         let two = m.input_names().len() == 2;
+        let mut turn = 0;
         Box::new(move || {
+            let shape = shapes[turn % shapes.len()].clone();
+            turn += 1;
+            let x: Vec<f32> = (0..shape.iter().product::<usize>()).map(|i| (i % 251) as f32 / 251.0).collect();
             let sizes = [640.0f32, 640.0];
             let mut inputs: Vec<(&[f32], &[usize])> = vec![(&x, &shape)];
             if two {

@@ -113,6 +113,8 @@ struct ConvPrep {
     group: usize,
     /// Weights four output channels to a vec4 (else one at a time, in the file's order).
     vec4: bool,
+    /// 1x1 filters without groups also as a plain [cout][cin] matrix, for the matrix program.
+    plain: Option<wgpu::Buffer>,
 }
 
 /// The card programs: one module per file.
@@ -123,6 +125,9 @@ const RGBA_IN: usize = 3;
 const RGBA_OUT: usize = 4;
 
 type Key = (Vec<Vec<usize>>, bool);
+
+/// Card memory the kept plans of one model may hold.
+const PLAN_BUDGET: u64 = 512 << 20;
 
 /// Numbers with their shape.
 pub type Tensors = Vec<(Vec<f32>, Vec<usize>)>;
@@ -152,7 +157,9 @@ pub struct Model {
     pipes: Mutex<HashMap<String, wgpu::ComputePipeline>>,
     /// Stored weights sent to the card the first time a plan needs them.
     stored: Mutex<HashMap<usize, wgpu::Buffer>>,
-    plans: HashMap<Key, plan::Plan>,
+    /// Each plan with when it was last used.
+    plans: HashMap<Key, (plan::Plan, u64)>,
+    tick: u64,
 }
 
 impl Model {
@@ -188,6 +195,7 @@ impl Model {
             pipes: Mutex::new(HashMap::new()),
             stored: Mutex::new(HashMap::new()),
             plans: HashMap::new(),
+            tick: 0,
         };
         m.read(g)?;
         Ok(m)
@@ -332,7 +340,8 @@ impl Model {
             }
             self.upload(&padded)
         });
-        Ok(ConvPrep { w: self.upload(&wt), b: self.upload(&bias), slope, act, out, cin_g, cout, k: [kh, kw], group, vec4 })
+        let plain = (kh == 1 && kw == 1 && group == 1).then(|| self.upload(&w.data));
+        Ok(ConvPrep { w: self.upload(&wt), b: self.upload(&bias), slope, act, out, cin_g, cout, k: [kh, kw], group, vec4, plain })
     }
 
     /// A card program, built the first time it's needed.
@@ -391,7 +400,7 @@ impl Model {
         let key = (inputs.iter().map(|(_, s)| s.to_vec()).collect(), false);
         let bytes: Vec<&[u8]> = inputs.iter().map(|(d, _)| bytemuck::cast_slice::<f32, u8>(d)).collect();
         let outs = self.go(&key, &bytes)?;
-        let plan = &self.plans[&key];
+        let plan = &self.plans[&key].0;
         Ok(outs.into_iter().zip(&plan.outputs).map(|(b, o)| Answer { data: bytemuck::cast_slice::<u8, f32>(&b).to_vec(), shape: o.shape.clone(), int: o.int }).collect())
     }
 
@@ -403,16 +412,20 @@ impl Model {
         }
         let key = (vec![vec![1, 3, h, w]], true);
         let mut out = self.go(&key, &[rgba])?;
-        let [_, _, oh, ow] = self.plans[&key].outputs[0].shape[..] else { return Err("the answer isn't a picture".into()) };
+        let [_, _, oh, ow] = self.plans[&key].0.outputs[0].shape[..] else { return Err("the answer isn't a picture".into()) };
         Ok((out.remove(0), ow, oh))
     }
 
     /// Plans if needed, puts the inputs in, runs, and reads each answer's bytes back.
     fn go(&mut self, key: &Key, inputs: &[&[u8]]) -> Result<Vec<Vec<u8>>, String> {
+        self.tick += 1;
         if !self.plans.contains_key(key) {
-            // Each plan holds card memory; inputs come in a few sizes, so two are kept.
-            if self.plans.len() >= 2 {
-                self.plans.clear();
+            // Each plan holds card memory. Inputs come in a few sizes (lines of text in steps
+            // of 64 pixels), so up to eight are kept within a memory budget, the one used
+            // longest ago going first.
+            while self.plans.len() >= 8 || (!self.plans.is_empty() && self.plans.values().map(|p| p.0.bytes).sum::<u64>() > PLAN_BUDGET) {
+                let oldest = self.plans.iter().min_by_key(|(_, p)| p.1).map(|(k, _)| k.clone()).unwrap();
+                self.plans.remove(&oldest);
             }
             let internal = self.device.push_error_scope(wgpu::ErrorFilter::Internal);
             let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -422,11 +435,17 @@ impl Model {
             if let Some(e) = e {
                 return Err(format!("the card couldn't prepare inputs of size {:?}: {e}", key.0));
             }
-            self.plans.insert(key.clone(), plan?);
+            self.plans.insert(key.clone(), (plan?, 0));
         }
-        let plan = &self.plans[key];
+        let tick = self.tick;
+        let plan = &mut self.plans.get_mut(key).unwrap();
+        plan.1 = tick;
+        let plan = &self.plans[key].0;
         for (buf, data) in plan.inputs.iter().zip(inputs) {
             self.queue.write_buffer(buf, 0, data);
+        }
+        if std::env::var_os("HOLO_INFER_PROFILE").is_some() {
+            self.profile(key);
         }
         let mut enc = self.device.create_command_encoder(&Default::default());
         {
@@ -453,6 +472,32 @@ impl Model {
         drop(view);
         plan.staging.unmap();
         Ok(out)
+    }
+
+    /// Runs each step on its own and prints where the time goes, by program.
+    fn profile(&self, key: &Key) {
+        let plan = &self.plans[key].0;
+        let mut by: HashMap<&str, (f64, usize)> = HashMap::new();
+        for s in &plan.steps {
+            let t = std::time::Instant::now();
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&s.pipe);
+                pass.set_bind_group(0, &s.bind, &[]);
+                pass.dispatch_workgroups(s.groups[0], s.groups[1], s.groups[2]);
+            }
+            self.queue.submit([enc.finish()]);
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+            let e = by.entry(&s.entry).or_default();
+            e.0 += t.elapsed().as_secs_f64() * 1e3;
+            e.1 += 1;
+        }
+        let mut v: Vec<_> = by.into_iter().collect();
+        v.sort_by(|a, b| b.1.0.total_cmp(&a.1.0));
+        for (name, (ms, n)) in v {
+            eprintln!("{name:20} {n:4} steps {ms:8.2} ms");
+        }
     }
 
     /// Forgets the plans (their card memory) but keeps the weights.

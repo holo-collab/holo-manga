@@ -81,7 +81,7 @@ fn memory_is_reused_once_a_value_is_finished_with() {
     let Some(gpu) = gpu() else { return };
     let mut m = Model::load(&gpu, ESRGAN).unwrap();
     m.run(&noise(3 * 16 * 16, 1), [3, 16, 16]).unwrap();
-    let plan = &m.plans[&(vec![vec![1, 3, 16, 16]], false)];
+    let plan = &m.plans[&(vec![vec![1, 3, 16, 16]], false)].0;
     // Dozens of values pass through, but only a few are alive at once.
     assert!(m.names.len() > 30, "{} values", m.names.len());
     assert!(plan.slots <= 5, "{} slots", plan.slots);
