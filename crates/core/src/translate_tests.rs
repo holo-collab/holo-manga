@@ -34,8 +34,11 @@ fn settings_round_trip() {
     s.translate_checked = true;
     s.translate_pages = 8;
     s.show_translated = false;
+    assert!(!s.translate_pictures, "pictures stay on the phone unless asked");
+    s.translate_pictures = true;
     db.save_settings(&s).unwrap();
     let b = db.load_settings();
+    assert!(b.translate_pictures);
     assert_eq!(
         (b.translate_language, b.translate_sources, b.translate_kind, b.translate_address, b.translate_model, b.translate_checked, b.translate_pages, b.show_translated),
         ("Indonesian".to_string(), "ko".to_string(), "gemini".to_string(), "https://x".to_string(), "g".to_string(), true, 8, false)
@@ -134,6 +137,10 @@ fn rows_and_taps_line_up() {
     assert_eq!(st.settings.translate_sources, "ja,zh");
     st.on_translation_row(TR_LATIN, &db);
     assert_eq!(st.settings.translate_sources, "ja,zh,latin");
+    st.on_translation_row(TR_PICTURES, &db);
+    assert!(st.settings.translate_pictures);
+    assert!(db.load_settings().translate_pictures);
+    assert_eq!(st.translation_rows()[TR_PICTURES].0, "Send text pictures");
     st.on_translation_row(TR_LATIN, &db);
     st.on_translation_row(TR_PACK, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,zh")));
@@ -198,8 +205,8 @@ fn translate_waits_for_download() {
     st.cmds.clear();
     st.on_chapter_download_done(ch.id, "/dl/c1".into(), None, &db);
     assert_eq!(
-        count(&st, |c| matches!(c, AppCmd::TranslateChapter { chapter_id, dir, script, language, pages }
-            if *chapter_id == ch.id && dir == "/dl/c1" && *script == Script::Japanese && language == "English" && *pages == 4)),
+        count(&st, |c| matches!(c, AppCmd::TranslateChapter { chapter_id, dir, script, language, pages, pictures }
+            if *chapter_id == ch.id && dir == "/dl/c1" && *script == Script::Japanese && language == "English" && *pages == 4 && !pictures)),
         1
     );
     assert_eq!(count(&st, |c| matches!(c, AppCmd::SharpenChapter { .. })), 0, "sharpen waits for the translation");

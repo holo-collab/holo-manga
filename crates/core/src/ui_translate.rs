@@ -17,8 +17,9 @@ pub const TR_KEY: usize = 8;
 pub const TR_MODEL: usize = 9;
 pub const TR_CHECK: usize = 10;
 pub const TR_PAGES: usize = 11;
-pub const TR_SHOW: usize = 12;
-pub const TR_COUNT: usize = 13;
+pub const TR_PICTURES: usize = 12;
+pub const TR_SHOW: usize = 13;
+pub const TR_COUNT: usize = 14;
 
 const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
 /// The readers that can be ticked, in the order of their rows: the code the
@@ -92,6 +93,11 @@ impl AppState {
                 RowEnd::Action(""),
             ),
             ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
+            (
+                "Send text pictures".into(),
+                "The service reads each text box from a picture of it. Fewer misreadings, costs more, and pictures of the text leave the phone".into(),
+                RowEnd::Toggle(s.translate_pictures),
+            ),
             ("Show translated pages".into(), "Read the translation when a chapter has one".into(), RowEnd::Toggle(s.show_translated)),
         ];
         debug_assert_eq!(rows.len(), TR_COUNT);
@@ -159,6 +165,10 @@ impl AppState {
             TR_PAGES => {
                 let i = PAGES_CHOICES.iter().position(|p| *p == self.settings.translate_pages).unwrap_or(1);
                 self.settings.translate_pages = PAGES_CHOICES[(i + 1) % PAGES_CHOICES.len()];
+                let _ = db.save_settings(&self.settings);
+            }
+            TR_PICTURES => {
+                self.settings.translate_pictures = !self.settings.translate_pictures;
                 let _ = db.save_settings(&self.settings);
             }
             TR_SHOW => self.toggle_show_translated(db),
@@ -407,6 +417,7 @@ impl AppState {
             script: job.script,
             language: self.settings.translate_language.clone(),
             pages: self.settings.translate_pages,
+            pictures: self.settings.translate_pictures,
         });
         self.translating.insert(chapter_id, (0, 0));
     }

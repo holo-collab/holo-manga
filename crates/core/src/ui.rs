@@ -233,6 +233,8 @@ pub enum AppCmd {
         script: holo_translate::lines::Script,
         language: String,
         pages: u32,
+        /// Send pictures of the text boxes with the words.
+        pictures: bool,
     },
     /// Stop a running translation.
     CancelTranslate {

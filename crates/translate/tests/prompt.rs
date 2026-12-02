@@ -96,3 +96,45 @@ fn colon_or_dot_after_the_number_is_accepted() {
     let got = prompt::parse("1-1: Hello\n1-2. There\n1-3 Fine");
     assert_eq!(got, want(&[((1, 1), "Hello"), ((1, 2), "There"), ((1, 3), "Fine")]));
 }
+
+#[test]
+fn seeing_instructions_say_the_pictures_are_the_original() {
+    let s = prompt::system_seeing("English");
+    assert!(s.starts_with(&prompt::system("English")), "the usual rules come first");
+    assert!(s.contains("picture"));
+}
+
+fn page_with_two_boxes() -> (image::RgbImage, PageText) {
+    let im = image::RgbImage::from_pixel(800, 1200, image::Rgb([255, 255, 255]));
+    let t = PageText {
+        boxes: vec![
+            tb(1, Kind::TextInBubble, [100, 100, 300, 400], "いや"),
+            tb(2, Kind::TextOnArt, [500, 0, 790, 1200], "とても長い"),
+            tb(3, Kind::TextInBubble, [10, 10, 40, 40], "  "),
+        ],
+        bubbles: vec![],
+        ink: Mask::new(800, 1200),
+    };
+    (im, t)
+}
+
+#[test]
+fn each_box_with_text_gets_a_labelled_picture() {
+    let (im, t) = page_with_two_boxes();
+    let pics = prompt::pictures(&[(4, &t, &im)]);
+    let labels: Vec<&str> = pics.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["4-1", "4-2"], "an empty box is not sent, as in the words");
+    for p in &pics {
+        assert_eq!(&p.jpeg[..2], &[0xFF, 0xD8], "a JPEG");
+    }
+    let first = image::load_from_memory(&pics[0].jpeg).unwrap();
+    assert!(first.width() > 200 && first.height() > 300, "the box with a margin round it: {}x{}", first.width(), first.height());
+}
+
+#[test]
+fn a_big_box_is_shrunk() {
+    let (im, t) = page_with_two_boxes();
+    let pics = prompt::pictures(&[(1, &t, &im)]);
+    let tall = image::load_from_memory(&pics[1].jpeg).unwrap();
+    assert!(tall.width().max(tall.height()) <= prompt::PICTURE_SIDE, "{}x{}", tall.width(), tall.height());
+}

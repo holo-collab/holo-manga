@@ -15,6 +15,58 @@ pub fn system(language: &str) -> String {
     SYSTEM_TEMPLATE.replace("{language}", language)
 }
 
+const SEEING: &str = "
+Pictures:
+- Each box also comes as a picture, after the words, labelled with its number
+  (\"Picture of 3-2:\"). The picture is the original. The reading next to the
+  number was made by a small machine reader and can be wrong: a letter swapped
+  for a similar one, letters missing, two columns run together. Read the text
+  in the picture yourself and translate what it really says.
+- If a picture shows only a sound effect, scribbles or no text, skip that box.
+";
+
+/// As `system`, for requests that carry pictures of the text boxes.
+pub fn system_seeing(language: &str) -> String {
+    system(language) + SEEING
+}
+
+/// The longest side of a box's picture; a bigger box is shrunk to this.
+pub const PICTURE_SIDE: u32 = 768;
+
+/// A picture of every box `user_text` lists, labelled as it is there, cut
+/// from the page with a margin, in grey, as JPEG.
+pub fn pictures(pages: &[(usize, &PageText, &image::RgbImage)]) -> Vec<crate::provider::Picture> {
+    let mut out = Vec::new();
+    for (n, text, im) in pages {
+        let (pw, ph) = (im.width() as usize, im.height() as usize);
+        for b in &text.boxes {
+            if b.text.trim().is_empty() {
+                continue;
+            }
+            let [x0, y0, x1, y1] = b.box_;
+            let m = ((x1 - x0).min(y1 - y0) / 10).max(8);
+            let (x0, y0) = (x0.saturating_sub(m), y0.saturating_sub(m));
+            let (x1, y1) = ((x1 + m).min(pw), (y1 + m).min(ph));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let crop = image::imageops::crop_imm(*im, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
+            let mut grey = image::DynamicImage::ImageRgb8(crop).into_luma8();
+            let long = grey.width().max(grey.height());
+            if long > PICTURE_SIDE {
+                let k = PICTURE_SIDE as f32 / long as f32;
+                let (w, h) = (((grey.width() as f32 * k) as u32).max(1), ((grey.height() as f32 * k) as u32).max(1));
+                grey = image::imageops::resize(&grey, w, h, image::imageops::FilterType::Triangle);
+            }
+            let mut jpeg = Vec::new();
+            if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 85).encode_image(&grey).is_ok() {
+                out.push(crate::provider::Picture { label: format!("{n}-{}", b.n), jpeg });
+            }
+        }
+    }
+    out
+}
+
 /// Every box of these pages as text: `Page N`, then one line per box with its
 /// number, what kind of box it is, how much room it has, and what was read.
 pub fn user_text(pages: &[(usize, &PageText)]) -> String {

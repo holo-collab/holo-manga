@@ -977,6 +977,7 @@ impl MangaDb {
                         "translate_model" => s.translate_model = row.1.clone(),
                         "translate_checked" => s.translate_checked = row.1 == "1",
                         "translate_pages" => s.translate_pages = row.1.parse().unwrap_or(4).clamp(1, 16),
+                        "translate_pictures" => s.translate_pictures = row.1 == "1",
                         "show_translated" => s.show_translated = row.1 == "1",
                         _ => {}
                     }
@@ -1026,6 +1027,7 @@ impl MangaDb {
             ("translate_model", s.translate_model.clone()),
             ("translate_checked", if s.translate_checked { "1" } else { "0" }.to_string()),
             ("translate_pages", s.translate_pages.to_string()),
+            ("translate_pictures", if s.translate_pictures { "1" } else { "0" }.to_string()),
             ("show_translated", if s.show_translated { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(

@@ -75,12 +75,13 @@ pub fn handle(cmd: &AppCmd, state: &AppState) -> bool {
         }
         AppCmd::CheckTranslateProvider => t.worker.send(Job::Check(service(state))),
         AppCmd::ListTranslateModels => t.worker.send(Job::Models(service(state))),
-        AppCmd::TranslateChapter { chapter_id, dir, script, language, pages } => t.worker.send(Job::Translate(TranslateJob {
+        AppCmd::TranslateChapter { chapter_id, dir, script, language, pages, pictures } => t.worker.send(Job::Translate(TranslateJob {
             chapter_id: *chapter_id,
             dir: PathBuf::from(dir),
             script: *script,
             language: language.clone(),
             pages: *pages as usize,
+            pictures: *pictures,
             service: service(state),
         })),
         AppCmd::CancelTranslate { chapter_id } => t.worker.cancel(*chapter_id),

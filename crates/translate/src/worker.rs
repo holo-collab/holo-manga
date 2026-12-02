@@ -31,6 +31,8 @@ pub struct TranslateJob {
     pub script: Script,
     pub language: String,
     pub pages: usize,
+    /// Send pictures of the text boxes with the words.
+    pub pictures: bool,
     pub service: Service,
 }
 
@@ -283,7 +285,12 @@ impl Backend for Real {
             self.models = Some((job.script, m));
         }
         let models = &mut self.models.as_mut().expect("opened above").1;
-        let opts = crate::chapter::Options { language: job.language.clone(), script: job.script, pages_per_request: job.pages.max(1) };
+        let opts = crate::chapter::Options {
+            language: job.language.clone(),
+            script: job.script,
+            pages_per_request: job.pages.max(1),
+            pictures: job.pictures,
+        };
         crate::chapter::translate(&job.dir, models, &mut http, (label.0, &label.1), &opts, report, cancel)
             .map(|note| note.translated)
             .map_err(|e| format!("{e:#}"))
@@ -328,6 +335,7 @@ mod tests {
             script: Script::Japanese,
             language: "English".into(),
             pages: 4,
+            pictures: false,
             service: Service { kind: "anthropic".into(), address: String::new(), model: "m".into() },
         }
     }

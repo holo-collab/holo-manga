@@ -1,6 +1,6 @@
 //! Try the translation on a chapter folder from a computer.
 //!
-//!     translate_folder <chapter dir> <ja|zh|ko> [--fake] [--provider-file <json>] [--language <name>] [--pages <n>]
+//!     translate_folder <chapter dir> <ja|zh|ko|en> [--fake] [--provider-file <json>] [--language <name>] [--pages <n>] [--pictures]
 //!
 //! `--fake` answers every box with a placeholder sentence and sends nothing
 //! anywhere. Otherwise the provider file says where to send the words:
@@ -86,7 +86,8 @@ fn main() -> Result<()> {
     // The same pack the app downloads: `HOLO_TL_PACK`, or `pack` under the test assets.
     let pack = std::env::var("HOLO_TL_PACK").map(PathBuf::from).unwrap_or_else(|_| holo_translate::assets().join("pack"));
     let mut models = holo_translate::pack::open_models(&pack, script)?;
-    let opts = Options { language, script, pages_per_request };
+    let pictures = args.iter().any(|a| a == "--pictures");
+    let opts = Options { language, script, pages_per_request, pictures };
     let started = std::time::Instant::now();
     let note = chapter::translate(
         &dir,

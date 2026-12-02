@@ -118,7 +118,7 @@ fn chapter_copy(name: &str, pages: usize) -> PathBuf {
 }
 
 fn opts() -> Options {
-    Options { language: "English".into(), script: Script::Korean, pages_per_request: 2 }
+    Options { language: "English".into(), script: Script::Korean, pages_per_request: 2, pictures: false }
 }
 
 fn no_parts(dir: &Path) -> bool {
@@ -346,4 +346,59 @@ fn pages_are_read_while_a_request_is_out() {
     assert!(pos("Page 3 of") < pos("Reply in"), "{lines:#?}");
     assert!(pos("Lettered page 5") > pos("Lettered page 1"));
     assert_eq!(std::fs::read_dir(chapter::translated_dir(&dir)).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().ends_with(".jpg")).count(), 5, "every page is written");
+}
+
+/// Answers like FakeAsk and keeps the instructions and pictures of each request.
+#[derive(Default)]
+struct Seeing {
+    inner: FakeAsk,
+    systems: Vec<String>,
+    users: Vec<String>,
+    labels: Vec<Vec<String>>,
+}
+
+impl Ask for Seeing {
+    fn ask(&mut self, system: &str, user: &str) -> Result<String, AskError> {
+        self.ask_seeing(system, &[], user, &[])
+    }
+    fn ask_seeing(
+        &mut self,
+        system: &str,
+        _earlier: &[holo_translate::provider::Turn],
+        user: &str,
+        pictures: &[holo_translate::provider::Picture],
+    ) -> Result<String, AskError> {
+        self.systems.push(system.to_string());
+        self.users.push(user.to_string());
+        self.labels.push(pictures.iter().map(|p| p.label.clone()).collect());
+        self.inner.ask(system, user)
+    }
+}
+
+fn numbered(user: &str) -> Vec<String> {
+    user.lines().filter_map(|l| l.split_once("  ").map(|(k, _)| k.to_string())).filter(|k| k.contains('-')).collect()
+}
+
+#[test]
+fn pictures_of_every_box_go_with_each_request_when_asked() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("pictures", 4);
+    let mut ask = Seeing::default();
+    let o = Options { pictures: true, ..opts() };
+    chapter::translate(&dir, &mut m, &mut ask, ("OpenAI-compatible", "fake"), &o, &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+    assert!(!ask.users.is_empty());
+    for (user, labels) in ask.users.iter().zip(&ask.labels) {
+        assert_eq!(&numbered(user), labels, "one picture per box, in the same order");
+    }
+    assert!(ask.systems.iter().all(|s| s.contains("Pictures:")));
+}
+
+#[test]
+fn no_pictures_unless_asked() {
+    let Some(mut m) = models() else { return };
+    let dir = chapter_copy("no-pictures", 2);
+    let mut ask = Seeing::default();
+    chapter::translate(&dir, &mut m, &mut ask, ("OpenAI-compatible", "fake"), &opts(), &mut |_, _| {}, &AtomicBool::new(false)).unwrap();
+    assert!(ask.labels.iter().all(|l| l.is_empty()));
+    assert!(ask.systems.iter().all(|s| !s.contains("Pictures:")));
 }

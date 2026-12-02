@@ -22,6 +22,9 @@ pub struct Options {
     pub script: Script,
     /// Pages sent in one request.
     pub pages_per_request: usize,
+    /// Send a picture of each text box with the words, so the service can
+    /// read the text itself.
+    pub pictures: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -246,6 +249,7 @@ struct Batch {
     last: usize,
     sent: usize,
     user: String,
+    pictures: Vec<crate::provider::Picture>,
 }
 
 /// What the thread that talks to the service sends back.
@@ -284,9 +288,13 @@ fn ask_batches(
             1 => ", with the earlier exchange".to_string(),
             n => format!(", with the {n} earlier exchanges"),
         };
-        say(format!("Asked about pages {}-{}: {} text boxes, {} characters{context}", b.first, b.last, b.sent, b.user.chars().count()));
+        let pics = match b.pictures.len() {
+            0 => String::new(),
+            n => format!(", {n} pictures ({} KB)", b.pictures.iter().map(|p| p.jpeg.len()).sum::<usize>().div_ceil(1024)),
+        };
+        say(format!("Asked about pages {}-{}: {} text boxes, {} characters{pics}{context}", b.first, b.last, b.sent, b.user.chars().count()));
         let t = std::time::Instant::now();
-        let reply = match ask.ask_after(system, &earlier, &b.user) {
+        let reply = match ask.ask_seeing(system, &earlier, &b.user, &b.pictures) {
             Ok(r) => r,
             Err(e) => {
                 say(format!("No reply after {} s: {e}", t.elapsed().as_secs()));
@@ -362,7 +370,7 @@ fn run(
     let files = pages(dir)?;
     let total = files.len();
     let font = Font::for_language(&opts.language)?;
-    let system = prompt::system(&opts.language);
+    let system = if opts.pictures { prompt::system_seeing(&opts.language) } else { prompt::system(&opts.language) };
     report.log(format!("{total} pages, {} a request, into {}", opts.pages_per_request.max(1), opts.language));
     let group = opts.pages_per_request.max(1);
     let (to_asker, batches) = std::sync::mpsc::channel::<Batch>();
@@ -422,6 +430,13 @@ fn run(
                     last: read.last().map_or(0, |r| r.n),
                     sent: with_text.iter().map(|(_, t)| t.boxes.len()).sum(),
                     user: prompt::user_text(&with_text),
+                    pictures: if opts.pictures {
+                        let seen: Vec<(usize, &PageText, &image::RgbImage)> =
+                            read.iter().filter(|r| !r.text.boxes.is_empty()).map(|r| (r.n, &r.text, &r.im)).collect();
+                        prompt::pictures(&seen)
+                    } else {
+                        Vec::new()
+                    },
                 };
                 waiting.insert(g, read);
                 if to_asker.send(batch).is_err() {

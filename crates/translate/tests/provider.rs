@@ -210,3 +210,54 @@ fn an_earlier_turn_is_sent_the_same_each_time() {
         assert_eq!(first(&a), first(&b), "{kind:?}");
     }
 }
+
+fn pic() -> provider::Picture {
+    provider::Picture { label: "3-2".into(), jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9] }
+}
+
+#[test]
+fn openai_sends_each_picture_after_its_label() {
+    let r = provider::build_request(&p(Kind::OpenAi, "https://example.test"), "SYS", &earlier(), "USER", &[pic()]);
+    let b = body(&r);
+    let msgs = b["messages"].as_array().unwrap();
+    assert_eq!(msgs[1]["content"], "U1", "earlier turns stay words only");
+    let last = msgs.last().unwrap()["content"].as_array().unwrap();
+    assert_eq!(last[0]["text"], "USER");
+    assert_eq!(last[1]["text"], "Picture of 3-2:");
+    assert_eq!(last[2]["type"], "image_url");
+    assert_eq!(last[2]["image_url"]["url"], "data:image/jpeg;base64,/9j/2Q==");
+}
+
+#[test]
+fn anthropic_sends_pictures_and_still_marks_the_end_for_the_cache() {
+    let r = provider::build_request(&p(Kind::Anthropic, ""), "SYS", &earlier(), "USER", &[pic()]);
+    let b = body(&r);
+    let last = b["messages"].as_array().unwrap().last().unwrap()["content"].as_array().unwrap().clone();
+    assert_eq!(last[0]["text"], "USER");
+    assert_eq!(last[1]["text"], "Picture of 3-2:");
+    assert_eq!(last[2]["type"], "image");
+    assert_eq!(last[2]["source"]["type"], "base64");
+    assert_eq!(last[2]["source"]["media_type"], "image/jpeg");
+    assert_eq!(last[2]["source"]["data"], "/9j/2Q==");
+    assert_eq!(last.last().unwrap()["cache_control"]["type"], "ephemeral");
+}
+
+#[test]
+fn gemini_sends_pictures_inline() {
+    let r = provider::build_request(&p(Kind::Gemini, ""), "SYS", &earlier(), "USER", &[pic()]);
+    let b = body(&r);
+    let parts = b["contents"].as_array().unwrap().last().unwrap()["parts"].as_array().unwrap().clone();
+    assert_eq!(parts[0]["text"], "USER");
+    assert_eq!(parts[1]["text"], "Picture of 3-2:");
+    assert_eq!(parts[2]["inlineData"]["mimeType"], "image/jpeg");
+    assert_eq!(parts[2]["inlineData"]["data"], "/9j/2Q==");
+}
+
+#[test]
+fn without_pictures_the_request_is_unchanged() {
+    for kind in [Kind::OpenAi, Kind::Anthropic, Kind::Gemini] {
+        let a = provider::build_conversation(&p(kind, "https://example.test"), "SYS", &earlier(), "USER");
+        let b = provider::build_request(&p(kind, "https://example.test"), "SYS", &earlier(), "USER", &[]);
+        assert_eq!(a.body, b.body, "{kind:?}");
+    }
+}

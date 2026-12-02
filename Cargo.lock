@@ -661,6 +661,7 @@ version = "0.5.2"
 dependencies = [
  "ab_glyph",
  "anyhow",
+ "base64 0.22.1",
  "image",
  "libloading",
  "log",

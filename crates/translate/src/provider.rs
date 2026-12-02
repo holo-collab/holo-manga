@@ -126,6 +126,20 @@ pub struct Turn {
     pub assistant: String,
 }
 
+/// A picture of one text box, sent so the service can read the box itself.
+#[derive(Clone, PartialEq)]
+pub struct Picture {
+    /// The box's number, as in the text: "3-2".
+    pub label: String,
+    pub jpeg: Vec<u8>,
+}
+
+impl std::fmt::Debug for Picture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Picture({}, {} bytes)", self.label, self.jpeg.len())
+    }
+}
+
 pub fn build_ask(p: &Provider, system: &str, user: &str) -> HttpRequest {
     build_conversation(p, system, &[], user)
 }
@@ -136,6 +150,16 @@ pub fn build_ask(p: &Provider, system: &str, user: &str) -> HttpRequest {
 /// (OpenAI and Gemini on their own, Anthropic where it is marked, local
 /// servers that reuse their cache) only has to read the new pages.
 pub fn build_conversation(p: &Provider, system: &str, earlier: &[Turn], user: &str) -> HttpRequest {
+    build_request(p, system, earlier, user, &[])
+}
+
+/// As `build_conversation`, with pictures of the newest pages' text boxes
+/// after the words, each one after a line naming its box. Earlier turns are
+/// words only: their pictures are not sent again.
+pub fn build_request(p: &Provider, system: &str, earlier: &[Turn], user: &str, pictures: &[Picture]) -> HttpRequest {
+    use base64::Engine as _;
+    let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
+    let label = |pic: &Picture| format!("Picture of {}:", pic.label);
     let (url, body) = match p.kind {
         Kind::OpenAi => {
             let mut messages = vec![json!({"role": "system", "content": system})];
@@ -143,7 +167,16 @@ pub fn build_conversation(p: &Provider, system: &str, earlier: &[Turn], user: &s
                 messages.push(json!({"role": "user", "content": t.user}));
                 messages.push(json!({"role": "assistant", "content": t.assistant}));
             }
-            messages.push(json!({"role": "user", "content": user}));
+            if pictures.is_empty() {
+                messages.push(json!({"role": "user", "content": user}));
+            } else {
+                let mut content = vec![json!({"type": "text", "text": user})];
+                for pic in pictures {
+                    content.push(json!({"type": "text", "text": label(pic)}));
+                    content.push(json!({"type": "image_url", "image_url": {"url": format!("data:image/jpeg;base64,{}", b64(&pic.jpeg))}}));
+                }
+                messages.push(json!({"role": "user", "content": content}));
+            }
             (format!("{}/chat/completions", openai_base(&p.address)), json!({"model": p.model, "messages": messages}))
         }
         Kind::Anthropic => {
@@ -155,7 +188,13 @@ pub fn build_conversation(p: &Provider, system: &str, earlier: &[Turn], user: &s
             }
             // Mark the end of this request: the next one starts the same way
             // and is read from the cache up to here.
-            messages.push(json!({"role": "user", "content": [{"type": "text", "text": user, "cache_control": {"type": "ephemeral"}}]}));
+            let mut content = vec![json!({"type": "text", "text": user})];
+            for pic in pictures {
+                content.push(json!({"type": "text", "text": label(pic)}));
+                content.push(json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64(&pic.jpeg)}}));
+            }
+            content.last_mut().unwrap()["cache_control"] = json!({"type": "ephemeral"});
+            messages.push(json!({"role": "user", "content": content}));
             (
                 format!("{ANTHROPIC}/messages"),
                 json!({
@@ -172,7 +211,12 @@ pub fn build_conversation(p: &Provider, system: &str, earlier: &[Turn], user: &s
                 contents.push(json!({"role": "user", "parts": [{"text": t.user}]}));
                 contents.push(json!({"role": "model", "parts": [{"text": t.assistant}]}));
             }
-            contents.push(json!({"role": "user", "parts": [{"text": user}]}));
+            let mut parts = vec![json!({"text": user})];
+            for pic in pictures {
+                parts.push(json!({"text": label(pic)}));
+                parts.push(json!({"inlineData": {"mimeType": "image/jpeg", "data": b64(&pic.jpeg)}}));
+            }
+            contents.push(json!({"role": "user", "parts": parts}));
             (
                 format!("{GEMINI}/models/{}:generateContent", p.model),
                 json!({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents}),
@@ -281,6 +325,13 @@ pub trait Ask {
     fn ask_after(&mut self, system: &str, earlier: &[Turn], user: &str) -> Result<String, AskError> {
         let _ = earlier;
         self.ask(system, user)
+    }
+
+    /// As `ask_after`, with pictures of the new pages' text boxes. Stand-ins
+    /// that cannot look at them answer from the words.
+    fn ask_seeing(&mut self, system: &str, earlier: &[Turn], user: &str, pictures: &[Picture]) -> Result<String, AskError> {
+        let _ = pictures;
+        self.ask_after(system, earlier, user)
     }
 }
 
@@ -419,7 +470,11 @@ impl Ask for Http {
     }
 
     fn ask_after(&mut self, system: &str, earlier: &[Turn], user: &str) -> Result<String, AskError> {
-        let r = build_conversation(&self.p, system, earlier, user);
+        self.ask_seeing(system, earlier, user, &[])
+    }
+
+    fn ask_seeing(&mut self, system: &str, earlier: &[Turn], user: &str, pictures: &[Picture]) -> Result<String, AskError> {
+        let r = build_request(&self.p, system, earlier, user, pictures);
         let mut last = None;
         for attempt in 0..=RETRIES {
             if attempt > 0 {
