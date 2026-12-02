@@ -1,0 +1,55 @@
+// The Java side of desktop extensions: runs Mihon / Aniyomi extensions for the desktop
+// app, which starts it and talks to it over stdin/stdout (see crates/ext-host).
+plugins {
+    kotlin("jvm") version "2.1.20"
+    kotlin("plugin.serialization") version "2.1.20"
+}
+
+kotlin {
+    jvmToolchain(21)
+    compilerOptions { freeCompilerArgs.addAll("-Xcontext-parameters") }
+}
+
+// The extension API classes are shared with the Android app rather than copied. Only the
+// network setup differs on desktop (encrypted DNS, the browser window's identity per site),
+// so the Android NetworkHelper is left out and src/main/kotlin has the desktop one.
+val sharedSources = tasks.register<Sync>("sharedSources") {
+    from("../../android/app/src/main/java") {
+        include("eu/**", "tachiyomi/**", "mihon/**", "androidx/**")
+        exclude("eu/kanade/tachiyomi/network/NetworkHelper.kt")
+    }
+    into(layout.buildDirectory.dir("shared-src"))
+}
+sourceSets.main { kotlin.srcDir(sharedSources) }
+
+dependencies {
+    // What extensions expect the app to provide (keep in step with android/app/build.gradle.kts).
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json-okio:1.8.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-protobuf:1.8.1")
+    implementation("com.squareup.okhttp3:okhttp:5.3.2")
+    implementation("com.squareup.okhttp3:okhttp-brotli:5.3.2")
+    implementation("com.squareup.okhttp3:okhttp-zstd:5.3.2")
+    implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:5.3.2")
+    implementation("org.jsoup:jsoup:1.19.1")
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("io.reactivex:rxjava:1.3.8")
+    implementation("uy.kohesive.injekt:injekt-core:1.16.1")
+    implementation("org.json:json:20231013")
+    // Turns an extension's Android code into desktop Java code.
+    implementation("de.femtopedia.dex2jar:dex-translator:2.4.39")
+
+    testImplementation(kotlin("test"))
+    testImplementation("junit:junit:4.13.2")
+}
+
+tasks.test { useJUnit() }
+
+// The helper and every library it needs, in one folder the desktop app starts it from.
+tasks.register<Copy>("dist") {
+    dependsOn("jar")
+    from(configurations.runtimeClasspath)
+    from(tasks.named("jar"))
+    into(layout.buildDirectory.dir("dist"))
+}

@@ -6,3 +6,6 @@
 /android/app/src/main/jniLibs/arm64-v8a/libmangareader.so
 *.iml
 .idea/
+/desktop/ext-helper/build/
+/desktop/ext-helper/.gradle/
+/desktop/ext-helper/.kotlin/
