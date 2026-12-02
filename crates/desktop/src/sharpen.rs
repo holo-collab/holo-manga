@@ -35,7 +35,7 @@ impl Sharpener {
                 std::fs::create_dir_all(&self.dir)?;
                 std::fs::write(&path, bytes)?;
             }
-            self.model = Some((realesrgan, holo_translate::model::onnx::open(&path)?));
+            self.model = Some((realesrgan, holo_translate::model::onnx::open_plain(&path)?));
         }
         Ok(&mut self.model.as_mut().expect("opened above").1)
     }
@@ -56,20 +56,28 @@ impl Sharpener {
         } else {
             (w, h, rgba)
         };
-        let model = match self.open(realesrgan) {
-            Ok(m) => m,
-            Err(e) => {
-                log::warn!("the sharpener wouldn't open: {e:#}");
-                return None;
-            }
-        };
-        match upscale_tiled(model.as_mut(), w as usize, h as usize, src, TILE) {
-            Ok(big) => Some((w * SCALE as u32, h * SCALE as u32, big)),
-            Err(e) => {
-                log::warn!("sharpening failed: {e:#}");
-                None
+        let t = std::time::Instant::now();
+        // A failed page gets a second try with the model opened afresh.
+        for attempt in 0..2 {
+            let model = match self.open(realesrgan) {
+                Ok(m) => m,
+                Err(e) => {
+                    log::warn!("the sharpener wouldn't open: {e:#}");
+                    return None;
+                }
+            };
+            match upscale_tiled(model.as_mut(), w as usize, h as usize, src, TILE) {
+                Ok(big) => {
+                    log::debug!("sharpened a {w}x{h} page in {} ms", t.elapsed().as_millis());
+                    return Some((w * SCALE as u32, h * SCALE as u32, big));
+                }
+                Err(e) => {
+                    log::warn!("sharpening a {w}x{h} page failed (try {}): {e:#}", attempt + 1);
+                    self.model = None;
+                }
             }
         }
+        None
     }
 
     /// Closes the model to give its memory back.
@@ -306,6 +314,22 @@ mod real_tests {
             let small = image::imageops::resize(&image::RgbaImage::from_raw(w, h, big).unwrap(), 600, 860, image::imageops::FilterType::Triangle);
             let diff: f64 = small.as_raw().iter().zip(img.as_raw()).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / small.as_raw().len() as f64;
             assert!(diff < 12.0, "realesrgan={realesrgan}: differs by {diff:.1} on average");
+        }
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    /// Reading hands the sharpener pages of every size one after another.
+    #[test]
+    fn pages_of_different_sizes_one_after_another() {
+        let mut s = Sharpener::new(std::env::temp_dir().join(format!("holo-sharpen-sizes-{}", std::process::id())));
+        for (w, h) in [(1440u32, 2048u32), (600, 860), (200, 150), (1080, 1536), (836, 1200)] {
+            let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
+            let got = s.upscale(w, h, &rgba, false);
+            assert!(got.is_some(), "{w}x{h}");
         }
     }
 }

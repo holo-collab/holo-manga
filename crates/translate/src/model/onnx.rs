@@ -13,12 +13,25 @@ pub struct Onnx {
 }
 
 pub fn open(path: &Path) -> Result<Box<dyn Model>> {
+    open_at_level(path, true)
+}
+
+/// Opens a model without ONNX Runtime's blocked-layout rewrite, whose reordering step
+/// now and then failed on pictures of changing sizes ("GetElementType is not implemented").
+pub fn open_plain(path: &Path) -> Result<Box<dyn Model>> {
+    open_at_level(path, false)
+}
+
+fn open_at_level(path: &Path, layout: bool) -> Result<Box<dyn Model>> {
     #[cfg(windows)]
     runtime::ready()?;
+    use ort::session::builder::GraphOptimizationLevel;
     // No memory kept between runs: the pages differ in size, so ONNX Runtime's saved
     // plans and pooled memory mostly hold on to space without saving time.
     let opt = |e: ort::Error<ort::session::builder::SessionBuilder>| anyhow::anyhow!("{e}");
     let session = Session::builder()?
+        .with_optimization_level(if layout { GraphOptimizationLevel::All } else { GraphOptimizationLevel::Level2 })
+        .map_err(opt)?
         .with_memory_pattern(false)
         .map_err(opt)?
         .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
