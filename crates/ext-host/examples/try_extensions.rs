@@ -42,7 +42,12 @@ fn run(repo_url: &str, pkgs: &[String], proxy: window::Proxy) -> Result<(), Stri
     let handlers = Handlers {
         on_call: window::page_handler(proxy),
         on_event: Arc::new(|e| println!("  [extension says] {e}")),
-        on_log: Arc::new(|l| if l.starts_with("E/") || l.starts_with("W/") { println!("  [helper] {l}") }),
+        // Warnings and errors, with the extension's part of an error's trail.
+        on_log: Arc::new(|l| {
+            if l.starts_with("E/") || l.starts_with("W/") || l.starts_with("I/Net") || l.starts_with("Caused by") || (l.starts_with("\tat ") && !l.contains("\tat java.") && !l.contains("\tat kotlin")) {
+                println!("  [helper] {l}")
+            }
+        }),
     };
     let ext = Extensions::start(&Launch::java(&java, &libs, &root.join("data")), handlers, Store::new(root.join("extensions")))?;
     let list = repo::fetch(repo_url)?;

@@ -151,4 +151,25 @@ class ConvertTest {
         val fixed = finish(calling(Opcodes.INVOKESTATIC, "java/util/Collections"), SkippedConstructors()) { false }
         assertEquals(listOf(false), interfaceFlags(fixed))
     }
+
+    @Test
+    fun an_extension_building_a_network_client_builds_it_through_the_helper() {
+        val w = ClassWriter(0)
+        w.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, "k", null, "java/lang/Object", null)
+        val m = w.visitMethod(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, "go", "(Lokhttp3/OkHttpClient\$Builder;)Lokhttp3/OkHttpClient;", null, null)
+        m.visitCode()
+        m.visitVarInsn(Opcodes.ALOAD, 0)
+        m.visitMethodInsn(Opcodes.INVOKEVIRTUAL, "okhttp3/OkHttpClient\$Builder", "build", "()Lokhttp3/OkHttpClient;", false)
+        m.visitInsn(Opcodes.ARETURN)
+        m.visitMaxs(1, 1)
+        m.visitEnd()
+        w.visitEnd()
+        val calls = mutableListOf<String>()
+        ClassReader(finish(w.toByteArray(), SkippedConstructors()) { false }).accept(object : org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(a: Int, n: String?, d: String?, s: String?, e: Array<out String>?) = object : org.objectweb.asm.MethodVisitor(Opcodes.ASM9) {
+                override fun visitMethodInsn(op: Int, owner: String, name: String, desc: String, itf: Boolean) { calls += "$op $owner.$name$desc" }
+            }
+        }, 0)
+        assertEquals(listOf("${Opcodes.INVOKESTATIC} holo/Net.build(Lokhttp3/OkHttpClient\$Builder;)Lokhttp3/OkHttpClient;"), calls)
+    }
 }

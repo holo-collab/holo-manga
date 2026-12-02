@@ -39,9 +39,9 @@ import java.util.zip.ZipOutputStream
 /**
  * The converter's version, sent to the app when the helper starts. Bump it whenever a
  * change here alters the converted code, so extensions converted before are redone.
- * 1: first version; 2: interface calls marked.
+ * 1: first version; 2: interface calls marked; 3: network clients built through holo.Net.
  */
-const val CONVERTER_VERSION = 2
+const val CONVERTER_VERSION = 3
 
 fun convert(apk: File, jar: File): String {
     jar.parentFile?.mkdirs()
@@ -165,7 +165,8 @@ private fun isLibraryInterface(name: String): Boolean = libraryInterfaces.getOrP
 
 /**
  * Marks a class as Java 5 code, recomputes its sizes, adds back its skipped constructors,
- * and marks static and direct calls on interfaces as interface calls. Android accepts
+ * sends its network client builds through holo.Net, and marks static and direct calls
+ * on interfaces as interface calls. Android accepts
  * them unmarked (kotlinx's `Job.cancel$default`); the JVM refuses to run them.
  * [ownInterface] says which of the extension's own classes are interfaces.
  */
@@ -183,6 +184,11 @@ internal fun finish(bytes: ByteArray, skipped: SkippedConstructors, ownInterface
             if (n == "<init>") have.add(desc)
             return object : org.objectweb.asm.MethodVisitor(Opcodes.ASM9, super.visitMethod(access, n, desc, signature, exceptions)) {
                 override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
+                    if (opcode == Opcodes.INVOKEVIRTUAL && owner == "okhttp3/OkHttpClient\$Builder" && name == "build" && descriptor == "()Lokhttp3/OkHttpClient;") {
+                        // So the helper's last network step stays last (see holo.Net).
+                        super.visitMethodInsn(Opcodes.INVOKESTATIC, "holo/Net", "build", "(Lokhttp3/OkHttpClient\$Builder;)Lokhttp3/OkHttpClient;", false)
+                        return
+                    }
                     val marked = isInterface || (opcode == Opcodes.INVOKESTATIC || opcode == Opcodes.INVOKESPECIAL) &&
                         (ownInterface(owner) || isLibraryInterface(owner))
                     super.visitMethodInsn(opcode, owner, name, descriptor, marked)

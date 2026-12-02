@@ -20,7 +20,7 @@ class NetworkHelper(private val context: Context) {
     fun defaultUserAgentProvider(): String = DEFAULT_USER_AGENT
 
     val client: OkHttpClient by lazy {
-        OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .cookieJar(cookieJar)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -31,14 +31,7 @@ class NetworkHelper(private val context: Context) {
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
             .addInterceptor(CloudflareInterceptor(context, cookieJar, ::defaultUserAgentProvider))
             .addInterceptor(TooManyRequestsInterceptor())
-            // Last, so it wins over the extension's own: a site whose check was passed in the
-            // browser window gets that window's identity, which its clearance cookie belongs to.
-            .addNetworkInterceptor { chain ->
-                val r = chain.request()
-                val ua = holo.Host.agentFor[r.url.host]
-                chain.proceed(if (ua != null) r.newBuilder().header("User-Agent", ua).build() else r)
-            }
-            .build()
+        holo.Net.build(builder)
     }
 
     /**
