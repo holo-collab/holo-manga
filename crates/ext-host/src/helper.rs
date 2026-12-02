@@ -37,6 +37,19 @@ impl Launch {
             "-XX:+UnlockDiagnosticVMOptions".into(),
             "-XX:-BytecodeVerificationRemote".into(),
             "-Xss2m".into(),
+            // Kept lean: extensions hold little at once, but by default Java sets aside a
+            // share of the machine's memory up front. These start it small, let it grow
+            // only when needed, and hand back what it stops using.
+            "-Xms16m".into(),
+            "-Xmx512m".into(),
+            "-XX:+UseSerialGC".into(),
+            "-XX:MinHeapFreeRatio=10".into(),
+            "-XX:MaxHeapFreeRatio=30".into(),
+            "-XX:TieredStopAtLevel=1".into(),
+            "-XX:ReservedCodeCacheSize=48m".into(),
+            // An older Java skips the settings below that it doesn't know.
+            "-XX:+IgnoreUnrecognizedVMOptions".into(),
+            "-XX:+UseCompactObjectHeaders".into(),
             format!("-Dholo.data={}", data.display()),
             "-cp".into(),
             format!("{}/*", libs.display()),

@@ -5,8 +5,8 @@ def send(o):
     sys.stdout.write(json.dumps(o) + "\n")
     sys.stdout.flush()
 
-def png(w, h):
-    raw = b"".join(b"\x00" + b"\xff\x00\x00\xff" * w for _ in range(h))
+def png(w, h, px=b"\xff\x00\x00\xff"):
+    raw = b"".join(b"\x00" + px * w for _ in range(h))
     def chunk(t, d):
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
@@ -23,7 +23,7 @@ for line in sys.stdin:
         send({"id": i, "ok": [{"url": "/c/1", "name": json.dumps(m.get("memo")), "number": 1.0, "date": 5}]})
     elif op in ("image", "cover"):
         with open(m["out"], "wb") as f:
-            f.write(png(2, 3) if op == "image" else png(4, 5))
+            f.write(png(2, 3) if op == "image" else png(4, 5, b"\x00\xff\x00\xff"))
         send({"id": i, "ok": {"file": m["out"]}})
     else:
         send({"id": i, "err": "not in the fake: " + str(op)})

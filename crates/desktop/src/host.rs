@@ -92,6 +92,20 @@ fn file_name(url: &str) -> String {
     format!("{h:016x}")
 }
 
+/// Covers are kept as squares this many pixels a side: desktop cards are bigger than the
+/// phone's, so they get more than its 192.
+pub const COVER_PX: u32 = 320;
+
+/// Keeps a square RGBA picture as a small JPEG (covers are opaque).
+fn save_jpeg(file: &Path, rgba: &[u8], size: u32) {
+    let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = Vec::new();
+    let r = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode(&rgb, size, size, image::ExtendedColorType::Rgb8);
+    if let Err(e) = r.map_err(|e| e.to_string()).and_then(|_| std::fs::write(file, &out).map_err(|e| e.to_string())) {
+        log::debug!("couldn't keep cover {}: {e}", file.display());
+    }
+}
+
 fn decode(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
     let img = image::load_from_memory(bytes).map_err(|e| format!("Couldn't read the picture: {e}"))?.to_rgba8();
     Ok((img.width(), img.height(), img.into_raw()))
@@ -226,7 +240,9 @@ impl Shared {
         let dir = self.data.join("covers");
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join(file_name(url));
-        let bytes = std::fs::read(&file).or_else(|_| {
+        let cached = std::fs::read(&file);
+        let fresh = cached.is_err();
+        let bytes = cached.or_else(|_| {
             let tmp = self.scratch();
             let got = self
                 .ext()
@@ -235,12 +251,19 @@ impl Shared {
                 // A source that isn't installed: ask the site directly.
                 .or_else(|_| plain_get(url));
             let _ = std::fs::remove_file(&tmp);
-            let bytes = got?;
-            let _ = std::fs::write(&file, &bytes);
-            Ok::<_, String>(bytes)
+            got
         });
         match bytes.and_then(|b| decode(&b)) {
-            Ok((w, h, rgba)) => self.send(Msg::Cover { key, w, h, rgba }),
+            Ok((w, h, rgba)) => {
+                // Shrunk here, so only the card-size square travels and stays on disk.
+                if (w, h) != (COVER_PX, COVER_PX) || fresh {
+                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
+                    save_jpeg(&file, &sq, COVER_PX);
+                    self.send(Msg::Cover { key, w: COVER_PX, h: COVER_PX, rgba: sq });
+                } else {
+                    self.send(Msg::Cover { key, w, h, rgba });
+                }
+            }
             Err(e) => {
                 log::debug!("cover {url}: {e}");
                 self.send(Msg::Cover { key, w: 0, h: 0, rgba: Vec::new() });
@@ -393,9 +416,13 @@ mod tests {
         let dir = data("cover");
         let (host, rx) = fake(&dir);
         host.handle(AppCmd::FetchCoverImage { source_id: 9, cover_key: "cov:9:/t/1".into(), url: "https://c/1.png".into() });
-        let Msg::Cover { key, w, h, .. } = next(&rx) else { panic!("not a cover") };
-        assert_eq!((key.as_str(), w, h), ("cov:9:/t/1", 4, 5), "fetched as a cover, not as a page");
-        assert_eq!(std::fs::read_dir(dir.join("covers")).unwrap().count(), 1);
+        let Msg::Cover { key, w, h, rgba } = next(&rx) else { panic!("not a cover") };
+        assert_eq!((key.as_str(), w, h), ("cov:9:/t/1", COVER_PX, COVER_PX), "arrives as its card-size square");
+        assert_eq!(&rgba[..4], &[0, 255, 0, 255], "fetched as a cover (green), not as a page (red)");
+        let kept: Vec<_> = std::fs::read_dir(dir.join("covers")).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(kept.len(), 1);
+        let small = image::load_from_memory(&std::fs::read(&kept[0]).unwrap()).unwrap();
+        assert_eq!((small.width(), small.height()), (COVER_PX, COVER_PX), "only the small square is kept");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -11,14 +11,12 @@ path = "src/main.rs"
 [dependencies]
 manga-core = { path = "../core" }
 manga-draw = { path = "../draw" }
-manga-platform = { path = "../platform" }
-manga-ui = { path = "../ui" }
+manga-platform = { path = "../platform", features = ["wgpu"] }
+manga-ui = { path = "../ui", features = ["wgpu"] }
 manga-ext-host = { path = "../ext-host" }
-glow = "0.18"
 winit = "0.30"
-glutin = "0.32"
-glutin-winit = "0.5"
-raw-window-handle = "0.6"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
+pollster = "0.4"
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 log = "0.4"

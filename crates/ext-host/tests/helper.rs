@@ -124,6 +124,18 @@ fn the_java_launch_has_the_settings_extensions_need() {
 }
 
 #[test]
+fn the_java_launch_starts_small_and_grows_only_when_needed() {
+    let l = Launch::java("java".as_ref(), "/app/helper".as_ref(), "/d".as_ref());
+    let has = |a: &str| l.args.iter().any(|x| x == a);
+    assert!(has("-Xms16m") && has("-Xmx512m"), "a small heap to start, with room to grow");
+    assert!(has("-XX:+UseSerialGC"), "the simple collector keeps little memory around");
+    assert!(has("-XX:TieredStopAtLevel=1"), "the quick compiler only");
+    let ignore = l.args.iter().position(|x| x == "-XX:+IgnoreUnrecognizedVMOptions");
+    let newer = l.args.iter().position(|x| x == "-XX:+UseCompactObjectHeaders");
+    assert!(ignore.is_some() && ignore < newer, "an older Java skips settings it doesn't know instead of refusing to start");
+}
+
+#[test]
 fn the_helper_says_which_converter_it_has() {
     assert_eq!(start(&[], Handlers::default()).converter(), 5);
 }

@@ -38,7 +38,7 @@ impl Prompt {
     }
 
     /// The text (or the hint) with a caret, centred on its line.
-    fn field(&self, gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, rect: Rect, em: f32, d: f32) {
+    fn field(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rect: Rect, em: f32, d: f32) {
         let baseline = rect.y + rect.h / 2.0 + r.ascent(em) * 0.4;
         let w = if self.text.is_empty() {
             r.text(gl, batch, &self.hint, rect.x, baseline, em, rect.w, Rgba::hex(MUTED), Weight::Regular);
@@ -53,7 +53,7 @@ impl Prompt {
     }
 
     /// Draws over the app's frame.
-    pub fn draw(&self, gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
         let d = st.density;
         batch.clear();
         match self.inline_rect(st.width) {

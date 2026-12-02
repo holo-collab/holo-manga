@@ -9,11 +9,6 @@ mod memos;
 mod prompt;
 mod script;
 
-use glutin::config::{ConfigTemplateBuilder, GlConfig};
-use glutin::context::{ContextApi, ContextAttributesBuilder, NotCurrentGlContext, PossiblyCurrentContext, Version};
-use glutin::display::{GetGlDisplay, GlDisplay};
-use glutin::surface::{GlSurface, Surface, SwapInterval, WindowSurface};
-use glutin_winit::{DisplayBuilder, GlWindow};
 use host::{Host, Msg};
 use input::{Touch, Velocity, Wheel};
 use manga_core::db::MangaDb;
@@ -27,8 +22,7 @@ use manga_ui::draw_ui;
 use prompt::Prompt;
 use script::{ScriptKey, Step};
 use std::collections::VecDeque;
-use raw_window_handle::HasWindowHandle;
-use std::num::NonZeroU32;
+use manga_platform::Gl;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -39,13 +33,9 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
-/// Covers are kept as squares this many pixels a side: desktop cards are bigger than the
-/// phone's, so they get more than its 192.
-const COVER_PX: u32 = 320;
-
-/// The picture store: 120 cover slots to start (12 a row on a 4096-wide sheet), growing to
-/// 300; desktop graphics cards all take sheets this size.
-const RENDERER: RendererConfig = RendererConfig { image_atlas: (4096, 3200), image_atlas_max_h: 8192, glyph_atlas: (2048, 2048) };
+/// The picture store: 40 cover slots to start (10 a row), growing to 100 when a big window
+/// shows more; older covers make way after that. Kept small to keep memory low.
+const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 3200, glyph_atlas: (2048, 1024) };
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -124,43 +114,57 @@ fn open_in_browser(url: &str) {
 }
 
 /// The window and its drawing. Fields go in this order on purpose: the drawing is let go
-/// before the surface, and the surface before the window, or closing crashes.
+/// before the surface, and the surface before the window.
 struct Gfx {
     renderer: Renderer,
     pages: PagePass,
-    gl: glow::Context,
-    ctx: PossiblyCurrentContext,
-    surface: Surface<WindowSurface>,
-    window: Window,
+    gl: Gl,
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    window: Arc<Window>,
 }
 
 impl Gfx {
     fn new(el: &ActiveEventLoop) -> Result<Gfx, String> {
         let attrs = Window::default_attributes().with_title("Holo Manga").with_inner_size(LogicalSize::new(1280.0, 820.0));
-        let template = ConfigTemplateBuilder::new().with_alpha_size(8);
-        let (window, config) = DisplayBuilder::new()
-            .with_window_attributes(Some(attrs))
-            .build(el, template, |configs| configs.reduce(|a, b| if b.num_samples() < a.num_samples() { b } else { a }).unwrap())
-            .map_err(|e| format!("no graphics setup fits this window: {e}"))?;
-        let window = window.ok_or("the window wasn't made")?;
-        let raw = window.window_handle().map_err(|e| e.to_string())?.as_raw();
-        let display = config.display();
-        // The app's shaders are OpenGL ES 3.
-        let ctx_attrs = ContextAttributesBuilder::new().with_context_api(ContextApi::Gles(Some(Version::new(3, 0)))).build(Some(raw));
-        let not_current = unsafe { display.create_context(&config, &ctx_attrs) }.map_err(|e| format!("OpenGL ES 3 isn't available: {e}"))?;
-        let surf_attrs = window.build_surface_attributes(Default::default()).map_err(|e| e.to_string())?;
-        let surface = unsafe { display.create_window_surface(&config, &surf_attrs) }.map_err(|e| e.to_string())?;
-        let ctx = not_current.make_current(&surface).map_err(|e| e.to_string())?;
-        let _ = surface.set_swap_interval(&ctx, SwapInterval::Wait(NonZeroU32::new(1).unwrap()));
-        let gl = unsafe { glow::Context::from_loader_function_cstr(|s| display.get_proc_address(s) as *const _) };
+        let window = Arc::new(el.create_window(attrs).map_err(|e| format!("the window wasn't made: {e}"))?);
+        // WGPU_BACKEND=vulkan|dx12|metal|gl picks the graphics system when the default misbehaves.
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
+        let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't draw into the window: {e}"))?;
+        let (adapter, device, queue) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
+        let info = adapter.get_info();
+        log::info!("drawing with {} on {:?}", info.name, info.backend);
+        let size = window.inner_size();
+        let mut config = surface
+            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+            .ok_or("this graphics chip can't draw into the window")?;
+        // Plain 8-bit colour, not the sRGB kind: the app's colours are already final.
+        let formats = surface.get_capabilities(&adapter).formats;
+        config.format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm]
+            .into_iter()
+            .find(|f| formats.contains(f))
+            .unwrap_or(config.format.remove_srgb_suffix());
+        config.present_mode = wgpu::PresentMode::Fifo;
+        config.alpha_mode = wgpu::CompositeAlphaMode::Opaque;
+        config.desired_maximum_frame_latency = 2;
+        surface.configure(&device, &config);
+        let gl = Gl::new(device, queue, config.format);
         let renderer = Renderer::new(&gl, RENDERER);
         let pages = PagePass::new(&gl);
-        Ok(Gfx { renderer, pages, gl, ctx, surface, window })
+        Ok(Gfx { renderer, pages, gl, surface, config, window })
     }
 
     fn size(&self) -> (u32, u32) {
         let s = self.window.inner_size();
         (s.width.max(1), s.height.max(1))
+    }
+
+    fn resize(&mut self, (w, h): (u32, u32)) {
+        if (self.config.width, self.config.height) != (w, h) {
+            self.config.width = w;
+            self.config.height = h;
+            self.surface.configure(&self.gl.device, &self.config);
+        }
     }
 }
 
@@ -265,8 +269,7 @@ impl App {
             Msg::Cover { key, w, h, rgba } => {
                 let ok = w > 0 && h > 0;
                 if ok && let Some(g) = self.gfx.as_mut() {
-                    let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, COVER_PX);
-                    g.renderer.icon(&g.gl, &key, &sq, COVER_PX, COVER_PX);
+                    g.renderer.icon(&g.gl, &key, &rgba, w, h);
                 }
                 st.on_cover_result(&key, ok);
             }
@@ -283,33 +286,36 @@ impl App {
     fn draw(&mut self) {
         let Some(g) = self.gfx.as_mut() else { return };
         let (w, h) = g.size();
+        g.resize((w, h));
         self.state.width = w as f32;
         self.state.height = h as f32;
-        use glow::HasContext;
-        unsafe {
-            g.gl.viewport(0, 0, w as i32, h as i32);
-            g.gl.clear_color(0.0, 0.0, 0.0, 1.0);
-            g.gl.clear(glow::COLOR_BUFFER_BIT);
-        }
+        let frame = match g.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                g.surface.configure(&g.gl.device, &g.config);
+                self.dirty = true;
+                return;
+            }
+            other => {
+                log::debug!("no frame to draw into: {}", match other { wgpu::CurrentSurfaceTexture::Timeout => "timed out", wgpu::CurrentSurfaceTexture::Occluded => "window hidden", _ => "other" });
+                self.dirty = true;
+                return;
+            }
+        };
+        g.gl.begin_frame();
         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
         if let Some(p) = self.prompt.as_ref() {
             p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
         }
+        let view = frame.texture.create_view(&Default::default());
+        g.gl.finish(&view, (w, h));
+        g.gl.queue.present(frame);
         if let Some(file) = self.shot.take() {
-            let mut px = vec![0u8; (w * h * 4) as usize];
-            unsafe {
-                g.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
-            }
-            // OpenGL reads bottom row first.
-            let row = (w * 4) as usize;
-            let flipped: Vec<u8> = px.chunks(row).rev().flatten().copied().collect();
-            match image::save_buffer(&file, &flipped, w, h, image::ColorType::Rgba8) {
+            let px = g.gl.capture((w, h));
+            match image::save_buffer(&file, &px, w, h, image::ColorType::Rgba8) {
                 Ok(()) => log::info!("saved {}", file.display()),
                 Err(e) => log::warn!("couldn't save {}: {e}", file.display()),
             }
-        }
-        if let Err(e) = g.surface.swap_buffers(&g.ctx) {
-            log::warn!("couldn't show the frame: {e}");
         }
         self.dirty = g.renderer.wants_redraw();
     }
@@ -429,10 +435,8 @@ impl ApplicationHandler<Msg> for App {
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Resized(s) => {
-                if let Some(g) = self.gfx.as_ref()
-                    && let (Some(w), Some(h)) = (NonZeroU32::new(s.width), NonZeroU32::new(s.height))
-                {
-                    g.surface.resize(&g.ctx, w, h);
+                if let Some(g) = self.gfx.as_mut() {
+                    g.resize((s.width.max(1), s.height.max(1)));
                 }
                 self.dirty = true;
             }
@@ -562,6 +566,12 @@ impl log::Log for Logger {
 }
 
 fn main() {
+    // Two memory pools, not one per busy thread: the picture threads otherwise each keep
+    // what they freed, and the app holds far more memory than it uses.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     let level = match std::env::var("HOLO_LOG").as_deref() {
         Ok("debug") => log::LevelFilter::Debug,
         Ok("trace") => log::LevelFilter::Trace,
@@ -603,8 +613,7 @@ fn main() {
             if l.starts_with("E/") || l.starts_with("W/") {
                 eprintln!("[extensions] {l}");
             }
-        }),
-        ..Handlers::default()
+        })
     };
     let host = Host::start(helper_launch(&data), handlers, &data, send);
 
