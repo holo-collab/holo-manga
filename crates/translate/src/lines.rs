@@ -153,10 +153,12 @@ pub fn cut(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
     cut_with(letters, box_, script, true)
 }
 
-/// As `cut`, but rows split by a small gap are left apart. Rows of letters
-/// set close together (captions on artwork often are) look the same to `cut`
-/// as one Korean line cut by the gaps inside its letters; reading the block
-/// both ways tells them apart.
+/// As `cut`, but always in rows, and rows split by a small gap are left
+/// apart. Rows of letters set close together (captions on artwork often are)
+/// look the same to `cut` as one Korean line cut by the gaps inside its
+/// letters; reading the block both ways tells them apart. Only rows: columns
+/// set in a neat grid also cut into rows, and those read every letter right
+/// in the wrong order.
 pub fn cut_apart(letters: &Mask, box_: [usize; 4], script: Script) -> Lines {
     cut_with(letters, box_, script, false)
 }
@@ -165,7 +167,7 @@ fn cut_with(letters: &Mask, box_: [usize; 4], script: Script, join: bool) -> Lin
     let [x0, y0, x1, y1] = box_;
     let (bw, bh) = (x1 - x0, y1 - y0);
     let on = |x: usize, y: usize| letters.get(x0 + x, y0 + y);
-    let choices: &[bool] = if script == Script::Korean { &[false] } else { &[true, false] };
+    let choices: &[bool] = if script == Script::Korean || !join { &[false] } else { &[true, false] };
     // (score, vertical, segments as (across start, across end, along start, along end))
     let mut best: Option<(f64, bool, Vec<Seg>)> = None;
     for &vertical in choices {

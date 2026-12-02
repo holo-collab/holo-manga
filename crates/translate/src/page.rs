@@ -130,8 +130,9 @@ pub fn read_page(models: &mut Models, page: &RgbImage, script: Script) -> Result
         let (mut text, sure) = read_lines(models, page, &joined)?;
         // Rows a few pixels apart may be two lines, or one Korean line cut by
         // the gaps in its letters. Read it both ways and keep the surer one.
+        // Columns are never re-read as rows (see `lines::cut_apart`).
         let apart = lines::cut_apart(&letters, f.box_, script);
-        if apart.boxes != joined.boxes {
+        if !joined.vertical && apart.boxes != joined.boxes {
             let (t, s) = read_lines(models, page, &apart)?;
             if s > sure {
                 text = t;

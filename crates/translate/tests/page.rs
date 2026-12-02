@@ -136,3 +136,29 @@ fn a_short_column_is_read_with_its_letters_upright() {
     let p1 = read("zh-p01.jpg");
     assert!(p1.contains("你们"), "a longer column changed:\n{p1}");
 }
+
+/// Columns set in a neat grid, letters evenly spaced both ways, look like
+/// rows too. Reading the block a second way to split close rows must not
+/// turn the columns into rows: every letter comes out right, in the wrong
+/// order, and the reader is just as sure of it.
+#[test]
+fn columns_in_a_grid_are_read_down() {
+    let a = holo_translate::assets();
+    let dir = a.join("data/layout");
+    if std::env::var("MANGATL_TFLITE_LIB").is_err() || !dir.join("ja-grid-p16.png").is_file() {
+        eprintln!("assets or MANGATL_TFLITE_LIB missing — skipping");
+        return;
+    }
+    let mut models = holo_translate::pack::open_models(&a.join("pack"), Script::Japanese).unwrap();
+    let mut all = String::new();
+    for f in ["ja-grid-p16.png", "ja-grid-p03.png"] {
+        let im = holo_translate::img::load(&dir.join(f)).unwrap();
+        for b in page::read_page(&mut models, &im, Script::Japanese).unwrap().boxes {
+            all += &b.text;
+            all.push('\n');
+        }
+    }
+    for want in ["もしかして ケンジ", "転移者", "いや ジで", "だよ"] {
+        assert!(all.contains(want), "{want:?} not read; got:\n{all}");
+    }
+}
