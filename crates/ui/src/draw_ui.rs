@@ -3052,18 +3052,29 @@ fn draw_settings_sub(
                 RowKind::Toggle(st.settings.download_sharpen),
             ),
         ],
-        SettingsSection::Player => vec![
+        SettingsSection::Player => {
+            let mut rows = vec![
             (
                 "Preferred quality",
                 "Starts at this quality when a server has it".into(),
                 RowKind::Value(if st.settings.player_quality.is_empty() { "Best".into() } else { st.settings.player_quality.clone() }),
             ),
-            ("Double-tap skip", "How far a double tap on either side jumps".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s))),
+            if st.desktop {
+                ("Arrow-key skip", "How far the left and right arrow keys jump in mpv".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
+            } else {
+                ("Double-tap skip", "How far a double tap on either side jumps".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
+            },
             ("Mark watched at", "An episode counts as watched past this point".into(), RowKind::Value(format!("{} %", st.settings.player_watched_pct))),
             ("Subtitles by default", "Turn on the English (or first) subtitle track when a video has them".into(), RowKind::Toggle(st.settings.player_subs_on)),
             (
                 "Video upscaler",
-                "Sharpens and enlarges low-resolution video on the graphics chip; uses more battery".into(),
+                if st.desktop && st.rtx_video {
+                    "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler".into()
+                } else if st.desktop {
+                    "Sharpens and enlarges low-resolution video on the graphics card".into()
+                } else {
+                    "Sharpens and enlarges low-resolution video on the graphics chip; uses more battery".into()
+                },
                 RowKind::Value(manga_core::model::player_upscaler_name(&st.settings.player_upscaler).into()),
             ),
             (
@@ -3074,7 +3085,16 @@ fn draw_settings_sub(
                     n => format!("{n}x"),
                 }),
             ),
-        ],
+            ];
+            if st.desktop && st.rtx_hdr {
+                rows.push((
+                    "RTX HDR",
+                    "Turns ordinary video into HDR. Needs HDR switched on in Windows display settings".into(),
+                    RowKind::Toggle(st.settings.player_rtx_hdr),
+                ));
+            }
+            rows
+        }
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action("")),
             ("Show 18+ / NSFW sources", "Include NSFW extensions and sources".into(), RowKind::Toggle(st.settings.show_nsfw_sources)),

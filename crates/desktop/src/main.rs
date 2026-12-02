@@ -332,13 +332,15 @@ impl App {
     }
 
     /// mpv options for the player settings: upscaler, smooth motion, skip and subtitles.
-    fn look(s: &manga_core::model::AppSettings) -> Vec<String> {
+    fn look(st: &manga_core::ui::AppState) -> Vec<String> {
+        let s = &st.settings;
         let dir = data_dir().join("shaders");
         if s.player_upscaler != "off" && !s.player_upscaler.is_empty() && let Err(e) = player::write_shaders(&dir) {
             log::warn!("couldn't write the player's shaders: {e}");
             return Vec::new();
         }
         let mut a = player::look_args(&s.player_upscaler, s.player_smooth, &dir);
+        a.extend(player::rtx_args(st.rtx_video && s.player_upscaler == "rtx", st.rtx_hdr && s.player_rtx_hdr));
         match player::control_args(s.player_skip_s, s.player_subs_on, &data_dir().join("mpv")) {
             Ok(c) => a.extend(c),
             Err(e) => log::warn!("couldn't write the player's keys: {e}"),
@@ -524,6 +526,10 @@ impl App {
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
             Msg::TranslatePackChanged => self.translator.pack_changed(),
+            Msg::Rtx(video, hdr) => {
+                st.rtx_video = video;
+                st.rtx_hdr = hdr;
+            }
             Msg::Translate(e) => {
                 use holo_translate::worker::Event;
                 match e {
@@ -557,7 +563,7 @@ impl App {
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
             Msg::PlayAt { url, title, resume_ms, hold } => match player::find() {
                 None => st.on_playback_error("To play videos, install mpv (mpv.io) or VLC (videolan.org), then try again."),
-                Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, &App::look(&st.settings), hold, self.send.clone()) {
+                Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, &App::look(st), hold, self.send.clone()) {
                     Ok(p) => self.playing = Some(p),
                     Err(e) => st.on_playback_error(&e),
                 },
@@ -1003,6 +1009,11 @@ fn main() {
         None => VecDeque::new(),
     };
     let translator = translator::Translator::start(&data, &state, window_send.clone());
+    let rtx_send = window_send.clone();
+    std::thread::spawn(move || {
+        let (video, hdr) = player::rtx_check();
+        rtx_send(Msg::Rtx(video, hdr));
+    });
     let sharpen_send = window_send.clone();
     let sharpen = sharpen::Worker::start(data.join("models"), move |d| sharpen_send(Msg::Sharpened(d)));
     let mut app = App {

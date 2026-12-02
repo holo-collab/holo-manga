@@ -95,6 +95,72 @@ pub fn control_args(skip_s: i32, subs_on: bool, dir: &Path) -> std::io::Result<V
     Ok(a)
 }
 
+/// Whether `nvidia-smi --query-gpu=name` lists an RTX card.
+pub fn has_rtx(names: &str) -> bool {
+    names.lines().any(|l| l.split_whitespace().any(|w| w == "RTX"))
+}
+
+/// What mpv's `--version` line says it can do with an RTX card: (super resolution, HDR).
+/// Super resolution came in 0.39; RTX HDR gave the right colours from builds after 0.41.
+pub fn mpv_rtx(version: &str) -> (bool, bool) {
+    let word = version.split_whitespace().nth(1).unwrap_or("");
+    let Some(v) = word.strip_prefix('v') else { return (true, true) }; // a dated build from the source
+    let (num, after) = v.split_once('-').unwrap_or((v, ""));
+    let n: Vec<u32> = num.split('.').filter_map(|x| x.parse().ok()).collect();
+    let (major, minor) = (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0));
+    let built_after = after.split('-').next().and_then(|c| c.parse::<u32>().ok()).is_some_and(|c| c > 0);
+    let at_least = |a: u32, b: u32| (major, minor) >= (a, b);
+    (at_least(0, 39), at_least(0, 42) || (major, minor) == (0, 41) && built_after)
+}
+
+/// Asks the computer once whether RTX video works here: an RTX card (from the NVIDIA
+/// driver's `nvidia-smi`) and an mpv new enough. Windows only, as only Windows' video
+/// processor offers it; HOLO_RTX=1 says yes anywhere, to look at the settings.
+pub fn rtx_check() -> (bool, bool) {
+    if std::env::var("HOLO_RTX").as_deref() == Ok("1") {
+        return (true, true);
+    }
+    if !cfg!(windows) {
+        return (false, false);
+    }
+    let Some((Kind::Mpv, mpv)) = find() else { return (false, false) };
+    let run = |program: &Path, args: &[&str]| -> String {
+        let mut cmd = Command::new(program);
+        cmd.args(args).stdin(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default()
+    };
+    if !has_rtx(&run(Path::new("nvidia-smi"), &["--query-gpu=name", "--format=csv,noheader"])) {
+        return (false, false);
+    }
+    mpv_rtx(&run(&mpv, &["--version"]))
+}
+
+/// mpv options that hand the video to the NVIDIA driver's RTX upscaler and RTX HDR.
+/// The video goes through Windows' video processor at twice its size; the driver does the
+/// rest. HDR also needs mpv to tell Windows the picture is HDR.
+pub fn rtx_args(upscale: bool, hdr: bool) -> Vec<String> {
+    if !upscale && !hdr {
+        return Vec::new();
+    }
+    let mut filter = vec![];
+    if upscale {
+        filter.push("scaling-mode=nvidia:scale=2");
+    }
+    if hdr {
+        filter.push("nvidia-true-hdr");
+    }
+    let mut a = vec!["--gpu-api=d3d11".to_string(), "--hwdec=d3d11va".into(), format!("--vf-append=d3d11vpp={}", filter.join(":"))];
+    if hdr {
+        a.extend(["--vo=gpu-next", "--target-colorspace-hint=yes"].map(String::from));
+    }
+    a
+}
+
 pub fn args(kind: Kind, url: &str, title: &str, start_ms: i64, control: &str, look: &[String]) -> Vec<String> {
     let mut a = Vec::new();
     match kind {
@@ -346,4 +412,45 @@ mod look_tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn an_rtx_card_is_told_apart_from_other_nvidia_cards() {
+        assert!(has_rtx("NVIDIA GeForce RTX 4090 Laptop GPU\n"));
+        assert!(has_rtx("NVIDIA GeForce GTX 1650\nNVIDIA RTX A2000\n"));
+        assert!(!has_rtx("NVIDIA GeForce GTX 1080 Ti\n"));
+        assert!(!has_rtx(""));
+    }
+
+    #[test]
+    fn mpv_versions_decide_what_rtx_can_do() {
+        // (super resolution, hdr)
+        assert_eq!(mpv_rtx("mpv v0.38.0 Copyright"), (false, false));
+        assert_eq!(mpv_rtx("mpv v0.39.0 Copyright"), (true, false));
+        assert_eq!(mpv_rtx("mpv v0.41.0 Copyright"), (true, false));
+        assert_eq!(mpv_rtx("mpv v0.41.0-512-g0a1b2c3d Copyright"), (true, true), "built after 0.41: has the HDR fix");
+        assert_eq!(mpv_rtx("mpv v0.42.0 Copyright"), (true, true));
+        assert_eq!(mpv_rtx("mpv v1.0.0"), (true, true));
+        assert_eq!(mpv_rtx("mpv 2026-11-30-abcdef"), (true, true), "a dated build: recent enough");
+    }
+
+    #[test]
+    fn rtx_settings_become_the_d3d11_filter() {
+        assert!(rtx_args(false, false).is_empty());
+        assert_eq!(
+            rtx_args(true, false),
+            ["--gpu-api=d3d11", "--hwdec=d3d11va", "--vf-append=d3d11vpp=scaling-mode=nvidia:scale=2"]
+        );
+        assert_eq!(
+            rtx_args(true, true),
+            [
+                "--gpu-api=d3d11",
+                "--hwdec=d3d11va",
+                "--vf-append=d3d11vpp=scaling-mode=nvidia:scale=2:nvidia-true-hdr",
+                "--vo=gpu-next",
+                "--target-colorspace-hint=yes"
+            ]
+        );
+        assert_eq!(rtx_args(false, true)[2], "--vf-append=d3d11vpp=nvidia-true-hdr");
+    }
 }
+

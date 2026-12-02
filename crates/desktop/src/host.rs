@@ -23,6 +23,8 @@ pub enum Msg {
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.
     TranslatePackChanged,
+    /// What RTX video can do here: (super resolution, HDR).
+    Rtx(bool, bool),
     /// A sharpened page or chapter.
     Sharpened(crate::sharpen::Done),
     Sources(Vec<SourceInfo>),

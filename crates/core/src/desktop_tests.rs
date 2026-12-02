@@ -161,3 +161,36 @@ fn the_desktop_player_settings_offer_no_snapdragon_upscaler() {
         assert_eq!(st.settings.player_upscaler == "gsr", want_gsr, "desktop {desktop}: {}", st.settings.player_upscaler);
     }
 }
+
+#[test]
+fn the_rtx_upscaler_is_offered_only_when_the_computer_can_run_it() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let seen = |st: &mut AppState| {
+        let mut out = Vec::new();
+        for _ in 0..8 {
+            st.cycle_player_upscaler(&db);
+            out.push(st.settings.player_upscaler.clone());
+        }
+        out
+    };
+    let mut st = library(true, 1280.0);
+    assert!(!seen(&mut st).contains(&"rtx".to_string()), "no RTX card: no RTX choice");
+    st.rtx_video = true;
+    assert!(seen(&mut st).contains(&"rtx".to_string()));
+    let mut phone = library(false, 1080.0);
+    phone.rtx_video = true;
+    assert!(!seen(&mut phone).contains(&"rtx".to_string()), "never on the phone");
+    assert_eq!(crate::model::player_upscaler_name("rtx"), "NVIDIA RTX");
+}
+
+#[test]
+fn the_rtx_hdr_switch_shows_and_saves_only_where_it_works() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.player_settings_tap(6, &db);
+    assert!(!st.settings.player_rtx_hdr, "no switch without RTX HDR");
+    st.rtx_hdr = true;
+    st.player_settings_tap(6, &db);
+    assert!(st.settings.player_rtx_hdr);
+    assert!(db.load_settings().player_rtx_hdr, "saved");
+}

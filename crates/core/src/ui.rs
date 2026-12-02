@@ -921,6 +921,10 @@ pub struct AppState {
     pub cmds: Vec<AppCmd>,
     /// Running in the desktop window: layouts for a wide window and a mouse.
     pub desktop: bool,
+    /// The computer's graphics card and video player can run NVIDIA RTX Super Resolution.
+    pub rtx_video: bool,
+    /// ...and RTX HDR, which needs a newer player.
+    pub rtx_hdr: bool,
 }
 
 impl AppState {
@@ -1059,6 +1063,8 @@ impl AppState {
             toast_pressed: false,
             cmds: Vec::new(),
             desktop: false,
+            rtx_video: false,
+            rtx_hdr: false,
         }
     }
 
@@ -2262,12 +2268,49 @@ impl AppState {
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
     /// windows wide enough to spare it; narrower ones get the phone's icon rail.
+    /// A tap on row `idx` of the player settings.
+    pub fn player_settings_tap(&mut self, idx: usize, db: &MangaDb) {
+        match idx {
+            0 => {
+                const Q: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
+                let cur = Q.iter().position(|q| *q == self.settings.player_quality).unwrap_or(0);
+                self.settings.player_quality = Q[(cur + 1) % Q.len()].to_string();
+            }
+            1 => {
+                const S: [i32; 5] = [5, 10, 15, 20, 30];
+                let cur = S.iter().position(|v| *v == self.settings.player_skip_s).unwrap_or(1);
+                self.settings.player_skip_s = S[(cur + 1) % S.len()];
+            }
+            2 => {
+                const W: [i32; 5] = [80, 85, 90, 95, 100];
+                let cur = W.iter().position(|v| *v == self.settings.player_watched_pct).unwrap_or(2);
+                self.settings.player_watched_pct = W[(cur + 1) % W.len()];
+            }
+            3 => self.settings.player_subs_on = !self.settings.player_subs_on,
+            4 => self.cycle_player_upscaler(db),
+            5 => {
+                self.settings.player_smooth = match self.settings.player_smooth {
+                    0 => 2,
+                    n @ 2..=4 => n + 1,
+                    _ => 0,
+                }
+            }
+            6 if self.desktop && self.rtx_hdr => self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr,
+            _ => return,
+        }
+        let _ = db.save_settings(&self.settings);
+    }
+
     /// The player settings' next upscaler. The desktop has no Snapdragon GSR.
     pub fn cycle_player_upscaler(&mut self, _db: &MangaDb) {
         let all: Vec<&str> = crate::model::PLAYER_UPSCALERS
             .iter()
             .map(|(k, _)| *k)
-            .filter(|k| !(self.desktop && *k == "gsr"))
+            .filter(|k| match *k {
+                "gsr" => !self.desktop,
+                "rtx" => self.desktop && self.rtx_video,
+                _ => true,
+            })
             .collect();
         let cur = all.iter().position(|k| *k == self.settings.player_upscaler).unwrap_or(0);
         self.settings.player_upscaler = all[(cur + 1) % all.len()].to_string();
@@ -4883,36 +4926,7 @@ impl AppState {
                         }
                         _ => {}
                     },
-                    SettingsSection::Player => {
-                        match idx {
-                            0 => {
-                                const Q: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
-                                let cur = Q.iter().position(|q| *q == self.settings.player_quality).unwrap_or(0);
-                                self.settings.player_quality = Q[(cur + 1) % Q.len()].to_string();
-                            }
-                            1 => {
-                                const S: [i32; 5] = [5, 10, 15, 20, 30];
-                                let cur = S.iter().position(|v| *v == self.settings.player_skip_s).unwrap_or(1);
-                                self.settings.player_skip_s = S[(cur + 1) % S.len()];
-                            }
-                            2 => {
-                                const W: [i32; 5] = [80, 85, 90, 95, 100];
-                                let cur = W.iter().position(|v| *v == self.settings.player_watched_pct).unwrap_or(2);
-                                self.settings.player_watched_pct = W[(cur + 1) % W.len()];
-                            }
-                            3 => self.settings.player_subs_on = !self.settings.player_subs_on,
-                            4 => self.cycle_player_upscaler(db),
-                            5 => {
-                                self.settings.player_smooth = match self.settings.player_smooth {
-                                    0 => 2,
-                                    n @ 2..=4 => n + 1,
-                                    _ => 0,
-                                }
-                            }
-                            _ => return,
-                        }
-                        let _ = db.save_settings(&self.settings);
-                    }
+                    SettingsSection::Player => self.player_settings_tap(idx, db),
                     SettingsSection::About => {
                         if idx == 3 {
                             self.cmds.push(AppCmd::OpenWebView {
