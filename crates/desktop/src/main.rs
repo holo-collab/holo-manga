@@ -236,12 +236,37 @@ struct Gfx {
     window: Arc<Window>,
 }
 
+/// The first window: 1280 x 820, made smaller to leave room for the task bar and the title
+/// on a smaller screen.
+fn window_size(screen: Option<(f64, f64)>) -> (f64, f64) {
+    match screen {
+        Some((w, h)) => ((w * 0.9).min(1280.0), (h * 0.82).min(820.0)),
+        None => (1280.0, 820.0),
+    }
+}
+
+#[cfg(test)]
+mod window_tests {
+    #[test]
+    fn the_first_window_fits_the_screen() {
+        assert_eq!(super::window_size(None), (1280.0, 820.0), "screen unknown (Wayland)");
+        assert_eq!(super::window_size(Some((2560.0, 1440.0))), (1280.0, 820.0));
+        let (w, h) = super::window_size(Some((1280.0, 800.0)));
+        assert!(w <= 1280.0 * 0.92 && h <= 800.0 * 0.85, "{w} x {h}");
+        assert!(w >= 900.0, "still wide enough for the sidebar layout");
+    }
+}
+
 impl Gfx {
     fn new(el: &ActiveEventLoop) -> Result<Gfx, String> {
         let icon = winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok();
         let attrs = Window::default_attributes()
             .with_title("Holo Manga")
-            .with_inner_size(LogicalSize::new(1280.0, 820.0))
+            .with_inner_size({
+                let screen = el.primary_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor())).map(|s| (s.width, s.height));
+                let (w, h) = window_size(screen);
+                LogicalSize::new(w, h)
+            })
             .with_window_icon(icon);
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
         #[cfg(target_os = "linux")]
