@@ -436,11 +436,8 @@ pub struct AppSettings {
     /// Draw frames in between the video's own so motion looks smoother:
     /// 0 is off, 2 to 5 shows that many pictures for each video frame.
     pub player_smooth: u32,
-    /// Desktop with an NVIDIA RTX card: turn ordinary video into HDR (through mpv
-    /// outside the app, on Windows).
+    /// Kept for old saved settings; nothing offers it now.
     pub player_rtx_hdr: bool,
-    /// Desktop: open videos in mpv or VLC installed on the computer, not the app's player.
-    pub player_external: bool,
     /// Translation: the language to translate into ("English" or "Indonesian").
     pub translate_language: String,
     /// Translation: source languages whose readers to download, e.g. "ja,ko,zh".
@@ -509,7 +506,6 @@ impl Default for AppSettings {
             player_upscaler: "off".into(),
             player_smooth: 0,
             player_rtx_hdr: false,
-            player_external: false,
             npu_upscale: false,
             npu_model_realesrgan: true,
             sharpen_rtx: false,

@@ -41,12 +41,14 @@ pub enum Msg {
     /// A source's settings entries (see settings_panel).
     Settings { source: i64, json: String, err: String },
     Resolved { json: String, err: String },
-    /// A video's address ready for the outside player, and the hold that keeps its relay up.
+    /// A video's address ready to play, and the hold that keeps its relay up.
     PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
     PlayFailed(String),
-    /// The outside player's clock.
-    Playback { playing: bool, pos_ms: i64, dur_ms: i64 },
-    PlayerClosed,
+    /// News from the video playing in the window.
+    #[cfg(any(target_os = "linux", windows))]
+    Video(holo_rtx_player::engine::Note),
+    /// A subtitle file's text, or why it didn't load.
+    Subtitle { url: String, text: String, err: String },
     /// A backup file the person chose: to write (`create`) or to restore.
     BackupPicked { path: String, create: bool, private: bool },
     FolderPicked(String),

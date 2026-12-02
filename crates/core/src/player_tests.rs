@@ -800,3 +800,46 @@ fn about_has_a_licenses_row_that_opens_the_license_page() {
     }).collect();
     assert_eq!(opened, vec![("file:///android_asset/licenses.html".to_string(), "Open-source licenses".to_string())]);
 }
+
+#[test]
+fn on_the_desktop_moving_the_mouse_shows_the_controls() {
+    let (_db, mut st) = playing_state();
+    st.desktop = true;
+    st.player_tick(1_000_000);
+    assert!(!st.player_osd_visible());
+    assert!(st.player_pointer_moved(5_000_000), "a change to draw");
+    assert!(st.player_osd_visible());
+    st.player_tick(5_000_000 + 10_000);
+    assert!(!st.player_osd_visible(), "and they hide again when the mouse rests");
+}
+
+#[test]
+fn on_the_desktop_keys_pause_skip_and_change_the_volume() {
+    use crate::ui::ReaderKey;
+    let (_db, mut st) = playing_state();
+    st.desktop = true;
+    let skip = st.settings.player_skip_s as i64 * 1000;
+    assert!(st.player_key(ReaderKey::Space, 1_000));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PausePlayer)));
+    st.cmds.clear();
+    assert!(st.player_key(ReaderKey::Right, 2_000));
+    assert_eq!(cmd_seek(&st), Some(60_000 + skip));
+    assert!(st.player_key(ReaderKey::Left, 3_000));
+    assert_eq!(cmd_seek(&st), Some(60_000));
+    st.cmds.clear();
+    assert!(st.player_key(ReaderKey::Up, 4_000));
+    let v = st.cmds.iter().rev().find_map(|c| match c { AppCmd::SetVolume { frac } => Some(*frac), _ => None });
+    assert!((v.expect("volume") - 0.55).abs() < 0.01, "five steps of a hundred up from half");
+    assert!(st.player_key(ReaderKey::Down, 5_000));
+    assert!(!st.player_key(ReaderKey::Home, 6_000), "not a player key");
+}
+
+#[test]
+fn on_the_desktop_dragging_up_or_down_changes_nothing() {
+    let (db, mut st) = playing_state();
+    st.desktop = true;
+    st.on_touch(0, 300.0, 1200.0, 1_000, &db);
+    st.on_touch(1, 302.0, 900.0, 1_050, &db);
+    st.on_touch(2, 302.0, 900.0, 1_100, &db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { .. } | AppCmd::SetVolume { .. })));
+}

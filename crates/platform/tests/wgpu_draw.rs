@@ -96,3 +96,17 @@ fn a_page_is_drawn_shrunk_into_its_rectangle_and_things_drawn_later_go_on_top() 
     assert_eq!(at(&px, 24, 24), [0, 0, 0, 255], "outside the page's rectangle");
     assert_eq!(at(&px, 1, 1), [255, 255, 255, 255], "drawn after the page, so on top");
 }
+
+#[test]
+fn a_video_frame_is_drawn_and_each_new_frame_replaces_it() {
+    let Some(gl) = gl() else { return };
+    let frame = gpu::frame_tile(&gl, 16, 16);
+    let mut pages = PageDraw::new(&gl);
+    for (rgba, name) in [([255, 0, 0, 255], "the first frame"), ([0, 255, 0, 255], "the next frame, written over it")] {
+        gpu::write_frame(&gl, &frame, 16, 16, &rgba.repeat(16 * 16));
+        gl.begin_frame();
+        pages.draw(&gl, (32, 32), &[(&frame, Rect::new(0.0, 0.0, 32.0, 32.0))], 1.0);
+        let px = gl.capture((32, 32));
+        assert_eq!(at(&px, 16, 16), rgba, "{name}");
+    }
+}

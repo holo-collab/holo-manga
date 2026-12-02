@@ -16,6 +16,44 @@ pub enum ReaderKey {
 }
 
 impl AppState {
+    /// The player's keyboard on the desktop: Space pauses, Left and Right skip by the skip
+    /// setting, Up and Down change the volume. False when it isn't the player's key.
+    pub fn player_key(&mut self, key: ReaderKey, now: u64) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
+        let Some(p) = self.player.as_mut() else { return false };
+        if p.locked {
+            return false;
+        }
+        match key {
+            ReaderKey::Space => {
+                let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
+                p.playing = !p.playing;
+                p.osd_visible = true;
+                p.osd_until = now + super::ui_player::OSD_MS;
+                self.cmds.push(cmd);
+            }
+            ReaderKey::Left | ReaderKey::Right => {
+                let s = if key == ReaderKey::Left { -1 } else { 1 };
+                let target = (p.position_ms + s * skip_ms).clamp(0, p.duration_ms.max(0));
+                p.position_ms = target;
+                p.hud = Some((crate::player::Hud::Seek { target_ms: target, delta_ms: s * skip_ms }, now + 800));
+                self.cmds.push(AppCmd::SeekPlayer { ms: target });
+            }
+            ReaderKey::Up | ReaderKey::Down => {
+                let step = if key == ReaderKey::Up { 0.05 } else { -0.05 };
+                p.volume = (p.volume + step).clamp(0.0, 1.0);
+                p.hud = Some((crate::player::Hud::Volume(p.volume), now + 900));
+                let frac = p.volume;
+                self.cmds.push(AppCmd::SetVolume { frac });
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Turns the page or scrolls the strip for a key. False when it isn't the reader's.
     pub fn reader_key(&mut self, key: ReaderKey, now_ms: i64, db: &MangaDb) -> bool {
         if self.screen != Screen::Reader {

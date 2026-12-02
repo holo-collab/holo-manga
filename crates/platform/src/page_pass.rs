@@ -83,6 +83,33 @@ impl PagePass {
         self.pages.insert(key, PageTex { tiles, w, h, last_used: self.tick });
     }
 
+    /// Shows a video frame under `key`: the same picture written over while the size
+    /// stays the same, so playing costs one copy a frame.
+    pub fn video_frame(&mut self, gl: &Gl, key: &str, w: u32, h: u32, rgba: &[u8]) {
+        if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
+            return;
+        }
+        self.tick += 1;
+        match self.pages.get_mut(key) {
+            Some(p) if (p.w, p.h) == (w, h) && p.tiles.len() == 1 => p.last_used = self.tick,
+            _ => {
+                if let Some(old) = self.pages.remove(key) {
+                    Self::delete(gl, old);
+                }
+                let tile = gpu::frame_tile(gl, w, h);
+                self.pages.insert(key.to_string(), PageTex { tiles: vec![(tile, 0, h)], w, h, last_used: self.tick });
+            }
+        }
+        gpu::write_frame(gl, &self.pages[key].tiles[0].0, w, h, rgba);
+    }
+
+    /// Lets go of one picture.
+    pub fn remove(&mut self, gl: &Gl, key: &str) {
+        if let Some(p) = self.pages.remove(key) {
+            Self::delete(gl, p);
+        }
+    }
+
     fn delete(gl: &Gl, p: PageTex) {
         for (tile, _, _) in p.tiles {
             gpu::delete_tile(gl, tile);

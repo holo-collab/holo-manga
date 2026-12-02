@@ -255,6 +255,31 @@ pub fn page_tile(gl: &Gl, w: u32, rows: u32, rgba: &[u8]) -> PageTile {
     }
 }
 
+/// A `w` x `h` picture for video frames: no smaller copies, written by `write_frame`.
+pub fn frame_tile(gl: &Gl, w: u32, h: u32) -> PageTile {
+    unsafe {
+        let tex = gl.create_texture().expect("frame tex");
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_storage_2d(glow::TEXTURE_2D, 1, glow::RGBA8, w as i32, h as i32);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        PageTile(tex)
+    }
+}
+
+/// Replaces a frame tile's picture with tightly packed RGBA of its size.
+pub fn write_frame(gl: &Gl, t: &PageTile, w: u32, h: u32, rgba: &[u8]) {
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(t.0));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        gl.tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(rgba)));
+        gl.bind_texture(glow::TEXTURE_2D, None);
+    }
+}
+
 pub fn delete_tile(gl: &Gl, t: PageTile) {
     unsafe { gl.delete_texture(t.0) };
 }

@@ -184,35 +184,16 @@ fn the_rtx_upscaler_is_offered_only_when_the_computer_can_run_it() {
 }
 
 #[test]
-fn the_desktop_can_open_videos_in_mpv_or_vlc_instead() {
+fn the_desktop_player_settings_end_at_smooth_motion() {
+    // Videos play only inside the app: no outside player to pick, and no HDR (outside mpv's).
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library(true, 1280.0);
-    assert!(!st.settings.player_external, "the app's own player unless asked");
-    st.player_settings_tap(6, &db);
-    assert!(st.settings.player_external);
-    assert!(db.load_settings().player_external, "saved");
-    st.player_settings_tap(6, &db);
-    assert!(!st.settings.player_external);
-    let mut phone = library(false, 1080.0);
-    phone.player_settings_tap(6, &db);
-    assert!(!phone.settings.player_external, "the phone has only its own player");
-}
-
-#[test]
-fn the_rtx_hdr_switch_shows_and_saves_only_where_it_works() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let mut st = library(true, 1280.0);
-    st.settings.player_external = true;
-    st.player_settings_tap(7, &db);
-    assert!(!st.settings.player_rtx_hdr, "no switch without RTX HDR");
     st.rtx_hdr = true;
-    st.settings.player_external = false;
-    st.player_settings_tap(7, &db);
-    assert!(!st.settings.player_rtx_hdr, "the app's own player has no HDR: only mpv outside does it");
-    st.settings.player_external = true;
-    st.player_settings_tap(7, &db);
-    assert!(st.settings.player_rtx_hdr);
-    assert!(db.load_settings().player_rtx_hdr, "saved");
+    let before = format!("{:?}", st.settings);
+    for row in 6..9 {
+        st.player_settings_tap(row, &db);
+    }
+    assert_eq!(format!("{:?}", st.settings), before);
 }
 
 #[test]

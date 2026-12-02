@@ -3,7 +3,7 @@
 use super::*;
 use crate::player::{Drag, Hud};
 
-const OSD_MS: u64 = 3_500;
+pub(crate) const OSD_MS: u64 = 3_500;
 const DOUBLE_TAP_MS: u64 = 300;
 const LONG_PRESS_MS: u64 = 380;
 const BOOST_SPEED: f32 = 2.0;
@@ -197,6 +197,19 @@ impl AppState {
         Rect::new((self.width - bw) * 0.5, self.height * 0.5 - 50.0 * d, bw, 100.0 * d)
     }
 
+    /// The desktop's mouse moved over the player: the controls show, then hide again when
+    /// it rests. True when that changed what's on screen.
+    pub fn player_pointer_moved(&mut self, now: u64) -> bool {
+        let Some(p) = self.player.as_mut() else { return false };
+        if p.locked || p.pip {
+            return false;
+        }
+        let was = p.osd_visible;
+        p.osd_visible = true;
+        p.osd_until = now + OSD_MS;
+        !was
+    }
+
     /// True while the player needs periodic ticks (controls timer, long press, gesture label).
     pub fn player_wants_tick(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.osd_visible || p.down.is_some() || p.hud.is_some() || p.locked)
@@ -295,9 +308,13 @@ impl AppState {
         // Swipes from the top or bottom edge belong to the phone: notifications, going home.
         let edge = 56.0 * d;
         let from_edge = dy0 < edge || dy0 > h - edge;
+        let desktop = self.desktop;
         if p.drag == Drag::None && !from_edge && dx.hypot(dy) >= 16.0 * d {
             p.drag = if dx.abs() > dy.abs() * 1.2 && p.duration_ms > 0 {
                 Drag::Seek { start_pos: p.position_ms }
+            } else if desktop {
+                // A computer has no brightness swipe; the volume is on the keys and wheel.
+                Drag::Done
             } else if dx0 < w * 0.5 {
                 Drag::Brightness { start: p.brightness }
             } else {

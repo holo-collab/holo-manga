@@ -59,6 +59,8 @@ pub enum Drag {
     Volume { start: f32 },
     SeekBar,
     Drawer { last_y: f32 },
+    /// A drag that does nothing (up or down on the desktop).
+    Done,
 }
 
 /// The big label in the middle while a gesture runs.

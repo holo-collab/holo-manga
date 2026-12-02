@@ -20,6 +20,8 @@ mod pickers;
 #[cfg(any(target_os = "linux", windows))]
 mod rtx_files;
 mod player;
+#[cfg(any(target_os = "linux", windows))]
+mod video;
 mod prompt;
 mod script;
 mod settings_panel;
@@ -383,9 +385,19 @@ struct App {
     /// For answers from threads the window starts (file choosers).
     send: host::Sender,
     clipboard: Option<arboard::Clipboard>,
-    /// A video playing, in the app's own player or mpv or VLC.
-    playing: Option<player::Playing>,
-    /// mpv's engine that came with the app (Windows), for the app's own player.
+    /// The video playing in the window, and the hold that keeps its relay up.
+    #[cfg(any(target_os = "linux", windows))]
+    video: Option<(holo_rtx_player::engine::Engine, Option<host::Hold>)>,
+    /// The subtitle version last handed to the video.
+    video_subs: u64,
+    /// The window went full screen for the player, and goes back when it closes.
+    player_fullscreen: bool,
+    /// The pointer is hidden over the playing video.
+    cursor_hidden: bool,
+    /// Windows: a hidden window OpenGL sets up on, for the video engine.
+    #[cfg(windows)]
+    gl_host: Option<Arc<Window>>,
+    /// mpv's engine that came with the app (Windows), for the video.
     mpv_lib: Option<PathBuf>,
     /// NVIDIA's RTX video files are being downloaded.
     rtx_getting: bool,
@@ -428,54 +440,137 @@ impl App {
             }
             _ if self.settings.is_none() => {
                 if let Some(k) = input::reader_key_for(key)
-                    && self.state.reader_key(k, now_ms() as i64, &self.db)
+                    && (self.state.player_key(k, now_ms()) || self.state.reader_key(k, now_ms() as i64, &self.db))
                 {
                     self.dirty = true;
+                } else if self.state.screen == manga_core::ui::Screen::Player
+                    && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("f"))
+                    && let Some(g) = self.gfx.as_ref()
+                {
+                    // F, as in most video players: full screen on and off.
+                    let full = g.window.fullscreen().is_some();
+                    g.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
+                    self.player_fullscreen = false;
                 }
             }
             _ => {}
         }
     }
 
-    /// mpv options for the player settings: upscaler, smooth motion, skip and subtitles.
-    /// `outside`: for mpv outside the app, which does RTX through Windows' video processor.
-    fn look(st: &manga_core::ui::AppState, outside: bool) -> Vec<String> {
-        let s = &st.settings;
+    /// Plays a video in the window, replacing any playing. `hold` keeps its relay up.
+    #[cfg(any(target_os = "linux", windows))]
+    fn play(&mut self, url: String, title: String, resume_ms: i64, hold: Option<host::Hold>) {
+        use holo_rtx_player::engine::{Engine, GlHost, Options};
+        self.stop_video();
+        let Some(g) = self.gfx.as_ref() else { return };
+        let (w, h) = g.size();
+        let refresh = g.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f64 / 1000.0);
+        #[cfg(windows)]
+        let host = {
+            use winit::raw_window_handle::HasWindowHandle;
+            let Some(window) = self.gl_host.as_ref().and_then(|w| w.window_handle().ok()).map(|h| h.as_raw()) else {
+                self.state.on_playback_error("The video can't start: no window to set OpenGL up with");
+                return;
+            };
+            GlHost { window }
+        };
+        #[cfg(not(windows))]
+        let host = GlHost {};
+        let rtx = self.rtx_libs();
+        let s = &self.state.settings;
+        let frames = if rtx.is_some() && s.player_smooth >= 2 { s.player_smooth } else { 0 };
         let dir = data_dir().join("shaders");
         if s.player_upscaler != "off" && !s.player_upscaler.is_empty() && let Err(e) = player::write_shaders(&dir) {
             log::warn!("couldn't write the player's shaders: {e}");
-            return Vec::new();
         }
-        let mut a = player::look_args(&s.player_upscaler, s.player_smooth, &dir);
-        if outside {
-            a.extend(player::rtx_args(st.rtx_video && s.player_upscaler == "rtx", st.rtx_hdr && s.player_rtx_hdr));
+        let look = player::look_args(&s.player_upscaler, s.player_smooth, &dir, frames > 0, refresh, s.player_subs_on);
+        let (set, lists) = holo_rtx_player::engine::mpv_options(&look);
+        let send = self.send.clone();
+        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host };
+        let engine = Engine::start(opts, move |n| send(Msg::Video(n)));
+        self.video = Some((engine, hold));
+        self.video_subs = 0;
+        self.state.on_player_levels(1.0, 1.0);
+        // Like the phone: the video fills the screen while it plays.
+        if let Some(g) = self.gfx.as_ref()
+            && g.window.fullscreen().is_none()
+        {
+            g.window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+            self.player_fullscreen = true;
         }
-        match player::control_args(s.player_skip_s, s.player_subs_on, &data_dir().join("mpv")) {
-            Ok(c) => a.extend(c),
-            Err(e) => log::warn!("couldn't write the player's keys: {e}"),
-        }
-        a
     }
 
-    /// The app's own player, unless mpv or VLC is chosen or mpv's engine isn't here.
-    /// Returns the program, NVIDIA's libraries when RTX plays, and where it writes errors.
+    /// The mouse moved to (x, y) in window pixels: drags follow it, and over a video it
+    /// brings the controls back. Test scripts move it the same way.
+    fn pointer_moved(&mut self, x: f32, y: f32) {
+        self.cursor = (x, y);
+        if !self.pressed && self.state.player_pointer_moved(now_ms()) {
+            self.dirty = true;
+        }
+        if self.pressed {
+            self.vel.add(now_ms(), x, y);
+            self.touch(Touch::Move(x, y));
+        }
+    }
+
+    /// Stops the video, if one plays; mpv shuts down on its own thread.
     #[cfg(any(target_os = "linux", windows))]
-    fn own_player(&mut self) -> Option<(PathBuf, Option<PathBuf>, PathBuf)> {
-        if self.state.settings.player_external {
-            return None;
+    fn stop_video(&mut self) {
+        if let Some(v) = self.video.take() {
+            std::thread::spawn(move || drop(v));
         }
-        // The engine that came with the app is checked by name, not loaded into the app.
-        if !self.mpv_lib.as_ref().is_some_and(|p| p.is_file()) && !holo_rtx_player::mpv::available(None) {
-            log::info!("mpv's engine (libmpv) isn't here, so videos open in mpv or VLC");
-            return None;
+        if let Some(g) = self.gfx.as_mut() {
+            g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
         }
-        let exe = std::env::current_exe().ok()?;
-        Some((exe, self.rtx_libs(), data_dir().join("player.log")))
     }
 
-    #[cfg(not(any(target_os = "linux", windows)))]
-    fn own_player(&mut self) -> Option<(PathBuf, Option<PathBuf>, PathBuf)> {
-        None
+    #[cfg(any(target_os = "linux", windows))]
+    fn video_ctl(&self, c: holo_rtx_player::engine::Ctl) {
+        if let Some((v, _)) = &self.video {
+            v.send(c);
+        }
+    }
+
+    /// Puts the video's newest picture where the player screen draws it.
+    #[cfg(any(target_os = "linux", windows))]
+    fn show_frame(&mut self) {
+        let (Some((v, _)), Some(g)) = (self.video.as_ref(), self.gfx.as_mut()) else { return };
+        if let Some(f) = v.take_frame() {
+            g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+            v.give_back(f.rgba);
+            self.dirty = true;
+        }
+    }
+
+    /// Hands the player's chosen subtitles to the video when they change.
+    #[cfg(any(target_os = "linux", windows))]
+    fn sync_subtitles(&mut self) {
+        use holo_rtx_player::engine::Ctl;
+        let Some(p) = self.state.player.as_ref() else { return };
+        if self.video.is_none() || p.sub_gen == self.video_subs {
+            return;
+        }
+        self.video_subs = p.sub_gen;
+        let c = match p.sub_text.as_deref() {
+            Some(text) => match video::subtitle_file(&data_dir().join("subtitles"), text, p.sub_gen) {
+                Ok(f) => Ctl::Subtitle(Some(f)),
+                Err(e) => {
+                    log::warn!("couldn't write the subtitles: {e}");
+                    return;
+                }
+            },
+            None => Ctl::Subtitle(None),
+        };
+        self.video_ctl(c);
+    }
+
+    /// The window goes back to its size when the player closes, if the player made it full.
+    fn leave_player_fullscreen(&mut self) {
+        if std::mem::take(&mut self.player_fullscreen)
+            && let Some(g) = self.gfx.as_ref()
+        {
+            g.window.set_fullscreen(None);
+        }
     }
 
     /// NVIDIA's libraries for the player when RTX is chosen and they're here; fetches them
@@ -576,16 +671,23 @@ impl App {
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
+                #[cfg(any(target_os = "linux", windows))]
                 AppCmd::StopPlayer => {
-                    if let Some(p) = self.playing.take() {
-                        p.stop();
-                    }
+                    self.stop_video();
+                    self.leave_player_fullscreen();
                 }
-                AppCmd::PausePlayer => self.playing.iter().for_each(|p| p.pause(true)),
-                AppCmd::ResumePlayer => self.playing.iter().for_each(|p| p.pause(false)),
-                AppCmd::SeekPlayer { ms } => self.playing.iter().for_each(|p| p.seek(ms)),
-                AppCmd::SetPlayerSpeed { speed } => self.playing.iter().for_each(|p| p.speed(speed)),
-                AppCmd::FetchSubtitle { url, .. } => self.playing.iter().for_each(|p| p.subtitle(&url)),
+                #[cfg(any(target_os = "linux", windows))]
+                AppCmd::PausePlayer => self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true)),
+                #[cfg(any(target_os = "linux", windows))]
+                AppCmd::ResumePlayer => self.video_ctl(holo_rtx_player::engine::Ctl::Pause(false)),
+                #[cfg(any(target_os = "linux", windows))]
+                AppCmd::SeekPlayer { ms } => self.video_ctl(holo_rtx_player::engine::Ctl::Seek(ms)),
+                #[cfg(any(target_os = "linux", windows))]
+                AppCmd::SetPlayerSpeed { speed } => self.video_ctl(holo_rtx_player::engine::Ctl::Speed(speed)),
+                #[cfg(any(target_os = "linux", windows))]
+                AppCmd::SetVolume { frac } => self.video_ctl(holo_rtx_player::engine::Ctl::Volume(frac)),
+                #[cfg(any(target_os = "linux", windows))]
+                AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
                 AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
                 AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
@@ -766,34 +868,21 @@ impl App {
             },
             Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
-            Msg::PlayAt { url, title, resume_ms, hold } => {
-                let smooth = st.settings.player_smooth;
-                let own = self.own_player();
-                let mut look = App::look(&self.state, own.is_none());
-                let mut errors = None;
-                let found = match own {
-                    Some((program, rtx, log)) => {
-                        look = player::own_player_args(&look, rtx.as_deref(), smooth, self.mpv_lib.as_deref());
-                        errors = Some(log);
-                        Some((player::Kind::Mpv, program))
-                    }
-                    None => player::find(),
-                };
-                let st = &mut self.state;
-                match found {
-                    None => st.on_playback_error("To play videos, install mpv (mpv.io) or VLC (videolan.org), then try again."),
-                    Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, &look, errors, hold, self.send.clone()) {
-                        Ok(p) => self.playing = Some(p),
-                        Err(e) => st.on_playback_error(&e),
-                    },
-                }
-            }
+            #[cfg(any(target_os = "linux", windows))]
+            Msg::PlayAt { url, title, resume_ms, hold } => self.play(url, title, resume_ms, hold),
+            #[cfg(not(any(target_os = "linux", windows)))]
+            Msg::PlayAt { .. } => st.on_playback_error("Videos don't play on this computer yet"),
             Msg::PlayFailed(e) => st.on_playback_error(&e),
-            Msg::Playback { playing, pos_ms, dur_ms } => st.on_playback_state(playing, false, pos_ms, dur_ms, 0, 0, db),
-            Msg::PlayerClosed => {
-                self.playing = None;
-                if st.player.is_some() {
-                    st.close_player(db);
+            Msg::Subtitle { url, text, err } => st.on_subtitle_loaded(&url, &text, &err),
+            #[cfg(any(target_os = "linux", windows))]
+            Msg::Video(n) => {
+                use holo_rtx_player::engine::Note;
+                match n {
+                    Note::State { playing, buffering, pos_ms, dur_ms, w, h } => st.on_playback_state(playing, buffering, pos_ms, dur_ms, w as i32, h as i32, db),
+                    Note::Frame => self.show_frame(),
+                    Note::Ended => st.on_playback_completed(db),
+                    Note::Failed(e) => st.on_playback_error(&e),
+                    Note::Said(t) => log::info!("video: {t}"),
                 }
             }
         }
@@ -856,7 +945,7 @@ impl App {
                     self.touch(Touch::Down(x * d, y * d));
                     self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 });
                 }
-                Step::Move(x, y) => self.cursor = (x * d, y * d),
+                Step::Move(x, y) => self.pointer_moved(x * d, y * d),
                 Step::Scroll(turns) => {
                     let (x, y) = self.cursor;
                     for t in self.wheel.scroll(x, y, 0.0, turns * 60.0 * d, now) {
@@ -961,6 +1050,12 @@ impl ApplicationHandler<Msg> for App {
         match Gfx::new(el) {
             Ok(g) => {
                 self.gfx = Some(g);
+                // The video engine sets OpenGL up on a window of its own, never shown.
+                #[cfg(windows)]
+                {
+                    let attrs = Window::default_attributes().with_visible(false).with_title("Holo video");
+                    self.gl_host = el.create_window(attrs).ok().map(Arc::new);
+                }
                 self.set_density();
                 self.state.queue_reader_preloads();
                 self.dirty = true;
@@ -979,6 +1074,8 @@ impl ApplicationHandler<Msg> for App {
                 if let Some(g) = self.gfx.as_mut() {
                     g.resize((s.width.max(1), s.height.max(1)));
                 }
+                #[cfg(any(target_os = "linux", windows))]
+                self.video_ctl(holo_rtx_player::engine::Ctl::Size(s.width.max(2), s.height.max(2)));
                 self.dirty = true;
             }
             WindowEvent::ScaleFactorChanged { .. } => {
@@ -986,13 +1083,7 @@ impl ApplicationHandler<Msg> for App {
                 self.dirty = true;
             }
             WindowEvent::RedrawRequested => self.draw(),
-            WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = (position.x as f32, position.y as f32);
-                if self.pressed {
-                    self.vel.add(now_ms(), self.cursor.0, self.cursor.1);
-                    self.touch(Touch::Move(self.cursor.0, self.cursor.1));
-                }
-            }
+            WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position.x as f32, position.y as f32),
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let (x, y) = self.cursor;
@@ -1038,6 +1129,14 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = true;
                     return;
                 }
+                // Over the video the wheel is the volume.
+                if self.state.screen == manga_core::ui::Screen::Player {
+                    let k = if dy > 0.0 { manga_core::ui::ReaderKey::Up } else { manga_core::ui::ReaderKey::Down };
+                    if dy != 0.0 && self.state.player_key(k, now_ms()) {
+                        self.dirty = true;
+                    }
+                    return;
+                }
                 let (x, y) = self.cursor;
                 for t in self.wheel.scroll(x, y, dx, dy, now_ms()) {
                     self.touch(t);
@@ -1079,6 +1178,22 @@ impl ApplicationHandler<Msg> for App {
             self.state.step_scroll();
             self.dirty = true;
         }
+        let player_ticking = self.state.player_wants_tick();
+        if player_ticking {
+            let shown = self.state.player_osd_visible();
+            self.state.player_tick(now);
+            self.dirty |= shown != self.state.player_osd_visible() || self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
+        }
+        #[cfg(any(target_os = "linux", windows))]
+        self.sync_subtitles();
+        // The pointer hides with the player's controls, as nothing on the picture needs it.
+        let hide = self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible();
+        if hide != self.cursor_hidden
+            && let Some(g) = self.gfx.as_ref()
+        {
+            g.window.set_cursor_visible(!hide);
+            self.cursor_hidden = hide;
+        }
         self.flush();
         if self.quit {
             return el.exit();
@@ -1089,7 +1204,7 @@ impl ApplicationHandler<Msg> for App {
         {
             g.window.request_redraw();
         }
-        let waiting_on_time = animating || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
+        let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
         el.set_control_flow(if waiting_on_time { ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)) } else { ControlFlow::Wait });
     }
 }
@@ -1120,16 +1235,6 @@ impl log::Log for Logger {
 }
 
 fn main() {
-    // The app starts itself as its video player, with mpv's command line.
-    #[cfg(any(target_os = "linux", windows))]
-    if std::env::args().nth(1).as_deref() == Some("--holo-player") {
-        let args: Vec<String> = std::env::args().skip(2).collect();
-        if let Err(e) = holo_rtx_player::play::play(&args) {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
-        return;
-    }
     // Two memory pools, not one per busy thread: the picture threads otherwise each keep
     // what they freed, and the app holds far more memory than it uses.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -1264,7 +1369,13 @@ fn main() {
         shot: None,
         send: window_send,
         clipboard: None,
-        playing: None,
+        #[cfg(any(target_os = "linux", windows))]
+        video: None,
+        video_subs: 0,
+        player_fullscreen: false,
+        cursor_hidden: false,
+        #[cfg(windows)]
+        gl_host: None,
         mpv_lib: mpv_library(parts.as_deref()),
         rtx_getting: false,
         settings: None,

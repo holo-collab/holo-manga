@@ -584,6 +584,8 @@ pub fn max_texture_size(gl: &Gl) -> u32 {
 /// One stacked piece of a manga page, with smaller copies for drawing it shrunk.
 pub struct PageTile {
     bind: wgpu::BindGroup,
+    /// Kept for frames, which are written again and again.
+    tex: Option<wgpu::Texture>,
 }
 
 /// Uploads `rows` rows of tightly packed RGBA, `w` wide, and makes its smaller copies.
@@ -646,7 +648,43 @@ pub fn page_tile(gl: &Gl, w: u32, rows: u32, rgba: &[u8]) -> PageTile {
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&gl.trilinear) },
         ],
     });
-    PageTile { bind }
+    PageTile { bind, tex: None }
+}
+
+/// A `w` x `h` picture for video frames: no smaller copies, written whole each time by
+/// `write_frame`.
+pub fn frame_tile(gl: &Gl, w: u32, h: u32) -> PageTile {
+    let tex = gl.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("video frame"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &gl.page_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
+        ],
+    });
+    PageTile { bind, tex: Some(tex) }
+}
+
+/// Replaces a frame tile's picture with tightly packed RGBA of its size.
+pub fn write_frame(gl: &Gl, t: &PageTile, w: u32, h: u32, rgba: &[u8]) {
+    let Some(tex) = &t.tex else { return };
+    gl.queue.write_texture(
+        tex.as_image_copy(),
+        rgba,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
 }
 
 /// Letting go of the tile frees it once the chip has finished drawing it.

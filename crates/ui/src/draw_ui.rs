@@ -29,6 +29,9 @@ const WHITE: u32 = 0xF5F5F5;
 const SUB: u32 = 0x9A9A9A;
 const DIM: u32 = 0x626262;
 
+/// The page pass's name for the desktop's current video picture.
+pub const VIDEO_FRAME: &str = "video";
+
 pub fn draw_app(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -48,7 +51,12 @@ pub fn draw_app(
         return;
     }
     if st.screen == Screen::Player && st.desktop {
-        draw_outside_player(gl, r, batch, st);
+        // The desktop's video comes as pictures in the page pass; the phone's controls go on top.
+        manga_platform::gpu::clear(gl, screen);
+        if let Some((vw, vh)) = page_pass.size(VIDEO_FRAME) {
+            page_pass.draw(gl, screen_u, VIDEO_FRAME, fit_picture(vw, vh, st.width, st.height), 1.0);
+        }
+        draw_player_overlay(gl, r, batch, st);
         r.draw_layer(gl, batch, screen, false);
         return;
     }
@@ -3058,7 +3066,7 @@ fn draw_settings_sub(
             ),
         ],
         SettingsSection::Player => {
-            let mut rows = vec![
+            vec![
             (
                 "Preferred quality",
                 "Starts at this quality when a server has it".into(),
@@ -3096,22 +3104,7 @@ fn draw_settings_sub(
                     n => format!("{n}x"),
                 }),
             ),
-            ];
-            if st.desktop {
-                rows.push((
-                    "Use mpv or VLC instead",
-                    "Open videos in mpv or VLC installed on this computer, not Holo's own player".into(),
-                    RowKind::Toggle(st.settings.player_external),
-                ));
-            }
-            if st.desktop && st.rtx_hdr && st.settings.player_external {
-                rows.push((
-                    "RTX HDR",
-                    "Turns ordinary video into HDR in mpv. Needs HDR switched on in Windows display settings".into(),
-                    RowKind::Toggle(st.settings.player_rtx_hdr),
-                ));
-            }
-            rows
+            ]
         }
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action("")),
@@ -3514,40 +3507,14 @@ pub fn video_rect(w: f32, h: f32, vw: i32, vh: i32) -> (f32, f32, f32, f32) {
 }
 
 /// On the desktop, videos play in mpv or VLC: the app's window says so and follows along.
-fn draw_outside_player(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    let d = st.density;
-    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000), 0.0);
-    let Some(p) = st.player.as_ref() else { return };
-    let w = (560.0 * d).min(st.width - 32.0 * d);
-    let x = (st.width - w) * 0.5;
-    let mut y = st.height * 0.32;
-    let line = |r: &mut Renderer, batch: &mut Batch, text: &str, y: f32, size: f32, col: u32, weight: Weight| {
-        r.text(gl, batch, text, x, y, size * d, w, Rgba::hex(col), weight);
-    };
-    line(r, batch, &p.manga.title, y, 22.0, WHITE, Weight::Regular);
-    y += 30.0 * d;
-    line(r, batch, &p.episode().name, y, 15.0, SUB, Weight::Regular);
-    y += 44.0 * d;
-    let (status, col) = match (&p.error, p.loading || !p.started) {
-        (Some(e), _) => (e.clone(), RED),
-        (None, true) => ("Getting the video…".to_string(), SUB),
-        (None, false) if p.duration_ms > 0 => (
-            format!("{} in your video player · {} of {}", if p.playing { "Playing" } else { "Paused" }, fmt_ms(p.position_ms), fmt_ms(p.duration_ms)),
-            HOLO,
-        ),
-        (None, false) => ("Playing in your video player".to_string(), HOLO),
-    };
-    line(r, batch, &status, y, 15.0, col, Weight::Bold);
-    y += 18.0 * d;
-    if p.duration_ms > 0 && p.error.is_none() {
-        draw_progress_bar(batch, x, y, w, 3.0 * d, p.position_ms as f32 / p.duration_ms as f32);
+/// Where the desktop's video picture goes: as large as fits, kept in shape, centred.
+pub fn fit_picture(w: u32, h: u32, area_w: f32, area_h: f32) -> Rect {
+    if w == 0 || h == 0 {
+        return Rect::new(0.0, 0.0, area_w, area_h);
     }
-    y += 40.0 * d;
-    let hint = if p.error.is_some() { "Esc to go back." } else { "Close the video window to come back here, or press Esc to stop it." };
-    line(r, batch, hint, y, 13.0, SUB, Weight::Regular);
-    if p.loading || (!p.started && p.error.is_none()) {
-        draw_spinner(batch, &mut st.spinner_drawn, st.width * 0.5, st.height * 0.22, 14.0 * d);
-    }
+    let s = (area_w / w as f32).min(area_h / h as f32);
+    let (dw, dh) = ((w as f32 * s).round(), (h as f32 * s).round());
+    Rect::new(((area_w - dw) / 2.0).floor(), ((area_h - dh) / 2.0).floor(), dw, dh)
 }
 
 fn fmt_ms(ms: i64) -> String {
@@ -3755,5 +3722,18 @@ mod desktop_tests {
         assert_eq!(bg(&st), 0x0C0C0C);
         st.desktop = true;
         assert_eq!(bg(&st), 0x000000);
+    }
+}
+
+#[cfg(test)]
+mod video_tests {
+    use super::*;
+
+    #[test]
+    fn the_video_picture_fills_what_it_can_and_keeps_its_shape() {
+        assert_eq!(fit_picture(1920, 1080, 1920.0, 1200.0), Rect::new(0.0, 60.0, 1920.0, 1080.0), "bars above and below");
+        assert_eq!(fit_picture(1440, 1080, 1920.0, 1080.0), Rect::new(240.0, 0.0, 1440.0, 1080.0), "bars at the sides");
+        assert_eq!(fit_picture(640, 360, 2560.0, 1440.0), Rect::new(0.0, 0.0, 2560.0, 1440.0), "small videos are enlarged");
+        assert_eq!(fit_picture(0, 0, 800.0, 600.0), Rect::new(0.0, 0.0, 800.0, 600.0));
     }
 }
