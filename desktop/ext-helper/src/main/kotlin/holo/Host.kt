@@ -47,10 +47,21 @@ object Host {
     /** A short message for the person (an extension's Toast). */
     @JvmStatic fun notice(text: String) = send(JSONObject().put("event", "notice").put("text", text))
 
-    private fun call(kind: String, body: JSONObject, answer: (JSONObject) -> Unit) {
+    private fun call(kind: String, body: JSONObject, answer: (JSONObject) -> Unit): Long {
         val id = nextCall.getAndIncrement()
         waiting[id] = answer
         send(body.put("call", kind).put("cid", id))
+        return id
+    }
+
+    /** Asks the app [kind] and waits for its answer, at most [limitMs]; a missing answer comes back as "err". */
+    @JvmStatic fun ask(kind: String, body: JSONObject, limitMs: Long): JSONObject {
+        val box = java.util.concurrent.ArrayBlockingQueue<JSONObject>(1)
+        val id = call(kind, body) { box.add(it) }
+        return box.poll(limitMs, java.util.concurrent.TimeUnit.MILLISECONDS) ?: run {
+            waiting.remove(id)
+            JSONObject().put("err", "the app didn't answer within ${limitMs / 1000} s")
+        }
     }
 
     /** The app's answer to one of [call]'s questions. */

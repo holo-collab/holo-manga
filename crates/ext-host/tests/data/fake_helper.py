@@ -18,7 +18,7 @@ for line in sys.stdin:
     elif op == "fail":
         send({"id": i, "err": "the site answered HTTP 500"})
     elif op == "ask_app":
-        send({"call": "page", "cid": 77, "url": m["url"]})
+        send({"call": m.get("kind", "page"), "cid": 77, **m.get("body", {"url": m.get("url")})})
         reply = json.loads(sys.stdin.readline())
         send({"event": "notice", "text": "asked"})
         send({"id": i, "ok": reply})

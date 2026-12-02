@@ -19,7 +19,7 @@ val sharedSources = tasks.register<Sync>("sharedSources") {
         include("eu/**", "tachiyomi/**", "mihon/**", "androidx/**")
         // The phone's stream relay and read-ahead are plain Java and OkHttp: the desktop player uses them too.
         include("dev/mangareader/app/StreamProxy.kt", "dev/mangareader/app/ReadAhead.kt", "dev/mangareader/app/ByteLru.kt")
-        exclude("eu/kanade/tachiyomi/network/NetworkHelper.kt")
+        exclude("eu/kanade/tachiyomi/network/NetworkHelper.kt", "eu/kanade/tachiyomi/network/JavaScriptEngine.kt")
     }
     into(layout.buildDirectory.dir("shared-src"))
 }
@@ -54,7 +54,8 @@ tasks.test {
 }
 
 // The helper and every library it needs, in one folder the desktop app starts it from.
-tasks.register<Copy>("dist") {
+// Kept in step exactly, so a dropped library leaves no stale copy behind.
+tasks.register<Sync>("dist") {
     dependsOn("jar")
     from(configurations.runtimeClasspath)
     from(tasks.named("jar"))
