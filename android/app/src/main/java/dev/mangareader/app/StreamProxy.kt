@@ -138,7 +138,7 @@ class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: F
     private fun freshPlaylist(upstream: String): CachedPlaylist? =
         playlists[upstream]?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 3_600_000 }
 
-    private fun looksLikePlaylist(u: String): Boolean = u.substringBefore('?').lowercase().endsWith(".m3u8")
+    private fun looksLikePlaylist(u: String): Boolean = isPlaylistAddress(u)
 
     @Synchronized
     private fun ensureServer(): Int {
@@ -292,6 +292,20 @@ class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: F
 
     companion object {
         private const val TAG = "HoloRelay"
+
+        /**
+         * Whether [u] points at a stream playlist: it ends in ".m3u8", or it is an extension's
+         * own local server (".../m3u8?url=...") carrying a playlist address inside.
+         */
+        fun isPlaylistAddress(u: String): Boolean {
+            val path = u.substringBefore('?').substringBefore('#').lowercase()
+            if (path.endsWith(".m3u8") || path.endsWith("/m3u8")) return true
+            return u.substringAfter('?', "").split('&').any { pair ->
+                val v = pair.substringAfter('=', "")
+                val inner = try { java.net.URLDecoder.decode(v, "UTF-8") } catch (_: Exception) { v }
+                inner.startsWith("http") && inner.substringBefore('?').lowercase().endsWith(".m3u8")
+            }
+        }
         private val URI_ATTR = Regex("URI=\"([^\"]+)\"")
         private val ATTR = Regex("([A-Z0-9-]+)=(\"[^\"]*\"|[^,]*)")
 

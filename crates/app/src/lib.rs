@@ -1711,6 +1711,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::ExitApp => {
                 env.call_method(obj, jni_str!("onExitApp"), jni_sig!("()V"), &[])?;
             }
+            // NVIDIA's video files are for the desktop; the phone never asks for them.
+            AppCmd::GetRtxFiles => {}
         }
         Ok(())
     });
