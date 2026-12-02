@@ -131,8 +131,8 @@ fn open_onnx(dir: &Path, s: Script) -> Result<Models> {
     use crate::model::onnx;
     let [reader, dict] = reader_files_for(s, true);
     Ok(Models {
-        sorter: onnx::open(&dir.join("sorter.onnx")).context("opening the balloon finder")?,
-        tracer: onnx::open(&dir.join("tracer.onnx")).context("opening the text outliner")?,
-        reader: Reader::open(onnx::open(&dir.join(reader))?, &dir.join(dict)).with_context(|| format!("opening the {s:?} reader"))?,
+        sorter: onnx::open_plain(&dir.join("sorter.onnx")).context("opening the balloon finder")?,
+        tracer: onnx::open_plain(&dir.join("tracer.onnx")).context("opening the text outliner")?,
+        reader: Reader::open(onnx::open_plain(&dir.join(reader))?, &dir.join(dict)).with_context(|| format!("opening the {s:?} reader"))?,
     })
 }
