@@ -102,6 +102,12 @@ pub(crate) fn plan(m: &Model, shapes: &[Vec<usize>], rgba: bool) -> Result<Plan,
             p.int[v] = h.int;
         }
     }
+    for (v, b) in m.big.iter().enumerate() {
+        if let Some((dims, int)) = b {
+            p.shape[v] = Some(dims.clone());
+            p.int[v] = *int;
+        }
+    }
     for (k, &v) in m.inputs.iter().enumerate() {
         p.shape[v] = Some(shapes[k].clone());
     }
@@ -197,7 +203,13 @@ impl Planner<'_> {
 
     /// The value on the card: its memory, or its stored numbers sent over.
     fn card(&mut self, v: usize) -> Result<R, String> {
-        let Some(h) = self.host[v].clone() else { return Ok(R::V(self.root[v])) };
+        let Some(h) = self.host[v].clone() else {
+            let r = self.root[v];
+            if self.m.big.get(r).is_some_and(|b| b.is_some()) {
+                return self.m.stored.lock().unwrap().get(&r).cloned().map(R::B).ok_or_else(|| "a weight wasn't sent to the card".into());
+            }
+            return Ok(R::V(r));
+        };
         if self.m.consts.get(v).is_some_and(|c| c.is_some()) {
             let mut stored = self.m.stored.lock().unwrap();
             let b = stored.entry(v).or_insert_with(|| self.m.upload(&h.data)).clone();

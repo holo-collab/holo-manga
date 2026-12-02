@@ -146,6 +146,8 @@ pub struct Model {
     steps: Vec<Step>,
     names: Vec<String>,
     consts: Vec<Option<Arc<Host>>>,
+    /// Big stored weights live only on the card (in `stored`): their shape and whole-number kind.
+    big: Vec<Option<(Vec<usize>, bool)>>,
     inputs: Vec<usize>,
     outputs: Vec<usize>,
     convs: HashMap<usize, ConvPrep>,
@@ -186,6 +188,7 @@ impl Model {
             steps: vec![],
             names: vec![],
             consts: vec![],
+            big: vec![],
             inputs: vec![],
             outputs: vec![],
             convs: HashMap::new(),
@@ -212,6 +215,7 @@ impl Model {
             None => {
                 self.names.push(name.to_string());
                 self.consts.push(None);
+                self.big.push(None);
                 self.names.len() - 1
             }
         }
@@ -298,6 +302,23 @@ impl Model {
             let v = self.value(name);
             self.outputs.push(v);
         }
+        // Only shape arithmetic needs numbers on the processor. Big weights go to the card
+        // now (or nowhere, when only a convolution reads them, already packed) and their
+        // processor copy is dropped.
+        let mut stored = self.stored.lock().unwrap();
+        for v in 0..self.consts.len() {
+            let Some(h) = self.consts[v].clone() else { continue };
+            if h.data.len() <= 4096 {
+                continue;
+            }
+            let conv_only = self.steps.iter().all(|s| !s.ins.contains(&Some(v)) || (s.node.op == "Conv" && s.ins.first() != Some(&Some(v))));
+            if !conv_only {
+                stored.insert(v, self.upload(&h.data));
+            }
+            self.big[v] = Some((h.dims.clone(), h.int));
+            self.consts[v] = None;
+        }
+        drop(stored);
         Ok(())
     }
 
