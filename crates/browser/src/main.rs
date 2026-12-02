@@ -4,6 +4,9 @@
 //! one line with the same "id", once the page is past the check, given up on, or closed.
 //! The program ends when its input closes.
 
+// A window program on Windows: no console window opens beside it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use manga_ext_host::window;
 use serde_json::Value;
 use std::io::{BufRead, Write};

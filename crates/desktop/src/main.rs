@@ -1,6 +1,9 @@
 //! Holo Manga on Windows and Linux: the phone app's screens in a window, answered by
 //! Mihon and Aniyomi extensions through `manga-ext-host`.
 
+// A window program on Windows: no console window opens beside it.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod browser;
 mod bundle;
 mod convert;
@@ -557,16 +560,26 @@ impl ApplicationHandler<Msg> for App {
     }
 }
 
-/// Prints the app's log to the terminal (`HOLO_LOG=debug` for more).
-struct Logger(log::LevelFilter);
+/// Prints the app's log to the terminal (`HOLO_LOG=debug` for more). On Windows, where a
+/// window program has no terminal, it goes to `log.txt` in the data folder instead.
+struct Logger {
+    level: log::LevelFilter,
+    file: Option<Mutex<std::fs::File>>,
+}
 
 impl log::Log for Logger {
     fn enabled(&self, m: &log::Metadata) -> bool {
-        m.level() <= self.0
+        m.level() <= self.level
     }
     fn log(&self, r: &log::Record) {
         if self.enabled(r.metadata()) {
-            eprintln!("{} {}: {}", r.level(), r.target(), r.args());
+            match &self.file {
+                Some(f) => {
+                    use std::io::Write;
+                    let _ = writeln!(f.lock().unwrap(), "{} {}: {}", r.level(), r.target(), r.args());
+                }
+                None => eprintln!("{} {}: {}", r.level(), r.target(), r.args()),
+            }
         }
     }
     fn flush(&self) {}
@@ -584,7 +597,14 @@ fn main() {
         Ok("trace") => log::LevelFilter::Trace,
         _ => log::LevelFilter::Info,
     };
-    let _ = log::set_logger(Box::leak(Box::new(Logger(level)))).map(|_| log::set_max_level(level));
+    let file = if cfg!(windows) {
+        let dir = data_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::File::create(dir.join("log.txt")).ok().map(Mutex::new)
+    } else {
+        None
+    };
+    let _ = log::set_logger(Box::leak(Box::new(Logger { level, file }))).map(|_| log::set_max_level(level));
 
     let data = data_dir();
     if let Err(e) = std::fs::create_dir_all(&data) {
@@ -621,7 +641,7 @@ fn main() {
         }),
         on_log: Arc::new(|l| {
             if l.starts_with("E/") || l.starts_with("W/") {
-                eprintln!("[extensions] {l}");
+                log::warn!(target: "extensions", "{l}");
             }
         })
     };

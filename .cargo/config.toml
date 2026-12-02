@@ -3,3 +3,7 @@ rustflags = ["-C", "link-arg=-Wl,-Bsymbolic"]
 
 [target.x86_64-linux-android]
 rustflags = ["-C", "link-arg=-Wl,-Bsymbolic"]
+
+# Windows: Microsoft's C runtime built in, so nothing extra has to be installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

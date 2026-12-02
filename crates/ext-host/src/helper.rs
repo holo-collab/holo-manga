@@ -101,11 +101,15 @@ fn secs(d: Duration) -> String {
 
 impl Helper {
     pub fn start(launch: &Launch, handlers: Handlers) -> Result<Helper, String> {
-        let mut child = Command::new(&launch.program)
-            .args(&launch.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+        let mut cmd = Command::new(&launch.program);
+        cmd.args(&launch.args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            // Java would otherwise open a console window of its own.
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("couldn't start the extension helper ({}): {e}", launch.program.display()))?;
         let input = Arc::new(Mutex::new(child.stdin.take().unwrap()));

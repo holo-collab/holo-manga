@@ -281,6 +281,7 @@ unsafe fn qnn_delegate(model: &Path) -> Result<Delegate> {
     let lib = QNN_LIB.get_or_init(|| {
         // The chip finds its half of the runtime through this path.
         std::env::set_var("ADSP_LIBRARY_PATH", format!("{dir};/vendor/dsp/cdsp;/vendor/lib/rfsa/adsp;/system/lib/rfsa/adsp;/dsp"));
+        #[cfg(unix)]
         for name in ["libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtp.so"] {
             let p = format!("{dir}/{name}");
             if Path::new(&p).is_file() {
@@ -324,6 +325,7 @@ unsafe fn qnn_delegate(model: &Path) -> Result<Delegate> {
 }
 
 /// Load now, and share the library's names with what loads after it.
+#[cfg(unix)]
 fn libc_flags() -> std::ffi::c_int {
     const RTLD_NOW: std::ffi::c_int = 2;
     const RTLD_GLOBAL: std::ffi::c_int = 0x100;
