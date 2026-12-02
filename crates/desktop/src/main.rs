@@ -484,9 +484,11 @@ impl App {
     fn flush(&mut self) {
         let cmds: Vec<AppCmd> = self.state.cmds.drain(..).collect();
         for cmd in cmds {
+            let Some(cmd) = self.host.handle_local(cmd, &self.state.settings.local_dir) else { continue };
             let Some(cmd) = self.host.handle(cmd) else { continue };
             if let AppCmd::SharpenChapter { chapter_id, downloaded_path, realesrgan } = cmd {
-                self.sharpen.add(sharpen::Job::Chapter { chapter_id, dir: downloaded_path, realesrgan }, false);
+                let model = sharpen_model(&self.state, realesrgan);
+                self.sharpen.add(sharpen::Job::Chapter { chapter_id, dir: downloaded_path, model }, false);
                 continue;
             }
             if self.translator.handle(&cmd, &self.state) {

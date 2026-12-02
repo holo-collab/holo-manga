@@ -577,6 +577,36 @@ impl Host {
         self.shared.idle_changed.notify_all();
     }
 
+    /// Takes on a request about the local folder source (`root`), read here as the phone app
+    /// reads it; gives back every other request.
+    pub fn handle_local(&self, cmd: AppCmd, root: &str) -> Option<AppCmd> {
+        use manga_core::{local, model::LOCAL_SOURCE_ID};
+        let s = self.shared.clone();
+        match cmd {
+            AppCmd::FetchSourceFeed { source_id: LOCAL_SOURCE_ID, query, page, .. } => {
+                let (root, q) = (PathBuf::from(root), query.trim().to_lowercase());
+                self.lists.run(move || {
+                    let mut items = local::scan_local_manga(&root);
+                    items.retain(|m| q.is_empty() || m.title.to_lowercase().contains(&q));
+                    s.send(Msg::Feed { source_id: LOCAL_SOURCE_ID, page, items, more: false, err: None });
+                })
+            }
+            // The folder's name is all there is to know; the phone asks nothing more either.
+            AppCmd::FetchMangaDetails { source_id: LOCAL_SOURCE_ID, .. } => {}
+            AppCmd::FetchChapters { source_id: LOCAL_SOURCE_ID, manga_url, .. } => self.lists.run(move || {
+                let chapters = local::scan_local_chapters(Path::new(&manga_url));
+                s.send(Msg::Chapters { source_id: LOCAL_SOURCE_ID, url: manga_url, chapters, err: None });
+            }),
+            AppCmd::FetchPageList { source_id: LOCAL_SOURCE_ID, chapter_url } => self.lists.run(move || {
+                let pages = local::list_local_pages(Path::new(&chapter_url));
+                let err = pages.is_empty().then(|| "No pages in this folder".to_string());
+                s.send(Msg::PageList { source_id: LOCAL_SOURCE_ID, url: chapter_url, pages, err });
+            }),
+            other => return Some(other),
+        }
+        None
+    }
+
     /// Takes on an app request about extensions; gives back the ones that are the window's.
     pub fn handle(&self, cmd: AppCmd) -> Option<AppCmd> {
         let s = self.shared.clone();
@@ -790,6 +820,38 @@ mod tests {
                 m => return m,
             }
         }
+    }
+
+    /// The local folder is read by the app itself, as on the phone: the extension helper
+    /// knows nothing of it.
+    #[test]
+    fn the_local_folder_lists_its_manga_chapters_and_pages() {
+        let d = data("local");
+        let root = d.join("manga");
+        let ch = root.join("Some Manga").join("Chapter 1");
+        std::fs::create_dir_all(&ch).unwrap();
+        for i in 1..=3 {
+            image::RgbaImage::new(4, 6).save(ch.join(format!("0{i}.png"))).unwrap();
+        }
+        let (host, rx) = fake(&d);
+        let local = manga_core::model::LOCAL_SOURCE_ID;
+        let root_s = root.display().to_string();
+        let cmd = AppCmd::FetchSourceFeed { source_id: local, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() };
+        assert!(host.handle_local(cmd, &root_s).is_none());
+        let Msg::Feed { source_id, items, more, err, .. } = next_not_sources(&rx) else { panic!("no list") };
+        assert_eq!((source_id, items.len(), more, err), (local, 1, false, None));
+        assert_eq!(items[0].title, "Some Manga");
+        let cmd = AppCmd::FetchChapters { source_id: local, manga_url: items[0].url.clone(), background: false };
+        assert!(host.handle_local(cmd, &root_s).is_none());
+        let Msg::Chapters { chapters, err, .. } = next_not_sources(&rx) else { panic!("no chapters") };
+        assert_eq!((chapters.len(), err), (1, None));
+        let cmd = AppCmd::FetchPageList { source_id: local, chapter_url: chapters[0].url.clone() };
+        assert!(host.handle_local(cmd, &root_s).is_none());
+        let Msg::PageList { pages, err, .. } = next_not_sources(&rx) else { panic!("no pages") };
+        assert_eq!((pages.len(), err), (3, None));
+        let other = AppCmd::FetchChapters { source_id: 9, manga_url: "/t/1".into(), background: false };
+        assert!(host.handle_local(other, &root_s).is_some(), "other sources go on to the helper");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn feed(host: &Host) {

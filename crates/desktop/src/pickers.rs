@@ -2,6 +2,7 @@
 //! local manga folder. Each runs on its own thread so the app keeps drawing meanwhile; the
 //! choice comes back as a message.
 
+use std::path::PathBuf;
 use crate::host::{Msg, Sender};
 
 /// The name a new backup is offered under, like the phone's: holo_manga_2026-12-02_19-30.tachibk
@@ -29,7 +30,12 @@ pub fn open_backup(send: Sender, private: bool) {
     });
 }
 
+/// HOLO_PICK_FOLDER answers without a dialog, for test scripts on unattended machines.
 pub fn choose_folder(send: Sender) {
+    if let Some(path) = std::env::var_os("HOLO_PICK_FOLDER") {
+        send(Msg::FolderPicked(PathBuf::from(path).display().to_string()));
+        return;
+    }
     std::thread::spawn(move || {
         if let Some(path) = rfd::FileDialog::new().set_title("Your local manga folder").pick_folder() {
             send(Msg::FolderPicked(path.display().to_string()));
