@@ -155,6 +155,8 @@ private fun load(m: JSONObject): JSONArray {
                 put("lang", l.manga?.lang ?: l.anime!!.lang)
                 put("anime", l.anime != null)
                 put("settings", l.manga is ConfigurableSource || l.anime is ConfigurableAnimeSource)
+                put("latest", (l.manga as? CatalogueSource)?.supportsLatest ?: (l.anime as? AnimeCatalogueSource)?.supportsLatest ?: false)
+                put("site", (l.manga as? HttpSource)?.baseUrl ?: (l.anime as? AnimeHttpSource)?.baseUrl ?: "")
             })
         }
     }

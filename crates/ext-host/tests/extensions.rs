@@ -66,3 +66,16 @@ fn mangadex_installs_and_reads_a_page_on_desktop() {
     assert_eq!(loaded[0].1.as_ref().unwrap().len(), sources.len());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_source_carries_its_latest_list_and_website_and_older_answers_still_read() {
+    let s: manga_ext_host::extensions::Source = serde_json::from_value(json!({
+        "id": 7, "name": "X", "lang": "en", "anime": false, "settings": false,
+        "latest": true, "site": "https://x.example"})).unwrap();
+    assert!(s.latest);
+    assert_eq!(s.site, "https://x.example");
+    let old: manga_ext_host::extensions::Source = serde_json::from_value(json!({
+        "id": 7, "name": "X", "lang": "en", "anime": false, "settings": false})).unwrap();
+    assert!(!old.latest);
+    assert_eq!(old.site, "");
+}

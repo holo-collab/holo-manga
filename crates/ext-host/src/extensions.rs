@@ -20,6 +20,12 @@ pub struct Source {
     pub anime: bool,
     /// Whether it has a settings screen.
     pub settings: bool,
+    /// Whether it has a "latest updates" list.
+    #[serde(default)]
+    pub latest: bool,
+    /// Its website, empty when it doesn't say.
+    #[serde(default)]
+    pub site: String,
 }
 
 /// Browsing a source: its popular list, the latest updates, or a search.
