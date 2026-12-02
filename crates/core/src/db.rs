@@ -965,7 +965,7 @@ impl MangaDb {
                             // "1" is the old on/off switch.
                             s.player_smooth = match row.1.as_str() {
                                 "1" | "2" => 2,
-                                "3" => 3,
+                                n @ ("3" | "4" | "5") => n.parse().unwrap_or(2),
                                 _ => 0,
                             }
                         }

@@ -4855,7 +4855,7 @@ impl AppState {
                             5 => {
                                 self.settings.player_smooth = match self.settings.player_smooth {
                                     0 => 2,
-                                    2 => 3,
+                                    n @ 2..=4 => n + 1,
                                     _ => 0,
                                 }
                             }

@@ -3010,7 +3010,7 @@ fn draw_settings_sub(
             ),
             (
                 "Smooth motion",
-                "2x: 24 frames a second become 48".into(),
+                "24 frames a second become 48 at 2x, 120 at 5x".into(),
                 RowKind::Value(match st.settings.player_smooth {
                     0 => "Off".into(),
                     n => format!("{n}x"),

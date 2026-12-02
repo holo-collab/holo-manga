@@ -432,7 +432,7 @@ pub struct AppSettings {
     /// from [`PLAYER_UPSCALERS`].
     pub player_upscaler: String,
     /// Draw frames in between the video's own so motion looks smoother:
-    /// 0 is off, 2 or 3 shows that many pictures for each video frame.
+    /// 0 is off, 2 to 5 shows that many pictures for each video frame.
     pub player_smooth: u32,
     /// Translation: the language to translate into ("English" or "Indonesian").
     pub translate_language: String,

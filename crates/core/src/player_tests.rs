@@ -515,7 +515,7 @@ fn player_settings_rows_change_settings() {
         assert_eq!(db.load_settings().player_upscaler, want);
     }
     assert_eq!(st.settings.player_smooth, 0, "smooth motion starts off");
-    for want in [2, 3, 0] {
+    for want in [2, 3, 4, 5, 0] {
         tap_row(&mut st, 5);
         assert_eq!(db.load_settings().player_smooth, want);
     }
