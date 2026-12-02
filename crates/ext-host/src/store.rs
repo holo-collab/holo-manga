@@ -33,9 +33,10 @@ impl Store {
         self.dir.join(format!("{}.apk", safe(pkg)))
     }
 
-    /// Where the converted code for this version of an extension goes.
-    pub fn jar_for(&self, info: &ExtInfo) -> PathBuf {
-        self.dir.join(format!("{}-{}.jar", safe(&info.pkg), safe(&info.version)))
+    /// Where the code converted from this version of an extension by this version of
+    /// the helper's converter goes. A converter fix means a fresh conversion.
+    pub fn jar_for(&self, info: &ExtInfo, converter: u32) -> PathBuf {
+        self.dir.join(format!("{}-{}-c{converter}.jar", safe(&info.pkg), safe(&info.version)))
     }
 
     /// Downloads the extension at [url], checks it is [pkg], and installs it.
@@ -66,20 +67,21 @@ impl Store {
             return Err(format!("the download is {}, not {pkg}", info.pkg));
         }
         std::fs::rename(path, self.apk_path(pkg)).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
-        self.remove_other_code(&info);
         Ok(info)
     }
 
-    /// Removes converted code left from other versions of [info]'s extension.
-    fn remove_other_code(&self, info: &ExtInfo) {
-        let keep = self.jar_for(info);
-        let prefix = format!("{}-", safe(&info.pkg));
+    /// Removes converted code of [info]'s extension other than the current one: from
+    /// other versions of it, or from an older converter.
+    pub fn remove_other_code(&self, info: &ExtInfo, converter: u32) {
+        self.remove_code(&info.pkg, Some(self.jar_for(info, converter)));
+    }
+
+    /// Package names can't contain '-', so "<pkg>-*.jar" belongs to that package alone.
+    fn remove_code(&self, pkg: &str, keep: Option<PathBuf>) {
+        let prefix = format!("{}-", safe(pkg));
         for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            let rest = name.strip_prefix(&prefix);
-            // "<pkg>-<version>.jar" only: another package may start with the same name.
-            let other_version = rest.is_some_and(|r| r.ends_with(".jar") && !r.contains('-') && r.starts_with(|c: char| c.is_ascii_digit()));
-            if other_version && e.path() != keep {
+            if name.starts_with(&prefix) && name.ends_with(".jar") && Some(e.path()) != keep {
                 let _ = std::fs::remove_file(e.path());
             }
         }
@@ -101,9 +103,8 @@ impl Store {
 
     /// Uninstalls [pkg] and its converted code.
     pub fn remove(&self, pkg: &str) -> Result<(), String> {
-        if let Some((info, apk)) = self.installed().into_iter().find(|(i, _)| i.pkg == pkg) {
-            let _ = std::fs::remove_file(self.jar_for(&info));
-            self.remove_other_code(&info);
+        self.remove_code(pkg, None);
+        if let Some((_, apk)) = self.installed().into_iter().find(|(i, _)| i.pkg == pkg) {
             std::fs::remove_file(apk).map_err(|e| e.to_string())?;
         }
         Ok(())

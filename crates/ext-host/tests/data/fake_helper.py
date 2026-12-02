@@ -6,7 +6,7 @@ def send(o):
     sys.stdout.flush()
 
 if "--never-ready" not in sys.argv:
-    send({"event": "ready"})
+    send({"event": "ready", "converter": 5})
 print("I/fake: started", file=sys.stderr, flush=True)
 for line in sys.stdin:
     m = json.loads(line)

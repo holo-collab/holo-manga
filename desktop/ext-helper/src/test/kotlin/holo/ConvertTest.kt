@@ -85,7 +85,7 @@ class ConvertTest {
         w.visitEnd()
         val skipped = SkippedConstructors()
         skipped.added.add(Skipped("d3", "(I)V", "java/util/ArrayList"))
-        val fixed = finish(w.toByteArray(), skipped)
+        val fixed = finish(w.toByteArray(), skipped) { false }
 
         var version = 0
         ClassReader(fixed).accept(object : org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
@@ -98,5 +98,57 @@ class ConvertTest {
         }
         val made = loader.define().getConstructor(Int::class.javaPrimitiveType).newInstance(16)
         assertTrue(made is java.util.ArrayList<*>)
+    }
+
+    /** A class whose one method makes [call] as a plain (class) method call. */
+    private fun calling(opcode: Int, owner: String): ByteArray {
+        val w = ClassWriter(0)
+        w.visit(Opcodes.V1_8, Opcodes.ACC_PUBLIC, "k", null, "java/lang/Object", null)
+        val m = w.visitMethod(Opcodes.ACC_PUBLIC or Opcodes.ACC_STATIC, "go", "(Ljava/lang/Object;)V", null, null)
+        m.visitCode()
+        m.visitVarInsn(Opcodes.ALOAD, 0)
+        if (opcode == Opcodes.INVOKESTATIC) {
+            m.visitInsn(Opcodes.ACONST_NULL)
+            m.visitInsn(Opcodes.ICONST_1)
+            m.visitInsn(Opcodes.ACONST_NULL)
+            m.visitMethodInsn(opcode, owner, "cancel\$default", "(L$owner;Ljava/util/concurrent/CancellationException;ILjava/lang/Object;)V", false)
+        } else {
+            m.visitMethodInsn(opcode, owner, "helper", "()V", false)
+        }
+        m.visitInsn(Opcodes.RETURN)
+        m.visitMaxs(4, 1)
+        m.visitEnd()
+        w.visitEnd()
+        return w.toByteArray()
+    }
+
+    /** Whether each method call in [bytes] is marked as a call on an interface. */
+    private fun interfaceFlags(bytes: ByteArray): List<Boolean> {
+        val flags = mutableListOf<Boolean>()
+        ClassReader(bytes).accept(object : org.objectweb.asm.ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(a: Int, n: String?, d: String?, s: String?, e: Array<out String>?) = object : org.objectweb.asm.MethodVisitor(Opcodes.ASM9) {
+                override fun visitMethodInsn(op: Int, owner: String?, name: String?, desc: String?, itf: Boolean) { flags += itf }
+            }
+        }, 0)
+        return flags
+    }
+
+    @Test
+    fun a_static_call_on_a_library_interface_is_marked_as_one() {
+        // Android accepts a plain call here; the JVM wants it marked (kotlinx Job.cancel$default).
+        val fixed = finish(calling(Opcodes.INVOKESTATIC, "kotlinx/coroutines/Job"), SkippedConstructors()) { false }
+        assertEquals(listOf(true), interfaceFlags(fixed))
+    }
+
+    @Test
+    fun a_call_on_an_interface_of_the_extension_itself_is_marked_as_one() {
+        val fixed = finish(calling(Opcodes.INVOKESPECIAL, "q"), SkippedConstructors()) { it == "q" }
+        assertEquals(listOf(true), interfaceFlags(fixed))
+    }
+
+    @Test
+    fun static_calls_on_classes_stay_class_calls() {
+        val fixed = finish(calling(Opcodes.INVOKESTATIC, "java/util/Collections"), SkippedConstructors()) { false }
+        assertEquals(listOf(false), interfaceFlags(fixed))
     }
 }

@@ -80,7 +80,7 @@ private fun setUp() {
 fun main() {
     setUp()
     val pool = Executors.newCachedThreadPool()
-    Host.send(JSONObject().put("event", "ready"))
+    Host.send(JSONObject().put("event", "ready").put("converter", CONVERTER_VERSION))
     val input = System.`in`.bufferedReader()
     while (true) {
         val line = input.readLine() ?: break

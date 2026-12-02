@@ -122,3 +122,8 @@ fn the_java_launch_has_the_settings_extensions_need() {
     assert!(l.args.contains(&"-Dholo.data=/home/me/.local/share/holo".to_string()));
     assert_eq!(l.args[l.args.len() - 3..], ["-cp".to_string(), "/app/helper/*".to_string(), "holo.MainKt".to_string()]);
 }
+
+#[test]
+fn the_helper_says_which_converter_it_has() {
+    assert_eq!(start(&[], Handlers::default()).converter(), 5);
+}

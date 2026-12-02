@@ -78,6 +78,7 @@ pub struct Helper {
     next: AtomicU64,
     waiting: Waiting,
     alive: Arc<AtomicBool>,
+    converter: u32,
 }
 
 fn secs(d: Duration) -> String {
@@ -136,7 +137,7 @@ impl Helper {
                             let _ = writeln!(input.lock().unwrap(), "{reply}");
                         });
                     } else if msg.get("event").and_then(Value::as_str) == Some("ready") {
-                        let _ = ready_tx.send(());
+                        let _ = ready_tx.send(msg.get("converter").and_then(Value::as_u64).unwrap_or(0) as u32);
                     } else {
                         (handlers.on_event)(&msg);
                     }
@@ -148,10 +149,13 @@ impl Helper {
                 }
             });
         }
-        let mut helper = Helper { child: Mutex::new(child), input, next: AtomicU64::new(1), waiting, alive };
-        if ready_rx.recv_timeout(launch.ready_limit).is_err() {
-            helper.stop();
-            return Err(format!("the extension helper didn't start within {} s", secs(launch.ready_limit)));
+        let mut helper = Helper { child: Mutex::new(child), input, next: AtomicU64::new(1), waiting, alive, converter: 0 };
+        match ready_rx.recv_timeout(launch.ready_limit) {
+            Ok(converter) => helper.converter = converter,
+            Err(_) => {
+                helper.stop();
+                return Err(format!("the extension helper didn't start within {} s", secs(launch.ready_limit)));
+            }
         }
         Ok(helper)
     }
@@ -171,6 +175,11 @@ impl Helper {
             self.waiting.lock().unwrap().remove(&id);
             Err(format!("{op} got no answer within {} s", secs(limit)))
         })
+    }
+
+    /// The version of the helper's extension converter; converted code from another version is redone.
+    pub fn converter(&self) -> u32 {
+        self.converter
     }
 
     /// The helper's process id.

@@ -41,4 +41,12 @@ class AndroidStandInsTest {
         val u = Uri.parse("https://site.org/search").buildUpon().appendPath("all items").appendQueryParameter("q", "a b&c").build()
         assertEquals("https://site.org/search/all%20items?q=a%20b%26c", u.toString())
     }
+
+    @Test
+    fun build_has_the_phone_details_extensions_read() {
+        val fields = listOf("ID", "BRAND", "DEVICE", "MODEL", "MANUFACTURER", "PRODUCT", "FINGERPRINT", "HARDWARE", "DISPLAY", "TAGS", "TYPE", "USER", "HOST", "BOARD", "BOOTLOADER")
+        for (f in fields) assertEquals(true, android.os.Build::class.java.getField(f).get(null)?.toString()?.isNotEmpty(), f)
+        for (f in listOf("RELEASE", "INCREMENTAL", "CODENAME")) assertEquals(true, android.os.Build.VERSION::class.java.getField(f).get(null)?.toString()?.isNotEmpty(), f)
+        assertEquals(35, android.os.Build.VERSION.SDK_INT)
+    }
 }

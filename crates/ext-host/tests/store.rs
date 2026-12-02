@@ -77,24 +77,27 @@ fn a_failed_download_leaves_the_installed_version_working() {
 }
 
 #[test]
-fn converted_code_belongs_to_one_version_and_old_copies_are_removed() {
+fn converted_code_belongs_to_one_version_and_converter() {
     let store = Store::new(temp("jars"));
     let info = store.install_from(&serve(200, apk("animepahe.manifest"), 1), PAHE).unwrap();
-    let jar = store.jar_for(&info);
-    assert_eq!(jar.file_name().unwrap(), "eu.kanade.tachiyomi.animeextension.en.animepahe-16.59.jar");
-    let old = store.dir().join("eu.kanade.tachiyomi.animeextension.en.animepahe-16.58.jar");
+    let jar = store.jar_for(&info, 3);
+    assert_eq!(jar.file_name().unwrap(), "eu.kanade.tachiyomi.animeextension.en.animepahe-16.59-c3.jar");
+    let old = store.dir().join("eu.kanade.tachiyomi.animeextension.en.animepahe-16.58-c3.jar");
+    let old_converter = store.dir().join("eu.kanade.tachiyomi.animeextension.en.animepahe-16.59-c2.jar");
+    std::fs::write(&old_converter, b"old").unwrap();
     std::fs::write(&old, b"old").unwrap();
     std::fs::write(&jar, b"current").unwrap();
-    store.install_from(&serve(200, apk("animepahe.manifest"), 1), PAHE).unwrap();
-    assert!(!old.exists(), "a different version's code is removed when installing");
-    assert!(jar.exists(), "the same version's code is kept");
+    store.remove_other_code(&info, 3);
+    assert!(!old.exists(), "a different version's code is removed");
+    assert!(!old_converter.exists(), "code from an older converter is removed");
+    assert!(jar.exists(), "the current code is kept");
 }
 
 #[test]
 fn an_extension_can_be_removed() {
     let store = Store::new(temp("remove"));
     let info = store.install_from(&serve(200, apk("mangadex.manifest"), 1), DEX).unwrap();
-    std::fs::write(store.jar_for(&info), b"code").unwrap();
+    std::fs::write(store.jar_for(&info, 1), b"code").unwrap();
     store.remove(DEX).unwrap();
     assert!(store.installed().is_empty());
     assert_eq!(std::fs::read_dir(store.dir()).unwrap().count(), 0);

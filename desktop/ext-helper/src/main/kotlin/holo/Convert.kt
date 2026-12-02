@@ -36,6 +36,13 @@ import java.util.zip.ZipOutputStream
  *   Nothing may rely on it: the converter's guessed stack maps are dropped, classes are
  *   marked as Java 5 code (which needs none), and stack and local sizes are recomputed.
  */
+/**
+ * The converter's version, sent to the app when the helper starts. Bump it whenever a
+ * change here alters the converted code, so extensions converted before are redone.
+ * 1: first version; 2: interface calls marked.
+ */
+const val CONVERTER_VERSION = 2
+
 fun convert(apk: File, jar: File): String {
     jar.parentFile?.mkdirs()
     val raw = File(jar.path + ".raw")
@@ -48,12 +55,19 @@ fun convert(apk: File, jar: File): String {
     }
     jar.delete()
     ZipFile(raw).use { zin ->
+        // The extension's own interfaces, so calls on them can be marked as such.
+        val ownInterfaces = HashSet<String>()
+        for (e in zin.entries()) {
+            if (!e.name.endsWith(".class")) continue
+            val r = ClassReader(zin.getInputStream(e).readBytes())
+            if (r.access and Opcodes.ACC_INTERFACE != 0) ownInterfaces.add(r.className)
+        }
         ZipOutputStream(jar.outputStream().buffered()).use { zout ->
             for (e in zin.entries()) {
                 if (e.isDirectory) continue
                 val bytes = zin.getInputStream(e).readBytes()
                 zout.putNextEntry(ZipEntry(e.name))
-                zout.write(if (e.name.endsWith(".class")) finish(bytes, skipped) else bytes)
+                zout.write(if (e.name.endsWith(".class")) finish(bytes, skipped) { it in ownInterfaces } else bytes)
                 zout.closeEntry()
             }
             // On Android an extension can read the other files in its package (translations,
@@ -138,8 +152,24 @@ class SkippedConstructors {
     private fun internal(dexType: String) = Type.getType(dexType).internalName
 }
 
-/** Marks a class as Java 5 code, recomputes its sizes and adds back its skipped constructors. */
-internal fun finish(bytes: ByteArray, skipped: SkippedConstructors): ByteArray {
+/** Whether the helper's libraries (Kotlin, kotlinx, OkHttp...) have [name] as an interface. */
+private val libraryInterfaces = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+private fun isLibraryInterface(name: String): Boolean = libraryInterfaces.getOrPut(name) {
+    try {
+        Class.forName(name.replace('/', '.'), false, Host::class.java.classLoader).isInterface
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+/**
+ * Marks a class as Java 5 code, recomputes its sizes, adds back its skipped constructors,
+ * and marks static and direct calls on interfaces as interface calls. Android accepts
+ * them unmarked (kotlinx's `Job.cancel$default`); the JVM refuses to run them.
+ * [ownInterface] says which of the extension's own classes are interfaces.
+ */
+internal fun finish(bytes: ByteArray, skipped: SkippedConstructors, ownInterface: (String) -> Boolean): ByteArray {
     val writer = ClassWriter(ClassWriter.COMPUTE_MAXS)
     var name = ""
     val have = HashSet<String>()
@@ -149,8 +179,16 @@ internal fun finish(bytes: ByteArray, skipped: SkippedConstructors): ByteArray {
             super.visit(Opcodes.V1_5, access, n, signature, superName, interfaces)
         }
 
-        override fun visitMethod(access: Int, n: String, desc: String, signature: String?, exceptions: Array<out String>?) =
-            super.visitMethod(access, n, desc, signature, exceptions).also { if (n == "<init>") have.add(desc) }
+        override fun visitMethod(access: Int, n: String, desc: String, signature: String?, exceptions: Array<out String>?): org.objectweb.asm.MethodVisitor {
+            if (n == "<init>") have.add(desc)
+            return object : org.objectweb.asm.MethodVisitor(Opcodes.ASM9, super.visitMethod(access, n, desc, signature, exceptions)) {
+                override fun visitMethodInsn(opcode: Int, owner: String, name: String, descriptor: String, isInterface: Boolean) {
+                    val marked = isInterface || (opcode == Opcodes.INVOKESTATIC || opcode == Opcodes.INVOKESPECIAL) &&
+                        (ownInterface(owner) || isLibraryInterface(owner))
+                    super.visitMethodInsn(opcode, owner, name, descriptor, marked)
+                }
+            }
+        }
 
         override fun visitEnd() {
             for (s in skipped.added) {

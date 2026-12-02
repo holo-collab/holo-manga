@@ -51,9 +51,11 @@ impl Extensions {
 
     /// Converts [info]'s APK if needed and loads it; returns its sources.
     pub fn load(&self, info: &ExtInfo, apk: &Path) -> Result<Vec<Source>, String> {
-        let jar = self.store.jar_for(info);
+        let converter = self.helper.converter();
+        let jar = self.store.jar_for(info, converter);
         if !jar.exists() {
             self.helper.ask("convert", json!({"apk": apk, "jar": jar}), Duration::from_secs(120))?;
+            self.store.remove_other_code(info, converter);
         }
         let list = self.ask("load", json!({"jar": jar, "pkg": info.pkg, "classes": info.classes, "nsfw": info.nsfw}))?;
         serde_json::from_value(list).map_err(|e| format!("{}: unexpected answer: {e}", info.pkg))
