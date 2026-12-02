@@ -52,6 +52,50 @@ pub fn fill_bounds(rgba: &[u8], size: u32) -> Option<(i32, i32, i32, i32)> {
     Some((left.round() as i32, top.round() as i32, (left + n * scale).round() as i32, (top + n * scale).round() as i32))
 }
 
+/// Center-crops any cover image to a `1 : 1.48` manga portrait aspect ratio and
+/// bilinear-samples it into a `size x size` RGBA slot so drawing on a `1 : 1.48` card
+/// preserves exact natural proportions with zero stretching or letterboxing.
+pub fn fit_cover_square(src: &[u8], sw: u32, sh: u32, size: u32) -> Vec<u8> {
+    let mut dst = vec![0u8; (size * size * 4) as usize];
+    if sw == 0 || sh == 0 || src.len() < (sw * sh * 4) as usize {
+        return dst;
+    }
+    let target_aspect = 1.0f32 / 1.48f32;
+    let src_aspect = sw as f32 / sh as f32;
+    let (crop_w, crop_h) = if src_aspect > target_aspect {
+        (sh as f32 * target_aspect, sh as f32)
+    } else {
+        (sw as f32, sw as f32 / target_aspect)
+    };
+    let ox = (sw as f32 - crop_w) * 0.5;
+    let oy = (sh as f32 - crop_h) * 0.5;
+    let max_x = (sw - 1) as f32;
+    let max_y = (sh - 1) as f32;
+    for y in 0..size {
+        let fy = (oy + ((y as f32 + 0.5) / size as f32) * crop_h - 0.5).clamp(0.0, max_y);
+        let y0 = fy.floor() as u32;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = fy - y0 as f32;
+        for x in 0..size {
+            let fx = (ox + ((x as f32 + 0.5) / size as f32) * crop_w - 0.5).clamp(0.0, max_x);
+            let x0 = fx.floor() as u32;
+            let x1 = (x0 + 1).min(sw - 1);
+            let wx = fx - x0 as f32;
+            let i00 = ((y0 * sw + x0) * 4) as usize;
+            let i10 = ((y0 * sw + x1) * 4) as usize;
+            let i01 = ((y1 * sw + x0) * 4) as usize;
+            let i11 = ((y1 * sw + x1) * 4) as usize;
+            let di = ((y * size + x) * 4) as usize;
+            for c in 0..4 {
+                let top = src[i00 + c] as f32 * (1.0 - wx) + src[i10 + c] as f32 * wx;
+                let bot = src[i01 + c] as f32 * (1.0 - wx) + src[i11 + c] as f32 * wx;
+                dst[di + c] = (top * (1.0 - wy) + bot * wy).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    dst
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,6 +115,24 @@ mod tests {
             }
         }
         img
+    }
+
+    #[test]
+    fn a_wide_cover_keeps_only_its_middle_when_squared() {
+        // Three bands, red | green | blue: a cover crop keeps the middle one.
+        let (w, h) = (300u32, 100u32);
+        let mut img = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let px = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]][(x / 100) as usize];
+                let i = ((y * w + x) * 4) as usize;
+                img[i..i + 4].copy_from_slice(&px);
+            }
+        }
+        let out = fit_cover_square(&img, w, h, 16);
+        assert_eq!(out.len(), 16 * 16 * 4);
+        assert!(out.chunks(4).all(|p| p == [0, 255, 0, 255]));
+        assert!(fit_cover_square(&img, 0, h, 16).iter().all(|&b| b == 0), "no picture, a clear square");
     }
 
     #[test]
