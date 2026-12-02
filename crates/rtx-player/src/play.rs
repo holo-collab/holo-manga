@@ -396,26 +396,14 @@ impl App {
             }
         }
         if want_frames && self.frames.is_none() {
-            let bytes = (vw * vh * 4) as usize;
-            let (prev, cur, mid) = (cuda.alloc(bytes)?, cuda.alloc(bytes)?, cuda.alloc(bytes)?);
-            let effect = Effect::new(vfx, "VideoFrameGeneration")?;
-            effect.set_u32("InputWidth", vw)?;
-            effect.set_u32("InputHeight", vh)?;
-            effect.set_u32("Mode", 1)?;
-            effect.set_u32("AutomaticShotChangeDetectionEnabled", 1)?;
-            let pitch = (vw * 4) as i32;
-            let mut images = Box::new([
-                vfx.image(vw, vh, pitch, prev, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
-                vfx.image(vw, vh, pitch, cur, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
-                vfx.image(vw, vh, pitch, mid, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
-            ]);
-            effect.set_image("SrcImage0", &mut images[0])?;
-            effect.set_image("SrcImage1", &mut images[1])?;
-            effect.set_image("DstImage0", &mut images[2])?;
-            effect.load()?;
-            // Made at a chosen moment between the two frames, not a fixed share.
-            effect.set_u32("FrameMultiplier", 0)?;
-            self.frames = Some(FrameGen { effect, prev, cur, mid, _images: images, w: vw, h: vh, have_prev: false });
+            match make_frames(cuda, vfx, vw, vh) {
+                Ok(f) => self.frames = Some(f),
+                Err(e) => {
+                    // NVIDIA's library refuses some RTX cards; the video plays on, enlarged.
+                    eprintln!("NVIDIA's frame generation won't run on this card ({e}), so this plays without the extra frames");
+                    self.opts.frames = 0;
+                }
+            }
         }
         let (ww, wh) = g.size();
         let want = upscale_size(vw, vh, ww, wh);
@@ -857,6 +845,43 @@ impl ApplicationHandler<Wake> for App {
             }
         }
     }
+}
+
+/// RTX Video Frame Generation for `w` x `h` frames, with its card memory; none is kept if
+/// it can't be made.
+fn make_frames(cuda: &Cuda, vfx: &Arc<Vfx>, w: u32, h: u32) -> Result<FrameGen, String> {
+    let bytes = (w * h * 4) as usize;
+    let mut mem = vec![];
+    let made = (|| {
+        for _ in 0..3 {
+            mem.push(cuda.alloc(bytes)?);
+        }
+        let (prev, cur, mid) = (mem[0], mem[1], mem[2]);
+        let effect = Effect::new(vfx, "VideoFrameGeneration")?;
+        effect.set_u32("InputWidth", w)?;
+        effect.set_u32("InputHeight", h)?;
+        effect.set_u32("Mode", 1)?;
+        effect.set_u32("AutomaticShotChangeDetectionEnabled", 1)?;
+        let pitch = (w * 4) as i32;
+        let mut images = Box::new([
+            vfx.image(w, h, pitch, prev, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            vfx.image(w, h, pitch, cur, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            vfx.image(w, h, pitch, mid, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+        ]);
+        effect.set_image("SrcImage0", &mut images[0])?;
+        effect.set_image("SrcImage1", &mut images[1])?;
+        effect.set_image("DstImage0", &mut images[2])?;
+        effect.load()?;
+        // Made at a chosen moment between the two frames, not a fixed share.
+        effect.set_u32("FrameMultiplier", 0)?;
+        Ok(FrameGen { effect, prev, cur, mid, _images: images, w, h, have_prev: false })
+    })();
+    if made.is_err() {
+        for p in mem {
+            cuda.free(p);
+        }
+    }
+    made
 }
 
 /// How many frames to show for each video frame: the wanted number, but no more than the

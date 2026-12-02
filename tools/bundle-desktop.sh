@@ -82,7 +82,7 @@ EOF
     fi
     echo "$mpv_sha  $cache/$mpv_7z" | sha256sum -c --quiet || { echo "mpv's engine isn't the tested file" >&2; exit 1; }
     7z e -y -o"$stage" "$cache/$mpv_7z" libmpv-2.dll >/dev/null
-    strings -n 8 "$stage/libmpv-2.dll" | grep -q -- "-Dgpl=false" || { echo "mpv's engine isn't the LGPL build" >&2; exit 1; }
+    grep -a -q -- "-Dgpl=false" "$stage/libmpv-2.dll" || { echo "mpv's engine isn't the LGPL build" >&2; exit 1; }
     target_dir=$root/target/$triple/release
     build=(cargo xwin build -q --release --target $triple -p holo-desktop)
     out=$root/dist/holo-manga-windows-x64.exe
