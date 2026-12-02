@@ -65,6 +65,8 @@ pub enum Value {
 #[derive(Debug)]
 pub enum Event {
     Shutdown,
+    /// A jump in the video: the frame before is no neighbour of the next.
+    Seek,
     Property(String, Value),
     Other,
 }
@@ -93,6 +95,7 @@ struct Calls {
     rc_create: unsafe extern "C" fn(*mut RenderCtx, Handle, *mut Param) -> c_int,
     rc_set_update: unsafe extern "C" fn(RenderCtx, Option<Callback>, *mut c_void),
     rc_update: unsafe extern "C" fn(RenderCtx) -> u64,
+    rc_get_info: unsafe extern "C" fn(RenderCtx, Param) -> c_int,
     rc_render: unsafe extern "C" fn(RenderCtx, *mut Param) -> c_int,
     rc_swap: unsafe extern "C" fn(RenderCtx),
     rc_free: unsafe extern "C" fn(RenderCtx),
@@ -148,6 +151,7 @@ impl Mpv {
             rc_create: f(&lib, "mpv_render_context_create")?,
             rc_set_update: f(&lib, "mpv_render_context_set_update_callback")?,
             rc_update: f(&lib, "mpv_render_context_update")?,
+            rc_get_info: f(&lib, "mpv_render_context_get_info")?,
             rc_render: f(&lib, "mpv_render_context_render")?,
             rc_swap: f(&lib, "mpv_render_context_report_swap")?,
             rc_free: f(&lib, "mpv_render_context_free")?,
@@ -208,6 +212,7 @@ impl Mpv {
         match e.id {
             0 => None,
             1 => Some(Event::Shutdown),
+            20 | 21 => Some(Event::Seek),
             22 => {
                 let p = unsafe { &*(e.data as *const RawProperty) };
                 let name = unsafe { CStr::from_ptr(p.name) }.to_string_lossy().into_owned();
@@ -249,6 +254,20 @@ impl Mpv {
     /// Whether a new frame is waiting to be drawn.
     pub fn frame_waiting(&self) -> bool {
         !self.rc.is_null() && unsafe { (self.calls.rc_update)(self.rc) } & 1 != 0
+    }
+
+    /// Whether the frame about to be drawn is a new picture, rather than the last one again
+    /// (a redraw for the on-screen controls, or a repeat).
+    pub fn next_is_new(&self) -> bool {
+        #[repr(C)]
+        struct Info {
+            flags: u64,
+            target_time: i64,
+        }
+        let mut info = Info { flags: 0, target_time: 0 };
+        let p = Param { kind: 11, data: (&mut info as *mut Info).cast() };
+        let r = unsafe { (self.calls.rc_get_info)(self.rc, p) };
+        r >= 0 && info.flags & 1 != 0 && info.flags & 0b110 == 0
     }
 
     /// Draws the current frame into framebuffer `fbo`, `w` x `h`, bottom row first.

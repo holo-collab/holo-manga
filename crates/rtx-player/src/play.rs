@@ -35,6 +35,9 @@ pub struct Options {
     pub libs: Option<PathBuf>,
     /// RTX Video Super Resolution's quality, 0-4 (`--rtx-quality=`).
     pub quality: u32,
+    /// Frames shown for each frame of the video, 2-5, made by RTX Video Frame Generation;
+    /// 0 for none (`--rtx-frames=`).
+    pub frames: u32,
 }
 
 const LIST_ACTIONS: [&str; 8] = ["append", "add", "pre", "set", "clr", "remove", "del", "toggle"];
@@ -63,6 +66,7 @@ pub fn parse(args: &[String]) -> Options {
         match name.as_str() {
             "rtx-libs" => o.libs = Some(PathBuf::from(value)),
             "rtx-quality" => o.quality = value.parse().unwrap_or(4).min(4),
+            "rtx-frames" => o.frames = value.parse().ok().filter(|n| (2..=5).contains(n)).unwrap_or(0),
             _ => match name.rsplit_once('-').filter(|(_, how)| LIST_ACTIONS.contains(how)) {
                 Some((base, how)) => o.lists.push((base.to_string(), how.to_string(), value)),
                 None => o.set.push((name, value)),
@@ -192,6 +196,19 @@ struct Upscaler {
     big: Target,
 }
 
+/// RTX Video Frame Generation at the video's own size: the frame before, the frame now,
+/// and the one made between them.
+struct FrameGen {
+    effect: Effect,
+    prev: DevPtr,
+    cur: DevPtr,
+    mid: DevPtr,
+    _images: Box<[NvCVImage; 3]>,
+    w: u32,
+    h: u32,
+    have_prev: bool,
+}
+
 struct Gfx {
     window: Arc<Window>,
     surface: Surface<WindowSurface>,
@@ -204,6 +221,8 @@ struct Gfx {
 
 struct Stats {
     frames: u64,
+    generated: u64,
+    generate_time: Duration,
     upscaled: u64,
     upscale_time: Duration,
     dropped: i64,
@@ -219,7 +238,17 @@ struct App {
     vfx: Arc<Vfx>,
     proxy: EventLoopProxy<Wake>,
     gfx: Option<Gfx>,
+    frames: Option<FrameGen>,
     video: (u32, u32),
+    /// The video's frames a second, and the playback speed.
+    fps: f64,
+    speed: f64,
+    paused: bool,
+    /// Frames shown for each video frame right now: the setting, less what the screen or
+    /// the card can't keep up with.
+    live_frames: u32,
+    /// Video frames in a row whose in-betweens ran late.
+    late_streak: u32,
     fullscreen: bool,
     resized_at: Instant,
     mods: ModifiersState,
@@ -334,6 +363,35 @@ impl App {
         if g.small.is_none() && vw > 0 {
             g.small = Some(g.target(&self.cuda, vw, vh, false)?);
         }
+        let want_frames = self.opts.frames >= 2 && self.vfx.can_generate_frames() && vw > 0;
+        if self.frames.as_ref().is_some_and(|f| !want_frames || (f.w, f.h) != (vw, vh)) {
+            let f = self.frames.take().unwrap();
+            for p in [f.prev, f.cur, f.mid] {
+                self.cuda.free(p);
+            }
+        }
+        if want_frames && self.frames.is_none() {
+            let bytes = (vw * vh * 4) as usize;
+            let (prev, cur, mid) = (self.cuda.alloc(bytes)?, self.cuda.alloc(bytes)?, self.cuda.alloc(bytes)?);
+            let effect = Effect::new(&self.vfx, "VideoFrameGeneration")?;
+            effect.set_u32("InputWidth", vw)?;
+            effect.set_u32("InputHeight", vh)?;
+            effect.set_u32("Mode", 1)?;
+            effect.set_u32("AutomaticShotChangeDetectionEnabled", 1)?;
+            let pitch = (vw * 4) as i32;
+            let mut images = Box::new([
+                self.vfx.image(vw, vh, pitch, prev, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+                self.vfx.image(vw, vh, pitch, cur, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+                self.vfx.image(vw, vh, pitch, mid, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            ]);
+            effect.set_image("SrcImage0", &mut images[0])?;
+            effect.set_image("SrcImage1", &mut images[1])?;
+            effect.set_image("DstImage0", &mut images[2])?;
+            effect.load()?;
+            // Made at a chosen moment between the two frames, not a fixed share.
+            effect.set_u32("FrameMultiplier", 0)?;
+            self.frames = Some(FrameGen { effect, prev, cur, mid, _images: images, w: vw, h: vh, have_prev: false });
+        }
         let (ww, wh) = g.size();
         let want = upscale_size(vw, vh, ww, wh);
         let have = g.up.as_ref().map(|u| (u.big.w, u.big.h));
@@ -362,47 +420,158 @@ impl App {
         Ok(())
     }
 
-    /// Draws mpv's new frame and enlarges it.
+    /// Draws mpv's new frame, makes the frames between it and the one before, and shows
+    /// each in turn, enlarged.
     fn render(&mut self) -> Result<(), String> {
         let Some(g) = &self.gfx else { return Ok(()) };
         let Some(small) = &g.small else {
             let (ww, wh) = g.size();
-            return self.mpv.draw(0, ww as i32, wh as i32);
+            self.mpv.draw(0, ww as i32, wh as i32)?;
+            return self.present();
         };
+        let fresh = self.mpv.next_is_new();
         self.mpv.draw(small.fbo.0.get(), small.w as i32, small.h as i32)?;
         self.stats.frames += 1;
-        if let Some(u) = &g.up {
-            let t = Instant::now();
-            let mut both = [small.shared, u.big.shared];
-            self.cuda.map(&mut both)?;
-            let run = (|| {
-                let a = self.cuda.array(small.shared)?;
-                self.cuda.texture_to_memory(a, u.input, (small.w * 4) as usize, (small.w * 4) as usize, small.h as usize)?;
-                u.effect.run()?;
-                let b = self.cuda.array(u.big.shared)?;
-                self.cuda.memory_to_texture(u.output, (u.big.w * 4) as usize, b, (u.big.w * 4) as usize, u.big.h as usize)
-            })();
-            self.cuda.unmap(&mut both)?;
-            run?;
-            if self.stats.timed {
-                self.cuda.synchronize()?;
-            }
-            self.stats.upscaled += 1;
-            self.stats.upscale_time += t.elapsed();
-        }
-        if self.stats.frames == 120
-            && let Some(dir) = &self.stats.dump
-        {
-            g.dump(Some(small.fbo), small.w, small.h, &dir.join("mpv-frame.ppm"));
+        let t = Instant::now();
+        if self.frames.is_none() {
             if let Some(u) = &g.up {
-                g.dump(Some(u.big.fbo), u.big.w, u.big.h, &dir.join("rtx-frame.ppm"));
+                let mut both = [small.shared, u.big.shared];
+                self.cuda.map(&mut both)?;
+                let run = (|| {
+                    let a = self.cuda.array(small.shared)?;
+                    self.cuda.texture_to_memory(a, u.input, (small.w * 4) as usize, (small.w * 4) as usize, small.h as usize)?;
+                    u.effect.run()?;
+                    let b = self.cuda.array(u.big.shared)?;
+                    self.cuda.memory_to_texture(u.output, (u.big.w * 4) as usize, b, (u.big.w * 4) as usize, u.big.h as usize)
+                })();
+                self.cuda.unmap(&mut both)?;
+                run?;
+                self.timed(t)?;
+            }
+            self.dump();
+            return self.present();
+        }
+        let f = self.frames.as_ref().unwrap();
+        self.grab(f.cur)?;
+        let period = if self.fps > 0.0 { 1.0 / (self.fps * self.speed.max(0.01)) } else { 0.0 };
+        let mut made = 0;
+        if fresh && f.have_prev && !self.paused && period > 0.0 {
+            // The frames between are shown first and this one after them, so the picture
+            // runs a fraction of a frame behind the sound.
+            let n = frames_for(self.live_frames, self.fps * self.speed, self.refresh());
+            let step = Duration::from_secs_f64(period / n as f64);
+            for k in 1..n {
+                let g0 = Instant::now();
+                f.effect.set_f32("Timestep", k as f32 / n as f32)?;
+                f.effect.run()?;
+                self.show(f.mid)?;
+                self.stats.generate_time += g0.elapsed();
+                if k == 1 {
+                    self.dump_target("rtx-between.ppm");
+                }
+                wait_until(t + step * (k - 1));
+                self.present()?;
+                made += 1;
+            }
+            wait_until(t + step * (n - 1));
+            // Running late three frames in a row: one fewer in-between from now on.
+            self.late_streak = if t.elapsed().as_secs_f64() > period * 0.95 { self.late_streak + 1 } else { 0 };
+            if self.late_streak >= 3 && self.live_frames > 2 {
+                self.live_frames -= 1;
+                self.late_streak = 0;
+                eprintln!("the card can't keep up: {} frames for each video frame now", self.live_frames);
             }
         }
+        self.show(f.cur)?;
+        self.dump_target("rtx-after.ppm");
+        if fresh {
+            self.cuda.copy(f.prev, f.cur, (f.w * f.h * 4) as usize)?;
+        }
+        let f = self.frames.as_mut().unwrap();
+        if fresh {
+            f.have_prev = true;
+        }
+        self.stats.generated += made;
+        self.dump();
+        self.present()
+    }
+
+    /// The screen's pictures a second, if known.
+    fn refresh(&self) -> Option<f64> {
+        let g = self.gfx.as_ref()?;
+        let mhz = g.window.current_monitor()?.refresh_rate_millihertz()?;
+        Some(mhz as f64 / 1000.0)
+    }
+
+    /// Counts an enlarged frame, waiting for the card when timing.
+    fn timed(&mut self, since: Instant) -> Result<(), String> {
+        if self.stats.timed {
+            self.cuda.synchronize()?;
+        }
+        self.stats.upscaled += 1;
+        self.stats.upscale_time += since.elapsed();
         Ok(())
     }
 
+    /// Copies mpv's frame into card memory.
+    fn grab(&self, to: DevPtr) -> Result<(), String> {
+        let small = self.gfx.as_ref().and_then(|g| g.small.as_ref()).ok_or("no frame")?;
+        let mut r = [small.shared];
+        self.cuda.map(&mut r)?;
+        let run = self.cuda.array(small.shared).and_then(|a| self.cuda.texture_to_memory(a, to, (small.w * 4) as usize, (small.w * 4) as usize, small.h as usize));
+        self.cuda.unmap(&mut r)?;
+        run
+    }
+
+    /// Puts a frame from card memory where `present` shows it, enlarged if the window is bigger.
+    fn show(&self, from: DevPtr) -> Result<(), String> {
+        let g = self.gfx.as_ref().ok_or("no window")?;
+        let small = g.small.as_ref().ok_or("no frame")?;
+        let (target, source) = match &g.up {
+            Some(u) => {
+                self.cuda.copy(u.input, from, (small.w * small.h * 4) as usize)?;
+                u.effect.run()?;
+                (&u.big, u.output)
+            }
+            None => (small, from),
+        };
+        let mut r = [target.shared];
+        self.cuda.map(&mut r)?;
+        let run = self.cuda.array(target.shared).and_then(|a| self.cuda.memory_to_texture(source, (target.w * 4) as usize, a, (target.w * 4) as usize, target.h as usize));
+        self.cuda.unmap(&mut r)?;
+        run
+    }
+
+    /// Saves what the window shows next, at the 120th video frame and the one before it.
+    fn dump_target(&self, name: &str) {
+        let (Some(dir), Some(g)) = (&self.stats.dump, &self.gfx) else { return };
+        if !(119..=120).contains(&self.stats.frames) {
+            return;
+        }
+        let name = format!("{}-{name}", self.stats.frames);
+        match (&g.up, &g.small) {
+            (Some(u), _) => g.dump(Some(u.big.fbo), u.big.w, u.big.h, &dir.join(name)),
+            (None, Some(s)) => g.dump(Some(s.fbo), s.w, s.h, &dir.join(name)),
+            _ => {}
+        }
+    }
+
+    /// Saves the 120th frame before and after enlarging, for checking by eye.
+    fn dump(&self) {
+        let (Some(dir), Some(g)) = (&self.stats.dump, &self.gfx) else { return };
+        if self.stats.frames != 120 {
+            return;
+        }
+        if let Some(small) = &g.small {
+            g.dump(Some(small.fbo), small.w, small.h, &dir.join("mpv-frame.ppm"));
+        }
+        if let Some(u) = &g.up {
+            g.dump(Some(u.big.fbo), u.big.w, u.big.h, &dir.join("rtx-frame.ppm"));
+        }
+    }
+
     /// Puts the latest picture in the window.
-    fn present(&mut self) -> Result<(), String> {
+    fn present(&self) -> Result<(), String> {
         let Some(g) = &self.gfx else { return Ok(()) };
         let (ww, wh) = g.size();
         let source = match (&g.up, &g.small) {
@@ -446,6 +615,10 @@ impl App {
                         }
                     }
                     ("frame-drop-count", Value::Int(n)) => self.stats.dropped = n,
+                    ("container-fps", Value::Double(f)) if f > 0.0 => self.fps = f,
+                    ("estimated-vf-fps", Value::Double(f)) if self.fps <= 0.0 => self.fps = f,
+                    ("speed", Value::Double(s)) => self.speed = s,
+                    ("pause", Value::Flag(p)) => self.paused = p,
                     ("vo-delayed-frame-count", Value::Int(n)) => self.stats.late = n,
                     ("media-title", Value::Str(t)) => {
                         if let Some(g) = &self.gfx {
@@ -454,6 +627,11 @@ impl App {
                     }
                     _ => {}
                 },
+                Event::Seek => {
+                    if let Some(f) = &mut self.frames {
+                        f.have_prev = false;
+                    }
+                }
                 Event::Other => {}
             }
         }
@@ -509,7 +687,6 @@ impl ApplicationHandler<Wake> for App {
                 let r = (|| {
                     if self.mpv.frame_waiting() {
                         self.render()?;
-                        self.present()?;
                     }
                     Ok::<(), String>(())
                 })();
@@ -626,6 +803,11 @@ impl ApplicationHandler<Wake> for App {
     }
 
     fn exiting(&mut self, _: &ActiveEventLoop) {
+        if let Some(f) = self.frames.take() {
+            for p in [f.prev, f.cur, f.mid] {
+                self.cuda.free(p);
+            }
+        }
         if let Some(g) = self.gfx.take() {
             self.mpv.stop_drawing();
             if let Some(u) = g.up {
@@ -637,6 +819,22 @@ impl ApplicationHandler<Wake> for App {
                 self.cuda.unregister(s.shared);
             }
         }
+    }
+}
+
+/// How many frames to show for each video frame: the wanted number, but no more than the
+/// screen shows in that time.
+pub fn frames_for(wanted: u32, fps: f64, refresh: Option<f64>) -> u32 {
+    match refresh {
+        Some(r) if fps > 0.0 && r > 0.0 => wanted.min(((r * 1.05) / fps).floor() as u32).max(1),
+        _ => wanted,
+    }
+}
+
+fn wait_until(t: Instant) {
+    let now = Instant::now();
+    if t > now {
+        std::thread::sleep(t - now);
     }
 }
 
@@ -692,7 +890,7 @@ pub fn play(args: &[String]) -> Result<(), String> {
             eprintln!("{e}");
         }
     }
-    for (name, kind) in [("dwidth", Kind::Int), ("dheight", Kind::Int), ("fullscreen", Kind::Flag), ("media-title", Kind::Str), ("frame-drop-count", Kind::Int), ("vo-delayed-frame-count", Kind::Int)] {
+    for (name, kind) in [("dwidth", Kind::Int), ("dheight", Kind::Int), ("fullscreen", Kind::Flag), ("media-title", Kind::Str), ("frame-drop-count", Kind::Int), ("vo-delayed-frame-count", Kind::Int), ("container-fps", Kind::Double), ("estimated-vf-fps", Kind::Double), ("speed", Kind::Double), ("pause", Kind::Flag)] {
         mpv.observe(name, kind);
     }
     let p = proxy.clone();
@@ -700,6 +898,7 @@ pub fn play(args: &[String]) -> Result<(), String> {
         let _ = p.send_event(Wake::Events);
     });
     let now = Instant::now();
+    let live_frames = opts.frames;
     let mut app = App {
         opts,
         mpv,
@@ -707,7 +906,13 @@ pub fn play(args: &[String]) -> Result<(), String> {
         vfx,
         proxy,
         gfx: None,
+        frames: None,
         video: (0, 0),
+        fps: 0.0,
+        speed: 1.0,
+        paused: false,
+        live_frames,
+        late_streak: 0,
         fullscreen: false,
         resized_at: now,
         mods: ModifiersState::empty(),
@@ -716,7 +921,7 @@ pub fn play(args: &[String]) -> Result<(), String> {
         moved_at: now,
         cursor_hidden: false,
         scroll: 0.0,
-        stats: Stats { frames: 0, upscaled: 0, upscale_time: Duration::ZERO, dropped: 0, late: 0, timed: std::env::var_os("HOLO_RTX_STATS").is_some(), dump: std::env::var_os("HOLO_RTX_DUMP").map(PathBuf::from) },
+        stats: Stats { frames: 0, generated: 0, generate_time: Duration::ZERO, upscaled: 0, upscale_time: Duration::ZERO, dropped: 0, late: 0, timed: std::env::var_os("HOLO_RTX_STATS").is_some(), dump: std::env::var_os("HOLO_RTX_DUMP").map(PathBuf::from) },
         error: None,
         done: false,
     };
@@ -725,7 +930,8 @@ pub fn play(args: &[String]) -> Result<(), String> {
         let s = &app.stats;
         let (dropped, late) = (s.dropped, s.late);
         let each = s.upscale_time.as_secs_f64() * 1e3 / s.upscaled.max(1) as f64;
-        eprintln!("frames {} upscaled {} ({each:.2} ms each) dropped {dropped} late {late}", s.frames, s.upscaled);
+        let made = s.generate_time.as_secs_f64() * 1e3 / s.generated.max(1) as f64;
+        eprintln!("frames {} upscaled {} ({each:.2} ms each) made between {} ({made:.2} ms each) dropped {dropped} late {late}", s.frames, s.upscaled, s.generated);
     }
     let _ = app.done;
     match app.error {
@@ -753,6 +959,7 @@ mod tests {
             "--input-ipc-server=/tmp/holo-mpv",
             "--rtx-libs=/opt/vfx",
             "--rtx-quality=2",
+            "--rtx-frames=3",
             "http://127.0.0.1:5000/v",
             "--",
             "--odd-name.mkv",
@@ -766,6 +973,8 @@ mod tests {
         assert_eq!(o.files, ["http://127.0.0.1:5000/v", "--odd-name.mkv"]);
         assert_eq!(o.libs, Some(PathBuf::from("/opt/vfx")));
         assert_eq!(o.quality, 2);
+        assert_eq!(o.frames, 3);
+        assert_eq!(parse(&["--rtx-frames=9".to_string()]).frames, 0, "2 to 5 only");
         assert_eq!(parse(&[]).quality, 4, "best quality unless asked");
     }
 
@@ -777,6 +986,15 @@ mod tests {
         assert_eq!(upscale_size(640, 480, 3840, 2160), Some((2560, 1920)), "four times at most");
         assert_eq!(upscale_size(1280, 720, 2000, 2000), Some((2000, 1124)), "sides stay even");
         assert_eq!(upscale_size(0, 0, 3840, 2160), None, "no video yet");
+    }
+
+    #[test]
+    fn makes_no_more_frames_than_the_screen_shows() {
+        assert_eq!(frames_for(5, 24.0, Some(144.0)), 5);
+        assert_eq!(frames_for(5, 24.0, Some(60.0)), 2, "60 a second: 48 fit, 72 don't");
+        assert_eq!(frames_for(3, 23.976, Some(72.0)), 3, "a hair over the screen still counts");
+        assert_eq!(frames_for(2, 60.0, Some(60.0)), 1, "60 a second on a 60 screen: nothing to add");
+        assert_eq!(frames_for(4, 24.0, None), 4, "screen unknown: as asked");
     }
 
     #[test]

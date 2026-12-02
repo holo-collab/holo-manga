@@ -48,16 +48,24 @@ impl Default for NvCVImage {
 
 type Handle = *mut c_void;
 
-/// The libraries, in the order NVIDIA's own loader opens them (each needs the ones before).
-const LIBS: [&str; 18] = [
+/// The libraries every effect needs, in the order NVIDIA's own loader opens them (each
+/// needs the ones before).
+const CORE: [&str; 14] = [
     "libnppc.so.12", "libnppial.so.12", "libnppicc.so.12", "libnppidei.so.12", "libnppif.so.12", "libnppig.so.12",
     "libnppim.so.12", "libnppist.so.12", "libnppitc.so.12", "libcudnn.so.9", "libNVCVImage.so", "libnvngxruntime.so",
-    "libVideoFXLocal.so", "libVideoFX.so", "libnvVFXVideoSuperRes.so", "libnvidia-ngx-vsr.so.1.8.3",
+    "libVideoFXLocal.so", "libVideoFX.so",
+];
+
+/// Each effect's own libraries, opened when present: frame generation is a separate download.
+const EFFECTS: [&str; 5] = [
+    "libnvVFXVideoSuperRes.so", "libnvidia-ngx-vsr.so.1.8.3", "libnvVFXVideoFrameGeneration.so",
     "libnvVFXTrueHDR.so", "libnvidia-ngx-truehdr.so.1.2.3",
 ];
 
 pub struct Vfx {
     _libs: Vec<Library>,
+    /// The effect libraries that were there.
+    pub found: Vec<&'static str>,
     create: unsafe extern "C" fn(*const c_char, *mut Handle) -> i32,
     destroy: unsafe extern "C" fn(Handle),
     set_u32: unsafe extern "C" fn(Handle, *const c_char, u32) -> i32,
@@ -76,16 +84,22 @@ impl Vfx {
     /// Opens the libraries in `dir` (the package's nvvfx/libs folder).
     pub fn open(dir: &Path) -> Result<Vfx, String> {
         let mut libs = vec![];
-        for name in LIBS {
-            let lib = unsafe { Library::open(Some(dir.join(name)), RTLD_NOW | RTLD_GLOBAL) }.map_err(|e| format!("{name}: {e}"))?;
-            libs.push(lib);
+        let open = |name: &str| unsafe { Library::open(Some(dir.join(name)), RTLD_NOW | RTLD_GLOBAL) }.map_err(|e| format!("{name}: {e}"));
+        for name in CORE {
+            libs.push(open(name)?);
+        }
+        let mut found = vec![];
+        for name in EFFECTS {
+            if dir.join(name).is_file() {
+                libs.push(open(name)?);
+                found.push(name);
+            }
         }
         fn find<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
             let n = CString::new(name).unwrap();
             unsafe { lib.get::<T>(n.as_bytes_with_nul()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
         }
-        let fx = &libs[13];
-        let im = &libs[10];
+        let (im, fx) = (&libs[10], &libs[13]);
         Ok(Vfx {
             create: find(fx, "NvVFX_CreateEffect")?,
             destroy: find(fx, "NvVFX_DestroyEffect")?,
@@ -98,6 +112,7 @@ impl Vfx {
             image_init: find(im, "NvCVImage_Init")?,
             error_text: find(im, "NvCV_GetErrorStringFromCode")?,
             _libs: libs,
+            found,
         })
     }
 
@@ -118,7 +133,14 @@ impl Vfx {
     }
 }
 
-/// One effect: "VideoSuperRes" or "TrueHDR".
+impl Vfx {
+    /// Whether frame generation's library is installed.
+    pub fn can_generate_frames(&self) -> bool {
+        self.found.contains(&"libnvVFXVideoFrameGeneration.so")
+    }
+}
+
+/// One effect: "VideoSuperRes", "VideoFrameGeneration" or "TrueHDR".
 pub struct Effect {
     vfx: Arc<Vfx>,
     h: Handle,

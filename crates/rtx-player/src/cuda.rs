@@ -48,6 +48,7 @@ pub struct Cuda {
     htod: unsafe extern "C" fn(DevPtr, *const c_void, usize) -> CuResult,
     dtoh: unsafe extern "C" fn(*mut c_void, DevPtr, usize) -> CuResult,
     sync: Fn0,
+    dtod: unsafe extern "C" fn(DevPtr, DevPtr, usize) -> CuResult,
     gl_register: unsafe extern "C" fn(*mut Resource, u32, u32, u32) -> CuResult,
     unregister: unsafe extern "C" fn(Resource) -> CuResult,
     map: unsafe extern "C" fn(u32, *mut Resource, *mut c_void) -> CuResult,
@@ -89,6 +90,7 @@ impl Cuda {
                 htod: sym(&lib, "cuMemcpyHtoD_v2")?,
                 dtoh: sym(&lib, "cuMemcpyDtoH_v2")?,
                 sync: sym(&lib, "cuCtxSynchronize")?,
+                dtod: sym(&lib, "cuMemcpyDtoD_v2")?,
                 gl_register: sym(&lib, "cuGraphicsGLRegisterImage")?,
                 unregister: sym(&lib, "cuGraphicsUnregisterResource")?,
                 map: sym(&lib, "cuGraphicsMapResources")?,
@@ -114,14 +116,18 @@ impl Cuda {
     pub fn download(&self, to: &mut [u8], from: DevPtr) -> Result<(), String> {
         check(unsafe { (self.dtoh)(to.as_mut_ptr().cast(), from, to.len()) }, "download")
     }
+    /// Copies between two places in card memory.
+    pub fn copy(&self, to: DevPtr, from: DevPtr, bytes: usize) -> Result<(), String> {
+        check(unsafe { (self.dtod)(to, from, bytes) }, "copy")
+    }
     pub fn synchronize(&self) -> Result<(), String> {
         check(unsafe { (self.sync)() }, "wait")
     }
 
-    /// Shares an RGBA8 OpenGL texture with CUDA. `write`: CUDA only writes it, whole.
-    pub fn register_texture(&self, texture: u32, write: bool) -> Result<Resource, String> {
+    /// Shares an RGBA8 OpenGL texture with CUDA. `write_only`: CUDA only writes it, whole.
+    pub fn register_texture(&self, texture: u32, write_only: bool) -> Result<Resource, String> {
         let mut r = std::ptr::null_mut();
-        check(unsafe { (self.gl_register)(&mut r, texture, GL_TEXTURE_2D, if write { 2 } else { 1 }) }, "share a texture")?;
+        check(unsafe { (self.gl_register)(&mut r, texture, GL_TEXTURE_2D, if write_only { 2 } else { 0 }) }, "share a texture")?;
         Ok(r)
     }
     pub fn unregister(&self, r: Resource) {
