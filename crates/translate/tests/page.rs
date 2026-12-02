@@ -12,6 +12,17 @@ fn junk_is_dropped() {
 }
 
 #[test]
+fn a_one_letter_cry_is_a_short_cry() {
+    assert!(page::is_short_cry("え！？", Script::Japanese));
+    assert!(page::is_short_cry("あ!", Script::Japanese));
+    assert!(page::is_short_cry("뭐?", Script::Korean));
+    assert!(!page::is_short_cry("え", Script::Japanese));
+    assert!(!page::is_short_cry("F！", Script::Japanese));
+    assert!(!page::is_short_cry("！？", Script::Japanese));
+    assert!(!page::is_short_cry("え 8！", Script::Japanese));
+}
+
+#[test]
 fn tall_strip_is_cut_with_overlap() {
     let p = strips::pieces(800, 4000);
     assert!(p.len() > 1);
@@ -161,4 +172,20 @@ fn columns_in_a_grid_are_read_down() {
     for want in ["もしかして ケンジ", "転移者", "いや ジで", "だよ"] {
         assert!(all.contains(want), "{want:?} not read; got:\n{all}");
     }
+}
+
+/// "え!?" in its own balloon is one letter of Japanese, and was dropped with
+/// the stray marks and sound effects.
+#[test]
+fn a_one_letter_cry_in_a_balloon_is_kept() {
+    let a = holo_translate::assets();
+    let dir = a.join("data/layout");
+    if std::env::var("MANGATL_TFLITE_LIB").is_err() || !dir.join("ja-grid-p02.png").is_file() {
+        eprintln!("assets or MANGATL_TFLITE_LIB missing — skipping");
+        return;
+    }
+    let mut models = holo_translate::pack::open_models(&a.join("pack"), Script::Japanese).unwrap();
+    let im = holo_translate::img::load(&dir.join("ja-grid-p02.png")).unwrap();
+    let texts: Vec<String> = page::read_page(&mut models, &im, Script::Japanese).unwrap().boxes.into_iter().map(|b| b.text).collect();
+    assert!(texts.iter().any(|t| t == "え！？"), "not kept: {texts:?}");
 }

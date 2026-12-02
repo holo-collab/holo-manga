@@ -34,18 +34,30 @@ pub struct PageText {
     pub ink: Mask,
 }
 
+fn in_script(c: char, script: Script) -> bool {
+    let han = matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F) || c == '々';
+    match script {
+        Script::Japanese => han || matches!(c as u32, 0x3041..=0x309F | 0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F),
+        Script::Chinese => han,
+        Script::Korean => matches!(c as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F),
+    }
+}
+
 /// True when a reading has fewer than two characters of the page's script:
 /// sound effects in another script, credits, scribbles.
 pub fn is_junk(text: &str, script: Script) -> bool {
-    let han = |c: char| {
-        matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3134F) || c == '々'
-    };
-    let ours = |c: char| match script {
-        Script::Japanese => han(c) || matches!(c as u32, 0x3041..=0x309F | 0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F),
-        Script::Chinese => han(c),
-        Script::Korean => matches!(c as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F),
-    };
-    text.chars().filter(|&c| ours(c)).count() < 2
+    text.chars().filter(|&c| in_script(c, script)).count() < 2
+}
+
+/// One letter of the page's script with a ! or ? after it, and nothing else:
+/// "え!?", "あ!". Kept in a balloon although `is_junk` says otherwise.
+pub fn is_short_cry(text: &str, script: Script) -> bool {
+    let mut chars = text.chars().filter(|c| !c.is_whitespace());
+    let Some(first) = chars.next() else { return false };
+    let rest: Vec<char> = chars.collect();
+    in_script(first, script)
+        && rest.iter().any(|c| matches!(c, '!' | '?' | '！' | '？'))
+        && rest.iter().all(|c| matches!(c, '!' | '?' | '！' | '？' | '…' | '⁉' | '‼'))
 }
 
 /// Run the sorter over each piece of the page, shift the boxes back, and join
@@ -138,7 +150,7 @@ pub fn read_page(models: &mut Models, page: &RgbImage, script: Script) -> Result
                 text = t;
             }
         }
-        if is_junk(&text, script) {
+        if is_junk(&text, script) && !(f.kind == Kind::TextInBubble && is_short_cry(&text, script)) {
             continue;
         }
         let bubble = if f.kind == Kind::TextInBubble {
