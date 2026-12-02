@@ -10,7 +10,7 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The window gives the person 300 s to pass a check; a little more for the answer.
 const LIMIT: Duration = Duration::from_secs(330);
@@ -28,11 +28,12 @@ pub struct Browser {
     running: Mutex<Option<Running>>,
     waiting: Waiting,
     next: AtomicU64,
+    last_used: Mutex<Instant>,
 }
 
 impl Browser {
     pub fn new(program: PathBuf, args: Vec<String>) -> Browser {
-        Browser { program, args, running: Mutex::new(None), waiting: Arc::default(), next: AtomicU64::new(1) }
+        Browser { program, args, running: Mutex::new(None), waiting: Arc::default(), next: AtomicU64::new(1), last_used: Mutex::new(Instant::now()) }
     }
 
     fn start(&self) -> Result<Running, String> {
@@ -69,6 +70,47 @@ impl Browser {
         Ok(Running { input, child })
     }
 
+    /// Whether the window program is running now.
+    pub fn running(&self) -> bool {
+        self.running.lock().unwrap().as_mut().is_some_and(|r| r.child.try_wait().ok().flatten().is_none())
+    }
+
+    /// Closes the window program if no page is waiting and it's gone unused for `limit`;
+    /// true if it was closed. The next page starts it again.
+    pub fn stop_if_idle(&self, limit: Duration) -> bool {
+        let mut running = self.running.lock().unwrap();
+        if running.is_none() || !self.waiting.lock().unwrap().is_empty() || self.last_used.lock().unwrap().elapsed() < limit {
+            return false;
+        }
+        let Some(Running { input, mut child }) = running.take() else { return false };
+        // Its input closing tells it to end; it gets two seconds before being made to.
+        drop(input);
+        let give_up = Instant::now() + Duration::from_secs(2);
+        while child.try_wait().ok().flatten().is_none() {
+            if Instant::now() > give_up {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log::info!("the bot-check window was idle, closed it");
+        true
+    }
+
+    /// Checks now and then, for as long as the app keeps the browser, whether it's idle.
+    pub fn watch(self: &Arc<Self>, limit: Duration) {
+        let weak = Arc::downgrade(self);
+        let every = (limit / 4).clamp(Duration::from_millis(50), Duration::from_secs(15));
+        let _ = std::thread::Builder::new().name("browser-idle".into()).spawn(move || {
+            while let Some(b) = weak.upgrade() {
+                b.stop_if_idle(limit);
+                drop(b);
+                std::thread::sleep(every);
+            }
+        });
+    }
+
     /// Opens a page request (`{"url", "headers", "ua"}`) in the window and waits for its
     /// answer: `{"url", "cookies", "ua"}`, with "err" when the check wasn't passed.
     pub fn open(&self, request: &Value) -> Value {
@@ -98,6 +140,7 @@ impl Browser {
             return json!({"url": url, "err": format!("the browser window didn't take the request: {e}")});
         }
         let mut answer = rx.recv_timeout(LIMIT).unwrap_or_else(|_| json!({"err": "no answer from the browser window"}));
+        *self.last_used.lock().unwrap() = Instant::now();
         if answer.get("url").is_none() {
             answer["url"] = url;
         }
@@ -128,6 +171,24 @@ mod tests {
         assert_eq!(second["url"], "https://b.example/");
         assert_eq!(second["ua"], "Engine/1");
         assert!(first.get("id").is_none(), "the line's number stays between us");
+    }
+
+    #[test]
+    fn an_idle_window_program_is_closed_and_started_again_when_needed() {
+        // The stand-in answers requests two at a time.
+        fn two(b: &Arc<Browser>) -> (Value, Value) {
+            let b2 = b.clone();
+            let first = std::thread::spawn(move || b2.open(&json!({"url": "https://a.example/", "headers": {}})));
+            std::thread::sleep(Duration::from_millis(200));
+            (b.open(&json!({"url": "https://b.example/", "headers": {}})), first.join().unwrap())
+        }
+        let b = Arc::new(fake());
+        assert_eq!(two(&b).0["ua"], "Engine/1");
+        assert!(b.running());
+        assert!(!b.stop_if_idle(Duration::from_secs(60)), "it was used just now");
+        assert!(b.stop_if_idle(Duration::ZERO));
+        assert!(!b.running());
+        assert_eq!(two(&b).1["ua"], "Engine/1", "started again");
     }
 
     #[test]

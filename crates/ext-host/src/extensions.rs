@@ -6,13 +6,13 @@ use crate::apk::ExtInfo;
 use crate::helper::{Handlers, Helper, Launch};
 use crate::repo::{self, RepoEntry};
 use crate::store::Store;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::time::Duration;
 
 /// One source an extension provides (an extension can have many, one per language).
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Source {
     pub id: i64,
     pub name: String,

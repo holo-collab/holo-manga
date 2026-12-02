@@ -3,6 +3,7 @@
 
 use crate::convert;
 use crate::memos::Memos;
+use crate::source_list::{Loaded, SourceList};
 use manga_core::model::{ChapterItem, MangaItem, PageInfo, RepoExtension, SourceInfo};
 use manga_core::ui::{AppCmd, BrowseFeed};
 use manga_ext_host::extensions::{Extensions, Feed};
@@ -12,8 +13,9 @@ use manga_ext_host::store::Store;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 /// An answer for the window to hand to the app.
 pub enum Msg {
@@ -65,9 +67,46 @@ impl Pool {
     }
 }
 
+/// The extension helper (Java): off until something needs it, stopped again when idle.
+enum Engine {
+    Off,
+    Starting,
+    On(Arc<Extensions>),
+    Failed(String),
+}
+
+/// The helper, held while a request uses it; it isn't stopped while any are held.
+pub struct InUse<'a> {
+    ext: Arc<Extensions>,
+    shared: &'a Shared,
+}
+
+impl std::ops::Deref for InUse<'_> {
+    type Target = Extensions;
+    fn deref(&self) -> &Extensions {
+        &self.ext
+    }
+}
+
+impl Drop for InUse<'_> {
+    fn drop(&mut self) {
+        *self.shared.last_used.lock().unwrap() = Instant::now();
+        self.shared.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct Shared {
-    ext: Mutex<Option<Result<Arc<Extensions>, String>>>,
-    started: Condvar,
+    engine: Mutex<Engine>,
+    changed: Condvar,
+    launch: Launch,
+    handlers: Handlers,
+    /// Requests using the helper right now, and when the last one finished.
+    busy: AtomicUsize,
+    last_used: Mutex<Instant>,
+    idle_limit: Mutex<Duration>,
+    /// Wakes the idle watcher when the limit changes.
+    idle_changed: Condvar,
+    list: SourceList,
     memos: Mutex<Memos>,
     /// Installed extensions' version numbers, for the repo list.
     installed: Mutex<HashMap<String, i64>>,
@@ -82,6 +121,9 @@ pub struct Host {
     lists: Pool,
     images: Pool,
 }
+
+/// The extension helper stops after this long unused, giving its memory back.
+pub const IDLE_LIMIT: Duration = Duration::from_secs(5 * 60);
 
 /// A short, steady name for a cover's address (FNV-1a).
 fn file_name(url: &str) -> String {
@@ -116,13 +158,81 @@ fn some_err<T>(r: &Result<T, String>) -> Option<String> {
 }
 
 impl Shared {
-    /// The extension engine, once it has started.
-    fn ext(&self) -> Result<Arc<Extensions>, String> {
-        let mut ext = self.ext.lock().unwrap();
-        while ext.is_none() {
-            ext = self.started.wait(ext).unwrap();
+    /// The extension helper, started first if it's off. Callers wait while it starts.
+    fn ext(&self) -> Result<InUse<'_>, String> {
+        let mut engine = self.engine.lock().unwrap();
+        loop {
+            match &*engine {
+                Engine::On(e) => {
+                    self.busy.fetch_add(1, Ordering::SeqCst);
+                    return Ok(InUse { ext: e.clone(), shared: self });
+                }
+                Engine::Failed(e) => return Err(e.clone()),
+                Engine::Starting => engine = self.changed.wait(engine).unwrap(),
+                Engine::Off => {
+                    *engine = Engine::Starting;
+                    drop(engine);
+                    let started = self.start_engine();
+                    engine = self.engine.lock().unwrap();
+                    *engine = match started {
+                        Ok(e) => Engine::On(e),
+                        Err(e) => {
+                            log::error!("extensions couldn't start: {e}");
+                            Engine::Failed(e)
+                        }
+                    };
+                    self.changed.notify_all();
+                }
+            }
         }
-        ext.as_ref().unwrap().clone()
+    }
+
+    /// Starts Java and loads every installed extension into it.
+    fn start_engine(&self) -> Result<Arc<Extensions>, String> {
+        log::info!("starting the extension helper");
+        let ext = Extensions::start(&self.launch, self.handlers.clone(), Store::new(self.data.join("extensions")))?;
+        let loaded: Vec<Loaded> = ext
+            .load_installed()
+            .into_iter()
+            .filter_map(|(info, r)| match r {
+                Ok(sources) => Some(Loaded { pkg: info.pkg, code: info.code, nsfw: info.nsfw, sources }),
+                Err(e) => {
+                    log::warn!("{} didn't load: {e}", info.pkg);
+                    None
+                }
+            })
+            .collect();
+        self.list.save(&loaded);
+        self.use_list(&loaded, false);
+        Ok(Arc::new(ext))
+    }
+
+    /// Takes on a fresh source list; tells the app when it differs (or always, if asked).
+    fn use_list(&self, loaded: &[Loaded], always: bool) {
+        let list: Vec<SourceInfo> = loaded.iter().flat_map(|l| l.sources.iter().map(|s| convert::source_info(s, &l.pkg, l.nsfw))).collect();
+        *self.installed.lock().unwrap() = loaded.iter().map(|l| (l.pkg.clone(), l.code)).collect();
+        let changed = {
+            let mut now = self.sources.lock().unwrap();
+            let same = |a: &Vec<SourceInfo>| serde_json::to_string(a).ok();
+            let changed = same(&now) != same(&list);
+            *now = list.clone();
+            changed
+        };
+        if changed || always {
+            self.send(Msg::Sources(list));
+        }
+    }
+
+    /// Stops the helper if nothing has used it for the idle limit; true if it stopped.
+    fn stop_if_idle(&self) -> bool {
+        let mut engine = self.engine.lock().unwrap();
+        let idle = self.last_used.lock().unwrap().elapsed() >= *self.idle_limit.lock().unwrap();
+        if matches!(*engine, Engine::On(_)) && idle && self.busy.load(Ordering::SeqCst) == 0 {
+            log::info!("the extension helper was idle, stopping it");
+            *engine = Engine::Off;
+            return true;
+        }
+        false
     }
 
     fn send(&self, m: Msg) {
@@ -136,26 +246,31 @@ impl Shared {
         dir.join(format!("f{}", self.files.fetch_add(1, Ordering::Relaxed)))
     }
 
+    /// The installed sources: from the kept list while it still matches what's installed,
+    /// so opening the app doesn't need Java; otherwise from the helper.
     fn reload(&self) {
-        let ext = match self.ext() {
-            Ok(e) => e,
+        let installed: Vec<(String, i64)> = Store::new(self.data.join("extensions")).installed().into_iter().map(|(i, _)| (i.pkg, i.code)).collect();
+        if let Some(kept) = self.list.matching(&installed) {
+            return self.use_list(&kept, true);
+        }
+        let was_on = matches!(*self.engine.lock().unwrap(), Engine::On(_));
+        match self.ext() {
+            // Just started: it loaded everything and sent the list.
+            Ok(_) if !was_on => {}
+            Ok(ext) => {
+                let loaded: Vec<Loaded> = ext
+                    .load_installed()
+                    .into_iter()
+                    .filter_map(|(info, r)| r.ok().map(|sources| Loaded { pkg: info.pkg, code: info.code, nsfw: info.nsfw, sources }))
+                    .collect();
+                self.list.save(&loaded);
+                self.use_list(&loaded, true);
+            }
             Err(e) => {
                 self.send(Msg::Toast(format!("Extensions couldn't start: {e}")));
-                return self.send(Msg::Sources(Vec::new()));
-            }
-        };
-        let mut list = Vec::new();
-        let mut installed = HashMap::new();
-        for (info, loaded) in ext.load_installed() {
-            installed.insert(info.pkg.clone(), info.code);
-            match loaded {
-                Ok(sources) => list.extend(sources.iter().map(|s| convert::source_info(s, &info.pkg, info.nsfw))),
-                Err(e) => log::warn!("{} didn't load: {e}", info.pkg),
+                self.send(Msg::Sources(Vec::new()));
             }
         }
-        *self.installed.lock().unwrap() = installed;
-        *self.sources.lock().unwrap() = list.clone();
-        self.send(Msg::Sources(list));
     }
 
     fn install(&self, apk_url: &str, pkg: &str) {
@@ -167,15 +282,18 @@ impl Shared {
         });
         match done {
             Ok((info, sources)) => {
-                self.installed.lock().unwrap().insert(info.pkg.clone(), info.code);
-                let list = {
-                    let mut all = self.sources.lock().unwrap();
-                    all.retain(|s| s.pkg_name != info.pkg);
-                    all.extend(sources.iter().map(|s| convert::source_info(s, &info.pkg, info.nsfw)));
-                    all.clone()
+                let installed: Vec<(String, i64)> = {
+                    let mut i = self.installed.lock().unwrap();
+                    i.insert(info.pkg.clone(), info.code);
+                    i.iter().map(|(p, c)| (p.clone(), *c)).collect()
                 };
+                // The kept list gains this one, so the next start still needs no Java.
+                let mut kept = self.list.matching(&installed.iter().filter(|(p, _)| *p != info.pkg).cloned().collect::<Vec<_>>()).unwrap_or_default();
+                kept.retain(|l| l.pkg != info.pkg);
+                kept.push(Loaded { pkg: info.pkg.clone(), code: info.code, nsfw: info.nsfw, sources });
+                self.list.save(&kept);
                 self.send(Msg::Installed { pkg: pkg.to_string(), ok: true, msg: String::new() });
-                self.send(Msg::Sources(list));
+                self.use_list(&kept, true);
             }
             Err(e) => self.send(Msg::Installed { pkg: pkg.to_string(), ok: false, msg: e }),
         }
@@ -281,13 +399,21 @@ fn plain_get(url: &str) -> Result<Vec<u8>, String> {
 }
 
 impl Host {
-    /// Starts the extension engine in the background; requests wait for it.
+    /// Ready to take requests. The extension helper starts when one first needs it and
+    /// stops after [IDLE_LIMIT] without use.
     pub fn start(launch: Launch, handlers: Handlers, data: &Path, send: Sender) -> Host {
         let _ = std::fs::create_dir_all(data);
         let _ = std::fs::remove_dir_all(data.join("scratch"));
         let shared = Arc::new(Shared {
-            ext: Mutex::new(None),
-            started: Condvar::new(),
+            engine: Mutex::new(Engine::Off),
+            changed: Condvar::new(),
+            launch,
+            handlers,
+            busy: AtomicUsize::new(0),
+            last_used: Mutex::new(Instant::now()),
+            idle_limit: Mutex::new(IDLE_LIMIT),
+            idle_changed: Condvar::new(),
+            list: SourceList::new(&data.join("sources.json")),
             memos: Mutex::new(Memos::open(&data.join("memos.json"))),
             installed: Mutex::new(HashMap::new()),
             sources: Mutex::new(Vec::new()),
@@ -295,16 +421,26 @@ impl Host {
             data: data.to_path_buf(),
             files: AtomicU64::new(0),
         });
-        let s = shared.clone();
-        let _ = std::thread::Builder::new().name("ext-start".into()).spawn(move || {
-            let started = Extensions::start(&launch, handlers, Store::new(s.data.join("extensions"))).map(Arc::new);
-            if let Err(e) = &started {
-                log::error!("extensions couldn't start: {e}");
+        let watch = Arc::downgrade(&shared);
+        let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
+            while let Some(s) = watch.upgrade() {
+                s.stop_if_idle();
+                let limit = s.idle_limit.lock().unwrap();
+                let every = (*limit / 4).clamp(Duration::from_millis(50), Duration::from_secs(15));
+                let _ = s.idle_changed.wait_timeout(limit, every);
             }
-            *s.ext.lock().unwrap() = Some(started);
-            s.started.notify_all();
         });
         Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(6, "images") }
+    }
+
+    /// Whether the extension helper is running now.
+    pub fn engine_running(&self) -> bool {
+        matches!(*self.shared.engine.lock().unwrap(), Engine::On(_) | Engine::Starting)
+    }
+
+    pub fn set_idle_limit(&self, limit: Duration) {
+        *self.shared.idle_limit.lock().unwrap() = limit;
+        self.shared.idle_changed.notify_all();
     }
 
     /// Takes on an app request about extensions; gives back the ones that are the window's.
@@ -381,6 +517,52 @@ mod tests {
         let d = std::env::temp_dir().join(format!("holo-host-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    /// The next answer that isn't a source list (the engine sends one when it starts).
+    fn next_not_sources(rx: &mpsc::Receiver<Msg>) -> Msg {
+        loop {
+            match next(rx) {
+                Msg::Sources(_) => continue,
+                m => return m,
+            }
+        }
+    }
+
+    fn feed(host: &Host) {
+        host.handle(AppCmd::FetchSourceFeed { source_id: 9, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+    }
+
+    #[test]
+    fn opening_the_app_lists_sources_without_starting_java() {
+        let dir = data("lazy");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::ReloadExtensions);
+        let Msg::Sources(list) = next(&rx) else { panic!("not the source list") };
+        assert!(list.is_empty());
+        assert!(!host.engine_running(), "nothing needed the helper yet");
+        feed(&host);
+        let Msg::Feed { err, .. } = next_not_sources(&rx) else { panic!("not a feed") };
+        assert_eq!(err, None);
+        assert!(host.engine_running(), "browsing a source started it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_idle_helper_stops_and_comes_back_when_needed() {
+        let dir = data("idle");
+        let (host, rx) = fake(&dir);
+        host.set_idle_limit(Duration::from_millis(300));
+        feed(&host);
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }));
+        let give_up = std::time::Instant::now() + Duration::from_secs(5);
+        while host.engine_running() {
+            assert!(std::time::Instant::now() < give_up, "still running after 5 s idle");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        feed(&host);
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }), "started again for the next request");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

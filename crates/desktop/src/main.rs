@@ -12,6 +12,7 @@ mod input;
 mod memos;
 mod prompt;
 mod script;
+mod source_list;
 
 use host::{Host, Msg};
 use input::{Touch, Velocity, Wheel};
@@ -627,6 +628,9 @@ fn main() {
     // unpacks them).
     let parts = bundle::ready(&data, bundle::PARTS, bundle::PARTS_ID);
     let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));
+    // HOLO_IDLE=<seconds> changes how long Java and the bot-check window stay up unused.
+    let idle = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(host::IDLE_LIMIT);
+    browser.watch(idle);
     let handlers = Handlers {
         on_call: Arc::new(move |kind, msg| match kind {
             "page" => browser.open(msg),
@@ -646,6 +650,7 @@ fn main() {
         })
     };
     let host = Host::start(helper_launch(&data, parts.as_deref()), handlers, &data, send);
+    host.set_idle_limit(idle);
 
     let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
         eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
