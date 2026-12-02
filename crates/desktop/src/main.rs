@@ -7,6 +7,9 @@
 mod browser;
 mod bundle;
 mod convert;
+mod icon;
+#[cfg(target_os = "linux")]
+mod menu_entry;
 mod host;
 mod input;
 mod memos;
@@ -201,7 +204,14 @@ struct Gfx {
 
 impl Gfx {
     fn new(el: &ActiveEventLoop) -> Result<Gfx, String> {
-        let attrs = Window::default_attributes().with_title("Holo Manga").with_inner_size(LogicalSize::new(1280.0, 820.0));
+        let icon = winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok();
+        let attrs = Window::default_attributes()
+            .with_title("Holo Manga")
+            .with_inner_size(LogicalSize::new(1280.0, 820.0))
+            .with_window_icon(icon);
+        // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
+        #[cfg(target_os = "linux")]
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "holo-manga", "holo-manga");
         let window = Arc::new(el.create_window(attrs).map_err(|e| format!("the window wasn't made: {e}"))?);
         // WGPU_BACKEND=vulkan|dx12|metal|gl picks the graphics system when the default misbehaves.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
@@ -867,6 +877,16 @@ fn main() {
     // The Java runtime, helper and bot-check window, from inside this program (first start
     // unpacks them).
     let parts = bundle::ready(&data, bundle::PARTS, bundle::PARTS_ID);
+    // The single-file build adds itself to the app menu, so it shows its name and icon.
+    #[cfg(target_os = "linux")]
+    if parts.is_some() {
+        let share = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+        if let (Some(share), Ok(exe)) = (share, std::env::current_exe()) {
+            menu_entry::install(&share, &exe);
+        }
+    }
     let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));
     // HOLO_IDLE=<seconds> changes how long Java and the bot-check window stay up unused.
     let idle = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(host::IDLE_LIMIT);

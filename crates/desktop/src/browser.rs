@@ -71,6 +71,7 @@ impl Browser {
     }
 
     /// Whether the window program is running now.
+    #[cfg(test)]
     pub fn running(&self) -> bool {
         self.running.lock().unwrap().as_mut().is_some_and(|r| r.child.try_wait().ok().flatten().is_none())
     }

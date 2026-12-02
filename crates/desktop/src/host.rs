@@ -546,6 +546,7 @@ impl Host {
     }
 
     /// Keeps the helper from stopping while held; None if it isn't running.
+    #[cfg(test)]
     pub fn hold(&self) -> Option<Hold> {
         let engine = self.shared.engine.lock().unwrap();
         matches!(*engine, Engine::On(_)).then(|| {
@@ -555,6 +556,7 @@ impl Host {
     }
 
     /// Whether the extension helper is running now.
+    #[cfg(test)]
     pub fn engine_running(&self) -> bool {
         matches!(*self.shared.engine.lock().unwrap(), Engine::On(_) | Engine::Starting)
     }
