@@ -1608,6 +1608,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "holo-browser"
+version = "0.5.3"
+dependencies = [
+ "manga-ext-host",
+ "serde_json",
+]
+
+[[package]]
 name = "holo-desktop"
 version = "0.5.3"
 dependencies = [

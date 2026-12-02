@@ -1,6 +1,7 @@
 //! Holo Manga on Windows and Linux: the phone app's screens in a window, answered by
 //! Mihon and Aniyomi extensions through `manga-ext-host`.
 
+mod browser;
 mod convert;
 mod host;
 mod input;
@@ -89,6 +90,15 @@ fn helper_launch(data: &Path) -> Launch {
         .or_else(|| std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin").join(java_name)).filter(|p| p.is_file()))
         .unwrap_or_else(|| java_name.into());
     Launch::java(&java, &libs, &data.join("helper"))
+}
+
+/// The bot-check window program: beside this one, unless HOLO_BROWSER names another.
+fn browser_program() -> PathBuf {
+    if let Some(p) = std::env::var_os("HOLO_BROWSER") {
+        return p.into();
+    }
+    let name = if cfg!(windows) { "holo-browser.exe" } else { "holo-browser" };
+    std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name))).unwrap_or_else(|| name.into())
 }
 
 /// Opens an address in the computer's own browser.
@@ -568,7 +578,12 @@ fn main() {
         let _ = proxy.lock().unwrap().send_event(m);
     });
     let notices = send.clone();
+    let browser = Arc::new(browser::Browser::new(browser_program(), Vec::new()));
     let handlers = Handlers {
+        on_call: Arc::new(move |kind, msg| match kind {
+            "page" => browser.open(msg),
+            _ => serde_json::json!({"err": format!("{kind} isn't on desktop yet")}),
+        }),
         on_event: Arc::new(move |e| {
             if e["event"] == "notice"
                 && let Some(t) = e["text"].as_str()

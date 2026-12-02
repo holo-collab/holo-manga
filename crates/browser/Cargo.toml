@@ -1,0 +1,9 @@
+[package]
+name = "holo-browser"
+edition.workspace = true
+version.workspace = true
+description = "Holo Manga's window for sites with a bot check; the desktop app starts it when a site needs it"
+
+[dependencies]
+manga-ext-host = { path = "../ext-host", features = ["window"] }
+serde_json = "1"
