@@ -228,3 +228,90 @@ fn cut_with(letters: &Mask, box_: [usize; 4], script: Script, join: bool) -> Lin
     }
     Lines { vertical, boxes }
 }
+
+/// One of two columns pulled apart by `split_column`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// Page coordinates of this column's letters.
+    pub box_: [usize; 4],
+    /// Page pixels of the other column's letters, to blank before reading.
+    pub hide: Vec<(usize, usize)>,
+}
+
+/// Two columns set so close that their letters interlock have no blank line
+/// between them, so `cut` sees one wide column. Sort the column's pieces of
+/// ink into a left and a right group by where each piece sits across; whole
+/// pieces, so the columns can overlap. Returns the right column first, or
+/// None when the ink does not fall into two clear groups. A letter made of a
+/// left and a right half (以, 林) can still look like two groups, so the
+/// caller keeps the split only when it reads clearly better.
+pub fn split_column(letters: &Mask, col: [usize; 4]) -> Option<[Part; 2]> {
+    let [x0, y0, x1, y1] = col;
+    let (cw, ch) = (x1.checked_sub(x0)?, y1.checked_sub(y0)?);
+    if cw < 8 || ch < 8 {
+        return None;
+    }
+    let mut local = Mask::new(cw, ch);
+    for y in 0..ch {
+        for x in 0..cw {
+            if letters.get(x0 + x, y0 + y) {
+                local.set(x, y, true);
+            }
+        }
+    }
+    let (lab, n) = crate::mask::label8(&local);
+    if n < 2 {
+        return None;
+    }
+    let pieces = crate::mask::boxes(&lab, n, cw);
+    let total: usize = pieces.iter().map(|p| p.4).sum();
+    // Pieces by their middle across, then the cut that keeps the two groups'
+    // middles furthest apart for their weight (Otsu's method on the pieces).
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| pieces[i].0 + pieces[i].2);
+    let mid = |i: usize| (pieces[i].0 + pieces[i].2) as f64 / 2.0;
+    let mut best: Option<(f64, usize)> = None;
+    for k in 1..n {
+        let (l, r) = order.split_at(k);
+        let wl: usize = l.iter().map(|&i| pieces[i].4).sum();
+        let wr = total - wl;
+        if (wl.min(wr) as f64) < 0.25 * total as f64 {
+            continue;
+        }
+        let ml = l.iter().map(|&i| mid(i) * pieces[i].4 as f64).sum::<f64>() / wl as f64;
+        let mr = r.iter().map(|&i| mid(i) * pieces[i].4 as f64).sum::<f64>() / wr as f64;
+        if mr - ml < 0.4 * cw as f64 {
+            continue;
+        }
+        let score = wl as f64 * wr as f64 * (mr - ml) * (mr - ml);
+        if best.is_none_or(|b| score > b.0) {
+            best = Some((score, k));
+        }
+    }
+    let (_, k) = best?;
+    let mut right_side = vec![false; n + 1];
+    for &i in &order[k..] {
+        right_side[i + 1] = true;
+    }
+    let mut boxes = [[usize::MAX, usize::MAX, 0, 0]; 2];
+    let mut ink: [Vec<(usize, usize)>; 2] = [Vec::new(), Vec::new()];
+    for (i, &l) in lab.iter().enumerate() {
+        if l == 0 {
+            continue;
+        }
+        let g = if right_side[l as usize] { 0 } else { 1 };
+        let (x, y) = (x0 + i % cw, y0 + i / cw);
+        let b = &mut boxes[g];
+        b[0] = b[0].min(x);
+        b[1] = b[1].min(y);
+        b[2] = b[2].max(x + 1);
+        b[3] = b[3].max(y + 1);
+        ink[g].push((x, y));
+    }
+    // Each group must be a column of its own: clearly narrower than both.
+    if boxes.iter().any(|b| (b[2] - b[0]) as f64 > 0.8 * cw as f64) {
+        return None;
+    }
+    let [right, left] = ink;
+    Some([Part { box_: boxes[0], hide: left }, Part { box_: boxes[1], hide: right }])
+}

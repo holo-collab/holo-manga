@@ -140,13 +140,13 @@ pub fn read_page(models: &mut Models, page: &RgbImage, script: Script) -> Result
         if joined.boxes.is_empty() {
             continue;
         }
-        let (mut text, sure) = read_lines(models, page, &joined)?;
+        let (mut text, sure) = read_lines(models, page, &letters, &joined)?;
         // Rows a few pixels apart may be two lines, or one Korean line cut by
         // the gaps in its letters. Read it both ways and keep the surer one.
         // Columns are never re-read as rows (see `lines::cut_apart`).
         let apart = lines::cut_apart(&letters, f.box_, script);
         if !joined.vertical && apart.boxes != joined.boxes {
-            let (t, s) = read_lines(models, page, &apart)?;
+            let (t, s) = read_lines(models, page, &letters, &apart)?;
             if s > sure {
                 text = t;
             }
@@ -181,9 +181,66 @@ pub fn read_page(models: &mut Models, page: &RgbImage, script: Script) -> Result
     Ok(PageText { boxes: sorted, bubbles, ink })
 }
 
+fn count(x: &str) -> usize {
+    x.chars().filter(|c| !c.is_whitespace()).count()
+}
+
+/// Whether two columns read apart beat the one wide column. The reader can
+/// be very sure of the few letters it kept from a wide column and drop the
+/// rest, so how sure it is on average says little. Two signs together:
+/// - the halves give at least twice the letters, counted by how sure the
+///   reader is of each;
+/// - the halves are full of letters for their length (letters are about as
+///   tall as a column is wide). A letter cut down the middle (結構, 別に)
+///   leaves two thin halves that read about one letter for every two.
+fn split_reads_better(whole: &str, sure: f32, parts: &[lines::Part; 2], read: &[(String, f32)]) -> bool {
+    let before = count(whole) as f32 * sure;
+    let after: f32 = read.iter().map(|(x, v)| count(x) as f32 * v).sum();
+    let fill: f32 = parts
+        .iter()
+        .zip(read)
+        .map(|(p, (x, _))| {
+            let [x0, y0, x1, y1] = p.box_;
+            count(x) as f32 * (x1 - x0) as f32 / (y1 - y0).max(1) as f32
+        })
+        .sum();
+    after >= 2.0 * before && fill >= 1.5
+}
+
+/// Read one of two interlocking columns with the other one's letters blanked.
+fn read_hiding(models: &mut Models, page: &RgbImage, letters: &Mask, part: &lines::Part, thickness: usize) -> Result<(String, f32)> {
+    let (pw, ph) = (page.width() as usize, page.height() as usize);
+    let m = thickness * 15 / 100 + 3;
+    let [bx0, by0, bx1, by1] = part.box_;
+    let (x0, y0) = (bx0.saturating_sub(m), by0.saturating_sub(m));
+    let (x1, y1) = ((bx1 + m).min(pw), (by1 + m).min(ph));
+    let mut sub = image::imageops::crop_imm(page, x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32).to_image();
+    // Blank the other column's ink and the soft edge around it, but never
+    // this column's own ink.
+    let (sw, sh) = (x1 - x0, y1 - y0);
+    let mut other = vec![false; sw * sh];
+    for &(x, y) in &part.hide {
+        if (x0..x1).contains(&x) && (y0..y1).contains(&y) {
+            other[(y - y0) * sw + (x - x0)] = true;
+        }
+    }
+    for &(x, y) in &part.hide {
+        for yy in y.saturating_sub(2).max(y0)..(y + 3).min(y1) {
+            for xx in x.saturating_sub(2).max(x0)..(x + 3).min(x1) {
+                let own = letters.get(xx, yy) && !other[(yy - y0) * sw + (xx - x0)];
+                if !own {
+                    sub.put_pixel((xx - x0) as u32, (yy - y0) as u32, image::Rgb([255, 255, 255]));
+                }
+            }
+        }
+    }
+    let line = [bx0 - x0, by0 - y0, bx1 - x0, by1 - y0];
+    models.reader.read_scored(&sub, line, true, thickness)
+}
+
 /// Read a block's lines in order. Returns the text and how sure the reader
 /// was on average, each line counting by its number of letters.
-fn read_lines(models: &mut Models, page: &RgbImage, cut: &lines::Lines) -> Result<(String, f32)> {
+fn read_lines(models: &mut Models, page: &RgbImage, ink: &Mask, cut: &lines::Lines) -> Result<(String, f32)> {
     let mut th: Vec<usize> = cut.boxes.iter().map(|q| (q[2] - q[0]).min(q[3] - q[1])).collect();
     th.sort_unstable();
     let thickness = th[th.len() / 2];
@@ -200,6 +257,20 @@ fn read_lines(models: &mut Models, page: &RgbImage, cut: &lines::Lines) -> Resul
             let letters = |x: &str| x.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
             if us >= s + 0.25 && !letters(&u).is_empty() && letters(&u) != letters(&t) {
                 (t, s) = (u, us);
+            }
+        }
+        // Two columns whose letters interlock look like one wide column.
+        // Read them apart and keep that only when it clearly reads better.
+        if cut.vertical
+            && let Some(parts) = lines::split_column(ink, *q)
+        {
+            let mut read = Vec::new();
+            for part in &parts {
+                read.push(read_hiding(models, page, ink, part, thickness)?);
+            }
+            if read.iter().all(|(x, _)| !x.is_empty()) && split_reads_better(&t, s, &parts, &read) {
+                t = read.iter().map(|(x, _)| x.as_str()).collect::<Vec<_>>().join(" ");
+                s = read.iter().map(|(x, v)| v * count(x) as f32).sum::<f32>() / read.iter().map(|(x, _)| count(x)).sum::<usize>() as f32;
             }
         }
         if !t.is_empty() {

@@ -194,3 +194,36 @@ fn a_one_letter_cry_in_a_balloon_is_kept() {
     let texts: Vec<String> = page::read_page(&mut models, &im, Script::Japanese).unwrap().boxes.into_iter().map(|b| b.text).collect();
     assert!(texts.iter().any(|t| t == "え！？"), "not kept: {texts:?}");
 }
+
+/// 元気に and してたか!? are two columns set so close that their letters
+/// interlock: no clear line runs between them, so they were cut as one wide
+/// column and read as 気！？.
+#[test]
+fn touching_columns_are_read_apart() {
+    let a = holo_translate::assets();
+    let dir = a.join("data/layout");
+    if std::env::var("MANGATL_TFLITE_LIB").is_err() || !dir.join("ja-grid-p02.png").is_file() {
+        eprintln!("assets or MANGATL_TFLITE_LIB missing — skipping");
+        return;
+    }
+    let mut models = holo_translate::pack::open_models(&a.join("pack"), Script::Japanese).unwrap();
+    let im = holo_translate::img::load(&dir.join("ja-grid-p02.png")).unwrap();
+    let texts: Vec<String> = page::read_page(&mut models, &im, Script::Japanese).unwrap().boxes.into_iter().map(|b| b.text).collect();
+    assert!(texts.iter().any(|t| t.starts_with("元気に ") && t.contains("たか！？")), "still merged: {texts:?}");
+}
+
+/// 結 and 構 are each a left and a right half; split down the middle the
+/// column still looks like two columns. It must stay one.
+#[test]
+fn a_column_of_two_part_letters_is_not_split() {
+    let a = holo_translate::assets();
+    let p = a.join("data/ja/6c632843/p04.jpg");
+    if std::env::var("MANGATL_TFLITE_LIB").is_err() || !p.is_file() {
+        eprintln!("assets or MANGATL_TFLITE_LIB missing — skipping");
+        return;
+    }
+    let mut models = holo_translate::pack::open_models(&a.join("pack"), Script::Japanese).unwrap();
+    let im = holo_translate::img::load(&p).unwrap();
+    let texts: Vec<String> = page::read_page(&mut models, &im, Script::Japanese).unwrap().boxes.into_iter().map(|b| b.text).collect();
+    assert!(texts.iter().any(|t| t.contains("ギターって 結構")), "結構 was split: {texts:?}");
+}
