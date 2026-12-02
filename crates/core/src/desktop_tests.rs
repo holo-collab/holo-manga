@@ -70,14 +70,10 @@ fn tap_more_row(desktop: bool, rows_down: f32) -> Screen {
 }
 
 #[test]
-fn the_desktop_more_page_has_no_translations_row_so_settings_follows_data_and_storage() {
-    // Row 0 here is Categories, 1 Data and storage; the next row down is Settings (after a gap on the phone too).
-    assert!(matches!(tap_more_row(true, 2.0), Screen::Settings), "{:?}", tap_more_row(true, 2.0));
-}
-
-#[test]
-fn the_phone_more_page_keeps_its_translations_row() {
-    assert!(matches!(tap_more_row(false, 2.0), Screen::Translations), "{:?}", tap_more_row(false, 2.0));
+fn the_more_page_has_its_translations_row_on_both() {
+    for desktop in [false, true] {
+        assert!(matches!(tap_more_row(desktop, 2.0), Screen::Translations), "{:?}", tap_more_row(desktop, 2.0));
+    }
 }
 
 fn reader(db: &MangaDb, mode: ReaderMode) -> AppState {

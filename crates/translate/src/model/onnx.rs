@@ -13,7 +13,42 @@ pub struct Onnx {
 }
 
 pub fn open(path: &Path) -> Result<Box<dyn Model>> {
+    #[cfg(windows)]
+    runtime::ready()?;
     Ok(Box::new(Onnx { session: Session::builder()?.commit_from_file(path)? }))
+}
+
+/// Windows opens ONNX Runtime from a folder the program names, on first use.
+#[cfg(windows)]
+pub mod runtime {
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+
+    /// The folder holding onnxruntime.dll and the C++ runtime files it opens.
+    pub fn set_dir(dir: PathBuf) {
+        let _ = DIR.set(dir);
+    }
+
+    pub(super) fn ready() -> anyhow::Result<()> {
+        static DONE: OnceLock<Result<(), String>> = OnceLock::new();
+        DONE.get_or_init(|| {
+            let dir = DIR.get().ok_or("ONNX Runtime isn't included in this build")?;
+            // Windows doesn't look beside onnxruntime.dll for what it needs, but uses files
+            // already open: open those first, from the same folder.
+            for dll in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "msvcp140_1.dll"] {
+                match unsafe { libloading::Library::new(dir.join(dll)) } {
+                    Ok(lib) => std::mem::forget(lib),
+                    Err(e) => log::warn!("{dll}: {e}"),
+                }
+            }
+            ort::init_from(dir.join("onnxruntime.dll")).map_err(|e| format!("ONNX Runtime wouldn't open: {e}"))?.commit();
+            Ok(())
+        })
+        .clone()
+        .map_err(anyhow::Error::msg)
+    }
 }
 
 impl Model for Onnx {

@@ -20,8 +20,14 @@ libloading = "0.8"
 
 # ONNX Runtime runs the models on a computer, for tests and the desktop runner.
 # The phone uses LiteRT instead, which the app already ships.
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", windows)))'.dependencies]
 ort = { version = "=2.0.0-rc.13", optional = true, features = ["download-binaries"] }
+
+# Windows: the ready-made ONNX Runtime needs Windows' shared C runtime, which the desktop
+# build doesn't use, so the program opens onnxruntime.dll when it first translates
+# (ORT_DYLIB_PATH says where).
+[target.'cfg(windows)'.dependencies]
+ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, features = ["std", "load-dynamic", "api-27"] }
 
 [features]
 default = []

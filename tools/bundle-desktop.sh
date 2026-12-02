@@ -69,6 +69,29 @@ for info in z.infolist():
     with z.open(info) as src, open(dest, 'wb') as dst:
         dst.write(src.read())
 EOF
+    # ONNX Runtime for translation, with the Microsoft C++ runtime files it opens (shipped
+    # beside it, as Microsoft allows), from Microsoft's NuGet and the msvc-runtime package.
+    get() { # url, file, sha256
+        [ -f "$cache/$2" ] || curl -fsSL --max-time 900 -o "$cache/$2" "$1" || { echo "couldn't download $2" >&2; exit 1; }
+        echo "$3  $cache/$2" | sha256sum -c --quiet || { echo "$2 isn't the expected file" >&2; exit 1; }
+    }
+    get https://www.nuget.org/api/v2/package/Microsoft.ML.OnnxRuntime/1.32.0 ort-1.32.0.nupkg \
+        a9150bc2992cbbb6722070da9910e1ffa989a8bfc67bdd5bb8e745ca755641db
+    get https://files.pythonhosted.org/packages/98/33/be9ef68901200813fc174a06758b4ae48ca4eb58fa783280dd879d5fd048/msvc_runtime-14.51.36231-cp312-cp312-win_amd64.whl \
+        msvc-runtime-14.51.36231.whl 89f70d1a37bb64164cdb09d02dd82d6b1400e1310be2995b4ed5a9f23efe2222
+    python3 - "$cache" "$stage/onnxruntime" <<'EOF2'
+import sys, zipfile, os
+cache, out = sys.argv[1], sys.argv[2]
+os.makedirs(out, exist_ok=True)
+ort = zipfile.ZipFile(os.path.join(cache, "ort-1.32.0.nupkg"))
+for src, dst in [("runtimes/win-x64/native/onnxruntime.dll", "onnxruntime.dll"), ("LICENSE", "LICENSE-onnxruntime.txt"), ("ThirdPartyNotices.txt", "ThirdPartyNotices-onnxruntime.txt")]:
+    open(os.path.join(out, dst), "wb").write(ort.read(src))
+crt = zipfile.ZipFile(os.path.join(cache, "msvc-runtime-14.51.36231.whl"))
+base = "msvc_runtime-14.51.36231.data/data/Scripts/"
+for name in ["msvcp140.dll", "msvcp140_1.dll", "vcruntime140.dll", "vcruntime140_1.dll"]:
+    open(os.path.join(out, name), "wb").write(crt.read(base + name))
+open(os.path.join(out, "LICENSE-msvc-runtime.txt"), "wb").write(crt.read("msvc_runtime-14.51.36231.dist-info/licenses/LICENSE"))
+EOF2
     target_dir=$root/target/$triple/release
     build=(cargo xwin build -q --release --target $triple -p holo-desktop)
     out=$root/dist/holo-manga-windows-x64.exe

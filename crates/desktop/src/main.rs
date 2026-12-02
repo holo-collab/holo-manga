@@ -8,6 +8,8 @@ mod browser;
 mod bundle;
 mod convert;
 mod icon;
+mod tl_pack;
+mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
 mod host;
@@ -255,6 +257,7 @@ impl Gfx {
 
 struct App {
     host: Host,
+    translator: translator::Translator,
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
@@ -348,6 +351,10 @@ impl App {
         let cmds: Vec<AppCmd> = self.state.cmds.drain(..).collect();
         for cmd in cmds {
             let Some(cmd) = self.host.handle(cmd) else { continue };
+            if self.translator.handle(&cmd, &self.state) {
+                self.dirty = true;
+                continue;
+            }
             match cmd {
                 AppCmd::ShowTextPrompt { kind, title, hint, initial } => self.prompt = Some(Prompt::dialog(kind, title, hint, initial)),
                 AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
@@ -363,9 +370,6 @@ impl App {
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
-                AppCmd::DownloadTranslatePack { .. } | AppCmd::CheckTranslateProvider { .. } | AppCmd::TranslateChapter { .. } => {
-                    self.state.toast("Translation isn't in the desktop version yet");
-                }
                 AppCmd::StopPlayer => {
                     if let Some(p) = self.playing.take() {
                         p.stop();
@@ -477,6 +481,18 @@ impl App {
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
+            Msg::TranslatePackChanged => self.translator.pack_changed(),
+            Msg::Translate(e) => {
+                use holo_translate::worker::Event;
+                match e {
+                    Event::Progress { chapter_id, done, total } => st.on_chapter_translate_progress(chapter_id, done, total),
+                    Event::Translated { chapter_id, error, translated } => st.on_chapter_translated(chapter_id, error, translated, db),
+                    Event::Log { chapter_id, line } => st.on_chapter_translate_log(chapter_id, line, db),
+                    Event::Checked { ok, message } => st.on_translate_checked(ok, message, db),
+                    Event::Models { models } => st.on_translate_models(models),
+                    Event::Pack { installed, key_set } => st.on_translate_pack(installed, key_set),
+                }
+            }
             Msg::BackupPicked { path, create, private } => {
                 let action = if create { PendingPrivateAction::CreateBackup(path.clone()) } else { PendingPrivateAction::RestoreBackup(path.clone()) };
                 if private && !st.private_unlocked {
@@ -887,6 +903,10 @@ fn main() {
             menu_entry::install(&share, &exe);
         }
     }
+    #[cfg(windows)]
+    if let Some(p) = parts.as_deref() {
+        holo_translate::model::onnx::runtime::set_dir(p.join("onnxruntime"));
+    }
     let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));
     // HOLO_IDLE=<seconds> changes how long Java and the bot-check window stay up unused.
     let idle = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(host::IDLE_LIMIT);
@@ -936,8 +956,10 @@ fn main() {
         },
         None => VecDeque::new(),
     };
+    let translator = translator::Translator::start(&data, &state, window_send.clone());
     let mut app = App {
         host,
+        translator,
         state,
         db,
         gfx: None,

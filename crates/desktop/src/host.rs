@@ -19,6 +19,10 @@ use std::time::{Duration, Instant};
 
 /// An answer for the window to hand to the app.
 pub enum Msg {
+    /// A report from the translation worker.
+    Translate(holo_translate::worker::Event),
+    /// The translation pack was downloaded: look at it again.
+    TranslatePackChanged,
     Sources(Vec<SourceInfo>),
     Feed { source_id: i64, page: i32, items: Vec<MangaItem>, more: bool, err: Option<String> },
     GlobalSearch { source_id: i64, query: String, items: Vec<MangaItem>, err: Option<String> },
@@ -616,8 +620,10 @@ impl Host {
             {
                 self.images.run(move || s.local_page(page_key, page_index, &image_url))
             }
-            AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, .. } => self.lists.run(move || {
-                let pages = manga_core::local::list_local_pages(Path::new(&downloaded_path));
+            AppCmd::LoadDownloadedPages { source_id, chapter_url, downloaded_path, translated } => self.lists.run(move || {
+                // The translated pages sit in a folder inside the chapter's.
+                let dir = if translated { holo_translate::chapter::translated_dir(Path::new(&downloaded_path)) } else { PathBuf::from(&downloaded_path) };
+                let pages = manga_core::local::list_local_pages(&dir);
                 let err = pages.is_empty().then(|| "The downloaded pages are missing".to_string());
                 s.send(Msg::PageList { source_id, url: chapter_url, pages, err });
             }),

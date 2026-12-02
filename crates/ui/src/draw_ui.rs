@@ -1280,12 +1280,10 @@ fn draw_main_content(
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Storage, "Data and storage", "Create & restore .tachibk backup, local folder");
             y += row_h;
             // Translations: what ran, and why one failed
-            if !st.desktop {
-                let running = st.translating.len();
-                let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
-                draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Translations", &tl_sub);
-                y += row_h;
-            }
+            let running = st.translating.len();
+            let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
+            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Translations", &tl_sub);
+            y += row_h;
 
             batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
             y += 12.0 * d;

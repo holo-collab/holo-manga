@@ -4639,15 +4639,12 @@ impl AppState {
                         return;
                     }
                     cur += row_h;
-                    // Row 5: Translations (what ran, and why one failed); the desktop has none.
-                    if !self.desktop {
-                        if rel_y >= cur && rel_y < cur + row_h {
-                            self.open_translations(db);
-                            return;
-                        }
-                        cur += row_h;
+                    // Row 5: Translations (what ran, and why one failed)
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        self.open_translations(db);
+                        return;
                     }
-                    cur += 12.0 * d; // divider gap
+                    cur += row_h + 12.0 * d; // divider gap
                     // Row 5: Settings
                     if rel_y >= cur && rel_y < cur + row_h {
                         self.push_screen(Screen::Settings);
