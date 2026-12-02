@@ -1,0 +1,129 @@
+//! The installed extensions, running: starts the helper, loads what the store holds
+//! (converting it first when needed), installs from repos, and passes requests on.
+//! Answers are the helper's JSON, in the shapes listed in `desktop/ext-helper` Main.kt.
+
+use crate::apk::ExtInfo;
+use crate::helper::{Handlers, Helper, Launch};
+use crate::repo::{self, RepoEntry};
+use crate::store::Store;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Duration;
+
+/// One source an extension provides (an extension can have many, one per language).
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct Source {
+    pub id: i64,
+    pub name: String,
+    pub lang: String,
+    pub anime: bool,
+    /// Whether it has a settings screen.
+    pub settings: bool,
+}
+
+/// Browsing a source: its popular list, the latest updates, or a search.
+pub enum Feed<'a> {
+    Popular,
+    Latest,
+    Search(&'a str),
+}
+
+pub struct Extensions {
+    helper: Helper,
+    store: Store,
+    /// Long enough for a person to pass a site's check in the browser window.
+    pub limit: Duration,
+}
+
+impl Extensions {
+    pub fn start(launch: &Launch, handlers: Handlers, store: Store) -> Result<Extensions, String> {
+        Ok(Extensions { helper: Helper::start(launch, handlers)?, store, limit: Duration::from_secs(240) })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    fn ask(&self, op: &str, body: Value) -> Result<Value, String> {
+        self.helper.ask(op, body, self.limit)
+    }
+
+    /// Converts [info]'s APK if needed and loads it; returns its sources.
+    pub fn load(&self, info: &ExtInfo, apk: &Path) -> Result<Vec<Source>, String> {
+        let jar = self.store.jar_for(info);
+        if !jar.exists() {
+            self.helper.ask("convert", json!({"apk": apk, "jar": jar}), Duration::from_secs(120))?;
+        }
+        let list = self.ask("load", json!({"jar": jar, "pkg": info.pkg, "classes": info.classes, "nsfw": info.nsfw}))?;
+        serde_json::from_value(list).map_err(|e| format!("{}: unexpected answer: {e}", info.pkg))
+    }
+
+    /// Loads every installed extension. One that fails doesn't stop the others.
+    pub fn load_installed(&self) -> Vec<(ExtInfo, Result<Vec<Source>, String>)> {
+        self.store.installed().into_iter().map(|(info, apk)| {
+            let r = self.load(&info, &apk);
+            (info, r)
+        }).collect()
+    }
+
+    /// Installs (or updates) an extension listed in a repo and loads it.
+    pub fn install(&self, entry: &RepoEntry) -> Result<Vec<Source>, String> {
+        let info = self.store.install_from(&repo::apk_url(entry), &entry.pkg)?;
+        let apk = self.store.installed().into_iter().find(|(i, _)| i.pkg == info.pkg).map(|(_, p)| p).ok_or("the installed copy went missing")?;
+        self.load(&info, &apk)
+    }
+
+    /// `{"items": [manga or anime], "more": bool}`.
+    pub fn feed(&self, source: i64, feed: Feed, page: u32) -> Result<Value, String> {
+        let (kind, query) = match feed {
+            Feed::Popular => ("popular", ""),
+            Feed::Latest => ("latest", ""),
+            Feed::Search(q) => ("search", q),
+        };
+        self.ask("feed", json!({"source": source, "kind": kind, "page": page, "query": query}))
+    }
+
+    pub fn details(&self, source: i64, url: &str) -> Result<Value, String> {
+        self.ask("details", json!({"source": source, "url": url}))
+    }
+
+    /// Chapters of a manga, or episodes of an anime.
+    pub fn chapters(&self, source: i64, url: &str) -> Result<Value, String> {
+        self.ask("chapters", json!({"source": source, "url": url}))
+    }
+
+    pub fn pages(&self, source: i64, chapter_url: &str) -> Result<Value, String> {
+        self.ask("pages", json!({"source": source, "url": chapter_url}))
+    }
+
+    /// Downloads one page (as listed by [pages]) through the extension into [out].
+    pub fn image(&self, source: i64, page: &Value, out: &Path) -> Result<Value, String> {
+        self.ask("image", json!({"source": source, "page": page, "out": out}))
+    }
+
+    /// An episode's servers and their videos.
+    pub fn videos(&self, source: i64, episode_url: &str) -> Result<Value, String> {
+        self.ask("videos", json!({"source": source, "url": episode_url}))
+    }
+
+    /// The videos of a server that was listed as lazy.
+    pub fn hoster(&self, token: &str) -> Result<Value, String> {
+        self.ask("hoster", json!({"token": token}))
+    }
+
+    /// Makes a listed video playable: its address and the headers to send.
+    pub fn resolve(&self, token: &str) -> Result<Value, String> {
+        self.ask("resolve", json!({"token": token}))
+    }
+
+    /// The source's settings screen, as a list of entries to draw.
+    pub fn settings(&self, source: i64) -> Result<Value, String> {
+        self.ask("settings", json!({"source": source}))
+    }
+
+    /// Changes one setting; false if the extension turned the value down.
+    pub fn set_setting(&self, source: i64, key: &str, value: Value) -> Result<bool, String> {
+        Ok(self.ask("set", json!({"source": source, "key": key, "value": value}))?.as_bool().unwrap_or(false))
+    }
+}

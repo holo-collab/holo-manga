@@ -5,6 +5,7 @@ members = [
     "crates/platform",
     "crates/app",
     "crates/translate",
+    "crates/ext-host",
 ]
 resolver = "2"
 

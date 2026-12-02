@@ -1,0 +1,184 @@
+//! A real browser window, for sites whose bot check (Cloudflare, DDoS-Guard) has to be
+//! passed in a browser. Uses the system's own engine (WebKitGTK on Linux, WebView2 on
+//! Windows, WebKit on macOS). The person may have to tick a box; when the page is no
+//! longer a check page, its cookies and the engine's identity go back to the extension
+//! and the window closes. Requests for a site whose window is already open wait on it.
+//!
+//! [run] must own the main thread; the app talks to it through a [Proxy], for example
+//! with [page_handler] as the helper's call handler.
+
+use serde_json::{Value, json};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tao::event::{Event, StartCause, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy};
+use tao::window::{Window, WindowBuilder};
+use wry::{WebView, WebViewBuilder};
+
+/// Page titles that mean a bot check is still showing.
+const CHECKING: [&str; 6] = ["just a moment", "checking your browser", "ddos-guard", "attention required", "please wait", "performing security verification"];
+
+/// How long the person gets to pass a check.
+const LIMIT: Duration = Duration::from_secs(300);
+
+pub enum Ask {
+    /// Open [url]; answer on [reply] with `{"url", "cookies": [{"url", "set"}]}` (and "err" if it gave up).
+    Open { url: String, headers: Value, user_agent: String, reply: Sender<Value> },
+    Quit,
+}
+
+struct Open {
+    url: String,
+    host: String,
+    /// Everyone waiting on this page: later requests for the same site wait on the window already open.
+    replies: Vec<Sender<Value>>,
+    started: Instant,
+    /// The page's latest title and the engine's real User-Agent, filled in by a script callback.
+    title: Arc<Mutex<Option<String>>>,
+    engine_ua: Arc<Mutex<String>>,
+    // Dropping these closes the window.
+    webview: WebView,
+    _window: Window,
+}
+
+pub fn event_loop() -> EventLoop<Ask> {
+    EventLoopBuilder::<Ask>::with_user_event().build()
+}
+
+pub type Proxy = EventLoopProxy<Ask>;
+
+/// Runs the windows until [Ask::Quit]. Must be called on the main thread.
+pub fn run(event_loop: EventLoop<Ask>) -> ! {
+    let mut open: Vec<Open> = Vec::new();
+    event_loop.run(move |event, target, flow| {
+        *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
+        match event {
+            // The extension's wished-for identity (user_agent) is not used; see make().
+            Event::UserEvent(Ask::Open { url, headers, user_agent: _, reply }) => {
+                let host = host_of(&url);
+                if let Some(o) = open.iter_mut().find(|o| o.host == host) {
+                    o.replies.push(reply);
+                    return;
+                }
+                match make(target, &url, &headers) {
+                    Ok((window, webview)) => open.push(Open { url, host, replies: vec![reply], started: Instant::now(), title: Arc::default(), engine_ua: Arc::default(), webview, _window: window }),
+                    Err(e) => {
+                        let _ = reply.send(json!({"url": url, "cookies": [], "err": e}));
+                    }
+                }
+            }
+            Event::UserEvent(Ask::Quit) => *flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::CloseRequested, window_id, .. } => {
+                // The person closed it: give up on that page.
+                open.retain(|o| {
+                    if o._window.id() != window_id {
+                        return true;
+                    }
+                    for r in &o.replies {
+                        let _ = r.send(json!({"url": o.url, "cookies": [], "err": "the window was closed"}));
+                    }
+                    false
+                });
+            }
+            Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
+                open.retain(|o| {
+                    let title = o.title.lock().unwrap().clone();
+                    // A page that isn't the check (by title and by its first words) means it was passed.
+                    // Plain responses such as JSON have no title, so the text counts too.
+                    let passed = title.as_ref().is_some_and(|t| {
+                        let t = t.to_lowercase();
+                        !t.trim().is_empty() && !CHECKING.iter().any(|c| t.contains(c))
+                    });
+                    let timed_out = o.started.elapsed() > LIMIT;
+                    if passed || timed_out {
+                        let ua = o.engine_ua.lock().unwrap().clone();
+                        let mut out = json!({"url": o.url, "cookies": cookies(&o.webview, &o.url), "title": title.as_deref().map(|t| t.chars().take(60).collect::<String>()), "ua": ua});
+                        if !passed {
+                            out["err"] = json!(format!("the site's check wasn't passed within {} s", LIMIT.as_secs()));
+                        }
+                        for r in &o.replies {
+                            let _ = r.send(out.clone());
+                        }
+                        return false;
+                    }
+                    let (slot, ua_slot) = (o.title.clone(), o.engine_ua.clone());
+                    let js = "[document.title + ' ' + (document.body ? document.body.innerText.slice(0, 300) : ''), navigator.userAgent]";
+                    let _ = o.webview.evaluate_script_with_callback(js, move |t| {
+                        if let Ok((title, ua)) = serde_json::from_str::<(String, String)>(&t) {
+                            *slot.lock().unwrap() = Some(title);
+                            *ua_slot.lock().unwrap() = ua;
+                        }
+                    });
+                    true
+                });
+            }
+            _ => {}
+        }
+    })
+}
+
+fn make(target: &tao::event_loop::EventLoopWindowTarget<Ask>, url: &str, headers: &Value) -> Result<(Window, WebView), String> {
+    let window = WindowBuilder::new()
+        .with_title("Holo Manga — site check")
+        .with_inner_size(tao::dpi::LogicalSize::new(900.0, 800.0))
+        .build(target)
+        .map_err(|e| format!("couldn't open a window: {e}"))?;
+    let mut map = http::HeaderMap::new();
+    for (k, v) in headers.as_object().into_iter().flatten() {
+        if let (Ok(k), Some(Ok(v))) = (k.parse::<http::HeaderName>(), v.as_str().map(http::HeaderValue::from_str)) {
+            map.insert(k, v);
+        }
+    }
+    // The engine keeps its own identity: pretending to be another browser (the extension
+    // asks for Android Chrome) makes Cloudflare repeat its check forever. The caller gets
+    // the real identity back ("ua") so the extension's requests can match the cookie.
+    let builder = WebViewBuilder::new().with_url_and_headers(url, map);
+    #[cfg(target_os = "linux")]
+    let webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder.build_gtk(window.default_vbox().ok_or("no window box")?)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let webview = builder.build(&window);
+    let webview = webview.map_err(|e| format!("couldn't start the browser engine: {e}"))?;
+    Ok((window, webview))
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default().to_string()
+}
+
+/// The page's cookies, as `Set-Cookie` lines with the address each belongs to.
+fn cookies(webview: &WebView, url: &str) -> Vec<Value> {
+    let host = host_of(url);
+    webview
+        .cookies_for_url(url)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| {
+            let domain = c.domain().map(|d| d.trim_start_matches('.').to_string()).unwrap_or_else(|| host.clone());
+            let path = c.path().unwrap_or("/").to_string();
+            json!({"url": format!("https://{domain}{path}"), "set": c.to_string()})
+        })
+        .collect()
+}
+
+/// A call handler for the helper that opens "page" calls in this window loop and waits
+/// for the result (at most [LIMIT] and a little).
+pub fn page_handler(proxy: Proxy) -> crate::helper::CallHandler {
+    let proxy = std::sync::Mutex::new(proxy);
+    std::sync::Arc::new(move |kind, msg| {
+        if kind != "page" {
+            return json!({"err": format!("{kind} isn't supported")});
+        }
+        let url = msg["url"].as_str().unwrap_or_default().to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ask = Ask::Open { url: url.clone(), headers: msg["headers"].clone(), user_agent: msg["ua"].as_str().unwrap_or_default().into(), reply: tx };
+        if proxy.lock().unwrap().send_event(ask).is_err() {
+            return json!({"url": url, "err": "the app is closing"});
+        }
+        rx.recv_timeout(LIMIT + Duration::from_secs(20)).unwrap_or_else(|_| json!({"url": url, "err": "no answer from the browser window"}))
+    })
+}

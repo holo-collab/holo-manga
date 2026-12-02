@@ -1,0 +1,111 @@
+//! The installed extensions: one `<package>.apk` each in a folder, plus the desktop
+//! code converted from it, `<package>-<version>.jar`. Like the phone app, a new
+//! version is downloaded next to the old one, checked, and only then swapped in, so a
+//! failed or junk download leaves the installed one working.
+
+use crate::apk::{self, ExtInfo};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+pub struct Store {
+    dir: PathBuf,
+}
+
+fn host_of(url: &str) -> String {
+    url.split("://").nth(1).and_then(|r| r.split(['/', ':']).next()).unwrap_or("the repo").to_string()
+}
+
+fn safe(pkg: &str) -> String {
+    pkg.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect()
+}
+
+impl Store {
+    pub fn new(dir: impl Into<PathBuf>) -> Store {
+        Store { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn apk_path(&self, pkg: &str) -> PathBuf {
+        self.dir.join(format!("{}.apk", safe(pkg)))
+    }
+
+    /// Where the converted code for this version of an extension goes.
+    pub fn jar_for(&self, info: &ExtInfo) -> PathBuf {
+        self.dir.join(format!("{}-{}.jar", safe(&info.pkg), safe(&info.version)))
+    }
+
+    /// Downloads the extension at [url], checks it is [pkg], and installs it.
+    pub fn install_from(&self, url: &str, pkg: &str) -> Result<ExtInfo, String> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        let part = self.dir.join(format!("{}.part", safe(pkg)));
+        let result = self.download(url, &part).and_then(|()| self.add(&part, pkg, &host_of(url)));
+        let _ = std::fs::remove_file(&part);
+        result
+    }
+
+    fn download(&self, url: &str, to: &Path) -> Result<(), String> {
+        let host = host_of(url);
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).build().into();
+        let mut resp = agent.get(url).call().map_err(|e| match e {
+            ureq::Error::StatusCode(code) => format!("HTTP {code} from {host}"),
+            other => format!("couldn't download from {host}: {other}"),
+        })?;
+        let bytes = resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| format!("the download from {host} broke off: {e}"))?;
+        let mut f = std::fs::File::create(to).map_err(|e| e.to_string())?;
+        f.write_all(&bytes).and_then(|()| f.sync_all()).map_err(|e| e.to_string())
+    }
+
+    /// Checks the APK at [path] is the extension [pkg] and moves it into place.
+    fn add(&self, path: &Path, pkg: &str, from: &str) -> Result<ExtInfo, String> {
+        let info = apk::read(path).map_err(|e| format!("the download from {from} is not an extension ({e})"))?;
+        if info.pkg != pkg {
+            return Err(format!("the download is {}, not {pkg}", info.pkg));
+        }
+        std::fs::rename(path, self.apk_path(pkg)).map_err(|e| format!("couldn't replace the old copy: {e}"))?;
+        self.remove_other_code(&info);
+        Ok(info)
+    }
+
+    /// Removes converted code left from other versions of [info]'s extension.
+    fn remove_other_code(&self, info: &ExtInfo) {
+        let keep = self.jar_for(info);
+        let prefix = format!("{}-", safe(&info.pkg));
+        for e in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let rest = name.strip_prefix(&prefix);
+            // "<pkg>-<version>.jar" only: another package may start with the same name.
+            let other_version = rest.is_some_and(|r| r.ends_with(".jar") && !r.contains('-') && r.starts_with(|c: char| c.is_ascii_digit()));
+            if other_version && e.path() != keep {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+
+    /// The installed extensions and their APKs. Files that aren't readable extensions are skipped.
+    pub fn installed(&self) -> Vec<(ExtInfo, PathBuf)> {
+        let mut out: Vec<(ExtInfo, PathBuf)> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "apk"))
+            .filter_map(|p| apk::read(&p).ok().map(|i| (i, p)))
+            .collect();
+        out.sort_by(|a, b| a.0.pkg.cmp(&b.0.pkg));
+        out
+    }
+
+    /// Uninstalls [pkg] and its converted code.
+    pub fn remove(&self, pkg: &str) -> Result<(), String> {
+        if let Some((info, apk)) = self.installed().into_iter().find(|(i, _)| i.pkg == pkg) {
+            let _ = std::fs::remove_file(self.jar_for(&info));
+            self.remove_other_code(&info);
+            std::fs::remove_file(apk).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
