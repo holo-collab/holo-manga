@@ -2,9 +2,13 @@
 //! folder the add-on downloaded them to. Declarations follow NVIDIA's MIT-licensed headers
 //! (nvVideoEffects.h, nvCVImage.h in NVIDIA-Maxine/MAXINE-VFX-SDK).
 
+// The raw pointers here are the driver's handles, passed back to it, never read.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 use libloading::os::unix::{Library, RTLD_GLOBAL, RTLD_NOW};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::Path;
+use std::sync::Arc;
 
 pub const NVCV_RGBA: i32 = 6;
 pub const NVCV_RGB: i32 = 4;
@@ -76,27 +80,25 @@ impl Vfx {
             let lib = unsafe { Library::open(Some(dir.join(name)), RTLD_NOW | RTLD_GLOBAL) }.map_err(|e| format!("{name}: {e}"))?;
             libs.push(lib);
         }
-        let find = |lib: &Library, name: &str| -> Result<*const c_void, String> {
+        fn find<T: Copy>(lib: &Library, name: &str) -> Result<T, String> {
             let n = CString::new(name).unwrap();
-            unsafe { lib.get::<*const c_void>(n.as_bytes_with_nul()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
-        };
+            unsafe { lib.get::<T>(n.as_bytes_with_nul()).map(|s| *s).map_err(|e| format!("{name}: {e}")) }
+        }
         let fx = &libs[13];
         let im = &libs[10];
-        unsafe {
-            Ok(Vfx {
-                create: std::mem::transmute(find(fx, "NvVFX_CreateEffect")?),
-                destroy: std::mem::transmute(find(fx, "NvVFX_DestroyEffect")?),
-                set_u32: std::mem::transmute(find(fx, "NvVFX_SetU32")?),
-                set_f32: std::mem::transmute(find(fx, "NvVFX_SetF32")?),
-                set_image: std::mem::transmute(find(fx, "NvVFX_SetImage")?),
-                set_stream: std::mem::transmute(find(fx, "NvVFX_SetCudaStream")?),
-                load: std::mem::transmute(find(fx, "NvVFX_Load")?),
-                run: std::mem::transmute(find(fx, "NvVFX_Run")?),
-                image_init: std::mem::transmute(find(im, "NvCVImage_Init")?),
-                error_text: std::mem::transmute(find(im, "NvCV_GetErrorStringFromCode")?),
-                _libs: libs,
-            })
-        }
+        Ok(Vfx {
+            create: find(fx, "NvVFX_CreateEffect")?,
+            destroy: find(fx, "NvVFX_DestroyEffect")?,
+            set_u32: find(fx, "NvVFX_SetU32")?,
+            set_f32: find(fx, "NvVFX_SetF32")?,
+            set_image: find(fx, "NvVFX_SetImage")?,
+            set_stream: find(fx, "NvVFX_SetCudaStream")?,
+            load: find(fx, "NvVFX_Load")?,
+            run: find(fx, "NvVFX_Run")?,
+            image_init: find(im, "NvCVImage_Init")?,
+            error_text: find(im, "NvCV_GetErrorStringFromCode")?,
+            _libs: libs,
+        })
     }
 
     fn check(&self, r: i32, what: &str) -> Result<(), String> {
@@ -117,17 +119,17 @@ impl Vfx {
 }
 
 /// One effect: "VideoSuperRes" or "TrueHDR".
-pub struct Effect<'a> {
-    vfx: &'a Vfx,
+pub struct Effect {
+    vfx: Arc<Vfx>,
     h: Handle,
 }
 
-impl<'a> Effect<'a> {
-    pub fn new(vfx: &'a Vfx, selector: &str) -> Result<Effect<'a>, String> {
+impl Effect {
+    pub fn new(vfx: &Arc<Vfx>, selector: &str) -> Result<Effect, String> {
         let mut h = std::ptr::null_mut();
         let s = CString::new(selector).unwrap();
         vfx.check(unsafe { (vfx.create)(s.as_ptr(), &mut h) }, selector)?;
-        Ok(Effect { vfx, h })
+        Ok(Effect { vfx: vfx.clone(), h })
     }
     pub fn set_u32(&self, name: &str, v: u32) -> Result<(), String> {
         let s = CString::new(name).unwrap();
@@ -153,7 +155,7 @@ impl<'a> Effect<'a> {
     }
 }
 
-impl Drop for Effect<'_> {
+impl Drop for Effect {
     fn drop(&mut self) {
         unsafe { (self.vfx.destroy)(self.h) };
     }

@@ -6,6 +6,11 @@ description = "Linux add-on: plays video through mpv with NVIDIA's RTX upscaler 
 
 [dependencies]
 libloading = "0.8"
+winit = "0.30"
+glutin = { version = "0.32", default-features = false, features = ["egl", "glx", "wayland", "x11"] }
+glutin-winit = { version = "0.5", default-features = false, features = ["egl", "glx", "wayland", "x11"] }
+glow = "0.16"
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

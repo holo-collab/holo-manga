@@ -1,5 +1,6 @@
-//! The Linux RTX player: mpv does the playing, NVIDIA's RTX upscaler (from NVIDIA's Video
-//! Effects package, downloaded from NVIDIA) enlarges each frame on the card.
-
+//! Linux add-on: plays video through mpv with NVIDIA's RTX Video Super Resolution on each
+//! frame. NVIDIA's libraries are downloaded when the add-on is installed, not shipped.
 pub mod cuda;
+pub mod mpv;
+pub mod play;
 pub mod vfx;

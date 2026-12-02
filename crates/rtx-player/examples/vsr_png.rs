@@ -5,7 +5,7 @@ use holo_rtx_player::{cuda::Cuda, vfx::*};
 fn main() -> Result<(), String> {
     let a: Vec<String> = std::env::args().collect();
     let cuda = Cuda::new()?;
-    let vfx = Vfx::open(std::path::Path::new(&a[1]))?;
+    let vfx = std::sync::Arc::new(Vfx::open(std::path::Path::new(&a[1]))?);
     let img = image::open(&a[2]).map_err(|e| e.to_string())?.to_rgba8();
     let (w, h) = img.dimensions();
     let (ow, oh) = (w * 2, h * 2);
