@@ -97,7 +97,9 @@ fn walk(ext: &Extensions, s: &Source) -> Result<(), String> {
     } else {
         let pages = timed("pages", || ext.pages(s.id, ch_url))?;
         let out = std::env::current_dir().unwrap().join("ext-data/page0");
-        let page = pages.get(0).ok_or("no pages")?;
+        // TRY_PAGE picks another page than the first, to look at it in ext-data/page0.
+        let which = std::env::var("TRY_PAGE").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+        let page = pages.get(which).ok_or("no such page")?;
         let img = timed("page", || ext.image(s.id, page, &out))?;
         println!("  {} pages, first {} bytes", pages.as_array().map_or(0, Vec::len), img["bytes"]);
     }
