@@ -120,6 +120,7 @@ private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "chapters" -> chapters(m.getLong("source"), m.getString("url"), memoFrom(m))
     "pages" -> pages(m.getLong("source"), m.getString("url"), memoFrom(m))
     "image" -> image(m.getLong("source"), m.getJSONObject("page"), File(m.getString("out")))
+    "cover" -> cover(m.getLong("source"), m.getString("url"), File(m.getString("out")))
     "videos" -> videoServers(m.getLong("source"), m.getString("url"), memoFrom(m))
     "hoster" -> loadHoster(m.getString("token"))
     "resolve" -> resolve(m.getString("token"))
@@ -239,6 +240,21 @@ private fun image(id: Long, page: JSONObject, out: File): JSONObject = runBlocki
         out.outputStream().use { resp.body.byteStream().copyTo(it) }
     }
     JSONObject().put("file", out.path).put("bytes", out.length()).put("image_url", p.imageUrl)
+}
+
+/** Downloads a cover with the source's own connection and headers, as the phone app does. */
+private fun cover(id: Long, url: String, out: File): JSONObject {
+    val l = sources[id]
+    val http = l?.manga as? HttpSource
+    val anime = l?.anime as? AnimeHttpSource
+    val request = okhttp3.Request.Builder().url(url).apply { (http?.headers ?: anime?.headers)?.let { headers(it) } }.build()
+    val client = http?.client ?: anime?.client ?: network.client
+    client.newCall(request).execute().use { resp ->
+        if (!resp.isSuccessful) error("The site answered HTTP ${resp.code}")
+        out.parentFile?.mkdirs()
+        out.outputStream().use { resp.body.byteStream().copyTo(it) }
+    }
+    return JSONObject().put("file", out.path).put("bytes", out.length())
 }
 
 /**

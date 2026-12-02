@@ -5,6 +5,7 @@
 //! ```text
 //! wait 3000
 //! click 120 300
+//! move 400 300        # puts the pointer there without clicking
 //! scroll -5          # wheel turns at the pointer; minus goes down the page
 //! drag 400 600 0 -300
 //! type One Piece
@@ -24,6 +25,7 @@ pub enum ScriptKey {
 pub enum Step {
     Wait(u64),
     Click(f32, f32),
+    Move(f32, f32),
     Scroll(f32),
     Drag(f32, f32, f32, f32),
     Type(String),
@@ -48,6 +50,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         let step = match word {
             "wait" => numbers(rest, 1, "wait needs a time").map(|v| Step::Wait(v[0] as u64)),
             "click" => numbers(rest, 2, "click needs x and y").map(|v| Step::Click(v[0], v[1])),
+            "move" => numbers(rest, 2, "move needs x and y").map(|v| Step::Move(v[0], v[1])),
             "scroll" => numbers(rest, 1, "scroll needs a number of turns").map(|v| Step::Scroll(v[0])),
             "drag" => numbers(rest, 4, "drag needs x, y and how far").map(|v| Step::Drag(v[0], v[1], v[2], v[3])),
             "type" => Ok(Step::Type(rest.to_string())),
@@ -73,12 +76,13 @@ mod tests {
 
     #[test]
     fn steps_are_read_one_a_line_skipping_notes_and_blanks() {
-        let s = parse("wait 300\n\n# a note\nclick 10 20.5\nscroll -3\ndrag 1 2 3 -4\ntype One Piece\nkey esc\nshot a b.png\nquit\n").unwrap();
+        let s = parse("wait 300\n\n# a note\nclick 10 20.5\nmove 5 6\nscroll -3\ndrag 1 2 3 -4\ntype One Piece\nkey esc\nshot a b.png\nquit\n").unwrap();
         assert_eq!(
             s,
             vec![
                 Step::Wait(300),
                 Step::Click(10.0, 20.5),
+                Step::Move(5.0, 6.0),
                 Step::Scroll(-3.0),
                 Step::Drag(1.0, 2.0, 3.0, -4.0),
                 Step::Type("One Piece".into()),

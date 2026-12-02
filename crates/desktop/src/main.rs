@@ -309,6 +309,7 @@ impl App {
                     self.touch(Touch::Down(x * d, y * d));
                     self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 });
                 }
+                Step::Move(x, y) => self.cursor = (x * d, y * d),
                 Step::Scroll(turns) => {
                     let (x, y) = self.cursor;
                     for t in self.wheel.scroll(x, y, 0.0, turns * 60.0 * d, now) {

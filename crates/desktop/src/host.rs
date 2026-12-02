@@ -229,8 +229,10 @@ impl Shared {
         let bytes = std::fs::read(&file).or_else(|_| {
             let tmp = self.scratch();
             let got = self
-                .picture(source, &json!({"index": 0, "url": "", "image_url": url}), &tmp)
-                // A source that isn't installed (or an anime one): ask the site directly.
+                .ext()
+                .and_then(|ext| ext.cover(source, url, &tmp))
+                .and_then(|_| std::fs::read(&tmp).map_err(|e| e.to_string()))
+                // A source that isn't installed: ask the site directly.
                 .or_else(|_| plain_get(url));
             let _ = std::fs::remove_file(&tmp);
             let bytes = got?;
@@ -392,7 +394,7 @@ mod tests {
         let (host, rx) = fake(&dir);
         host.handle(AppCmd::FetchCoverImage { source_id: 9, cover_key: "cov:9:/t/1".into(), url: "https://c/1.png".into() });
         let Msg::Cover { key, w, h, .. } = next(&rx) else { panic!("not a cover") };
-        assert_eq!((key.as_str(), w, h), ("cov:9:/t/1", 2, 3));
+        assert_eq!((key.as_str(), w, h), ("cov:9:/t/1", 4, 5), "fetched as a cover, not as a page");
         assert_eq!(std::fs::read_dir(dir.join("covers")).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

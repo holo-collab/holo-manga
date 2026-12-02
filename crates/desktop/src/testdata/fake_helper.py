@@ -21,9 +21,9 @@ for line in sys.stdin:
         send({"id": i, "ok": {"items": [{"url": "/t/1", "title": "One", "thumbnail_url": "https://c/1.png", "memo": {"slug": "one"}}], "more": True}})
     elif op == "chapters":
         send({"id": i, "ok": [{"url": "/c/1", "name": json.dumps(m.get("memo")), "number": 1.0, "date": 5}]})
-    elif op == "image":
+    elif op in ("image", "cover"):
         with open(m["out"], "wb") as f:
-            f.write(png(2, 3))
+            f.write(png(2, 3) if op == "image" else png(4, 5))
         send({"id": i, "ok": {"file": m["out"]}})
     else:
         send({"id": i, "err": "not in the fake: " + str(op)})

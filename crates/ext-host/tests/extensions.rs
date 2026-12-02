@@ -68,6 +68,16 @@ fn mangadex_installs_and_reads_a_page_on_desktop() {
 }
 
 #[test]
+fn a_cover_is_asked_for_by_its_address_with_the_source() {
+    let fake = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/fake_helper.py");
+    let launch = Launch { program: "python3".into(), args: vec![fake.display().to_string()], ready_limit: Duration::from_secs(10) };
+    let root = std::env::temp_dir().join(format!("ext-cover-{}", std::process::id()));
+    let ext = Extensions::start(&launch, Handlers::default(), Store::new(root)).unwrap();
+    let sent = ext.cover(3, "https://c/1.jpg", std::path::Path::new("/tmp/c1")).unwrap();
+    assert_eq!((sent["source"].clone(), sent["url"].clone(), sent["out"].clone()), (json!(3), json!("https://c/1.jpg"), json!("/tmp/c1")));
+}
+
+#[test]
 fn a_source_carries_its_latest_list_and_website_and_older_answers_still_read() {
     let s: manga_ext_host::extensions::Source = serde_json::from_value(json!({
         "id": 7, "name": "X", "lang": "en", "anime": false, "settings": false,

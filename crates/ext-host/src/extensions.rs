@@ -123,6 +123,12 @@ impl Extensions {
         self.ask("image", json!({"source": source, "page": page, "out": out}))
     }
 
+    /// Downloads a cover into [out] with the source's own connection and headers, as the
+    /// phone app does (some sources' page downloader only understands their pages).
+    pub fn cover(&self, source: i64, url: &str, out: &Path) -> Result<Value, String> {
+        self.ask("cover", json!({"source": source, "url": url, "out": out}))
+    }
+
     /// An episode's servers and their videos; [episode] as [chapters] listed it.
     pub fn videos(&self, source: i64, episode: &Value) -> Result<Value, String> {
         self.ask("videos", Self::about(source, episode))
