@@ -36,9 +36,12 @@ fn settings_round_trip() {
     s.show_translated = false;
     assert!(!s.translate_pictures, "pictures stay on the phone unless asked");
     s.translate_pictures = true;
+    assert_eq!(s.translate_effort, "", "reasoning is left to the service unless chosen");
+    s.translate_effort = "low".into();
     db.save_settings(&s).unwrap();
     let b = db.load_settings();
     assert!(b.translate_pictures);
+    assert_eq!(b.translate_effort, "low");
     assert_eq!(
         (b.translate_language, b.translate_sources, b.translate_kind, b.translate_address, b.translate_model, b.translate_checked, b.translate_pages, b.show_translated),
         ("Indonesian".to_string(), "ko".to_string(), "gemini".to_string(), "https://x".to_string(), "g".to_string(), true, 8, false)
@@ -144,6 +147,21 @@ fn rows_and_taps_line_up() {
     st.on_translation_row(TR_LATIN, &db);
     st.on_translation_row(TR_PACK, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,zh")));
+}
+
+/// Reasoning steps Default, Low, Medium, High and back, and is saved.
+#[test]
+fn reasoning_row_steps_through_the_levels() {
+    let (db, mut st) = state();
+    assert_eq!(st.translation_rows()[TR_EFFORT].0, "Reasoning");
+    assert_eq!(st.translation_rows()[TR_EFFORT].2, RowEnd::Value("Default".into()));
+    for want in ["low", "medium", "high", ""] {
+        st.on_translation_row(TR_EFFORT, &db);
+        assert_eq!(st.settings.translate_effort, want);
+        assert_eq!(db.load_settings().translate_effort, want);
+    }
+    st.settings.translate_effort = "medium".into();
+    assert_eq!(st.translation_rows()[TR_EFFORT].2, RowEnd::Value("Medium".into()));
 }
 
 // ---- The per-chapter translate flow ----

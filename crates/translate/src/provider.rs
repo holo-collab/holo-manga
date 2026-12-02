@@ -22,6 +22,9 @@ pub struct Provider {
     pub address: String,
     pub key: String,
     pub model: String,
+    /// How hard the model should think before answering: "low", "medium" or
+    /// "high". None leaves it to the service, and nothing is sent.
+    pub effort: Option<String>,
 }
 
 impl std::fmt::Debug for Provider {
@@ -31,6 +34,7 @@ impl std::fmt::Debug for Provider {
             .field("address", &self.address)
             .field("key", &"***")
             .field("model", &self.model)
+            .field("effort", &self.effort)
             .finish()
     }
 }
@@ -177,7 +181,11 @@ pub fn build_request(p: &Provider, system: &str, earlier: &[Turn], user: &str, p
                 }
                 messages.push(json!({"role": "user", "content": content}));
             }
-            (format!("{}/chat/completions", openai_base(&p.address)), json!({"model": p.model, "messages": messages}))
+            let mut body = json!({"model": p.model, "messages": messages});
+            if let Some(e) = &p.effort {
+                body["reasoning_effort"] = json!(e);
+            }
+            (format!("{}/chat/completions", openai_base(&p.address)), body)
         }
         Kind::Anthropic => {
             let text = |t: &str| json!([{"type": "text", "text": t}]);
@@ -195,15 +203,16 @@ pub fn build_request(p: &Provider, system: &str, earlier: &[Turn], user: &str, p
             }
             content.last_mut().unwrap()["cache_control"] = json!({"type": "ephemeral"});
             messages.push(json!({"role": "user", "content": content}));
-            (
-                format!("{ANTHROPIC}/messages"),
-                json!({
-                    "model": p.model,
-                    "max_tokens": MAX_TOKENS,
-                    "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-                    "messages": messages,
-                }),
-            )
+            let mut body = json!({
+                "model": p.model,
+                "max_tokens": MAX_TOKENS,
+                "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                "messages": messages,
+            });
+            if let Some(e) = &p.effort {
+                body["output_config"] = json!({"effort": e});
+            }
+            (format!("{ANTHROPIC}/messages"), body)
         }
         Kind::Gemini => {
             let mut contents = Vec::new();
@@ -217,10 +226,11 @@ pub fn build_request(p: &Provider, system: &str, earlier: &[Turn], user: &str, p
                 parts.push(json!({"inlineData": {"mimeType": "image/jpeg", "data": b64(&pic.jpeg)}}));
             }
             contents.push(json!({"role": "user", "parts": parts}));
-            (
-                format!("{GEMINI}/models/{}:generateContent", p.model),
-                json!({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents}),
-            )
+            let mut body = json!({"systemInstruction": {"parts": [{"text": system}]}, "contents": contents});
+            if let Some(e) = &p.effort {
+                body["generationConfig"] = json!({"thinkingConfig": {"thinkingLevel": e}});
+            }
+            (format!("{GEMINI}/models/{}:generateContent", p.model), body)
         }
     };
     HttpRequest { method: "POST", url, headers: headers(p), body: Some(body.to_string()) }
@@ -515,7 +525,7 @@ mod timeout_tests {
     #[test]
     fn a_slow_service_times_out_once() {
         let port = silent_server();
-        let p = Provider { kind: Kind::OpenAi, address: format!("http://127.0.0.1:{port}"), key: "k".into(), model: "m".into() };
+        let p = Provider { kind: Kind::OpenAi, address: format!("http://127.0.0.1:{port}"), key: "k".into(), model: "m".into(), effort: None };
         let mut h = Http::with_timeout(p, Duration::from_millis(300)).unwrap();
         let t = std::time::Instant::now();
         let e = h.ask("s", "u").unwrap_err();

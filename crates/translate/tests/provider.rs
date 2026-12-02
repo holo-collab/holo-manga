@@ -4,7 +4,7 @@ use holo_translate::provider::{self, AskError, Kind, Provider};
 use serde_json::Value;
 
 fn p(kind: Kind, address: &str) -> Provider {
-    Provider { kind, address: address.into(), key: "k".into(), model: "m".into() }
+    Provider { kind, address: address.into(), key: "k".into(), model: "m".into(), effort: None }
 }
 
 fn header<'a>(r: &'a provider::HttpRequest, name: &str) -> Option<&'a str> {
@@ -96,7 +96,7 @@ fn model_lists_are_read() {
 
 #[test]
 fn key_is_never_printed() {
-    let secret = Provider { kind: Kind::OpenAi, address: "https://x".into(), key: "sk-very-secret".into(), model: "m".into() };
+    let secret = Provider { kind: Kind::OpenAi, address: "https://x".into(), key: "sk-very-secret".into(), model: "m".into(), effort: None };
     assert!(!format!("{secret:?}").contains("sk-very-secret"));
 }
 
@@ -260,4 +260,37 @@ fn without_pictures_the_request_is_unchanged() {
         let b = provider::build_request(&p(kind, "https://example.test"), "SYS", &earlier(), "USER", &[]);
         assert_eq!(a.body, b.body, "{kind:?}");
     }
+}
+
+fn with_effort(kind: Kind, effort: &str) -> Value {
+    let mut q = p(kind, "https://x");
+    q.effort = Some(effort.into());
+    body(&provider::build_request(&q, "sys", &[], "hi", &[]))
+}
+
+/// Default sends nothing, so services that know no such setting keep working.
+#[test]
+fn reasoning_is_left_to_the_service_by_default() {
+    for kind in [Kind::OpenAi, Kind::Anthropic, Kind::Gemini] {
+        let b = body(&provider::build_request(&p(kind, "https://x"), "sys", &[], "hi", &[]));
+        let text = b.to_string();
+        for field in ["reasoning_effort", "output_config", "thinkingConfig"] {
+            assert!(!text.contains(field), "{kind:?} sent {field}: {text}");
+        }
+    }
+}
+
+#[test]
+fn openai_reasoning_effort() {
+    assert_eq!(with_effort(Kind::OpenAi, "low")["reasoning_effort"], "low");
+}
+
+#[test]
+fn anthropic_reasoning_effort() {
+    assert_eq!(with_effort(Kind::Anthropic, "medium")["output_config"]["effort"], "medium");
+}
+
+#[test]
+fn gemini_reasoning_effort() {
+    assert_eq!(with_effort(Kind::Gemini, "high")["generationConfig"]["thinkingConfig"]["thinkingLevel"], "high");
 }

@@ -15,13 +15,17 @@ pub const TR_SERVICE: usize = 6;
 pub const TR_ADDRESS: usize = 7;
 pub const TR_KEY: usize = 8;
 pub const TR_MODEL: usize = 9;
-pub const TR_CHECK: usize = 10;
-pub const TR_PAGES: usize = 11;
-pub const TR_PICTURES: usize = 12;
-pub const TR_SHOW: usize = 13;
-pub const TR_COUNT: usize = 14;
+pub const TR_EFFORT: usize = 10;
+pub const TR_CHECK: usize = 11;
+pub const TR_PAGES: usize = 12;
+pub const TR_PICTURES: usize = 13;
+pub const TR_SHOW: usize = 14;
+pub const TR_COUNT: usize = 15;
 
 const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
+/// Reasoning levels in the order a tap steps through them, with their names.
+/// Empty leaves it to the service: nothing is sent.
+const EFFORT_CHOICES: [(&str, &str); 4] = [("", "Default"), ("low", "Low"), ("medium", "Medium"), ("high", "High")];
 /// The readers that can be ticked, in the order of their rows: the code the
 /// pack download knows them by, and what they are called.
 const SOURCES: [(&str, Script, &str); 4] = [
@@ -87,6 +91,11 @@ impl AppState {
             ),
             ("Key".into(), "Kept on this phone, sent only to the service".into(), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
             ("Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
+            (
+                "Reasoning".into(),
+                "How long the model thinks first. Lower is faster and cheaper".into(),
+                RowEnd::Value(EFFORT_CHOICES.iter().find(|e| e.0 == s.translate_effort).map_or("Default", |e| e.1).into()),
+            ),
             (
                 "Check connection".into(),
                 if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { "Sends one short request".into() },
@@ -161,6 +170,11 @@ impl AppState {
                     self.cmds.push(AppCmd::CheckTranslateProvider);
                     self.toast("Checking the connection...");
                 }
+            }
+            TR_EFFORT => {
+                let i = EFFORT_CHOICES.iter().position(|e| e.0 == self.settings.translate_effort).unwrap_or(0);
+                self.settings.translate_effort = EFFORT_CHOICES[(i + 1) % EFFORT_CHOICES.len()].0.into();
+                let _ = db.save_settings(&self.settings);
             }
             TR_PAGES => {
                 let i = PAGES_CHOICES.iter().position(|p| *p == self.settings.translate_pages).unwrap_or(1);

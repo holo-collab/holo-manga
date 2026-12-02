@@ -22,6 +22,8 @@ pub struct Service {
     pub kind: String,
     pub address: String,
     pub model: String,
+    /// "low", "medium" or "high"; empty leaves it to the service.
+    pub effort: String,
 }
 
 #[derive(Clone, Debug)]
@@ -129,7 +131,8 @@ fn provider(data_dir: &Path, s: &Service) -> Result<Provider, String> {
         _ => return Err("Set up a translation service in Settings".into()),
     };
     let key = load_key(data_dir).ok_or("Set the service key in Settings")?;
-    Ok(Provider { kind, address: s.address.trim().to_string(), key, model: s.model.trim().to_string() })
+    let effort = Some(s.effort.trim().to_string()).filter(|e| !e.is_empty());
+    Ok(Provider { kind, address: s.address.trim().to_string(), key, model: s.model.trim().to_string(), effort })
 }
 
 pub fn service_label(kind: Kind) -> &'static str {
@@ -336,7 +339,7 @@ mod tests {
             language: "English".into(),
             pages: 4,
             pictures: false,
-            service: Service { kind: "anthropic".into(), address: String::new(), model: "m".into() },
+            service: Service { kind: "anthropic".into(), address: String::new(), model: "m".into(), effort: String::new() },
         }
     }
 
@@ -441,7 +444,7 @@ mod tests {
 
     #[test]
     fn key_is_not_in_logs() {
-        let p = Provider { kind: Kind::Anthropic, address: String::new(), key: "sk-abc".into(), model: "m".into() };
+        let p = Provider { kind: Kind::Anthropic, address: String::new(), key: "sk-abc".into(), model: "m".into(), effort: None };
         let line = describe(&job(3), &p);
         assert!(line.contains("chapter 3"), "{line}");
         assert!(!line.contains("sk-abc"), "{line}");

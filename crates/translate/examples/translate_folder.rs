@@ -1,6 +1,7 @@
 //! Try the translation on a chapter folder from a computer.
 //!
 //!     translate_folder <chapter dir> <ja|zh|ko|en> [--fake] [--provider-file <json>] [--language <name>] [--pages <n>] [--pictures]
+//!     The provider file may name an "effort": low, medium or high.
 //!
 //! `--fake` answers every box with a placeholder sentence and sends nothing
 //! anywhere. Otherwise the provider file says where to send the words:
@@ -56,13 +57,14 @@ fn provider_from(path: &PathBuf) -> Result<Provider> {
         address: v["address"].as_str().unwrap_or("").to_string(),
         key,
         model: v["model"].as_str().context("provider file needs model")?.to_string(),
+        effort: v["effort"].as_str().map(str::to_string),
     })
 }
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.len() < 2 {
-        bail!("usage: translate_folder <chapter dir> <ja|zh|ko> [--fake] [--provider-file <json>] [--language <name>] [--pages <n>]");
+        bail!("usage: translate_folder <chapter dir> <ja|zh|ko|en> [--fake] [--provider-file <json>] [--language <name>] [--pages <n>] [--pictures]");
     }
     let dir = PathBuf::from(&args[0]);
     let script = Script::from_lang(&args[1]).with_context(|| format!("unknown script {:?}: use ja, zh or ko", args[1]))?;

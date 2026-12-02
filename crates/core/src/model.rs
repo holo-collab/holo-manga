@@ -447,6 +447,9 @@ pub struct AppSettings {
     /// Send a picture of each text box with the words, so the service reads
     /// the text itself. Off: only words leave the phone.
     pub translate_pictures: bool,
+    /// How hard the translation model thinks: "low", "medium" or "high".
+    /// Empty leaves it to the service.
+    pub translate_effort: String,
     /// Read translated pages when a chapter has them.
     pub show_translated: bool,
 }
@@ -504,6 +507,7 @@ impl Default for AppSettings {
             translate_checked: false,
             translate_pages: 4,
             translate_pictures: false,
+            translate_effort: String::new(),
             show_translated: true,
         }
     }

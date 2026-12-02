@@ -20,7 +20,12 @@ const IDLE: Duration = Duration::from_secs(120);
 
 fn service(state: &AppState) -> Service {
     let s = &state.settings;
-    Service { kind: s.translate_kind.clone(), address: s.translate_address.clone(), model: s.translate_model.clone() }
+    Service {
+        kind: s.translate_kind.clone(),
+        address: s.translate_address.clone(),
+        model: s.translate_model.clone(),
+        effort: s.translate_effort.clone(),
+    }
 }
 
 fn to_msg(e: Event) -> Msg {
