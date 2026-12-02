@@ -276,6 +276,11 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
         _ => {}
     });
 
+    let local_dir = db.load_settings().local_dir;
+    for m in mangas.iter_mut().filter(|m| m.source_id == crate::model::LOCAL_SOURCE_ID) {
+        rebase_local(m, &local_dir);
+    }
+
     let mut stats = BackupStats::default();
     let tx = db.conn_mut().transaction().map_err(|e| e.to_string())?;
 
@@ -447,6 +452,45 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
 
     tx.commit().map_err(|e| e.to_string())?;
     Ok(stats)
+}
+
+/// A local manga named by a folder this device doesn't have (a backup from the phone, from
+/// Windows, or Mihon's bare folder name) moves to the folder of the same name under this
+/// device's local manga folder, with its chapters, history and cover, when that folder is here.
+fn rebase_local(m: &mut PbManga, local_dir: &str) {
+    if local_dir.is_empty() || Path::new(&m.url).is_absolute() && Path::new(&m.url).exists() {
+        return;
+    }
+    let is_sep = |c: char| c == '/' || c == '\\';
+    let old = m.url.trim_end_matches(is_sep).to_string();
+    let Some(name) = old.rsplit(is_sep).next().filter(|n| !n.is_empty()) else { return };
+    let folder = Path::new(local_dir).join(name);
+    if !folder.is_dir() {
+        return;
+    }
+    let moved = |url: &str| -> Option<String> {
+        let rest = url.strip_prefix(old.as_str())?;
+        if !rest.is_empty() && !rest.starts_with(is_sep) {
+            return None; // "One Piece 2" is not inside "One Piece"
+        }
+        let mut p = folder.clone();
+        p.extend(rest.split(is_sep).filter(|s| !s.is_empty()));
+        Some(p.to_string_lossy().into_owned())
+    };
+    m.url = folder.to_string_lossy().into_owned();
+    if let Some(t) = moved(&m.thumbnail_url) {
+        m.thumbnail_url = t;
+    }
+    for ch in &mut m.chapters {
+        if let Some(u) = moved(&ch.url) {
+            ch.url = u;
+        }
+    }
+    for h in &mut m.history {
+        if let Some(u) = moved(&h.url) {
+            h.url = u;
+        }
+    }
 }
 
 // --- Protobuf wire writer (Create valid Mihon `.tachibk` backup) ---
@@ -885,4 +929,62 @@ mod tests {
         st.manga_count = 0;
         assert_eq!(st.titles_label(), "1 anime");
     }
+
+    /// A backup made on another device names local manga by that device's folders. The
+    /// same folder name under this device's local manga folder takes their place.
+    fn local_manga_from(other_dir: &str, sep: char) {
+        let here = std::env::temp_dir().join(format!("holo-local-{}-{}-{}", std::process::id(), sep as u32, other_dir.len()));
+        let _ = std::fs::remove_dir_all(&here);
+        std::fs::create_dir_all(here.join("One Piece")).unwrap();
+        let theirs = if other_dir.is_empty() { "One Piece".to_string() } else { format!("{other_dir}{sep}One Piece") };
+        let ch_theirs = format!("{theirs}{sep}Ch 1.cbz");
+
+        let db1 = MangaDb::open_in_memory().unwrap();
+        let m = db1
+            .upsert_manga(&crate::model::MangaItem {
+                source_id: crate::model::LOCAL_SOURCE_ID,
+                url: theirs.clone(),
+                title: "One Piece".into(),
+                thumbnail_url: format!("{theirs}{sep}cover.jpg"),
+                in_library: true,
+                ..Default::default()
+            })
+            .unwrap();
+        db1.sync_chapters(m.id, &[crate::model::ChapterItem { url: ch_theirs.clone(), name: "Ch 1".into(), ..Default::default() }], 500)
+            .unwrap();
+        let chs = db1.list_chapters(m.id).unwrap();
+        db1.update_chapter_progress(chs[0].id, m.id, 5, 5, true, 9000, true).unwrap();
+        let file = here.join("b.tachibk");
+        create_tachibk_file(&db1, &file).unwrap();
+
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        let mut st = db2.load_settings();
+        st.local_dir = here.to_string_lossy().into_owned();
+        db2.save_settings(&st).unwrap();
+        restore_tachibk_file(&mut db2, &file).unwrap();
+        let lib = db2.list_library(None, "", 0).unwrap();
+        let folder = here.join("One Piece");
+        assert_eq!(lib[0].url, folder.to_string_lossy(), "points at this device's folder");
+        assert_eq!(lib[0].thumbnail_url, folder.join("cover.jpg").to_string_lossy());
+        let ch = db2.list_chapters(lib[0].id).unwrap();
+        assert_eq!(ch[0].url, folder.join("Ch 1.cbz").to_string_lossy());
+        assert!(ch[0].read, "the read mark comes along");
+        let _ = std::fs::remove_dir_all(&here);
+    }
+
+    #[test]
+    fn local_manga_from_a_phone_backup_find_their_folder_here() {
+        local_manga_from("/storage/emulated/0/Manga", '/');
+    }
+
+    #[test]
+    fn local_manga_from_a_windows_backup_find_their_folder_here() {
+        local_manga_from(r"C:\Users\me\Manga", '\\');
+    }
+
+    #[test]
+    fn local_manga_from_mihon_named_by_folder_alone_find_it_here() {
+        local_manga_from("", '/');
+    }
 }
+
