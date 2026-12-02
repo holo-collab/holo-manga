@@ -2,6 +2,7 @@
 //! Mihon and Aniyomi extensions through `manga-ext-host`.
 
 mod browser;
+mod bundle;
 mod convert;
 mod host;
 mod input;
@@ -75,27 +76,33 @@ fn data_dir() -> PathBuf {
 
 /// How to start the extension helper: Java and the helper's jars, looked for beside the
 /// program first, then where a source checkout builds them.
-fn helper_launch(data: &Path) -> Launch {
+fn helper_launch(data: &Path, parts: Option<&Path>) -> Launch {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_default();
     let libs = std::env::var_os("HOLO_HELPER_DIR")
         .map(PathBuf::from)
+        .or_else(|| parts.map(|p| p.join("helper")))
         .or_else(|| Some(exe_dir.join("helper")).filter(|d| d.is_dir()))
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../desktop/ext-helper/build/dist"));
     let java_name = if cfg!(windows) { "java.exe" } else { "java" };
     let java = std::env::var_os("HOLO_JAVA")
         .map(PathBuf::from)
+        .or_else(|| parts.map(|p| p.join("jre/bin").join(java_name)))
         .or_else(|| Some(exe_dir.join("jre/bin").join(java_name)).filter(|p| p.is_file()))
         .or_else(|| std::env::var_os("JAVA_HOME").map(|h| PathBuf::from(h).join("bin").join(java_name)).filter(|p| p.is_file()))
         .unwrap_or_else(|| java_name.into());
     Launch::java(&java, &libs, &data.join("helper"))
 }
 
-/// The bot-check window program: beside this one, unless HOLO_BROWSER names another.
-fn browser_program() -> PathBuf {
+/// The bot-check window program: unpacked with the other parts, or beside this one, unless
+/// HOLO_BROWSER names another.
+fn browser_program(parts: Option<&Path>) -> PathBuf {
     if let Some(p) = std::env::var_os("HOLO_BROWSER") {
         return p.into();
     }
     let name = if cfg!(windows) { "holo-browser.exe" } else { "holo-browser" };
+    if let Some(p) = parts {
+        return p.join(name);
+    }
     std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name))).unwrap_or_else(|| name.into())
 }
 
@@ -596,7 +603,10 @@ fn main() {
         let _ = proxy.lock().unwrap().send_event(m);
     });
     let notices = send.clone();
-    let browser = Arc::new(browser::Browser::new(browser_program(), Vec::new()));
+    // The Java runtime, helper and bot-check window, from inside this program (first start
+    // unpacks them).
+    let parts = bundle::ready(&data, bundle::PARTS, bundle::PARTS_ID);
+    let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));
     let handlers = Handlers {
         on_call: Arc::new(move |kind, msg| match kind {
             "page" => browser.open(msg),
@@ -615,7 +625,7 @@ fn main() {
             }
         })
     };
-    let host = Host::start(helper_launch(&data), handlers, &data, send);
+    let host = Host::start(helper_launch(&data, parts.as_deref()), handlers, &data, send);
 
     let db = MangaDb::open(&data.join("manga.db")).unwrap_or_else(|e| {
         eprintln!("Holo Manga couldn't open its library ({e}); nothing will be saved this time");
