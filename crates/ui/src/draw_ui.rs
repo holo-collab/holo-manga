@@ -736,11 +736,47 @@ fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: R
 }
 
 fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
-    if st.use_nav_rail() {
+    if st.wide_sidebar() {
+        draw_sidebar(gl, r, batch, st, active);
+    } else if st.use_nav_rail() {
         draw_nav_rail(gl, r, batch, st, active);
     } else {
         draw_bottom_tabs(gl, r, batch, st, active);
     }
+}
+
+/// The desktop's sidebar: the app's name, then each tab with its icon and name.
+fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    let d = st.density;
+    let w = st.nav_rail_width();
+    batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(BAR), 0.0);
+    batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(DIV), 0.0);
+    // The mark: an open page and a filled one.
+    let (lx, ly) = (20.0 * d, 22.0 * d);
+    batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(HOLO), 0.0, 2.0 * d);
+    batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(HOLO), 0.0);
+    r.text(gl, batch, "Holo Manga", lx + 40.0 * d, ly + 20.0 * d, 18.0 * d, w - 72.0 * d, Rgba::hex(WHITE), Weight::Regular);
+    let (start, item_h) = st.nav_rail_layout();
+    for (i, t) in MainTab::ALL.iter().enumerate() {
+        let y0 = start + i as f32 * item_h;
+        let on = *t == active;
+        if on {
+            batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(HOLO).with_alpha(0.12), 0.0);
+        }
+        let col = if on { Rgba::hex(HOLO) } else { Rgba::hex(0xC8C8C8) };
+        draw_tab_icon(batch, *t, 30.0 * d, y0 + (item_h - 16.0 * d) * 0.5, d, col);
+        r.text(gl, batch, t.label(), 54.0 * d, y0 + item_h * 0.5 + 5.0 * d, 15.0 * d, w - 70.0 * d, col, if on { Weight::Bold } else { Weight::Regular });
+    }
+    // What's installed, along the bottom.
+    let extensions = st.sources.iter().map(|s| s.pkg_name.as_str()).filter(|p| !p.is_empty()).collect::<std::collections::HashSet<_>>().len();
+    let foot = st.height - 56.0 * d;
+    batch.rect(Rect::new(0.0, foot, w - d, d), Rgba::hex(DIV), 0.0);
+    let note = match extensions {
+        0 => "No extensions installed".to_string(),
+        1 => "1 extension installed".to_string(),
+        n => format!("{n} extensions installed"),
+    };
+    r.text(gl, batch, &note, 20.0 * d, foot + 32.0 * d, 12.0 * d, w - 40.0 * d, Rgba::hex(SUB), Weight::Regular);
 }
 
 fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
@@ -1223,7 +1259,7 @@ fn draw_main_content(
 
             // Private Library (Holo Security Vault)
             let priv_sub = if !st.private_vault_exists {
-                "Set up password & fingerprint lock".to_string()
+                if st.desktop { "Set up a password lock".to_string() } else { "Set up password & fingerprint lock".to_string() }
             } else if st.private_unlocked {
                 format!("Unlocked · {} private manga", st.private_library.len())
             } else if st.private_has_bio {
@@ -1244,10 +1280,12 @@ fn draw_main_content(
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Storage, "Data and storage", "Create & restore .tachibk backup, local folder");
             y += row_h;
             // Translations: what ran, and why one failed
-            let running = st.translating.len();
-            let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Translations", &tl_sub);
-            y += row_h;
+            if !st.desktop {
+                let running = st.translating.len();
+                let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
+                draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Translations", &tl_sub);
+                y += row_h;
+            }
 
             batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
             y += 12.0 * d;
@@ -1471,17 +1509,13 @@ fn draw_manga_grid(
 ) {
     let d = st.density;
     let cols = st.grid_cols();
-    let pad = 10.0 * d;
-    let gap = 10.0 * d;
-    let cw = st.content_width();
-    let card_w = ((cw - pad * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0);
-    let cover_h = card_w * 1.48;
-    let cell_h = if comfortable { cover_h + 36.0 * d } else { cover_h };
+    let g = st.grid_metrics(comfortable);
+    let cell_h = g.cover_h + g.below;
     let rows = items.len().div_ceil(cols);
     let browse = st.screen == Screen::SourceBrowse;
     let footer = browse && (st.browse_has_next || st.browse_loading || st.browse_error.is_some());
     let extra_bot = if footer { 70.0 * d } else { 16.0 * d };
-    let total_h = pad * 2.0 + rows as f32 * (cell_h + gap) + extra_bot;
+    let total_h = g.pad_top * 2.0 + rows as f32 * (cell_h + g.gap_y) + extra_bot;
     st.max_scroll = (total_h - view_h).max(0.0);
     if browse {
         // Endless scrolling: the next page is asked for before you reach the end.
@@ -1508,7 +1542,15 @@ fn draw_manga_grid(
             batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.45), 4.0 * d);
         }
 
-        if comfortable {
+        if st.desktop {
+            // The desktop design: two lines of title under the cover, then the source.
+            draw_wrapped_text(gl, r, batch, &item.title, rect.x, rect.y + rect.h + 24.0 * d, 14.0 * d, 19.0 * d, rect.w, 2, Rgba::hex(WHITE), Weight::Regular);
+            if matches!(st.screen, Screen::Main(_)) {
+                if let Some(src) = st.resolve_source_info(item.source_id) {
+                    r.text(gl, batch, &src.name, rect.x, rect.y + rect.h + 62.0 * d, 12.0 * d, rect.w, Rgba::hex(SUB), Weight::Regular);
+                }
+            }
+        } else if comfortable {
             // Mihon Comfortable Grid: clean cover with 2-line title below!
             draw_wrapped_text(
                 gl,

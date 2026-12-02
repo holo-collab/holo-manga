@@ -686,6 +686,18 @@ pub struct TouchTracker {
     pub last_tap_y: f32,
 }
 
+/// See [AppState::grid_metrics]: margins, gaps, card size, and the room under each cover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridMetrics {
+    pub pad: f32,
+    pub pad_top: f32,
+    pub gap_x: f32,
+    pub gap_y: f32,
+    pub card_w: f32,
+    pub cover_h: f32,
+    pub below: f32,
+}
+
 pub struct AppState {
     pub width: f32,
     pub height: f32,
@@ -2236,16 +2248,27 @@ impl AppState {
     }
 
     pub fn nav_rail_width(&self) -> f32 {
-        if self.use_nav_rail() {
-            80.0 * self.density
-        } else {
+        if !self.use_nav_rail() {
             0.0
+        } else if self.wide_sidebar() {
+            232.0 * self.density
+        } else {
+            80.0 * self.density
         }
+    }
+
+    /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
+    /// windows wide enough to spare it; narrower ones get the phone's icon rail.
+    pub fn wide_sidebar(&self) -> bool {
+        self.desktop && self.use_nav_rail() && self.width / self.density.max(0.01) >= 900.0
     }
 
     /// Returns `(start_y, item_h)` for the 5 vertically centered navigation rail tabs.
     pub fn nav_rail_layout(&self) -> (f32, f32) {
         let d = self.density;
+        if self.wide_sidebar() {
+            return (72.0 * d, 48.0 * d);
+        }
         let item_h = 72.0 * d;
         let total_h = item_h * MainTab::ALL.len() as f32;
         let avail_h = (self.height - self.top_ins - self.bot_ins).max(total_h);
@@ -4613,12 +4636,15 @@ impl AppState {
                         return;
                     }
                     cur += row_h;
-                    // Row 5: Translations (what ran, and why one failed)
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        self.open_translations(db);
-                        return;
+                    // Row 5: Translations (what ran, and why one failed); the desktop has none.
+                    if !self.desktop {
+                        if rel_y >= cur && rel_y < cur + row_h {
+                            self.open_translations(db);
+                            return;
+                        }
+                        cur += row_h;
                     }
-                    cur += row_h + 12.0 * d; // divider gap
+                    cur += 12.0 * d; // divider gap
                     // Row 5: Settings
                     if rel_y >= cur && rel_y < cur + row_h {
                         self.push_screen(Screen::Settings);
@@ -5610,29 +5636,34 @@ impl AppState {
         }
     }
 
-    pub fn grid_card_rect(&self, idx: usize, grid_top: f32, comfortable: bool) -> Rect {
+    /// The cover grid's measurements. On the desktop titles always go under the covers
+    /// (the approved design); on the phone only in the comfortable layout.
+    pub fn grid_metrics(&self, comfortable: bool) -> GridMetrics {
         let d = self.density;
+        let cols = self.grid_cols() as f32;
+        let (pad, pad_top, gap_x, gap_y, below) = if self.desktop {
+            (32.0 * d, 24.0 * d, 20.0 * d, 28.0 * d, 66.0 * d)
+        } else {
+            (10.0 * d, 10.0 * d, 10.0 * d, 10.0 * d, if comfortable { 36.0 * d } else { 0.0 })
+        };
+        let card_w = ((self.content_width() - pad * 2.0 - gap_x * (cols - 1.0)) / cols).max(40.0);
+        GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * 1.48, below }
+    }
+
+    pub fn grid_card_rect(&self, idx: usize, grid_top: f32, comfortable: bool) -> Rect {
+        let g = self.grid_metrics(comfortable);
         let cols = self.grid_cols();
-        let pad = 10.0 * d;
-        let gap = 10.0 * d;
-        let cx = self.content_left();
-        let cw = self.content_width();
-        let card_w = ((cw - pad * 2.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0);
-        let cover_h = card_w * 1.48;
-        let cell_h = if comfortable { cover_h + 36.0 * d } else { cover_h };
-        let col = idx % cols;
-        let row = idx / cols;
-        let x = cx + pad + col as f32 * (card_w + gap);
-        let y = grid_top + pad + row as f32 * (cell_h + gap) - self.scroll_y;
-        Rect::new(x, y, card_w, cover_h)
+        let (col, row) = (idx % cols, idx / cols);
+        let x = self.content_left() + g.pad + col as f32 * (g.card_w + g.gap_x);
+        let y = grid_top + g.pad_top + row as f32 * (g.cover_h + g.below + g.gap_y) - self.scroll_y;
+        Rect::new(x, y, g.card_w, g.cover_h)
     }
 
     fn hit_manga_grid(&self, x: f32, y: f32, grid_top: f32, count: usize, comfortable: bool) -> Option<usize> {
         if y < grid_top || count == 0 {
             return None;
         }
-        let d = self.density;
-        let extra = if comfortable { 36.0 * d } else { 0.0 };
+        let extra = self.grid_metrics(comfortable).below;
         for i in 0..count {
             let r = self.grid_card_rect(i, grid_top, comfortable);
             if x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h + extra {
