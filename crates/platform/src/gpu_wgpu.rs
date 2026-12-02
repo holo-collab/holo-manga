@@ -1,0 +1,673 @@
+//! The graphics calls the renderer and the page drawing need, on wgpu: Vulkan on Linux,
+//! DirectX 12 or Vulkan on Windows, Metal on Mac (the desktop app). Same functions as
+//! `gpu_gl.rs`. wgpu sends work to the chip in batches, so drawing is collected here in
+//! order and played back once a frame by [Gl::finish] (or [Gl::capture]).
+
+use manga_draw::Rect;
+use manga_draw::batch::Instance;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    Rgba8,
+    /// One byte a pixel (letter shapes).
+    R8,
+}
+
+impl Format {
+    fn wgpu(self) -> wgpu::TextureFormat {
+        match self {
+            Format::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
+            Format::R8 => wgpu::TextureFormat::R8Unorm,
+        }
+    }
+
+    fn bytes(self) -> u32 {
+        match self {
+            Format::Rgba8 => 4,
+            Format::R8 => 1,
+        }
+    }
+}
+
+/// One page piece drawn into a rectangle: x, y, w, h, then alpha and padding.
+type PageInstance = [f32; 8];
+
+enum Op {
+    Ui { bind: wgpu::BindGroup, first: u32, count: u32 },
+    Page { bind: wgpu::BindGroup, index: u32 },
+}
+
+#[derive(Default)]
+struct Frame {
+    ops: Vec<Op>,
+    ui: Vec<Instance>,
+    pages: Vec<PageInstance>,
+}
+
+/// What the drawing code is handed to reach the graphics chip.
+pub struct Gl {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    /// The colour format of what is drawn to (the window, or a test picture).
+    pub format: wgpu::TextureFormat,
+    screen_buf: wgpu::Buffer,
+    screen_bind: wgpu::BindGroup,
+    ui_layout: wgpu::BindGroupLayout,
+    page_layout: wgpu::BindGroupLayout,
+    mip_layout: wgpu::BindGroupLayout,
+    ui_pipeline: wgpu::RenderPipeline,
+    page_pipeline: wgpu::RenderPipeline,
+    mip_pipeline: wgpu::RenderPipeline,
+    smooth: wgpu::Sampler,
+    trilinear: wgpu::Sampler,
+    max_tex: u32,
+    frame: RefCell<Frame>,
+    ui_buf: RefCell<Option<wgpu::Buffer>>,
+    page_buf: RefCell<Option<wgpu::Buffer>>,
+}
+
+const UI_WGSL: &str = r#"
+struct Screen { size: vec2<f32>, pad: vec2<f32> };
+@group(0) @binding(0) var<uniform> screen: Screen;
+@group(1) @binding(0) var icons: texture_2d<f32>;
+@group(1) @binding(1) var glyphs: texture_2d<f32>;
+@group(1) @binding(2) var samp: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) local: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) color: vec4<f32>,
+    @location(3) @interpolate(flat) params: vec4<f32>,
+    @location(4) @interpolate(flat) extra: vec4<f32>,
+    @location(5) @interpolate(flat) size: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @location(1) color: vec4<f32>,
+      @location(2) uvr: vec4<f32>, @location(3) params: vec4<f32>, @location(4) extra: vec4<f32>) -> VOut {
+    let c = vec2<f32>(f32(vi & 1u), f32(vi >> 1u));
+    let p = rect.xy + c * rect.zw;
+    var o: VOut;
+    o.pos = vec4<f32>(p.x / screen.size.x * 2.0 - 1.0, 1.0 - p.y / screen.size.y * 2.0, 0.0, 1.0);
+    o.local = c * rect.zw;
+    o.uv = mix(uvr.xy, uvr.zw, c);
+    o.color = color;
+    o.params = params;
+    o.extra = extra;
+    o.size = rect.zw;
+    return o;
+}
+
+// Signed distance to a rounded rectangle centred on 0 (negative inside), in px.
+fn sd_round_rect(p: vec2<f32>, half_size: vec2<f32>, r0: f32) -> f32 {
+    let r = min(r0, min(half_size.x, half_size.y));
+    let q = abs(p) - half_size + r;
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+@fragment
+fn fs(v: VOut) -> @location(0) vec4<f32> {
+    let half_size = v.size * 0.5;
+    let p = v.local - half_size;
+    let kind = v.params.w;
+    if (kind > 1.5) {                                   // glyph
+        return v.color * textureSampleLevel(glyphs, samp, v.uv, 0.0).r;
+    }
+    if (kind > 0.5) {                                   // image
+        var c = textureSampleLevel(icons, samp, v.uv, 0.0) * v.color.a;
+        if (v.extra.x > 0.0) {
+            c = c * clamp(0.5 - sd_round_rect(p, half_size, v.extra.x), 0.0, 1.0);
+        }
+        return c;
+    }
+    let d = sd_round_rect(p, half_size, v.params.x);    // shape
+    let soft = v.params.z;
+    var a = clamp(0.5 - d, 0.0, 1.0);
+    if (soft > 0.0) {
+        a = 1.0 - smoothstep(-soft, 0.0, d);
+    }
+    if (v.params.y > 0.0) {
+        a = a * clamp(0.5 + d + v.params.y, 0.0, 1.0);
+    }
+    return v.color * a;
+}
+"#;
+
+const PAGE_WGSL: &str = r#"
+struct Screen { size: vec2<f32>, pad: vec2<f32> };
+@group(0) @binding(0) var<uniform> screen: Screen;
+@group(1) @binding(0) var tex: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) alpha: f32,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @location(1) params: vec4<f32>) -> VOut {
+    let c = vec2<f32>(f32(vi & 1u), f32(vi >> 1u));
+    let p = rect.xy + c * rect.zw;
+    var o: VOut;
+    o.pos = vec4<f32>(p.x / screen.size.x * 2.0 - 1.0, 1.0 - p.y / screen.size.y * 2.0, 0.0, 1.0);
+    o.uv = c;
+    o.alpha = params.x;
+    return o;
+}
+
+@fragment
+fn fs(v: VOut) -> @location(0) vec4<f32> {
+    let c = textureSample(tex, samp, v.uv);
+    let a = c.a * v.alpha;
+    return vec4<f32>(c.rgb * a, a);
+}
+"#;
+
+/// Each smaller copy of a page is the one before it, smoothed down to half size.
+const MIP_WGSL: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var samp: sampler;
+
+struct VOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32) -> VOut {
+    let uv = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    var o: VOut;
+    o.pos = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, 1.0);
+    o.uv = uv;
+    return o;
+}
+
+@fragment
+fn fs(v: VOut) -> @location(0) vec4<f32> {
+    return textureSample(src, samp, v.uv);
+}
+"#;
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    }
+}
+
+fn vec4_attrs(n: u32) -> Vec<wgpu::VertexAttribute> {
+    (0..n).map(|i| wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: i as u64 * 16, shader_location: i }).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pipeline(
+    device: &wgpu::Device,
+    src: &str,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    instance_attrs: &[wgpu::VertexAttribute],
+    stride: u64,
+    format: wgpu::TextureFormat,
+    blend: Option<wgpu::BlendState>,
+    strip: bool,
+) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(src.into()) });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: layouts, immediate_size: 0 });
+    let buffers = [Some(wgpu::VertexBufferLayout { array_stride: stride, step_mode: wgpu::VertexStepMode::Instance, attributes: instance_attrs })];
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: if instance_attrs.is_empty() { &[] } else { &buffers },
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: if strip { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList },
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// A graphics chip to draw with: the low-power one when there are two, as this app
+/// draws flat pictures and should spare battery and memory.
+pub async fn adapter(instance: &wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), String> {
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::LowPower,
+            force_fallback_adapter: false,
+            compatible_surface: surface,
+            apply_limit_buckets: false,
+        })
+        .await
+        .map_err(|e| format!("no graphics chip found: {e}"))?;
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: None,
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            experimental_features: Default::default(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: Default::default(),
+        })
+        .await
+        .map_err(|e| format!("the graphics chip wouldn't start: {e}"))?;
+    Ok((adapter, device, queue))
+}
+
+impl Gl {
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, format: wgpu::TextureFormat) -> Gl {
+        let screen_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                count: None,
+            }],
+        });
+        let ui_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: None,
+            entries: &[texture_entry(0), texture_entry(1), sampler_entry(2)],
+        });
+        let page_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[texture_entry(0), sampler_entry(1)] });
+        let screen_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 16,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let screen_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &screen_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: screen_buf.as_entire_binding() }],
+        });
+        let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let ui_pipeline = pipeline(
+            &device, UI_WGSL, &[Some(&screen_layout), Some(&ui_layout)], &vec4_attrs(5),
+            std::mem::size_of::<Instance>() as u64, format, blend, true,
+        );
+        let page_pipeline = pipeline(
+            &device, PAGE_WGSL, &[Some(&screen_layout), Some(&page_layout)], &vec4_attrs(2),
+            std::mem::size_of::<PageInstance>() as u64, format, blend, true,
+        );
+        let mip_pipeline = pipeline(&device, MIP_WGSL, &[Some(&page_layout)], &[], 0, wgpu::TextureFormat::Rgba8Unorm, None, false);
+        let clamp = wgpu::AddressMode::ClampToEdge;
+        let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: clamp,
+            address_mode_v: clamp,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let trilinear = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: clamp,
+            address_mode_v: clamp,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let max_tex = device.limits().max_texture_dimension_2d.max(2048);
+        Gl {
+            device,
+            queue,
+            format,
+            screen_buf,
+            screen_bind,
+            mip_layout: page_layout.clone(),
+            ui_layout,
+            page_layout,
+            ui_pipeline,
+            page_pipeline,
+            mip_pipeline,
+            smooth,
+            trilinear,
+            max_tex,
+            frame: RefCell::default(),
+            ui_buf: RefCell::default(),
+            page_buf: RefCell::default(),
+        }
+    }
+
+    /// A chip with no window, drawing RGBA pictures (tests, screenshots); None without one.
+    pub fn headless() -> Option<Gl> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let (_, device, queue) = pollster::block_on(adapter(&instance, None)).ok()?;
+        Some(Gl::new(device, queue, wgpu::TextureFormat::Rgba8Unorm))
+    }
+
+    /// Forget what was drawn last frame.
+    pub fn begin_frame(&self) {
+        *self.frame.borrow_mut() = Frame::default();
+    }
+
+    /// A vertex buffer holding [bytes], reused while it is big enough.
+    fn vertices(&self, slot: &RefCell<Option<wgpu::Buffer>>, bytes: &[u8]) -> Option<wgpu::Buffer> {
+        if bytes.is_empty() {
+            return None;
+        }
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_none_or(|b| b.size() < bytes.len() as u64) {
+            *slot = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: (bytes.len() as u64).next_power_of_two().max(4096),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
+        let buf = slot.clone()?;
+        self.queue.write_buffer(&buf, 0, bytes);
+        Some(buf)
+    }
+
+    fn encode(&self, target: &wgpu::TextureView, size: (u32, u32)) -> wgpu::CommandBuffer {
+        let frame = self.frame.borrow();
+        self.queue.write_buffer(&self.screen_buf, 0, bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, 0.0, 0.0]));
+        let ui = self.vertices(&self.ui_buf, bytemuck::cast_slice(&frame.ui));
+        let pages = self.vertices(&self.page_buf, bytemuck::cast_slice(&frame.pages));
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.screen_bind, &[]);
+            for op in &frame.ops {
+                match (op, ui.as_ref(), pages.as_ref()) {
+                    (Op::Ui { bind, first, count }, Some(buf), _) => {
+                        pass.set_pipeline(&self.ui_pipeline);
+                        pass.set_bind_group(1, bind, &[]);
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw(0..4, *first..first + count);
+                    }
+                    (Op::Page { bind, index }, _, Some(buf)) => {
+                        pass.set_pipeline(&self.page_pipeline);
+                        pass.set_bind_group(1, bind, &[]);
+                        pass.set_vertex_buffer(0, buf.slice(..));
+                        pass.draw(0..4, *index..index + 1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        enc.finish()
+    }
+
+    /// Draws this frame's work onto [target] (the window's picture).
+    pub fn finish(&self, target: &wgpu::TextureView, size: (u32, u32)) {
+        let work = self.encode(target, size);
+        self.queue.submit([work]);
+    }
+
+    /// Draws this frame's work into a picture of its own and reads it back: RGBA, top row
+    /// first (tests and screenshots).
+    pub fn capture(&self, (w, h): (u32, u32)) -> Vec<u8> {
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let draw = self.encode(&tex.create_view(&Default::default()), (w, h));
+        // Rows are copied out at a multiple of 256 bytes.
+        let row = (w * 4).div_ceil(256) * 256;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(h) } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        self.queue.submit([draw, enc.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let data = buf.slice(..).get_mapped_range().map(|v| v.to_vec()).unwrap_or_default();
+        if data.len() < (row * h) as usize {
+            return vec![0; (w * h * 4) as usize];
+        }
+        let bgra = matches!(self.format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h as usize {
+            for px in data[y * row as usize..][..(w * 4) as usize].chunks(4) {
+                out.extend_from_slice(&if bgra { [px[2], px[1], px[0], px[3]] } else { [px[0], px[1], px[2], px[3]] });
+            }
+        }
+        out
+    }
+}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+pub struct Texture {
+    tex: wgpu::Texture,
+    view: wgpu::TextureView,
+    /// Changes when the texture is replaced, so drawing knows to point at the new one.
+    id: u64,
+}
+
+/// An empty texture, smoothed when scaled, edges clamped.
+pub fn texture(gl: &Gl, format: Format, (w, h): (u32, u32)) -> Texture {
+    let tex = gl.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: format.wgpu(),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&Default::default());
+    Texture { tex, view, id: NEXT_ID.fetch_add(1, Ordering::Relaxed) }
+}
+
+/// Copies tightly packed pixels into a rectangle of the texture.
+#[allow(clippy::too_many_arguments)]
+pub fn write(gl: &Gl, t: &Texture, format: Format, x: u32, y: u32, w: u32, h: u32, pixels: &[u8]) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    gl.queue.write_texture(
+        wgpu::TexelCopyTextureInfo { texture: &t.tex, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+        pixels,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * format.bytes()), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+    );
+}
+
+/// Makes the texture `new_h` tall, keeping its top `old_h` rows.
+pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h: u32) {
+    let new = texture(gl, format, (w, new_h));
+    let mut enc = gl.device.create_command_encoder(&Default::default());
+    enc.copy_texture_to_texture(t.tex.as_image_copy(), new.tex.as_image_copy(), wgpu::Extent3d { width: w, height: old_h.min(new_h), depth_or_array_layers: 1 });
+    gl.queue.submit([enc.finish()]);
+    *t = new;
+}
+
+/// Every shape, icon and letter, in one instanced draw per call.
+pub struct UiPass {
+    /// The textures last drawn with, and what points the drawing at them.
+    bound: Option<(u64, u64, wgpu::BindGroup)>,
+}
+
+impl UiPass {
+    pub fn new(_gl: &Gl) -> UiPass {
+        UiPass { bound: None }
+    }
+
+    /// `clear: true` starts the frame over first.
+    pub fn draw(&mut self, gl: &Gl, icons: &Texture, glyphs: &Texture, items: &[Instance], _screen: (i32, i32), clear: bool) {
+        if clear {
+            gl.begin_frame();
+        }
+        if items.is_empty() {
+            return;
+        }
+        let bind = match &self.bound {
+            Some((i, g, bind)) if *i == icons.id && *g == glyphs.id => bind.clone(),
+            _ => {
+                let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &gl.ui_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&icons.view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glyphs.view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
+                    ],
+                });
+                self.bound = Some((icons.id, glyphs.id, bind.clone()));
+                bind
+            }
+        };
+        let mut frame = gl.frame.borrow_mut();
+        let first = frame.ui.len() as u32;
+        frame.ui.extend_from_slice(items);
+        frame.ops.push(Op::Ui { bind, first, count: items.len() as u32 });
+    }
+}
+
+/// Fills the whole screen with black: what was drawn before it this frame is gone.
+pub fn clear(gl: &Gl, _screen: (i32, i32)) {
+    gl.begin_frame();
+}
+
+/// The largest texture side the chip takes (at least 2048).
+pub fn max_texture_size(gl: &Gl) -> u32 {
+    gl.max_tex
+}
+
+/// One stacked piece of a manga page, with smaller copies for drawing it shrunk.
+pub struct PageTile {
+    bind: wgpu::BindGroup,
+}
+
+/// Uploads `rows` rows of tightly packed RGBA, `w` wide, and makes its smaller copies.
+pub fn page_tile(gl: &Gl, w: u32, rows: u32, rgba: &[u8]) -> PageTile {
+    let levels = 32 - w.max(rows).max(1).leading_zeros();
+    let tex = gl.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    gl.queue.write_texture(
+        tex.as_image_copy(),
+        rgba,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(rows) },
+        wgpu::Extent3d { width: w, height: rows, depth_or_array_layers: 1 },
+    );
+    let level = |n: u32| {
+        tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: n, mip_level_count: Some(1), ..Default::default() })
+    };
+    let mut enc = gl.device.create_command_encoder(&Default::default());
+    for n in 1..levels {
+        let (src, dst) = (level(n - 1), level(n));
+        let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &gl.mip_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
+            ],
+        });
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &dst,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&gl.mip_pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.draw(0..3, 0..1);
+    }
+    gl.queue.submit([enc.finish()]);
+    let view = tex.create_view(&Default::default());
+    let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &gl.page_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&gl.trilinear) },
+        ],
+    });
+    PageTile { bind }
+}
+
+/// Letting go of the tile frees it once the chip has finished drawing it.
+pub fn delete_tile(_gl: &Gl, t: PageTile) {
+    drop(t);
+}
+
+/// Draws page pieces into rectangles.
+pub struct PageDraw;
+
+impl PageDraw {
+    pub fn new(_gl: &Gl) -> PageDraw {
+        PageDraw
+    }
+
+    pub fn draw(&mut self, gl: &Gl, _screen: (u32, u32), tiles: &[(&PageTile, Rect)], alpha: f32) {
+        let mut frame = gl.frame.borrow_mut();
+        for (tile, r) in tiles {
+            let index = frame.pages.len() as u32;
+            frame.pages.push([r.x, r.y, r.w, r.h, alpha.clamp(0.0, 1.0), 0.0, 0.0, 0.0]);
+            frame.ops.push(Op::Page { bind: tile.bind.clone(), index });
+        }
+    }
+}
