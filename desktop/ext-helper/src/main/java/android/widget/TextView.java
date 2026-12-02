@@ -12,4 +12,5 @@ public class TextView extends android.view.View {
     public CharSequence getText() { return text; }
     public void setText(CharSequence t) { text = t; }
     public void setHint(CharSequence h) {}
+    public void setHorizontallyScrolling(boolean on) {}
 }

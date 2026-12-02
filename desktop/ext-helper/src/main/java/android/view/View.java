@@ -8,4 +8,6 @@ public class View {
     public void setEnabled(boolean e) { enabled = e; }
     public boolean isEnabled() { return enabled; }
     public android.content.Context getContext() { return holo.Host.APP; }
+    public boolean post(Runnable r) { return new android.os.Handler().post(r); }
+    public boolean postDelayed(Runnable r, long ms) { return new android.os.Handler().postDelayed(r, ms); }
 }

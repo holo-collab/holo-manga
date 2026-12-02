@@ -49,4 +49,46 @@ class AndroidStandInsTest {
         for (f in listOf("RELEASE", "INCREMENTAL", "CODENAME")) assertEquals(true, android.os.Build.VERSION::class.java.getField(f).get(null)?.toString()?.isNotEmpty(), f)
         assertEquals(35, android.os.Build.VERSION.SDK_INT)
     }
+
+    @Test
+    fun a_view_runs_posted_work_on_the_main_thread() {
+        val ran = java.util.concurrent.ArrayBlockingQueue<Thread>(1)
+        android.widget.EditText().post { ran.add(Thread.currentThread()) }
+        assertEquals(android.os.Looper.getMainLooper().thread, ran.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun settings_text_boxes_take_the_calls_extension_dialogs_make() {
+        val box = android.widget.EditText()
+        box.setText("abc")
+        box.selectAll()
+        box.setHorizontallyScrolling(true)
+        assertEquals("abc", box.text.toString())
+    }
+
+    @Test
+    fun lru_cache_drops_the_least_recently_used_by_size() {
+        val evicted = mutableListOf<String>()
+        val cache = object : android.util.LruCache<String, String>(5) {
+            override fun sizeOf(key: String, value: String) = value.length
+            override fun entryRemoved(evicted0: Boolean, key: String, old: String, new: String?) { if (evicted0) evicted += key }
+        }
+        cache.put("a", "11")
+        cache.put("b", "22")
+        cache.get("a")
+        cache.put("c", "33")
+        assertEquals(listOf("b"), evicted)
+        assertEquals(null, cache.get("b"))
+        assertEquals("11", cache.get("a"))
+        assertEquals(4, cache.size())
+    }
+
+    @Test
+    fun lru_cache_makes_missing_values_with_create() {
+        val cache = object : android.util.LruCache<Int, String>(10) {
+            override fun create(key: Int) = "made $key"
+        }
+        assertEquals("made 3", cache.get(3))
+        assertEquals(1, cache.size())
+    }
 }
