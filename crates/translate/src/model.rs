@@ -10,6 +10,8 @@
 use anyhow::{bail, Result};
 use std::path::Path;
 
+#[cfg(all(feature = "card", not(target_os = "android")))]
+pub mod card;
 #[cfg(all(feature = "onnx", not(target_os = "android")))]
 pub mod onnx;
 pub mod tflite;

@@ -26,6 +26,8 @@ pub(crate) struct Output {
     pub at: u64,
     pub bytes: u64,
     pub shape: Vec<usize>,
+    /// Holds whole numbers (the model gives them as such).
+    pub int: bool,
 }
 
 /// A buffer for a step: a value's card memory, or a fixed buffer.
@@ -975,7 +977,7 @@ impl Planner<'_> {
         match pix_out {
             Some((buf, shape)) => {
                 let bytes = buf.size();
-                outputs.push(Output { from: buf, at: 0, bytes, shape });
+                outputs.push(Output { from: buf, at: 0, bytes, shape, int: false });
                 at = bytes;
             }
             None => {
@@ -990,7 +992,7 @@ impl Planner<'_> {
                         }),
                         None => buffers[slot[self.root[o]]].clone(),
                     };
-                    outputs.push(Output { from, at, bytes, shape });
+                    outputs.push(Output { from, at, bytes, shape, int: self.int[o] });
                     at += bytes;
                 }
             }

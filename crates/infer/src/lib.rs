@@ -27,6 +27,13 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// One card for the whole program, started the first time it's asked for; every model
+    /// shares it.
+    pub fn shared() -> Result<&'static Gpu, String> {
+        static GPU: std::sync::OnceLock<Result<Gpu, String>> = std::sync::OnceLock::new();
+        GPU.get_or_init(Gpu::new).as_ref().map_err(|e| e.clone())
+    }
+
     /// The strongest card on the computer. WGPU_BACKEND=vulkan|dx12|metal picks the graphics
     /// system, as it does for the app's drawing.
     pub fn new() -> Result<Gpu, String> {
@@ -119,6 +126,14 @@ type Key = (Vec<Vec<usize>>, bool);
 
 /// Numbers with their shape.
 pub type Tensors = Vec<(Vec<f32>, Vec<usize>)>;
+
+/// One of a model's answers.
+pub struct Answer {
+    pub data: Vec<f32>,
+    pub shape: Vec<usize>,
+    /// The model gives whole numbers here (stored as decimals, exact below 2^24).
+    pub int: bool,
+}
 
 pub struct Model {
     device: wgpu::Device,
@@ -360,6 +375,11 @@ impl Model {
     /// Runs the model on its inputs (numbers and their shape, in the order of
     /// [`Model::input_names`]); gives each output's numbers and shape.
     pub fn run_many(&mut self, inputs: &[(&[f32], &[usize])]) -> Result<Tensors, String> {
+        Ok(self.run_answers(inputs)?.into_iter().map(|a| (a.data, a.shape)).collect())
+    }
+
+    /// As [`Model::run_many`], also saying which outputs hold whole numbers.
+    pub fn run_answers(&mut self, inputs: &[(&[f32], &[usize])]) -> Result<Vec<Answer>, String> {
         if inputs.len() != self.inputs.len() {
             return Err(format!("the model takes {} inputs, not {}", self.inputs.len(), inputs.len()));
         }
@@ -372,7 +392,7 @@ impl Model {
         let bytes: Vec<&[u8]> = inputs.iter().map(|(d, _)| bytemuck::cast_slice::<f32, u8>(d)).collect();
         let outs = self.go(&key, &bytes)?;
         let plan = &self.plans[&key];
-        Ok(outs.into_iter().zip(&plan.outputs).map(|(b, o)| (bytemuck::cast_slice::<u8, f32>(&b).to_vec(), o.shape.clone())).collect())
+        Ok(outs.into_iter().zip(&plan.outputs).map(|(b, o)| Answer { data: bytemuck::cast_slice::<u8, f32>(&b).to_vec(), shape: o.shape.clone(), int: o.int }).collect())
     }
 
     /// Runs a model that takes and gives three-channel pictures on 8-bit RGBA pixels; the

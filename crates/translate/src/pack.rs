@@ -41,7 +41,7 @@ fn onnx_name(stem: &str) -> &'static str {
 
 /// True when `dir` holds the desktop's files and this build can run them.
 fn is_onnx(dir: &Path) -> bool {
-    cfg!(all(feature = "onnx", not(target_os = "android"))) && files_core(true).iter().all(|f| dir.join(f).is_file())
+    cfg!(all(any(feature = "onnx", feature = "card"), not(target_os = "android"))) && files_core(true).iter().all(|f| dir.join(f).is_file())
 }
 
 /// The languages the pack in `dir` can read: both core files and the
@@ -87,7 +87,12 @@ fn open_first(path: &Path, order: &[Backend]) -> Result<(Box<dyn crate::model::M
 /// is there; the sorter on the processor (the neural unit will not prepare
 /// it, and the processor is quick enough).
 pub fn open_models_on_best(dir: &Path, s: Script) -> Result<(Models, String)> {
-    #[cfg(all(feature = "onnx", not(target_os = "android")))]
+    #[cfg(all(feature = "card", not(target_os = "android")))]
+    if is_onnx(dir) {
+        let name = crate::model::card::card_name()?;
+        return open_onnx(dir, s).map(|m| (m, format!("everything on the graphics card ({name})")));
+    }
+    #[cfg(all(feature = "onnx", not(feature = "card"), not(target_os = "android")))]
     if is_onnx(dir) {
         return open_onnx(dir, s).map(|m| (m, "everything on the processor".to_string()));
     }
@@ -107,7 +112,7 @@ pub fn open_models_on_best(dir: &Path, s: Script) -> Result<(Models, String)> {
 /// phone allows it, else on the processor; the sorter and reader run on the
 /// processor, which is faster for them.
 pub fn open_models(dir: &Path, s: Script) -> Result<Models> {
-    #[cfg(all(feature = "onnx", not(target_os = "android")))]
+    #[cfg(all(any(feature = "onnx", feature = "card"), not(target_os = "android")))]
     if is_onnx(dir) {
         return open_onnx(dir, s);
     }
@@ -125,14 +130,18 @@ pub fn open_models(dir: &Path, s: Script) -> Result<Models> {
     })
 }
 
-/// The desktop's pack, through ONNX Runtime on the processor.
-#[cfg(all(feature = "onnx", not(target_os = "android")))]
+/// The desktop's pack: on the graphics card when this build has the card engine, else
+/// through ONNX Runtime on the processor (tests and tools).
+#[cfg(all(any(feature = "onnx", feature = "card"), not(target_os = "android")))]
 fn open_onnx(dir: &Path, s: Script) -> Result<Models> {
-    use crate::model::onnx;
+    #[cfg(feature = "card")]
+    use crate::model::card::open as open_one;
+    #[cfg(not(feature = "card"))]
+    use crate::model::onnx::open_plain as open_one;
     let [reader, dict] = reader_files_for(s, true);
     Ok(Models {
-        sorter: onnx::open_plain(&dir.join("sorter.onnx")).context("opening the balloon finder")?,
-        tracer: onnx::open_plain(&dir.join("tracer.onnx")).context("opening the text outliner")?,
-        reader: Reader::open(onnx::open_plain(&dir.join(reader))?, &dir.join(dict)).with_context(|| format!("opening the {s:?} reader"))?,
+        sorter: open_one(&dir.join("sorter.onnx")).context("opening the balloon finder")?,
+        tracer: open_one(&dir.join("tracer.onnx")).context("opening the text outliner")?,
+        reader: Reader::open(open_one(&dir.join(reader))?, &dir.join(dict)).with_context(|| format!("opening the {s:?} reader"))?,
     })
 }

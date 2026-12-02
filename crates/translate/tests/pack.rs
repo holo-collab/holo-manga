@@ -67,8 +67,9 @@ fn the_desktop_pack_opens_and_reads_a_page() {
         eprintln!("no desktop pack at {}: skipped", p.display());
         return;
     }
+    software_card();
     let (mut m, chips) = pack::open_models_on_best(&p, Script::Japanese).unwrap();
-    assert!(chips.contains("processor"), "{chips}");
+    assert!(chips.contains(if cfg!(feature = "card") { "graphics card" } else { "processor" }), "{chips}");
     let page = holo_translate::img::load(&holo_translate::assets().join("data/ja/001ebedc/p01.jpg")).unwrap();
     let read = holo_translate::page::read_page(&mut m, &page, Script::Japanese).unwrap();
     let text: String = read.boxes.iter().map(|b| b.text.as_str()).collect();
@@ -77,4 +78,56 @@ fn the_desktop_pack_opens_and_reads_a_page() {
     for s in [Script::Korean, Script::Chinese, Script::Latin] {
         pack::open_models(&p, s).unwrap_or_else(|e| panic!("{s:?}: {e:#}"));
     }
+}
+
+/// Card tests use the software Vulkan driver unless HOLO_INFER_REAL_GPU is set, so they
+/// never compete with real work on the cards.
+#[cfg(feature = "onnx")]
+fn software_card() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let lvp = "/usr/share/vulkan/icd.d/lvp_icd.json";
+        if cfg!(target_os = "linux") && std::env::var_os("HOLO_INFER_REAL_GPU").is_none() && std::path::Path::new(lvp).exists() {
+            unsafe { std::env::set_var("VK_ICD_FILENAMES", lvp) };
+        }
+        unsafe { std::env::set_var("HOLO_INFER_ALLOW_SOFTWARE", "1") };
+    });
+}
+
+/// Real pages read on the graphics card give the same boxes, words and wiped area as on
+/// the processor.
+#[cfg(all(feature = "onnx", feature = "card"))]
+#[test]
+fn the_graphics_card_reads_pages_as_the_processor_does() {
+    use holo_translate::model::onnx::open_plain;
+    use holo_translate::page::{Models, read_page};
+    use holo_translate::reader::Reader;
+    let p = std::env::var("HOLO_TL_ONNX_PACK").map(std::path::PathBuf::from).unwrap_or_else(|_| holo_translate::assets().join("pack-onnx"));
+    if !p.join("sorter.onnx").is_file() {
+        eprintln!("no desktop pack at {}: skipped", p.display());
+        return;
+    }
+    software_card();
+    let (mut card, _) = pack::open_models_on_best(&p, Script::Japanese).unwrap();
+    let mut cpu = Models {
+        sorter: open_plain(&p.join("sorter.onnx")).unwrap(),
+        tracer: open_plain(&p.join("tracer.onnx")).unwrap(),
+        reader: Reader::open(open_plain(&p.join("reader-ja.onnx")).unwrap(), &p.join("ja.dict.txt")).unwrap(),
+    };
+    let mut pages = 0;
+    for book in ["001ebedc", "19296bcd", "6c632843", "a1bb6b82"] {
+        for n in 0..2 {
+            let path = holo_translate::assets().join(format!("data/ja/{book}/p{n:02}.jpg"));
+            let Ok(page) = holo_translate::img::load(&path) else { continue };
+            let a = read_page(&mut card, &page, Script::Japanese).unwrap();
+            let b = read_page(&mut cpu, &page, Script::Japanese).unwrap();
+            let words = |r: &holo_translate::page::PageText| r.boxes.iter().map(|b| (b.box_, b.text.clone())).collect::<Vec<_>>();
+            assert_eq!(words(&a), words(&b), "{}", path.display());
+            let (ia, ib) = (a.ink.bits.iter().filter(|&&x| x).count(), b.ink.bits.iter().filter(|&&x| x).count());
+            assert!(ia.abs_diff(ib) * 1000 <= ib.max(1), "{}: {ia} wiped pixels on the card, {ib} on the processor", path.display());
+            eprintln!("{}: {} boxes alike, {ia} and {ib} wiped pixels", path.display(), a.boxes.len());
+            pages += 1;
+        }
+    }
+    assert!(pages >= 4, "only {pages} pages found");
 }

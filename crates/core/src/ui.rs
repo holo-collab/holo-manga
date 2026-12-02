@@ -2308,8 +2308,8 @@ impl AppState {
     /// Desktop: where sharpening runs, as (short value, sentence).
     pub fn sharpen_where(&self) -> (String, String) {
         match self.sharpen_device.as_deref() {
-            None => ("Auto".into(), "The graphics card when there is one, else the processor".into()),
-            Some("") => ("CPU".into(), "On this computer's processor".into()),
+            None => ("Graphics card".into(), "Found when the first page is sharpened".into()),
+            Some("") => ("None".into(), "No graphics card found, so pages aren't sharpened".into()),
             Some(card) => ("GPU".into(), format!("On the graphics card: {card}")),
         }
     }

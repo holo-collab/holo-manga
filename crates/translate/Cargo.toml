@@ -17,6 +17,8 @@ serde_json = "1"
 base64 = "0.22"
 ureq = { version = "3", features = ["json"] }
 libloading = "0.8"
+# The desktop runs the models on the graphics card, any brand, through our own engine.
+holo-infer = { path = "../infer", optional = true }
 
 # ONNX Runtime runs the models on a computer, for tests and the desktop runner.
 # The phone uses LiteRT instead, which the app already ships.
@@ -32,3 +34,4 @@ ort = { version = "=2.0.0-rc.13", optional = true, default-features = false, fea
 [features]
 default = []
 onnx = ["dep:ort"]
+card = ["dep:holo-infer"]

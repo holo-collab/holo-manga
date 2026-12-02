@@ -1015,10 +1015,6 @@ fn main() {
             menu_entry::install(&share, &exe);
         }
     }
-    #[cfg(windows)]
-    if let Some(p) = parts.as_deref() {
-        holo_translate::model::onnx::runtime::set_dir(p.join("onnxruntime"));
-    }
     let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));
     // HOLO_IDLE=<seconds> changes how long Java and the bot-check window stay up unused.
     let idle = std::env::var("HOLO_IDLE").ok().and_then(|v| v.parse().ok()).map(Duration::from_secs).unwrap_or(host::IDLE_LIMIT);
@@ -1079,7 +1075,7 @@ fn main() {
         rtx_send(Msg::Rtx(video, hdr));
     });
     let sharpen_send = window_send.clone();
-    let sharpen = sharpen::Worker::start(data.join("models"), move |d| sharpen_send(Msg::Sharpened(d)));
+    let sharpen = sharpen::Worker::start(move |d| sharpen_send(Msg::Sharpened(d)));
     let mut app = App {
         host,
         translator,

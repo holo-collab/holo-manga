@@ -1722,6 +1722,7 @@ dependencies = [
  "ab_glyph",
  "anyhow",
  "base64 0.22.1",
+ "holo-infer",
  "image",
  "libloading 0.8.9",
  "log",

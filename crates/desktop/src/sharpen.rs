@@ -1,123 +1,54 @@
 //! Page sharpening on the desktop: the phone's two 4x models (XLSR, quick, and Real-ESRGAN
 //! General, slower and finer) in ONNX form, run a square at a time on the graphics card
-//! (holo-infer), or on the processor (ONNX Runtime) when there is no real card.
+//! through holo-infer. Without a real card pages aren't sharpened.
 
-use holo_translate::model::{Model, Tensor};
-#[cfg(test)]
-use holo_translate::model::Data;
 use std::collections::VecDeque;
 
 /// Squares of this many pixels go through the model, overlapping by `OVERLAP` so the joins
 /// don't show.
-pub const TILE: usize = 256;
-/// On a graphics card squares can be bigger: fewer joins, less overlap done twice.
-const CARD_TILE: usize = 512;
-const OVERLAP: usize = 8;
-/// The big model looks 34 pixels around each point (34 layers of 3x3); on the card the
-/// squares overlap by more than that, so the joins come out as if the page were whole.
-const CARD_OVERLAP: usize = 36;
+const TILE: usize = 512;
+/// The big model looks 34 pixels around each point (34 layers of 3x3); the squares overlap
+/// by more than that, so the joins come out as if the page were whole.
+const OVERLAP: usize = 36;
 const SCALE: usize = 4;
 
 static XLSR: &[u8] = include_bytes!("../assets/xlsr.onnx");
 static REAL_ESRGAN: &[u8] = include_bytes!("../assets/real_esrgan_general_x4v3.onnx");
 
-/// The model in use: on the graphics card (pictures cross as bytes) or the processor.
-enum Engine {
-    Card(holo_infer::Model),
-    Cpu(Box<dyn Model>),
-}
-
-impl Engine {
-    /// One square, `w` by `h` RGBA, four times bigger.
-    fn tile(&mut self, rgba: &[u8], w: usize, h: usize) -> anyhow::Result<Vec<u8>> {
-        match self {
-            Engine::Card(m) => Ok(m.run_rgba(rgba, w, h).map_err(anyhow::Error::msg)?.0),
-            Engine::Cpu(m) => cpu_tile(m.as_mut(), rgba, w, h),
-        }
-    }
-}
-
-/// A square through a processor model: bytes to numbers and back.
-fn cpu_tile(model: &mut dyn Model, rgba: &[u8], w: usize, h: usize) -> anyhow::Result<Vec<u8>> {
-    let mut input = vec![0f32; 3 * w * h];
-    for p in 0..w * h {
-        for c in 0..3 {
-            input[c * w * h + p] = rgba[p * 4 + c] as f32 / 255.0;
-        }
-    }
-    let res = model.run(&[("x", Tensor::f32s(vec![1, 3, h, w], input))])?;
-    let y = res.first().ok_or_else(|| anyhow::anyhow!("the model gave nothing"))?.f32s()?;
-    let n = w * SCALE * h * SCALE;
-    anyhow::ensure!(y.len() == 3 * n, "the model gave a wrong size");
-    let mut out = vec![255u8; n * 4];
-    for p in 0..n {
-        for c in 0..3 {
-            out[p * 4 + c] = (y[c * n + p] * 255.0).round().clamp(0.0, 255.0) as u8;
-        }
-    }
-    Ok(out)
-}
-
-/// Holds the model in use, opened on first use from a copy in `dir`.
+/// Holds the model in use, opened on first use.
 pub struct Sharpener {
-    dir: std::path::PathBuf,
     /// (Real-ESRGAN?, the model)
-    model: Option<(bool, Engine)>,
-    /// Try the graphics card first (HOLO_SHARPEN_CPU=1 says no).
-    use_card: bool,
-    /// Tests run the card path on the software driver.
+    model: Option<(bool, holo_infer::Model)>,
+    /// Tests run on the software driver.
     allow_software: bool,
-    /// Where the last model opened: a card's name, or "" for the processor.
+    /// Where the last model opened: a card's name, or "" when there's no card to use.
     pub device: Option<String>,
 }
 
 impl Sharpener {
-    pub fn new(dir: std::path::PathBuf) -> Sharpener {
+    pub fn new() -> Sharpener {
         #[cfg(test)]
         tests::no_real_card();
-        let use_card = std::env::var("HOLO_SHARPEN_CPU").as_deref() != Ok("1");
-        Sharpener { dir, model: None, use_card, allow_software: false, device: None }
+        Sharpener { model: None, allow_software: cfg!(test), device: None }
     }
 
-    /// The card when there's a real one, else None for ONNX Runtime.
-    fn open_card(&self, bytes: &[u8]) -> Option<(holo_infer::Model, String)> {
-        if !self.use_card {
-            return None;
-        }
-        let gpu = holo_infer::Gpu::new().map_err(|e| log::info!("sharpening on the processor: {e}")).ok()?;
-        if gpu.software && !self.allow_software {
-            log::info!("sharpening on the processor: {} is a software stand-in", gpu.name);
-            return None;
-        }
-        match holo_infer::Model::load(&gpu, bytes) {
-            Ok(m) => Some((m, gpu.name)),
-            Err(e) => {
-                log::warn!("the sharpener can't run on {}: {e}", gpu.name);
-                None
-            }
-        }
-    }
-
-    fn open(&mut self, realesrgan: bool) -> anyhow::Result<(&mut Engine, (usize, usize))> {
+    fn open(&mut self, realesrgan: bool) -> anyhow::Result<&mut holo_infer::Model> {
         if self.model.as_ref().map(|m| m.0) != Some(realesrgan) {
             self.model = None;
-            let (name, bytes) = if realesrgan { ("real_esrgan_general_x4v3.onnx", REAL_ESRGAN) } else { ("xlsr.onnx", XLSR) };
-            if let Some((m, card)) = self.open_card(bytes) {
-                self.device = Some(card);
-                self.model = Some((realesrgan, Engine::Card(m)));
-            } else {
-                let path = self.dir.join(name);
-                if std::fs::metadata(&path).map(|m| m.len()).ok() != Some(bytes.len() as u64) {
-                    std::fs::create_dir_all(&self.dir)?;
-                    std::fs::write(&path, bytes)?;
-                }
-                self.model = Some((realesrgan, Engine::Cpu(holo_translate::model::onnx::open_plain(&path)?)));
+            let bytes = if realesrgan { REAL_ESRGAN } else { XLSR };
+            let gpu = holo_infer::Gpu::shared().map_err(|e| {
                 self.device = Some(String::new());
+                anyhow::anyhow!("sharpening needs a graphics card: {e}")
+            })?;
+            if gpu.software && !self.allow_software {
+                self.device = Some(String::new());
+                anyhow::bail!("sharpening needs a graphics card, and {} is a software stand-in", gpu.name);
             }
+            let m = holo_infer::Model::load(gpu, bytes).map_err(|e| anyhow::anyhow!("the sharpener can't run on {}: {e}", gpu.name))?;
+            self.device = Some(gpu.name.clone());
+            self.model = Some((realesrgan, m));
         }
-        let m = &mut self.model.as_mut().expect("opened above").1;
-        let tile = if matches!(m, Engine::Card(_)) { (CARD_TILE, CARD_OVERLAP) } else { (TILE, OVERLAP) };
-        Ok((m, tile))
+        Ok(&mut self.model.as_mut().expect("opened above").1)
     }
 
     /// Enlarges a page four times, as the phone does: pages over 1536 pixels are made that
@@ -139,14 +70,15 @@ impl Sharpener {
         let t = std::time::Instant::now();
         // A failed page gets a second try with the model opened afresh.
         for attempt in 0..2 {
-            let (model, (tile, overlap)) = match self.open(realesrgan) {
+            let model = match self.open(realesrgan) {
                 Ok(m) => m,
                 Err(e) => {
                     log::warn!("the sharpener wouldn't open: {e:#}");
                     return None;
                 }
             };
-            match upscale_tiled(&mut |t: &[u8], tw, th| model.tile(t, tw, th), w as usize, h as usize, src, tile, overlap) {
+            let mut run = |t: &[u8], tw: usize, th: usize| Ok(model.run_rgba(t, tw, th).map_err(anyhow::Error::msg)?.0);
+            match upscale_tiled(&mut run, w as usize, h as usize, src, TILE, OVERLAP) {
                 Ok(big) => {
                     log::debug!("sharpened a {w}x{h} page in {} ms", t.elapsed().as_millis());
                     return Some((w * SCALE as u32, h * SCALE as u32, big));
@@ -195,14 +127,14 @@ pub struct Worker {
 }
 
 impl Worker {
-    /// `dir` keeps the model files; `done` hears each finished job.
-    pub fn start(dir: std::path::PathBuf, done: impl Fn(Done) + Send + 'static) -> Worker {
+    /// `done` hears each finished job.
+    pub fn start(done: impl Fn(Done) + Send + 'static) -> Worker {
         let queue = std::sync::Arc::new((std::sync::Mutex::new(VecDeque::new()), std::sync::Condvar::new()));
         let q = queue.clone();
         std::thread::Builder::new()
             .name("holo-sharpen".into())
             .spawn(move || {
-                let mut s = Sharpener::new(dir);
+                let mut s = Sharpener::new();
                 let mut told: Option<String> = None;
                 loop {
                     let job = {
@@ -251,7 +183,7 @@ impl Worker {
 pub enum Done {
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },
     Chapter { chapter_id: i64, result: Result<usize, String> },
-    /// Where sharpening runs: a graphics card's name, or "" for the processor.
+    /// Where sharpening runs: a graphics card's name, or "" when there's none to use.
     Device(String),
 }
 
@@ -334,62 +266,45 @@ pub(crate) mod tests {
         let mut run = |t: &[u8], tw: usize, th: usize| Ok(m.run_rgba(t, tw, th).map_err(anyhow::Error::msg)?.0);
         let (w, h) = (300usize, 90usize);
         let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
-        let whole = upscale_tiled(&mut run, w, h, &rgba, 1024, CARD_OVERLAP).unwrap();
-        let cut = upscale_tiled(&mut run, w, h, &rgba, 128, CARD_OVERLAP).unwrap();
+        let whole = upscale_tiled(&mut run, w, h, &rgba, 1024, OVERLAP).unwrap();
+        let cut = upscale_tiled(&mut run, w, h, &rgba, 128, OVERLAP).unwrap();
         let off = whole.iter().zip(&cut).filter(|(a, b)| a.abs_diff(**b) > 1).count();
         assert_eq!(off, 0, "{off} numbers differ at the joins");
     }
 
+    /// The sharpener runs on the card and gives a page four times the size.
     #[test]
-    fn the_card_and_the_processor_sharpen_a_page_alike() {
-        // One square either way, so the answers line up.
+    fn a_page_is_sharpened_on_the_card() {
         let (w, h) = (240u32, 160u32);
         let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
-        let dir = std::env::temp_dir().join(format!("holo-sharpen-alike-{}", std::process::id()));
         for realesrgan in [false, true] {
-            let mut card = Sharpener::new(dir.clone());
-            card.allow_software = true;
-            let Some(big_card) = card.upscale(w, h, &rgba, realesrgan) else {
+            let mut s = Sharpener::new();
+            let Some((bw, bh, big)) = s.upscale(w, h, &rgba, realesrgan) else {
                 eprintln!("no graphics driver here: skipped");
                 return;
             };
-            assert!(card.device.as_deref().is_some_and(|d| !d.is_empty()), "ran on a card");
-            let mut cpu = Sharpener::new(dir.clone());
-            cpu.use_card = false;
-            let big_cpu = cpu.upscale(w, h, &rgba, realesrgan).unwrap();
-            assert_eq!(cpu.device.as_deref(), Some(""), "ran on the processor");
-            assert_eq!((big_card.0, big_card.1), (big_cpu.0, big_cpu.1));
-            let off = big_card.2.iter().zip(&big_cpu.2).filter(|(a, b)| a.abs_diff(**b) > 1).count();
-            assert_eq!(off, 0, "realesrgan={realesrgan}: {off} numbers differ by more than one step");
+            assert!(s.device.as_deref().is_some_and(|d| !d.is_empty()), "ran on a card");
+            assert_eq!((bw, bh, big.len()), (w * 4, h * 4, (w * 4 * h * 4 * 4) as usize));
         }
     }
-    use holo_translate::model::Output;
 
     /// Repeats each pixel four times across and down, as a perfect join would leave it.
-    struct Nearest;
-
-    impl Model for Nearest {
-        fn run(&mut self, inputs: &[(&str, Tensor)]) -> anyhow::Result<Vec<Output>> {
-            let t = &inputs[0].1;
-            let (h, w) = (t.shape[2], t.shape[3]);
-            let Data::F32(x) = &t.data else { anyhow::bail!("decimals expected") };
-            let mut y = vec![0f32; 3 * h * w * 16];
-            for c in 0..3 {
-                for oy in 0..h * 4 {
-                    for ox in 0..w * 4 {
-                        y[(c * h * 4 + oy) * w * 4 + ox] = x[(c * h + oy / 4) * w + ox / 4];
-                    }
-                }
+    fn nearest(t: &[u8], w: usize, h: usize) -> anyhow::Result<Vec<u8>> {
+        let mut y = vec![0u8; w * 4 * h * 4 * 4];
+        for oy in 0..h * 4 {
+            for ox in 0..w * 4 {
+                let (o, i) = ((oy * w * 4 + ox) * 4, ((oy / 4) * w + ox / 4) * 4);
+                y[o..o + 4].copy_from_slice(&t[i..i + 4]);
             }
-            Ok(vec![Output { shape: vec![1, 3, h * 4, w * 4], data: Data::F32(y) }])
         }
+        Ok(y)
     }
 
     #[test]
     fn a_page_is_enlarged_square_by_square_without_seams() {
         let (w, h) = (300, 170);
         let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
-        let out = upscale_tiled(&mut |t: &[u8], tw, th| cpu_tile(&mut Nearest, t, tw, th), w, h, &rgba, 128, OVERLAP).unwrap();
+        let out = upscale_tiled(&mut |t: &[u8], tw, th| nearest(t, tw, th), w, h, &rgba, 128, 8).unwrap();
         assert_eq!(out.len(), w * 4 * h * 4 * 4);
         for (y, x) in [(0, 0), (130, 511), (679, 1199), (300, 640), (512, 4)] {
             let o = (y * w * 4 + x) * 4;
@@ -400,8 +315,8 @@ pub(crate) mod tests {
 
     #[test]
     fn small_pages_go_through_in_one_square() {
-        assert_eq!(starts(100, 128, OVERLAP), vec![0]);
-        assert_eq!(starts(300, 128, OVERLAP), vec![0, 112, 172]);
+        assert_eq!(starts(100, 128, 8), vec![0]);
+        assert_eq!(starts(300, 128, 8), vec![0, 112, 172]);
     }
 }
 
@@ -447,7 +362,7 @@ mod real_tests {
         };
         let img = image::imageops::resize(&img.to_rgba8(), 600, 860, image::imageops::FilterType::Triangle);
         for realesrgan in [false, true] {
-            let mut s = Sharpener::new(std::env::temp_dir().join(format!("holo-sharpen-{}", std::process::id())));
+            let mut s = Sharpener::new();
             let t = std::time::Instant::now();
             let (w, h, big) = s.upscale(600, 860, img.as_raw(), realesrgan).expect("enlarged");
             eprintln!("realesrgan={realesrgan}: {:.1} s", t.elapsed().as_secs_f32());
@@ -466,7 +381,7 @@ mod size_tests {
     /// Reading hands the sharpener pages of every size one after another.
     #[test]
     fn pages_of_different_sizes_one_after_another() {
-        let mut s = Sharpener::new(std::env::temp_dir().join(format!("holo-sharpen-sizes-{}", std::process::id())));
+        let mut s = Sharpener::new();
         for (w, h) in [(1440u32, 2048u32), (600, 860), (200, 150), (1080, 1536), (836, 1200)] {
             let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
             let got = s.upscale(w, h, &rgba, false);
