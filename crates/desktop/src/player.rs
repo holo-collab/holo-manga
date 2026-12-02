@@ -114,11 +114,17 @@ pub fn mpv_rtx(version: &str) -> (bool, bool) {
 }
 
 /// Asks the computer once whether RTX video works here: an RTX card (from the NVIDIA
-/// driver's `nvidia-smi`) and an mpv new enough. Windows only, as only Windows' video
-/// processor offers it; HOLO_RTX=1 says yes anywhere, to look at the settings.
+/// driver's `nvidia-smi`), and on Windows an mpv new enough, as Windows' video processor
+/// does the work there. On Linux the app's own RTX player does it, without HDR.
+/// HOLO_RTX=1 says yes anywhere, to look at the settings.
 pub fn rtx_check() -> (bool, bool) {
     if std::env::var("HOLO_RTX").as_deref() == Ok("1") {
         return (true, true);
+    }
+    if cfg!(target_os = "linux") {
+        // The app plays RTX video itself there, through mpv's library: no HDR window yet.
+        let names = Command::new("nvidia-smi").args(["--query-gpu=name", "--format=csv,noheader"]).stderr(Stdio::null()).output();
+        return (names.is_ok_and(|o| has_rtx(&String::from_utf8_lossy(&o.stdout))), false);
     }
     if !cfg!(windows) {
         return (false, false);
@@ -246,13 +252,22 @@ fn connect(path: &str) -> Option<(Box<dyn BufRead + Send>, Box<dyn Write + Send>
     }
 }
 
+/// The last line with words in a file.
+fn last_line(p: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(p).ok()?;
+    text.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(String::from)
+}
+
 impl Playing {
     /// Starts the player; it reports progress and its end as messages. `hold` keeps the
     /// extension helper (and its relay) running until the player closes.
-    pub fn start(kind: Kind, program: &PathBuf, url: &str, title: &str, start_ms: i64, look: &[String], hold: Option<Hold>, send: Sender) -> Result<Playing, String> {
+    /// `errors`: a file for the player's error messages; if it fails, the last one is shown.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start(kind: Kind, program: &PathBuf, url: &str, title: &str, start_ms: i64, look: &[String], errors: Option<PathBuf>, hold: Option<Hold>, send: Sender) -> Result<Playing, String> {
         let control = if kind == Kind::Mpv { control_path() } else { String::new() };
         let mut cmd = Command::new(program);
-        cmd.args(args(kind, url, title, start_ms, &control, look)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let stderr = errors.as_ref().and_then(|p| std::fs::File::create(p).ok()).map_or(Stdio::null(), Stdio::from);
+        cmd.args(args(kind, url, title, start_ms, &control, look)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(stderr);
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -289,13 +304,18 @@ impl Playing {
         }
         let waiting = child.clone();
         std::thread::spawn(move || {
-            loop {
-                if let Ok(Some(_)) = waiting.lock().unwrap().try_wait() {
-                    break;
+            let status = loop {
+                if let Ok(Some(s)) = waiting.lock().unwrap().try_wait() {
+                    break s;
                 }
                 std::thread::sleep(Duration::from_millis(250));
-            }
+            };
             drop(hold);
+            if !status.success()
+                && let Some(why) = errors.and_then(|p| last_line(&p))
+            {
+                send(Msg::Toast(format!("The RTX player stopped: {why}")));
+            }
             send(Msg::PlayerClosed);
         });
         Ok(Playing { child, control: writer })

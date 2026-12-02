@@ -393,6 +393,8 @@ pub enum AppCmd {
         langs: String,
     },
     DeleteTranslatePack,
+    /// Desktop on Linux: download NVIDIA's video libraries for the RTX upscaler.
+    GetRtxFiles,
     PromptPrivateSetup {
         error: String,
     },
@@ -925,6 +927,8 @@ pub struct AppState {
     pub rtx_video: bool,
     /// ...and RTX HDR, which needs a newer player.
     pub rtx_hdr: bool,
+    /// RTX video needs NVIDIA's libraries downloaded first (Linux).
+    pub rtx_files_needed: bool,
     /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
     /// processor; None before the first page.
     pub sharpen_device: Option<String>,
@@ -1068,6 +1072,7 @@ impl AppState {
             desktop: false,
             rtx_video: false,
             rtx_hdr: false,
+            rtx_files_needed: false,
             sharpen_device: None,
         }
     }
@@ -2327,6 +2332,9 @@ impl AppState {
             .collect();
         let cur = all.iter().position(|k| *k == self.settings.player_upscaler).unwrap_or(0);
         self.settings.player_upscaler = all[(cur + 1) % all.len()].to_string();
+        if self.settings.player_upscaler == "rtx" && self.rtx_files_needed {
+            self.cmds.push(AppCmd::GetRtxFiles);
+        }
     }
 
     /// What to call the device in the app's words.

@@ -3071,7 +3071,9 @@ fn draw_settings_sub(
             ("Subtitles by default", "Turn on the English (or first) subtitle track when a video has them".into(), RowKind::Toggle(st.settings.player_subs_on)),
             (
                 "Video upscaler",
-                if st.desktop && st.rtx_video {
+                if st.desktop && st.rtx_video && st.rtx_files_needed {
+                    "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler; choosing it downloads NVIDIA's files once (443 MB)".into()
+                } else if st.desktop && st.rtx_video {
                     "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler".into()
                 } else if st.desktop {
                     "Sharpens and enlarges low-resolution video on the graphics card".into()

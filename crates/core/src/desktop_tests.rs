@@ -194,3 +194,25 @@ fn the_rtx_hdr_switch_shows_and_saves_only_where_it_works() {
     assert!(st.settings.player_rtx_hdr);
     assert!(db.load_settings().player_rtx_hdr, "saved");
 }
+
+#[test]
+fn choosing_rtx_fetches_nvidias_files_where_they_are_missing() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let to_rtx = |st: &mut AppState| {
+        st.cmds.clear();
+        for _ in 0..8 {
+            st.cycle_player_upscaler(&db);
+            if st.settings.player_upscaler == "rtx" {
+                break;
+            }
+        }
+        st.cmds.iter().filter(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)).count()
+    };
+    let mut st = library(true, 1280.0);
+    st.rtx_video = true;
+    st.rtx_files_needed = true;
+    assert_eq!(to_rtx(&mut st), 1, "Linux before the download: fetch them");
+    st.settings.player_upscaler = "off".into();
+    st.rtx_files_needed = false;
+    assert_eq!(to_rtx(&mut st), 0, "already there, or Windows: nothing to fetch");
+}

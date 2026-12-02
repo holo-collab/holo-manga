@@ -32,3 +32,6 @@ rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+holo-rtx-player = { path = "../rtx-player" }

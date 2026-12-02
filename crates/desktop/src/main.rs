@@ -17,6 +17,8 @@ mod host;
 mod input;
 mod memos;
 mod pickers;
+#[cfg(target_os = "linux")]
+mod rtx_files;
 mod player;
 mod prompt;
 mod script;
@@ -340,6 +342,8 @@ struct App {
     clipboard: Option<arboard::Clipboard>,
     /// A video in the outside player.
     playing: Option<player::Playing>,
+    /// NVIDIA's RTX video files are being downloaded.
+    rtx_getting: bool,
     /// A source's settings, open over the app; and the setting being typed, if any.
     settings: Option<SettingsPanel>,
     editing_setting: Option<String>,
@@ -405,6 +409,60 @@ impl App {
         a
     }
 
+    /// Linux with RTX chosen: the app itself plays, as the RTX player, once NVIDIA's files
+    /// are here. Returns the program, its extra options, and where it writes its errors.
+    #[cfg(target_os = "linux")]
+    fn rtx_player(&mut self) -> Option<(PathBuf, Vec<String>, PathBuf)> {
+        let st = &self.state;
+        if !(st.rtx_video && st.settings.player_upscaler == "rtx") {
+            return None;
+        }
+        let data = data_dir();
+        if !rtx_files::ready(&data) {
+            let getting = self.rtx_getting;
+            self.get_rtx_files();
+            self.state.toast(if getting {
+                "NVIDIA's RTX video files are still downloading, so this plays without RTX"
+            } else {
+                "Getting NVIDIA's RTX video files first, so this plays without RTX"
+            });
+            return None;
+        }
+        if !holo_rtx_player::mpv::available() {
+            self.state.toast("RTX playback needs mpv's library (libmpv; on Fedora, the mpv-libs package), so this plays without RTX");
+            return None;
+        }
+        let exe = std::env::current_exe().ok()?;
+        Some((exe, vec!["--rtx-player".into(), format!("--rtx-libs={}", rtx_files::libs(&data).display())], data.join("rtx-player.log")))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn rtx_player(&mut self) -> Option<(PathBuf, Vec<String>, PathBuf)> {
+        None
+    }
+
+    /// Downloads NVIDIA's RTX video files once, from NVIDIA.
+    fn get_rtx_files(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.rtx_getting || rtx_files::ready(&data_dir()) {
+                return;
+            }
+            self.rtx_getting = true;
+            self.state.toast("Getting NVIDIA's RTX video files (443 MB, once)");
+            let send = self.send.clone();
+            std::thread::spawn(move || {
+                let r = (|| {
+                    let resp = ureq::get(rtx_files::PACKAGE).call().map_err(|e| e.to_string())?;
+                    let size = resp.body().content_length();
+                    let say = |t: String| send(Msg::Toast(t));
+                    rtx_files::install(&rtx_files::dir(&data_dir()), resp.into_body().into_reader(), size, rtx_files::PACKAGE_SHA256, &say)
+                })();
+                send(Msg::RtxFiles(r));
+            });
+        }
+    }
+
     fn back(&mut self) {
         self.state.handle_back(&self.db);
         if self.state.reader.is_none()
@@ -445,6 +503,7 @@ impl App {
                     self.state.on_webview_closed();
                 }
                 AppCmd::ExitApp => self.quit = true,
+                AppCmd::GetRtxFiles => self.get_rtx_files(),
                 AppCmd::SetKeepScreenOn(on) => self.awake.set(on),
                 AppCmd::SetSecureScreen(on) => {
                     if let Some(g) = self.gfx.as_ref() {
@@ -593,6 +652,20 @@ impl App {
             Msg::Rtx(video, hdr) => {
                 st.rtx_video = video;
                 st.rtx_hdr = hdr;
+                #[cfg(target_os = "linux")]
+                {
+                    st.rtx_files_needed = video && !rtx_files::ready(&data_dir());
+                }
+            }
+            Msg::RtxFiles(r) => {
+                self.rtx_getting = false;
+                match r {
+                    Ok(()) => {
+                        st.rtx_files_needed = false;
+                        st.toast("NVIDIA's RTX video files are ready");
+                    }
+                    Err(e) => st.toast(format!("Couldn't get NVIDIA's RTX video files: {e}")),
+                }
             }
             Msg::Translate(e) => {
                 use holo_translate::worker::Event;
@@ -625,13 +698,26 @@ impl App {
             },
             Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
-            Msg::PlayAt { url, title, resume_ms, hold } => match player::find() {
-                None => st.on_playback_error("To play videos, install mpv (mpv.io) or VLC (videolan.org), then try again."),
-                Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, &App::look(st), hold, self.send.clone()) {
-                    Ok(p) => self.playing = Some(p),
-                    Err(e) => st.on_playback_error(&e),
-                },
-            },
+            Msg::PlayAt { url, title, resume_ms, hold } => {
+                let mut look = App::look(st);
+                let mut errors = None;
+                let found = match self.rtx_player() {
+                    Some((program, extra, log)) => {
+                        look.extend(extra);
+                        errors = Some(log);
+                        Some((player::Kind::Mpv, program))
+                    }
+                    None => player::find(),
+                };
+                let st = &mut self.state;
+                match found {
+                    None => st.on_playback_error("To play videos, install mpv (mpv.io) or VLC (videolan.org), then try again."),
+                    Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, &look, errors, hold, self.send.clone()) {
+                        Ok(p) => self.playing = Some(p),
+                        Err(e) => st.on_playback_error(&e),
+                    },
+                }
+            }
             Msg::PlayFailed(e) => st.on_playback_error(&e),
             Msg::Playback { playing, pos_ms, dur_ms } => st.on_playback_state(playing, false, pos_ms, dur_ms, 0, 0, db),
             Msg::PlayerClosed => {
@@ -964,6 +1050,16 @@ impl log::Log for Logger {
 }
 
 fn main() {
+    // The app starts itself as the RTX video player (Linux), with mpv's command line.
+    #[cfg(target_os = "linux")]
+    if std::env::args().any(|a| a == "--rtx-player") {
+        let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "--rtx-player").collect();
+        if let Err(e) = holo_rtx_player::play::play(&args) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Two memory pools, not one per busy thread: the picture threads otherwise each keep
     // what they freed, and the app holds far more memory than it uses.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -1099,6 +1195,7 @@ fn main() {
         send: window_send,
         clipboard: None,
         playing: None,
+        rtx_getting: false,
         settings: None,
         editing_setting: None,
     };

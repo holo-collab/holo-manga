@@ -25,6 +25,9 @@ pub enum Msg {
     TranslatePackChanged,
     /// What RTX video can do here: (super resolution, HDR).
     Rtx(bool, bool),
+    /// NVIDIA's RTX video files finished downloading, or why not.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    RtxFiles(Result<(), String>),
     /// A sharpened page or chapter.
     Sharpened(crate::sharpen::Done),
     Sources(Vec<SourceInfo>),

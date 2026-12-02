@@ -115,10 +115,17 @@ fn cstr(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap()
 }
 
+const NAMES: [&str; 3] = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"];
+
+/// Whether mpv's library is installed.
+pub fn available() -> bool {
+    NAMES.iter().any(|n| unsafe { Library::new(n).is_ok() })
+}
+
 impl Mpv {
     /// Opens libmpv and makes a player that has not started yet.
     pub fn new() -> Result<Mpv, String> {
-        let lib = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+        let lib = NAMES
             .iter()
             .find_map(|n| unsafe { Library::new(n).ok() })
             .ok_or("mpv's library (libmpv) is not installed")?;
