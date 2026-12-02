@@ -305,8 +305,12 @@ def on_request_entries():
 
 def font_entries(t):
     text = open(os.path.join(ROOT, "crates", "translate", "assets", "OFL.txt"), encoding="utf-8").read()
+    pangolin = open(os.path.join(ROOT, "crates", "translate", "assets", "OFL-Pangolin.txt"), encoding="utf-8").read()
     return [entry("Comic Neue", "", "OFL-1.1", "https://github.com/crozynski/comicneue", [text],
-                  [t.add("Comic Neue — OFL", text)], "The lettering on translated pages.")]
+                  [t.add("Comic Neue — OFL", text)], "The lettering on translated pages."),
+            entry("Pangolin", "", "OFL-1.1", "https://github.com/google/fonts/tree/main/ofl/pangolin", [pangolin],
+                  [t.add("Pangolin — OFL", pangolin)],
+                  "The lettering on pages translated into Vietnamese, Turkish or Russian.")]
 
 
 def translate_model_entries(t):

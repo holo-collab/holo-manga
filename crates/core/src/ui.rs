@@ -177,6 +177,8 @@ pub enum Screen {
     TranslationLog,
     /// The translation service's models, to pick one.
     TranslateModels,
+    /// The languages a chapter can be translated into, to pick one.
+    TranslateLanguages,
 }
 
 #[derive(Clone, Debug)]
@@ -5132,6 +5134,7 @@ impl AppState {
             Screen::Translations => self.handle_translations_tap(y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
+            Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
             Screen::Reader | Screen::Player => {}
         }
     }

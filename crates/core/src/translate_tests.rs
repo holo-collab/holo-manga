@@ -120,9 +120,8 @@ fn rows_and_taps_line_up() {
     let (db, mut st) = state();
     assert_eq!(st.translation_rows().len(), TR_COUNT);
     st.on_translation_row(TR_LANGUAGE, &db);
-    assert_eq!(st.settings.translate_language, "Indonesian");
-    st.on_translation_row(TR_LANGUAGE, &db);
-    assert_eq!(st.settings.translate_language, "English");
+    assert_eq!(st.screen, Screen::TranslateLanguages);
+    st.handle_back(&db);
     st.on_translation_row(TR_KOREAN, &db);
     assert_eq!(st.settings.translate_sources, "ja,zh");
     st.on_translation_row(TR_PACK, &db);

@@ -1,17 +1,60 @@
-//! Setting words on the page. Comic Neue Bold travels inside the program, so
-//! nothing has to be installed on the machine that runs it.
+//! Setting words on the page. The fonts travel inside the program, so nothing
+//! has to be installed on the machine that runs it. Comic Neue Bold letters
+//! every language whose letters it has; Pangolin, which also has Vietnamese,
+//! Turkish and Cyrillic letters, letters the rest.
 
 use ab_glyph::{Font as _, FontRef, PxScale, ScaleFont};
 
-const DATA: &[u8] = include_bytes!("../assets/ComicNeue-Bold.otf");
+const COMIC_NEUE: &[u8] = include_bytes!("../assets/ComicNeue-Bold.otf");
+const PANGOLIN: &[u8] = include_bytes!("../assets/Pangolin-Regular.ttf");
+
+/// The languages a chapter can be translated into, as people name them, each
+/// with the letters beyond a-z it is written with.
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("English", ""),
+    ("Indonesian", ""),
+    ("Malay", ""),
+    ("Filipino", "ñÑ"),
+    ("Spanish", "áéíóúüñÁÉÍÓÚÜÑ¿¡"),
+    ("Portuguese", "áâãàçéêíóôõúÁÂÃÀÇÉÊÍÓÔÕÚ"),
+    ("French", "àâæçéèêëîïôœùûüÿÀÂÆÇÉÈÊËÎÏÔŒÙÛÜŸ«»"),
+    ("German", "äöüßÄÖÜ"),
+    ("Italian", "àèéìíòóùÀÈÉÌÍÒÓÙ"),
+    ("Dutch", "éëïöÉËÏÖ"),
+    ("Polish", "ąćęłńóśźżĄĆĘŁŃÓŚŹŻ"),
+    ("Turkish", "çğıİöşüÇĞÖŞÜ"),
+    (
+        "Vietnamese",
+        "ăâđêôơưĂÂĐÊÔƠƯàảãáạằẳẵắặầẩẫấậèẻẽéẹềểễếệìỉĩíịòỏõóọồổỗốộờởỡớợùủũúụừửữứựỳỷỹýỵ\
+         ÀẢÃÁẠẰẲẴẮẶẦẨẪẤẬÈẺẼÉẸỀỂỄẾỆÌỈĨÍỊÒỎÕÓỌỒỔỖỐỘỜỞỠỚỢÙỦŨÚỤỪỬỮỨỰỲỶỸÝỴ",
+    ),
+    ("Russian", "абвгдеёжзийклмнопрстуфхцчшщъыьэюяАБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"),
+];
 
 pub struct Font {
     face: FontRef<'static>,
+    name: &'static str,
 }
 
 impl Font {
+    /// Comic Neue Bold.
     pub fn load() -> anyhow::Result<Self> {
-        Ok(Font { face: FontRef::try_from_slice(DATA)? })
+        Ok(Font { face: FontRef::try_from_slice(COMIC_NEUE)?, name: "Comic Neue" })
+    }
+
+    /// The font for pages translated into `language`: Comic Neue when it has
+    /// all of that language's letters, Pangolin when it does not.
+    pub fn for_language(language: &str) -> anyhow::Result<Self> {
+        let neue = Font::load()?;
+        let letters = LANGUAGES.iter().find(|l| l.0.eq_ignore_ascii_case(language.trim())).map(|l| l.1).unwrap_or("");
+        if letters.chars().all(|c| neue.has(c)) {
+            return Ok(neue);
+        }
+        Ok(Font { face: FontRef::try_from_slice(PANGOLIN)?, name: "Pangolin" })
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.name
     }
 
     /// A size means the same thing here as it does everywhere else: the height

@@ -71,6 +71,31 @@ impl AppState {
         rows
     }
 
+    /// Every language a chapter can be translated into, with the current one
+    /// marked. A language set by an older version that is not in the list is
+    /// shown first, so it can still be seen and changed.
+    pub fn translate_language_rows(&self) -> Vec<(String, bool)> {
+        let cur = &self.settings.translate_language;
+        let mut rows: Vec<(String, bool)> = holo_translate::font::LANGUAGES.iter().map(|l| (l.0.to_string(), l.0 == cur)).collect();
+        if !rows.iter().any(|r| r.1) && !cur.is_empty() {
+            rows.insert(0, (cur.clone(), true));
+        }
+        rows
+    }
+
+    pub(super) fn handle_language_picker_tap(&mut self, y: f32, db: &MangaDb) {
+        let rel = y - self.header_bottom() + self.scroll_y;
+        if rel < 0.0 {
+            return;
+        }
+        let i = (rel / (TL_MODEL_ROW_H * self.density)) as usize;
+        if let Some((name, _)) = self.translate_language_rows().get(i).cloned() {
+            self.settings.translate_language = name;
+            let _ = db.save_settings(&self.settings);
+            self.handle_back(db);
+        }
+    }
+
     pub(super) fn handle_model_picker_tap(&mut self, y: f32, db: &MangaDb) {
         let rel = y - self.header_bottom() + self.scroll_y;
         if rel < 0.0 {

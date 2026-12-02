@@ -20,7 +20,6 @@ pub const TR_SHOW: usize = 11;
 pub const TR_COUNT: usize = 12;
 
 /// The languages people can translate into. The lettering font is Latin only.
-pub const TRANSLATE_LANGUAGES: [&str; 2] = ["English", "Indonesian"];
 const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
 const SOURCES: [(&str, Script, &str); 3] =
     [("ja", Script::Japanese, "Japanese"), ("ko", Script::Korean, "Korean"), ("zh", Script::Chinese, "Chinese")];
@@ -109,11 +108,7 @@ impl AppState {
                 self.settings.translate_sources = ordered.join(",");
                 let _ = db.save_settings(&self.settings);
             }
-            TR_LANGUAGE => {
-                let i = TRANSLATE_LANGUAGES.iter().position(|l| *l == self.settings.translate_language).unwrap_or(0);
-                self.settings.translate_language = TRANSLATE_LANGUAGES[(i + 1) % TRANSLATE_LANGUAGES.len()].into();
-                let _ = db.save_settings(&self.settings);
-            }
+            TR_LANGUAGE => self.push_screen(Screen::TranslateLanguages),
             TR_SERVICE => {
                 self.settings.translate_kind = match self.settings.translate_kind.as_str() {
                     "openai" => "anthropic",

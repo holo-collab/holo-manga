@@ -361,7 +361,7 @@ fn run(
 ) -> Result<(usize, usize)> {
     let files = pages(dir)?;
     let total = files.len();
-    let font = Font::load()?;
+    let font = Font::for_language(&opts.language)?;
     let system = prompt::system(&opts.language);
     report.log(format!("{total} pages, {} a request, into {}", opts.pages_per_request.max(1), opts.language));
     let group = opts.pages_per_request.max(1);

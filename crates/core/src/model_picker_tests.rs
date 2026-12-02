@@ -78,3 +78,41 @@ fn without_an_address_there_is_nothing_to_ask() {
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRANSLATE_MODEL, .. })), "falls back to typing");
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ListTranslateModels)));
 }
+
+fn tap_language(st: &mut AppState, db: &MangaDb, i: usize) {
+    let y = st.header_bottom() + (i as f32 + 0.5) * TL_MODEL_ROW_H * st.density - st.scroll_y;
+    st.handle_tap(st.width * 0.5, y, 0, db);
+}
+
+#[test]
+fn translate_into_opens_a_list_of_languages() {
+    let (db, mut st) = picker();
+    st.screen = Screen::SettingsSub(SettingsSection::Translation);
+    st.on_translation_row(TR_LANGUAGE, &db);
+    assert_eq!(st.screen, Screen::TranslateLanguages);
+    let rows = st.translate_language_rows();
+    assert_eq!(rows.len(), holo_translate::font::LANGUAGES.len());
+    assert_eq!(rows[0], ("English".to_string(), true), "the current language is marked");
+    assert!(rows.iter().any(|r| r.0 == "Vietnamese" && !r.1));
+}
+
+#[test]
+fn picking_a_language_saves_it_and_goes_back() {
+    let (db, mut st) = picker();
+    st.screen = Screen::SettingsSub(SettingsSection::Translation);
+    st.on_translation_row(TR_LANGUAGE, &db);
+    let i = st.translate_language_rows().iter().position(|r| r.0 == "Spanish").unwrap();
+    tap_language(&mut st, &db, i);
+    assert_eq!(st.settings.translate_language, "Spanish");
+    assert_eq!(db.load_settings().translate_language, "Spanish");
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Translation));
+}
+
+#[test]
+fn a_language_from_an_older_version_still_shows_as_current() {
+    let (db, mut st) = picker();
+    st.settings.translate_language = "Indonesian".into();
+    st.on_translation_row(TR_LANGUAGE, &db);
+    let rows = st.translate_language_rows();
+    assert!(rows.iter().any(|r| r == &("Indonesian".to_string(), true)));
+}

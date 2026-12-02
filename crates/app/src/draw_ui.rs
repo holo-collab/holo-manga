@@ -120,6 +120,10 @@ pub fn draw_app(
             draw_model_picker(gl, r, batch, st);
             draw_sub_header_with_search(gl, r, batch, st, "Model", false, true);
         }
+        Screen::TranslateLanguages => {
+            draw_language_picker(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Translate into", &[]);
+        }
         Screen::TranslationLog => {
             draw_translation_log(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Translation details", &[]);
@@ -2727,6 +2731,29 @@ fn draw_model_picker(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
                 r.text(gl, batch, name, 16.0 * d, mid, 14.0 * d, w, Rgba::hex(col), if *current { Weight::Bold } else { Weight::Regular });
             }
         }
+    }
+}
+
+fn draw_language_picker(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let rows = st.translate_language_rows();
+    let row_h = TL_MODEL_ROW_H * d;
+    st.max_scroll = (rows.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
+    let w = st.width - 32.0 * d;
+    for (i, (name, current)) in rows.iter().enumerate() {
+        let y = hb + i as f32 * row_h - st.scroll_y;
+        if y + row_h < hb || y > st.height {
+            continue;
+        }
+        batch.rect(Rect::new(0.0, y + row_h - d, st.width, d), Rgba::hex(DIV), 0.0);
+        if *current {
+            batch.rect(Rect::new(0.0, y, 4.0 * d, row_h - d), Rgba::hex(HOLO), 0.0);
+        }
+        let col = if *current { HOLO } else { WHITE };
+        let mid = y + row_h * 0.5 + 5.0 * d;
+        r.text(gl, batch, name, 16.0 * d, mid, 14.0 * d, w, Rgba::hex(col), if *current { Weight::Bold } else { Weight::Regular });
     }
 }
 
