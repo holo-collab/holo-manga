@@ -961,6 +961,7 @@ impl MangaDb {
                         "player_skip_s" => s.player_skip_s = row.1.parse().unwrap_or(10).clamp(1, 120),
                         "player_watched_pct" => s.player_watched_pct = row.1.parse().unwrap_or(90).clamp(50, 100),
                         "player_subs_on" => s.player_subs_on = row.1 == "1",
+                        "player_smooth" => s.player_smooth = row.1 == "1",
                         "player_upscaler" => {
                             s.player_upscaler = row.1.clone();
                             saw_upscaler = true;
@@ -1018,6 +1019,7 @@ impl MangaDb {
             ("player_watched_pct", s.player_watched_pct.to_string()),
             ("player_subs_on", if s.player_subs_on { "1" } else { "0" }.to_string()),
             ("player_upscaler", s.player_upscaler.clone()),
+            ("player_smooth", if s.player_smooth { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),
             ("download_sharpen", if s.download_sharpen { "1" } else { "0" }.to_string()),

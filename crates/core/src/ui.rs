@@ -4852,6 +4852,7 @@ impl AppState {
                                 let cur = all.iter().position(|(k, _)| *k == self.settings.player_upscaler).unwrap_or(0);
                                 self.settings.player_upscaler = all[(cur + 1) % all.len()].0.to_string();
                             }
+                            5 => self.settings.player_smooth = !self.settings.player_smooth,
                             _ => return,
                         }
                         let _ = db.save_settings(&self.settings);

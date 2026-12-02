@@ -3008,6 +3008,11 @@ fn draw_settings_sub(
                 "Sharpens and enlarges low-resolution video on the graphics chip; uses more battery".into(),
                 RowKind::Value(manga_core::model::player_upscaler_name(&st.settings.player_upscaler).into()),
             ),
+            (
+                "Smooth motion",
+                "Draws frames in between for smoother movement; the upscaler is skipped while it is on".into(),
+                RowKind::Toggle(st.settings.player_smooth),
+            ),
         ],
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action("")),

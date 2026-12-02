@@ -403,6 +403,13 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut spatial_failed: Vec<holo_video_gl::spatial::SpatialKind> = Vec::new();
     let mut st_array: Option<Global<JFloatArray<'static>>> = None;
     let mut video_frame_pending = false;
+    // Smooth motion: built on first use; fed every new frame, drawn every refresh while moving.
+    let mut smooth: Option<holo_video_gl::smooth::Smooth> = None;
+    let mut smooth_failed = false;
+    let mut smooth_frame = false;
+    let clock = std::time::Instant::now();
+    // Smooth motion summary for the log: new, repeat, cut, total ms, pictures drawn, since.
+    let mut smooth_stats = (0u32, 0u32, 0u32, 0f32, 0u32, 0f64);
 
     loop {
         let msgs: Vec<Msg> = {
@@ -910,6 +917,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 
         if dirty {
             let mut want_more = false;
+            let mut smooth_moving = false;
             if let (Some(g), Some(rend), Some(pp)) = (
                 gfx.as_ref().filter(|g| g.has_surface()),
                 renderer.as_mut(),
@@ -923,6 +931,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         video_frame_pending = false;
                         update_video_texture(activity.as_ref(), &mut st_array, &mut st_matrix);
                         upscale_frame = true;
+                        smooth_frame = true;
                     }
                     use glow::HasContext;
                     unsafe {
@@ -960,7 +969,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             }
                         }
                         let worth = !(av1_mode && vp.has_yuv()) && AppState::anime4k_worth_it(p.video_h, rect.3);
-                        let use_a4k = state.settings.player_upscaler == "anime4k" && !anime4k_failed && worth;
+                        let use_smooth = state.settings.player_smooth && !smooth_failed && !(av1_mode && vp.has_yuv());
+                        let use_a4k = state.settings.player_upscaler == "anime4k" && !anime4k_failed && worth && !use_smooth;
                         use holo_video_gl::spatial::{Spatial, SpatialKind};
                         let want_spatial = match state.settings.player_upscaler.as_str() {
                             "gsr" => Some(SpatialKind::Gsr),
@@ -968,7 +978,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             "nis" => Some(SpatialKind::Nis),
                             _ => None,
                         }
-                        .filter(|k| worth && !spatial_failed.contains(k));
+                        .filter(|k| worth && !use_smooth && !spatial_failed.contains(k));
                         if spatial.as_ref().map(|s| s.kind()) != want_spatial {
                             if let Some(old) = spatial.take() {
                                 old.delete(g.gl());
@@ -995,6 +1005,49 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             }
                         }
                         let mut drawn = false;
+                        if use_smooth && smooth.is_none() {
+                            match holo_video_gl::smooth::Smooth::new(g.gl()) {
+                                Ok(s) => smooth = Some(s),
+                                Err(e) => {
+                                    log::warn!("smooth motion unavailable: {e}");
+                                    smooth_failed = true;
+                                    send(Msg::Toast("Smooth motion does not work on this phone; playing without it".into()));
+                                }
+                            }
+                        }
+                        if !use_smooth && let Some(old) = smooth.take() {
+                            old.delete(g.gl());
+                        }
+                        if let Some(sm) = smooth.as_mut() {
+                            let now = clock.elapsed().as_secs_f64() * 1000.0;
+                            // Leftover work from the last frame first, then the new frame.
+                            sm.advance(g.gl(), now);
+                            if smooth_frame {
+                                smooth_frame = false;
+                                let src = holo_video_gl::anime4k::Source::Oes(vp.oes_texture(), &st_matrix);
+                                match sm.push(g.gl(), src, p.video_w as u32, p.video_h as u32, now) {
+                                    Ok(()) => smooth_stats.3 += sm.last_cost_ms,
+                                    Err(e) => log::warn!("smooth motion frame skipped: {e}"),
+                                }
+                            }
+                            if sm.has_output() {
+                                sm.draw(g.gl(), rect, screen, now);
+                                drawn = true;
+                                smooth_stats.4 += 1;
+                                if now - smooth_stats.5 >= 5000.0 {
+                                    let [n, r, c] = sm.take_counts();
+                                    let (_, _, _, ms, d, since) = smooth_stats;
+                                    let frames = (n + r + c).max(1);
+                                    log::info!(
+                                        "smooth: {n} new, {r} repeats, {c} cuts, {:.1} ms a frame, {:.0} pictures a second",
+                                        ms / frames as f32,
+                                        d as f64 * 1000.0 / (now - since)
+                                    );
+                                    smooth_stats = (0, 0, 0, 0.0, 0, now);
+                                }
+                            }
+                            smooth_moving = sm.moving(now);
+                        }
                         if let Some(sp) = spatial.as_mut() {
                             if upscale_frame || !sp.has_output() || !sp.made_for(rect) {
                                 upscale_frame = false;
@@ -1065,7 +1118,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 draw_ui::draw_app(g.gl(), rend, pp, &mut batch, &mut state);
                 let _ = g.swap();
-                want_more = rend.wants_redraw();
+                want_more = rend.wants_redraw() || smooth_moving;
             }
             // Dispatch any cover / reader page fetches queued during draw_app immediately!
             flush_cmds(&mut state, activity.as_ref());

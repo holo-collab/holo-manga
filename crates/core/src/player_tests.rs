@@ -514,6 +514,11 @@ fn player_settings_rows_change_settings() {
         tap_row(&mut st, 4);
         assert_eq!(db.load_settings().player_upscaler, want);
     }
+    assert!(!st.settings.player_smooth, "smooth motion starts off");
+    tap_row(&mut st, 5);
+    assert!(db.load_settings().player_smooth);
+    tap_row(&mut st, 5);
+    assert!(!db.load_settings().player_smooth);
 }
 
 #[test]
