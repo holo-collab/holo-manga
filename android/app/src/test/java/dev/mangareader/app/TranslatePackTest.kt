@@ -72,6 +72,19 @@ class TranslatePackTest {
         assertEquals(8, TranslatePack.filesFor(setOf("zh", "ko", "ja", "xx")).size)
     }
 
+    @Test
+    fun latin_letters_share_the_chinese_reader() {
+        assertEquals(
+            listOf("sorter.tflite", "tracer.tflite", "reader-zh.tflite", "zh.dict.txt"),
+            TranslatePack.filesFor(setOf("latin")).map { it.name },
+        )
+        assertEquals("each file once", 4, TranslatePack.filesFor(setOf("zh", "latin")).size)
+        val dir = tmp()
+        for (f in listOf("sorter.tflite", "tracer.tflite", "reader-zh.tflite", "zh.dict.txt")) File(dir, f).writeText("x")
+        assertEquals(setOf("zh", "latin"), TranslatePack.installed(dir))
+        dir.deleteRecursively()
+    }
+
     private fun files(n: Int) = (1..n).map { TranslatePack.PackFile("f$it", 10, "x") }
 
     @Test

@@ -7,6 +7,8 @@ pub enum Script {
     Japanese,
     Chinese,
     Korean,
+    /// English, Indonesian and the other languages written in Latin letters.
+    Latin,
 }
 
 impl Script {
@@ -18,6 +20,8 @@ impl Script {
             "ja" => Some(Script::Japanese),
             "ko" => Some(Script::Korean),
             "zh" => Some(Script::Chinese),
+            "en" | "id" | "ms" | "tl" | "fil" | "es" | "pt" | "fr" | "de" | "it" | "nl" | "pl" | "tr" | "vi" | "ca" | "ro" | "cs"
+            | "sv" | "da" | "no" | "nb" | "fi" | "hu" => Some(Script::Latin),
             _ => None,
         }
     }
@@ -167,7 +171,8 @@ fn cut_with(letters: &Mask, box_: [usize; 4], script: Script, join: bool) -> Lin
     let [x0, y0, x1, y1] = box_;
     let (bw, bh) = (x1 - x0, y1 - y0);
     let on = |x: usize, y: usize| letters.get(x0 + x, y0 + y);
-    let choices: &[bool] = if script == Script::Korean || !join { &[false] } else { &[true, false] };
+    let across_only = matches!(script, Script::Korean | Script::Latin) || !join;
+    let choices: &[bool] = if across_only { &[false] } else { &[true, false] };
     // (score, vertical, segments as (across start, across end, along start, along end))
     let mut best: Option<(f64, bool, Vec<Seg>)> = None;
     for &vertical in choices {

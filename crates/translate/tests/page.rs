@@ -9,6 +9,11 @@ fn junk_is_dropped() {
     assert!(!page::is_junk("그게", Script::Korean));
     assert!(!page::is_junk("但是", Script::Chinese));
     assert!(!page::is_junk("はあ", Script::Japanese));
+    assert!(page::is_junk("F", Script::Latin));
+    assert!(page::is_junk("8 !", Script::Latin));
+    assert!(!page::is_junk("Hey!!", Script::Latin));
+    assert!(!page::is_junk("Él", Script::Latin));
+    assert!(page::is_short_cry("A!", Script::Latin));
 }
 
 #[test]

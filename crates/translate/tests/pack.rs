@@ -20,6 +20,15 @@ fn reader_files_are_named_per_language() {
     assert_eq!(pack::reader_files(Script::Japanese), ["reader-ja.tflite", "ja.dict.txt"]);
     assert_eq!(pack::reader_files(Script::Chinese), ["reader-zh.tflite", "zh.dict.txt"]);
     assert_eq!(pack::reader_files(Script::Korean), ["reader-ko.tflite", "ko.dict.txt"]);
+    // PP-OCRv6 small reads Latin letters as well as Chinese: one file for both.
+    assert_eq!(pack::reader_files(Script::Latin), ["reader-zh.tflite", "zh.dict.txt"]);
+}
+
+#[test]
+fn latin_letter_languages_use_the_latin_reader() {
+    for l in ["en", "EN", "id", "es", "es-419", "pt-br", "fr", "de", "it", "ms", "tl", "fil", "vi", "pl", "tr", "nl"] {
+        assert_eq!(Script::from_lang(l), Some(Script::Latin), "{l}");
+    }
 }
 
 #[test]
@@ -30,7 +39,7 @@ fn languages_map_to_scripts() {
     assert_eq!(Script::from_lang("zh"), Some(Script::Chinese));
     assert_eq!(Script::from_lang("zh-Hant"), Some(Script::Chinese));
     assert_eq!(Script::from_lang("zh-hk"), Some(Script::Chinese));
-    for l in ["en", "all", "", "jav"] {
+    for l in ["all", "", "jav", "ru", "th", "ar"] {
         assert_eq!(Script::from_lang(l), None, "{l}");
     }
 }

@@ -79,13 +79,21 @@ fn unknown_source_language_is_refused() {
     st.sources = vec![
         SourceInfo { id: 5, name: "J".into(), lang: "ja".into(), ..Default::default() },
         SourceInfo { id: 6, name: "E".into(), lang: "en".into(), ..Default::default() },
+        SourceInfo { id: 7, name: "R".into(), lang: "ru".into(), ..Default::default() },
     ];
     let m = |sid| MangaItem { source_id: sid, url: "/m".into(), title: "T".into(), ..Default::default() };
     assert_eq!(st.script_for_manga(&m(5)), Ok(Script::Japanese));
-    assert_eq!(st.script_for_manga(&m(6)).unwrap_err(), "Translation works on Japanese, Korean and Chinese sources");
+    assert_eq!(
+        st.script_for_manga(&m(7)).unwrap_err(),
+        "Translation works on Japanese, Korean, Chinese and Latin-letter sources such as English and Indonesian"
+    );
+    assert!(st.script_for_manga(&m(6)).unwrap_err().contains("Tick Read English, Indonesian and more"));
+    st.on_translate_pack(vec![Script::Chinese, Script::Latin], true);
+    assert_eq!(st.script_for_manga(&m(6)), Ok(Script::Latin), "an English source reads with the Latin reader");
     st.on_translate_pack(vec![Script::Korean], true);
     assert_eq!(st.script_for_manga(&m(LOCAL_SOURCE_ID)), Ok(Script::Korean), "the only reader there is");
-    assert!(st.script_for_manga(&m(5)).unwrap_err().contains("Japanese reader"), "reader not downloaded");
+    st.on_translate_pack(vec![Script::Korean], true);
+    assert!(st.script_for_manga(&m(5)).unwrap_err().contains("Read Japanese"), "reader not downloaded");
 }
 
 #[test]
@@ -124,6 +132,9 @@ fn rows_and_taps_line_up() {
     st.handle_back(&db);
     st.on_translation_row(TR_KOREAN, &db);
     assert_eq!(st.settings.translate_sources, "ja,zh");
+    st.on_translation_row(TR_LATIN, &db);
+    assert_eq!(st.settings.translate_sources, "ja,zh,latin");
+    st.on_translation_row(TR_LATIN, &db);
     st.on_translation_row(TR_PACK, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,zh")));
 }

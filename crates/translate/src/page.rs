@@ -40,6 +40,7 @@ fn in_script(c: char, script: Script) -> bool {
         Script::Japanese => han || matches!(c as u32, 0x3041..=0x309F | 0x30A0..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9F),
         Script::Chinese => han,
         Script::Korean => matches!(c as u32, 0xAC00..=0xD7A3 | 0x1100..=0x11FF | 0x3130..=0x318F),
+        Script::Latin => c.is_ascii_alphabetic() || (c.is_alphabetic() && matches!(c as u32, 0xC0..=0x24F | 0x1E00..=0x1EFF)),
     }
 }
 

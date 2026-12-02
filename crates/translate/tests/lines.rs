@@ -131,3 +131,22 @@ fn a_sliver_cut_off_a_korean_line_is_joined_back() {
     let l = lines::cut(&m, [0, 0, 600, 300], Script::Korean);
     assert_eq!(l.boxes.len(), 1, "{:?}", l.boxes);
 }
+
+/// Latin letters always run across, even when a block is a tall narrow stack
+/// of short words that would score better read down.
+#[test]
+fn latin_text_is_always_read_across() {
+    let mut m = Mask::new(100, 300);
+    for top in (10..270).step_by(24) {
+        for y in top..top + 20 {
+            for x in 40..60 {
+                if y < top + 4 || y >= top + 16 || x < 44 || x >= 56 {
+                    m.set(x, y, true);
+                }
+            }
+        }
+    }
+    let l = lines::cut(&m, [0, 0, 100, 300], Script::Latin);
+    assert!(!l.vertical);
+    assert!(lines::cut(&m, [0, 0, 100, 300], Script::Japanese).vertical, "the test block looks like a column");
+}

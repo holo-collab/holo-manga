@@ -14,8 +14,9 @@ pub const FILES_CORE: [&str; 2] = ["sorter.tflite", "tracer.tflite"];
 pub fn reader_files(s: Script) -> [&'static str; 2] {
     match s {
         Script::Japanese => ["reader-ja.tflite", "ja.dict.txt"],
-        Script::Chinese => ["reader-zh.tflite", "zh.dict.txt"],
         Script::Korean => ["reader-ko.tflite", "ko.dict.txt"],
+        // PP-OCRv6 small reads Latin letters as well as Chinese.
+        Script::Chinese | Script::Latin => ["reader-zh.tflite", "zh.dict.txt"],
     }
 }
 
@@ -26,7 +27,7 @@ pub fn installed(dir: &Path) -> Vec<Script> {
     if !FILES_CORE.iter().all(|f| dir.join(f).is_file()) {
         return vec![];
     }
-    [Script::Japanese, Script::Korean, Script::Chinese]
+    [Script::Japanese, Script::Korean, Script::Chinese, Script::Latin]
         .into_iter()
         .filter(|s| reader_files(*s).iter().all(|f| dir.join(f).is_file()))
         .collect()

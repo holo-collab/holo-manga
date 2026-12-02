@@ -9,20 +9,26 @@ pub const TR_PACK: usize = 0;
 pub const TR_JAPANESE: usize = 1;
 pub const TR_KOREAN: usize = 2;
 pub const TR_CHINESE: usize = 3;
-pub const TR_LANGUAGE: usize = 4;
-pub const TR_SERVICE: usize = 5;
-pub const TR_ADDRESS: usize = 6;
-pub const TR_KEY: usize = 7;
-pub const TR_MODEL: usize = 8;
-pub const TR_CHECK: usize = 9;
-pub const TR_PAGES: usize = 10;
-pub const TR_SHOW: usize = 11;
-pub const TR_COUNT: usize = 12;
+pub const TR_LATIN: usize = 4;
+pub const TR_LANGUAGE: usize = 5;
+pub const TR_SERVICE: usize = 6;
+pub const TR_ADDRESS: usize = 7;
+pub const TR_KEY: usize = 8;
+pub const TR_MODEL: usize = 9;
+pub const TR_CHECK: usize = 10;
+pub const TR_PAGES: usize = 11;
+pub const TR_SHOW: usize = 12;
+pub const TR_COUNT: usize = 13;
 
-/// The languages people can translate into. The lettering font is Latin only.
 const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
-const SOURCES: [(&str, Script, &str); 3] =
-    [("ja", Script::Japanese, "Japanese"), ("ko", Script::Korean, "Korean"), ("zh", Script::Chinese, "Chinese")];
+/// The readers that can be ticked, in the order of their rows: the code the
+/// pack download knows them by, and what they are called.
+const SOURCES: [(&str, Script, &str); 4] = [
+    ("ja", Script::Japanese, "Japanese"),
+    ("ko", Script::Korean, "Korean"),
+    ("zh", Script::Chinese, "Chinese"),
+    ("latin", Script::Latin, "English, Indonesian and more"),
+];
 
 /// What the right-hand side of a settings row shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -70,6 +76,7 @@ impl AppState {
             tick("ja", "Japanese"),
             tick("ko", "Korean"),
             tick("zh", "Chinese"),
+            tick("latin", "English, Indonesian and more"),
             ("Translate into".into(), "Language the translation is written in".into(), RowEnd::Value(s.translate_language.clone())),
             ("Service".into(), "Where the words are sent; you bring your own".into(), RowEnd::Value(service_name(&s.translate_kind).into())),
             (
@@ -95,7 +102,7 @@ impl AppState {
     pub fn on_translation_row(&mut self, idx: usize, db: &MangaDb) {
         match idx {
             TR_PACK => self.on_pack_row(),
-            TR_JAPANESE | TR_KOREAN | TR_CHINESE => {
+            TR_JAPANESE | TR_KOREAN | TR_CHINESE | TR_LATIN => {
                 let code = SOURCES[idx - TR_JAPANESE].0;
                 let mut ticked: Vec<&str> = SOURCES.iter().map(|x| x.0).filter(|c| self.source_ticked(c)).collect();
                 if ticked.contains(&code) {
@@ -239,12 +246,11 @@ impl AppState {
         match from_source {
             Some(s) if self.translate_pack.contains(&s) => Ok(s),
             Some(s) => Err(format!(
-                "The {} reader isn't downloaded. Tick {} in Settings → Translation and download the pack",
-                script_name(s),
+                "Reading {0} isn't downloaded. Tick Read {0} in Settings → Translation and download the pack",
                 script_name(s)
             )),
             None if self.translate_pack.len() == 1 => Ok(self.translate_pack[0]),
-            None => Err("Translation works on Japanese, Korean and Chinese sources".into()),
+            None => Err("Translation works on Japanese, Korean, Chinese and Latin-letter sources such as English and Indonesian".into()),
         }
     }
 

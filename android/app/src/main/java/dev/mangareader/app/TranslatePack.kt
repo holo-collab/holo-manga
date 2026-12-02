@@ -29,6 +29,11 @@ object TranslatePack {
         PackFile("tracer.tflite", 57307380, "5802a8a08dad0b53c68ce6e7687a4fa493eadc5a9c3a368dd25812d46dc9d0b9"),
     )
 
+    private val ZH = listOf(
+        PackFile("reader-zh.tflite", 21151728, "931774ce0c8d1063629edbd087a528d83844da9a8736ad17cd764bb0b8f8b3d0"),
+        PackFile("zh.dict.txt", 74947, "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"),
+    )
+
     /** Each language's reader and its character list. */
     val LANGS = linkedMapOf(
         "ja" to listOf(
@@ -39,18 +44,17 @@ object TranslatePack {
             PackFile("reader-ko.tflite", 13393392, "21d0b14418b958221a44aee931a54ee8c7addd79b6889ebf213853c7346ab8dc"),
             PackFile("ko.dict.txt", 47451, "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7"),
         ),
-        "zh" to listOf(
-            PackFile("reader-zh.tflite", 21151728, "931774ce0c8d1063629edbd087a528d83844da9a8736ad17cd764bb0b8f8b3d0"),
-            PackFile("zh.dict.txt", 74947, "b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d"),
-        ),
+        "zh" to ZH,
+        // PP-OCRv6 small reads Latin letters (English, Indonesian...) as well as Chinese.
+        "latin" to ZH,
     )
 
-    val FILES: List<PackFile> = CORE + LANGS.values.flatten()
+    val FILES: List<PackFile> = (CORE + LANGS.values.flatten()).distinctBy { it.name }
 
     fun dir(ctx: Context): File = File(ctx.filesDir, "translate")
 
     /** The files the languages in [langs] need, core first. Unknown codes are skipped. */
-    fun filesFor(langs: Set<String>): List<PackFile> = CORE + LANGS.filterKeys { it in langs }.values.flatten()
+    fun filesFor(langs: Set<String>): List<PackFile> = (CORE + LANGS.filterKeys { it in langs }.values.flatten()).distinctBy { it.name }
 
     /** The languages whose files are all present, with the core files. Only looks; sums are checked on download. */
     fun installed(dir: File): Set<String> {
