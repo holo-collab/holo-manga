@@ -26,6 +26,14 @@ pub enum Msg {
     Chapters { source_id: i64, url: String, chapters: Vec<ChapterItem>, err: Option<String> },
     PageList { source_id: i64, url: String, pages: Vec<PageInfo>, err: Option<String> },
     DownloadProgress { chapter_id: i64, done: i32, total: i32 },
+    Hoster { token: String, json: String, err: String },
+    Resolved { json: String, err: String },
+    /// A video's address ready for the outside player, and the hold that keeps its relay up.
+    PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
+    PlayFailed(String),
+    /// The outside player's clock.
+    Playback { playing: bool, pos_ms: i64, dur_ms: i64 },
+    PlayerClosed,
     /// A backup file the person chose: to write (`create`) or to restore.
     BackupPicked { path: String, create: bool, private: bool },
     FolderPicked(String),
@@ -98,6 +106,16 @@ impl Drop for InUse<'_> {
     fn drop(&mut self) {
         *self.shared.last_used.lock().unwrap() = Instant::now();
         self.shared.busy.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Keeps the extension helper running while held (a video playing through its relay).
+pub struct Hold(Arc<Shared>);
+
+impl Drop for Hold {
+    fn drop(&mut self) {
+        *self.0.last_used.lock().unwrap() = Instant::now();
+        self.0.busy.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -322,7 +340,8 @@ impl Shared {
         let answer = self.ext()?.feed(source, feed, page.max(1) as u32)?;
         let items = answer["items"].as_array().cloned().unwrap_or_default();
         self.memos.lock().unwrap().remember(source, &items);
-        Ok((items.iter().map(|v| convert::manga_item(source, v)).collect(), answer["more"].as_bool().unwrap_or(false)))
+        let kind = self.kind_of(source);
+        Ok((items.iter().map(|v| convert::manga_item(source, kind, v)).collect(), answer["more"].as_bool().unwrap_or(false)))
     }
 
     fn details(&self, source: i64, url: &str) -> Result<MangaItem, String> {
@@ -330,7 +349,7 @@ impl Shared {
         let mut answer = self.ext()?.details(source, &about)?;
         answer["url"] = json!(url);
         self.memos.lock().unwrap().remember(source, std::slice::from_ref(&answer));
-        Ok(convert::manga_item(source, &answer))
+        Ok(convert::manga_item(source, self.kind_of(source), &answer))
     }
 
     fn chapters(&self, source: i64, url: &str) -> Result<Vec<ChapterItem>, String> {
@@ -362,6 +381,11 @@ impl Shared {
             Ok((w, h, rgba)) => self.send(Msg::Page { key, index, w, h, rgba }),
             Err(err) => self.send(Msg::PageFailed { key, index, err }),
         }
+    }
+
+    /// 1 if the source is an anime one, else 0.
+    fn kind_of(&self, source: i64) -> i32 {
+        self.sources.lock().unwrap().iter().find(|s| s.id == source).map(|s| s.kind).unwrap_or(0)
     }
 
     fn downloads(&self) -> PathBuf {
@@ -498,6 +522,15 @@ impl Host {
         Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(6, "images"), downloads: Pool::new(2, "downloads") }
     }
 
+    /// Keeps the helper from stopping while held; None if it isn't running.
+    pub fn hold(&self) -> Option<Hold> {
+        let engine = self.shared.engine.lock().unwrap();
+        matches!(*engine, Engine::On(_)).then(|| {
+            self.shared.busy.fetch_add(1, Ordering::SeqCst);
+            Hold(self.shared.clone())
+        })
+    }
+
     /// Whether the extension helper is running now.
     pub fn engine_running(&self) -> bool {
         matches!(*self.shared.engine.lock().unwrap(), Engine::On(_) | Engine::Starting)
@@ -592,7 +625,44 @@ impl Host {
                 s.send(msg);
             }),
             AppCmd::FetchCoverImage { source_id, cover_key, url } => self.images.run(move || s.cover(source_id, cover_key, &url)),
-            AppCmd::FetchVideos { .. } => s.send(Msg::Videos { json: "[]".into(), err: "Anime can't be played on desktop yet".into() }),
+            AppCmd::FetchVideos { source_id, episode_url } => self.lists.run(move || {
+                let about = s.memos.lock().unwrap().about(source_id, &episode_url);
+                let (json, err) = match s.ext().and_then(|e| e.videos(source_id, &about)) {
+                    Ok(v) => (v.to_string(), String::new()),
+                    Err(e) => ("[]".to_string(), e),
+                };
+                s.send(Msg::Videos { json, err });
+            }),
+            AppCmd::LoadHoster { token } => self.lists.run(move || {
+                let (json, err) = match s.ext().and_then(|e| e.hoster(&token)) {
+                    Ok(v) => (v.to_string(), String::new()),
+                    Err(e) => ("[]".to_string(), e),
+                };
+                s.send(Msg::Hoster { token, json, err });
+            }),
+            AppCmd::ResolveVideo { token } => self.lists.run(move || {
+                let (json, err) = match s.ext().and_then(|e| e.resolve(&token)) {
+                    Ok(v) => (v.to_string(), String::new()),
+                    Err(e) => (String::new(), e),
+                };
+                s.send(Msg::Resolved { json, err });
+            }),
+            AppCmd::PlayVideo { url, headers, resume_ms, title } => self.lists.run(move || {
+                // Saved files play as they are; anything online goes through the relay, which
+                // adds the extension's headers and cookies for the player.
+                if url.starts_with("file://") || url.starts_with('/') {
+                    return s.send(Msg::PlayAt { url, title, resume_ms, hold: None });
+                }
+                let headers: serde_json::Map<String, Value> = headers.into_iter().map(|(k, v)| (k, json!(v))).collect();
+                let relayed = s.ext().and_then(|e| e.relay(&json!({"url": url, "headers": headers})).map(|local| {
+                    s.busy.fetch_add(1, Ordering::SeqCst);
+                    (local, Hold(s.clone()))
+                }));
+                match relayed {
+                    Ok((local, hold)) => s.send(Msg::PlayAt { url: local, title, resume_ms, hold: Some(hold) }),
+                    Err(e) => s.send(Msg::PlayFailed(e)),
+                }
+            }),
             other => return Some(other),
         }
         None
@@ -753,6 +823,25 @@ mod tests {
         let Msg::Cover { w, rgba, .. } = next_not_sources(&rx) else { panic!("not a cover") };
         assert_eq!((w, &rgba[..4]), (COVER_PX, &[0u8, 0, 255, 255][..]));
         assert!(!host.engine_running(), "no extension needed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_playing_video_keeps_the_helper_up_until_it_ends() {
+        let dir = data("hold");
+        let (host, rx) = fake(&dir);
+        host.set_idle_limit(Duration::from_millis(100));
+        feed(&host);
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { .. }));
+        let hold = host.hold().expect("running");
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(host.engine_running(), "a video is still playing through it");
+        drop(hold);
+        let give_up = std::time::Instant::now() + Duration::from_secs(5);
+        while host.engine_running() {
+            assert!(std::time::Instant::now() < give_up, "kept running after the video ended");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

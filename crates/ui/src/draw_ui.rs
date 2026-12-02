@@ -47,6 +47,11 @@ pub fn draw_app(
         draw_reader_screen(gl, r, page_pass, batch, st, screen, screen_u);
         return;
     }
+    if st.screen == Screen::Player && st.desktop {
+        draw_outside_player(gl, r, batch, st);
+        r.draw_layer(gl, batch, screen, false);
+        return;
+    }
     if st.screen == Screen::Player {
         // The video itself was drawn by lib.rs; this adds the controls on top.
         draw_player_overlay(gl, r, batch, st);
@@ -3419,6 +3424,43 @@ pub fn video_rect(w: f32, h: f32, vw: i32, vh: i32) -> (f32, f32, f32, f32) {
     } else {
         let tw = h * ar;
         ((w - tw) * 0.5, 0.0, tw, h)
+    }
+}
+
+/// On the desktop, videos play in mpv or VLC: the app's window says so and follows along.
+fn draw_outside_player(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000), 0.0);
+    let Some(p) = st.player.as_ref() else { return };
+    let w = (560.0 * d).min(st.width - 32.0 * d);
+    let x = (st.width - w) * 0.5;
+    let mut y = st.height * 0.32;
+    let line = |r: &mut Renderer, batch: &mut Batch, text: &str, y: f32, size: f32, col: u32, weight: Weight| {
+        r.text(gl, batch, text, x, y, size * d, w, Rgba::hex(col), weight);
+    };
+    line(r, batch, &p.manga.title, y, 22.0, WHITE, Weight::Regular);
+    y += 30.0 * d;
+    line(r, batch, &p.episode().name, y, 15.0, SUB, Weight::Regular);
+    y += 44.0 * d;
+    let (status, col) = match (&p.error, p.loading || !p.started) {
+        (Some(e), _) => (e.clone(), RED),
+        (None, true) => ("Getting the video…".to_string(), SUB),
+        (None, false) if p.duration_ms > 0 => (
+            format!("{} in your video player · {} of {}", if p.playing { "Playing" } else { "Paused" }, fmt_ms(p.position_ms), fmt_ms(p.duration_ms)),
+            HOLO,
+        ),
+        (None, false) => ("Playing in your video player".to_string(), HOLO),
+    };
+    line(r, batch, &status, y, 15.0, col, Weight::Bold);
+    y += 18.0 * d;
+    if p.duration_ms > 0 && p.error.is_none() {
+        draw_progress_bar(batch, x, y, w, 3.0 * d, p.position_ms as f32 / p.duration_ms as f32);
+    }
+    y += 40.0 * d;
+    let hint = if p.error.is_some() { "Esc to go back." } else { "Close the video window to come back here, or press Esc to stop it." };
+    line(r, batch, hint, y, 13.0, SUB, Weight::Regular);
+    if p.loading || (!p.started && p.error.is_none()) {
+        draw_spinner(batch, &mut st.spinner_drawn, st.width * 0.5, st.height * 0.22, 14.0 * d);
     }
 }
 

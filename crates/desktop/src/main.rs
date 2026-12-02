@@ -11,6 +11,7 @@ mod host;
 mod input;
 mod memos;
 mod pickers;
+mod player;
 mod prompt;
 mod script;
 mod source_list;
@@ -225,6 +226,8 @@ struct App {
     /// For answers from threads the window starts (file choosers).
     send: host::Sender,
     clipboard: Option<arboard::Clipboard>,
+    /// A video in the outside player.
+    playing: Option<player::Playing>,
 }
 
 impl App {
@@ -275,6 +278,16 @@ impl App {
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
+                AppCmd::StopPlayer => {
+                    if let Some(p) = self.playing.take() {
+                        p.stop();
+                    }
+                }
+                AppCmd::PausePlayer => self.playing.iter().for_each(|p| p.pause(true)),
+                AppCmd::ResumePlayer => self.playing.iter().for_each(|p| p.pause(false)),
+                AppCmd::SeekPlayer { ms } => self.playing.iter().for_each(|p| p.seek(ms)),
+                AppCmd::SetPlayerSpeed { speed } => self.playing.iter().for_each(|p| p.speed(speed)),
+                AppCmd::FetchSubtitle { url, .. } => self.playing.iter().for_each(|p| p.subtitle(&url)),
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
                 AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
                 AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
@@ -367,6 +380,23 @@ impl App {
                 }
             }
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
+            Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
+            Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
+            Msg::PlayAt { url, title, resume_ms, hold } => match player::find() {
+                None => st.on_playback_error("To play videos, install mpv (mpv.io) or VLC (videolan.org), then try again."),
+                Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, hold, self.send.clone()) {
+                    Ok(p) => self.playing = Some(p),
+                    Err(e) => st.on_playback_error(&e),
+                },
+            },
+            Msg::PlayFailed(e) => st.on_playback_error(&e),
+            Msg::Playback { playing, pos_ms, dur_ms } => st.on_playback_state(playing, false, pos_ms, dur_ms, 0, 0, db),
+            Msg::PlayerClosed => {
+                self.playing = None;
+                if st.player.is_some() {
+                    st.close_player(db);
+                }
+            }
         }
         self.dirty = true;
     }
@@ -783,6 +813,7 @@ fn main() {
         shot: None,
         send: window_send,
         clipboard: None,
+        playing: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Holo Manga stopped: {e}");

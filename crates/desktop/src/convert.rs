@@ -27,9 +27,11 @@ pub fn source_info(s: &Source, pkg: &str, nsfw: bool) -> SourceInfo {
 }
 
 /// A title as a feed or the details listed it.
-pub fn manga_item(source_id: i64, v: &Value) -> MangaItem {
+/// `kind`: 1 for a title from an anime source (episodes, played), 0 for manga.
+pub fn manga_item(source_id: i64, kind: i32, v: &Value) -> MangaItem {
     MangaItem {
         source_id,
+        kind,
         url: text(v, "url"),
         title: text(v, "title"),
         author: text(v, "author"),
@@ -88,6 +90,12 @@ mod tests {
     }
 
     #[test]
+    fn a_title_from_an_anime_source_is_anime() {
+        assert_eq!(manga_item(7, 1, &json!({"url": "/a/1", "title": "Show"})).kind, 1);
+        assert_eq!(manga_item(7, 0, &json!({"url": "/m/1", "title": "Book"})).kind, 0);
+    }
+
+    #[test]
     fn a_source_keeps_its_extension_and_kind() {
         let s = source_info(&source(true), "eu.kanade.tachiyomi.animeextension.en.pahe", true);
         assert_eq!((s.id, s.name.as_str(), s.lang.as_str()), (42, "Pahe", "en"));
@@ -100,7 +108,7 @@ mod tests {
 
     #[test]
     fn a_listed_title_gets_its_source() {
-        let m = manga_item(7, &json!({"url": "/t/1", "title": "Berserk", "author": "Miura", "status": 2,
+        let m = manga_item(7, 0, &json!({"url": "/t/1", "title": "Berserk", "author": "Miura", "status": 2,
             "thumbnail_url": "https://c/1.jpg", "memo": {"slug": "b"}}));
         assert_eq!((m.source_id, m.url.as_str(), m.title.as_str()), (7, "/t/1", "Berserk"));
         assert_eq!((m.author.as_str(), m.status, m.thumbnail_url.as_str()), ("Miura", 2, "https://c/1.jpg"));
