@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "holo-translate"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -1007,7 +1007,7 @@ checksum = "e20f57f9918e5bd7bc58c22cdd70a6afc7375d4dd9683af5f2b34bd3d2bba619"
 
 [[package]]
 name = "manga-app"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ab_glyph",
  "android_logger",
@@ -1028,7 +1028,7 @@ dependencies = [
 
 [[package]]
 name = "manga-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1047,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "manga-draw"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -1055,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "manga-platform"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "ab_glyph",
  "bytemuck",
