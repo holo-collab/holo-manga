@@ -292,7 +292,10 @@ impl AppState {
         if p.locked || p.boosted || p.drawer_open {
             return;
         }
-        if p.drag == Drag::None && dx.hypot(dy) >= 16.0 * d {
+        // Swipes from the top or bottom edge belong to the phone: notifications, going home.
+        let edge = 56.0 * d;
+        let from_edge = dy0 < edge || dy0 > h - edge;
+        if p.drag == Drag::None && !from_edge && dx.hypot(dy) >= 16.0 * d {
             p.drag = if dx.abs() > dy.abs() * 1.2 && p.duration_ms > 0 {
                 Drag::Seek { start_pos: p.position_ms }
             } else if dx0 < w * 0.5 {

@@ -227,6 +227,28 @@ fn vertical_drag_sides_send_brightness_and_volume() {
 }
 
 #[test]
+fn swipes_from_the_top_or_bottom_edge_are_left_to_the_phone() {
+    // Pulling down the notifications or swiping up to go home starts at the screen's edge.
+    let (db, mut st) = playing_state();
+    let (h, d) = (st.height, st.density);
+    for (x, y0, y1) in [(300.0, 10.0 * d, 400.0), (1900.0, 10.0 * d, 400.0), (300.0, h - 10.0 * d, h - 400.0), (1900.0, h - 10.0 * d, h - 400.0)] {
+        st.cmds.clear();
+        st.on_touch(0, x, y0, 1_000, &db);
+        st.on_touch(1, x + 2.0, (y0 + y1) * 0.5, 1_050, &db);
+        st.on_touch(1, x + 2.0, y1, 1_100, &db);
+        st.on_touch(2, x + 2.0, y1, 1_150, &db);
+        assert!(
+            !st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { .. } | AppCmd::SetVolume { .. })),
+            "a swipe from y {y0} changed brightness or volume"
+        );
+    }
+    st.cmds.clear();
+    st.on_touch(0, 300.0, h * 0.5, 2_000, &db);
+    st.on_touch(1, 302.0, h * 0.5 - 300.0, 2_050, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { .. })), "the middle of the screen still works");
+}
+
+#[test]
 fn long_press_speeds_up_until_release() {
     let (db, mut st) = playing_state();
     st.on_touch(0, 1100.0, 1300.0, 1_000, &db);
