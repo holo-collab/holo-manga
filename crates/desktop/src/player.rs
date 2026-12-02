@@ -5,7 +5,7 @@
 use crate::host::{Hold, Msg, Sender};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,7 +44,58 @@ pub fn find() -> Option<(Kind, PathBuf)> {
 }
 
 /// The player's command line for an address, a window title and where to start.
-pub fn args(kind: Kind, url: &str, title: &str, start_ms: i64, control: &str) -> Vec<String> {
+/// The shaders mpv runs for the player's upscaler setting, built into the program.
+const SHADERS: [(&str, &str); 4] = [
+    ("Anime4K_Restore_CNN_S.glsl", include_str!("../assets/mpv/Anime4K_Restore_CNN_S.glsl")),
+    ("Anime4K_Upscale_CNN_x2_S.glsl", include_str!("../assets/mpv/Anime4K_Upscale_CNN_x2_S.glsl")),
+    ("FSR.glsl", include_str!("../assets/mpv/FSR.glsl")),
+    ("NVScaler.glsl", include_str!("../assets/mpv/NVScaler.glsl")),
+];
+
+/// Puts the shaders in `dir` for mpv to read, rewriting any that changed.
+pub fn write_shaders(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    for (name, text) in SHADERS {
+        let p = dir.join(name);
+        if std::fs::read_to_string(&p).ok().as_deref() != Some(text) {
+            std::fs::write(&p, text)?;
+        }
+    }
+    Ok(())
+}
+
+/// mpv options for the player's look: the upscaler (the phone's choices; Snapdragon GSR
+/// has no mpv version, so FSR stands in) and smooth motion (frames blended to the screen).
+pub fn look_args(upscaler: &str, smooth: u32, shaders: &Path) -> Vec<String> {
+    let files: &[&str] = match upscaler {
+        "anime4k" => &["Anime4K_Restore_CNN_S.glsl", "Anime4K_Upscale_CNN_x2_S.glsl"],
+        "fsr" | "gsr" => &["FSR.glsl"],
+        "nis" => &["NVScaler.glsl"],
+        _ => &[],
+    };
+    let mut a: Vec<String> = files.iter().map(|f| format!("--glsl-shaders-append={}", shaders.join(f).display())).collect();
+    if smooth > 0 {
+        a.extend(["--video-sync=display-resample", "--interpolation=yes", "--tscale=oversample"].map(String::from));
+    }
+    a
+}
+
+/// mpv options for the player settings mpv can follow: the arrow keys skip as far as the
+/// phone's double tap (written to `dir`/input.conf, mpv's other keys unchanged), and
+/// subtitles start off when the setting says so.
+pub fn control_args(skip_s: i32, subs_on: bool, dir: &Path) -> std::io::Result<Vec<String>> {
+    std::fs::create_dir_all(dir)?;
+    let conf = dir.join("input.conf");
+    let n = skip_s.max(1);
+    std::fs::write(&conf, format!("RIGHT seek {n}\nLEFT seek -{n}\n"))?;
+    let mut a = vec![format!("--input-conf={}", conf.display())];
+    if !subs_on {
+        a.push("--sid=no".into());
+    }
+    Ok(a)
+}
+
+pub fn args(kind: Kind, url: &str, title: &str, start_ms: i64, control: &str, look: &[String]) -> Vec<String> {
     let mut a = Vec::new();
     match kind {
         Kind::Mpv => {
@@ -57,6 +108,7 @@ pub fn args(kind: Kind, url: &str, title: &str, start_ms: i64, control: &str) ->
             if !control.is_empty() {
                 a.push(format!("--input-ipc-server={control}"));
             }
+            a.extend(look.iter().cloned());
         }
         Kind::Vlc => {
             a.push(format!("--meta-title={title}"));
@@ -131,10 +183,10 @@ fn connect(path: &str) -> Option<(Box<dyn BufRead + Send>, Box<dyn Write + Send>
 impl Playing {
     /// Starts the player; it reports progress and its end as messages. `hold` keeps the
     /// extension helper (and its relay) running until the player closes.
-    pub fn start(kind: Kind, program: &PathBuf, url: &str, title: &str, start_ms: i64, hold: Option<Hold>, send: Sender) -> Result<Playing, String> {
+    pub fn start(kind: Kind, program: &PathBuf, url: &str, title: &str, start_ms: i64, look: &[String], hold: Option<Hold>, send: Sender) -> Result<Playing, String> {
         let control = if kind == Kind::Mpv { control_path() } else { String::new() };
         let mut cmd = Command::new(program);
-        cmd.args(args(kind, url, title, start_ms, &control)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.args(args(kind, url, title, start_ms, &control, look)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -217,7 +269,7 @@ mod tests {
 
     #[test]
     fn mpv_starts_where_the_person_stopped_with_a_control_line() {
-        let a = args(Kind::Mpv, "http://127.0.0.1:5000/v", "Show · Episode 3", 83_500, "/tmp/holo-mpv");
+        let a = args(Kind::Mpv, "http://127.0.0.1:5000/v", "Show · Episode 3", 83_500, "/tmp/holo-mpv", &[]);
         assert_eq!(a.last().map(String::as_str), Some("http://127.0.0.1:5000/v"));
         assert!(a.contains(&"--start=83.5".to_string()), "{a:?}");
         assert!(a.contains(&"--force-media-title=Show · Episode 3".to_string()));
@@ -226,11 +278,11 @@ mod tests {
 
     #[test]
     fn vlc_gets_the_same_start_and_title_its_own_way() {
-        let a = args(Kind::Vlc, "file:///v.mp4", "T", 0, "");
+        let a = args(Kind::Vlc, "file:///v.mp4", "T", 0, "", &[]);
         assert_eq!(a.last().map(String::as_str), Some("file:///v.mp4"));
         assert!(a.contains(&"--meta-title=T".to_string()), "{a:?}");
         assert!(!a.iter().any(|x| x.starts_with("--start-time")), "no start from the beginning");
-        let a = args(Kind::Vlc, "u", "T", 61_000, "");
+        let a = args(Kind::Vlc, "u", "T", 61_000, "", &[]);
         assert!(a.contains(&"--start-time=61".to_string()), "{a:?}");
     }
 
@@ -251,5 +303,47 @@ mod tests {
         assert_eq!(event(r#"{"event":"property-change","id":3,"name":"pause","data":true}"#), Some(Event::Paused(true)));
         assert_eq!(event(r#"{"request_id":0,"error":"success"}"#), None);
         assert_eq!(event("not json"), None);
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn the_upscaler_setting_becomes_mpv_shaders_and_smooth_motion_blends_frames() {
+        let dir = Path::new("/d");
+        assert!(look_args("off", 0, dir).is_empty());
+        assert_eq!(
+            look_args("anime4k", 0, dir),
+            ["--glsl-shaders-append=/d/Anime4K_Restore_CNN_S.glsl", "--glsl-shaders-append=/d/Anime4K_Upscale_CNN_x2_S.glsl"]
+        );
+        assert_eq!(look_args("fsr", 0, dir), ["--glsl-shaders-append=/d/FSR.glsl"]);
+        assert_eq!(look_args("gsr", 0, dir), ["--glsl-shaders-append=/d/FSR.glsl"], "no mpv GSR: the nearest, FSR");
+        assert_eq!(look_args("nis", 0, dir), ["--glsl-shaders-append=/d/NVScaler.glsl"]);
+        assert_eq!(look_args("off", 3, dir), ["--video-sync=display-resample", "--interpolation=yes", "--tscale=oversample"]);
+    }
+
+    #[test]
+    fn the_skip_setting_moves_mpvs_arrow_keys_and_subtitles_can_start_off() {
+        let dir = std::env::temp_dir().join(format!("holo-input-{}", std::process::id()));
+        let a = control_args(15, false, &dir).unwrap();
+        assert_eq!(a, [format!("--input-conf={}", dir.join("input.conf").display()), "--sid=no".to_string()]);
+        let conf = std::fs::read_to_string(dir.join("input.conf")).unwrap();
+        assert!(conf.contains("RIGHT seek 15") && conf.contains("LEFT seek -15"), "{conf}");
+        assert_eq!(control_args(10, true, &dir).unwrap().len(), 1, "subtitles on is mpv's own choice");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_shaders_are_written_out_once_for_mpv_to_read() {
+        let dir = std::env::temp_dir().join(format!("holo-shaders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_shaders(&dir).unwrap();
+        for f in ["Anime4K_Restore_CNN_S.glsl", "Anime4K_Upscale_CNN_x2_S.glsl", "FSR.glsl", "NVScaler.glsl"] {
+            assert!(std::fs::read_to_string(dir.join(f)).unwrap().contains("//!HOOK"), "{f}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

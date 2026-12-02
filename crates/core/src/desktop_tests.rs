@@ -150,3 +150,14 @@ fn the_desktop_calls_itself_a_computer() {
     assert_eq!(library(true, 1280.0).device_word(), "computer");
     assert_eq!(library(false, 1280.0).device_word(), "phone");
 }
+
+#[test]
+fn the_desktop_player_settings_offer_no_snapdragon_upscaler() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for (desktop, want_gsr) in [(true, false), (false, true)] {
+        let mut st = library(desktop, 1280.0);
+        st.settings.player_upscaler = "anime4k".into();
+        st.cycle_player_upscaler(&db);
+        assert_eq!(st.settings.player_upscaler == "gsr", want_gsr, "desktop {desktop}: {}", st.settings.player_upscaler);
+    }
+}

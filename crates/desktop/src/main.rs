@@ -331,6 +331,21 @@ impl App {
         }
     }
 
+    /// mpv options for the player settings: upscaler, smooth motion, skip and subtitles.
+    fn look(s: &manga_core::model::AppSettings) -> Vec<String> {
+        let dir = data_dir().join("shaders");
+        if s.player_upscaler != "off" && !s.player_upscaler.is_empty() && let Err(e) = player::write_shaders(&dir) {
+            log::warn!("couldn't write the player's shaders: {e}");
+            return Vec::new();
+        }
+        let mut a = player::look_args(&s.player_upscaler, s.player_smooth, &dir);
+        match player::control_args(s.player_skip_s, s.player_subs_on, &data_dir().join("mpv")) {
+            Ok(c) => a.extend(c),
+            Err(e) => log::warn!("couldn't write the player's keys: {e}"),
+        }
+        a
+    }
+
     fn back(&mut self) {
         self.state.handle_back(&self.db);
         if self.state.reader.is_none()
@@ -542,7 +557,7 @@ impl App {
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
             Msg::PlayAt { url, title, resume_ms, hold } => match player::find() {
                 None => st.on_playback_error("To play videos, install mpv (mpv.io) or VLC (videolan.org), then try again."),
-                Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, hold, self.send.clone()) {
+                Some((kind, program)) => match player::Playing::start(kind, &program, &url, &title, resume_ms, &App::look(&st.settings), hold, self.send.clone()) {
                     Ok(p) => self.playing = Some(p),
                     Err(e) => st.on_playback_error(&e),
                 },

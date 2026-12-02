@@ -2262,6 +2262,17 @@ impl AppState {
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
     /// windows wide enough to spare it; narrower ones get the phone's icon rail.
+    /// The player settings' next upscaler. The desktop has no Snapdragon GSR.
+    pub fn cycle_player_upscaler(&mut self, _db: &MangaDb) {
+        let all: Vec<&str> = crate::model::PLAYER_UPSCALERS
+            .iter()
+            .map(|(k, _)| *k)
+            .filter(|k| !(self.desktop && *k == "gsr"))
+            .collect();
+        let cur = all.iter().position(|k| *k == self.settings.player_upscaler).unwrap_or(0);
+        self.settings.player_upscaler = all[(cur + 1) % all.len()].to_string();
+    }
+
     /// What to call the device in the app's words.
     pub fn device_word(&self) -> &'static str {
         if self.desktop { "computer" } else { "phone" }
@@ -4890,11 +4901,7 @@ impl AppState {
                                 self.settings.player_watched_pct = W[(cur + 1) % W.len()];
                             }
                             3 => self.settings.player_subs_on = !self.settings.player_subs_on,
-                            4 => {
-                                let all = crate::model::PLAYER_UPSCALERS;
-                                let cur = all.iter().position(|(k, _)| *k == self.settings.player_upscaler).unwrap_or(0);
-                                self.settings.player_upscaler = all[(cur + 1) % all.len()].0.to_string();
-                            }
+                            4 => self.cycle_player_upscaler(db),
                             5 => {
                                 self.settings.player_smooth = match self.settings.player_smooth {
                                     0 => 2,
