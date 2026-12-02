@@ -33,5 +33,15 @@ for line in sys.stdin:
         with open(m["out"], "wb") as f:
             f.write(png(2, 3) if op == "image" else png(4, 5, b"\x00\xff\x00\xff"))
         send({"id": i, "ok": {"file": m["out"]}})
+    elif op == "episode":
+        import os
+        d = os.path.join(m["root"], "s%d" % m["source"], "m%d" % m["manga"], "c%d" % m["chapter"])
+        os.makedirs(d, exist_ok=True)
+        open(os.path.join(d, "video.mp4"), "wb").write(b"\x00" * 10)
+        open(os.path.join(d, "episode.json"), "w").write(json.dumps({"video": "video.mp4", "title": m.get("quality", ""), "subtitles": []}))
+        send({"event": "episode_progress", "chapter": m["chapter"], "done": 10, "total": 10})
+        send({"id": i, "ok": {"dir": d, "err": ""}})
+    elif op == "cancel_episode":
+        send({"id": i, "ok": True})
     else:
         send({"id": i, "err": "not in the fake: " + str(op)})

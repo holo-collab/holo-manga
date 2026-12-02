@@ -948,6 +948,10 @@ fn main() {
                 && let Some(t) = e["text"].as_str()
             {
                 notices(Msg::Toast(t.to_string()));
+            } else if e["event"] == "episode_progress" {
+                // An episode saving inside the helper; a negative total is an estimate.
+                let n = |k: &str| e[k].as_i64().unwrap_or(0);
+                notices(Msg::DownloadProgress { chapter_id: n("chapter"), done: n("done") as i32, total: n("total") as i32 });
             }
         }),
         on_log: Arc::new(|l| {

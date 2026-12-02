@@ -141,6 +141,23 @@ impl Extensions {
         self.ask("videos", Self::about(source, episode))
     }
 
+    /// Saves an episode for watching offline into `root`/s{source}/m{manga}/c{chapter}, the
+    /// phone's layout; progress comes as `episode_progress` events. Answers {"dir", "err"}.
+    pub fn download_episode(&self, source: i64, episode: &Value, manga: i64, chapter: i64, quality: &str, root: &Path) -> Result<Value, String> {
+        let mut body = Self::about(source, episode);
+        body["manga"] = json!(manga);
+        body["chapter"] = json!(chapter);
+        body["quality"] = json!(quality);
+        body["root"] = json!(root);
+        // A long episode over a slow line takes a while.
+        self.helper.ask("episode", body, Duration::from_secs(6 * 3600))
+    }
+
+    /// Stops an episode download (its answer then says "Cancelled").
+    pub fn cancel_episode(&self, chapter: i64) -> Result<Value, String> {
+        self.ask("cancel_episode", json!({"chapter": chapter}))
+    }
+
     /// The videos of a server that was listed as lazy.
     pub fn hoster(&self, token: &str) -> Result<Value, String> {
         self.ask("hoster", json!({"token": token}))

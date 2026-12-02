@@ -125,10 +125,45 @@ private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "videos" -> videoServers(m.getLong("source"), m.getString("url"), memoFrom(m))
     "hoster" -> loadHoster(m.getString("token"))
     "resolve" -> resolve(m.getString("token"))
+    "episode" -> downloadEpisode(m)
+    "cancel_episode" -> episodeStops[m.getLong("chapter")]?.set(true) ?: false
     "relay" -> relay(m.getString("url"), m.optJSONObject("headers")?.let { h -> h.keySet().associateWith { h.getString(it) } } ?: emptyMap())
     "settings" -> settingsScreen(m.getLong("source")).describeAll()
     "set" -> settingsScreen(m.getLong("source")).change(m.getString("key"), fromJson(m.get("value")))
     else -> throw IllegalArgumentException("Unknown request $op")
+}
+
+/** Episode downloads running now, by chapter id, with their stop switches. */
+private val episodeStops = java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.atomic.AtomicBoolean>()
+
+/**
+ * Saves an episode for offline viewing with the phone's downloader, into the same folder
+ * layout. Progress goes out as `episode_progress` events. Answers {dir, err}.
+ */
+private fun downloadEpisode(m: JSONObject): JSONObject {
+    val chapter = m.getLong("chapter")
+    val stop = java.util.concurrent.atomic.AtomicBoolean(false)
+    episodeStops[chapter] = stop
+    try {
+        val memo = memoFrom(m)
+        fun <T> answer(f: () -> T): Pair<String, String> =
+            try { f().toString() to "" } catch (t: Throwable) { "" to (t.message ?: t.javaClass.simpleName) }
+        val downloader = dev.mangareader.app.EpisodeDownloader(
+            network.client,
+            { source, url -> answer { videoServers(source, url, memo) }.let { (j, e) -> (j.ifEmpty { "[]" }) to e } },
+            { token -> answer { loadHoster(token) }.let { (j, e) -> (j.ifEmpty { "[]" }) to e } },
+            { token -> answer { resolve(token) } },
+        )
+        val (dir, err) = downloader.download(
+            m.getLong("source"), m.getLong("manga"), chapter, m.getString("url"), m.optString("quality"),
+            File(m.getString("root")), { stop.get() },
+        ) { done, total ->
+            Host.send(JSONObject().put("event", "episode_progress").put("chapter", chapter).put("done", done).put("total", total))
+        }
+        return JSONObject().put("dir", dir).put("err", err)
+    } finally {
+        episodeStops.remove(chapter)
+    }
 }
 
 /** Loads the classes the extension's manifest names, and lists the sources they make. */

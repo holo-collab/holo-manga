@@ -640,8 +640,42 @@ impl Host {
                     s.send(Msg::DownloadDone { chapter_id, dir, err });
                 })
             }
+            AppCmd::DownloadEpisode { source_id, manga_id, chapter_id, episode_url, quality, .. } => {
+                s.cancelled.lock().unwrap().remove(&chapter_id);
+                self.downloads.run(move || {
+                    let about = s.memos.lock().unwrap().about(source_id, &episode_url);
+                    let root = s.downloads();
+                    let (dir, err) = match s.ext().and_then(|e| e.download_episode(source_id, &about, manga_id, chapter_id, &quality, &root)) {
+                        Ok(v) => {
+                            let err = v["err"].as_str().unwrap_or("").to_string();
+                            (v["dir"].as_str().unwrap_or("").to_string(), (!err.is_empty()).then_some(err))
+                        }
+                        Err(e) => (String::new(), Some(e)),
+                    };
+                    s.cancelled.lock().unwrap().remove(&chapter_id);
+                    s.send(Msg::DownloadDone { chapter_id, dir, err });
+                })
+            }
+            AppCmd::LoadDownloadedEpisode { path } => self.lists.run(move || {
+                let (json, err) = match std::fs::read_to_string(Path::new(&path).join("episode.json")) {
+                    Ok(desc) => match manga_core::player::downloaded_servers_json(&path, &desc) {
+                        Some(j) => (j, String::new()),
+                        None => ("[]".to_string(), "The download is damaged; delete it and download again".to_string()),
+                    },
+                    Err(_) => ("[]".to_string(), "The downloaded file is missing; delete it and download again".to_string()),
+                };
+                s.send(Msg::Videos { json, err });
+            }),
             AppCmd::CancelDownload { chapter_id } => {
                 s.cancelled.lock().unwrap().insert(chapter_id);
+                // An episode downloads inside the helper: tell it too, if it's running.
+                if matches!(*s.engine.lock().unwrap(), Engine::On(_)) {
+                    self.lists.run(move || {
+                        if let Ok(e) = s.ext() {
+                            let _ = e.cancel_episode(chapter_id);
+                        }
+                    });
+                }
             }
             AppCmd::DeleteDownloadedChapter { downloaded_path } => self.lists.run(move || {
                 // Only ever inside the downloads folder.
@@ -778,6 +812,20 @@ mod tests {
         }
         feed(&host);
         assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }), "started again for the next request");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_episode_downloads_through_the_helper_and_plays_from_its_folder() {
+        let dir = data("episode");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::DownloadEpisode { source_id: 9, manga_id: 4, chapter_id: 6, episode_url: "/e/6".into(), episode_name: "Ep 6".into(), quality: "720".into() });
+        let Msg::DownloadDone { chapter_id: 6, dir: got, err: None } = next_not_sources(&rx) else { panic!("not done") };
+        assert!(got.ends_with("s9/m4/c6") && Path::new(&got).starts_with(dir.join("downloads")), "{got}");
+        host.handle(AppCmd::LoadDownloadedEpisode { path: got.clone() });
+        let Msg::Videos { json, err } = next_not_sources(&rx) else { panic!("not the videos") };
+        assert_eq!(err, "");
+        assert!(json.contains(&format!("file://{got}/video.mp4")), "{json}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
