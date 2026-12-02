@@ -1,0 +1,14 @@
+[package]
+name = "holo-infer"
+version = "0.5.3"
+edition = "2024"
+description = "Runs small ONNX image models on any graphics card through wgpu"
+
+[dependencies]
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
+pollster = "0.4"
+bytemuck = "1"
+
+[target.'cfg(not(any(windows, target_os = "android")))'.dev-dependencies]
+# The answers each model must match, from ONNX Runtime.
+ort = { version = "=2.0.0-rc.13", features = ["download-binaries"] }

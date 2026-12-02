@@ -1695,6 +1695,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "holo-infer"
+version = "0.5.3"
+dependencies = [
+ "bytemuck",
+ "ort",
+ "pollster 0.4.0",
+ "wgpu",
+]
+
+[[package]]
 name = "holo-media"
 version = "0.4.0"
 source = "git+https://github.com/adiirfan/holo-player?tag=v0.4.0#1f2b4dccf8cc43e2153055ab8d676908e5b12b33"

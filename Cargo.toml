@@ -9,6 +9,7 @@ members = [
     "crates/ext-host",
     "crates/desktop",
     "crates/browser",
+    "crates/infer",
 ]
 resolver = "2"
 
