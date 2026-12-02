@@ -15,9 +15,9 @@ manga-platform = { path = "../platform" }
 ab_glyph = "0.2.32"
 ndk-sys = "0.6"
 glow = "0.18"
-holo-video-gl = { git = "https://github.com/adiirfan/holo-player", tag = "v0.3.0" }
-holo-media = { git = "https://github.com/adiirfan/holo-player", tag = "v0.3.0" }
-holo-av1 = { git = "https://github.com/adiirfan/holo-player", tag = "v0.3.0" }
+holo-video-gl = { git = "https://github.com/adiirfan/holo-player", tag = "v0.4.0" }
+holo-media = { git = "https://github.com/adiirfan/holo-player", tag = "v0.4.0" }
+holo-av1 = { git = "https://github.com/adiirfan/holo-player", tag = "v0.4.0" }
 jni = "0.22"
 log = "0.4"
 android_logger = "0.15"

@@ -23,6 +23,7 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
   - **Stream relay** (`StreamProxy.kt`): plays HLS and MP4 streams through a local relay that adds the extension's headers and cookies, unlocks AES-128 HLS pieces, and fixes audio the phone can't play as-is.
   - **Read-ahead** (`ReadAhead.kt`): once an episode starts, the rest of it is fetched in the background (two connections at most, so sites don't refuse), so seeking is instant and the episode keeps playing if the connection drops. Reopening an episode reuses saved video links and stored pieces.
   - **Episode downloads** (`EpisodeDownloader.kt`): HLS and MP4 episodes with subtitles for offline viewing, with resume after a failed try and cancel from the episode row.
+  - **Smooth motion**: optional frames drawn in between the video's own on the graphics chip, so fast scenes move more smoothly. Pick 2x to 5x in Settings → Player: 2x turns 24 frames a second into 48, 5x into 120, and the app asks the screen to refresh at that rate where it can. Hard-to-follow moments (smoke, flashes) are blended, and scene cuts are left as they are.
   - **Video upscaler**: optional GPU sharpening for low-resolution video, applied only when the picture is enlarged. Pick Anime4K, Snapdragon GSR 1, AMD FSR 1 or NVIDIA NIS in Settings → Player (the last three need OpenGL ES 3.1).
   - **AV1 software fallback**: phones without a hardware AV1 decoder play AV1 streams through `rav1d`.
   - Anime, episodes and watch positions are included in `.tachibk` backups.
