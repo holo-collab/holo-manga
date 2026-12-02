@@ -18,12 +18,15 @@ pub struct Gpu {
     pub name: String,
     /// No real card: the processor stands in (slow).
     pub software: bool,
+    /// The graphics system used: Vulkan, DirectX 12 or Metal.
+    pub backend: String,
 }
 
 impl Gpu {
-    /// The strongest card on the computer.
+    /// The strongest card on the computer. WGPU_BACKEND=vulkan|dx12|metal picks the graphics
+    /// system, as it does for the app's drawing.
     pub fn new() -> Result<Gpu, String> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
@@ -41,7 +44,9 @@ impl Gpu {
             trace: Default::default(),
         }))
         .map_err(|e| format!("the graphics card wouldn't start: {e}"))?;
-        Ok(Gpu { device, queue, name: info.name, software: info.device_type == wgpu::DeviceType::Cpu })
+        // Errors outside a scope are logged rather than ending the program.
+        device.on_uncaptured_error(std::sync::Arc::new(|e: wgpu::Error| log::warn!("graphics card: {e}")));
+        Ok(Gpu { device, queue, name: info.name, software: info.device_type == wgpu::DeviceType::Cpu, backend: format!("{:?}", info.backend) })
     }
 }
 
@@ -99,6 +104,9 @@ pub struct Model {
     input: usize,
     output: usize,
     pipelines: Vec<wgpu::ComputePipeline>,
+    /// The fast convolution was built (not on DirectX 12, whose old shader compiler takes
+    /// over half a minute on it).
+    fast_conv: bool,
     dummy: wgpu::Buffer,
     plans: HashMap<([usize; 3], bool), Plan>,
 }
@@ -119,12 +127,17 @@ impl Model {
     pub fn load(gpu: &Gpu, bytes: &[u8]) -> Result<Model, String> {
         let g = onnx::parse(bytes)?;
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
+        // A program the card's compiler refuses becomes an error here, not a crash.
+        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let conv = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("conv"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/conv.wgsl").into()) });
+        let fast_conv = gpu.backend != "Dx12";
         let tiled = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("conv_tiled"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/conv_tiled.wgsl").into()) });
         let rgba_in = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rgba_in"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rgba_in.wgsl").into()) });
         let rgba_out = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("rgba_out"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rgba_out.wgsl").into()) });
         let misc = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("misc"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/misc.wgsl").into()) });
         let pipe_with = |m: &wgpu::ShaderModule, entry: &str, constants: &[(&str, f64)]| {
+            let _t = Timed(entry.to_string(), std::time::Instant::now());
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
@@ -137,13 +150,17 @@ impl Model {
         let pipe = |m: &wgpu::ShaderModule, entry: &str| pipe_with(m, entry, &[]);
         let pipelines = vec![
             pipe(&conv, "main"), pipe(&misc, "depth_to_space"), pipe(&misc, "resize_nearest"), pipe(&misc, "add"), pipe(&misc, "copy"), pipe(&misc, "act"),
-            pipe_with(&tiled, "main", &[("KH", 3.0), ("KW", 3.0)]),
-            pipe_with(&tiled, "main", &[("KH", 1.0), ("KW", 1.0)]),
+            // On DirectX 12 the plain program stands in for the fast one.
+            if fast_conv { pipe_with(&tiled, "main", &[("KH", 3.0), ("KW", 3.0)]) } else { pipe(&conv, "main") },
+            if fast_conv { pipe_with(&tiled, "main", &[("KH", 1.0), ("KW", 1.0)]) } else { pipe(&conv, "main") },
             pipe(&rgba_in, "main"),
             pipe(&rgba_out, "main"),
         ];
+        if let Some(e) = pollster::block_on(validation.pop()).or(pollster::block_on(internal.pop())) {
+            return Err(format!("the card can't build the programs: {e}"));
+        }
         let dummy = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-        let mut m = Model { device, queue, ops: vec![], names: vec![], input: 0, output: 0, pipelines, dummy, plans: HashMap::new() };
+        let mut m = Model { device, queue, ops: vec![], names: vec![], input: 0, output: 0, pipelines, fast_conv, dummy, plans: HashMap::new() };
         m.lower(&g)?;
         Ok(m)
     }
@@ -316,8 +333,13 @@ impl Model {
             if self.plans.len() >= 2 {
                 self.plans.clear();
             }
-            let plan = self.plan(key.0, key.1)?;
-            self.plans.insert(key, plan);
+            let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let plan = self.plan(key.0, key.1);
+            if let Some(e) = pollster::block_on(validation.pop()).or(pollster::block_on(memory.pop())) {
+                return Err(format!("the card couldn't prepare a {:?} picture: {e}", key.0));
+            }
+            self.plans.insert(key, plan?);
         }
         let plan = &self.plans[&key];
         let (into, from) = match &plan.rgba {
@@ -500,7 +522,7 @@ impl Model {
                         [1, 1] => Some(CONV1),
                         _ => None,
                     };
-                    let (pipeline, groups) = if let Some(t) = tiled.filter(|_| *group == 1) {
+                    let (pipeline, groups) = if let Some(t) = tiled.filter(|_| *group == 1 && self.fast_conv) {
                         (t, [ow.div_ceil(16) as u32, oh.div_ceil(32) as u32, cout4.div_ceil(4) as u32])
                     } else {
                         (CONV, [ow.div_ceil(8) as u32, oh.div_ceil(8) as u32, cout4 as u32])
@@ -558,6 +580,16 @@ impl Model {
         let mut entries = vec![wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() }];
         entries.extend(bufs.iter().map(|(i, b)| wgpu::BindGroupEntry { binding: *i, resource: b.as_entire_binding() }));
         self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pipelines[pipeline].get_bind_group_layout(0), entries: &entries })
+    }
+}
+
+/// HOLO_INFER_TIMING=1 prints how long each program takes to build.
+struct Timed(String, std::time::Instant);
+impl Drop for Timed {
+    fn drop(&mut self) {
+        if std::env::var_os("HOLO_INFER_TIMING").is_some() {
+            eprintln!("built {} in {:.0} ms", self.0, self.1.elapsed().as_secs_f64() * 1e3);
+        }
     }
 }
 

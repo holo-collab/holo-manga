@@ -8,6 +8,7 @@ description = "Runs small ONNX image models on any graphics card through wgpu"
 wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
 pollster = "0.4"
 bytemuck = "1"
+log = "0.4"
 
 [target.'cfg(not(any(windows, target_os = "android")))'.dev-dependencies]
 # The answers each model must match, from ONNX Runtime.

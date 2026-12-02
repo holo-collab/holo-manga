@@ -61,8 +61,12 @@ fn main(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: v
 
     for (var ci0 = 0u; ci0 < p.cin; ci0 += CI) {
         // The block's pixels and border, for CI input channels.
+        // Every invocation goes round the same number of times (Windows' shader compiler
+        // insists on that before a barrier); the last round's extras do nothing.
         let n_in = CI * rows * cols;
-        for (var i = lid; i < n_in; i += 256u) {
+        for (var round = 0u; round < (n_in + 255u) / 256u; round++) {
+            let i = lid + round * 256u;
+            if (i >= n_in) { continue; }
             let c = i / (rows * cols);
             let r = (i / cols) % rows;
             let q = i % cols;
@@ -76,7 +80,9 @@ fn main(@builtin(local_invocation_id) l: vec3<u32>, @builtin(workgroup_id) wg: v
         }
         // The weights for those channels.
         let n_w = OB * CI * kk;
-        for (var i = lid; i < n_w; i += 256u) {
+        for (var round = 0u; round < (n_w + 255u) / 256u; round++) {
+            let i = lid + round * 256u;
+            if (i >= n_w) { continue; }
             let o = i / (CI * kk);
             let c = (i / kk) % CI;
             let k = i % kk;

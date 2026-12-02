@@ -1700,6 +1700,7 @@ name = "holo-infer"
 version = "0.5.3"
 dependencies = [
  "bytemuck",
+ "log",
  "ort",
  "pollster 0.4.0",
  "wgpu",
