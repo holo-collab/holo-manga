@@ -117,6 +117,15 @@ impl Extensions {
         self.ask("resolve", json!({"token": token}))
     }
 
+    /// A local address a player can open for a resolved video: requests go out through
+    /// the extension's connection with the video's headers (some video servers refuse
+    /// other programs' connections). One video at a time.
+    pub fn relay(&self, video: &Value) -> Result<String, String> {
+        let url = video["url"].as_str().filter(|u| !u.is_empty()).ok_or("the video has no address")?;
+        let local = self.ask("relay", json!({"url": url, "headers": video["headers"]}))?;
+        local.as_str().map(String::from).ok_or_else(|| "unexpected answer from the relay".into())
+    }
+
     /// The source's settings screen, as a list of entries to draw.
     pub fn settings(&self, source: i64) -> Result<Value, String> {
         self.ask("settings", json!({"source": source}))

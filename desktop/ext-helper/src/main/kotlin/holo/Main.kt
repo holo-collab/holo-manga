@@ -46,12 +46,21 @@ private class Loaded(val manga: Source?, val anime: AnimeSource?, val pkg: Strin
 private val sources = ConcurrentHashMap<Long, Loaded>()
 private val videos = ConcurrentHashMap<String, Video>()
 private val lazyHosters = ConcurrentHashMap<String, Pair<Long, Hoster>>()
-private lateinit var network: NetworkHelper
+private val network by lazy { NetworkHelper(Host.APP) }
+
+/** The phone's stream relay: players fetch through it with the extension's connection and headers. */
+private val streams by lazy { dev.mangareader.app.StreamProxy(network.client, File(Context.dataDir(), "readahead")) }
+
+/**
+ * A local address a player can open for [url]: every request (playlist, pieces, keys)
+ * goes out through the extension's connection with [headers]. Some video servers refuse
+ * other programs' connections. One video at a time, as on the phone.
+ */
+internal fun relay(url: String, headers: Map<String, String>): String = streams.register(url, headers)
 
 @OptIn(ExperimentalSerializationApi::class)
 private fun setUp() {
     val app: Application = Host.APP
-    network = NetworkHelper(app)
     val json = Json {
         ignoreUnknownKeys = true
         explicitNulls = false
@@ -113,6 +122,7 @@ private fun handle(m: JSONObject): Any = when (val op = m.getString("op")) {
     "videos" -> videoServers(m.getLong("source"), m.getString("url"))
     "hoster" -> loadHoster(m.getString("token"))
     "resolve" -> resolve(m.getString("token"))
+    "relay" -> relay(m.getString("url"), m.optJSONObject("headers")?.let { h -> h.keySet().associateWith { h.getString(it) } } ?: emptyMap())
     "settings" -> settingsScreen(m.getLong("source")).describeAll()
     "set" -> settingsScreen(m.getLong("source")).change(m.getString("key"), fromJson(m.get("value")))
     else -> throw IllegalArgumentException("Unknown request $op")

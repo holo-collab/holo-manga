@@ -10,12 +10,15 @@ kotlin {
     compilerOptions { freeCompilerArgs.addAll("-Xcontext-parameters") }
 }
 
-// The extension API classes are shared with the Android app rather than copied. Only the
+// The extension API classes are shared with the Android app rather than copied, and so
+// is the stream relay. Only the
 // network setup differs on desktop (encrypted DNS, the browser window's identity per site),
 // so the Android NetworkHelper is left out and src/main/kotlin has the desktop one.
 val sharedSources = tasks.register<Sync>("sharedSources") {
     from("../../android/app/src/main/java") {
         include("eu/**", "tachiyomi/**", "mihon/**", "androidx/**")
+        // The phone's stream relay and read-ahead are plain Java and OkHttp: the desktop player uses them too.
+        include("dev/mangareader/app/StreamProxy.kt", "dev/mangareader/app/ReadAhead.kt", "dev/mangareader/app/ByteLru.kt")
         exclude("eu/kanade/tachiyomi/network/NetworkHelper.kt")
     }
     into(layout.buildDirectory.dir("shared-src"))
@@ -44,7 +47,11 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 }
 
-tasks.test { useJUnit() }
+tasks.test {
+    useJUnit()
+    // Extension settings, cookies and caches written by tests stay out of the project.
+    systemProperty("holo.data", layout.buildDirectory.dir("test-data").get().asFile.path)
+}
 
 // The helper and every library it needs, in one folder the desktop app starts it from.
 tasks.register<Copy>("dist") {

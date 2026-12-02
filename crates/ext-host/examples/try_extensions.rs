@@ -86,6 +86,9 @@ fn walk(ext: &Extensions, s: &Source) -> Result<(), String> {
         let v = timed("resolve", || ext.resolve(video["token"].as_str().unwrap_or_default()))?;
         let addr = v["url"].as_str().unwrap_or_default();
         println!("  playable: {}…", &addr[..addr.len().min(80)]);
+        let local = timed("relay", || ext.relay(&v))?;
+        println!("  through the relay: {local}");
+        check_playback(&local);
     } else {
         let pages = timed("pages", || ext.pages(s.id, ch_url))?;
         let out = std::env::current_dir().unwrap().join("ext-data/page0");
@@ -94,4 +97,22 @@ fn walk(ext: &Extensions, s: &Source) -> Result<(), String> {
         println!("  {} pages, first {} bytes", pages.as_array().map_or(0, Vec::len), img["bytes"]);
     }
     Ok(())
+}
+
+/// Has ffmpeg (if installed) decode 10 seconds through the relay, as a player would.
+fn check_playback(url: &str) {
+    let t = Instant::now();
+    let out = std::process::Command::new("ffmpeg").args(["-hide_banner", "-nostdin", "-i", url, "-t", "10", "-f", "null", "-"]).output();
+    let Ok(out) = out else {
+        println!("  (ffmpeg isn't installed: playback not checked)");
+        return;
+    };
+    let log = String::from_utf8_lossy(&out.stderr).replace('\r', "\n");
+    let streams: Vec<&str> = log.lines().filter(|l| l.contains("Stream #")).map(str::trim).collect();
+    let last = log.lines().rev().find(|l| l.contains("frame=")).unwrap_or("").trim();
+    println!("  ffmpeg ({:.1} s, exit {}):", t.elapsed().as_secs_f32(), out.status.code().unwrap_or(-1));
+    for s in streams.iter().take(2) {
+        println!("    {}", &s[..s.len().min(110)]);
+    }
+    println!("    {}", &last[..last.len().min(110)]);
 }
