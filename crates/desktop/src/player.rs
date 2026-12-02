@@ -146,6 +146,18 @@ pub fn rtx_check() -> (bool, bool) {
     mpv_rtx(&run(&mpv, &["--version"]))
 }
 
+/// The options for the app's own RTX player (Linux): the usual mpv ones, without mpv's
+/// frame blending, as the player makes `smooth` frames for each one itself.
+pub fn rtx_player_args(look: &[String], libs: &Path, smooth: u32) -> Vec<String> {
+    let blending = look_args("off", smooth.max(2), Path::new(""));
+    let mut a: Vec<String> = look.iter().filter(|x| !blending.contains(x)).cloned().collect();
+    a.extend(["--rtx-player".to_string(), format!("--rtx-libs={}", libs.display())]);
+    if smooth >= 2 {
+        a.push(format!("--rtx-frames={smooth}"));
+    }
+    a
+}
+
 /// mpv options that hand the video to the NVIDIA driver's RTX upscaler and RTX HDR.
 /// The video goes through Windows' video processor at twice its size; the driver does the
 /// rest. HDR also needs mpv to tell Windows the picture is HDR.
@@ -439,6 +451,17 @@ mod look_tests {
         assert!(has_rtx("NVIDIA GeForce GTX 1650\nNVIDIA RTX A2000\n"));
         assert!(!has_rtx("NVIDIA GeForce GTX 1080 Ti\n"));
         assert!(!has_rtx(""));
+    }
+
+    #[test]
+    fn the_rtx_player_makes_the_smooth_motion_frames_itself() {
+        let look = look_args("rtx", 3, Path::new("/d"));
+        let a = rtx_player_args(&look, Path::new("/data/rtx-video/nvvfx/libs"), 3);
+        assert_eq!(a, ["--rtx-player", "--rtx-libs=/data/rtx-video/nvvfx/libs", "--rtx-frames=3"], "mpv's own blending is left out");
+        assert!(!rtx_player_args(&look_args("rtx", 0, Path::new("/d")), Path::new("/l"), 0).iter().any(|x| x.starts_with("--rtx-frames")));
+        let mut keys = vec!["--input-conf=/x/input.conf".to_string()];
+        keys.extend(look_args("rtx", 2, Path::new("/d")));
+        assert_eq!(rtx_player_args(&keys, Path::new("/l"), 2)[0], "--input-conf=/x/input.conf", "other options stay");
     }
 
     #[test]

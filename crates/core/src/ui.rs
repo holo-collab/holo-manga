@@ -929,6 +929,10 @@ pub struct AppState {
     pub rtx_hdr: bool,
     /// RTX video needs NVIDIA's libraries downloaded first (Linux).
     pub rtx_files_needed: bool,
+    /// The computer can sharpen pages with NVIDIA's RTX Video Super Resolution.
+    pub rtx_pages: bool,
+    /// The video player makes in-between frames with NVIDIA's RTX Video Frame Generation.
+    pub rtx_frames: bool,
     /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
     /// processor; None before the first page.
     pub sharpen_device: Option<String>,
@@ -1073,6 +1077,8 @@ impl AppState {
             rtx_video: false,
             rtx_hdr: false,
             rtx_files_needed: false,
+            rtx_pages: false,
+            rtx_frames: false,
             sharpen_device: None,
         }
     }
@@ -2317,6 +2323,41 @@ impl AppState {
             Some("") => ("None".into(), "No graphics card found, so pages aren't sharpened".into()),
             Some(card) => ("GPU".into(), format!("On the graphics card: {card}")),
         }
+    }
+
+    /// Whether pages are sharpened by NVIDIA RTX.
+    pub fn sharpen_with_rtx(&self) -> bool {
+        self.desktop && self.rtx_pages && self.settings.sharpen_rtx
+    }
+
+    /// The page upscaler's short name.
+    pub fn page_upscaler_name(&self) -> &'static str {
+        if self.sharpen_with_rtx() {
+            "NVIDIA RTX"
+        } else if self.settings.npu_model_realesrgan {
+            "Real-ESRGAN"
+        } else {
+            "XLSR"
+        }
+    }
+
+    /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX where the computer has it.
+    pub fn cycle_page_upscaler(&mut self, db: &MangaDb) {
+        let s = &mut self.settings;
+        match (self.desktop && self.rtx_pages, s.sharpen_rtx, s.npu_model_realesrgan) {
+            (true, true, _) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, false),
+            (true, false, true) => s.sharpen_rtx = true,
+            (_, _, realesrgan) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, !realesrgan),
+        }
+        let _ = db.save_settings(&self.settings);
+        if self.sharpen_with_rtx() && self.rtx_files_needed {
+            self.cmds.push(AppCmd::GetRtxFiles);
+        }
+        self.toast(match self.page_upscaler_name() {
+            "NVIDIA RTX" => "Model: NVIDIA RTX Video Super Resolution",
+            "Real-ESRGAN" => "Model: Real-ESRGAN General x4v3",
+            _ => "Model: XLSR 4x",
+        });
     }
 
     /// The player settings' next upscaler. The desktop has no Snapdragon GSR.
@@ -4834,15 +4875,7 @@ impl AppState {
                         3 => {
                             self.toggle_npu_upscale(db);
                         }
-                        4 => {
-                            self.settings.npu_model_realesrgan = !self.settings.npu_model_realesrgan;
-                            let _ = db.save_settings(&self.settings);
-                            self.toast(if self.settings.npu_model_realesrgan {
-                                "Model: Real-ESRGAN General x4v3"
-                            } else {
-                                "Model: XLSR 4x"
-                            });
-                        }
+                        4 => self.cycle_page_upscaler(db),
                         5 if self.desktop => {
                             let t = self.sharpen_where().1;
                             self.toast(t)

@@ -20,13 +20,13 @@ pub fn libs(data: &Path) -> PathBuf {
 }
 
 pub fn ready(data: &Path) -> bool {
-    dir(data).join("complete").is_file()
+    dir(data).join("complete").is_file() && libs(data).join("libnvVFXVideoFrameGeneration.so").is_file()
 }
 
 /// Whether the player needs this file from the package. The libraries sit in two folders
 /// that find each other by their places, so both are kept as they are laid out.
 pub fn wanted(name: &str) -> bool {
-    (name.starts_with("nvvfx/libs/") || name.starts_with("nvidia_vfx.libs/")) && name.contains(".so") && !name.contains("FrameGeneration")
+    (name.starts_with("nvvfx/libs/") || name.starts_with("nvidia_vfx.libs/")) && name.contains(".so")
 }
 
 /// Saves the package from `from` (`size` bytes if known), checks it is NVIDIA's, and
@@ -102,7 +102,7 @@ mod tests {
         let pkg = package(&[
             ("nvvfx/libs/libnvVFXVideoSuperRes.so", b"sr"),
             ("nvvfx/libs/libnvidia-ngx-vsr.so.1.8.3", b"ngx"),
-            ("nvvfx/libs/libnvVFXVideoFrameGeneration.so", b"big and unused"),
+            ("nvvfx/libs/libnvVFXVideoFrameGeneration.so", b"frames"),
             ("nvvfx/_ext.abi3.so", b"python's"),
             ("nvvfx/__init__.py", b"python"),
             ("nvidia_vfx.libs/libcudart-256e6409.so.12.9.79", b"cudart"),
@@ -112,7 +112,7 @@ mod tests {
         assert_eq!(std::fs::read(to.join("nvvfx/libs/libnvVFXVideoSuperRes.so")).unwrap(), b"sr");
         assert!(to.join("nvvfx/libs/libnvidia-ngx-vsr.so.1.8.3").is_file());
         assert!(to.join("nvidia_vfx.libs/libcudart-256e6409.so.12.9.79").is_file(), "the libraries' own helper, beside them");
-        assert!(!to.join("nvvfx/libs/libnvVFXVideoFrameGeneration.so").exists(), "frame generation isn't used");
+        assert!(to.join("nvvfx/libs/libnvVFXVideoFrameGeneration.so").is_file(), "frame generation, for smooth motion");
         assert!(!to.join("nvvfx/_ext.abi3.so").exists() && !to.join("nvvfx/__init__.py").exists(), "no Python parts");
         assert!(!to.join("package.part").exists(), "the download itself is removed");
         assert!(to.join("complete").is_file());

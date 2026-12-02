@@ -15,6 +15,16 @@ const SCALE: usize = 4;
 static XLSR: &[u8] = include_bytes!("../assets/xlsr.onnx");
 static REAL_ESRGAN: &[u8] = include_bytes!("../assets/real_esrgan_general_x4v3.onnx");
 
+/// Which upscaler sharpens pages.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Model {
+    Xlsr,
+    RealEsrgan,
+    /// NVIDIA's RTX Video Super Resolution, from the libraries in this folder (Linux).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Rtx(std::path::PathBuf),
+}
+
 /// Holds the model in use, opened on first use.
 pub struct Sharpener {
     /// (Real-ESRGAN?, the model)
@@ -23,13 +33,22 @@ pub struct Sharpener {
     allow_software: bool,
     /// Where the last model opened: a card's name, or "" when there's no card to use.
     pub device: Option<String>,
+    /// NVIDIA's upscaler, once opened; or why it couldn't be.
+    #[cfg(target_os = "linux")]
+    rtx: Option<Result<holo_rtx_player::page::PageUpscaler, String>>,
 }
 
 impl Sharpener {
     pub fn new() -> Sharpener {
         #[cfg(test)]
         tests::no_real_card();
-        Sharpener { model: None, allow_software: cfg!(test), device: None }
+        Sharpener {
+            model: None,
+            allow_software: cfg!(test),
+            device: None,
+            #[cfg(target_os = "linux")]
+            rtx: None,
+        }
     }
 
     fn open(&mut self, realesrgan: bool) -> anyhow::Result<&mut holo_infer::Model> {
@@ -53,10 +72,22 @@ impl Sharpener {
 
     /// Enlarges a page four times, as the phone does: pages over 1536 pixels are made that
     /// size first, and pages 2600 pixels or more are left alone.
-    pub fn upscale(&mut self, w: u32, h: u32, rgba: &[u8], realesrgan: bool) -> Option<(u32, u32, Vec<u8>)> {
+    /// NVIDIA RTX enlarges to a 4096-pixel long side instead, and falls back to Real-ESRGAN
+    /// when it can't run.
+    pub fn upscale(&mut self, w: u32, h: u32, rgba: &[u8], model: &Model) -> Option<(u32, u32, Vec<u8>)> {
         if w == 0 || h == 0 || w.max(h) >= 2600 || rgba.len() < (w * h * 4) as usize {
             return None;
         }
+        let realesrgan = match model {
+            Model::Xlsr => false,
+            Model::RealEsrgan => true,
+            Model::Rtx(libs) => {
+                if let Some(page) = self.upscale_rtx(w, h, rgba, libs) {
+                    return Some(page);
+                }
+                true
+            }
+        };
         let small;
         let (w, h, src) = if w.max(h) > 1536 {
             let s = 1536.0 / w.max(h) as f32;
@@ -92,15 +123,44 @@ impl Sharpener {
         None
     }
 
+    #[cfg(target_os = "linux")]
+    fn upscale_rtx(&mut self, w: u32, h: u32, rgba: &[u8], libs: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
+        use holo_rtx_player::page::{PageUpscaler, page_size};
+        let up = self.rtx.get_or_insert_with(|| PageUpscaler::open(libs)).as_mut().ok()?;
+        let (ow, oh) = page_size(w, h);
+        let t = std::time::Instant::now();
+        match up.upscale(w, h, rgba, ow, oh) {
+            Ok(big) => {
+                log::debug!("NVIDIA RTX enlarged a {w}x{h} page in {} ms", t.elapsed().as_millis());
+                self.device = Some("NVIDIA RTX".into());
+                Some((ow, oh, big))
+            }
+            Err(e) => {
+                log::warn!("NVIDIA RTX couldn't enlarge a {w}x{h} page: {e}");
+                up.release();
+                None
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn upscale_rtx(&mut self, _: u32, _: u32, _: &[u8], _: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
+        None
+    }
+
     /// Closes the model to give its memory back.
     pub fn idle(&mut self) {
         self.model = None;
+        #[cfg(target_os = "linux")]
+        if let Some(Ok(up)) = &mut self.rtx {
+            up.release();
+        }
     }
 }
 
 pub enum Job {
-    Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8>, realesrgan: bool },
-    Chapter { chapter_id: i64, dir: String, realesrgan: bool },
+    Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8>, model: Model },
+    Chapter { chapter_id: i64, dir: String, model: Model },
 }
 
 /// Adds a job: a page already waiting isn't added twice, `priority` puts it first, and
@@ -156,13 +216,13 @@ impl Worker {
                         }
                     };
                     match job {
-                        Job::Page { key, index, w, h, rgba, realesrgan } => {
-                            if let Some((w, h, rgba)) = s.upscale(w, h, &rgba, realesrgan) {
+                        Job::Page { key, index, w, h, rgba, model } => {
+                            if let Some((w, h, rgba)) = s.upscale(w, h, &rgba, &model) {
                                 done(Done::Page { key, index, w, h, rgba });
                             }
                         }
-                        Job::Chapter { chapter_id, dir, realesrgan } => {
-                            let r = manga_core::sharpen::sharpen_folder(std::path::Path::new(&dir), &mut |w, h, rgba: &[u8]| s.upscale(w, h, rgba, realesrgan));
+                        Job::Chapter { chapter_id, dir, model } => {
+                            let r = manga_core::sharpen::sharpen_folder(std::path::Path::new(&dir), &mut |w, h, rgba: &[u8]| s.upscale(w, h, rgba, &model));
                             done(Done::Chapter { chapter_id, result: r });
                         }
                     }
@@ -277,15 +337,30 @@ pub(crate) mod tests {
     fn a_page_is_sharpened_on_the_card() {
         let (w, h) = (240u32, 160u32);
         let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
-        for realesrgan in [false, true] {
+        for model in [Model::Xlsr, Model::RealEsrgan] {
             let mut s = Sharpener::new();
-            let Some((bw, bh, big)) = s.upscale(w, h, &rgba, realesrgan) else {
+            let Some((bw, bh, big)) = s.upscale(w, h, &rgba, &model) else {
                 eprintln!("no graphics driver here: skipped");
                 return;
             };
             assert!(s.device.as_deref().is_some_and(|d| !d.is_empty()), "ran on a card");
             assert_eq!((bw, bh, big.len()), (w * 4, h * 4, (w * 4 * h * 4 * 4) as usize));
         }
+    }
+
+    /// When NVIDIA's upscaler can't run (no NVIDIA card, files missing), pages are still
+    /// sharpened, by Real-ESRGAN.
+    #[test]
+    fn pages_fall_back_to_real_esrgan_when_rtx_cant_run() {
+        let (w, h) = (240u32, 160u32);
+        let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
+        let mut s = Sharpener::new();
+        let Some(want) = s.upscale(w, h, &rgba, &Model::RealEsrgan) else {
+            eprintln!("no graphics driver here: skipped");
+            return;
+        };
+        let got = s.upscale(w, h, &rgba, &Model::Rtx("/no/such/folder".into())).expect("sharpened anyway");
+        assert_eq!(got, want);
     }
 
     /// Repeats each pixel four times across and down, as a perfect join would leave it.
@@ -325,7 +400,7 @@ mod queue_tests {
     use super::*;
 
     fn page(key: &str) -> Job {
-        Job::Page { key: key.into(), index: 0, w: 1, h: 1, rgba: vec![0; 4], realesrgan: false }
+        Job::Page { key: key.into(), index: 0, w: 1, h: 1, rgba: vec![0; 4], model: Model::Xlsr }
     }
 
     fn keys(q: &VecDeque<Job>) -> Vec<String> {
@@ -335,7 +410,7 @@ mod queue_tests {
     #[test]
     fn pages_near_the_reader_go_first_once_each_and_old_ones_are_dropped_past_24() {
         let mut q = VecDeque::new();
-        push(&mut q, Job::Chapter { chapter_id: 1, dir: "/d".into(), realesrgan: false }, false);
+        push(&mut q, Job::Chapter { chapter_id: 1, dir: "/d".into(), model: Model::Xlsr }, false);
         push(&mut q, page("a"), false);
         push(&mut q, page("b"), true);
         push(&mut q, page("a"), true);
@@ -361,10 +436,10 @@ mod real_tests {
             return;
         };
         let img = image::imageops::resize(&img.to_rgba8(), 600, 860, image::imageops::FilterType::Triangle);
-        for realesrgan in [false, true] {
+        for (realesrgan, model) in [(false, Model::Xlsr), (true, Model::RealEsrgan)] {
             let mut s = Sharpener::new();
             let t = std::time::Instant::now();
-            let (w, h, big) = s.upscale(600, 860, img.as_raw(), realesrgan).expect("enlarged");
+            let (w, h, big) = s.upscale(600, 860, img.as_raw(), &model).expect("enlarged");
             eprintln!("realesrgan={realesrgan}: {:.1} s", t.elapsed().as_secs_f32());
             assert_eq!((w, h), (2400, 3440));
             let small = image::imageops::resize(&image::RgbaImage::from_raw(w, h, big).unwrap(), 600, 860, image::imageops::FilterType::Triangle);
@@ -384,7 +459,7 @@ mod size_tests {
         let mut s = Sharpener::new();
         for (w, h) in [(1440u32, 2048u32), (600, 860), (200, 150), (1080, 1536), (836, 1200)] {
             let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 251) as u8, (i / 7 % 253) as u8, (i * 3 % 255) as u8, 255]).collect();
-            let got = s.upscale(w, h, &rgba, false);
+            let got = s.upscale(w, h, &rgba, &Model::Xlsr);
             assert!(got.is_some(), "{w}x{h}");
         }
     }

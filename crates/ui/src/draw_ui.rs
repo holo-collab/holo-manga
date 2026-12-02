@@ -3019,12 +3019,14 @@ fn draw_settings_sub(
             ("AI Upscaler (4x)", "Sharpens pages 4x while you read (online & downloaded)".into(), RowKind::Toggle(st.settings.npu_upscale)),
             (
                 "Upscaler model",
-                if st.settings.npu_model_realesrgan {
+                if st.sharpen_with_rtx() {
+                    "NVIDIA RTX Video Super Resolution on the graphics card (fastest)".into()
+                } else if st.settings.npu_model_realesrgan {
                     "Real-ESRGAN General x4v3 (sharper manga ink & text)".into()
                 } else {
                     "XLSR w8a8 (lightweight fast 4x)".into()
                 },
-                RowKind::Value(if st.settings.npu_model_realesrgan { "Real-ESRGAN".into() } else { "XLSR".into() }),
+                RowKind::Value(st.page_upscaler_name().into()),
             ),
             if st.desktop {
                 {
@@ -3084,7 +3086,11 @@ fn draw_settings_sub(
             ),
             (
                 "Smooth motion",
-                "24 frames a second become 48 at 2x, 120 at 5x".into(),
+                if st.rtx_frames && st.settings.player_upscaler == "rtx" {
+                    "NVIDIA RTX makes the frames between: 24 a second become 48 at 2x, 120 at 5x".into()
+                } else {
+                    "24 frames a second become 48 at 2x, 120 at 5x".into()
+                },
                 RowKind::Value(match st.settings.player_smooth {
                     0 => "Off".into(),
                     n => format!("{n}x"),

@@ -416,6 +416,8 @@ pub struct AppSettings {
     pub update_skip_unread: bool,
     pub npu_upscale: bool,
     pub npu_model_realesrgan: bool,
+    /// Desktop: pages are sharpened by NVIDIA's RTX Video Super Resolution instead.
+    pub sharpen_rtx: bool,
     /// Sharpen a chapter's pages once after it downloads, saving them at 2x.
     pub download_sharpen: bool,
     /// The Manga / Anime switch in the main screens.
@@ -506,6 +508,7 @@ impl Default for AppSettings {
             player_rtx_hdr: false,
             npu_upscale: false,
             npu_model_realesrgan: true,
+            sharpen_rtx: false,
             download_sharpen: false,
             translate_language: "English".into(),
             translate_sources: "ja,ko,zh".into(),

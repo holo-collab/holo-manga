@@ -216,3 +216,28 @@ fn choosing_rtx_fetches_nvidias_files_where_they_are_missing() {
     st.rtx_files_needed = false;
     assert_eq!(to_rtx(&mut st), 0, "already there, or Windows: nothing to fetch");
 }
+
+#[test]
+fn the_page_upscaler_offers_rtx_where_the_computer_can_run_it() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let names = |st: &mut AppState| {
+        (0..4)
+            .map(|_| {
+                st.cycle_page_upscaler(&db);
+                st.page_upscaler_name()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut st = library(true, 1280.0);
+    st.settings.npu_model_realesrgan = true;
+    assert_eq!(names(&mut st), ["XLSR", "Real-ESRGAN", "XLSR", "Real-ESRGAN"], "no RTX card: the two models");
+    st.rtx_pages = true;
+    st.rtx_files_needed = true;
+    st.cmds.clear();
+    assert_eq!(names(&mut st), ["NVIDIA RTX", "XLSR", "Real-ESRGAN", "NVIDIA RTX"]);
+    assert!(st.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)), "NVIDIA's files are fetched");
+    assert!(db.load_settings().sharpen_rtx, "saved");
+    let mut phone = library(false, 1080.0);
+    phone.rtx_pages = true;
+    assert!(!names(&mut phone).contains(&"NVIDIA RTX"), "never on the phone");
+}

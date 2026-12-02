@@ -137,6 +137,18 @@ fn date_of(ms: i64) -> (i32, u32, u32, u32, u32) {
 }
 
 /// Where the app keeps its library, extensions and covers.
+/// The page upscaler the settings ask for: NVIDIA RTX once its files are here (until then,
+/// Real-ESRGAN), else the chosen model.
+fn sharpen_model(st: &manga_core::ui::AppState, realesrgan: bool) -> sharpen::Model {
+    #[cfg(target_os = "linux")]
+    if st.sharpen_with_rtx() {
+        let data = data_dir();
+        return if rtx_files::ready(&data) { sharpen::Model::Rtx(rtx_files::libs(&data)) } else { sharpen::Model::RealEsrgan };
+    }
+    let _ = st;
+    if realesrgan { sharpen::Model::RealEsrgan } else { sharpen::Model::Xlsr }
+}
+
 fn data_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("HOLO_DATA") {
         return d.into();
@@ -410,9 +422,9 @@ impl App {
     }
 
     /// Linux with RTX chosen: the app itself plays, as the RTX player, once NVIDIA's files
-    /// are here. Returns the program, its extra options, and where it writes its errors.
+    /// are here. Returns the program, NVIDIA's libraries, and where it writes its errors.
     #[cfg(target_os = "linux")]
-    fn rtx_player(&mut self) -> Option<(PathBuf, Vec<String>, PathBuf)> {
+    fn rtx_player(&mut self) -> Option<(PathBuf, PathBuf, PathBuf)> {
         let st = &self.state;
         if !(st.rtx_video && st.settings.player_upscaler == "rtx") {
             return None;
@@ -433,11 +445,11 @@ impl App {
             return None;
         }
         let exe = std::env::current_exe().ok()?;
-        Some((exe, vec!["--rtx-player".into(), format!("--rtx-libs={}", rtx_files::libs(&data).display())], data.join("rtx-player.log")))
+        Some((exe, rtx_files::libs(&data), data.join("rtx-player.log")))
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn rtx_player(&mut self) -> Option<(PathBuf, Vec<String>, PathBuf)> {
+    fn rtx_player(&mut self) -> Option<(PathBuf, PathBuf, PathBuf)> {
         None
     }
 
@@ -614,8 +626,8 @@ impl App {
                 // Sharpening while reading, pages near the one shown first.
                 if st.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !st.reader_chapter_presharpened() {
                     let near = st.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
-                    let realesrgan = st.settings.npu_model_realesrgan;
-                    self.sharpen.add(sharpen::Job::Page { key, index, w, h, rgba, realesrgan }, near);
+                    let model = sharpen_model(st, st.settings.npu_model_realesrgan);
+                    self.sharpen.add(sharpen::Job::Page { key, index, w, h, rgba, model }, near);
                 }
             }
             Msg::Sharpened(sharpen::Done::Page { key, index, w, h, rgba }) => {
@@ -657,6 +669,8 @@ impl App {
                 #[cfg(target_os = "linux")]
                 {
                     st.rtx_files_needed = video && !rtx_files::ready(&data_dir());
+                    st.rtx_pages = video;
+                    st.rtx_frames = video;
                 }
             }
             Msg::RtxFiles(r) => {
@@ -702,10 +716,11 @@ impl App {
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
             Msg::PlayAt { url, title, resume_ms, hold } => {
                 let mut look = App::look(st);
+                let smooth = st.settings.player_smooth;
                 let mut errors = None;
                 let found = match self.rtx_player() {
-                    Some((program, extra, log)) => {
-                        look.extend(extra);
+                    Some((program, libs, log)) => {
+                        look = player::rtx_player_args(&look, &libs, smooth);
                         errors = Some(log);
                         Some((player::Kind::Mpv, program))
                     }
