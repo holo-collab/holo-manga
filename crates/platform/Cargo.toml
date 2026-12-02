@@ -10,6 +10,12 @@ log = "0.4"
 memmap2 = "0.9"
 ab_glyph = "0.2.32"
 bytemuck = "1"
+wgpu = { version = "30", optional = true, default-features = false, features = ["std", "parking_lot", "vulkan", "dx12", "metal", "wgsl"] }
+pollster = { version = "0.4", optional = true }
+
+[features]
+# Draw with wgpu (Vulkan, DirectX 12, Metal) instead of OpenGL ES: the desktop app.
+wgpu = ["dep:wgpu", "dep:pollster"]
 
 [target.'cfg(target_os = "android")'.dependencies]
 ndk-sys = "0.6"

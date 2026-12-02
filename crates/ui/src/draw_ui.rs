@@ -30,7 +30,7 @@ const SUB: u32 = 0x9A9A9A;
 const DIM: u32 = 0x626262;
 
 pub fn draw_app(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     page_pass: &mut PagePass,
     batch: &mut Batch,
@@ -217,7 +217,7 @@ fn draw_progress_bar(batch: &mut Batch, x: f32, y: f32, w: f32, h: f32, frac: f3
 /// error with a Retry button (at `retry`, when given).
 #[allow(clippy::too_many_arguments)]
 fn draw_page_wait(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     animating: &mut bool,
@@ -327,7 +327,7 @@ enum MenuIcon {
 /// The translate circle on a chapter row: "TL" in a ring, its progress while
 /// translating, green once translated.
 #[allow(clippy::too_many_arguments)]
-fn draw_translate_circle(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, ch: &manga_core::model::ChapterItem, cx: f32, cy: f32, d: f32, text: Option<&str>) {
+fn draw_translate_circle(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, ch: &manga_core::model::ChapterItem, cx: f32, cy: f32, d: f32, text: Option<&str>) {
     if let Some(&(done, total)) = st.translating.get(&ch.id) {
         let lbl = if total > 0 { format!("{done}/{total}") } else { "...".to_string() };
         let pill = Rect::new(cx - 22.0 * d, cy - 13.0 * d, 44.0 * d, 26.0 * d);
@@ -455,7 +455,7 @@ fn draw_holo_checkbox(batch: &mut Batch, x: f32, y: f32, d: f32, checked: bool) 
     }
 }
 
-fn draw_inline_search_header(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let _ = (gl, r);
     let d = st.density;
     let hb = st.header_bottom();
@@ -470,7 +470,7 @@ fn draw_inline_search_header(gl: &glow::Context, r: &mut Renderer, batch: &mut B
     draw_close_icon(batch, st.width - 26.0 * d, cy, d, Rgba::hex(SUB));
 }
 
-fn draw_main_header(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, tab: MainTab) {
+fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, tab: MainTab) {
     if st.search_active {
         draw_inline_search_header(gl, r, batch, st);
         return;
@@ -541,7 +541,7 @@ fn draw_main_header(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st:
 }
 
 /// The MANGA | ANIME pill: the side showing is filled Holo blue.
-fn draw_media_switch(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let d = st.density;
     let p = st.media_switch_rect();
     batch.rect(p, Rgba::hex(HOLO).with_alpha(0.14), p.h * 0.5);
@@ -558,7 +558,7 @@ fn draw_media_switch(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
 }
 
 fn draw_sub_header(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &AppState,
@@ -582,7 +582,7 @@ fn draw_sub_header(
 }
 
 fn draw_sub_header_with_search(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &AppState,
@@ -611,7 +611,7 @@ fn draw_sub_header_with_search(
 }
 
 fn draw_search_header_with_lang(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &AppState,
@@ -730,7 +730,7 @@ fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: R
     }
 }
 
-fn draw_navigation(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     if st.use_nav_rail() {
         draw_nav_rail(gl, r, batch, st, active);
     } else {
@@ -738,7 +738,7 @@ fn draw_navigation(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: 
     }
 }
 
-fn draw_nav_rail(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     let d = st.density;
     let rail_w = st.nav_rail_width();
     batch.rect(Rect::new(0.0, 0.0, rail_w, st.height), Rgba::hex(BAR), 0.0);
@@ -766,7 +766,7 @@ fn draw_nav_rail(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &A
     }
 }
 
-fn draw_bottom_tabs(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+fn draw_bottom_tabs(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     let d = st.density;
     let top = st.bottom_bar_top();
     let h = st.height - top;
@@ -792,7 +792,7 @@ fn draw_bottom_tabs(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st:
 
 #[allow(clippy::too_many_arguments)]
 fn draw_wrapped_text(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     text: &str,
@@ -843,7 +843,7 @@ fn draw_wrapped_text(
 // --- Main 5 Mihon Tabs ---
 
 fn draw_main_content(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -1257,7 +1257,7 @@ fn draw_main_content(
 }
 
 fn draw_library_filter_banner(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &AppState,
@@ -1284,7 +1284,7 @@ fn draw_library_filter_banner(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_filtered_empty_state(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     x0: f32,
@@ -1313,7 +1313,7 @@ fn draw_filtered_empty_state(
 }
 
 fn draw_private_library(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -1412,7 +1412,7 @@ fn draw_private_library(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_more_toggle_row(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     x0: f32,
@@ -1433,7 +1433,7 @@ fn draw_more_toggle_row(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_more_nav_row(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     x0: f32,
@@ -1454,7 +1454,7 @@ fn draw_more_nav_row(
 
 #[allow(clippy::too_many_arguments)]
 fn draw_manga_grid(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -1568,7 +1568,7 @@ fn draw_manga_grid(
 }
 
 fn draw_manga_list(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -1610,7 +1610,7 @@ fn draw_manga_list(
 
 // --- Mihon Filter / Sort / Display Bottom Sheet ---
 
-fn draw_lib_sheet(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let d = st.density;
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.62), 0.0);
 
@@ -1700,7 +1700,7 @@ fn draw_lib_sheet(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &
 
 // --- Migration Confirm Sheet ---
 
-fn draw_migrate_confirm_sheet(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(mc) = st.migrate_confirm.as_ref() else { return };
     let d = st.density;
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.65), 0.0);
@@ -1743,7 +1743,7 @@ fn draw_migrate_confirm_sheet(gl: &glow::Context, r: &mut Renderer, batch: &mut 
 // --- Sub-Screens: SourceBrowse, GlobalSearch, MigrateSource, MigrateSearch, MangaDetail, Categories, Settings ---
 
 fn draw_source_browse(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -1810,7 +1810,7 @@ fn draw_filter_box(batch: &mut Batch, x: f32, cy: f32, d: f32, state: i32) {
 }
 
 /// One filter's line: its name, and its tick box or value.
-fn draw_filter_line(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState, f: &SourceFilter, x: f32, y: f32, h: f32, open: bool) {
+fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, f: &SourceFilter, x: f32, y: f32, h: f32, open: bool) {
     let d = st.density;
     let cy = y + h * 0.5;
     let base = cy + 5.0 * d;
@@ -1870,7 +1870,7 @@ fn draw_open_chevron(batch: &mut Batch, cx: f32, cy: f32, d: f32, open: bool) {
     batch.stroke(cx, cy + 3.0 * d * s, cx + 5.5 * d, cy - 2.5 * d * s, 2.0 * d, col);
 }
 
-fn draw_source_filters(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let bar_top = st.filters_bar_top();
@@ -1961,7 +1961,7 @@ fn draw_source_filters(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
 }
 
 fn draw_migrate_source(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -2019,7 +2019,7 @@ fn draw_migrate_source(
     }
 }
 
-fn draw_bulk_migrate(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     use manga_core::ui::{BulkState, BULK_ROW_H};
     let d = st.density;
     let hb = st.header_bottom();
@@ -2082,7 +2082,7 @@ fn draw_bulk_migrate(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
 }
 
 fn draw_grouped_search(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -2173,7 +2173,7 @@ fn draw_grouped_search(
 }
 
 fn draw_manga_detail(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -2489,7 +2489,7 @@ fn draw_manga_detail(
 
 /// Settings > Browse > Extension repositories: one card per repo with its address,
 /// how many extensions it lists, and Refresh / Remove (Remove needs a second tap).
-fn draw_repos_body(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, view_h: f32) {
+fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, view_h: f32) {
     let d = st.density;
     if st.repos.is_empty() {
         let c = st.repo_card_rect(0);
@@ -2535,7 +2535,7 @@ fn draw_repos_body(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: 
 }
 
 fn draw_extensions_body(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -2674,7 +2674,7 @@ fn draw_extensions_body(
 }
 
 /// Why titles failed in the last library update: a reason, then its titles.
-fn draw_languages(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
@@ -2706,7 +2706,7 @@ fn draw_languages(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &
     }
 }
 
-fn draw_model_picker(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
@@ -2739,7 +2739,7 @@ fn draw_model_picker(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
     }
 }
 
-fn draw_language_picker(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
@@ -2771,7 +2771,7 @@ fn tl_status_colour(status: &str) -> u32 {
     }
 }
 
-fn draw_translations(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
@@ -2804,7 +2804,7 @@ fn draw_translations(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
     }
 }
 
-fn draw_translation_log(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
@@ -2840,7 +2840,7 @@ fn draw_translation_log(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch,
     st.max_scroll = (content_h - view_h).max(0.0);
 }
 
-fn draw_update_errors(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let rows = st.update_error_rows();
@@ -2868,7 +2868,7 @@ fn draw_update_errors(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, s
     }
 }
 
-fn draw_categories(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
@@ -2892,7 +2892,7 @@ fn draw_categories(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: 
     }
 }
 
-fn draw_settings_hub(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();
     let row_h = 68.0 * d;
@@ -2920,7 +2920,7 @@ fn draw_settings_hub(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st
 }
 
 fn draw_settings_sub(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
     st: &mut AppState,
@@ -3084,7 +3084,7 @@ fn draw_settings_sub(
 // --- 120Hz Full-Resolution GPU Manga Reader ---
 
 fn draw_reader_screen(
-    gl: &glow::Context,
+    gl: &manga_platform::Gl,
     r: &mut Renderer,
     page_pass: &mut PagePass,
     batch: &mut Batch,
@@ -3092,12 +3092,7 @@ fn draw_reader_screen(
     screen: (i32, i32),
     screen_u: (u32, u32),
 ) {
-    use glow::HasContext;
-    unsafe {
-        gl.viewport(0, 0, screen.0, screen.1);
-        gl.clear_color(0.0, 0.0, 0.0, 1.0);
-        gl.clear(glow::COLOR_BUFFER_BIT);
-    }
+    manga_platform::gpu::clear(gl, screen);
 
     let d = st.density;
     let w = st.width;
@@ -3384,7 +3379,7 @@ fn draw_reader_screen(
     r.draw_layer(gl, batch, screen, false);
 }
 
-fn draw_toast(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(msg) = st.active_toast() else { return };
     let d = st.density;
     if let Some((bx, btn)) = st.toast_action_rects() {
@@ -3445,7 +3440,7 @@ fn draw_play_icon(batch: &mut Batch, cx: f32, cy: f32, size: f32, col: Rgba) {
 }
 
 /// Player controls drawn over the video.
-fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     use manga_core::player::Hud;
     let d = st.density;
     let (w, h) = (st.width, st.height);
@@ -3592,7 +3587,7 @@ fn draw_player_overlay(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, 
 }
 
 /// The server / quality list on the right.
-fn draw_player_drawer(gl: &glow::Context, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let d = st.density;
     let Some(p) = st.player.as_ref() else { return };
     let dr = st.player_drawer_rect();

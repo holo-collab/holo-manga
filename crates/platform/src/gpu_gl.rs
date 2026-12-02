@@ -1,0 +1,354 @@
+//! The graphics calls the renderer and the page drawing need, on OpenGL ES 3 (the phone).
+//! `gpu_wgpu.rs` has the same functions on wgpu (Vulkan, DirectX 12, Metal) for desktop.
+
+use glow::HasContext;
+use manga_draw::Rect;
+use manga_draw::batch::Instance;
+
+/// What the drawing code is handed to reach the graphics chip.
+pub type Gl = glow::Context;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Format {
+    Rgba8,
+    /// One byte a pixel (letter shapes).
+    R8,
+}
+
+impl Format {
+    fn gl(self) -> (u32, u32) {
+        match self {
+            Format::Rgba8 => (glow::RGBA8, glow::RGBA),
+            Format::R8 => (glow::R8, glow::RED),
+        }
+    }
+}
+
+pub struct Texture(glow::Texture);
+
+/// An empty texture, smoothed when scaled, edges clamped.
+pub fn texture(gl: &Gl, format: Format, (w, h): (u32, u32)) -> Texture {
+    let (internal, fmt) = format.gl();
+    unsafe {
+        let tex = gl.create_texture().expect("atlas texture");
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        for (k, v) in [
+            (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+            (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+        }
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, internal as i32, w as i32, h as i32, 0, fmt,
+            glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None),
+        );
+        Texture(tex)
+    }
+}
+
+/// Copies tightly packed pixels into a rectangle of the texture.
+#[allow(clippy::too_many_arguments)]
+pub fn write(gl: &Gl, t: &Texture, format: Format, x: u32, y: u32, w: u32, h: u32, pixels: &[u8]) {
+    unsafe {
+        gl.bind_texture(glow::TEXTURE_2D, Some(t.0));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_sub_image_2d(
+            glow::TEXTURE_2D, 0, x as i32, y as i32, w as i32, h as i32, format.gl().1,
+            glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(pixels)),
+        );
+    }
+}
+
+/// Makes the texture `new_h` tall, keeping its top `old_h` rows.
+pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h: u32) {
+    unsafe {
+        let old = t.0;
+        let new = texture(gl, format, (w, new_h)).0;
+        // Copy the old pixels across through a framebuffer that reads the old texture.
+        let fbo = gl.create_framebuffer().expect("framebuffer");
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(glow::READ_FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(old), 0);
+        gl.bind_texture(glow::TEXTURE_2D, Some(new));
+        gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, 0, 0, w as i32, old_h as i32);
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+        gl.delete_framebuffer(fbo);
+        gl.delete_texture(old);
+        t.0 = new;
+    }
+}
+
+const VS: &str = r#"#version 300 es
+layout(location = 0) in vec4 a_rect;
+layout(location = 1) in vec4 a_color;
+layout(location = 2) in vec4 a_uv;
+layout(location = 3) in vec4 a_params;
+layout(location = 4) in vec4 a_extra;
+uniform vec2 u_screen;
+out vec2 v_local;
+out vec2 v_uv;
+flat out vec4 v_color;
+flat out vec4 v_params;
+flat out vec4 v_extra;
+flat out vec2 v_size;
+void main() {
+    vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+    vec2 p = a_rect.xy + c * a_rect.zw;
+    v_local = c * a_rect.zw;
+    v_uv = mix(a_uv.xy, a_uv.zw, c);
+    v_color = a_color;
+    v_params = a_params;
+    v_extra = a_extra;
+    v_size = a_rect.zw;
+    gl_Position = vec4(p.x / u_screen.x * 2.0 - 1.0, 1.0 - p.y / u_screen.y * 2.0, 0.0, 1.0);
+}"#;
+
+const FS: &str = r#"#version 300 es
+precision highp float;
+in vec2 v_local;
+in vec2 v_uv;
+flat in vec4 v_color;
+flat in vec4 v_params;
+flat in vec4 v_extra;
+flat in vec2 v_size;
+uniform sampler2D u_icons;
+uniform sampler2D u_glyphs;
+out vec4 o;
+
+// Signed distance to a rounded rectangle centred on 0 (negative inside), in px.
+float sd_round_rect(vec2 p, vec2 half_size, float r) {
+    r = min(r, min(half_size.x, half_size.y));
+    vec2 q = abs(p) - half_size + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+void main() {
+    vec2 half_size = v_size * 0.5;
+    vec2 p = v_local - half_size;
+    float kind = v_params.w;
+    if (kind > 1.5) {                                   // glyph
+        o = v_color * texture(u_glyphs, v_uv).r;
+        return;
+    }
+    if (kind > 0.5) {                                   // image
+        vec4 c = texture(u_icons, v_uv) * v_color.a;
+        if (v_extra.x > 0.0) {
+            c *= clamp(0.5 - sd_round_rect(p, half_size, v_extra.x), 0.0, 1.0);
+        }
+        o = c;
+        return;
+    }
+    float d = sd_round_rect(p, half_size, v_params.x);  // shape
+    float soft = v_params.z;
+    float a = soft > 0.0 ? 1.0 - smoothstep(-soft, 0.0, d) : clamp(0.5 - d, 0.0, 1.0);
+    if (v_params.y > 0.0) {
+        a *= clamp(0.5 + d + v_params.y, 0.0, 1.0);
+    }
+    o = v_color * a;
+}"#;
+
+/// Every shape, icon and letter in one instanced draw.
+pub struct UiPass {
+    program: glow::Program,
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    u_screen: Option<glow::UniformLocation>,
+}
+
+impl UiPass {
+    pub fn new(gl: &Gl) -> UiPass {
+        unsafe {
+            let program = gl.create_program().expect("program");
+            for (kind, src) in [(glow::VERTEX_SHADER, VS), (glow::FRAGMENT_SHADER, FS)] {
+                let sh = gl.create_shader(kind).expect("shader");
+                gl.shader_source(sh, src);
+                gl.compile_shader(sh);
+                if !gl.get_shader_compile_status(sh) {
+                    log::error!("shader: {}", gl.get_shader_info_log(sh));
+                }
+                gl.attach_shader(program, sh);
+            }
+            gl.link_program(program);
+            if !gl.get_program_link_status(program) {
+                log::error!("link: {}", gl.get_program_info_log(program));
+            }
+            gl.use_program(Some(program));
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_icons").as_ref(), 0);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_glyphs").as_ref(), 1);
+
+            let vao = gl.create_vertex_array().expect("vao");
+            let vbo = gl.create_buffer().expect("vbo");
+            gl.bind_vertex_array(Some(vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+            let stride = std::mem::size_of::<Instance>() as i32;
+            for loc in 0..5u32 {
+                gl.enable_vertex_attrib_array(loc);
+                gl.vertex_attrib_pointer_f32(loc, 4, glow::FLOAT, false, stride, (loc * 16) as i32);
+                gl.vertex_attrib_divisor(loc, 1);
+            }
+            UiPass { u_screen: gl.get_uniform_location(program, "u_screen"), program, vao, vbo }
+        }
+    }
+
+    /// `clear: false` draws over what's already there.
+    pub fn draw(&mut self, gl: &Gl, icons: &Texture, glyphs: &Texture, items: &[Instance], screen: (i32, i32), clear: bool) {
+        unsafe {
+            gl.viewport(0, 0, screen.0, screen.1);
+            if clear {
+                gl.clear_color(0.0, 0.0, 0.0, 0.0);
+                gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+            if items.is_empty() {
+                return;
+            }
+            gl.use_program(Some(self.program));
+            gl.uniform_2_f32(self.u_screen.as_ref(), screen.0 as f32, screen.1 as f32);
+            gl.bind_vertex_array(Some(self.vao));
+            gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.vbo));
+            gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytemuck::cast_slice(items), glow::STREAM_DRAW);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(icons.0));
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, Some(glyphs.0));
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, items.len() as i32);
+        }
+    }
+}
+
+/// Fills the whole screen with black.
+pub fn clear(gl: &Gl, screen: (i32, i32)) {
+    unsafe {
+        gl.viewport(0, 0, screen.0, screen.1);
+        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+    }
+}
+
+/// The largest texture side the chip takes (at least 2048).
+pub fn max_texture_size(gl: &Gl) -> u32 {
+    unsafe { gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE).max(2048) as u32 }
+}
+
+/// One stacked piece of a manga page, with smaller copies for drawing it shrunk.
+pub struct PageTile(glow::Texture);
+
+/// Uploads `rows` rows of tightly packed RGBA, `w` wide.
+pub fn page_tile(gl: &Gl, w: u32, rows: u32, rgba: &[u8]) -> PageTile {
+    unsafe {
+        let tex = gl.create_texture().expect("page tex");
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w as i32, rows as i32, 0, glow::RGBA,
+            glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(rgba)),
+        );
+        gl.generate_mipmap(glow::TEXTURE_2D);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        PageTile(tex)
+    }
+}
+
+pub fn delete_tile(gl: &Gl, t: PageTile) {
+    unsafe { gl.delete_texture(t.0) };
+}
+
+const PAGE_VS: &str = r#"#version 300 es
+uniform vec4 u_rect;
+uniform vec2 u_screen;
+out mediump vec2 v_uv;
+void main() {
+    vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+    v_uv = c;
+    vec2 p = u_rect.xy + c * u_rect.zw;
+    gl_Position = vec4(p.x / u_screen.x * 2.0 - 1.0, 1.0 - p.y / u_screen.y * 2.0, 0.0, 1.0);
+}"#;
+
+const PAGE_FS: &str = r#"#version 300 es
+precision mediump float;
+in mediump vec2 v_uv;
+uniform sampler2D u_tex;
+uniform float u_alpha;
+out mediump vec4 o;
+void main() {
+    vec4 c = texture(u_tex, v_uv);
+    float a = c.a * u_alpha;
+    o = vec4(c.rgb * a, a);
+}"#;
+
+/// Draws page pieces into rectangles.
+pub struct PageDraw {
+    program: glow::Program,
+    vao: glow::VertexArray,
+    u_rect: Option<glow::UniformLocation>,
+    u_screen: Option<glow::UniformLocation>,
+    u_tex: Option<glow::UniformLocation>,
+    u_alpha: Option<glow::UniformLocation>,
+}
+
+impl PageDraw {
+    pub fn new(gl: &Gl) -> PageDraw {
+        unsafe {
+            let program = compile_program(gl, PAGE_VS, PAGE_FS);
+            let vao = gl.create_vertex_array().expect("page vao");
+            PageDraw {
+                u_rect: gl.get_uniform_location(program, "u_rect"),
+                u_screen: gl.get_uniform_location(program, "u_screen"),
+                u_tex: gl.get_uniform_location(program, "u_tex"),
+                u_alpha: gl.get_uniform_location(program, "u_alpha"),
+                program,
+                vao,
+            }
+        }
+    }
+
+    pub fn draw(&mut self, gl: &Gl, screen: (u32, u32), tiles: &[(&PageTile, Rect)], alpha: f32) {
+        unsafe {
+            gl.enable(glow::BLEND);
+            gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+            gl.use_program(Some(self.program));
+            gl.bind_vertex_array(Some(self.vao));
+            gl.active_texture(glow::TEXTURE0);
+            gl.uniform_1_i32(self.u_tex.as_ref(), 0);
+            gl.uniform_2_f32(self.u_screen.as_ref(), screen.0 as f32, screen.1 as f32);
+            gl.uniform_1_f32(self.u_alpha.as_ref(), alpha.clamp(0.0, 1.0));
+            for (tile, r) in tiles {
+                gl.bind_texture(glow::TEXTURE_2D, Some(tile.0));
+                gl.uniform_4_f32(self.u_rect.as_ref(), r.x, r.y, r.w, r.h);
+                gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_vertex_array(None);
+            gl.use_program(None);
+        }
+    }
+}
+
+unsafe fn compile_program(gl: &Gl, vs_src: &str, fs_src: &str) -> glow::Program {
+    unsafe {
+        let vs = gl.create_shader(glow::VERTEX_SHADER).expect("vs");
+        gl.shader_source(vs, vs_src);
+        gl.compile_shader(vs);
+        assert!(gl.get_shader_compile_status(vs), "PagePass VS: {}", gl.get_shader_info_log(vs));
+
+        let fs = gl.create_shader(glow::FRAGMENT_SHADER).expect("fs");
+        gl.shader_source(fs, fs_src);
+        gl.compile_shader(fs);
+        assert!(gl.get_shader_compile_status(fs), "PagePass FS: {}", gl.get_shader_info_log(fs));
+
+        let prog = gl.create_program().expect("prog");
+        gl.attach_shader(prog, vs);
+        gl.attach_shader(prog, fs);
+        gl.link_program(prog);
+        assert!(gl.get_program_link_status(prog), "PagePass link: {}", gl.get_program_info_log(prog));
+        gl.delete_shader(vs);
+        gl.delete_shader(fs);
+        prog
+    }
+}
