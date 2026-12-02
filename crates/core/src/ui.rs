@@ -4768,6 +4768,7 @@ impl AppState {
                                 "Model: XLSR 4x"
                             });
                         }
+                        5 if self.desktop => self.toast("Sharpening runs on this computer's processor"),
                         5 => {
                             if self.npu_installing {
                                 self.toast("Downloading Qualcomm QNN NPU runtime...");
@@ -5464,7 +5465,9 @@ impl AppState {
             self.queue_reader_preloads();
         }
         if self.settings.npu_upscale {
-            if self.npu_ready {
+            if self.desktop {
+                self.toast("Sharpening pages while you read");
+            } else if self.npu_ready {
                 self.toast("XLSR 4x AI Upscaler ON (Qualcomm NPU)");
             } else {
                 self.toast("XLSR 4x AI Upscaler ON (CPU XNNPACK; install NPU in Settings)");

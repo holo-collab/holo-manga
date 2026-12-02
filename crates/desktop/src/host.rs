@@ -23,6 +23,8 @@ pub enum Msg {
     Translate(holo_translate::worker::Event),
     /// The translation pack was downloaded: look at it again.
     TranslatePackChanged,
+    /// A sharpened page or chapter.
+    Sharpened(crate::sharpen::Done),
     Sources(Vec<SourceInfo>),
     Feed { source_id: i64, page: i32, items: Vec<MangaItem>, more: bool, err: Option<String> },
     GlobalSearch { source_id: i64, query: String, items: Vec<MangaItem>, err: Option<String> },

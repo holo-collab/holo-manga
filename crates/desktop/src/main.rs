@@ -20,6 +20,7 @@ mod player;
 mod prompt;
 mod script;
 mod settings_panel;
+mod sharpen;
 mod source_list;
 
 use host::{Host, Msg};
@@ -258,6 +259,7 @@ impl Gfx {
 struct App {
     host: Host,
     translator: translator::Translator,
+    sharpen: sharpen::Worker,
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
@@ -351,6 +353,10 @@ impl App {
         let cmds: Vec<AppCmd> = self.state.cmds.drain(..).collect();
         for cmd in cmds {
             let Some(cmd) = self.host.handle(cmd) else { continue };
+            if let AppCmd::SharpenChapter { chapter_id, downloaded_path, realesrgan } = cmd {
+                self.sharpen.add(sharpen::Job::Chapter { chapter_id, dir: downloaded_path, realesrgan }, false);
+                continue;
+            }
             if self.translator.handle(&cmd, &self.state) {
                 self.dirty = true;
                 continue;
@@ -464,7 +470,28 @@ impl App {
                     }
                 }
                 st.on_page_size(&key, index, w, h, db);
+                // Sharpening while reading, pages near the one shown first.
+                if st.settings.npu_upscale && w > 0 && h > 0 && w.max(h) < 2600 && !st.reader_chapter_presharpened() {
+                    let near = st.reader.as_ref().is_some_and(|r| (index - r.current_page as i32).abs() <= 2);
+                    let realesrgan = st.settings.npu_model_realesrgan;
+                    self.sharpen.add(sharpen::Job::Page { key, index, w, h, rgba, realesrgan }, near);
+                }
             }
+            Msg::Sharpened(sharpen::Done::Page { key, index, w, h, rgba }) => {
+                let wanted = st.settings.npu_upscale && st.reader.as_ref().is_some_and(|r| r.requested_pages.contains(&key));
+                if wanted {
+                    if let Some(g) = self.gfx.as_mut() {
+                        g.pages.upload_rgba(&g.gl, key, w, h, &rgba);
+                    }
+                    if let Some(r) = st.reader.as_mut() {
+                        r.page_sizes.insert(index as usize, (w, h));
+                    }
+                }
+            }
+            Msg::Sharpened(sharpen::Done::Chapter { chapter_id, result }) => match result {
+                Ok(pages) => st.on_chapter_sharpened(chapter_id, pages, None),
+                Err(e) => st.on_chapter_sharpened(chapter_id, 0, Some(e)),
+            },
             Msg::PageFailed { key, index, err } => st.on_page_failed(&key, index, err),
             Msg::DownloadProgress { chapter_id, done, total } => st.on_chapter_download_progress(chapter_id, done, total),
             Msg::DownloadDone { chapter_id, dir, err } => st.on_chapter_download_done(chapter_id, dir, err, db),
@@ -957,9 +984,12 @@ fn main() {
         None => VecDeque::new(),
     };
     let translator = translator::Translator::start(&data, &state, window_send.clone());
+    let sharpen_send = window_send.clone();
+    let sharpen = sharpen::Worker::start(data.join("models"), move |d| sharpen_send(Msg::Sharpened(d)));
     let mut app = App {
         host,
         translator,
+        sharpen,
         state,
         db,
         gfx: None,

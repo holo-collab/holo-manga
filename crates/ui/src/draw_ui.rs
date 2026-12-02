@@ -3010,7 +3010,11 @@ fn draw_settings_sub(
         ],
         SettingsSection::Reader => vec![
             ("Default reading mode", st.settings.default_reader_mode.label().into(), RowKind::Value(st.settings.default_reader_mode.label().into())),
-            ("Auto dual-page on unfold", "Show 2 pages side-by-side when unfolded / tablet".into(), RowKind::Toggle(st.settings.auto_dual_page)),
+            if st.desktop {
+                ("Two pages side by side", "In a wide window, like an open book".into(), RowKind::Toggle(st.settings.auto_dual_page))
+            } else {
+                ("Auto dual-page on unfold", "Show 2 pages side-by-side when unfolded / tablet".into(), RowKind::Toggle(st.settings.auto_dual_page))
+            },
             ("Keep screen on", "Prevent sleep while reading".into(), RowKind::Toggle(st.settings.keep_screen_on)),
             ("AI Upscaler (4x)", "Sharpens pages 4x while you read (online & downloaded)".into(), RowKind::Toggle(st.settings.npu_upscale)),
             (
@@ -3022,6 +3026,9 @@ fn draw_settings_sub(
                 },
                 RowKind::Value(if st.settings.npu_model_realesrgan { "Real-ESRGAN".into() } else { "XLSR".into() }),
             ),
+            if st.desktop {
+                ("Where sharpening runs", "On this computer's processor".into(), RowKind::Value("CPU".into()))
+            } else {
             (
                 "Qualcomm AI chip (optional)",
                 st.npu_status_text.clone(),
@@ -3032,7 +3039,8 @@ fn draw_settings_sub(
                 } else {
                     "INSTALL"
                 }),
-            ),
+            )
+            },
             (
                 "Detect webtoons automatically",
                 "Manhwa and long-strip comics open in webtoon mode, unless you picked a mode for them".into(),
