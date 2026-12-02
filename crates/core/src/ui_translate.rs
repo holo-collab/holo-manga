@@ -67,7 +67,7 @@ impl AppState {
         let pack = if self.translate_pack_busy {
             ("Downloading...".to_string(), RowEnd::Value("...".into()))
         } else if self.translate_pack.is_empty() {
-            ("Not downloaded. Needed to read the pages on this phone".to_string(), RowEnd::Action("Download"))
+            (format!("Not downloaded. Needed to read the pages on this {}", self.device_word()), RowEnd::Action("Download"))
         } else {
             let names: Vec<&str> = self.translate_pack.iter().map(|x| script_name(*x)).collect();
             (format!("Reads {}. Tap to add ticked languages, tap twice to delete", names.join(", ")), RowEnd::Value("Ready".into()))
@@ -89,7 +89,7 @@ impl AppState {
                 if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { "Only for OpenAI-compatible services".into() },
                 RowEnd::Action(""),
             ),
-            ("Key".into(), "Kept on this phone, sent only to the service".into(), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
+            ("Key".into(), format!("Kept on this {}, sent only to the service", self.device_word()), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
             ("Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
             (
                 "Reasoning".into(),
@@ -104,7 +104,7 @@ impl AppState {
             ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
             (
                 "Send text pictures".into(),
-                "Fewer misreadings, but costs more and pictures of the text leave the phone".into(),
+                format!("Fewer misreadings, but costs more and pictures of the text leave the {}", self.device_word()),
                 RowEnd::Toggle(s.translate_pictures),
             ),
             ("Show translated pages".into(), "Read the translation when a chapter has one".into(), RowEnd::Toggle(s.show_translated)),

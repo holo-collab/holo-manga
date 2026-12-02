@@ -15,7 +15,16 @@ pub struct Onnx {
 pub fn open(path: &Path) -> Result<Box<dyn Model>> {
     #[cfg(windows)]
     runtime::ready()?;
-    Ok(Box::new(Onnx { session: Session::builder()?.commit_from_file(path)? }))
+    // No memory kept between runs: the pages differ in size, so ONNX Runtime's saved
+    // plans and pooled memory mostly hold on to space without saving time.
+    let opt = |e: ort::Error<ort::session::builder::SessionBuilder>| anyhow::anyhow!("{e}");
+    let session = Session::builder()?
+        .with_memory_pattern(false)
+        .map_err(opt)?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+        .map_err(opt)?
+        .commit_from_file(path)?;
+    Ok(Box::new(Onnx { session }))
 }
 
 /// Windows opens ONNX Runtime from a folder the program names, on first use.

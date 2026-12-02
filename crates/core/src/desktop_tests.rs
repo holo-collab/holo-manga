@@ -144,3 +144,9 @@ fn keys_do_nothing_outside_the_reader() {
     let mut st = library(true, 1280.0);
     assert!(!st.reader_key(ReaderKey::Right, 0, &db));
 }
+
+#[test]
+fn the_desktop_calls_itself_a_computer() {
+    assert_eq!(library(true, 1280.0).device_word(), "computer");
+    assert_eq!(library(false, 1280.0).device_word(), "phone");
+}

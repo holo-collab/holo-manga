@@ -2262,6 +2262,11 @@ impl AppState {
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
     /// windows wide enough to spare it; narrower ones get the phone's icon rail.
+    /// What to call the device in the app's words.
+    pub fn device_word(&self) -> &'static str {
+        if self.desktop { "computer" } else { "phone" }
+    }
+
     pub fn wide_sidebar(&self) -> bool {
         self.desktop && self.use_nav_rail() && self.width / self.density.max(0.01) >= 900.0
     }
