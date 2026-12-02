@@ -71,6 +71,8 @@ class MainActivity : Activity() {
             System.loadLibrary("mangareader")
         }
         private const val GLOBAL_SEARCH_LIMIT_S = 20L
+        private const val EPISODE_STEP_S = 10L
+        private const val NO_ANSWER = "The site did not answer. Try again."
         private const val REQ_PICK_FOLDER = 301
         private const val REQ_RESTORE_BACKUP = 302
         private const val REQ_CREATE_BACKUP = 303
@@ -658,16 +660,54 @@ class MainActivity : Activity() {
 
     // ---- Anime player ----
 
+    /**
+     * Opening an episode never waits forever: each step runs on its own thread
+     * (so a stuck one cannot hold up a retry) and gives up after [EPISODE_STEP_S]
+     * seconds with a message, after writing down where it was stuck.
+     */
+    private val episodePool = Executors.newCachedThreadPool()
+
+    private fun <T> withDeadline(what: String, timedOut: T, block: () -> T): T {
+        val job = episodePool.submit(java.util.concurrent.Callable { block() })
+        return try {
+            job.get(EPISODE_STEP_S, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: java.util.concurrent.TimeoutException) {
+            android.util.Log.w("HoloMangaExt", "$what got no answer in ${EPISODE_STEP_S}s; stuck here:")
+            logStuckThreads()
+            job.cancel(true)
+            timedOut
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw e.cause ?: e
+        }
+    }
+
+    /** Logs the threads that are inside network or extension code. */
+    private fun logStuckThreads() {
+        for ((t, stack) in Thread.getAllStackTraces()) {
+            val ours = stack.any {
+                it.className.startsWith("okhttp3") || it.className.startsWith("eu.kanade") ||
+                    it.className.contains("animeextension") || it.className.startsWith("dev.mangareader")
+            }
+            if (!ours || t == Thread.currentThread()) continue
+            val frames = stack.take(18).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+            android.util.Log.w("HoloMangaExt", "  ${t.name} [${t.state}]: $frames")
+        }
+    }
+
     fun onFetchVideos(sourceId: Long, episodeUrl: String) {
-        updatePool.execute {
-            val (json, err) = extHost.fetchVideos(sourceId, episodeUrl)
+        episodePool.execute {
+            val (json, err) = withDeadline("Loading the episode's servers", Pair("[]", NO_ANSWER)) {
+                extHost.fetchVideos(sourceId, episodeUrl)
+            }
             nativeVideosLoaded(json, err)
         }
     }
 
     fun onResolveVideo(token: String) {
-        updatePool.execute {
-            val (json, err) = extHost.resolveVideo(token)
+        episodePool.execute {
+            val (json, err) = withDeadline("Getting the video address", Pair("{}", NO_ANSWER)) {
+                extHost.resolveVideo(token)
+            }
             nativeVideoResolved(json, err)
         }
     }
@@ -724,8 +764,8 @@ class MainActivity : Activity() {
     }
 
     fun onLoadHoster(token: String) {
-        updatePool.execute {
-            val (json, err) = extHost.loadHoster(token)
+        episodePool.execute {
+            val (json, err) = withDeadline("Loading a server", Pair("[]", NO_ANSWER)) { extHost.loadHoster(token) }
             nativeHosterLoaded(token, json, err)
         }
     }
