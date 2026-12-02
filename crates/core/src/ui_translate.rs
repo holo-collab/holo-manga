@@ -95,7 +95,7 @@ impl AppState {
             ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
             (
                 "Send text pictures".into(),
-                "The service reads each text box from a picture of it. Fewer misreadings, costs more, and pictures of the text leave the phone".into(),
+                "Fewer misreadings, but costs more and pictures of the text leave the phone".into(),
                 RowEnd::Toggle(s.translate_pictures),
             ),
             ("Show translated pages".into(), "Read the translation when a chapter has one".into(), RowEnd::Toggle(s.show_translated)),
