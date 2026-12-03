@@ -28,11 +28,13 @@ object Host {
      */
     @JvmField val agentFor = SiteAgents(java.io.File(android.content.Context.dataDir(), "agents.json"))
 
-    private val out: PrintStream = System.out
+    private val out: PrintStream = utf8Lines(java.io.FileOutputStream(java.io.FileDescriptor.out))
     private val nextCall = AtomicLong(1)
     private val waiting = ConcurrentHashMap<Long, (JSONObject) -> Unit>()
 
     init {
+        // Log lines too, so names in any language reach the app's log intact.
+        System.setErr(utf8Lines(java.io.FileOutputStream(java.io.FileDescriptor.err)))
         System.setOut(System.err)
         // Android sets this to its own HTTP client's identity; some extensions send it (The Library of Ohara).
         if (System.getProperty("http.agent") == null) {
@@ -103,3 +105,10 @@ object Host {
         }
     }
 }
+
+/**
+ * Lines of text in UTF-8, the app's encoding. Java's default for these streams follows the
+ * computer, and on Windows that turns Japanese, Korean and Chinese into "?".
+ */
+fun utf8Lines(stream: java.io.OutputStream): PrintStream =
+    PrintStream(java.io.BufferedOutputStream(stream), true, Charsets.UTF_8)
