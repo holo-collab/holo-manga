@@ -3898,6 +3898,11 @@ impl AppState {
         }
         if self.screen == Screen::Reader {
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
+            // A scrolled strip moves the page shown without saving; keep the place now.
+            if self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+                self.save_reader_progress(now, db);
+            }
             self.reader = None;
             if let Some(m) = self.detail_manga.as_ref() {
                 self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();

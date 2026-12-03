@@ -1178,3 +1178,18 @@ fn a_click_elsewhere_between_the_two_cancels_the_clear() {
     st.clear_history_asked(&db);
     assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "the downloads click changed the question; history wasn't asked twice in a row");
 }
+
+#[test]
+fn leaving_a_strip_saves_the_page_it_was_scrolled_to() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let r = st.reader.as_mut().unwrap();
+    r.mode = ReaderMode::Webtoon;
+    // Scrolling the strip only moves the page shown; nothing was saved on the way.
+    r.current_page = 1;
+    let (manga, chapter) = (r.manga.id, r.chapters[0].id);
+    st.handle_back(&db);
+    let saved = db.list_chapters(manga).unwrap().into_iter().find(|c| c.id == chapter).unwrap();
+    assert_eq!(saved.last_page_read, 1, "the place is kept");
+    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "and it shows in History");
+}
