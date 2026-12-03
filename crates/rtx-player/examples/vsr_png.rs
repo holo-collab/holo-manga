@@ -20,5 +20,6 @@ fn main() -> Result<(), String> {
     }
     eprintln!("then {:.1} ms a page, to and from the card included", t.elapsed().as_secs_f64() * 1e3 / 5.0);
     image::RgbaImage::from_raw(ow, oh, px).unwrap().save(&a[3]).map_err(|e| e.to_string())?;
-    Ok(())
+    // NVIDIA's libraries can hang while shutting down on Windows: leave straight away.
+    std::process::exit(0)
 }

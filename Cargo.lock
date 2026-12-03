@@ -2360,6 +2360,7 @@ dependencies = [
  "ab_glyph",
  "bytemuck",
  "glow 0.18.0",
+ "image",
  "khronos-egl",
  "libc",
  "log",

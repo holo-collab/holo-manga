@@ -39,5 +39,6 @@ fn main() -> Result<(), String> {
     let mut px = vec![0u8; bytes];
     cuda.download(&mut px, out)?;
     image::RgbaImage::from_raw(w, h, px).unwrap().save(&a[4]).map_err(|e| e.to_string())?;
-    Ok(())
+    // NVIDIA's libraries can hang while shutting down on Windows: leave straight away.
+    std::process::exit(0)
 }

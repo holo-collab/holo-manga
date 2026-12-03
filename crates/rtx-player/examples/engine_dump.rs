@@ -1,5 +1,6 @@
 //! Plays a video off screen with the app's engine and reports, for checking without the app:
 //! `engine_dump <file> [--rtx-libs=<dir>] [--rtx-frames=N] [--size=WxH] [--seconds=S] [--dump=<frame.ppm>] [--mpv=<mpv option>]...`
+//! `--dump` saves the last frame shown (a picture file shows one).
 #[cfg(target_os = "linux")]
 fn main() {
     use holo_rtx_player::engine::{Engine, GlHost, Note, Options};
@@ -33,19 +34,14 @@ fn main() {
     );
     let start = Instant::now();
     let (mut frames, mut last) = (0u64, None);
+    let mut newest: Option<(u32, u32, Vec<u8>)> = None;
     while start.elapsed() < Duration::from_secs(seconds) {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(Note::Frame) => {
                 if let Some(f) = engine.take_frame() {
                     frames += 1;
-                    if frames == 120 && let Some(p) = get("dump") {
-                        let mut out = format!("P6\n{} {}\n255\n", f.w, f.h).into_bytes();
-                        for px in f.rgba.chunks(4) {
-                            out.extend_from_slice(&px[..3]);
-                        }
-                        std::fs::write(p, out).unwrap();
-                    }
                     last = Some((f.w, f.h));
+                    newest = Some((f.w, f.h, f.rgba.clone()));
                     engine.give_back(f.rgba);
                 }
             }
@@ -57,6 +53,13 @@ fn main() {
             Ok(n) => eprintln!("{n:?}"),
             Err(_) => {}
         }
+    }
+    if let (Some(p), Some((w, h, rgba))) = (get("dump"), newest) {
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for px in rgba.chunks(4) {
+            out.extend_from_slice(&px[..3]);
+        }
+        std::fs::write(p, out).unwrap();
     }
     let secs = start.elapsed().as_secs_f64();
     eprintln!("frames {frames} in {secs:.1} s ({:.1} a second), size {last:?}", frames as f64 / secs);
