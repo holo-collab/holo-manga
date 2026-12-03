@@ -34,11 +34,40 @@ pub struct PagePass {
     pages: HashMap<String, PageTex>,
     tick: u64,
     tile_rows: u32,
+    #[cfg(feature = "wgpu")]
+    video: VideoUp,
+}
+
+/// The video's own upscaler (the Mac's player can't run FSR or NIS itself): which one,
+/// its pipelines once used, and what it last made, so each frame is enlarged once.
+#[cfg(feature = "wgpu")]
+#[derive(Default)]
+struct VideoUp {
+    how: Option<gpu::Upscaler>,
+    up: Option<gpu::VideoUpscale>,
+    /// Counts the frames shown.
+    frame: u64,
+    /// The frame, size and upscaler of the picture `up` holds.
+    made: Option<(u64, (u32, u32), gpu::Upscaler)>,
 }
 
 impl PagePass {
     pub fn new(gl: &Gl) -> Self {
-        Self { pass: gpu::PageDraw::new(gl), pages: HashMap::new(), tick: 0, tile_rows: TILE_ROWS.min(gpu::max_texture_size(gl)) }
+        Self {
+            pass: gpu::PageDraw::new(gl),
+            pages: HashMap::new(),
+            tick: 0,
+            tile_rows: TILE_ROWS.min(gpu::max_texture_size(gl)),
+            #[cfg(feature = "wgpu")]
+            video: VideoUp::default(),
+        }
+    }
+
+    /// Enlarges video frames with `how` from now on (None: plain smoothing).
+    #[cfg(feature = "wgpu")]
+    pub fn set_video_upscaler(&mut self, how: Option<gpu::Upscaler>) {
+        self.video.how = how;
+        self.video.made = None;
     }
 
     pub fn has(&self, key: &str) -> bool {
@@ -101,6 +130,10 @@ impl PagePass {
             }
         }
         gpu::write_frame(gl, &self.pages[key].tiles[0].0, w, h, rgba);
+        #[cfg(feature = "wgpu")]
+        {
+            self.video.frame += 1;
+        }
     }
 
     /// Lets go of one picture.
@@ -131,6 +164,29 @@ impl PagePass {
             return false;
         };
         entry.last_used = self.tick;
+        #[cfg(feature = "wgpu")]
+        if let Some(how) = self.video.how
+            && let [(frame, _, _)] = entry.tiles.as_slice()
+            && frame.is_frame()
+        {
+            // Enlarged only when drawn bigger than it is, and once per frame and size.
+            let to = (dst.w.round() as u32, dst.h.round() as u32);
+            if to.0 > entry.w || to.1 > entry.h {
+                let v = &mut self.video;
+                let up = v.up.get_or_insert_with(|| gpu::VideoUpscale::new(gl));
+                let want = (v.frame, to, how);
+                let tile = if v.made == Some(want) { up.last() } else { None };
+                let tile = match tile {
+                    Some(t) => t,
+                    None => {
+                        v.made = Some(want);
+                        up.run(gl, frame, (entry.w, entry.h), to, how)
+                    }
+                };
+                self.pass.draw(gl, screen, &[(tile, dst)], alpha);
+                return true;
+            }
+        }
         let page_h = entry.h.max(1) as f32;
         let sh = screen.1 as f32;
         // Each piece in its own slice of the page's rectangle; skip ones off screen.

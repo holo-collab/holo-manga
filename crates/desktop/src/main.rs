@@ -679,13 +679,20 @@ impl App {
         let s = &self.state.settings;
         let frames = if rtx.is_some() && s.player_smooth >= 2 { s.player_smooth } else { 0 };
         let dir = data_dir().join("shaders");
-        if s.player_upscaler != "off" && !s.player_upscaler.is_empty() && let Err(e) = player::write_shaders(&dir) {
+        let mac = cfg!(target_os = "macos");
+        let app_up = player::app_upscaler(&s.player_upscaler, mac);
+        let mpv_up = player::mpv_upscaler(&s.player_upscaler, mac);
+        if mpv_up != "off" && !mpv_up.is_empty() && let Err(e) = player::write_shaders(&dir) {
             log::warn!("couldn't write the player's shaders: {e}");
         }
-        let look = player::look_args(&s.player_upscaler, s.player_smooth, &dir, frames > 0, refresh, s.player_subs_on);
+        let look = player::look_args(mpv_up, s.player_smooth, &dir, frames > 0, refresh, s.player_subs_on);
         let (set, lists) = holo_rtx_player::engine::mpv_options(&look);
         let send = self.send.clone();
-        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host };
+        let app_scales = app_up.is_some();
+        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales };
+        if let Some(g) = self.gfx.as_mut() {
+            g.pages.set_video_upscaler(app_up);
+        }
         let engine = Engine::start(opts, move |n| send(Msg::Video(n)));
         self.video = Some((engine, hold));
         self.video_subs = 0;

@@ -24,6 +24,7 @@ fn main() {
             frames: get("rtx-frames").and_then(|s| s.parse().ok()).unwrap_or(0),
             mpv_lib: None,
             size: (w, h),
+            app_scales: false,
             host: GlHost {},
         },
         move |n| {

@@ -488,7 +488,8 @@ def shader_entries(t):
                          ("NVScaler.glsl", "NVIDIA Image Scaling", "https://github.com/NVIDIAGameWorks/NVIDIAImageScaling")]:
         text = header(f)
         out.append(entry(name, "", "MIT", url, [text], [t.add(f"{name} — notice in {f}", text)],
-                         "Video upscaler shader run by the player."))
+                         "Video upscaler shader run by the player. On a Mac the app runs its own version of it "
+                         "on the graphics chip (written from this file, with NIS's filter tables copied in)."))
     return out
 
 

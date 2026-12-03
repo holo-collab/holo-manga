@@ -33,6 +33,9 @@ pub struct Options {
     pub mpv_lib: Option<PathBuf>,
     /// The size of the picture wanted, in pixels: the app's video area.
     pub size: (u32, u32),
+    /// The app enlarges the frames itself (the Mac's FSR and NIS): mpv hands them over at
+    /// the video's own size.
+    pub app_scales: bool,
     pub host: GlHost,
 }
 
@@ -516,9 +519,12 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
     if let Some(f) = std::env::var_os("HOLO_MPV_LOG") {
         let _ = mpv.set_option("log-file", &f.to_string_lossy());
     }
+    let mut extra_lists = vec![];
     if let Some(extra) = std::env::var_os("HOLO_MPV_OPTS") {
         let args: Vec<String> = extra.to_string_lossy().split_whitespace().map(String::from).collect();
-        for (k, v) in mpv_options(&args).0 {
+        let (set, lists) = mpv_options(&args);
+        extra_lists = lists;
+        for (k, v) in set {
             if let Err(e) = mpv.set_option(&k, &v) {
                 note(Note::Said(e));
             }
@@ -536,7 +542,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         }
     }
     mpv.initialize()?;
-    for (k, how, v) in &opts.lists {
+    for (k, how, v) in opts.lists.iter().chain(&extra_lists) {
         if let Err(e) = mpv.command(&["change-list", k, how, v]) {
             note(Note::Said(e));
         }
@@ -699,12 +705,7 @@ impl Player<'_> {
         let (vw, vh) = self.video;
         let (aw, ah) = self.opts.size;
         let cuda = self.rtx.as_ref().map(|r| &r.cuda);
-        // mpv draws at the video's size for RTX, else at the area's size.
-        let want = match (&self.rtx, vw > 0) {
-            (Some(_), true) => Some((vw, vh)),
-            (Some(_), false) => None,
-            (None, _) => Some((aw, ah)),
-        };
+        let want = draw_size(self.rtx.is_some(), self.opts.app_scales, (vw, vh), (aw, ah));
         if self.target.as_ref().map(|t| (t.w, t.h)) != want {
             if let Some(t) = self.target.take() {
                 drop_target(&self.gl, cuda, t);
@@ -906,6 +907,16 @@ impl Player<'_> {
 
 /// How often to hand pictures over when mpv paces the video to the screen (smooth motion,
 /// `video-sync=display-...`): the screen's rate from `display-fps-override`, else 60.
+/// The size mpv draws at: the video's own when RTX or the app enlarges it afterwards
+/// (none until the video's size is known), else the area's, with the video fitted in.
+fn draw_size(rtx: bool, app_scales: bool, video: (u32, u32), area: (u32, u32)) -> Option<(u32, u32)> {
+    if rtx || app_scales {
+        (video.0 > 0 && video.1 > 0).then_some(video)
+    } else {
+        Some(area)
+    }
+}
+
 pub fn screen_pace(set: &[(String, String)]) -> Option<Duration> {
     let get = |k: &str| set.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     if !get("video-sync").is_some_and(|v| v.starts_with("display-")) {
@@ -924,6 +935,18 @@ fn wait_until(t: Instant) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mpv_draws_at_the_video_size_when_the_app_enlarges_it() {
+        use super::draw_size;
+        // Plain: the area's size, mpv fits the video into it.
+        assert_eq!(draw_size(false, false, (854, 480), (2560, 1440)), Some((2560, 1440)));
+        // The app's own upscaler or RTX: the video's size, once it's known.
+        assert_eq!(draw_size(false, true, (854, 480), (2560, 1440)), Some((854, 480)));
+        assert_eq!(draw_size(true, false, (854, 480), (2560, 1440)), Some((854, 480)));
+        assert_eq!(draw_size(false, true, (0, 0), (2560, 1440)), None);
+        assert_eq!(draw_size(true, false, (0, 0), (2560, 1440)), None);
+    }
+
     use super::*;
 
     fn s(v: &[&str]) -> Vec<String> {

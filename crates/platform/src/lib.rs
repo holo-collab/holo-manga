@@ -9,6 +9,8 @@ pub mod gpu;
 #[path = "gpu_wgpu.rs"]
 pub mod gpu;
 pub use gpu::Gl;
+#[cfg(feature = "wgpu")]
+mod nis_coef;
 #[cfg(target_os = "android")]
 pub mod gl_surface;
 pub mod holo;

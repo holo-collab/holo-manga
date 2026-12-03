@@ -49,6 +49,22 @@ pub fn look_args(upscaler: &str, smooth: u32, shaders: &Path, rtx_frames: bool, 
     a
 }
 
+/// The upscaler the app runs itself on the graphics chip: FSR and NIS on a Mac, where
+/// mpv draws with Apple's OpenGL, which can't run them (no compute shaders).
+pub fn app_upscaler(upscaler: &str, mac: bool) -> Option<manga_platform::gpu::Upscaler> {
+    use manga_platform::gpu::Upscaler;
+    match upscaler {
+        "fsr" | "gsr" if mac => Some(Upscaler::Fsr),
+        "nis" if mac => Some(Upscaler::Nis),
+        _ => None,
+    }
+}
+
+/// The upscaler left for mpv to run: "off" when the app runs it itself.
+pub fn mpv_upscaler(upscaler: &str, mac: bool) -> &str {
+    if app_upscaler(upscaler, mac).is_some() { "off" } else { upscaler }
+}
+
 /// Whether `nvidia-smi --query-gpu=name` lists an RTX card.
 pub fn has_rtx(names: &str) -> bool {
     names.lines().any(|l| l.split_whitespace().any(|w| w == "RTX"))
@@ -92,6 +108,22 @@ mod tests {
         assert_eq!(look("nis", 0), ["--glsl-shaders-append=/d/NVScaler.glsl"]);
         assert_eq!(look("off", 3), ["--video-sync=display-resample", "--interpolation=yes", "--tscale=oversample"]);
         assert_eq!(look_args("off", 3, dir, false, Some(144.0), true)[3], "--display-fps-override=144", "the screen's pace, as mpv can't see it");
+    }
+
+    #[test]
+    fn on_a_mac_the_app_runs_fsr_and_nis_itself() {
+        use manga_platform::gpu::Upscaler;
+        assert_eq!(app_upscaler("fsr", true), Some(Upscaler::Fsr));
+        assert_eq!(app_upscaler("gsr", true), Some(Upscaler::Fsr), "GSR's stand-in, as in mpv");
+        assert_eq!(app_upscaler("nis", true), Some(Upscaler::Nis));
+        assert_eq!(app_upscaler("anime4k", true), None, "mpv runs Anime4K on a Mac too");
+        assert_eq!(app_upscaler("off", true), None);
+        assert_eq!(app_upscaler("fsr", false), None, "elsewhere mpv runs them");
+        // mpv is then given no shader for them.
+        let dir = Path::new("/d");
+        assert!(look_args(mpv_upscaler("nis", true), 0, dir, false, None, true).is_empty());
+        assert_eq!(mpv_upscaler("anime4k", true), "anime4k");
+        assert_eq!(mpv_upscaler("nis", false), "nis");
     }
 
     #[test]

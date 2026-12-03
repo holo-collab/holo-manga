@@ -8,6 +8,10 @@ use manga_draw::batch::Instance;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "upscale.rs"]
+mod upscale;
+pub use upscale::{Upscaler, VideoUpscale};
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
     Rgba8,
@@ -664,16 +668,20 @@ pub fn frame_tile(gl: &Gl, w: u32, h: u32) -> PageTile {
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    PageTile { bind: frame_bind(gl, &tex), tex: Some(tex) }
+}
+
+/// What drawing a whole picture with plain smoothing needs.
+fn frame_bind(gl: &Gl, tex: &wgpu::Texture) -> wgpu::BindGroup {
     let view = tex.create_view(&Default::default());
-    let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+    gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &gl.page_layout,
         entries: &[
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
         ],
-    });
-    PageTile { bind, tex: Some(tex) }
+    })
 }
 
 /// Replaces a frame tile's picture with tightly packed RGBA of its size.
@@ -688,6 +696,13 @@ pub fn write_frame(gl: &Gl, t: &PageTile, w: u32, h: u32, rgba: &[u8]) {
     // Send it now: frames can come faster than the window draws (or while it is hidden and
     // draws nothing), and unsent writes would pile up.
     gl.queue.submit([]);
+}
+
+impl PageTile {
+    /// Whether this is a video frame's picture (written whole, again and again).
+    pub fn is_frame(&self) -> bool {
+        self.tex.is_some()
+    }
 }
 
 /// Letting go of the tile frees it once the chip has finished drawing it.
