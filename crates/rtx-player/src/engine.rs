@@ -214,8 +214,9 @@ type VideoDisplay = glutin::api::egl::display::Display;
 type VideoDisplay = glutin::api::wgl::display::Display;
 #[cfg(target_os = "linux")]
 type GlContext = glutin::api::egl::context::PossiblyCurrentContext;
+/// Windows: the context with the hidden window's surface it is current on (dropped after it).
 #[cfg(windows)]
-type GlContext = glutin::api::wgl::context::PossiblyCurrentContext;
+type GlContext = (glutin::api::wgl::context::PossiblyCurrentContext, glutin::api::wgl::surface::Surface<glutin::surface::WindowSurface>);
 
 /// An OpenGL context current on this thread, drawing nowhere but into its own textures.
 /// Linux: on the NVIDIA card when `nvidia`, else the first real (not software) chip.
@@ -243,6 +244,7 @@ fn open_gl(host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext
     use glutin::config::ConfigTemplateBuilder;
     use glutin::context::ContextAttributesBuilder;
     use glutin::prelude::*;
+    use glutin::surface::{SurfaceAttributesBuilder, WindowSurface};
     use raw_window_handle::{RawDisplayHandle, WindowsDisplayHandle};
     let display = Box::new(
         unsafe { VideoDisplay::new(RawDisplayHandle::Windows(WindowsDisplayHandle::new()), Some(host.window)) }.map_err(|e| format!("no OpenGL: {e}"))?,
@@ -250,8 +252,13 @@ fn open_gl(host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext
     let template = ConfigTemplateBuilder::new().compatible_with_native_window(host.window).build();
     let config = unsafe { display.find_configs(template) }.map_err(|e| e.to_string())?.next().ok_or("no OpenGL setup")?;
     let ctx = unsafe { display.create_context(&config, &ContextAttributesBuilder::new().build(Some(host.window))) }.map_err(|e| format!("no OpenGL: {e}"))?;
-    let ctx = ctx.make_current_surfaceless().map_err(|e| format!("OpenGL won't start: {e}"))?;
-    Ok((display, ctx))
+    // NVIDIA's Windows driver won't make a context current without a window's surface,
+    // so the hidden window lends one. Nothing is drawn to it; mpv draws into textures.
+    let one = std::num::NonZeroU32::MIN;
+    let attrs = SurfaceAttributesBuilder::<WindowSurface>::new().build(host.window, one, one);
+    let surface = unsafe { display.create_window_surface(&config, &attrs) }.map_err(|e| format!("no OpenGL surface: {e}"))?;
+    let ctx = ctx.make_current(&surface).map_err(|e| format!("OpenGL won't start: {e}"))?;
+    Ok((display, (ctx, surface)))
 }
 
 unsafe extern "C" fn get_proc(ctx: *mut c_void, name: *const c_char) -> *mut c_void {
