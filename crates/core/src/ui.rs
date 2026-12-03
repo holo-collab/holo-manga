@@ -437,6 +437,15 @@ pub enum AppCmd {
         /// Anime side: the words say episodes, not chapters.
         anime: bool,
     },
+    /// Run the automatic library check every `hours` (0 = cancel it), only on Wi-Fi
+    /// and only while charging if asked. The phone hands the timing to Android.
+    ScheduleAutoUpdate {
+        hours: u32,
+        wifi_only: bool,
+        charging: bool,
+    },
+    /// The automatic check is over on both sides (or had nothing to do).
+    AutoUpdateFinished,
     /// The library update finished: replace the progress notification with a summary.
     LibraryUpdateDone {
         new_chapters: usize,
@@ -911,6 +920,8 @@ pub struct AppState {
     pub clock_ms: u64,
     /// Library manga the last update left out because of the skip settings.
     pub lib_sync_skipped: usize,
+    /// An automatic check is running; `true` inside means the anime side is still to come.
+    pub auto_update: Option<bool>,
     /// The repo whose Remove button was tapped once, and until when a second tap removes it.
     pub repo_remove_armed: Option<(i64, u64)>,
     /// When the library list was last rebuilt during an update.
@@ -1155,6 +1166,7 @@ impl AppState {
             cover_failures: HashMap::new(),
             clock_ms: 0,
             lib_sync_skipped: 0,
+            auto_update: None,
             repo_remove_armed: None,
             lib_reload_ms: 0,
             tz_offset_ms: 0,
@@ -2257,11 +2269,17 @@ impl AppState {
         if self.lib_sync.is_some() {
             return 0;
         }
+        let anime = self.kind() == 1;
+        self.queue_sync_of(self.visible_library(), anime)
+    }
+
+    /// Starts checking `items` for new chapters, minus what the skip settings leave out.
+    pub(crate) fn queue_sync_of(&mut self, items: Vec<MangaItem>, anime: bool) -> usize {
         let installed: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let mut by_source: HashMap<i64, Vec<String>> = HashMap::new();
         let s = &self.settings;
         let mut skipped = 0usize;
-        for m in self.visible_library() {
+        for m in items {
             if !installed.contains(&m.source_id) {
                 continue;
             }
@@ -2296,7 +2314,6 @@ impl AppState {
             }
         }
         if count > 0 {
-            let anime = self.kind() == 1;
             self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
             self.update_errors.clear();
             self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
@@ -2366,6 +2383,7 @@ impl AppState {
                 titles: done.updated_titles,
                 anime: done.anime,
             });
+            self.continue_auto_update(db);
         } else {
             self.cmds.push(AppCmd::LibraryUpdateProgress {
                 done: sync.done,
@@ -5323,6 +5341,17 @@ impl AppState {
                             self.settings.update_skip_unread = !self.settings.update_skip_unread;
                             let _ = db.save_settings(&self.settings);
                         }
+                        7 => self.cycle_auto_update(db),
+                        8 if !self.desktop => {
+                            self.settings.auto_update_wifi_only = !self.settings.auto_update_wifi_only;
+                            let _ = db.save_settings(&self.settings);
+                            self.announce_auto_update();
+                        }
+                        9 if !self.desktop => {
+                            self.settings.auto_update_charging = !self.settings.auto_update_charging;
+                            let _ = db.save_settings(&self.settings);
+                            self.announce_auto_update();
+                        }
                         _ => {}
                     },
                     SettingsSection::Reader => match idx {
@@ -6728,6 +6757,9 @@ mod anime_tests;
 mod player_tests;
 #[path = "ui_player.rs"]
 mod ui_player;
+#[path = "ui_auto_update.rs"]
+mod ui_auto_update;
+pub use ui_auto_update::{auto_update_label, AUTO_UPDATE_HOURS};
 #[path = "ui_player_panel.rs"]
 mod ui_player_panel;
 pub use ui_player_panel::{speed_label, PanelAct};
@@ -6856,3 +6888,6 @@ mod ext_tab_tests;
 #[cfg(test)]
 #[path = "ui_scale_tests.rs"]
 mod ui_scale_tests;
+#[cfg(test)]
+#[path = "auto_update_tests.rs"]
+mod auto_update_tests;

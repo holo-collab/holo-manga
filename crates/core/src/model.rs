@@ -424,6 +424,14 @@ pub struct AppSettings {
     pub update_skip_not_started: bool,
     /// Library update: leave out manga that still have unread chapters.
     pub update_skip_unread: bool,
+    /// Check the whole library on its own every this many hours; 0 = never.
+    pub auto_update_hours: u32,
+    /// Phone: the automatic check waits for Wi-Fi.
+    pub auto_update_wifi_only: bool,
+    /// Phone: the automatic check waits until the phone is charging.
+    pub auto_update_charging: bool,
+    /// When the last automatic check started, in seconds since 1970.
+    pub last_auto_update: i64,
     pub npu_upscale: bool,
     pub npu_model_realesrgan: bool,
     /// Desktop: pages are sharpened by NVIDIA's RTX Video Super Resolution instead.
@@ -521,6 +529,10 @@ impl Default for AppSettings {
             update_skip_completed: false,
             update_skip_not_started: false,
             update_skip_unread: false,
+            auto_update_hours: 0,
+            auto_update_wifi_only: true,
+            auto_update_charging: false,
+            last_auto_update: 0,
             media_kind: MediaKind::Manga,
             player_quality: String::new(),
             player_skip_s: 10,

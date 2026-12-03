@@ -1690,6 +1690,10 @@ impl ApplicationHandler<Msg> for App {
             self.state.step_scroll();
             self.dirty = true;
         }
+        // The automatic library check, when its interval has passed.
+        let checking = self.state.lib_sync.is_some();
+        self.state.tick_auto_update((now / 1000) as i64, &self.db);
+        self.dirty |= checking != self.state.lib_sync.is_some();
         let player_ticking = self.state.player_wants_tick();
         if player_ticking {
             let shown = self.state.player_osd_visible();
@@ -1725,7 +1729,14 @@ impl ApplicationHandler<Msg> for App {
             g.window.request_redraw();
         }
         let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
-        el.set_control_flow(if waiting_on_time { ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16)) } else { ControlFlow::Wait });
+        el.set_control_flow(if waiting_on_time {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
+        } else if self.state.settings.auto_update_hours > 0 {
+            // Idle, but the automatic check needs the clock looked at now and then.
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(60))
+        } else {
+            ControlFlow::Wait
+        });
     }
 }
 

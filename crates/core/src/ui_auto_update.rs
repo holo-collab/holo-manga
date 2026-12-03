@@ -1,0 +1,113 @@
+//! Checking the whole library for new chapters and episodes on a schedule. The phone
+//! hands the timing to Android, so a check can run with the app closed; the desktop
+//! app keeps its own clock while it is open.
+use super::{AppCmd, AppState};
+use crate::db::MangaDb;
+
+/// The intervals offered, in hours; 0 is off.
+pub const AUTO_UPDATE_HOURS: [u32; 6] = [0, 12, 24, 48, 72, 168];
+
+pub fn auto_update_label(hours: u32) -> &'static str {
+    match hours {
+        0 => "Off",
+        12 => "Every 12 hours",
+        24 => "Daily",
+        48 => "Every 2 days",
+        72 => "Every 3 days",
+        168 => "Weekly",
+        _ => "Custom",
+    }
+}
+
+impl AppState {
+    /// The interval has passed since the last automatic check (`now_s` in seconds).
+    pub fn auto_update_due(&self, now_s: i64) -> bool {
+        let h = self.settings.auto_update_hours;
+        h > 0 && now_s - self.settings.last_auto_update >= h as i64 * 3600
+    }
+
+    /// Checks the whole manga library, then the whole anime library, whichever side is
+    /// showing and whatever the library search says. Returns how many titles the first
+    /// step queued; `AutoUpdateFinished` follows once nothing is left.
+    pub fn start_auto_update(&mut self, now_s: i64, db: &MangaDb) -> usize {
+        if self.lib_sync.is_some() || self.auto_update.is_some() {
+            self.cmds.push(AppCmd::AutoUpdateFinished);
+            return 0;
+        }
+        self.settings.last_auto_update = now_s;
+        let _ = db.save_settings(&self.settings);
+        let manga = db.list_library(None, "", 0).unwrap_or_default();
+        let n = self.queue_sync_of(manga, false);
+        if n > 0 {
+            self.auto_update = Some(true);
+            return n;
+        }
+        self.auto_update = Some(false);
+        self.start_auto_anime(db)
+    }
+
+    fn start_auto_anime(&mut self, db: &MangaDb) -> usize {
+        let anime = db.list_library(None, "", 1).unwrap_or_default();
+        let n = self.queue_sync_of(anime, true);
+        if n == 0 {
+            self.auto_update = None;
+            self.cmds.push(AppCmd::AutoUpdateFinished);
+        }
+        n
+    }
+
+    /// A library check just ended: go on to the anime side, or say the run is over.
+    pub(crate) fn continue_auto_update(&mut self, db: &MangaDb) {
+        match self.auto_update {
+            Some(true) => {
+                self.auto_update = Some(false);
+                self.start_auto_anime(db);
+            }
+            Some(false) => {
+                self.auto_update = None;
+                self.cmds.push(AppCmd::AutoUpdateFinished);
+            }
+            None => {}
+        }
+    }
+
+    /// The desktop app's clock, called now and then while it is open.
+    pub fn tick_auto_update(&mut self, now_s: i64, db: &MangaDb) {
+        if self.desktop && self.lib_sync.is_none() && self.auto_update_due(now_s) {
+            self.start_auto_update(now_s, db);
+        }
+    }
+
+    /// Tells the phone the current schedule (at start, and after each change).
+    pub fn announce_auto_update(&mut self) {
+        let s = &self.settings;
+        self.cmds.push(AppCmd::ScheduleAutoUpdate {
+            hours: s.auto_update_hours,
+            wifi_only: s.auto_update_wifi_only,
+            charging: s.auto_update_charging,
+        });
+    }
+
+    /// The next interval in the list, saved and passed on.
+    pub(crate) fn cycle_auto_update(&mut self, db: &MangaDb) {
+        let cur = AUTO_UPDATE_HOURS.iter().position(|&h| h == self.settings.auto_update_hours).unwrap_or(0);
+        self.settings.auto_update_hours = AUTO_UPDATE_HOURS[(cur + 1) % AUTO_UPDATE_HOURS.len()];
+        let _ = db.save_settings(&self.settings);
+        self.announce_auto_update();
+    }
+}
+
+impl AppCmd {
+    /// Still has a job to do when the engine runs an automatic update with the app
+    /// closed: there is no window to answer anything else.
+    pub fn needed_in_background(&self) -> bool {
+        matches!(
+            self,
+            AppCmd::FetchChapters { .. }
+                | AppCmd::LibraryUpdateProgress { .. }
+                | AppCmd::LibraryUpdateDone { .. }
+                | AppCmd::AutoUpdateFinished
+                | AppCmd::ScheduleAutoUpdate { .. }
+        )
+    }
+}

@@ -16,7 +16,7 @@ import android.os.SystemClock
  * The library update notification: a progress bar while the library is being
  * checked ("Checking 12 of 80"), then a summary ("5 new chapters").
  */
-class LibraryUpdateNotifier(private val activity: Activity) {
+class LibraryUpdateNotifier(private val activity: Context) {
     private val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private var lastPost = 0L
     private var asked = false
@@ -41,7 +41,9 @@ class LibraryUpdateNotifier(private val activity: Activity) {
     private fun ensurePermission() {
         if (Build.VERSION.SDK_INT < 33 || asked) return
         asked = true
-        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+        if (activity is Activity &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
             activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
     }
@@ -94,7 +96,7 @@ class LibraryUpdateNotifier(private val activity: Activity) {
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .build()
-        post(ID_DONE, n)
+        post(doneId(anime), n)
     }
 
     private fun post(id: Int, n: Notification) {
@@ -127,6 +129,10 @@ class LibraryUpdateNotifier(private val activity: Activity) {
         private const val CH_DONE = "library_update_done"
         private const val ID_PROGRESS = 4101
         private const val ID_DONE = 4102
+        private const val ID_DONE_ANIME = 4103
+
+        /** Manga and anime summaries each keep their own notification. */
+        fun doneId(anime: Boolean) = if (anime) ID_DONE_ANIME else ID_DONE
         const val REQ_NOTIFY = 4103
     }
 }

@@ -68,6 +68,9 @@ import javax.crypto.spec.GCMParameterSpec
 class MainActivity : Activity() {
     companion object {
         const val PIP_ACTION = "dev.mangareader.app.PIP_ACTION"
+
+        /** The window is up, so its engine and extensions can take an automatic update. */
+        @Volatile var live = false
         init {
             System.loadLibrary("mangareader")
         }
@@ -125,6 +128,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        live = true
         libraryNotifier = LibraryUpdateNotifier(this)
         translateNotifier = TranslateNotifier(this)
         extHost = ExtensionHost(applicationContext)
@@ -477,6 +481,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        live = false
         nativeSurfaceDestroyed()
         ioPool.shutdownNow()
         pagePool.shutdownNow()
@@ -641,6 +646,12 @@ class MainActivity : Activity() {
     fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
         main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles, anime) }
     }
+
+    fun onScheduleAutoUpdate(hours: Int, wifiOnly: Boolean, charging: Boolean) {
+        ioPool.execute { AutoUpdate.schedule(applicationContext, hours, wifiOnly, charging) }
+    }
+
+    fun onAutoUpdateFinished() = AutoUpdate.finished()
 
     fun onFetchRepoIndex(repoUrl: String) {
         ioPool.execute {

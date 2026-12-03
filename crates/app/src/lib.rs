@@ -52,7 +52,12 @@ enum Msg {
         density: f32,
         text_scale: f32,
         activity: Global<JObject<'static>>,
+        /// Started by Android's job scheduler with the app closed: `activity` is then a
+        /// stand-in that only answers the library update.
+        background: bool,
     },
+    /// Check the whole library now (Android's schedule came due).
+    AutoUpdateNow,
     SurfaceReady(usize),
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
@@ -243,6 +248,8 @@ fn av1_bridge() -> &'static Av1Bridge {
 }
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
+/// The engine runs without the app's window, for an automatic update.
+static HEADLESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static JVM: OnceLock<JavaVM> = OnceLock::new();
 
 fn send(msg: Msg) {
@@ -443,7 +450,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 
         for msg in msgs {
             match msg {
-                Msg::Init { data_dir, density, text_scale, activity: act } => {
+                Msg::Init { data_dir, density, text_scale, activity: act, background } => {
+                    HEADLESS.store(background, std::sync::atomic::Ordering::Relaxed);
                     state.base_density = density.max(1.0);
                     state.set_system_text_scale(text_scale);
                     activity = Some(act);
@@ -451,14 +459,24 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
                     // Pre-fetch configured repo indexes in background if Library exists so missing extensions highlight immediately
-                    if !state.library.is_empty() {
+                    if !background && !state.library.is_empty() {
                         for repo in state.repos.clone() {
                             state.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
                         }
                     }
                     db = Some(opened);
-                    translate::start(&data_dir, &state);
+                    if !background {
+                        translate::start(&data_dir, &state);
+                        // Android forgets nothing between starts, but a reinstall drops the job.
+                        state.announce_auto_update();
+                    }
                     dirty = true;
+                }
+                Msg::AutoUpdateNow => {
+                    if let Some(d) = db.as_ref() {
+                        state.start_auto_update(now_ms() / 1000, d);
+                        dirty = true;
+                    }
                 }
                 Msg::SurfaceReady(win_ptr) => {
                     let ptr = win_ptr as *mut ANativeWindow;
@@ -1140,6 +1158,9 @@ fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>)
         if handle_local_cmd(&cmd, state) {
             continue;
         }
+        if HEADLESS.load(std::sync::atomic::Ordering::Relaxed) && !cmd.needed_in_background() {
+            continue;
+        }
         if let Some(act) = activity {
             dispatch_jni_cmd(act, cmd);
         }
@@ -1642,6 +1663,17 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Int(done as i32), JValue::Int(total as i32), JValue::Object(&jt), JValue::Bool(anime)],
                 )?;
             }
+            AppCmd::ScheduleAutoUpdate { hours, wifi_only, charging } => {
+                env.call_method(
+                    obj,
+                    jni_str!("onScheduleAutoUpdate"),
+                    jni_sig!("(IZZ)V"),
+                    &[JValue::Int(hours as i32), JValue::Bool(wifi_only), JValue::Bool(charging)],
+                )?;
+            }
+            AppCmd::AutoUpdateFinished => {
+                env.call_method(obj, jni_str!("onAutoUpdateFinished"), jni_sig!("()V"), &[])?;
+            }
             AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime } => {
                 let jt = env.new_string(titles.join("\n"))?;
                 env.call_method(
@@ -1784,9 +1816,64 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInit(
         if ENGINE.get().is_none() {
             spawn_worker();
         }
-        send(Msg::Init { data_dir: dir, density, text_scale, activity: global });
+        send(Msg::Init { data_dir: dir, density, text_scale, activity: global, background: false });
         Ok(())
     });
+}
+
+// --- Automatic library update with the app closed (Android's job scheduler) ---
+
+/// Starts the engine without a window; `host` answers the chapter requests.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStartBackground(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    host: JObject<'_>,
+    data_dir: JString<'_>,
+) {
+    android_logger::init_once(
+        android_logger::Config::default()
+            .with_max_level(log::LevelFilter::Info)
+            .with_tag("HoloManga"),
+    );
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let vm = env.get_java_vm()?;
+        let _ = JVM.set(vm);
+        let global = env.new_global_ref(&host)?;
+        let dir = PathBuf::from(jstr(env, &data_dir));
+        if ENGINE.get().is_none() {
+            spawn_worker();
+        }
+        send(Msg::Init { data_dir: dir, density: 1.0, text_scale: 1.0, activity: global, background: true });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeSourcesLoaded(
+    env: EnvUnowned<'_>,
+    cls: JClass<'_>,
+    json: JString<'_>,
+) {
+    Java_dev_mangareader_app_MainActivity_nativeSourcesLoaded(env, cls, json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeChaptersLoaded(
+    env: EnvUnowned<'_>,
+    cls: JClass<'_>,
+    source_id: jlong,
+    manga_url: JString<'_>,
+    chapters_json: JString<'_>,
+    error: JString<'_>,
+) {
+    Java_dev_mangareader_app_MainActivity_nativeChaptersLoaded(env, cls, source_id, manga_url, chapters_json, error)
+}
+
+/// Android's schedule came due: check the whole library (the engine must be running).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_AutoUpdate_nativeAutoUpdateNow(_env: EnvUnowned<'_>, _this: JObject<'_>) {
+    send(Msg::AutoUpdateNow);
 }
 
 #[unsafe(no_mangle)]

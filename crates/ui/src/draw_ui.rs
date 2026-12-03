@@ -3545,7 +3545,8 @@ fn draw_settings_sub(
             }
             rows
         }
-        SettingsSection::Library => vec![
+        SettingsSection::Library => {
+            let mut rows = vec![
             ("Categories", format!("{} custom categories", st.categories.len()), RowKind::Action("")),
             ("Default sort", st.settings.library_sort.label().into(), RowKind::Value(st.settings.library_sort.label().into())),
             ("Sort direction", "Which way the library is sorted".into(), RowKind::Value(if st.settings.library_sort_asc { "Ascending" } else { "Descending" }.into())),
@@ -3553,7 +3554,25 @@ fn draw_settings_sub(
             ("Update: skip completed manga", "Leave out manga marked Completed when checking for new chapters".into(), RowKind::Toggle(st.settings.update_skip_completed)),
             ("Update: skip manga not started", "Leave out manga you haven't read a chapter of yet".into(), RowKind::Toggle(st.settings.update_skip_not_started)),
             ("Update: skip manga with unread", "Leave out manga that still have unread chapters".into(), RowKind::Toggle(st.settings.update_skip_unread)),
-        ],
+            (
+                "Check for updates automatically",
+                if st.settings.auto_update_hours == 0 {
+                    "Checks manga and anime on its own".into()
+                } else if st.desktop {
+                    "While the app is open".into()
+                } else {
+                    "Runs even with the app closed".into()
+                },
+                RowKind::Value(manga_core::ui::auto_update_label(st.settings.auto_update_hours).into()),
+            ),
+            ("Automatic updates: Wi-Fi only", "Never uses mobile data".into(), RowKind::Toggle(st.settings.auto_update_wifi_only)),
+            ("Automatic updates: only when charging", "Waits until the phone is plugged in".into(), RowKind::Toggle(st.settings.auto_update_charging)),
+            ];
+            if st.desktop {
+                rows.truncate(8);
+            }
+            rows
+        }
         SettingsSection::Reader => vec![
             ("Default reading mode", st.settings.default_reader_mode.label().into(), RowKind::Value(st.settings.default_reader_mode.label().into())),
             if st.desktop {

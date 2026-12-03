@@ -20,4 +20,10 @@ class UpdateWordingTest {
         assertEquals("Checking for new chapters (0 of 2)", LibraryUpdateNotifier.progressTitle(0, 2, false))
         assertEquals("1 manga couldn't be checked · see why in Updates", LibraryUpdateNotifier.failedLine(1, false))
     }
+
+    @Test
+    fun mangaAndAnimeSummariesSitSideBySide() {
+        // An automatic check does both sides; the anime summary must not replace the manga one.
+        org.junit.Assert.assertNotEquals(LibraryUpdateNotifier.doneId(false), LibraryUpdateNotifier.doneId(true))
+    }
 }
