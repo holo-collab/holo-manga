@@ -59,6 +59,7 @@ homepage = "https://github.com/adiirfan/manga-reader-rs"
 assets = [
   { source = "$work/root/usr/bin/holo-manga", dest = "/usr/bin/holo-manga", mode = "755" },
   { source = "$work/root/usr/share/applications/holo-manga.desktop", dest = "/usr/share/applications/holo-manga.desktop", mode = "644" },
+  { source = "$work/root/usr/share/metainfo/io.github.adiirfan.HoloManga.metainfo.xml", dest = "/usr/share/metainfo/io.github.adiirfan.HoloManga.metainfo.xml", mode = "644" },
 EOF
 for s in 64 128 256 512; do
   echo "  { source = \"$work/root/usr/share/icons/hicolor/${s}x${s}/apps/holo-manga.png\", dest = \"/usr/share/icons/hicolor/${s}x${s}/apps/holo-manga.png\", mode = \"644\" },"

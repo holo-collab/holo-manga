@@ -76,7 +76,39 @@ pub fn package_files(root: &Path) -> Result<(), String> {
     std::fs::create_dir_all(entry.parent().unwrap()).map_err(|e| e.to_string())?;
     let text = "[Desktop Entry]\nType=Application\nName=Holo Manga\nComment=Read manga and watch anime from Mihon and Aniyomi extensions\n\
                 Exec=holo-manga\nIcon=holo-manga\nTerminal=false\nCategories=Graphics;Viewer;\nStartupWMClass=holo-manga\n";
-    std::fs::write(&entry, text).map_err(|e| e.to_string())
+    std::fs::write(&entry, text).map_err(|e| e.to_string())?;
+    // What software centres show for the package: name, summary, description and icon.
+    let info = share.join("metainfo/io.github.adiirfan.HoloManga.metainfo.xml");
+    std::fs::create_dir_all(info.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::write(&info, metainfo()).map_err(|e| e.to_string())
+}
+
+fn metainfo() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.adiirfan.HoloManga</id>
+  <name>Holo Manga</name>
+  <summary>Read manga and watch anime from Mihon and Aniyomi extensions</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <developer id="io.github.adiirfan">
+    <name>adiirfan</name>
+  </developer>
+  <description>
+    <p>Holo Manga keeps your manga and anime library, reads chapters, plays episodes inside the
+    app, and can translate downloaded chapters. Sources come from Mihon and Aniyomi extensions.</p>
+  </description>
+  <launchable type="desktop-id">holo-manga.desktop</launchable>
+  <icon type="stock">holo-manga</icon>
+  <url type="homepage">https://github.com/adiirfan/manga-reader-rs</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="{}"/>
+  </releases>
+</component>
+"#,
+        env!("CARGO_PKG_VERSION")
+    )
 }
 
 #[cfg(test)]
@@ -142,6 +174,12 @@ mod tests {
             let png = root.join(format!("usr/share/icons/hicolor/{size}x{size}/apps/holo-manga.png"));
             assert_eq!(image::image_dimensions(&png).unwrap(), (size, size));
         }
+        // Software centres (GNOME Software, Discover) show the name, summary and icon from this.
+        let info = std::fs::read_to_string(root.join("usr/share/metainfo/io.github.adiirfan.HoloManga.metainfo.xml")).unwrap();
+        assert!(info.contains("<name>Holo Manga</name>"), "{info}");
+        assert!(info.contains("<launchable type=\"desktop-id\">holo-manga.desktop</launchable>"), "{info}");
+        assert!(info.contains("<icon type=\"stock\">holo-manga</icon>"), "{info}");
+        assert!(info.contains(&format!("<release version=\"{}\"", env!("CARGO_PKG_VERSION"))), "{info}");
         let _ = std::fs::remove_dir_all(&root);
     }
 
