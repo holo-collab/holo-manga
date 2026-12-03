@@ -631,6 +631,40 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
 }
 
+/// The Library's Continue reading cards: cover, title, where it carries on, and how far into
+/// that chapter. Drawn over the covers that scroll up beneath it.
+fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, bottom: f32) {
+    let d = st.density;
+    batch.rect(Rect::new(st.content_left(), top, st.content_width(), bottom - top), Rgba::hex(bg(st)), 0.0);
+    batch.rect(Rect::new(st.content_left() + 16.0 * d, bottom - d, st.content_width() - 32.0 * d, d), Rgba::hex(DIV), 0.0);
+    let cards = st.continue_cards();
+    let items = st.continue_items.clone();
+    for (card, item) in cards.into_iter().zip(items.iter()) {
+        let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.side_frame(), card.y, card.w, card.h));
+        batch.rect(card, Rgba::hex(CARD), 6.0 * d);
+        if hovered {
+            batch.outline(card, Rgba::hex(HOLO).with_alpha(0.6), 6.0 * d, 1.0 * d);
+        }
+        let cov = Rect::new(card.x + 6.0 * d, card.y + 6.0 * d, 46.0 * d, card.h - 12.0 * d);
+        batch.rect(cov, Rgba::hex(0x222222), 3.0 * d);
+        let key = item.manga.cover_key();
+        if let Some(uv) = r.icon_uv(&key) {
+            batch.image(cov, uv, 3.0 * d, 1.0);
+        } else {
+            st.request_cover_if_needed(item.manga.source_id, &key, &item.manga.thumbnail_url);
+        }
+        let tx = cov.x + cov.w + 12.0 * d;
+        let tw = (card.x + card.w - tx - 12.0 * d).max(40.0);
+        r.text(gl, batch, &item.title, tx, card.y + 26.0 * d, 14.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, &item.label, tx, card.y + 46.0 * d, 12.5 * d, tw, Rgba::hex(HOLO), Weight::Bold);
+        let bar = Rect::new(tx, card.y + card.h - 18.0 * d, tw, 4.0 * d);
+        batch.rect(bar, Rgba::hex(0xFFFFFF).with_alpha(0.12), 2.0 * d);
+        if item.progress > 0.0 {
+            batch.rect(Rect::new(bar.x, bar.y, (bar.w * item.progress).max(4.0 * d), bar.h), Rgba::hex(HOLO), 2.0 * d);
+        }
+    }
+}
+
 /// The title page's pop-up list (Download, More, or Filter & sort), hanging from its button.
 fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(b) = st.title_menu_rect() else { return };
@@ -1039,6 +1073,12 @@ fn draw_main_content(
                 content_top += 32.0 * d;
                 content_h = (content_h - 32.0 * d).max(1.0);
             }
+            let continue_top = content_top;
+            if st.shows_continue_row() {
+                let grid_top = st.library_grid_top();
+                content_h = (content_h - (grid_top - content_top)).max(1.0);
+                content_top = grid_top;
+            }
 
             if st.library.is_empty() {
                 st.max_scroll = 0.0;
@@ -1072,6 +1112,10 @@ fn draw_main_content(
             } else {
                 let comfortable = st.settings.library_display == LibraryDisplay::ComfortableGrid;
                 draw_manga_grid(gl, r, batch, st, &items, content_top, content_h, false, comfortable);
+            }
+
+            if st.shows_continue_row() {
+                draw_continue_row(gl, r, batch, st, continue_top, content_top);
             }
 
             if show_banner {

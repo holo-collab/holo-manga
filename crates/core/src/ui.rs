@@ -991,6 +991,8 @@ pub struct AppState {
     pub reader_sheet_open: bool,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
     pub title_menu: Option<TitleMenu>,
+    /// The Library's Continue reading row (wide windows only).
+    pub continue_items: Vec<ContinueItem>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1163,6 +1165,7 @@ impl AppState {
             shift_down: false,
             reader_sheet_open: false,
             title_menu: None,
+            continue_items: Vec::new(),
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -3210,10 +3213,11 @@ impl AppState {
     }
 
     /// Reloads the library; with DEDUP on, badges count each chapter once.
-    fn reload_library(&mut self, db: &MangaDb) {
+    pub(crate) fn reload_library(&mut self, db: &MangaDb) {
         let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();
         self.apply_dedup_counts(&mut lib, db);
         self.library = lib;
+        self.reload_continue_items(db);
     }
 
     fn reload_private_library(&mut self, db: &MangaDb) {
@@ -4867,8 +4871,11 @@ impl AppState {
                         self.toast("Filters cleared");
                         return;
                     }
-                    content_top += bh;
                 }
+                if self.continue_row_tap(x, y, db) {
+                    return;
+                }
+                content_top = self.library_grid_top();
 
                 let visible = self.visible_library();
                 if visible.is_empty() && self.library.is_empty() {
@@ -6733,6 +6740,9 @@ pub use ui_reader_sheet::SheetRow;
 #[path = "ui_title_menu.rs"]
 mod ui_title_menu;
 pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
+#[path = "ui_continue.rs"]
+mod ui_continue;
+pub use ui_continue::ContinueItem;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -6744,3 +6754,6 @@ mod reader_sheet_tests;
 #[cfg(test)]
 #[path = "title_page_tests.rs"]
 mod title_page_tests;
+#[cfg(test)]
+#[path = "continue_tests.rs"]
+mod continue_tests;

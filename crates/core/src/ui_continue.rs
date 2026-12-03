@@ -1,0 +1,115 @@
+//! "Continue reading" at the top of a wide Library: the last few series read (that still
+//! have something left), each saying where it carries on. One click carries on.
+
+use super::*;
+
+/// One card in the Continue reading row.
+#[derive(Clone, Debug)]
+pub struct ContinueItem {
+    pub manga: MangaItem,
+    pub title: String,
+    /// Where it carries on: "Ch 2 · page 5", or "Next: Ch 3" after a finished chapter.
+    pub label: String,
+    /// How far into that chapter, 0 to 1.
+    pub progress: f32,
+    pub chapter_id: i64,
+}
+
+const ROW_H: f32 = 100.0;
+const CARD_H: f32 = 80.0;
+
+impl AppState {
+    /// Rebuilds the row from reading history: the newest few library series, skipping any
+    /// read to the end. (Built whatever the window size: the window can widen later.)
+    pub(crate) fn reload_continue_items(&mut self, db: &MangaDb) {
+        self.continue_items.clear();
+        let Ok(history) = db.list_history(40, self.kind()) else { return };
+        let mut seen = HashSet::new();
+        for h in history {
+            if self.continue_items.len() >= 3 {
+                break;
+            }
+            if !seen.insert(h.manga_id) {
+                continue;
+            }
+            let Some(m) = self.library.iter().find(|m| m.id == h.manga_id).cloned() else { continue };
+            let chs = db.list_chapters(m.id).unwrap_or_default();
+            let Some(i) = chs.iter().position(|c| c.id == h.chapter_id) else { continue };
+            let c = &chs[i];
+            // The list is newest first, so the chapter after this one is at i - 1.
+            let (target, label, progress) = if c.read {
+                match i.checked_sub(1).map(|j| &chs[j]) {
+                    Some(next) => (next.id, format!("Next: {}", next.name), 0.0),
+                    None => continue,
+                }
+            } else if c.last_page_read > 0 {
+                let p = if c.total_pages > 0 { c.last_page_read as f32 / c.total_pages as f32 } else { 0.0 };
+                (c.id, format!("{} · page {}", c.name, c.last_page_read + 1), p.clamp(0.0, 1.0))
+            } else {
+                (c.id, c.name.clone(), 0.0)
+            };
+            let title = m.title.clone();
+            self.continue_items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target });
+        }
+    }
+
+    /// Wide enough for a row of cards: computers and an unfolded Fold.
+    fn continue_row_fits(&self) -> bool {
+        self.content_width() >= 600.0 * self.density
+    }
+
+    pub fn shows_continue_row(&self) -> bool {
+        self.screen == Screen::Main(MainTab::Library)
+            && self.continue_row_fits()
+            && !self.continue_items.is_empty()
+            && self.library_query.is_empty()
+            && !self.search_active
+    }
+
+    /// The Library's top, under the category tabs and the filter banner.
+    fn library_top(&self) -> f32 {
+        let d = self.density;
+        let mut top = self.header_bottom();
+        if self.has_category_tabs() {
+            top += 38.0 * d;
+        }
+        if self.has_library_banner() && !self.library.is_empty() {
+            top += 32.0 * d;
+        }
+        top
+    }
+
+    /// Where the covers (or list) start, below the Continue reading row when it shows.
+    pub fn library_grid_top(&self) -> f32 {
+        self.library_top() + if self.shows_continue_row() { ROW_H * self.density } else { 0.0 }
+    }
+
+    /// The cards, left to right.
+    pub fn continue_cards(&self) -> Vec<Rect> {
+        if !self.shows_continue_row() {
+            return Vec::new();
+        }
+        let d = self.density;
+        let gap = 12.0 * d;
+        let w = ((self.content_width() - 32.0 * d - 2.0 * gap) / 3.0).min(380.0 * d);
+        let y = self.library_top() + 12.0 * d;
+        (0..self.continue_items.len())
+            .map(|i| Rect::new(self.content_left() + 16.0 * d + i as f32 * (w + gap), y, w, CARD_H * d))
+            .collect()
+    }
+
+    /// A tap in the row's band. True when it was in the band (handled or not).
+    pub(crate) fn continue_row_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
+        if !self.shows_continue_row() || y >= self.library_grid_top() {
+            return false;
+        }
+        let hit = self.continue_cards().into_iter().position(|r| r.contains(x, y));
+        if let Some(item) = hit.and_then(|i| self.continue_items.get(i).cloned()) {
+            let chs = db.list_chapters(item.manga.id).unwrap_or_default();
+            if let Some(ci) = chs.iter().position(|c| c.id == item.chapter_id) {
+                self.open_reader(item.manga, chs, ci);
+            }
+        }
+        true
+    }
+}

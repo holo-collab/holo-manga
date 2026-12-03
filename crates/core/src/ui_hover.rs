@@ -125,6 +125,7 @@ impl AppState {
                 }
                 match tab {
                     MainTab::Library => {
+                        out.extend(self.continue_cards().into_iter().map(|rect| HoverSpot { rect, tip: "" }));
                         out.push(icon(132.0, "Search library (Ctrl+F)"));
                         out.push(icon(80.0, "Filter, sort and display"));
                         out.push(icon(28.0, check_new));
