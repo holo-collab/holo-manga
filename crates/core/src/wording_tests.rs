@@ -15,7 +15,7 @@ fn reading_modes_say_which_way_the_pages_go() {
     assert_eq!(ReaderMode::Rtl.label(), "Right to left");
     assert_eq!(ReaderMode::Ltr.label(), "Left to right");
     assert_eq!(ReaderMode::DualPage.label(), "Two pages");
-    assert_eq!(ReaderMode::Webtoon.label(), "Webtoon");
+    assert_eq!(ReaderMode::Webtoon.label(), "Long strip");
 }
 
 #[test]
@@ -65,4 +65,24 @@ fn two_pages_on_screen_are_counted_as_a_pair() {
     one.reader.as_mut().unwrap().current_page = 2;
     assert_eq!(one.reader_page_label(true), "Page 3 of 52");
     assert_eq!(one.reader_page_label(false), "3 / 52");
+}
+
+#[test]
+fn a_chapter_from_a_site_not_installed_says_so_in_words() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_of(0, ReaderMode::Rtl, &db);
+    st.backup_source_names.insert(9, "Weeb Central".into());
+    st.on_page_list_loaded(9, "/c", Vec::new(), Some("Source 9 is not loaded".into()), 2, &db);
+    let err = st.reader.as_ref().unwrap().error.clone().unwrap();
+    assert_eq!(err, "Weeb Central isn't installed. Install it in Browse > Extensions to read this");
+    assert_eq!(st.reader_page_label(true), "", "no \"Page 1 of 0\"");
+}
+
+#[test]
+fn an_installed_site_keeps_its_own_error() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_of(0, ReaderMode::Rtl, &db);
+    st.sources = vec![SourceInfo { id: 9, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.on_page_list_loaded(9, "/c", Vec::new(), Some("HTTP 503".into()), 2, &db);
+    assert_eq!(st.reader.as_ref().unwrap().error.as_deref(), Some("HTTP 503"));
 }

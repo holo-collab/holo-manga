@@ -987,6 +987,8 @@ pub struct AppState {
     pub chapter_selection: Option<ChapterSelection>,
     /// Shift is held (computer): a click while picking takes a whole range.
     pub shift_down: bool,
+    /// The reader's settings list is open.
+    pub reader_sheet_open: bool,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1157,6 +1159,7 @@ impl AppState {
             hover: None,
             chapter_selection: None,
             shift_down: false,
+            reader_sheet_open: false,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -1227,6 +1230,18 @@ impl AppState {
 
     pub fn has_installed_source(&self, source_id: i64) -> bool {
         source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some()
+    }
+
+    /// An error from a title's site, in words: when the site isn't installed that is the
+    /// whole story, whatever the helper said.
+    pub fn site_error(&self, source_id: i64, err: String) -> String {
+        if source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some() {
+            return err;
+        }
+        match self.backup_source_names.get(&source_id) {
+            Some(name) => format!("{name} isn't installed. Install it in Browse > Extensions to read this"),
+            None => "This title's site isn't installed. Install it in Browse > Extensions to read this".into(),
+        }
     }
 
     pub fn source_display_name(&self, source_id: i64) -> String {
@@ -2632,7 +2647,7 @@ impl AppState {
     /// Which page (or pair of pages) is on screen, out of how many: "Pages 3-4 of 52" in the
     /// reader's bar, "3-4 / 52" in the small corner count.
     pub fn reader_page_label(&self, long: bool) -> String {
-        let Some(r) = self.reader.as_ref() else { return String::new() };
+        let Some(r) = self.reader.as_ref().filter(|r| !r.pages.is_empty()) else { return String::new() };
         let (n, a) = (r.pages.len(), r.current_page + 1);
         let partner_is_wide = r.page_sizes.get(&a).is_some_and(|&(w, h)| w as f32 > h.max(1) as f32 * 1.15);
         let pair = self.is_dual_page_active() && a < n && !partner_is_wide;
@@ -3827,8 +3842,10 @@ impl AppState {
             return;
         }
         r.loading_pages = false;
-        r.error = error;
         r.pages = pages;
+        let error = error.map(|e| self.site_error(source_id, e));
+        let Some(r) = self.reader.as_mut() else { return };
+        r.error = error;
         if !r.pages.is_empty() {
             if r.open_at_end {
                 r.open_at_end = false;
@@ -4025,7 +4042,7 @@ impl AppState {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
-                let rtl = r.mode == ReaderMode::Rtl;
+                let rtl = r.mode.reads_rtl();
                 let side = if self.desktop { "click" } else { "tap" };
                 let msg = if delta_idx < 0 {
                     "That was the last chapter: you're all caught up".to_string()
@@ -4063,18 +4080,6 @@ impl AppState {
         }
     }
 
-    pub fn reader_cycle_mode(&mut self, db: &MangaDb) {
-        let Some(r) = self.reader.as_mut() else { return };
-        r.mode = r.mode.next();
-        r.zoom = 1.0;
-        r.pan_x = 0.0;
-        r.pan_y = 0.0;
-        let mode = r.mode;
-        let manga_id = r.manga.id;
-        let _ = db.set_manga_reader_mode(manga_id, Some(mode));
-        self.toast(format!("Reader: {}", mode.label()));
-    }
-
     pub fn request_cover_if_needed(&mut self, source_id: i64, cover_key: &str, url: &str) {
         if url.is_empty() || self.requested_covers.contains(cover_key) {
             return;
@@ -4105,6 +4110,10 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        if self.reader_sheet_open {
+            self.reader_sheet_open = false;
+            return;
+        }
         if self.screen == Screen::Player {
             self.close_player(db);
             return;
@@ -4235,7 +4244,7 @@ impl AppState {
             let half_w = w * 0.5;
             let i0 = r.current_page;
             let i1 = i0 + 1;
-            let is_rtl = r.mode != ReaderMode::Ltr;
+            let is_rtl = r.mode.reads_rtl();
             let next_is_wide = r
                 .page_sizes
                 .get(&i1)
@@ -4399,7 +4408,7 @@ impl AppState {
                     r.page_drag_x = 0.0;
                 }
                 // A finger on the page bar starts scrubbing through the chapter.
-                if let Some(p) = self.reader_bar_page_at(x, y) {
+                if let Some(p) = self.reader_bar_page_at(x, y).filter(|_| !self.reader_sheet_open) {
                     self.scrubbing = true;
                     self.scrub_to(p);
                 }
@@ -4428,7 +4437,8 @@ impl AppState {
                 self.touch.last_ms = now_ms;
                 self.last_frame = Instant::now();
 
-                if self.screen == Screen::Reader {
+                // While the settings list is open the page stays put under the finger.
+                if self.screen == Screen::Reader && !self.reader_sheet_open {
                     let dual = self.is_dual_page_active();
                     let mut zoomed_pan = false;
                     if let Some(r) = self.reader.as_mut() {
@@ -4445,7 +4455,7 @@ impl AppState {
                         } else if self.touch.moved {
                             // 1:1 live horizontal page drag under the finger, with gentle rubber-band resistance at edges!
                             let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
-                            let is_rtl = r.mode != ReaderMode::Ltr;
+                            let is_rtl = r.mode.reads_rtl();
                             let step = if dual { 2usize } else { 1usize };
                             let at_end = r.pages.is_empty() || r.current_page + step >= r.pages.len();
                             let at_start = r.current_page == 0;
@@ -4517,7 +4527,7 @@ impl AppState {
                             let vel_thresh = 360.0 * self.density;
                             let swiped_right = drag > dist_thresh || (vx > vel_thresh && drag > 12.0 * self.density);
                             let swiped_left = drag < -dist_thresh || (vx < -vel_thresh && drag < -12.0 * self.density);
-                            let is_rtl = r.mode != ReaderMode::Ltr;
+                            let is_rtl = r.mode.reads_rtl();
                             if swiped_right {
                                 Some((if is_rtl { 1isize } else { -1isize }, drag))
                             } else if swiped_left {
@@ -5933,15 +5943,9 @@ impl AppState {
             self.queue_reader_preloads();
         }
         if self.settings.npu_upscale {
-            if self.desktop {
-                self.toast("Sharpening pages while you read");
-            } else if self.npu_ready {
-                self.toast("XLSR 4x AI Upscaler ON (Qualcomm NPU)");
-            } else {
-                self.toast("XLSR 4x AI Upscaler ON (CPU XNNPACK; install NPU in Settings)");
-            }
+            self.toast("Sharpening pages while you read");
         } else {
-            self.toast("XLSR 4x AI Upscaler OFF");
+            self.toast("Sharpening off");
         }
     }
 
@@ -5955,7 +5959,7 @@ impl AppState {
             return vec![(Rect::new(0.0, 0.0, w, h), line)];
         }
         let (fwd, back) = ("Next page".to_string(), "Previous page".to_string());
-        let (left, right) = if r.mode == ReaderMode::Rtl { (fwd, back) } else { (back, fwd) };
+        let (left, right) = if r.mode.reads_rtl() { (fwd, back) } else { (back, fwd) };
         vec![
             (Rect::new(0.0, 0.0, w * 0.28, h), left),
             (Rect::new(w * 0.28, 0.0, w * 0.44, h), "Menu".to_string()),
@@ -5976,6 +5980,10 @@ impl AppState {
         if self.dismiss_reader_hint(db) {
             return;
         }
+        if self.reader_sheet_open {
+            self.reader_sheet_tap(x, y, db);
+            return;
+        }
         let d = self.density;
         let top_bar_h = self.top_ins + 54.0 * d;
         let bot_bar_top = self.height - self.bot_ins - 74.0 * d;
@@ -5986,10 +5994,8 @@ impl AppState {
                 self.toggle_show_translated(db);
             } else if x < 56.0 * d {
                 self.handle_back(db);
-            } else if x > self.width - 110.0 * d {
-                self.reader_cycle_mode(db);
-            } else if x > self.width - 212.0 * d {
-                self.toggle_npu_upscale(db);
+            } else if self.reader_settings_button().contains(x, y) {
+                self.open_reader_settings();
             }
             return;
         }
@@ -6033,7 +6039,7 @@ impl AppState {
         if paged && (x < self.width * 0.28 || x > self.width * 0.72) {
             self.flush_center_tap();
             let forward = x > self.width * 0.72;
-            let delta = if forward == (mode == ReaderMode::Rtl) { -1 } else { 1 };
+            let delta = if forward == mode.reads_rtl() { -1 } else { 1 };
             self.reader_step_page(delta, now_ms as i64, db);
             return;
         }
@@ -6053,7 +6059,7 @@ impl AppState {
     /// Right-to-left reading puts page 1 at the right end of the page bar.
     /// Two-page mode reads right to left here; webtoon reads top to bottom.
     pub fn reader_bar_rtl(&self) -> bool {
-        self.reader.as_ref().is_some_and(|r| matches!(r.mode, ReaderMode::Rtl | ReaderMode::DualPage))
+        self.reader.as_ref().is_some_and(|r| r.mode.reads_rtl())
     }
 
     /// The draggable page bar in the reader's bottom bar (its touch area).
@@ -6748,8 +6754,14 @@ mod wording_tests;
 
 #[path = "ui_select.rs"]
 mod ui_select;
+#[path = "ui_reader_sheet.rs"]
+mod ui_reader_sheet;
+pub use ui_reader_sheet::SheetRow;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
 #[path = "select_tests.rs"]
 mod select_tests;
+#[cfg(test)]
+#[path = "reader_sheet_tests.rs"]
+mod reader_sheet_tests;

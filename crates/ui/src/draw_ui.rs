@@ -3558,30 +3558,14 @@ fn draw_reader_screen(
             let ty = st.top_ins + 34.0 * d;
             draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(HOLO));
             let ch_title = reader.chapter().map(|c| c.name.as_str()).unwrap_or(&reader.manga.title);
-            let mlbl = if dual_active {
-                "Two pages"
-            } else {
-                reader.mode.label()
-            };
-            let mw = r.measure(mlbl, 13.0 * d, 120.0 * d, Weight::Bold);
-            let mode_left = w - mw - 24.0 * d;
-
-            let npu_lbl = if st.settings.npu_upscale { "Sharpen on" } else { "Sharpen off" };
-            let nw = r.measure(npu_lbl, 13.0 * d, 90.0 * d, Weight::Bold);
-            let npu_w = nw + 14.0 * d;
-            let npu_left = mode_left - npu_w - 8.0 * d;
-            let npu_bg = if st.settings.npu_upscale {
-                Rgba::hex(if st.npu_ready { GREEN } else { HOLO }).with_alpha(0.26)
-            } else {
-                Rgba::hex(0x404040).with_alpha(0.45)
-            };
-            let npu_fg = if st.settings.npu_upscale {
-                Rgba::hex(if st.npu_ready { GREEN } else { HOLO })
-            } else {
-                Rgba::hex(SUB)
-            };
-            batch.rect(Rect::new(npu_left, st.top_ins + 9.0 * d, npu_w, 36.0 * d), npu_bg, 5.0 * d);
-            r.text(gl, batch, npu_lbl, npu_left + 7.0 * d, ty - 1.0 * d, 13.0 * d, nw + 4.0 * d, npu_fg, Weight::Bold);
+            // One settings button (a gear) at the right: modes, sharpening, screen on.
+            let gear = st.reader_settings_button();
+            let gear_on = st.reader_sheet_open;
+            if gear_on {
+                batch.rect(gear, Rgba::hex(HOLO).with_alpha(0.22), 5.0 * d);
+            }
+            draw_menu_icon(batch, gear.x + gear.w * 0.5, gear.y + gear.h * 0.5, d, MenuIcon::Settings, Rgba::hex(HOLO));
+            let npu_left = gear.x - 8.0 * d;
 
             let tl_switch = st.reader_translate_switch();
             let title_right = tl_switch.map_or(npu_left, |s| s.x);
@@ -3599,8 +3583,6 @@ fn draw_reader_screen(
             let title_max_w = (title_right - 60.0 * d).max(40.0 * d);
             r.text(gl, batch, ch_title, 52.0 * d, ty, 15.0 * d, title_max_w, Rgba::hex(WHITE), Weight::Bold);
 
-            batch.rect(Rect::new(mode_left, st.top_ins + 9.0 * d, mw + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 5.0 * d);
-            r.text(gl, batch, mlbl, w - mw - 17.0 * d, ty - 1.0 * d, 13.0 * d, mw + 4.0 * d, Rgba::hex(HOLO), Weight::Bold);
 
             let bot_h = 74.0 * d + st.bot_ins;
             let bot_top = h - bot_h;
@@ -3695,8 +3677,65 @@ fn draw_reader_screen(
         }
     }
 
+    if st.reader_sheet_open {
+        draw_reader_sheet(gl, r, batch, st);
+    }
+
     draw_toast(gl, r, batch, st);
     r.draw_layer(gl, batch, screen, false);
+}
+
+/// The reader's settings list along the bottom: the four reading modes with the current one
+/// ticked, "Use for every series" when this series differs, then two switches.
+fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    use manga_core::ui::SheetRow;
+    let Some(reader) = st.reader.as_ref() else { return };
+    let d = st.density;
+    // Dim the page so the list reads as on top of it.
+    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
+    let p = st.reader_sheet_rect();
+    batch.rect(p, Rgba::hex(BAR), 10.0 * d);
+    batch.outline(p, Rgba::hex(HOLO).with_alpha(0.5), 10.0 * d, 1.0 * d);
+    let pad = 18.0 * d;
+    r.text(gl, batch, "Reading mode for this series", p.x + pad, p.y + 28.0 * d, 13.0 * d, p.w - 2.0 * pad, Rgba::hex(SUB), Weight::Bold);
+    let rows = st.reader_sheet_rows();
+    for (rect, row) in rows {
+        if row == SheetRow::Sharpen {
+            batch.rect(Rect::new(p.x + pad, rect.y - 6.0 * d, p.w - 2.0 * pad, d), Rgba::hex(DIV), 0.0);
+        }
+        let (title, on) = match row {
+            SheetRow::Mode(m) => (m.label().to_string(), Some(reader.mode == m)),
+            SheetRow::MakeDefault => (format!("Use {} for every new series", reader.mode.label()), None),
+            SheetRow::Sharpen => ("Sharpen pages".to_string(), Some(st.settings.npu_upscale)),
+            SheetRow::KeepAwake => ("Keep the screen on".to_string(), Some(st.settings.keep_screen_on)),
+        };
+        let hint = row.hint();
+        let text_w = p.w - 2.0 * pad - 60.0 * d;
+        if row == SheetRow::MakeDefault {
+            r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.0 * d, 13.5 * d, text_w, Rgba::hex(HOLO), Weight::Bold);
+            continue;
+        }
+        let is_mode = matches!(row, SheetRow::Mode(_));
+        let picked = is_mode && on == Some(true);
+        if picked {
+            batch.rect(Rect::new(p.x + 6.0 * d, rect.y + 3.0 * d, p.w - 12.0 * d, rect.h - 6.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 6.0 * d);
+        }
+        let col = if picked { Rgba::hex(HOLO) } else { Rgba::hex(WHITE) };
+        r.text(gl, batch, &title, p.x + pad, rect.y + 24.0 * d, 15.0 * d, text_w, col, Weight::Bold);
+        r.text(gl, batch, hint, p.x + pad, rect.y + 43.0 * d, 12.0 * d, text_w, Rgba::hex(SUB), Weight::Regular);
+        let cx = p.x + p.w - pad - 12.0 * d;
+        let cy = rect.y + rect.h * 0.5;
+        if is_mode {
+            if picked {
+                draw_check_circle_icon(batch, cx, cy, d, Rgba::hex(HOLO));
+            } else {
+                let b = Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d);
+                batch.outline(b, Rgba::hex(SUB), 10.5 * d, 1.6 * d);
+            }
+        } else {
+            draw_holo_switch(batch, p.x + p.w - pad - 44.0 * d, cy - 11.0 * d, d, on == Some(true));
+        }
+    }
 }
 
 fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {

@@ -1,0 +1,170 @@
+//! The reader's settings list (one button instead of two chips) and the rule that every way
+//! of turning a page agrees on which way the pages go.
+
+use super::*;
+
+/// A phone-sized reader on page 5 of 20, bars showing.
+fn reader(mode: ReaderMode) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/m".into(), title: "M".into(), ..Default::default() }).unwrap();
+    db.sync_chapters(m.id, &[ChapterItem { url: "/c".into(), name: "1".into(), ..Default::default() }], 1).unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    st.settings.reader_hint_seen = true;
+    st.open_reader(m, chs, 0);
+    let list = (0..20).map(|i| PageInfo { index: i as i32, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
+    st.on_page_list_loaded(9, "/c", list, None, 1, &db);
+    let r = st.reader.as_mut().unwrap();
+    r.mode = mode;
+    r.current_page = 4;
+    r.hud_visible = true;
+    for i in 0..20 {
+        r.page_sizes.insert(i, (836, 1200));
+    }
+    st.cmds.clear();
+    (db, st)
+}
+
+fn page(st: &AppState) -> usize {
+    st.reader.as_ref().unwrap().current_page
+}
+
+fn mode(st: &AppState) -> ReaderMode {
+    st.reader.as_ref().unwrap().mode
+}
+
+fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32, now: u64) {
+    st.on_touch(0, x, y, now, db);
+    st.on_touch(2, x, y, now + 30, db);
+}
+
+fn row_of(st: &AppState, what: SheetRow) -> Rect {
+    st.reader_sheet_rows().into_iter().find(|(_, r)| *r == what).map(|(rect, _)| rect).expect("row shown")
+}
+
+fn tap_row(st: &mut AppState, db: &MangaDb, what: SheetRow, now: u64) {
+    let r = row_of(st, what);
+    tap(st, db, r.x + r.w * 0.5, r.y + r.h * 0.5, now);
+}
+
+fn open_sheet(st: &mut AppState, db: &MangaDb) {
+    let b = st.reader_settings_button();
+    tap(st, db, b.x + b.w * 0.5, b.y + b.h * 0.5, 1000);
+    assert!(st.reader_sheet_open, "the settings button opens the list");
+}
+
+#[test]
+fn two_pages_read_right_to_left_everywhere() {
+    assert!(ReaderMode::Rtl.reads_rtl());
+    assert!(ReaderMode::DualPage.reads_rtl());
+    assert!(!ReaderMode::Ltr.reads_rtl());
+    assert!(!ReaderMode::Webtoon.reads_rtl());
+
+    // Taps: the left edge goes forward, as the pages are laid out.
+    let (db, mut st) = reader(ReaderMode::DualPage);
+    st.reader.as_mut().unwrap().hud_visible = false;
+    tap(&mut st, &db, 40.0, 1200.0, 1000);
+    assert_eq!(page(&st), 6, "left edge goes forward two pages");
+    tap(&mut st, &db, 1040.0, 1200.0, 2000);
+    assert_eq!(page(&st), 4, "right edge goes back");
+
+    // Arrow keys agree.
+    st.reader_key(ReaderKey::Left, 3000, &db);
+    assert_eq!(page(&st), 6);
+    st.reader_key(ReaderKey::Right, 4000, &db);
+    assert_eq!(page(&st), 4);
+
+    // And so does the first-open guide.
+    st.reader.as_mut().unwrap().hint = true;
+    let labels: Vec<String> = st.reader_hint_zones().into_iter().map(|z| z.1).collect();
+    assert_eq!(labels, ["Next page", "Menu", "Previous page"]);
+}
+
+#[test]
+fn the_long_strip_is_called_that() {
+    assert_eq!(ReaderMode::Webtoon.label(), "Long strip");
+}
+
+#[test]
+fn one_settings_button_opens_a_list_of_every_reading_mode() {
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    open_sheet(&mut st, &db);
+    let modes: Vec<ReaderMode> = st
+        .reader_sheet_rows()
+        .into_iter()
+        .filter_map(|(_, r)| if let SheetRow::Mode(m) = r { Some(m) } else { None })
+        .collect();
+    assert_eq!(modes, [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage]);
+    let rows: Vec<SheetRow> = st.reader_sheet_rows().into_iter().map(|(_, r)| r).collect();
+    assert!(rows.contains(&SheetRow::Sharpen) && rows.contains(&SheetRow::KeepAwake));
+    assert!(!rows.contains(&SheetRow::MakeDefault), "already the default");
+    assert_eq!(SheetRow::Mode(ReaderMode::Rtl).hint(), "Japanese manga");
+}
+
+#[test]
+fn picking_a_mode_changes_this_series_and_keeps_the_page() {
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    open_sheet(&mut st, &db);
+    tap_row(&mut st, &db, SheetRow::Mode(ReaderMode::Ltr), 2000);
+    assert_eq!(mode(&st), ReaderMode::Ltr);
+    assert_eq!(page(&st), 4, "same page");
+    assert!(st.reader_sheet_open, "stays open to see the change");
+    let id = st.reader.as_ref().unwrap().manga.id;
+    assert_eq!(db.get_manga_by_id(id).unwrap().unwrap().reader_mode.as_deref(), Some("ltr"));
+    assert_eq!(st.settings.default_reader_mode, ReaderMode::Rtl, "other series unchanged");
+}
+
+#[test]
+fn use_for_every_series_sets_the_default() {
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    open_sheet(&mut st, &db);
+    tap_row(&mut st, &db, SheetRow::Mode(ReaderMode::Webtoon), 2000);
+    tap_row(&mut st, &db, SheetRow::MakeDefault, 3000);
+    assert_eq!(st.settings.default_reader_mode, ReaderMode::Webtoon);
+    assert_eq!(db.load_settings().default_reader_mode, ReaderMode::Webtoon);
+    assert_eq!(st.toast_msg, "New series now open in Long strip");
+    let rows: Vec<SheetRow> = st.reader_sheet_rows().into_iter().map(|(_, r)| r).collect();
+    assert!(!rows.contains(&SheetRow::MakeDefault), "nothing left to set");
+}
+
+#[test]
+fn sharpen_and_keep_screen_on_are_switches_in_the_list() {
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    st.settings.npu_upscale = false;
+    st.settings.keep_screen_on = true;
+    open_sheet(&mut st, &db);
+    tap_row(&mut st, &db, SheetRow::Sharpen, 2000);
+    assert!(st.settings.npu_upscale && db.load_settings().npu_upscale);
+    assert!(!st.toast_msg.contains("XLSR") && !st.toast_msg.contains("NPU"), "plain words: {}", st.toast_msg);
+    tap_row(&mut st, &db, SheetRow::KeepAwake, 3000);
+    assert!(!st.settings.keep_screen_on && !db.load_settings().keep_screen_on);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetKeepScreenOn(false))), "applies at once");
+}
+
+#[test]
+fn back_or_a_tap_outside_closes_the_list_without_turning_the_page() {
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    open_sheet(&mut st, &db);
+    st.handle_back(&db);
+    assert!(!st.reader_sheet_open);
+    assert_eq!(st.screen, Screen::Reader, "still reading");
+    open_sheet(&mut st, &db);
+    let sheet = st.reader_sheet_rect();
+    tap(&mut st, &db, 40.0, sheet.y - 300.0, 3000);
+    assert!(!st.reader_sheet_open);
+    assert_eq!(page(&st), 4);
+}
+
+#[test]
+fn the_list_is_clickable_on_a_computer() {
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    st.desktop = true;
+    let b = st.reader_settings_button();
+    let spot = st.hover_spot_at(b.x + 4.0, b.y + 4.0).expect("settings button");
+    assert_eq!(spot.tip, "Reader settings");
+    open_sheet(&mut st, &db);
+    let r = row_of(&st, SheetRow::Mode(ReaderMode::Ltr));
+    assert!(st.hover_spot_at(r.x + 4.0, r.y + 4.0).is_some());
+}

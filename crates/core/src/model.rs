@@ -21,9 +21,14 @@ impl ReaderMode {
         match self {
             ReaderMode::Rtl => "Right to left",
             ReaderMode::Ltr => "Left to right",
-            ReaderMode::Webtoon => "Webtoon",
+            ReaderMode::Webtoon => "Long strip",
             ReaderMode::DualPage => "Two pages",
         }
+    }
+
+    /// Pages go right to left: the explicit two-page mode is laid out that way too.
+    pub fn reads_rtl(self) -> bool {
+        matches!(self, ReaderMode::Rtl | ReaderMode::DualPage)
     }
 
     pub fn next(self) -> Self {

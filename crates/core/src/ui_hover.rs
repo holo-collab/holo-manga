@@ -93,7 +93,19 @@ impl AppState {
             }
             return out;
         }
-        if self.screen == Screen::Reader || self.search_active {
+        if self.screen == Screen::Reader {
+            if self.reader_sheet_open {
+                out.extend(self.reader_sheet_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+            } else if self.reader.as_ref().is_some_and(|r| r.hud_visible) {
+                out.push(HoverSpot { rect: Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d), tip: "Back (Esc)" });
+                out.push(HoverSpot { rect: self.reader_settings_button(), tip: "Reader settings" });
+                if let Some(sw) = self.reader_translate_switch() {
+                    out.push(HoverSpot { rect: sw, tip: "Show the translated or the original pages" });
+                }
+            }
+            return out;
+        }
+        if self.search_active {
             return out;
         }
         if self.shows_media_switch() {

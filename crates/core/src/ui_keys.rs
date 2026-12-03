@@ -206,7 +206,7 @@ impl AppState {
             self.queue_reader_preloads();
             return true;
         }
-        let rtl = r.mode == ReaderMode::Rtl;
+        let rtl = r.mode.reads_rtl();
         let forward = match key {
             Right => !rtl,
             Left => rtl,

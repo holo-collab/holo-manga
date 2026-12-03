@@ -550,7 +550,7 @@ impl AppState {
             return None;
         }
         let d = self.density;
-        Some(Rect::new(self.width - 300.0 * d, self.top_ins + 9.0 * d, 84.0 * d, 36.0 * d))
+        Some(Rect::new(self.width - 150.0 * d, self.top_ins + 9.0 * d, 84.0 * d, 36.0 * d))
     }
 }
 
