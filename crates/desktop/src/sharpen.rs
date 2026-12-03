@@ -182,32 +182,54 @@ const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Sharpens on its own thread, one job at a time.
 pub struct Worker {
-    queue: std::sync::Arc<(std::sync::Mutex<VecDeque<Job>>, std::sync::Condvar)>,
+    shared: std::sync::Arc<Shared>,
+}
+
+struct Shared {
+    queue: std::sync::Mutex<VecDeque<Job>>,
+    wake: std::sync::Condvar,
+    stop: std::sync::atomic::AtomicBool,
+    /// Set once the thread has let go of its models and the card.
+    ended: std::sync::Mutex<bool>,
+    ended_wake: std::sync::Condvar,
 }
 
 impl Worker {
     /// `done` hears each finished job.
     pub fn start(done: impl Fn(Done) + Send + 'static) -> Worker {
-        let queue = std::sync::Arc::new((std::sync::Mutex::new(VecDeque::new()), std::sync::Condvar::new()));
-        let q = queue.clone();
+        use std::sync::atomic::Ordering;
+        let shared = std::sync::Arc::new(Shared {
+            queue: std::sync::Mutex::new(VecDeque::new()),
+            wake: std::sync::Condvar::new(),
+            stop: std::sync::atomic::AtomicBool::new(false),
+            ended: std::sync::Mutex::new(false),
+            ended_wake: std::sync::Condvar::new(),
+        });
+        let sh = shared.clone();
         std::thread::Builder::new()
             .name("holo-sharpen".into())
             .spawn(move || {
                 let mut s = Sharpener::new();
                 let mut told: Option<String> = None;
+                let stopped = || sh.stop.load(Ordering::SeqCst);
                 loop {
                     let job = {
-                        let (lock, cvar) = &*q;
-                        let mut g = lock.lock().unwrap();
-                        while g.is_empty() {
-                            let (ng, timeout) = cvar.wait_timeout(g, IDLE).unwrap();
+                        let mut g = sh.queue.lock().unwrap();
+                        loop {
+                            if stopped() {
+                                break None;
+                            }
+                            if let Some(j) = g.pop_front() {
+                                break Some(j);
+                            }
+                            let (ng, timeout) = sh.wake.wait_timeout(g, IDLE).unwrap();
                             g = ng;
                             if timeout.timed_out() && g.is_empty() {
                                 s.idle();
                             }
                         }
-                        g.pop_front().expect("not empty")
                     };
+                    let Some(job) = job else { break };
                     let report = |s: &Sharpener, told: &mut Option<String>| {
                         if s.device.is_some() && s.device != *told {
                             *told = s.device.clone();
@@ -221,21 +243,43 @@ impl Worker {
                             }
                         }
                         Job::Chapter { chapter_id, dir, model } => {
-                            let r = manga_core::sharpen::sharpen_folder(std::path::Path::new(&dir), &mut |w, h, rgba: &[u8]| s.upscale(w, h, rgba, &model));
-                            done(Done::Chapter { chapter_id, result: r });
+                            // A stop ends the chapter at the next page; it's finished another time.
+                            let r = manga_core::sharpen::sharpen_folder(std::path::Path::new(&dir), &mut |w, h, rgba: &[u8]| {
+                                if stopped() { None } else { s.upscale(w, h, rgba, &model) }
+                            });
+                            if !stopped() {
+                                done(Done::Chapter { chapter_id, result: r });
+                            }
                         }
                     }
                     report(&s, &mut told);
                 }
+                drop(s);
+                *sh.ended.lock().unwrap() = true;
+                sh.ended_wake.notify_all();
             })
             .expect("start the sharpening thread");
-        Worker { queue }
+        Worker { shared }
     }
 
     pub fn add(&self, job: Job, priority: bool) {
-        let (lock, cvar) = &*self.queue;
-        push(&mut lock.lock().unwrap(), job, priority);
-        cvar.notify_one();
+        push(&mut self.shared.queue.lock().unwrap(), job, priority);
+        self.shared.wake.notify_one();
+    }
+
+    /// Stops sharpening once the page in hand is done and waits, at most `wait`, for the
+    /// thread to let go of the card. True when it has. Called before the app closes:
+    /// pulling the card away mid-page crashed the app on NVIDIA.
+    pub fn stop(&self, wait: std::time::Duration) -> bool {
+        {
+            // Under the queue's lock, so the thread can't miss the wake-up.
+            let _g = self.shared.queue.lock().unwrap();
+            self.shared.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.shared.wake.notify_all();
+        }
+        let g = self.shared.ended.lock().unwrap();
+        let (g, _) = self.shared.ended_wake.wait_timeout_while(g, wait, |ended| !*ended).unwrap();
+        *g
     }
 }
 
@@ -313,6 +357,29 @@ pub(crate) mod tests {
                 unsafe { std::env::set_var("VK_ICD_FILENAMES", lvp) };
             }
         });
+    }
+
+    /// Closing the app stops the sharpener and waits for it to let go of the card, so
+    /// the card is never pulled away in the middle of a page.
+    #[test]
+    fn the_sharpener_stops_and_lets_go_when_asked() {
+        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let g = got.clone();
+        let w = Worker::start(move |d| {
+            if let Done::Page { index, .. } = d {
+                g.lock().unwrap().push(index);
+            }
+        });
+        let page = |index| Job::Page { key: "k".into(), index, w: 8, h: 8, rgba: vec![128; 8 * 8 * 4], model: Model::Xlsr };
+        w.add(page(1), false);
+        let t = std::time::Instant::now();
+        assert!(w.stop(std::time::Duration::from_secs(60)), "the sharpener finished");
+        assert!(t.elapsed() < std::time::Duration::from_secs(60));
+        let before = got.lock().unwrap().len();
+        w.add(page(2), false);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(got.lock().unwrap().len(), before, "nothing is sharpened after the stop");
+        assert!(w.stop(std::time::Duration::from_millis(10)), "stopping twice is fine");
     }
 
     /// On the card the squares overlap by more than the big model looks around each

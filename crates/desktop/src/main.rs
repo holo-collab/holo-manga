@@ -1165,6 +1165,10 @@ impl ApplicationHandler<Msg> for App {
     }
 
     fn exiting(&mut self, _el: &ActiveEventLoop) {
+        // The sharpener lets go of the card first; pulling it away mid-page crashed.
+        if !self.sharpen.stop(std::time::Duration::from_secs(5)) {
+            eprintln!("Holo Manga: the sharpener was still busy when the app closed");
+        }
         self.gfx = None;
     }
 
