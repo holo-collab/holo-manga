@@ -2,8 +2,8 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
-    AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
+use manga_core::ui::{ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+    AppState, BrowseFeed, BrowseSubTab, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
 use manga_draw::batch::Batch;
@@ -636,10 +636,11 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             }
             BrowseSubTab::Extensions => {
                 let scol = if st.ext_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
-                draw_search_icon(batch, st.width - 106.0 * d, icy, d, scol);
-                let w = r.measure("Add repo", 13.5 * d, 70.0 * d, Weight::Bold);
-                batch.rect(Rect::new(st.width - 20.0 * d - w, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
-                r.text(gl, batch, "Add repo", st.width - 13.0 * d - w, ty, 13.5 * d, 70.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
+                let lbl = "Languages";
+                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 5.0 * d);
+                let lw = r.measure(lbl, 12.0 * d, 68.0 * d, Weight::Bold);
+                r.text(gl, batch, lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, ty, 12.0 * d, 68.0 * d, Rgba::hex(HOLO), Weight::Bold);
             }
             BrowseSubTab::Migrate => {}
         },
@@ -2946,71 +2947,68 @@ fn draw_extensions_body(
     let cx = st.content_left();
     let cw = st.content_width();
     let y0 = top - st.scroll_y;
-    let mut y = y0;
 
-    // Repos are managed in Settings > Browse; with none yet, point the way here.
-    if st.repos.is_empty() {
-        y += 10.0 * d;
-        batch.rect(Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, 42.0 * d), Rgba::hex(CARD), 4.0 * d);
-        r.text(gl, batch, &says(st, "Tap Add repo and paste the address of a Mihon or Aniyomi extension list"), cx + 26.0 * d, y + 26.0 * d, 12.0 * d, cw - 52.0 * d, Rgba::hex(SUB), Weight::Regular);
-        y += 48.0 * d;
-    }
-
-    // Filter chip bar: NEED | languages | ALL | INSTALLED
-    y += 8.0 * d;
     let missing = st.missing_extensions();
-    let chip_w = (cw - 32.0 * d) / EXT_LANG_CHIPS.len() as f32;
-    for (ci, chip) in EXT_LANG_CHIPS.iter().enumerate() {
-        let chip_x = cx + 16.0 * d + ci as f32 * chip_w;
-        let active = st.ext_lang_filter == *chip;
-        let is_need = *chip == "NEED" && !missing.is_empty();
-        let accent = if is_need { ORANGE } else { HOLO };
-        let bg = if active {
-            Rgba::hex(accent).with_alpha(0.24)
-        } else if is_need {
-            Rgba::hex(ORANGE).with_alpha(0.12)
-        } else {
-            Rgba::hex(CARD)
-        };
-        batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 4.0 * d);
-        if active {
-            batch.rect(Rect::new(chip_x + 2.0 * d, y + 34.0 * d, chip_w - 4.0 * d, 2.0 * d), Rgba::hex(accent), 0.0);
+    let updates = st.extension_updates();
+    let mut hdr_y = y0;
+    for (ry, rh, row) in st.ext_top_rows() {
+        let y = y0 + ry;
+        match row {
+            ExtRow::RepoCard => {
+                batch.rect(Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), Rgba::hex(CARD), 4.0 * d);
+                r.text(gl, batch, &says(st, "Tap here and paste the address of a Mihon or Aniyomi extension list"), cx + 26.0 * d, y + 26.0 * d, 12.0 * d, cw - 52.0 * d, Rgba::hex(SUB), Weight::Regular);
+            }
+            ExtRow::Chips => {
+                let chip_w = (cw - 32.0 * d) / EXT_CHIPS.len() as f32;
+                for (ci, chip) in EXT_CHIPS.iter().enumerate() {
+                    let chip_x = cx + 16.0 * d + ci as f32 * chip_w;
+                    let active = st.ext_lang_filter == *chip;
+                    let bg = if active { Rgba::hex(HOLO).with_alpha(0.24) } else { Rgba::hex(CARD) };
+                    batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 4.0 * d);
+                    if active {
+                        batch.rect(Rect::new(chip_x + 2.0 * d, y + 34.0 * d, chip_w - 4.0 * d, 2.0 * d), Rgba::hex(HOLO), 0.0);
+                    }
+                    let lbl = st.ext_chip_label(chip);
+                    let lbl_w = r.measure(&lbl, 12.0 * d, chip_w - 6.0 * d, Weight::Bold);
+                    let col = if active { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
+                    r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 22.5 * d, 12.0 * d, chip_w - 6.0 * d, col, Weight::Bold);
+                }
+            }
+            ExtRow::Updates => {
+                let bx = cx + 14.0 * d;
+                let bw = cw - 28.0 * d;
+                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(HOLO).with_alpha(0.12), 4.0 * d);
+                batch.rect(Rect::new(bx, y, 4.0 * d, rh), Rgba::hex(HOLO), 0.0);
+                let n = updates.len();
+                let names: Vec<&str> = updates.iter().take(3).map(|e| e.name.as_str()).collect();
+                let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
+                r.text(gl, batch, &format!("Updates ready ({n})"), bx + 14.0 * d, y + 23.0 * d, 13.5 * d, bw - 132.0 * d, Rgba::hex(WHITE), Weight::Bold);
+                r.text(gl, batch, &format!("{}{more}", names.join(", ")), bx + 14.0 * d, y + 43.0 * d, 11.5 * d, bw - 132.0 * d, Rgba::hex(SUB), Weight::Regular);
+                let b = st.ext_banner_button(y);
+                batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+                let lw = r.measure("Update all", 11.0 * d, b.w - 6.0 * d, Weight::Bold);
+                r.text(gl, batch, "Update all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, 11.0 * d, b.w - 6.0 * d, Rgba::hex(0x000000), Weight::Bold);
+            }
+            ExtRow::Missing => {
+                let total_manga: usize = missing.iter().map(|(_, c)| *c).sum();
+                let bx = cx + 14.0 * d;
+                let bw = cw - 28.0 * d;
+                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(ORANGE).with_alpha(0.14), 4.0 * d);
+                batch.rect(Rect::new(bx, y, 4.0 * d, rh), Rgba::hex(ORANGE), 0.0);
+                let n = missing.len();
+                let title = format!("{n} site{} your library needs {} not installed", if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" });
+                let sub = format!("{} can't open until {} installed", manga_core::ui::titles_label(total_manga), if n == 1 { "it is" } else { "they are" });
+                r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, 13.5 * d, bw - 132.0 * d, Rgba::hex(WHITE), Weight::Bold);
+                r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, 11.5 * d, bw - 132.0 * d, Rgba::hex(ORANGE), Weight::Regular);
+                let b = st.ext_banner_button(y);
+                batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+                let lw = r.measure("Install all", 11.0 * d, b.w - 6.0 * d, Weight::Bold);
+                r.text(gl, batch, "Install all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, 11.0 * d, b.w - 6.0 * d, Rgba::hex(0x000000), Weight::Bold);
+            }
+            ExtRow::Header => hdr_y = y,
         }
-        let lbl = match *chip {
-            "NEED" if is_need => format!("Needed ({})", missing.len()),
-            "NEED" => "Needed".to_string(),
-            "LANG" => format!("Language: {}", st.lang_label()),
-            "INST" => "Installed".to_string(),
-            "ALL" => "All".to_string(),
-            other => other.to_string(),
-        };
-        let lbl_w = r.measure(&lbl, 12.0 * d, chip_w - 6.0 * d, Weight::Bold);
-        let col = if active || is_need { Rgba::hex(accent) } else { Rgba::hex(SUB) };
-        r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 22.5 * d, 12.0 * d, chip_w - 6.0 * d, col, Weight::Bold);
     }
-    y += manga_core::ui::EXT_CHIP_ROW_H * d;
-
-    // Highlighted Backup QOL Banner: Missing extensions needed for your Library + 1-tap INSTALL ALL!
-    if !missing.is_empty() {
-        y += 8.0 * d;
-        let total_manga: usize = missing.iter().map(|(_, c)| *c).sum();
-        let bx = cx + 14.0 * d;
-        let bw = cw - 28.0 * d;
-        let bh = 56.0 * d;
-        batch.rect(Rect::new(bx, y, bw, bh), Rgba::hex(ORANGE).with_alpha(0.14), 4.0 * d);
-        batch.rect(Rect::new(bx, y, 4.0 * d, bh), Rgba::hex(ORANGE), 0.0);
-        let n = missing.len();
-        let title = format!("{n} site{} your library needs {} not installed", if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" });
-        let sub = format!("{} can't open until {} installed", manga_core::ui::titles_label(total_manga), if n == 1 { "it is" } else { "they are" });
-        r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, 13.5 * d, bw - 132.0 * d, Rgba::hex(WHITE), Weight::Bold);
-        r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, 11.5 * d, bw - 132.0 * d, Rgba::hex(ORANGE), Weight::Regular);
-
-        let ibx = st.width - 122.0 * d;
-        batch.rect(Rect::new(ibx, y + 12.0 * d, 100.0 * d, 32.0 * d), Rgba::hex(HOLO), 4.0 * d);
-        let ilw = r.measure("Install all", 11.0 * d, 94.0 * d, Weight::Bold);
-        r.text(gl, batch, "Install all", ibx + (100.0 * d - ilw) * 0.5, y + 32.0 * d, 11.0 * d, 94.0 * d, Rgba::hex(0x000000), Weight::Bold);
-        y += bh;
-    }
+    let mut y = hdr_y;
 
     // Built once and reused while scrolling; only the rows on screen are drawn.
     let filtered = st.extensions_view();
@@ -3025,8 +3023,9 @@ fn draw_extensions_body(
     }
     y += 32.0 * d;
 
-    let row_h = 64.0 * d;
-    let total_h = (y - y0) + filtered.len() as f32 * row_h + 40.0 * d;
+    let row_h = manga_core::ui::EXT_ROW_H * d;
+    let manage_y = y0 + st.ext_manage_row_y(filtered.len());
+    let total_h = (manage_y - y0) + manga_core::ui::EXT_MANAGE_H * d + 24.0 * d;
     st.max_scroll = (total_h - view_h).max(0.0);
     // Never a silently empty list: say why, and where the rest are.
     if filtered.is_empty() && !st.repo_extensions.is_empty() {
@@ -3057,18 +3056,20 @@ fn draw_extensions_body(
                 batch.rect(Rect::new(cx, y, 4.0 * d, row_h - d), Rgba::hex(ORANGE), 0.0);
             }
             let lang = ext.lang.to_ascii_uppercase();
-            let lcol = if need_cnt > 0 || ext.nsfw != 0 { ORANGE } else { HOLO };
+            let lcol = if need_cnt > 0 { ORANGE } else { HOLO };
             batch.rect(Rect::new(cx + 14.0 * d, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), 3.0 * d);
             r.text(gl, batch, &lang, cx + 19.0 * d, y + 36.0 * d, 10.0 * d, 34.0 * d, Rgba::hex(lcol), Weight::Bold);
 
-            r.text(gl, batch, &ext.name, cx + 66.0 * d, y + 27.0 * d, 15.0 * d, cw - 168.0 * d, Rgba::hex(WHITE), Weight::Bold);
-            let sub = if need_cnt > 0 {
-                format!("Needed for {need_cnt} of your titles  ·  version {}", ext.version)
-            } else if ext.nsfw != 0 {
-                format!("Version {}  ·  18+", ext.version)
-            } else {
-                format!("Version {}", ext.version)
-            };
+            let name_max = cw - 168.0 * d - if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
+            r.text(gl, batch, &ext.name, cx + 66.0 * d, y + 27.0 * d, 15.0 * d, name_max, Rgba::hex(WHITE), Weight::Bold);
+            if ext.nsfw != 0 {
+                // A quiet grey tag: it says what the site is without shouting.
+                let nw = r.measure(&ext.name, 15.0 * d, name_max, Weight::Bold);
+                let tx = cx + 66.0 * d + nw + 8.0 * d;
+                batch.rect(Rect::new(tx, y + 13.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(SUB).with_alpha(0.16), 3.0 * d);
+                r.text(gl, batch, "18+", tx + 5.0 * d, y + 26.5 * d, 10.0 * d, 24.0 * d, Rgba::hex(SUB), Weight::Bold);
+            }
+            let sub = AppState::ext_row_subtitle(ext, need_cnt);
             let sub_col = if need_cnt > 0 { Rgba::hex(ORANGE) } else { Rgba::hex(SUB) };
             r.text(gl, batch, &sub, cx + 66.0 * d, y + 48.0 * d, 11.0 * d, cw - 168.0 * d, sub_col, if need_cnt > 0 { Weight::Bold } else { Weight::Regular });
 
@@ -3086,6 +3087,17 @@ fn draw_extensions_body(
             r.text(gl, batch, lbl, st.width - 94.0 * d + (80.0 * d - lw) * 0.5, y + 36.0 * d, 11.0 * d, 76.0 * d, Rgba::hex(col), Weight::Bold);
         }
         y += row_h;
+    }
+
+    // The way to the lists the extensions come from, after the last row.
+    if manage_y < top + view_h && manage_y + manga_core::ui::EXT_MANAGE_H * d > top {
+        let mh = manga_core::ui::EXT_MANAGE_H * d;
+        batch.rect(Rect::new(cx + 14.0 * d, manage_y, cw - 28.0 * d, mh), Rgba::hex(CARD), 4.0 * d);
+        r.text(gl, batch, "Extension repositories", cx + 28.0 * d, manage_y + 24.0 * d, 14.0 * d, cw - 80.0 * d, Rgba::hex(WHITE), Weight::Bold);
+        let n = st.repos.len();
+        let sub = format!("{n} list{} · add or remove where extensions come from", if n == 1 { "" } else { "s" });
+        r.text(gl, batch, &sub, cx + 28.0 * d, manage_y + 43.0 * d, 11.5 * d, cw - 80.0 * d, Rgba::hex(SUB), Weight::Regular);
+        r.text(gl, batch, "›", cx + cw - 34.0 * d, manage_y + 34.0 * d, 20.0 * d, 20.0 * d, Rgba::hex(SUB), Weight::Bold);
     }
 }
 

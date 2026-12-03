@@ -171,8 +171,8 @@ impl AppState {
                             }
                         }
                         BrowseSubTab::Extensions => {
-                            out.push(icon(106.0, "Search extensions (Ctrl+F)"));
-                            out.push(header(78.0, 0.0, ""));
+                            out.push(icon(112.0, "Search extensions (Ctrl+F)"));
+                            out.push(header(86.0, 14.0, ""));
                         }
                         BrowseSubTab::Migrate => {}
                     },

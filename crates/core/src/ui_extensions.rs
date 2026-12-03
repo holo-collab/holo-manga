@@ -1,0 +1,137 @@
+//! The Extensions tab under Browse: the layout of its top part, the "Update all"
+//! strip, the chip words, each row's second line and the repo row at the end.
+
+use super::*;
+
+/// The three filter chips, left to right. "NEED" still exists as a filter, reached
+/// from the "your library needs" banner.
+pub const EXT_CHIPS: [&str; 3] = ["LANG", "ALL", "INST"];
+/// Height of the "Updates ready" strip and the "needed" banner.
+pub const EXT_BANNER_H: f32 = 56.0;
+/// Height of the "Extension repositories" row after the list.
+pub const EXT_MANAGE_H: f32 = 56.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ExtRow {
+    /// With no repo yet: a card that asks for one.
+    RepoCard,
+    Chips,
+    /// "Updates ready (N)" with an "Update all" button.
+    Updates,
+    /// "N sites your library needs are not installed" with "Install all".
+    Missing,
+    /// "Extensions (x of y)", or the search line with Clear.
+    Header,
+}
+
+impl AppState {
+    /// Installed extensions of this side with a newer version in the repo.
+    pub fn extension_updates(&self) -> Vec<RepoExtension> {
+        self.repo_extensions
+            .iter()
+            .filter(|e| e.kind == self.kind() && e.installed_code > 0 && e.code > e.installed_code)
+            .cloned()
+            .collect()
+    }
+
+    /// Starts every waiting update once; ones already installing are left alone.
+    pub fn update_all_extensions(&mut self) {
+        let ups = self.extension_updates();
+        if ups.is_empty() {
+            self.toast("Every extension is up to date");
+            return;
+        }
+        let mut n = 0;
+        for ext in ups {
+            if self.ext_installing.insert(ext.pkg.clone()) {
+                let apk_url = Self::extension_apk_url(&ext);
+                self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.toast(format!("Updating {n} extension{}...", if n == 1 { "" } else { "s" }));
+        }
+    }
+
+    pub fn ext_chip_label(&self, chip: &str) -> String {
+        match chip {
+            "LANG" => "My languages".into(),
+            "ALL" => "All".into(),
+            "INST" => {
+                let n = self.repo_extensions.iter().filter(|e| e.kind == self.kind() && e.installed_code > 0).count();
+                format!("Installed ({n})")
+            }
+            other => other.into(),
+        }
+    }
+
+    /// A row's second line: what it is needed for, its language in words, its version.
+    pub fn ext_row_subtitle(ext: &RepoExtension, need: usize) -> String {
+        let base = format!("{} · v{}", language_name(&ext.lang), ext.version);
+        if need > 0 {
+            format!("Needed for {need} of your title{} · {base}", if need == 1 { "" } else { "s" })
+        } else {
+            base
+        }
+    }
+
+    /// The parts above the list as (top, height, part), measured from the top of
+    /// the unscrolled body. Drawing and taps both use it.
+    pub fn ext_top_rows(&self) -> Vec<(f32, f32, ExtRow)> {
+        let d = self.density;
+        let mut out = Vec::new();
+        let mut y = 0.0;
+        if self.repos.is_empty() {
+            y += 10.0 * d;
+            out.push((y, 42.0 * d, ExtRow::RepoCard));
+            y += 48.0 * d;
+        }
+        y += 8.0 * d;
+        out.push((y, EXT_CHIP_ROW_H * d, ExtRow::Chips));
+        y += EXT_CHIP_ROW_H * d;
+        if !self.extension_updates().is_empty() {
+            y += 8.0 * d;
+            out.push((y, EXT_BANNER_H * d, ExtRow::Updates));
+            y += EXT_BANNER_H * d;
+        }
+        if !self.missing_extensions().is_empty() {
+            y += 8.0 * d;
+            out.push((y, EXT_BANNER_H * d, ExtRow::Missing));
+            y += EXT_BANNER_H * d;
+        }
+        out.push((y, 32.0 * d, ExtRow::Header));
+        out
+    }
+
+    /// Top of the tab's body on screen, below the Sources | Extensions bar.
+    pub fn ext_body_top(&self) -> f32 {
+        self.header_bottom() + self.browse_bar_h()
+    }
+
+    /// Where the first extension row starts.
+    pub fn ext_list_start(&self) -> f32 {
+        self.ext_top_rows().last().map_or(0.0, |(y, h, _)| y + h)
+    }
+
+    /// Top of the "Extension repositories" row after `n` extension rows.
+    pub fn ext_manage_row_y(&self, n: usize) -> f32 {
+        self.ext_list_start() + n as f32 * EXT_ROW_H * self.density + 12.0 * self.density
+    }
+
+    /// The button at the right of the updates strip and the needed banner.
+    pub fn ext_banner_button(&self, y: f32) -> Rect {
+        let d = self.density;
+        Rect::new(self.width - 122.0 * d, y + 12.0 * d, 100.0 * d, 32.0 * d)
+    }
+
+    pub(crate) fn open_extension_repos(&mut self) {
+        self.push_screen(Screen::Extensions);
+        for repo in self.repos.clone() {
+            self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+        }
+    }
+}
+
+/// Height of one extension row.
+pub const EXT_ROW_H: f32 = 64.0;

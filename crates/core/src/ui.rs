@@ -539,6 +539,9 @@ pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;
+#[path = "ui_extensions.rs"]
+mod ui_extensions;
+pub use ui_extensions::{ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H};
 #[path = "ui_hover.rs"]
 mod ui_hover;
 pub use ui_hover::HoverSpot;
@@ -558,7 +561,6 @@ pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_
 /// Widths in points of the chapter list's header buttons (see [AppState::detail_chip]).
 pub const DETAIL_CHIP_W: [f32; 3] = [86.0, 70.0, 86.0];
 
-pub const EXT_LANG_CHIPS: [&str; 4] = ["NEED", "LANG", "ALL", "INST"];
 /// The extension list's filter chips: 36 tall, with a little room under them.
 pub const EXT_CHIP_ROW_H: f32 = 40.0;
 
@@ -4824,14 +4826,9 @@ impl AppState {
                         }
                     }
                     BrowseSubTab::Extensions => {
-                        if x > self.width - 78.0 * d {
-                            self.cmds.push(AppCmd::ShowTextPrompt {
-                                kind: PROMPT_ADD_REPO,
-                                title: "Add Extension Repo".into(),
-                                hint: "https://.../index.pb or index.min.json".into(),
-                                initial: String::new(),
-                            });
-                        } else if x > self.width - 134.0 * d {
+                        if x > self.width - 84.0 * d {
+                            self.open_language_picker();
+                        } else if x > self.width - 140.0 * d {
                             let cur = self.ext_query.clone();
                             self.open_inline_search(cur, "Search 1,700+ extensions...");
                         }
@@ -5301,12 +5298,7 @@ impl AppState {
                         _ => {}
                     },
                     SettingsSection::Browse => match idx {
-                        0 => {
-                            self.push_screen(Screen::Extensions);
-                            for repo in self.repos.clone() {
-                                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                            }
-                        }
+                        0 => self.open_extension_repos(),
                         1 => {
                             self.settings.show_nsfw_sources = !self.settings.show_nsfw_sources;
                             let _ = db.save_settings(&self.settings);
@@ -5707,68 +5699,63 @@ impl AppState {
     fn handle_extensions_tap(&mut self, x: f32, y: f32, top: f32) {
         let d = self.density;
         let rel_y = y - top + self.scroll_y;
-        let mut cur_y = 0.0f32;
-
-        // With no repo yet, the list starts with an "add a repo" card.
-        if self.repos.is_empty() {
-            let repos_end = 10.0 * d + 48.0 * d;
-            if rel_y < repos_end {
-                self.cmds.push(AppCmd::ShowTextPrompt {
+        for (ry, rh, row) in self.ext_top_rows() {
+            if rel_y < ry || rel_y > ry + rh {
+                continue;
+            }
+            match row {
+                ExtRow::RepoCard => self.cmds.push(AppCmd::ShowTextPrompt {
                     kind: PROMPT_ADD_REPO,
                     title: "Add Extension Repo".into(),
                     hint: "https://.../index.pb or index.min.json".into(),
                     initial: String::new(),
-                });
-                return;
-            }
-            cur_y = repos_end;
-        }
-
-        let chips_top = cur_y + 8.0 * d;
-        let chips_bot = chips_top + EXT_CHIP_ROW_H * d;
-        if rel_y >= chips_top && rel_y <= chips_bot {
-            let cx = self.content_left();
-            let cw = self.content_width();
-            let chip_w = (cw - 32.0 * d) / EXT_LANG_CHIPS.len() as f32;
-            let cidx = ((((x - cx) - 16.0 * d) / chip_w).floor().max(0.0) as usize).min(EXT_LANG_CHIPS.len() - 1);
-            let chip = EXT_LANG_CHIPS[cidx];
-            if chip == "LANG" && self.ext_lang_filter == "LANG" {
-                self.open_language_picker();
-                return;
-            }
-            self.ext_lang_filter = chip.to_string();
-            self.scroll_y = 0.0;
-            return;
-        }
-        cur_y = chips_bot;
-
-        let missing = self.missing_extensions();
-        if !missing.is_empty() {
-            let banner_top = cur_y + 8.0 * d;
-            let banner_bot = banner_top + 56.0 * d;
-            if rel_y >= banner_top && rel_y <= banner_bot {
-                if x > self.width - 134.0 * d {
-                    self.install_all_missing_extensions();
-                } else {
-                    self.ext_lang_filter = "NEED".into();
+                }),
+                ExtRow::Chips => {
+                    let cx = self.content_left();
+                    let chip_w = (self.content_width() - 32.0 * d) / EXT_CHIPS.len() as f32;
+                    let cidx = ((((x - cx) - 16.0 * d) / chip_w).floor().max(0.0) as usize).min(EXT_CHIPS.len() - 1);
+                    self.ext_lang_filter = EXT_CHIPS[cidx].to_string();
                     self.scroll_y = 0.0;
                 }
-                return;
-            }
-            cur_y = banner_bot;
-        }
-        let list_start = cur_y + 32.0 * d;
-        if rel_y < list_start {
-            if !self.ext_query.is_empty() && x > self.width - 90.0 * d {
-                self.ext_query.clear();
-                self.scroll_y = 0.0;
+                ExtRow::Updates => {
+                    if self.ext_banner_button(ry).contains(x, ry + rh * 0.5) || x > self.width - 134.0 * d {
+                        self.update_all_extensions();
+                    } else {
+                        // The updates sort to the top of the plain list.
+                        self.ext_lang_filter = "INST".into();
+                        self.scroll_y = 0.0;
+                    }
+                }
+                ExtRow::Missing => {
+                    if x > self.width - 134.0 * d {
+                        self.install_all_missing_extensions();
+                    } else {
+                        self.ext_lang_filter = "NEED".into();
+                        self.scroll_y = 0.0;
+                    }
+                }
+                ExtRow::Header => {
+                    if !self.ext_query.is_empty() && x > self.width - 90.0 * d {
+                        self.ext_query.clear();
+                        self.scroll_y = 0.0;
+                    }
+                }
             }
             return;
         }
-        let ext_y = rel_y - list_start;
-        let row_h = 64.0 * d;
-        let idx = (ext_y / row_h) as usize;
+        let list_start = self.ext_list_start();
+        if rel_y < list_start {
+            return;
+        }
         let filtered = self.filtered_repo_extensions();
+        let manage_y = self.ext_manage_row_y(filtered.len());
+        if rel_y >= manage_y {
+            if rel_y <= manage_y + EXT_MANAGE_H * d {
+                self.open_extension_repos();
+            }
+            return;
+        }
+        let idx = ((rel_y - list_start) / (EXT_ROW_H * d)) as usize;
         if let Some(ext) = filtered.get(idx).cloned() {
             self.tap_repo_extension(ext);
         }
@@ -6776,3 +6763,7 @@ mod other_side_tests;
 #[cfg(test)]
 #[path = "site_error_tests.rs"]
 mod site_error_tests;
+
+#[cfg(test)]
+#[path = "ext_tab_tests.rs"]
+mod ext_tab_tests;
