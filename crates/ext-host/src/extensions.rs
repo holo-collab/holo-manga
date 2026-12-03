@@ -48,6 +48,15 @@ impl Extensions {
         Ok(Extensions { helper: Helper::start(launch, handlers)?, store, limit: Duration::from_secs(240) })
     }
 
+    pub fn helper_pid(&self) -> u32 {
+        self.helper.pid()
+    }
+
+    /// False once the helper has stopped (crashed, or was killed).
+    pub fn alive(&self) -> bool {
+        self.helper.alive()
+    }
+
     pub fn store(&self) -> &Store {
         &self.store
     }

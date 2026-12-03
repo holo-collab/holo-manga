@@ -101,8 +101,12 @@ enum Engine {
     Off,
     Starting,
     On(Arc<Extensions>),
-    Failed(String),
+    /// Why it didn't start, and when: the next request tries again after [RETRY_AFTER].
+    Failed(String, Instant),
 }
+
+/// How long a helper that failed to start is left before the next request tries again.
+const RETRY_AFTER: Duration = Duration::from_secs(15);
 
 /// The helper, held while a request uses it; it isn't stopped while any are held.
 pub struct InUse<'a> {
@@ -206,11 +210,17 @@ impl Shared {
         let mut engine = self.engine.lock().unwrap();
         loop {
             match &*engine {
+                // It crashed or was killed: start a fresh one.
+                Engine::On(e) if !e.alive() => {
+                    log::warn!("the extension helper stopped; starting it again");
+                    *engine = Engine::Off;
+                }
                 Engine::On(e) => {
                     self.busy.fetch_add(1, Ordering::SeqCst);
                     return Ok(InUse { ext: e.clone(), shared: self });
                 }
-                Engine::Failed(e) => return Err(e.clone()),
+                Engine::Failed(_, at) if at.elapsed() >= RETRY_AFTER => *engine = Engine::Off,
+                Engine::Failed(e, _) => return Err(e.clone()),
                 Engine::Starting => engine = self.changed.wait(engine).unwrap(),
                 Engine::Off => {
                     *engine = Engine::Starting;
@@ -221,7 +231,7 @@ impl Shared {
                         Ok(e) => Engine::On(e),
                         Err(e) => {
                             log::error!("extensions couldn't start: {e}");
-                            Engine::Failed(e)
+                            Engine::Failed(e, Instant::now())
                         }
                     };
                     self.changed.notify_all();
@@ -583,6 +593,14 @@ impl Host {
         })
     }
 
+    #[cfg(test)]
+    pub fn helper_pid(&self) -> Option<u32> {
+        match &*self.shared.engine.lock().unwrap() {
+            Engine::On(e) => Some(e.helper_pid()),
+            _ => None,
+        }
+    }
+
     /// Whether the extension helper is running now.
     #[cfg(test)]
     pub fn engine_running(&self) -> bool {
@@ -887,6 +905,21 @@ mod tests {
         let Msg::Feed { err, .. } = next_not_sources(&rx) else { panic!("not a feed") };
         assert_eq!(err, None);
         assert!(host.engine_running(), "browsing a source started it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_helper_that_died_is_started_again_by_the_next_request() {
+        let dir = data("died");
+        let (host, rx) = fake(&dir);
+        feed(&host);
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }));
+        let pid = host.helper_pid().expect("running");
+        let _ = std::process::Command::new("kill").arg("-9").arg(pid.to_string()).status();
+        std::thread::sleep(Duration::from_millis(300));
+        feed(&host);
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }), "a fresh helper answered");
+        assert_ne!(host.helper_pid(), Some(pid));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

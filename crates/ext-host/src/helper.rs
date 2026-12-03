@@ -55,7 +55,7 @@ impl Launch {
             format!("{}/*", libs.display()),
             "holo.MainKt".into(),
         ];
-        Launch { program: java.to_path_buf(), args, ready_limit: Duration::from_secs(30) }
+        Launch { program: java.to_path_buf(), args, ready_limit: Duration::from_secs(90) }
     }
 }
 
@@ -200,6 +200,10 @@ impl Helper {
     }
 
     /// The helper's process id.
+    pub fn alive(&self) -> bool {
+        self.alive.load(Ordering::SeqCst)
+    }
+
     pub fn pid(&self) -> u32 {
         self.child.lock().unwrap().id()
     }
