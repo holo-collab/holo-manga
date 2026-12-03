@@ -921,6 +921,8 @@ pub struct AppState {
     pub clear_private_armed: bool,
     /// Which wipe (history or downloads) was clicked once and waits for a second click.
     pub clear_armed: Option<ClearWhat>,
+    /// Wheel travel not yet turned into a page, so small touchpad steps add up.
+    pub reader_wheel_acc: f32,
     pub last_secure_screen: bool,
 
     // Toast
@@ -1083,6 +1085,7 @@ impl AppState {
             pending_private_action: None,
             clear_private_armed: false,
             clear_armed: None,
+            reader_wheel_acc: 0.0,
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),

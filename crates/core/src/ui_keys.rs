@@ -54,6 +54,31 @@ impl AppState {
         true
     }
 
+    /// The mouse wheel in a page-by-page reader: a notch (60 points) down is the next page,
+    /// up the previous one. False when the wheel should scroll or pan instead (the strip,
+    /// a zoomed page) or it isn't the reader.
+    pub fn reader_wheel(&mut self, dy: f32, now_ms: i64, db: &MangaDb) -> bool {
+        if self.screen != Screen::Reader {
+            return false;
+        }
+        let Some(r) = self.reader.as_ref() else { return false };
+        if r.mode == ReaderMode::Webtoon || r.zoom > 1.01 || r.pages.is_empty() {
+            self.reader_wheel_acc = 0.0;
+            return false;
+        }
+        let notch = 60.0 * self.density;
+        if self.reader_wheel_acc.signum() != dy.signum() {
+            self.reader_wheel_acc = 0.0;
+        }
+        self.reader_wheel_acc += dy;
+        if self.reader_wheel_acc.abs() + 0.01 >= notch {
+            let forward = self.reader_wheel_acc < 0.0;
+            self.reader_wheel_acc = 0.0;
+            self.reader_step_page(if forward { 1 } else { -1 }, now_ms, db);
+        }
+        true
+    }
+
     /// Turns the page or scrolls the strip for a key. False when it isn't the reader's.
     pub fn reader_key(&mut self, key: ReaderKey, now_ms: i64, db: &MangaDb) -> bool {
         if self.screen != Screen::Reader {

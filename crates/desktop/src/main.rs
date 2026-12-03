@@ -1270,6 +1270,11 @@ impl ApplicationHandler<Msg> for App {
                     }
                     return;
                 }
+                // In a page-by-page reader the wheel turns pages.
+                if dy != 0.0 && self.state.reader_wheel(dy, now_ms() as i64, &self.db) {
+                    self.dirty = true;
+                    return;
+                }
                 let (x, y) = self.cursor;
                 for t in self.wheel.scroll(x, y, dx, dy, now_ms()) {
                     self.touch(t);

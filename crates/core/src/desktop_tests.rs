@@ -110,6 +110,35 @@ fn the_arrow_keys_turn_pages_the_way_the_pages_read() {
 }
 
 #[test]
+fn the_wheel_turns_pages_one_notch_at_a_time_and_a_touchpad_swipe_adds_up() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader(&db, ReaderMode::Rtl);
+    let notch = 60.0 * 1.5;
+    assert!(st.reader_wheel(-notch, 0, &db), "wheel down: next page");
+    assert_eq!(page(&st), 1);
+    st.reader_wheel(notch, 0, &db);
+    assert_eq!(page(&st), 0, "wheel up: back a page");
+    // A touchpad sends many small steps; a page turns once they add up to a notch.
+    for _ in 0..4 {
+        st.reader_wheel(-notch / 5.0, 0, &db);
+    }
+    assert_eq!(page(&st), 0);
+    st.reader_wheel(-notch / 5.0, 0, &db);
+    assert_eq!(page(&st), 1);
+}
+
+#[test]
+fn the_wheel_pans_a_zoomed_page_and_scrolls_the_strip_instead_of_turning() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader(&db, ReaderMode::Rtl);
+    st.reader.as_mut().unwrap().zoom = 2.0;
+    assert!(!st.reader_wheel(-90.0, 0, &db));
+    assert_eq!(page(&st), 0);
+    let mut strip = reader(&db, ReaderMode::Webtoon);
+    assert!(!strip.reader_wheel(-90.0, 0, &db), "the strip scrolls as before");
+}
+
+#[test]
 fn space_and_page_down_always_go_forward_and_home_end_jump() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = reader(&db, ReaderMode::Rtl);
