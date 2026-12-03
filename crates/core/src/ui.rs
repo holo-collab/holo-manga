@@ -658,6 +658,8 @@ pub struct ReaderState {
     pub open_at_end: bool,
     pub mode: ReaderMode,
     pub hud_visible: bool,
+    /// The one-time guide over the first chapter ever opened.
+    pub hint: bool,
     pub loading_pages: bool,
     pub error: Option<String>,
     pub zoom: f32,
@@ -1450,7 +1452,7 @@ impl AppState {
         false
     }
 
-    pub(crate) fn click_word(&self) -> &'static str {
+    pub fn click_word(&self) -> &'static str {
         if self.desktop { "Click" } else { "Tap" }
     }
 
@@ -3387,6 +3389,7 @@ impl AppState {
             open_at_end: false,
             mode,
             hud_visible: false,
+            hint: !self.settings.reader_hint_seen,
             loading_pages: true,
             error: None,
             zoom: 1.0,
@@ -3886,7 +3889,15 @@ impl AppState {
             let Some(r) = self.reader.as_mut() else { return };
             let target = r.chapter_idx as isize + delta_idx;
             if target < 0 || target >= r.chapters.len() as isize {
-                let msg = if delta_idx < 0 { "No next chapter" } else { "No previous chapter" };
+                let rtl = r.mode == ReaderMode::Rtl;
+                let side = if self.desktop { "click" } else { "tap" };
+                let msg = if delta_idx < 0 {
+                    "That was the last chapter: you're all caught up".to_string()
+                } else if rtl {
+                    format!("This is the first chapter. Pages go right to left: {side} the left side to go forward")
+                } else {
+                    "This is the first chapter".to_string()
+                };
                 self.toast(msg);
                 return;
             }
@@ -5784,7 +5795,37 @@ impl AppState {
         }
     }
 
+    /// Where the one-time reader guide puts its labels: the tap zones of the page, or one
+    /// line for the strip, which scrolls. Empty once the guide has been put away.
+    pub fn reader_hint_zones(&self) -> Vec<(Rect, String)> {
+        let Some(r) = self.reader.as_ref().filter(|r| r.hint) else { return Vec::new() };
+        let (w, h) = (self.width, self.height);
+        if r.mode == ReaderMode::Webtoon {
+            let line = format!("Scroll to read. {} for the menu", self.click_word());
+            return vec![(Rect::new(0.0, 0.0, w, h), line)];
+        }
+        let (fwd, back) = ("Next page".to_string(), "Previous page".to_string());
+        let (left, right) = if r.mode == ReaderMode::Rtl { (fwd, back) } else { (back, fwd) };
+        vec![
+            (Rect::new(0.0, 0.0, w * 0.28, h), left),
+            (Rect::new(w * 0.28, 0.0, w * 0.44, h), "Menu".to_string()),
+            (Rect::new(w * 0.72, 0.0, w * 0.28, h), right),
+        ]
+    }
+
+    /// Puts the reader guide away for good. True when it was showing.
+    pub(crate) fn dismiss_reader_hint(&mut self, db: &MangaDb) -> bool {
+        let Some(r) = self.reader.as_mut().filter(|r| r.hint) else { return false };
+        r.hint = false;
+        self.settings.reader_hint_seen = true;
+        let _ = db.save_settings(&self.settings);
+        true
+    }
+
     fn handle_reader_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        if self.dismiss_reader_hint(db) {
+            return;
+        }
         let d = self.density;
         let top_bar_h = self.top_ins + 54.0 * d;
         let bot_bar_top = self.height - self.bot_ins - 74.0 * d;
@@ -6083,6 +6124,7 @@ mod tests {
         )
         .unwrap();
         let chs = db.list_chapters(m.id).unwrap();
+        st.settings.reader_hint_seen = true;
         st.open_reader(m.clone(), chs, 1);
         st.on_page_list_loaded(
             99,
@@ -6246,6 +6288,7 @@ mod tests {
         assert_eq!(vis[0].id, m1.id);
 
         let chs = db.list_chapters(m1.id).unwrap();
+        st.settings.reader_hint_seen = true;
         st.open_reader(m1, chs, 0);
         assert!(st.cmds.iter().any(|c| matches!(
             c,
@@ -6276,6 +6319,7 @@ mod tests {
         )
         .unwrap();
         let chs = db.list_chapters(m.id).unwrap();
+        st.settings.reader_hint_seen = true;
         st.open_reader(m, chs, 0);
         st.on_page_list_loaded(
             99,
@@ -6374,6 +6418,7 @@ mod tests {
 
         // Reading private manga saves chapter progress without adding history
         let chs = db.list_chapters(pm.id).unwrap();
+        st.settings.reader_hint_seen = true;
         st.open_reader(pm.clone(), chs, 0);
         st.on_page_list_loaded(
             99,

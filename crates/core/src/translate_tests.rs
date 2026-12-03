@@ -306,6 +306,7 @@ fn killed_run_reads_as_untranslated() {
     db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
     assert!(!st.chapter_is_translated(&ch));
     let m = st.detail_manga.clone().unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m.clone(), db.list_chapters(m.id).unwrap(), 0);
     assert_eq!(count(&st, |c| matches!(c, AppCmd::LoadDownloadedPages { translated: false, .. })), 1);
     let _ = db;
@@ -320,6 +321,7 @@ fn reader_shows_translated_pages() {
     let m = st.detail_manga.clone().unwrap();
     let chs = db.list_chapters(m.id).unwrap();
     assert!(st.chapter_is_translated(&chs[0]));
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 0);
     assert_eq!(count(&st, |c| matches!(c, AppCmd::LoadDownloadedPages { translated: true, .. })), 1);
     st.cmds.clear();
@@ -335,6 +337,7 @@ fn translated_pages_have_their_own_key() {
     tc.finish();
     db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
     let m = st.detail_manga.clone().unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m.clone(), db.list_chapters(m.id).unwrap(), 0);
     let page = |p: &str| PageInfo { index: 0, url: p.into(), image_url: format!("file://{p}") };
     let orig = format!("{}/p00.jpg", tc.path());
@@ -473,6 +476,7 @@ fn reader_switch_only_for_translated_chapters() {
     let tc = TempChapter::new("switch");
     db.set_chapter_downloaded(ch.id, &tc.path()).unwrap();
     let m = st.detail_manga.clone().unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m.clone(), db.list_chapters(m.id).unwrap(), 0);
     assert!(st.reader_translate_switch().is_none(), "no translation yet");
     tc.finish();

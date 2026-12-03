@@ -190,6 +190,7 @@ fn reader_with_pages(db: &MangaDb) -> AppState {
         .unwrap();
     db.sync_chapters(m.id, &[ChapterItem { url: "/c".into(), name: "1".into(), ..Default::default() }], 1).unwrap();
     let chs = db.list_chapters(m.id).unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 0);
     let pages = (0..3).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
     st.on_page_list_loaded(9, "/c", pages, None, 1, db);
@@ -327,6 +328,7 @@ fn back_from_the_reader_restores_the_manga_page_then_the_list() {
     st.open_manga_detail(m.clone(), &db);
     st.scroll_y = 350.0;
     let chs = db.list_chapters(m.id).unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 0);
     assert_eq!(st.screen, Screen::Reader);
     st.handle_back(&db);
@@ -431,6 +433,7 @@ fn open_manga_reader(db: &MangaDb, genre: &str, reader_mode: Option<&str>, last_
     let mut chs = db.list_chapters(m.id).unwrap();
     chs[0].last_page_read = last_page;
     let m = db.get_manga_by_id(m.id).unwrap().unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 0);
     let pages = (0..6).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
     st.on_page_list_loaded(9, "/c", pages, None, 1, db);
@@ -480,6 +483,7 @@ fn detection_can_be_switched_off() {
     let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/w".into(), genre: "Manhwa".into(), ..Default::default() }).unwrap();
     db.sync_chapters(m.id, &[ChapterItem { url: "/c".into(), name: "1".into(), ..Default::default() }], 1).unwrap();
     let chs = db.list_chapters(m.id).unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 0);
     assert_eq!(mode(&st), ReaderMode::Rtl);
 }
@@ -561,6 +565,7 @@ fn a_manhwa_site_opens_in_webtoon_mode() {
     let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/h".into(), ..Default::default() }).unwrap();
     db.sync_chapters(m.id, &[ChapterItem { url: "/c".into(), name: "1".into(), ..Default::default() }], 1).unwrap();
     let chs = db.list_chapters(m.id).unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 0);
     assert_eq!(mode(&st), ReaderMode::Webtoon);
 }
@@ -695,6 +700,7 @@ fn reader_two_chapters(db: &MangaDb, mode_: ReaderMode) -> AppState {
     let ch = |u: &str| ChapterItem { url: u.into(), name: u.into(), ..Default::default() };
     db.sync_chapters(m.id, &[ch("/c2"), ch("/c1")], 1).unwrap();
     let chs = db.list_chapters(m.id).unwrap();
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 1);
     let pages = (0..10).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
     st.on_page_list_loaded(9, "/c1", pages, None, 1, db);
@@ -783,6 +789,7 @@ fn dragging_from_page_14_to_70_loads_only_around_70() {
     db.sync_chapters(m.id, &[ChapterItem { url: "/c".into(), name: "1".into(), ..Default::default() }], 1).unwrap();
     let mut chs = db.list_chapters(m.id).unwrap();
     chs[0].last_page_read = 13;
+    st.settings.reader_hint_seen = true;
     st.open_reader(m, chs, 0);
     let pages = (0..100).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
     st.on_page_list_loaded(9, "/c", pages, None, 1, &db);
@@ -1229,4 +1236,58 @@ fn every_category_tab_can_be_reached_even_when_they_dont_fit() {
     st.on_touch(0, last_x, y, 100, &db);
     st.on_touch(2, last_x, y, 130, &db);
     assert_eq!(st.active_category, Some(6), "the sixth category is reachable");
+}
+
+#[test]
+fn chapter_edges_say_first_and_last_in_plain_words() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.reader.as_mut().unwrap().mode = ReaderMode::Ltr;
+    st.reader_switch_chapter(1, 0, &db);
+    assert_eq!(Some(st.toast_msg.as_str()), Some("This is the first chapter"));
+    st.reader_switch_chapter(-1, 0, &db);
+    assert_eq!(Some(st.toast_msg.as_str()), Some("That was the last chapter: you're all caught up"));
+    st.reader.as_mut().unwrap().mode = ReaderMode::Rtl;
+    st.reader_switch_chapter(1, 0, &db);
+    let t = st.toast_msg.clone();
+    assert!(t.starts_with("This is the first chapter") && t.contains("right to left"), "{t}");
+}
+
+#[test]
+fn first_chapter_ever_shows_where_to_tap_once() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.reader.as_mut().unwrap().hint = true;
+    st.settings.reader_hint_seen = false;
+    st.reader.as_mut().unwrap().mode = ReaderMode::Rtl;
+    let zones = st.reader_hint_zones();
+    let labels: Vec<&str> = zones.iter().map(|z| z.1.as_str()).collect();
+    assert_eq!(labels, ["Next page", "Menu", "Previous page"], "right to left: left side goes forward");
+    assert!(zones[0].0.x < 1.0 && zones[2].0.x > 700.0);
+    // The first tap only puts the guide away; it doesn't turn the page.
+    st.on_touch(0, 50.0, 1200.0, 1000, &db);
+    st.on_touch(2, 50.0, 1200.0, 1040, &db);
+    assert!(st.reader_hint_zones().is_empty());
+    assert_eq!(st.reader.as_ref().unwrap().current_page, 0);
+    assert!(db.load_settings().reader_hint_seen, "remembered for next time");
+    // Never again, even in a new chapter.
+    let m = st.reader.as_ref().unwrap().manga.clone();
+    let chs = st.reader.as_ref().unwrap().chapters.clone();
+    st.open_reader(m, chs, 0);
+    assert!(st.reader_hint_zones().is_empty());
+}
+
+#[test]
+fn left_to_right_guide_points_forward_on_the_right() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    st.reader.as_mut().unwrap().hint = true;
+    st.reader.as_mut().unwrap().mode = ReaderMode::Ltr;
+    let zones = st.reader_hint_zones();
+    let labels: Vec<&str> = zones.iter().map(|z| z.1.as_str()).collect();
+    assert_eq!(labels, ["Previous page", "Menu", "Next page"]);
+    st.reader.as_mut().unwrap().mode = ReaderMode::Webtoon;
+    let zones = st.reader_hint_zones();
+    let labels: Vec<&str> = zones.iter().map(|z| z.1.as_str()).collect();
+    assert_eq!(labels, ["Scroll to read. Tap for the menu"]);
 }

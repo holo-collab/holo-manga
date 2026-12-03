@@ -3487,6 +3487,41 @@ fn draw_reader_screen(
             let pg_lbl = format!("{} / {}", reader.current_page + 1, reader.pages.len());
             let pw = r.measure(&pg_lbl, 12.0 * d, w, Weight::Bold);
             r.text(gl, batch, &pg_lbl, (w - pw) * 0.5, bot_top + 56.0 * d, 12.0 * d, w, Rgba::hex(WHITE), Weight::Bold);
+        } else if !reader.pages.is_empty() && !reader.hint {
+            // With the bars hidden, a small page count stays in the bottom corner.
+            let lbl = format!("{} / {}", reader.current_page + 1, reader.pages.len());
+            let lw = r.measure(&lbl, 11.0 * d, w, Weight::Bold);
+            let (bw, bh) = (lw + 14.0 * d, 20.0 * d);
+            let bx = w - bw - 10.0 * d;
+            let by = h - st.bot_ins - bh - 8.0 * d;
+            batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x000000).with_alpha(0.55), 10.0 * d);
+            r.text(gl, batch, &lbl, bx + 7.0 * d, by + 14.0 * d, 11.0 * d, bw, Rgba::hex(WHITE).with_alpha(0.85), Weight::Bold);
+        }
+        let zones = st.reader_hint_zones();
+        if !zones.is_empty() {
+            batch.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
+            for (i, (z, lbl)) in zones.iter().enumerate() {
+                if i > 0 {
+                    batch.rect(Rect::new(z.x, 0.0, 1.0 * d, h), Rgba::hex(HOLO).with_alpha(0.6), 0.0);
+                }
+                let max = z.w - 16.0 * d;
+                let em = 15.0 * d;
+                // A narrow phone zone: one word per line rather than a cut-off label.
+                let lines: Vec<&str> = if r.measure(lbl, em, w, Weight::Bold) > max {
+                    lbl.split(' ').collect()
+                } else {
+                    vec![lbl.as_str()]
+                };
+                let top = h * 0.5 - (lines.len() as f32 - 1.0) * 10.0 * d;
+                for (k, line) in lines.iter().enumerate() {
+                    let lw = r.measure(line, em, max, Weight::Bold);
+                    let y = top + k as f32 * 20.0 * d;
+                    r.text(gl, batch, line, z.x + (z.w - lw) * 0.5, y, em, max, Rgba::hex(WHITE), Weight::Bold);
+                }
+            }
+            let more = format!("{} anywhere to start reading", st.click_word());
+            let mw = r.measure(&more, 12.0 * d, w, Weight::Regular);
+            r.text(gl, batch, &more, (w - mw) * 0.5, h - st.bot_ins - 40.0 * d, 12.0 * d, w, Rgba::hex(SUB), Weight::Regular);
         }
     }
 

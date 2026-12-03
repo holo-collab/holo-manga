@@ -459,6 +459,8 @@ pub struct AppSettings {
     pub translate_effort: String,
     /// Read translated pages when a chapter has them.
     pub show_translated: bool,
+    /// The reader's one-time guide (where to tap, which way pages go) was put away.
+    pub reader_hint_seen: bool,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -520,6 +522,7 @@ impl Default for AppSettings {
             translate_pictures: false,
             translate_effort: String::new(),
             show_translated: true,
+            reader_hint_seen: false,
         }
     }
 }

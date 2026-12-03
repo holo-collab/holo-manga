@@ -1060,6 +1060,7 @@ impl MangaDb {
                         "translate_pictures" => s.translate_pictures = row.1 == "1",
                         "translate_effort" => s.translate_effort = row.1.clone(),
                         "show_translated" => s.show_translated = row.1 == "1",
+                        "reader_hint_seen" => s.reader_hint_seen = row.1 == "1",
                         _ => {}
                     }
                 }
@@ -1114,6 +1115,7 @@ impl MangaDb {
             ("translate_pictures", if s.translate_pictures { "1" } else { "0" }.to_string()),
             ("translate_effort", s.translate_effort.clone()),
             ("show_translated", if s.show_translated { "1" } else { "0" }.to_string()),
+            ("reader_hint_seen", if s.reader_hint_seen { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

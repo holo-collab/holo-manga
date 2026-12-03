@@ -61,6 +61,7 @@ impl AppState {
         if self.screen != Screen::Reader {
             return false;
         }
+        self.dismiss_reader_hint(db);
         let Some(r) = self.reader.as_ref() else { return false };
         if r.mode == ReaderMode::Webtoon || r.zoom > 1.01 || r.pages.is_empty() {
             self.reader_wheel_acc = 0.0;
@@ -84,6 +85,8 @@ impl AppState {
         if self.screen != Screen::Reader {
             return false;
         }
+        // Someone using keys knows where they're going: the guide goes, the key still works.
+        self.dismiss_reader_hint(db);
         let Some(r) = self.reader.as_mut() else { return false };
         if r.pages.is_empty() {
             return false;
