@@ -27,6 +27,11 @@ pub struct Options {
     pub rtx: Option<PathBuf>,
     /// RTX Video Super Resolution's quality, 0-4.
     pub quality: u32,
+    /// Enlarge with RTX Video Super Resolution (RTX may be on only for HDR or frames).
+    pub vsr: bool,
+    /// Turn the picture into HDR10 with RTX Video HDR, aiming at this peak brightness in
+    /// nits (400-2000); none for a normal picture.
+    pub hdr: Option<u32>,
     /// Pictures for each video frame, 2-5, made by RTX Video Frame Generation; 0 for none.
     pub frames: u32,
     /// mpv's library to use instead of the system's.
@@ -84,7 +89,11 @@ pub enum Ctl {
 pub struct Frame {
     pub w: u32,
     pub h: u32,
+    /// Four bytes a pixel: RGBA, or with `hdr` one little-endian word a pixel holding
+    /// 10-bit HDR10 red, green and blue from the lowest bits up (BT.2020 colours, PQ
+    /// brightness), then 2 bits of alpha.
     pub rgba: Vec<u8>,
+    pub hdr: bool,
 }
 
 enum In {
@@ -162,6 +171,21 @@ pub fn upscale_size(vw: u32, vh: u32, ww: u32, wh: u32) -> Option<(u32, u32)> {
     }
     let even = |x: f64| ((x.round() as u32) & !1).max(2);
     Some((even(vw as f64 * s), even(vh as f64 * s)))
+}
+
+/// The peak brightness RTX Video HDR aims at: the screen's own peak when Windows tells
+/// it, kept to the 400-2000 nits NVIDIA's effect takes.
+pub fn hdr_peak(screen_max_nits: Option<f32>) -> u32 {
+    match screen_max_nits {
+        Some(n) if n > 0.0 => (n.round() as u32).clamp(400, 2000),
+        _ => 1000,
+    }
+}
+
+/// The size RTX Video Super Resolution enlarges to: only when it was chosen, since RTX
+/// can also be on just for HDR or the frames between.
+fn rtx_upscale_size(vsr: bool, (vw, vh): (u32, u32), (aw, ah): (u32, u32)) -> Option<(u32, u32)> {
+    if vsr { upscale_size(vw, vh, aw, ah) } else { None }
 }
 
 /// Where a `w` x `h` picture goes in a `ww` x `wh` area, kept in shape and centred:
@@ -365,6 +389,52 @@ struct FrameGen {
     have_prev: bool,
 }
 
+/// RTX Video HDR: an ordinary picture in, packed HDR10 words out, both `w` x `h`.
+struct TrueHdr {
+    effect: Effect,
+    input: DevPtr,
+    output: DevPtr,
+    _images: Box<[NvCVImage; 2]>,
+    w: u32,
+    h: u32,
+}
+
+/// NvCVImage's packed 10:10:10:2 layout and its 32-bit word type.
+const NVCV_RGB10A2: i32 = 13;
+const NVCV_P32: i32 = 11;
+
+fn make_hdr(r: &Rtx, nits: u32, w: u32, h: u32) -> Result<TrueHdr, String> {
+    let bytes = (w * h * 4) as usize;
+    let input = r.cuda.alloc(bytes)?;
+    let output = match r.cuda.alloc(bytes) {
+        Ok(o) => o,
+        Err(e) => {
+            r.cuda.free(input);
+            return Err(e);
+        }
+    };
+    let made = (|| {
+        let effect = Effect::new(&r.vfx, "TrueHDR")?;
+        let mut images = Box::new([
+            r.vfx.image(w, h, (w * 4) as i32, input, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY)?,
+            r.vfx.image(w, h, (w * 4) as i32, output, NVCV_RGB10A2, NVCV_P32, NVCV_CHUNKY)?,
+        ]);
+        effect.set_image("SrcImage0", &mut images[0])?;
+        effect.set_image("DstImage0", &mut images[1])?;
+        effect.set_u32("Luminance", nits)?;
+        effect.load()?;
+        Ok((effect, images))
+    })();
+    match made {
+        Ok((effect, images)) => Ok(TrueHdr { effect, input, output, _images: images, w, h }),
+        Err(e) => {
+            r.cuda.free(input);
+            r.cuda.free(output);
+            Err(e)
+        }
+    }
+}
+
 fn make_upscaler(r: &Rtx, quality: u32, (vw, vh): (u32, u32), (ow, oh): (u32, u32)) -> Result<Upscaler, String> {
     let effect = Effect::new(&r.vfx, "VideoSuperRes")?;
     effect.set_u32("QualityLevel", quality)?;
@@ -459,6 +529,7 @@ struct Player<'a> {
     target: Option<Target>,
     up: Option<Upscaler>,
     frames: Option<FrameGen>,
+    hdr: Option<TrueHdr>,
     video: (u32, u32),
     fps: f64,
     speed: f64,
@@ -581,6 +652,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         target: None,
         up: None,
         frames: None,
+        hdr: None,
         video: (0, 0),
         fps: 0.0,
         speed: 1.0,
@@ -732,7 +804,7 @@ impl Player<'_> {
                 }
             }
         }
-        let want_up = upscale_size(vw, vh, aw, ah);
+        let want_up = rtx_upscale_size(self.opts.vsr, (vw, vh), (aw, ah));
         if self.up.as_ref().map(|u| (u.w, u.h)) != want_up {
             if let Some(u) = self.up.take() {
                 r.cuda.free(u.input);
@@ -742,6 +814,23 @@ impl Player<'_> {
                 match make_upscaler(r, self.opts.quality, (vw, vh), out) {
                     Ok(u) => self.up = Some(u),
                     Err(e) => (self.note)(Note::Said(format!("RTX Video Super Resolution won't run ({e})"))),
+                }
+            }
+        }
+        // HDR last, at the size the picture leaves the upscaler.
+        let out = self.up.as_ref().map(|u| (u.w, u.h)).unwrap_or((vw, vh));
+        let want_hdr = self.opts.hdr.filter(|_| vw > 0 && vh > 0);
+        if self.hdr.as_ref().is_some_and(|t| want_hdr.is_none() || (t.w, t.h) != out) {
+            let t = self.hdr.take().unwrap();
+            r.cuda.free(t.input);
+            r.cuda.free(t.output);
+        }
+        if let (Some(nits), None) = (want_hdr, &self.hdr) {
+            match make_hdr(r, nits, out.0, out.1) {
+                Ok(t) => self.hdr = Some(t),
+                Err(e) => {
+                    (self.note)(Note::Said(format!("RTX Video HDR won't run ({e}), so this plays without HDR")));
+                    self.opts.hdr = None;
                 }
             }
         }
@@ -785,9 +874,10 @@ impl Player<'_> {
         let (w, h) = (t.w, t.h);
         let now = match &self.frames {
             Some(f) => f.cur,
-            None => match &self.up {
-                Some(u) => u.input,
-                None => {
+            None => match (&self.up, &self.hdr) {
+                (Some(u), _) => u.input,
+                (None, Some(t)) => t.input,
+                (None, None) => {
                     let (fbo, w, h) = (t.fbo, t.w, t.h);
                     self.publish_fbo(fbo, w, h);
                     self.swap();
@@ -847,9 +937,19 @@ impl Player<'_> {
             }
             None => (from, w, h),
         };
+        let (src, hdr) = match &self.hdr {
+            Some(t) if (t.w, t.h) == (ow, oh) => {
+                if src != t.input {
+                    r.cuda.copy(t.input, src, (ow * oh * 4) as usize)?;
+                }
+                t.effect.run()?;
+                (t.output, true)
+            }
+            _ => (src, false),
+        };
         let mut buf = self.buffer(ow, oh);
         r.cuda.download(&mut buf, src)?;
-        self.publish(Frame { w: ow, h: oh, rgba: buf });
+        self.publish(Frame { w: ow, h: oh, rgba: buf, hdr });
         Ok(())
     }
 
@@ -862,7 +962,7 @@ impl Player<'_> {
             self.gl.read_pixels(0, 0, w as i32, h as i32, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut buf)));
             self.gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
         }
-        self.publish(Frame { w, h, rgba: buf });
+        self.publish(Frame { w, h, rgba: buf, hdr: false });
     }
 
     fn buffer(&self, w: u32, h: u32) -> Vec<u8> {
@@ -900,6 +1000,10 @@ impl Player<'_> {
                 r.cuda.free(u.input);
                 r.cuda.free(u.output);
             }
+            if let Some(t) = self.hdr.take() {
+                r.cuda.free(t.input);
+                r.cuda.free(t.output);
+            }
         }
         let _ = self.ended;
     }
@@ -935,6 +1039,25 @@ fn wait_until(t: Instant) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hdr_aims_at_the_screens_peak_within_what_nvidia_allows() {
+        use super::hdr_peak;
+        assert_eq!(hdr_peak(None), 1000, "screen unknown: a common HDR peak");
+        assert_eq!(hdr_peak(Some(650.6)), 651);
+        assert_eq!(hdr_peak(Some(3000.0)), 2000, "TrueHDR goes no higher");
+        assert_eq!(hdr_peak(Some(250.0)), 400, "nor lower");
+        assert_eq!(hdr_peak(Some(0.0)), 1000, "a zero from Windows means it doesn't know");
+    }
+
+    #[test]
+    fn rtx_upscales_only_when_it_was_chosen() {
+        use super::rtx_upscale_size;
+        // RTX chosen: enlarged towards the area, as before.
+        assert_eq!(rtx_upscale_size(true, (640, 360), (1920, 1080)), Some((1920, 1080)));
+        // On only for HDR: the frames stay the video's size.
+        assert_eq!(rtx_upscale_size(false, (640, 360), (1920, 1080)), None);
+    }
+
     #[test]
     fn mpv_draws_at_the_video_size_when_the_app_enlarges_it() {
         use super::draw_size;
