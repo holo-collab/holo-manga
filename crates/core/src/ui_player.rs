@@ -28,6 +28,11 @@ impl AppState {
         Rect::new(0.0, self.top_ins, 64.0 * d, 64.0 * d)
     }
 
+    /// The padlock that stops stray touches; a computer's mouse doesn't need it.
+    pub fn player_shows_lock(&self) -> bool {
+        !self.desktop
+    }
+
     pub fn player_lock_rect(&self) -> Rect {
         let d = self.density;
         Rect::new(self.width - 60.0 * d, self.top_ins + 8.0 * d, 48.0 * d, 48.0 * d)
@@ -407,6 +412,7 @@ impl AppState {
             let n = self.player.as_ref().map(|p| p.drawer_rows().len()).unwrap_or(0);
             (0..n).map(|i| self.player_drawer_row_rect(i)).collect()
         };
+        let (desktop, show_lock) = (self.desktop, self.player_shows_lock());
         let Some(p) = self.player.as_mut() else { return };
 
         if p.locked {
@@ -449,6 +455,7 @@ impl AppState {
 
         // Second tap of a double tap on the left or right of the picture: skip.
         if let Some((tx, at, osd_before)) = p.last_tap
+            && !desktop
             && now.saturating_sub(at) <= DOUBLE_TAP_MS
         {
             let side = |v: f32| if v < w * 0.4 { -1 } else if v > w * 0.6 { 1 } else { 0 };
@@ -470,7 +477,7 @@ impl AppState {
                 self.close_player(db);
                 return;
             }
-            if lock.contains(x, y) {
+            if show_lock && lock.contains(x, y) {
                 p.locked = true;
                 p.osd_visible = false;
                 p.lock_hint_until = now + 2_000;
@@ -510,6 +517,20 @@ impl AppState {
             }
         }
 
+        if desktop {
+            // As in other video players: a click plays or pauses, a double click is full screen.
+            let double = p.last_tap.is_some_and(|(_, at, _)| now.saturating_sub(at) <= DOUBLE_TAP_MS);
+            let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };
+            p.playing = !p.playing;
+            p.osd_visible = true;
+            p.osd_until = now + OSD_MS;
+            p.last_tap = if double { None } else { Some((x, now, true)) };
+            self.cmds.push(cmd);
+            if double {
+                self.cmds.push(AppCmd::ToggleFullscreen);
+            }
+            return;
+        }
         let before = p.osd_visible;
         p.last_tap = Some((x, now, before));
         p.osd_visible = !before;

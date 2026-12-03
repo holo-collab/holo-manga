@@ -535,6 +535,7 @@ impl App {
             }
         }
         match key {
+            Key::Named(NamedKey::Escape) if self.settings.is_none() && self.leave_fullscreen() => {}
             Key::Named(NamedKey::Escape | NamedKey::BrowserBack) => match self.settings.as_mut() {
                 Some(p) => {
                     if p.back() {
@@ -544,12 +545,7 @@ impl App {
                 }
                 None => self.back(),
             },
-            Key::Named(NamedKey::F11) => {
-                if let Some(g) = self.gfx.as_ref() {
-                    let full = g.window.fullscreen().is_some();
-                    g.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
-                }
-            }
+            Key::Named(NamedKey::F11) => self.toggle_fullscreen(),
             _ if self.settings.is_some() => {
                 // The source settings panel scrolls with the keys too.
                 let (w, h, d) = (self.state.window_w(), self.state.height, self.state.density);
@@ -573,12 +569,9 @@ impl App {
                     }
                 } else if self.state.screen == manga_core::ui::Screen::Player
                     && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("f"))
-                    && let Some(g) = self.gfx.as_ref()
                 {
                     // F, as in most video players: full screen on and off.
-                    let full = g.window.fullscreen().is_some();
-                    g.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
-                    self.player_fullscreen = false;
+                    self.toggle_fullscreen();
                 }
             }
         }
@@ -623,13 +616,6 @@ impl App {
             self.video_ctl(holo_rtx_player::engine::Ctl::Volume(self.video_volume));
         }
         self.awake.set(true);
-        // Like the phone: the video fills the screen while it plays.
-        if let Some(g) = self.gfx.as_ref()
-            && g.window.fullscreen().is_none()
-        {
-            g.window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
-            self.player_fullscreen = true;
-        }
     }
 
     /// The mouse moved to (x, y) in window pixels: drags follow it, and over a video it
@@ -695,6 +681,28 @@ impl App {
             None => Ctl::Subtitle(None),
         };
         self.video_ctl(c);
+    }
+
+    /// Full screen on or off (F11, F in the player, a double click on a video). Turned on
+    /// in the player, it ends when the player closes.
+    fn toggle_fullscreen(&mut self) {
+        let Some(g) = self.gfx.as_ref() else { return };
+        let full = g.window.fullscreen().is_some();
+        g.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
+        self.player_fullscreen = !full && self.state.screen == manga_core::ui::Screen::Player;
+        self.dirty = true;
+    }
+
+    /// Esc in full screen: back to the window, before Esc goes back a screen.
+    fn leave_fullscreen(&mut self) -> bool {
+        let Some(g) = self.gfx.as_ref() else { return false };
+        if g.window.fullscreen().is_none() {
+            return false;
+        }
+        g.window.set_fullscreen(None);
+        self.player_fullscreen = false;
+        self.dirty = true;
+        true
     }
 
     /// The window goes back to its size when the player closes, if the player made it full.
@@ -824,6 +832,7 @@ impl App {
                 }
                 #[cfg(any(target_os = "linux", windows))]
                 AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
+                AppCmd::ToggleFullscreen => self.toggle_fullscreen(),
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
                 AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
                 AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),

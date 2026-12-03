@@ -3672,8 +3672,10 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(q, Rgba::hex(HOLO).with_alpha(0.18), 4.0 * d);
         let qw = r.measure(&quality, 12.5 * d, q.w - 12.0 * d, Weight::Bold);
         r.text(gl, batch, &quality, q.x + ((q.w - qw) * 0.5).max(6.0 * d), q.y + 25.0 * d, 12.5 * d, q.w - 12.0 * d, Rgba::hex(HOLO), Weight::Bold);
-        let l = st.player_lock_rect();
-        draw_menu_icon(batch, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(WHITE));
+        if st.player_shows_lock() {
+            let l = st.player_lock_rect();
+            draw_menu_icon(batch, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(WHITE));
+        }
         if subs_shown {
             let c = st.player_subs_rect();
             let on = st.player.as_ref().is_some_and(|p| p.sub_track.is_some());

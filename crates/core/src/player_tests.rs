@@ -855,3 +855,38 @@ fn m_mutes_and_unmutes_back_to_the_same_level() {
     assert!(st.player_toggle_mute(2_000));
     assert!((vol(&st).unwrap() - before).abs() < 0.001, "back where it was");
 }
+
+#[test]
+fn on_the_desktop_a_click_pauses_and_a_double_click_goes_full_screen() {
+    let (db, mut st) = playing_state();
+    st.desktop = true;
+    // Above the middle buttons, on the picture itself.
+    let (cx, cy) = (st.width * 0.5, st.height * 0.3);
+    tap(&mut st, &db, cx, cy, 1_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PausePlayer)), "one click pauses");
+    st.cmds.clear();
+    tap(&mut st, &db, cx, cy, 5_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResumePlayer)), "another plays on");
+    st.cmds.clear();
+    // A quick second click: full screen, and the video plays as before.
+    tap(&mut st, &db, cx, cy, 5_200);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ToggleFullscreen)));
+    assert!(!st.player.as_ref().unwrap().playing, "paused as before the double click: its two clicks cancel out");
+    // Even near the edges a double click never skips on a computer.
+    st.cmds.clear();
+    let left = st.width * 0.1;
+    tap(&mut st, &db, left, cy, 9_000);
+    tap(&mut st, &db, left, cy, 9_150);
+    assert_eq!(cmd_seek(&st), None);
+}
+
+#[test]
+fn the_desktop_player_has_no_padlock() {
+    let (db, mut st) = playing_state();
+    st.desktop = true;
+    assert!(!st.player_shows_lock());
+    st.player.as_mut().unwrap().osd_visible = true;
+    let l = st.player_lock_rect();
+    tap(&mut st, &db, l.x + l.w * 0.5, l.y + l.h * 0.5, 1_000);
+    assert!(!st.player.as_ref().unwrap().locked);
+}

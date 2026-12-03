@@ -223,6 +223,8 @@ pub enum ClearWhat {
 
 #[derive(Clone, Debug)]
 pub enum AppCmd {
+    /// Desktop: the window in or out of full screen (a double click on a video).
+    ToggleFullscreen,
     ReloadExtensions,
     FetchSourceFeed {
         source_id: i64,
