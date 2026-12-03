@@ -558,14 +558,13 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
 
     let mut library = db.list_library_filtered(is_private, None, "", 0).map_err(|e| e.to_string())?;
     library.extend(db.list_library_filtered(is_private, None, "", 1).map_err(|e| e.to_string())?);
-    let mut history = if is_private { Vec::new() } else { db.list_history(5000, 0).unwrap_or_default() };
-    if !is_private {
-        history.extend(db.list_history(5000, 1).unwrap_or_default());
-    }
-    let mut hist_by_manga: HashMap<i64, Vec<(String, i64)>> = HashMap::new();
-    for h in history {
-        hist_by_manga.entry(h.manga_id).or_default().push((h.chapter_url, h.last_read_ms));
-    }
+    // Each title's own history, all of it: a cap on the newest entries overall once let
+    // browsing push a library title's reading history out of the backup.
+    let hist_by_manga: HashMap<i64, Vec<(String, i64)>> = if is_private {
+        HashMap::new()
+    } else {
+        library.iter().map(|m| (m.id, db.history_of_manga(m.id).unwrap_or_default())).collect()
+    };
 
     for m in &library {
         let anime = m.kind == 1;
@@ -986,5 +985,36 @@ mod tests {
     fn local_manga_from_mihon_named_by_folder_alone_find_it_here() {
         local_manga_from("", '/');
     }
+
+    #[test]
+    fn a_library_title_keeps_its_history_however_much_else_was_browsed() {
+        use crate::model::{ChapterItem, MangaItem};
+        let db1 = MangaDb::open_in_memory().unwrap();
+        let kept = db1
+            .upsert_manga(&MangaItem { source_id: 1, url: "/lib".into(), title: "In library".into(), in_library: true, ..Default::default() })
+            .unwrap();
+        db1.sync_chapters(kept.id, &[ChapterItem { url: "/lib/1".into(), name: "1".into(), ..Default::default() }], 10).unwrap();
+        let ch = db1.list_chapters(kept.id).unwrap();
+        db1.update_chapter_progress(ch[0].id, kept.id, 2, 10, false, 1_000, true).unwrap();
+        // Browsing afterwards: 5,000 newer history entries on a title not in the library.
+        let browsed = db1
+            .upsert_manga(&MangaItem { source_id: 1, url: "/seen".into(), title: "Only browsed".into(), ..Default::default() })
+            .unwrap();
+        let many: Vec<ChapterItem> = (0..5000).map(|i| ChapterItem { url: format!("/seen/{i}"), name: i.to_string(), ..Default::default() }).collect();
+        db1.sync_chapters(browsed.id, &many, 10).unwrap();
+        for (i, c) in db1.list_chapters(browsed.id).unwrap().iter().enumerate() {
+            db1.update_chapter_progress(c.id, browsed.id, 1, 10, false, 2_000 + i as i64, true).unwrap();
+        }
+        let path = std::env::temp_dir().join(format!("holo-hist-{}.tachibk", std::process::id()));
+        let made = create_tachibk_file(&db1, &path).unwrap();
+        assert_eq!(made.history_count, 1, "the library title's history is in the backup");
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file(&mut db2, &path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let h = db2.list_history(10, 0).unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].chapter_url, "/lib/1");
+    }
+
 }
 

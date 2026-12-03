@@ -882,6 +882,16 @@ impl MangaDb {
         Ok(())
     }
 
+    /// One title's history: (chapter url, when last read), every entry it has.
+    pub fn history_of_manga(&self, manga_id: i64) -> rusqlite::Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT c.url, h.last_read_ms FROM history h JOIN chapters c ON c.id = h.chapter_id
+             WHERE h.manga_id = ?1 ORDER BY h.last_read_ms DESC",
+        )?;
+        let rows = stmt.query_map(params![manga_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
+    }
+
     /// History entries: of one kind (0 manga, 1 anime) as the History tab shows them,
     /// private titles left out, or every entry when `kind` is None.
     pub fn count_history(&self, kind: Option<i32>) -> rusqlite::Result<usize> {
