@@ -1,6 +1,6 @@
 //! SQLite persistence (`rusqlite`) for Library, Chapters, Categories, History, Updates, and Repos.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -632,6 +632,76 @@ impl MangaDb {
         Ok(inserted)
     }
 
+    /// Saves a list fresh from the site, which replaces the old one: entries the site no
+    /// longer lists go, and their progress (watched or read, where it stopped, history,
+    /// download) moves to the new entry with the same number, or the same name when
+    /// unnumbered. Sites such as AnimePahe change every episode's address now and then,
+    /// which would otherwise list each episode twice. A dropped entry that is downloaded
+    /// stays, and an empty list (a failed fetch) changes nothing. Returns how many entries
+    /// are new to the person, not counting ones that only replaced an old address.
+    pub fn refresh_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
+        if chapters.is_empty() {
+            return Ok(0);
+        }
+        let tx = if self.conn.is_autocommit() { Some(self.conn.unchecked_transaction()?) } else { None };
+        let before = self.list_chapters(manga_id)?;
+        let fresh_urls: HashSet<&str> = chapters.iter().map(|c| c.url.as_str()).collect();
+        let known: HashSet<&str> = before.iter().map(|c| c.url.as_str()).collect();
+        let stale: Vec<&ChapterItem> = before.iter().filter(|c| !fresh_urls.contains(c.url.as_str())).collect();
+        let inserted = self.sync_chapters_inner(manga_id, chapters, now_ms)?;
+        let mut replaced: HashSet<i64> = HashSet::new();
+        if !stale.is_empty() {
+            let now = self.list_chapters(manga_id)?;
+            let fresh: Vec<&ChapterItem> = now.iter().filter(|c| fresh_urls.contains(c.url.as_str())).collect();
+            for old in stale {
+                let numbered = old.chapter_number >= 0.0;
+                let target = if numbered {
+                    fresh
+                        .iter()
+                        .find(|c| c.chapter_number == old.chapter_number && c.scanlator == old.scanlator)
+                        .or_else(|| fresh.iter().find(|c| c.chapter_number == old.chapter_number))
+                } else {
+                    fresh.iter().find(|c| c.name == old.name)
+                };
+                match target {
+                    Some(new) => {
+                        self.conn.execute(
+                            "UPDATE chapters SET read = MAX(read, ?2),
+                                 last_page_read = CASE WHEN last_page_read = 0 THEN ?3 ELSE last_page_read END,
+                                 total_pages = CASE WHEN total_pages = 0 THEN ?4 ELSE total_pages END,
+                                 position_ms = CASE WHEN position_ms = 0 THEN ?5 ELSE position_ms END,
+                                 duration_ms = CASE WHEN duration_ms = 0 THEN ?6 ELSE duration_ms END,
+                                 downloaded_path = CASE WHEN downloaded_path = '' THEN ?7 ELSE downloaded_path END
+                             WHERE id = ?1",
+                            params![
+                                new.id,
+                                old.read as i32,
+                                old.last_page_read,
+                                old.total_pages,
+                                old.position_ms,
+                                old.duration_ms,
+                                old.downloaded_path
+                            ],
+                        )?;
+                        self.conn.execute("UPDATE OR IGNORE history SET chapter_id = ?2 WHERE chapter_id = ?1", params![old.id, new.id])?;
+                        self.conn.execute("UPDATE translate_runs SET chapter_id = ?2 WHERE chapter_id = ?1", params![old.id, new.id])?;
+                        if !known.contains(new.url.as_str()) {
+                            replaced.insert(new.id);
+                        }
+                    }
+                    None if !old.downloaded_path.is_empty() => continue,
+                    None => {}
+                }
+                self.conn.execute("DELETE FROM history WHERE chapter_id = ?1", params![old.id])?;
+                self.conn.execute("DELETE FROM chapters WHERE id = ?1", params![old.id])?;
+            }
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(inserted.saturating_sub(replaced.len()))
+    }
+
     fn sync_chapters_inner(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
         let mut inserted = 0usize;
         for (idx, ch) in chapters.iter().enumerate() {
@@ -1177,5 +1247,57 @@ mod tests {
         assert_eq!(db.clear_private_library().unwrap(), 1);
         assert_eq!(db.count_private_library(0), 0);
         assert_eq!(db.list_library(None, "", 0).unwrap().len(), 1);
+    }
+
+    fn show_with_two_episodes(db: &MangaDb) -> (i64, Vec<ChapterItem>) {
+        let m = db
+            .upsert_manga(&MangaItem { source_id: 7, url: "/anime/1".into(), title: "Show".into(), in_library: true, kind: 1, ..Default::default() })
+            .unwrap();
+        let eps = |a: &str| {
+            vec![
+                ChapterItem { url: format!("/play/{a}/2"), name: "Episode 2".into(), chapter_number: 2.0, ..Default::default() },
+                ChapterItem { url: format!("/play/{a}/1"), name: "Episode 1".into(), chapter_number: 1.0, ..Default::default() },
+            ]
+        };
+        db.sync_chapters(m.id, &eps("old"), 1000).unwrap();
+        (m.id, eps("new"))
+    }
+
+    #[test]
+    fn when_the_site_renames_its_episodes_the_old_ones_go_and_their_progress_moves() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let (mid, fresh) = show_with_two_episodes(&db);
+        let old = db.list_chapters(mid).unwrap();
+        let ep1 = old.iter().find(|c| c.name == "Episode 1").unwrap().id;
+        db.update_chapter_progress(ep1, mid, 0, 0, true, 5000, true).unwrap();
+        db.set_episode_position(ep1, 45_000, 1_420_000).unwrap();
+
+        assert_eq!(db.refresh_chapters(mid, &fresh, 2000).unwrap(), 0, "nothing new to the person");
+        let list = db.list_chapters(mid).unwrap();
+        assert_eq!(list.len(), 2, "no doubles: {:?}", list.iter().map(|c| &c.url).collect::<Vec<_>>());
+        assert!(list.iter().all(|c| c.url.starts_with("/play/new/")));
+        let new1 = list.iter().find(|c| c.name == "Episode 1").unwrap();
+        assert!(new1.read);
+        assert_eq!((new1.position_ms, new1.duration_ms), (45_000, 1_420_000));
+        let h = db.list_history(10, 1).unwrap();
+        assert_eq!(h.iter().map(|e| e.chapter_id).collect::<Vec<_>>(), vec![new1.id], "history follows the episode");
+    }
+
+    #[test]
+    fn episodes_the_site_dropped_go_unless_downloaded_and_an_empty_answer_changes_nothing() {
+        let db = MangaDb::open_in_memory().unwrap();
+        let (mid, _) = show_with_two_episodes(&db);
+        let old = db.list_chapters(mid).unwrap();
+        let ep2 = old.iter().find(|c| c.name == "Episode 2").unwrap().id;
+        db.set_chapter_downloaded(ep2, "/downloads/ep2").unwrap();
+
+        assert_eq!(db.refresh_chapters(mid, &[], 2000).unwrap(), 0);
+        assert_eq!(db.list_chapters(mid).unwrap().len(), 2, "an empty answer is a failed fetch, not an empty show");
+
+        let only3 = [ChapterItem { url: "/play/x/3".into(), name: "Episode 3".into(), chapter_number: 3.0, ..Default::default() }];
+        assert_eq!(db.refresh_chapters(mid, &only3, 3000).unwrap(), 1);
+        let names: Vec<String> = db.list_chapters(mid).unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names.contains(&"Episode 3".to_string()) && names.contains(&"Episode 2".to_string()), "the download stays: {names:?}");
     }
 }

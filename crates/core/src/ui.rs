@@ -2777,7 +2777,7 @@ impl AppState {
             self.detail_loading = false;
         }
         if let Ok(Some(saved)) = db.get_manga_by_source_url(source_id, manga_url) {
-            let added = db.sync_chapters(saved.id, &chapters, now_ms).unwrap_or(0);
+            let added = db.refresh_chapters(saved.id, &chapters, now_ms).unwrap_or(0);
             self.note_library_sync(source_id, manga_url, saved.id, saved.title.clone(), Ok(added), db);
             if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
                 self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();

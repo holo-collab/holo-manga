@@ -502,3 +502,14 @@ fn update_picture_opens_the_anime() {
     assert_eq!(st.screen, Screen::MangaDetail, "the picture opens the anime's page");
     assert_eq!(st.detail_manga.as_ref().map(|m| m.id), Some(a.id));
 }
+
+#[test]
+fn a_site_that_renames_its_episodes_does_not_list_them_twice() {
+    let (db, mut st) = ui_state();
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let m = add_title(&db, 9, "/anime", 1);
+    let renamed = vec![ChapterItem { url: "/play/new/1".into(), name: "1".into(), chapter_number: 1.0, ..Default::default() }];
+    st.on_chapters_loaded(9, "/anime", renamed, None, 2, &db);
+    let urls: Vec<String> = db.list_chapters(m.id).unwrap().into_iter().map(|c| c.url).collect();
+    assert_eq!(urls, vec!["/play/new/1".to_string()]);
+}
