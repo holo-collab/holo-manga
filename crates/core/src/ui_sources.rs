@@ -263,4 +263,24 @@ impl AppState {
             }
         }
     }
+
+    /// Site results use the Library's layout: titles under the covers unless it's "Compact".
+    pub fn browse_comfortable(&self) -> bool {
+        self.settings.library_display != LibraryDisplay::CompactGrid
+    }
+
+    /// The Popular / Latest bar over site results.
+    pub fn browse_bar_h(&self) -> f32 {
+        42.0 * self.density
+    }
+
+    /// The bar over site results: the Popular and Latest tabs, then the Filter button apart.
+    pub fn browse_bar_parts(&self) -> (Rect, Rect, Rect) {
+        let d = self.density;
+        let (y, h) = (self.header_bottom(), self.browse_bar_h());
+        let fw = 104.0 * d;
+        let filter = Rect::new(self.width - fw - 8.0 * d, y + 5.0 * d, fw, h - 10.0 * d);
+        let tab_w = ((filter.x - 8.0 * d) / 2.0).min(200.0 * d);
+        (Rect::new(0.0, y, tab_w, h), Rect::new(tab_w, y, tab_w, h), filter)
+    }
 }

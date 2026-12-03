@@ -145,3 +145,47 @@ fn many_languages_fold_into_a_more_chip() {
     tap(&mut st, &db, less);
     assert_eq!(st.source_rows()[i].1, h0);
 }
+
+#[test]
+fn site_results_follow_the_library_layout() {
+    // With "Comfort" picked for the Library, titles go under the covers in site results
+    // too, and tapping a title opens that series.
+    let (db, mut st) = browse();
+    st.settings.library_display = LibraryDisplay::ComfortableGrid;
+    let src0 = st.sources[0].clone();
+    st.open_source_with_feed(src0, BrowseFeed::Popular);
+    st.browse_loading = false;
+    st.browse_items = (0..6).map(|i| MangaItem { source_id: 1, url: format!("/m{i}"), title: format!("Title {i}"), ..Default::default() }).collect();
+    assert!(st.browse_comfortable());
+    let grid_top = st.header_bottom() + st.browse_bar_h();
+    let card = st.grid_card_rect(0, grid_top, true);
+    let g = st.grid_metrics(true);
+    let label_y = card.y + g.cover_h + g.below * 0.5;
+    tap(&mut st, &db, Rect::new(card.x + card.w * 0.5, label_y, 1.0, 1.0));
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.detail_manga.as_ref().unwrap().title, "Title 0");
+}
+
+#[test]
+fn the_loading_footer_sits_under_the_last_title() {
+    let (_db, mut st) = browse();
+    st.settings.library_display = LibraryDisplay::ComfortableGrid;
+    st.browse_items = (0..3).map(|i| MangaItem { url: format!("/m{i}"), ..Default::default() }).collect();
+    let card = st.grid_card_rect(2, 0.0, true);
+    assert!(st.browse_footer_y(0.0) >= card.y + card.h + st.grid_metrics(true).below);
+}
+
+#[test]
+fn filter_is_a_button_apart_from_the_feed_tabs() {
+    let (db, mut st) = browse();
+    let src0 = st.sources[0].clone();
+    st.open_source_with_feed(src0, BrowseFeed::Popular);
+    let (popular, latest, filter) = st.browse_bar_parts();
+    assert!(popular.x + popular.w <= latest.x && latest.x + latest.w < filter.x, "two tabs, then the button");
+    tap(&mut st, &db, latest);
+    assert_eq!(st.browse_feed, BrowseFeed::Latest);
+    tap(&mut st, &db, popular);
+    assert_eq!(st.browse_feed, BrowseFeed::Popular);
+    tap(&mut st, &db, filter);
+    assert_eq!(st.screen, Screen::SourceFilters, "Filter opens the filters");
+}

@@ -2901,8 +2901,9 @@ impl AppState {
         if n == 0 {
             return grid_top;
         }
-        let last = self.grid_card_rect(n - 1, grid_top, false);
-        last.y + last.h + 10.0 * self.density
+        let comfortable = self.browse_comfortable();
+        let last = self.grid_card_rect(n - 1, grid_top, comfortable);
+        last.y + last.h + self.grid_metrics(comfortable).below + 10.0 * self.density
     }
 
     pub fn on_source_feed_loaded(
@@ -5468,16 +5469,16 @@ impl AppState {
             Screen::SourceBrowse => {
                 let bar_h = 42.0 * d;
                 if y < hb + bar_h {
-                    let third = self.width / 3.0;
-                    if x < third {
+                    let (popular, latest, filter) = self.browse_bar_parts();
+                    if popular.contains(x, y) {
                         self.set_browse_feed(BrowseFeed::Popular, String::new());
-                    } else if x < third * 2.0 {
+                    } else if latest.contains(x, y) {
                         if self.active_source.as_ref().is_some_and(|s| s.supports_latest) {
                             self.set_browse_feed(BrowseFeed::Latest, String::new());
                         } else {
-                            self.toast("Source does not support Latest");
+                            self.toast("This site has no Latest list");
                         }
-                    } else {
+                    } else if filter.contains(x, y) {
                         self.open_source_filters();
                     }
                     return;
@@ -5488,7 +5489,7 @@ impl AppState {
                     return;
                 }
                 let grid_top = hb + bar_h;
-                if let Some(idx) = self.hit_manga_grid(x, y, grid_top, self.browse_items.len(), false) {
+                if let Some(idx) = self.hit_manga_grid(x, y, grid_top, self.browse_items.len(), self.browse_comfortable()) {
                     let m = self.browse_items[idx].clone();
                     self.open_manga_detail(m, db);
                     return;

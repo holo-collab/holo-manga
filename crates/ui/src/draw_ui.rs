@@ -2157,30 +2157,34 @@ fn draw_source_browse(
         r.text(gl, batch, msg, (st.width - mw) * 0.5, grid_top + view_h * 0.4 + 44.0 * d, 14.0 * d, st.width, Rgba::hex(SUB), Weight::Regular);
     } else {
         let items = st.browse_items.clone();
-        draw_manga_grid(gl, r, batch, st, &items, grid_top, view_h, true, false);
+        let comfortable = st.browse_comfortable();
+        draw_manga_grid(gl, r, batch, st, &items, grid_top, view_h, true, comfortable);
     }
 
     // Pinned Popular / Latest / Search sub-bar
     batch.rect(Rect::new(0.0, hb, st.width, bar_h), Rgba::hex(BAR), 0.0);
     batch.rect(Rect::new(0.0, hb + bar_h - d, st.width, d), Rgba::hex(DIV), 0.0);
-    let third = st.width / 3.0;
     let filtering = st.browse_feed == BrowseFeed::Search && st.filters_changed();
-    let tabs = [(BrowseFeed::Popular, "Popular"), (BrowseFeed::Latest, "Latest"), (BrowseFeed::Search, "Filter")];
-    for (i, (feed, label)) in tabs.iter().enumerate() {
-        let x0 = i as f32 * third;
-        let act = if *feed == BrowseFeed::Search { filtering } else { st.browse_feed == *feed };
-        if *feed == BrowseFeed::Search {
-            let lw = r.measure(label, 12.0 * d, third - 12.0 * d, Weight::Bold);
-            let icol = if act { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
-            draw_filter_icon(batch, x0 + (third - lw) * 0.5 - 14.0 * d, hb + 22.0 * d, d * 0.8, icol);
-        }
+    let (popular, latest, filter) = st.browse_bar_parts();
+    for (tab, feed, label) in [(popular, BrowseFeed::Popular, "Popular"), (latest, BrowseFeed::Latest, "Latest")] {
+        let act = st.browse_feed == feed;
         if act {
-            batch.rect(Rect::new(x0 + 8.0 * d, hb + bar_h - 3.0 * d, third - 16.0 * d, 3.0 * d), Rgba::hex(HOLO), 0.0);
+            batch.rect(Rect::new(tab.x + 8.0 * d, tab.y + tab.h - 3.0 * d, tab.w - 16.0 * d, 3.0 * d), Rgba::hex(HOLO), 0.0);
         }
         let col = if act { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
-        let lw = r.measure(label, 12.0 * d, third - 12.0 * d, Weight::Bold);
-        r.text(gl, batch, label, x0 + (third - lw).max(6.0 * d) * 0.5, hb + 27.0 * d, 12.0 * d, third - 12.0 * d, col, Weight::Bold);
+        let lw = r.measure(label, 13.0 * d, tab.w - 12.0 * d, Weight::Bold);
+        r.text(gl, batch, label, tab.x + (tab.w - lw).max(6.0 * d) * 0.5, tab.y + 27.0 * d, 13.0 * d, tab.w - 12.0 * d, col, Weight::Bold);
     }
+    // Filter is a button, not a third tab: it opens choices instead of switching lists.
+    let fcol = if filtering { Rgba::hex(HOLO) } else { Rgba::hex(WHITE) };
+    if filtering {
+        batch.rect(filter, Rgba::hex(HOLO).with_alpha(0.18), 6.0 * d);
+    }
+    batch.outline(filter, if filtering { Rgba::hex(HOLO) } else { Rgba::hex(SUB).with_alpha(0.5) }, 6.0 * d, 1.2 * d);
+    let lw = r.measure("Filter", 13.0 * d, filter.w, Weight::Bold);
+    let fx = filter.x + (filter.w - lw - 20.0 * d) * 0.5;
+    draw_filter_icon(batch, fx + 6.0 * d, filter.y + filter.h * 0.5, d * 0.8, fcol);
+    r.text(gl, batch, "Filter", fx + 20.0 * d, filter.y + filter.h * 0.5 + 5.0 * d, 13.0 * d, filter.w, fcol, Weight::Bold);
 }
 
 /// A tick box: empty, ticked, or (for a genre left out) crossed in red.
