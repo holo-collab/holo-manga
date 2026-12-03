@@ -16,7 +16,7 @@ mkdir -p "$cache" "$root/dist"
 rm -rf "$stage" && mkdir -p "$stage"
 
 # The Java modules the helper and extensions use; the languages sites' dates come in.
-modules=java.base,java.logging,java.xml,java.desktop,jdk.unsupported,java.sql,java.naming,java.net.http,jdk.charsets,jdk.localedata,java.management,jdk.crypto.cryptoki
+modules=java.base,java.logging,java.xml,java.desktop,jdk.unsupported,java.sql,java.naming,java.net.http,jdk.charsets,jdk.localedata,java.management,jdk.crypto.cryptoki,jdk.zipfs
 locales=en,id,ja,ko,zh,es,pt,fr,de,ru,vi,th,tr,it,ar,pl,ms,uk,fil
 
 fetch() { # what (jdk|jre), os, file
@@ -44,6 +44,8 @@ linux)
     fi
     "$jdk/bin/jlink" --add-modules "$modules" --include-locales="$locales" --strip-debug \
         --no-man-pages --no-header-files --compress=zip-9 --output "$stage/jre"
+    # Extensions are unpacked through Java's zip file system; without it no extension installs.
+    "$stage/jre/bin/java" --list-modules | grep -q '^jdk.zipfs@' || { echo "the Java built for Linux has no jdk.zipfs" >&2; exit 1; }
     strip --strip-unneeded "$stage"/jre/lib/server/libjvm.so "$stage"/jre/lib/*.so
     target_dir=$root/target/release
     build=(cargo build -q --release -p holo-desktop)
