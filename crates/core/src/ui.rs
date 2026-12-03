@@ -3870,7 +3870,10 @@ impl AppState {
             self.switch_main_tab(MainTab::Library, db);
             return;
         }
-        self.cmds.push(AppCmd::ExitApp);
+        // A window closes by its own button; Esc or a mouse's back button never quits.
+        if !self.desktop {
+            self.cmds.push(AppCmd::ExitApp);
+        }
     }
 
     pub fn needs_scroll_frame(&self) -> bool {

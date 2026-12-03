@@ -309,3 +309,19 @@ fn a_click_on_a_page_lands_where_the_page_was_drawn() {
     st.on_touch(2, 232.0 * 1.5 + 24.0, y, 50, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::Library), "back to where it was opened from");
 }
+
+#[test]
+fn back_on_the_library_never_closes_the_desktop_app() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.screen = Screen::Main(MainTab::Library);
+    for _ in 0..3 {
+        st.handle_back(&db);
+    }
+    assert!(!st.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::ExitApp)), "Esc or the mouse's back button must not quit");
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    let mut phone = library(false, 400.0);
+    phone.screen = Screen::Main(MainTab::Library);
+    phone.handle_back(&db);
+    assert!(phone.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::ExitApp)), "the phone's back button still leaves the app");
+}
