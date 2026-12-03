@@ -494,6 +494,9 @@ pub use ui_model_picker::{ModelRow, TL_MODEL_ROW_H};
 mod ui_translate_runs;
 pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
 
+/// Widths in points of the chapter list's header buttons (see [AppState::detail_chip]).
+pub const DETAIL_CHIP_W: [f32; 3] = [84.0, 74.0, 84.0];
+
 pub const EXT_LANG_CHIPS: [&str; 4] = ["NEED", "LANG", "ALL", "INST"];
 
 /// One running library update.
@@ -3276,6 +3279,34 @@ impl AppState {
         }
     }
 
+    /// The chapter list's header buttons, left to right: hide repeats, unread only, sort.
+    /// Their x and width in pixels; drawing and clicking both use this.
+    pub fn detail_chip(&self, i: usize) -> (f32, f32) {
+        let d = self.density;
+        let widths = [DETAIL_CHIP_W[0] * d, DETAIL_CHIP_W[1] * d, DETAIL_CHIP_W[2] * d];
+        let gap = 6.0 * d;
+        let mut x = self.width - 14.0 * d;
+        for j in (i..3).rev() {
+            x -= widths[j];
+            if j > i {
+                x -= gap;
+            }
+        }
+        (x, widths[i])
+    }
+
+    /// The words on those buttons.
+    pub fn detail_chip_label(&self, i: usize) -> &'static str {
+        let episodes = self.detail_unit_plural() == "episodes";
+        match i {
+            0 => "Hide repeats",
+            1 if episodes => "Unwatched",
+            1 => "Unread",
+            _ if self.detail_chapters_asc => "Oldest first",
+            _ => "Newest first",
+        }
+    }
+
     pub fn close_player(&mut self, db: &MangaDb) {
         self.player_progress(db, true);
         if let Some(p) = self.player.take() {
@@ -5342,12 +5373,16 @@ impl AppState {
                 };
 
                 if ch_rel_y >= ch_hdr_top && ch_rel_y < ch_top {
-                    if x > self.width - 78.0 * d {
+                    let hit = |i: usize| {
+                        let (cx, cw) = self.detail_chip(i);
+                        x >= cx - 3.0 * d && x < cx + cw + 3.0 * d
+                    };
+                    if hit(2) {
                         self.detail_chapters_asc = !self.detail_chapters_asc;
-                    } else if x > self.width - 142.0 * d {
+                    } else if hit(1) {
                         self.detail_unread_only = !self.detail_unread_only;
                         self.scroll_y = 0.0;
-                    } else if x > self.width - 204.0 * d {
+                    } else if hit(0) {
                         self.set_dedup_chapters(!self.settings.dedup_chapters, db);
                         self.scroll_y = 0.0;
                         if self.settings.dedup_chapters {
@@ -5355,9 +5390,9 @@ impl AppState {
                             let deduped = self.deduped_detail_chapters().len();
                             let hidden = raw.saturating_sub(deduped);
                             if hidden > 0 {
-                                self.toast(format!("Deduplicated: {raw} -> {deduped} chapters (hid {hidden})"));
+                                self.toast(format!("Hiding {hidden} repeated {} (same number from another group)", if hidden == 1 { "chapter" } else { "chapters" }));
                             } else {
-                                self.toast("Deduplicate on (no duplicate chapters)");
+                                self.toast("Hide repeats is on (no repeated chapters here)");
                             }
                         } else {
                             self.toast(format!("Showing all {} chapters", self.detail_chapters.len()));

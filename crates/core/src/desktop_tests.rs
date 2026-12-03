@@ -367,3 +367,18 @@ fn the_local_folder_stays_in_the_source_list_when_the_extensions_report_in() {
     st.on_sources_loaded(vec![]);
     assert!(st.sources.is_empty(), "no folder chosen, no local source");
 }
+
+#[test]
+fn the_chapter_list_buttons_say_what_they_do_and_never_overlap() {
+    for (desktop, w) in [(false, 360.0), (true, 1280.0)] {
+        let st = library(desktop, w);
+        let chips: Vec<(f32, f32)> = (0..3).map(|i| st.detail_chip(i)).collect();
+        for pair in chips.windows(2) {
+            assert!(pair[0].0 + pair[0].1 <= pair[1].0, "{chips:?}");
+        }
+        assert!(chips[2].0 + chips[2].1 <= st.width, "inside the window");
+        assert!(chips[0].0 > st.width * 0.25, "room for the chapter count on the left: {chips:?}");
+    }
+    let st = library(true, 1280.0);
+    assert_eq!([st.detail_chip_label(0), st.detail_chip_label(1), st.detail_chip_label(2)], ["Hide repeats", "Unread", "Newest first"]);
+}
