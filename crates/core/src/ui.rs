@@ -516,7 +516,7 @@ pub use ui_update_errors::*;
 mod ui_backup;
 #[path = "ui_keys.rs"]
 mod ui_keys;
-pub use ui_keys::ReaderKey;
+pub use ui_keys::{ReaderKey, Shortcut};
 #[path = "ui_translate.rs"]
 mod ui_translate;
 pub use ui_translate::*;
@@ -959,6 +959,8 @@ pub struct AppState {
     pub clear_private_armed: bool,
     /// Which wipe (history or downloads) was clicked once and waits for a second click.
     pub clear_armed: Option<ClearWhat>,
+    /// The player's volume before M muted it.
+    pub unmute_volume: f32,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1125,6 +1127,7 @@ impl AppState {
             pending_private_action: None,
             clear_private_armed: false,
             clear_armed: None,
+            unmute_volume: 1.0,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,

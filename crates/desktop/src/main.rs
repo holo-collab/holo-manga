@@ -515,6 +515,25 @@ impl App {
         if self.prompt_key(key, text) {
             return;
         }
+        if self.settings.is_none() {
+            match input::window_key_for(key, self.mods.control_key(), self.mods.alt_key()) {
+                Some(input::WindowKey::Back) => return self.back(),
+                Some(input::WindowKey::Shortcut(s)) => {
+                    if self.state.shortcut(s, &self.db) {
+                        self.dirty = true;
+                    }
+                    return;
+                }
+                None => {}
+            }
+            if self.state.screen == manga_core::ui::Screen::Player
+                && !self.mods.control_key()
+                && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m"))
+            {
+                self.dirty |= self.state.player_toggle_mute(now_ms());
+                return;
+            }
+        }
         match key {
             Key::Named(NamedKey::Escape | NamedKey::BrowserBack) => match self.settings.as_mut() {
                 Some(p) => {

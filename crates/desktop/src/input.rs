@@ -178,6 +178,31 @@ pub fn scroll_for(key: manga_core::ui::ReaderKey, page_h: f32, density: f32) -> 
     })
 }
 
+/// What a key press does across the whole window, before the screen's own keys.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WindowKey {
+    Shortcut(manga_core::ui::Shortcut),
+    /// Alt+Left: as Esc or the back arrow.
+    Back,
+}
+
+/// Ctrl+F searches, F5 (or Ctrl+R) loads again, Ctrl+1 to Ctrl+5 pick a tab, Alt+Left goes back.
+pub fn window_key_for(key: &winit::keyboard::Key, ctrl: bool, alt: bool) -> Option<WindowKey> {
+    use manga_core::ui::Shortcut as S;
+    use winit::keyboard::{Key, NamedKey as N};
+    match key {
+        Key::Named(N::F5) => Some(WindowKey::Shortcut(S::Refresh)),
+        Key::Named(N::ArrowLeft) if alt && !ctrl => Some(WindowKey::Back),
+        Key::Character(c) if ctrl && !alt => match c.to_lowercase().as_str() {
+            "f" => Some(WindowKey::Shortcut(S::Search)),
+            "r" => Some(WindowKey::Shortcut(S::Refresh)),
+            n @ ("1" | "2" | "3" | "4" | "5") => Some(WindowKey::Shortcut(S::Tab(n.parse::<usize>().unwrap() - 1))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The reader's key for a key press, if it has one.
 pub fn reader_key_for(key: &winit::keyboard::Key) -> Option<manga_core::ui::ReaderKey> {
     use manga_core::ui::ReaderKey as R;
@@ -199,6 +224,22 @@ pub fn reader_key_for(key: &winit::keyboard::Key) -> Option<manga_core::ui::Read
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn window_keys() {
+        use manga_core::ui::Shortcut as S;
+        use winit::keyboard::{Key, NamedKey};
+        let c = |s: &str| Key::Character(s.into());
+        assert_eq!(window_key_for(&c("f"), true, false), Some(WindowKey::Shortcut(S::Search)));
+        assert_eq!(window_key_for(&c("F"), true, false), Some(WindowKey::Shortcut(S::Search)), "with Shift held too");
+        assert_eq!(window_key_for(&c("f"), false, false), None, "a plain f types");
+        assert_eq!(window_key_for(&Key::Named(NamedKey::F5), false, false), Some(WindowKey::Shortcut(S::Refresh)));
+        assert_eq!(window_key_for(&c("3"), true, false), Some(WindowKey::Shortcut(S::Tab(2))));
+        assert_eq!(window_key_for(&c("6"), true, false), None);
+        assert_eq!(window_key_for(&Key::Named(NamedKey::ArrowLeft), false, true), Some(WindowKey::Back));
+        assert_eq!(window_key_for(&Key::Named(NamedKey::ArrowLeft), false, false), None);
+        assert_eq!(window_key_for(&c("f"), true, true), None, "AltGr letters type");
+    }
+
     use super::*;
     use manga_core::ui::ReaderKey;
     use winit::keyboard::{Key, NamedKey};

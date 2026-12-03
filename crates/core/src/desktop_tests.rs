@@ -399,3 +399,34 @@ fn computer_appearance_settings_leave_out_the_phone_grid_columns() {
     assert_ne!(st.settings.show_unread_badges, badges);
     assert!(!SettingsSection::Appearance.subtitle_for(true).contains("columns"));
 }
+
+#[test]
+fn ctrl_f_opens_the_search_of_the_screen_showing() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.screen = Screen::Main(MainTab::Library);
+    assert!(st.shortcut(Shortcut::Search, &db));
+    assert!(st.search_active);
+    st.close_inline_search();
+    st.screen = Screen::Main(MainTab::Browse);
+    st.browse_subtab = BrowseSubTab::Extensions;
+    assert!(st.shortcut(Shortcut::Search, &db));
+    assert!(st.search_active);
+    st.close_inline_search();
+    st.screen = Screen::Main(MainTab::More);
+    assert!(!st.shortcut(Shortcut::Search, &db), "nothing to search there");
+}
+
+#[test]
+fn f5_refreshes_and_ctrl_numbers_change_tab() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.open_source(SourceInfo { id: 7, name: "Src".into(), ..Default::default() });
+    st.on_source_feed_loaded(7, 1, vec![], false, Some("HTTP 503".into()), &db);
+    st.cmds.clear();
+    assert!(st.shortcut(Shortcut::Refresh, &db));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { .. })));
+    assert!(st.shortcut(Shortcut::Tab(2), &db));
+    assert_eq!(st.screen, Screen::Main(MainTab::History));
+    assert!(!st.shortcut(Shortcut::Tab(9), &db));
+}

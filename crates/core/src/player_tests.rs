@@ -843,3 +843,15 @@ fn on_the_desktop_dragging_up_or_down_changes_nothing() {
     st.on_touch(2, 302.0, 900.0, 1_100, &db);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { .. } | AppCmd::SetVolume { .. })));
 }
+
+#[test]
+fn m_mutes_and_unmutes_back_to_the_same_level() {
+    let (_db, mut st) = playing_state();
+    st.desktop = true;
+    let before = st.player.as_ref().unwrap().volume;
+    let vol = |st: &AppState| st.cmds.iter().rev().find_map(|c| match c { AppCmd::SetVolume { frac } => Some(*frac), _ => None });
+    assert!(st.player_toggle_mute(1_000));
+    assert_eq!(vol(&st), Some(0.0));
+    assert!(st.player_toggle_mute(2_000));
+    assert!((vol(&st).unwrap() - before).abs() < 0.001, "back where it was");
+}

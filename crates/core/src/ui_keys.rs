@@ -15,7 +15,73 @@ pub enum ReaderKey {
     End,
 }
 
+/// Keys that work across the app on a keyboard: Ctrl+F, F5, Ctrl+1 to Ctrl+5.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shortcut {
+    /// Opens the search of the screen showing.
+    Search,
+    /// Loads the screen's content again.
+    Refresh,
+    /// Goes to a main tab, counting from 0 (Library).
+    Tab(usize),
+}
+
 impl AppState {
+    /// Runs a keyboard shortcut; false when it does nothing on this screen.
+    pub fn shortcut(&mut self, s: Shortcut, db: &MangaDb) -> bool {
+        let d = self.density;
+        match s {
+            Shortcut::Tab(i) => {
+                let Some(&tab) = MainTab::ALL.get(i) else { return false };
+                self.switch_main_tab(tab, db);
+                true
+            }
+            Shortcut::Search => {
+                if self.search_active {
+                    return true;
+                }
+                // The same as clicking the screen's magnifier.
+                let from_right = match &self.screen {
+                    Screen::Main(MainTab::Library) => 132.0,
+                    Screen::Main(MainTab::Browse) => match self.browse_subtab {
+                        BrowseSubTab::Sources => 112.0,
+                        BrowseSubTab::Extensions => 106.0,
+                        BrowseSubTab::Migrate => return false,
+                    },
+                    Screen::PrivateLibrary => 154.0,
+                    Screen::SourceBrowse | Screen::Languages => 30.0,
+                    _ => return false,
+                };
+                self.handle_tap(self.width - from_right * d, self.top_ins + 27.0 * d, 0, db);
+                self.search_active
+            }
+            Shortcut::Refresh => match &self.screen {
+                Screen::Main(MainTab::Library) | Screen::Main(MainTab::Updates) => {
+                    let n = self.queue_library_sync();
+                    let msg = self.library_sync_message(n);
+                    self.toast(msg);
+                    true
+                }
+                Screen::MangaDetail => {
+                    self.refresh_detail_manga();
+                    true
+                }
+                Screen::SourceBrowse => {
+                    let (feed, query) = (self.browse_feed, self.browse_query.clone());
+                    self.set_browse_feed(feed, query);
+                    true
+                }
+                Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
+                    for repo in self.repos.clone() {
+                        self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
+                    }
+                    true
+                }
+                _ => false,
+            },
+        }
+    }
+
     /// The player's keyboard on the desktop: Space pauses, Left and Right skip by the skip
     /// setting, Up and Down change the volume. False when it isn't the player's key.
     pub fn player_key(&mut self, key: ReaderKey, now: u64) -> bool {
@@ -51,6 +117,26 @@ impl AppState {
             }
             _ => return false,
         }
+        true
+    }
+
+    /// M in the player: sound off, and on again at the level it had.
+    pub fn player_toggle_mute(&mut self, now: u64) -> bool {
+        if self.screen != Screen::Player {
+            return false;
+        }
+        let Some(p) = self.player.as_mut() else { return false };
+        let frac = if p.volume > 0.0 {
+            self.unmute_volume = p.volume;
+            0.0
+        } else if self.unmute_volume > 0.0 {
+            self.unmute_volume
+        } else {
+            1.0
+        };
+        p.volume = frac;
+        p.hud = Some((crate::player::Hud::Volume(frac), now + 900));
+        self.cmds.push(AppCmd::SetVolume { frac });
         true
     }
 
