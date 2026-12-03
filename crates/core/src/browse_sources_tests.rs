@@ -189,3 +189,14 @@ fn filter_is_a_button_apart_from_the_feed_tabs() {
     tap(&mut st, &db, filter);
     assert_eq!(st.screen, Screen::SourceFilters, "Filter opens the filters");
 }
+
+#[test]
+fn the_extensions_tab_counts_waiting_updates() {
+    let (_db, mut st) = browse();
+    let ext = |pkg: &str, code: i64, installed: i64, kind: i32| RepoExtension { pkg: pkg.into(), code, installed_code: installed, kind, ..Default::default() };
+    st.repo_extensions = vec![ext("a", 5, 4, 0), ext("b", 5, 5, 0), ext("c", 3, 0, 0), ext("d", 9, 2, 0), ext("e", 9, 2, 1)];
+    assert_eq!(st.browse_tab_label(BrowseSubTab::Extensions), "Extensions 2", "manga side: a and d");
+    assert_eq!(st.browse_tab_label(BrowseSubTab::Sources), "Sources");
+    st.repo_extensions.clear();
+    assert_eq!(st.browse_tab_label(BrowseSubTab::Extensions), "Extensions");
+}

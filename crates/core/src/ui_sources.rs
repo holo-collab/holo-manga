@@ -283,4 +283,15 @@ impl AppState {
         let tab_w = ((filter.x - 8.0 * d) / 2.0).min(200.0 * d);
         (Rect::new(0.0, y, tab_w, h), Rect::new(tab_w, y, tab_w, h), filter)
     }
+
+    /// A Browse tab's name; Extensions carries how many updates wait on this side.
+    pub fn browse_tab_label(&self, tab: BrowseSubTab) -> String {
+        let n = if tab == BrowseSubTab::Extensions {
+            let kind = self.kind();
+            self.repo_extensions.iter().filter(|e| e.kind == kind && e.installed_code > 0 && e.code > e.installed_code).count()
+        } else {
+            0
+        };
+        if n > 0 { format!("{} {n}", tab.label()) } else { tab.label().to_string() }
+    }
 }

@@ -1562,9 +1562,9 @@ fn draw_main_content(
                     batch.rect(Rect::new(x0 + 10.0 * d, hb + sub_h - 3.0 * d, third - 20.0 * d, 3.0 * d), Rgba::hex(HOLO), 0.0);
                 }
                 let col = if act { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
-                let lbl = subtab.label();
-                let lw = r.measure(lbl, 12.0 * d, third - 8.0 * d, Weight::Bold);
-                r.text(gl, batch, lbl, x0 + (third - lw) * 0.5, hb + 27.0 * d, 12.0 * d, third - 8.0 * d, col, Weight::Bold);
+                let lbl = st.browse_tab_label(*subtab);
+                let lw = r.measure(&lbl, 13.0 * d, third - 8.0 * d, Weight::Bold);
+                r.text(gl, batch, &lbl, x0 + (third - lw) * 0.5, hb + 27.0 * d, 13.0 * d, third - 8.0 * d, col, Weight::Bold);
             }
         }
         MainTab::More => {
