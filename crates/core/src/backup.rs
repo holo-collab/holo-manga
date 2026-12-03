@@ -466,11 +466,14 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                 stats.manga_count += 1;
             }
 
+            // A backup leaves out a position of 0, which is the newest chapter. Only when no
+            // chapter has a position at all does the backup's own list order stand in.
+            let has_positions = m.chapters.iter().any(|c| c.source_order != 0);
             for (i, ch) in m.chapters.iter().enumerate() {
                 if ch.url.is_empty() {
                     continue;
                 }
-                let ord = if ch.source_order != 0 { ch.source_order } else { i as i64 };
+                let ord = if has_positions { ch.source_order } else { i as i64 };
                 upsert_chapter
                     .execute(params![
                         manga_id,
@@ -1352,6 +1355,60 @@ mod tests {
         assert!(chs[0].read);
         assert_eq!(chs[0].chapter_number, 10.0);
         assert_eq!(db.list_source_names().get(&2499283573021220255).map(String::as_str), Some("MangaDex (EN)"));
+    }
+
+    #[test]
+    fn the_newest_chapter_keeps_its_place_when_its_position_is_left_out() {
+        // Backups leave out a position of 0 (the newest chapter). Chapter 3 comes last in
+        // the backup's list, but it is the newest and must stay at the top.
+        let chapter = |url: &str, name: &str, order: i64| {
+            let mut ch = Vec::new();
+            write_str(&mut ch, 1, url);
+            write_str(&mut ch, 2, name);
+            if order != 0 {
+                write_i64(&mut ch, 10, order);
+            }
+            ch
+        };
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 7);
+        write_str(&mut m, 2, "/t");
+        write_str(&mut m, 3, "Ichika");
+        for (url, name, order) in [("/c2", "Chapter 2", 1), ("/c1", "Chapter 1", 2), ("/c3", "Chapter 3", 0)] {
+            write_bytes(&mut m, 16, &chapter(url, name, order));
+        }
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 1, &m);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&pb).unwrap();
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &gz.finish().unwrap()).unwrap();
+        let id = db.list_library(None, "", 0).unwrap()[0].id;
+        let names: Vec<String> = db.list_chapters(id).unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Chapter 3", "Chapter 2", "Chapter 1"]);
+    }
+
+    #[test]
+    fn a_backup_with_no_positions_keeps_its_own_order() {
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 7);
+        write_str(&mut m, 2, "/t");
+        write_str(&mut m, 3, "Old");
+        for (url, name) in [("/c2", "Chapter 2"), ("/c1", "Chapter 1")] {
+            let mut ch = Vec::new();
+            write_str(&mut ch, 1, url);
+            write_str(&mut ch, 2, name);
+            write_bytes(&mut m, 16, &ch);
+        }
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 1, &m);
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&pb).unwrap();
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &gz.finish().unwrap()).unwrap();
+        let id = db.list_library(None, "", 0).unwrap()[0].id;
+        let names: Vec<String> = db.list_chapters(id).unwrap().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Chapter 2", "Chapter 1"]);
     }
 
     /// A real backup file named by HOLO_BACKUP restores, and how long it took.
