@@ -1,7 +1,7 @@
 //! Complete 1:1 Mihon UI & Reader state machine for Holo Manga (`manga-reader-rs`).
 //! Pure Rust and fully host-testable; emits `AppCmd` actions executed by the Android host.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use manga_draw::Rect;
@@ -225,10 +225,14 @@ pub enum ClearWhat {
     Download(i64),
     /// A category, by id.
     Category(i64),
+    /// The downloads of the chapters picked on a title page.
+    SelectedDownloads,
 }
 
 #[derive(Clone, Debug)]
 pub enum AppCmd {
+    /// Phone: a short buzz (a hold picked a chapter).
+    Haptic,
     /// Desktop: the window in or out of full screen (a double click on a video).
     ToggleFullscreen,
     ReloadExtensions,
@@ -747,6 +751,9 @@ pub struct TouchTracker {
     pub last_tap_ms: u64,
     pub last_tap_x: f32,
     pub last_tap_y: f32,
+    /// When the finger went down, and whether it has been held long enough to pick a row.
+    pub down_ms: u64,
+    pub long_fired: bool,
 }
 
 /// See [AppState::grid_metrics]: margins, gaps, card size, and the room under each cover.
@@ -976,6 +983,10 @@ pub struct AppState {
     pub unmute_volume: f32,
     /// Desktop: the button under the mouse, and since when.
     pub hover: Option<(HoverSpot, u64)>,
+    /// Chapters picked on the title page (see ui_select.rs).
+    pub chapter_selection: Option<ChapterSelection>,
+    /// Shift is held (computer): a click while picking takes a whole range.
+    pub shift_down: bool,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1144,6 +1155,8 @@ impl AppState {
             clear_armed: None,
             unmute_volume: 1.0,
             hover: None,
+            chapter_selection: None,
+            shift_down: false,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -2906,6 +2919,7 @@ impl AppState {
         let manga_url = saved.url.clone();
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
+        self.chapter_selection = None;
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
         self.detail_loading = !is_priv;
@@ -2919,6 +2933,7 @@ impl AppState {
             self.cmds.push(AppCmd::FetchMangaDetails { source_id, manga_url: manga_url.clone() });
             self.cmds.push(AppCmd::FetchChapters { source_id, manga_url, background: false });
         }
+        self.maybe_show_select_tip(db);
     }
 
     pub fn on_manga_details_loaded(&mut self, manga: MangaItem, error: Option<String>, db: &MangaDb) {
@@ -2997,6 +3012,7 @@ impl AppState {
             if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
                 self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
+                self.maybe_show_select_tip(db);
             }
             // A library update answers hundreds of times; rebuilding the whole list for
             // each answer stalls the screen, so do it at most every 1.5 s (and at the end).
@@ -3100,7 +3116,7 @@ impl AppState {
     /// puts it under the cover in the left panel; on a phone it floats bottom right and
     /// shrinks to a round play icon once the list is scrolled, so it covers less of the rows.
     pub fn detail_fab_rect(&self) -> Option<Rect> {
-        if self.detail_chapters.is_empty() {
+        if self.detail_chapters.is_empty() || self.selecting_chapters() {
             return None;
         }
         let d = self.density;
@@ -4108,6 +4124,10 @@ impl AppState {
         if self.bulk_back() {
             return;
         }
+        if self.chapter_selection.is_some() {
+            self.clear_chapter_selection();
+            return;
+        }
         if self.screen == Screen::Reader {
             self.cmds.push(AppCmd::SetKeepScreenOn(false));
             // A scrolled strip moves the page shown without saving; keep the place now.
@@ -4361,6 +4381,8 @@ impl AppState {
                 self.touch.last_y = y;
                 self.touch.moved = false;
                 self.touch.last_ms = now_ms;
+                self.touch.down_ms = now_ms;
+                self.touch.long_fired = false;
                 self.search_row_sideways = None;
                 self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 self.touch.vel_x = 0.0;
@@ -4459,6 +4481,11 @@ impl AppState {
                     return;
                 }
                 self.touch.active = false;
+                if std::mem::take(&mut self.touch.long_fired) {
+                    // The hold already picked the row; letting go does nothing more.
+                    self.last_frame = Instant::now();
+                    return;
+                }
                 self.last_frame = Instant::now();
                 if self.scrubbing {
                     // Let go on a page: remember it and load the pages around it.
@@ -4561,6 +4588,10 @@ impl AppState {
 
         if self.screen == Screen::Reader {
             self.handle_reader_tap(x, y, now_ms, db);
+            return;
+        }
+        if self.screen == Screen::MangaDetail && self.selecting_chapters() {
+            self.selection_tap(x, y, db);
             return;
         }
 
@@ -6073,6 +6104,7 @@ impl AppState {
     /// Called by the host every frame: a lone middle tap toggles the bars
     /// once no second tap came in time.
     pub fn tick_taps(&mut self, now_ms: u64) {
+        self.check_long_press(now_ms);
         if self.pending_center_tap.is_some_and(|(_, _, t)| now_ms.saturating_sub(t) >= DOUBLE_TAP_MS) {
             self.flush_center_tap();
         }
@@ -6713,3 +6745,11 @@ mod desktop_tests;
 #[cfg(test)]
 #[path = "wording_tests.rs"]
 mod wording_tests;
+
+#[path = "ui_select.rs"]
+mod ui_select;
+pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
+
+#[cfg(test)]
+#[path = "select_tests.rs"]
+mod select_tests;

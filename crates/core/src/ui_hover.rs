@@ -133,6 +133,12 @@ impl AppState {
                     MainTab::More => {}
                 }
             }
+            Screen::MangaDetail if self.selecting_chapters() => {
+                let (close, all) = self.selection_header_rects();
+                out.push(HoverSpot { rect: close, tip: "Stop selecting (Esc)" });
+                out.push(HoverSpot { rect: all, tip: "" });
+                out.extend(self.selection_bar().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+            }
             _ => {
                 out.push(HoverSpot { rect: Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d), tip: "Back (Esc)" });
                 match &self.screen {

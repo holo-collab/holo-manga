@@ -114,16 +114,20 @@ pub fn draw_app(
                 .as_ref()
                 .map(|m| m.title.clone())
                 .unwrap_or_else(|| "Manga".into());
-            draw_sub_header(gl, r, batch, st, &title, &["", "Download 5"]);
-            let d = st.density;
-            draw_sync_icon(
-                batch,
-                st.width - 108.0 * d,
-                st.top_ins + 27.0 * d,
-                d,
-                Rgba::hex(HOLO),
-                Rgba::hex(BAR),
-            );
+            if st.selecting_chapters() {
+                draw_selection_header(gl, r, batch, st);
+            } else {
+                draw_sub_header(gl, r, batch, st, &title, &["", "Download 5"]);
+                let d = st.density;
+                draw_sync_icon(
+                    batch,
+                    st.width - 108.0 * d,
+                    st.top_ins + 27.0 * d,
+                    d,
+                    Rgba::hex(HOLO),
+                    Rgba::hex(BAR),
+                );
+            }
         }
         Screen::BulkMigrate => {
             draw_bulk_migrate(gl, r, batch, st);
@@ -624,6 +628,54 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let col = if active { Rgba::hex(0x000000) } else { Rgba::hex(SUB) };
         let lw = r.measure(lbl, 12.0 * d, half, Weight::Bold);
         r.text(gl, batch, lbl, p.x + i as f32 * half + (half - lw) * 0.5, p.y + p.h * 0.5 + 4.5 * d, 12.0 * d, half, col, Weight::Bold);
+    }
+}
+
+/// The title page's header while chapters are being picked: a cross to stop, how many
+/// are picked, and "Select all".
+fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(BAR), 0.0);
+    batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(HOLO), 0.0);
+    let (close, all) = st.selection_header_rects();
+    draw_close_icon(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, Rgba::hex(HOLO));
+    let ty = st.top_ins + 34.0 * d;
+    let title = format!("{} selected", st.selected_count());
+    r.text(gl, batch, &title, 52.0 * d, ty, 17.0 * d, (all.x - 60.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
+    let lbl = "Select all";
+    let w = r.measure(lbl, 13.5 * d, all.w, Weight::Bold);
+    let right = all.x + all.w - 4.0 * d;
+    batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
+    r.text(gl, batch, lbl, right - w, ty, 13.5 * d, all.w, Rgba::hex(HOLO), Weight::Bold);
+}
+
+/// The bar along the bottom while chapters are picked: one button per action. A label
+/// too wide for its slot goes on two lines.
+fn draw_selection_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let bar = st.selection_bar();
+    let Some(&(first, _)) = bar.first() else { return };
+    let d = st.density;
+    batch.rect(Rect::new(0.0, first.y, st.width, first.h + st.bot_ins), Rgba::hex(BAR), 0.0);
+    batch.rect(Rect::new(0.0, first.y, st.width, d), Rgba::hex(HOLO).with_alpha(0.6), 0.0);
+    let size = 12.5 * d;
+    for (rect, action) in bar {
+        let lbl = action.label(st.desktop);
+        let room = rect.w - 10.0 * d;
+        let lines: Vec<&str> = if r.measure(lbl, size, rect.w * 2.0, Weight::Bold) > room {
+            match lbl.split_once(' ') {
+                Some((a, b)) => vec![a, b],
+                None => vec![lbl],
+            }
+        } else {
+            vec![lbl]
+        };
+        let line_h = 16.0 * d;
+        let top = rect.y + rect.h * 0.5 - line_h * lines.len() as f32 * 0.5 + 12.0 * d;
+        for (i, line) in lines.iter().enumerate() {
+            let lw = r.measure(line, size, room, Weight::Bold);
+            r.text(gl, batch, line, rect.x + (rect.w - lw) * 0.5, top + i as f32 * line_h, size, room, Rgba::hex(HOLO), Weight::Bold);
+        }
     }
 }
 
@@ -2477,13 +2529,18 @@ fn draw_manga_detail(
             continue;
         }
         batch.rect(Rect::new(ch_x, cy, ch_w, ch_h - d), Rgba::hex(bg(st)), 0.0);
+        let picked = st.chapter_is_selected(ch.id);
+        if picked {
+            batch.rect(Rect::new(ch_x, cy, ch_w, ch_h - d), Rgba::hex(HOLO).with_alpha(0.16), 0.0);
+        }
         batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - d, ch_w - 32.0 * d, d), Rgba::hex(0x1C1C1C), 0.0);
         if !ch.read {
             batch.rect(Rect::new(ch_x + 16.0 * d, cy + 20.0 * d, 6.0 * d, 6.0 * d), Rgba::hex(HOLO), 3.0 * d);
         }
         let tc = if ch.read { Rgba::hex(DIM) } else { Rgba::hex(WHITE) };
         let nx = if ch.read { ch_x + 16.0 * d } else { ch_x + 28.0 * d };
-        let tl_circle = st.shows_translate_circle();
+        let selecting = st.selecting_chapters();
+        let tl_circle = st.shows_translate_circle() && !selecting;
         let text_max_w = (st.width - nx - if tl_circle { 112.0 } else { 64.0 } * d).max(60.0);
         r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, 14.0 * d, text_max_w, tc, Weight::Bold);
         let mut sub = String::new();
@@ -2533,7 +2590,15 @@ fn draw_manga_detail(
 
         let btn_cx = st.width - 30.0 * d;
         let btn_cy = cy + ch_h * 0.5;
-        if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
+        if selecting {
+            // A tick box in place of the download button.
+            if picked {
+                draw_check_circle_icon(batch, btn_cx, btn_cy, d, Rgba::hex(HOLO));
+            } else {
+                let b = Rect::new(btn_cx - 10.5 * d, btn_cy - 10.5 * d, 21.0 * d, 21.0 * d);
+                batch.outline(b, Rgba::hex(SUB), 10.5 * d, 1.6 * d);
+            }
+        } else if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
             let pct_lbl = if anime_row {
                 AppState::episode_download_text(done, total).0
             } else if total > 0 {
@@ -2606,6 +2671,8 @@ fn draw_manga_detail(
             r.text(gl, batch, flbl, fab.x + (fab.w - flw) * 0.5, fab.y + 30.0 * d, 14.0 * d, fab.w, Rgba::hex(0x000000), Weight::Bold);
         }
     }
+
+    draw_selection_bar(gl, r, batch, st);
 
     // Pull to refresh: a circle follows the finger, filling as it nears the
     // point where letting go refreshes, then spins while the refresh runs.

@@ -25,6 +25,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.Surface
@@ -1308,6 +1309,11 @@ class MainActivity : Activity() {
             if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+    }
+
+    /** A short buzz: a hold picked a chapter. */
+    fun onHaptic() {
+        main.post { window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
     }
 
     fun onExitApp() {

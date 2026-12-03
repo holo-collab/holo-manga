@@ -874,6 +874,7 @@ impl App {
                 #[cfg(any(target_os = "linux", windows))]
                 AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
                 AppCmd::ToggleFullscreen => self.toggle_fullscreen(),
+                AppCmd::Haptic => {}
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
                 AppCmd::PromptPrivateUnlock { error, .. } => self.prompt = Some(Prompt::password(2, &error)),
                 AppCmd::PromptPrivateChangePwd { error } => self.prompt = Some(Prompt::password(3, &error)),
@@ -1421,6 +1422,13 @@ impl ApplicationHandler<Msg> for App {
                     self.touch(Touch::Up { x: self.cursor.0, y: self.cursor.1, vx, vy });
                 }
                 (MouseButton::Back, ElementState::Pressed) if !self.dialog_open() => self.back(),
+                // Right-click picks a chapter on a title page (then click or Shift+click more).
+                (MouseButton::Right, ElementState::Pressed) if !self.dialog_open() && !self.pressed => {
+                    let (x, y) = self.cursor;
+                    if self.state.on_secondary_click(x, y, &self.db) {
+                        self.dirty = true;
+                    }
+                }
                 _ => {}
             },
             WindowEvent::MouseWheel { delta, .. } => {
@@ -1463,7 +1471,10 @@ impl ApplicationHandler<Msg> for App {
                     self.touch(t);
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.mods = m.state();
+                self.state.shift_down = self.mods.shift_key();
+            }
             // Japanese, Chinese, Korean and other input methods: the word being composed,
             // then the finished text.
             WindowEvent::Ime(ime) => {

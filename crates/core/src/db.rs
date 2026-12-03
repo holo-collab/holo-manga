@@ -818,6 +818,22 @@ impl MangaDb {
         Ok(())
     }
 
+    /// Marks chapters read or unread in one go; unread also forgets the page reached.
+    pub fn set_chapters_read(&self, ids: &[i64], read: bool) -> rusqlite::Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(if read {
+                "UPDATE chapters SET read = 1 WHERE id = ?1"
+            } else {
+                "UPDATE chapters SET read = 0, last_page_read = 0 WHERE id = ?1"
+            })?;
+            for id in ids {
+                stmt.execute(params![id])?;
+            }
+        }
+        tx.commit()
+    }
+
     pub fn set_chapter_downloaded(&self, chapter_id: i64, path: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "UPDATE chapters SET downloaded_path = ?1 WHERE id = ?2",
@@ -1094,6 +1110,7 @@ impl MangaDb {
                         "translate_effort" => s.translate_effort = row.1.clone(),
                         "show_translated" => s.show_translated = row.1 == "1",
                         "reader_hint_seen" => s.reader_hint_seen = row.1 == "1",
+                        "select_tip_seen" => s.select_tip_seen = row.1 == "1",
                         _ => {}
                     }
                 }
@@ -1149,6 +1166,7 @@ impl MangaDb {
             ("translate_effort", s.translate_effort.clone()),
             ("show_translated", if s.show_translated { "1" } else { "0" }.to_string()),
             ("reader_hint_seen", if s.reader_hint_seen { "1" } else { "0" }.to_string()),
+            ("select_tip_seen", if s.select_tip_seen { "1" } else { "0" }.to_string()),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

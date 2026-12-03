@@ -461,6 +461,8 @@ pub struct AppSettings {
     pub show_translated: bool,
     /// The reader's one-time guide (where to tap, which way pages go) was put away.
     pub reader_hint_seen: bool,
+    /// The one-time tip about holding (or right-clicking) a chapter to select several was shown.
+    pub select_tip_seen: bool,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -523,6 +525,7 @@ impl Default for AppSettings {
             translate_effort: String::new(),
             show_translated: true,
             reader_hint_seen: false,
+            select_tip_seen: false,
         }
     }
 }

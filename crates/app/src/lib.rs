@@ -416,7 +416,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         let msgs: Vec<Msg> = {
             let (lock, cvar) = &*queue;
             let mut q = lock.lock().unwrap();
-            let animating = state.spinner_drawn || state.pending_center_tap.is_some() || state.player_wants_tick();
+            // A finger resting on a chapter row is checked again soon: it may become a hold.
+            let animating = state.spinner_drawn || state.pending_center_tap.is_some() || state.player_wants_tick() || state.long_press_pending();
             while q.is_empty() && !dirty && !animating && !state.needs_scroll_frame() && state.active_toast().is_none() {
                 q = cvar.wait(q).unwrap();
             }
@@ -432,7 +433,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         };
         state.clock_ms = now_ms().max(0) as u64;
         state.tz_offset_ms = local_utc_offset_ms();
-        if state.pending_center_tap.is_some() {
+        if state.pending_center_tap.is_some() || state.long_press_pending() {
             state.tick_taps(state.clock_ms);
         }
         if state.player_wants_tick() {
@@ -1695,6 +1696,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::GetRtxFiles => {}
             // Full screen is the computer window's; the phone is always full screen.
             AppCmd::ToggleFullscreen => {}
+            AppCmd::Haptic => {
+                env.call_method(obj, jni_str!("onHaptic"), jni_sig!("()V"), &[])?;
+            }
         }
         Ok(())
     });
