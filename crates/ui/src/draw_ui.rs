@@ -39,8 +39,10 @@ pub fn draw_app(
     batch: &mut Batch,
     st: &mut AppState,
 ) {
-    let screen = (st.width as i32, st.height as i32);
-    let screen_u = (st.width as u32, st.height as u32);
+    // A page beside the desktop's sidebar is laid out in the narrower width it leaves.
+    st.fit_frame();
+    let screen = (st.window_w() as i32, st.height as i32);
+    let screen_u = (st.window_w() as u32, st.height as u32);
 
     r.begin_frame();
     batch.clear();
@@ -199,6 +201,12 @@ pub fn draw_app(
     }
 
     draw_toast(gl, r, batch, st);
+    let side = st.side_frame();
+    if side > 0.0 {
+        // Everything above was laid out beside the sidebar: move it there, then draw it.
+        batch.shift_x(0, side);
+        draw_sidebar(gl, r, batch, st, st.home_tab(), side);
+    }
     r.draw(gl, batch, screen);
 }
 
@@ -745,7 +753,7 @@ fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: R
 
 fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     if st.wide_sidebar() {
-        draw_sidebar(gl, r, batch, st, active);
+        draw_sidebar(gl, r, batch, st, active, st.nav_rail_width());
     } else if st.use_nav_rail() {
         draw_nav_rail(gl, r, batch, st, active);
     } else {
@@ -754,9 +762,8 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 }
 
 /// The desktop's sidebar: the app's name, then each tab with its icon and name.
-fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, w: f32) {
     let d = st.density;
-    let w = st.nav_rail_width();
     batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(BAR), 0.0);
     batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(DIV), 0.0);
     // The mark: an open page and a filled one.
@@ -764,7 +771,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(HOLO), 0.0, 2.0 * d);
     batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(HOLO), 0.0);
     r.text(gl, batch, "Holo Manga", lx + 40.0 * d, ly + 20.0 * d, 18.0 * d, w - 72.0 * d, Rgba::hex(WHITE), Weight::Regular);
-    let (start, item_h) = st.nav_rail_layout();
+    let (start, item_h) = st.sidebar_layout();
     for (i, t) in MainTab::ALL.iter().enumerate() {
         let y0 = start + i as f32 * item_h;
         let on = *t == active;

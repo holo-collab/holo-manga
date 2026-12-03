@@ -203,8 +203,8 @@ impl SettingsPanel {
     pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
         let d = st.density;
         batch.clear();
-        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
-        let f = self.frame(st.width, st.height, d);
+        batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
+        let f = self.frame(st.window_w(), st.height, d);
         batch.rect(f, Rgba::hex(0x141414), 0.0);
         batch.outline(f, Rgba::hex(0x262626), 0.0, 1.0 * d);
         let pad = 20.0 * d;
@@ -254,7 +254,7 @@ impl SettingsPanel {
             }
             top += lh;
         }
-        r.draw_layer(gl, batch, (st.width as i32, st.height as i32), false);
+        r.draw_layer(gl, batch, (st.window_w() as i32, st.height as i32), false);
     }
 
     /// Esc: leaves an open choice list; true if the panel itself should close.

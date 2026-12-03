@@ -711,7 +711,7 @@ impl App {
 
     /// A click meant for the settings panel; true if it took it.
     fn settings_click(&mut self, x: f32, y: f32) -> bool {
-        let (w, h, d) = (self.state.width, self.state.height, self.state.density);
+        let (w, h, d) = (self.state.window_w(), self.state.height, self.state.density);
         let Some(p) = self.settings.as_mut() else { return false };
         self.dirty = true;
         match p.hit(x, y, w, h, d) {
@@ -905,7 +905,7 @@ impl App {
         let Some(g) = self.gfx.as_mut() else { return };
         let (w, h) = g.size();
         g.resize((w, h));
-        self.state.width = w as f32;
+        self.state.set_window_width(w as f32);
         self.state.height = h as f32;
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
@@ -1100,7 +1100,7 @@ impl ApplicationHandler<Msg> for App {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let (x, y) = self.cursor;
                     if let Some(p) = self.prompt.as_mut() {
-                        match p.inline_rect(self.state.width) {
+                        match p.inline_rect(self.state.window_w(), self.state.side_frame()) {
                             // A click in the search box types into it.
                             Some(r) if r.contains(x, y) => {
                                 p.focused = true;
@@ -1137,7 +1137,7 @@ impl ApplicationHandler<Msg> for App {
                     MouseScrollDelta::PixelDelta(p) => (p.x as f32, p.y as f32),
                 };
                 if let Some(p) = self.settings.as_mut() {
-                    p.scroll_by(-dy, self.state.width, self.state.height, self.state.density);
+                    p.scroll_by(-dy, self.state.window_w(), self.state.height, self.state.density);
                     self.dirty = true;
                     return;
                 }

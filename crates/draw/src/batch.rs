@@ -46,6 +46,24 @@ impl Batch {
         self.items.push(Instance { rect: [r.x, r.y, r.w, r.h], color, uv, params, extra });
     }
 
+    /// How many things are drawn so far.
+    pub fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Moves everything drawn since `from` right by `dx`: a page laid out in a narrower
+    /// window, placed beside the desktop's sidebar.
+    pub fn shift_x(&mut self, from: usize, dx: f32) {
+        let from = from.min(self.items.len());
+        for i in &mut self.items[from..] {
+            i.rect[0] += dx;
+        }
+    }
+
     pub fn rect(&mut self, r: Rect, color: Rgba, radius: f32) {
         self.push(r, color.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
     }
@@ -102,6 +120,18 @@ impl Batch {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_drawn_beside_the_sidebar_moves_right_and_nothing_else_does() {
+        let mut b = Batch::new();
+        b.rect(Rect::new(1.0, 2.0, 3.0, 4.0), Rgba::hex(0xffffff), 0.0);
+        let from = b.len();
+        b.glyph(Rect::new(10.0, 20.0, 5.0, 6.0), [0.0; 4], Rgba::hex(0xffffff));
+        b.image(Rect::new(30.0, 40.0, 7.0, 8.0), [0.0; 4], 0.0, 1.0);
+        b.shift_x(from, 100.0);
+        let xs: Vec<[f32; 4]> = b.instances().iter().map(|i| i.rect).collect();
+        assert_eq!(xs, vec![[1.0, 2.0, 3.0, 4.0], [110.0, 20.0, 5.0, 6.0], [130.0, 40.0, 7.0, 8.0]]);
+    }
+
     use super::*;
     use crate::{Rect, Rgba};
 

@@ -262,3 +262,50 @@ fn nvidias_files_are_fetched_at_start_when_rtx_is_chosen_but_they_are_missing() 
     st.rtx_files_needed = false;
     assert!(!st.rtx_files_wanted(), "already here");
 }
+
+fn on_a_page(width_pts: f32, screen: Screen) -> AppState {
+    let mut st = library(true, width_pts);
+    st.set_window_width(width_pts * 1.5);
+    st.push_screen(screen);
+    st.fit_frame();
+    st
+}
+
+#[test]
+fn on_the_desktop_pages_opened_from_a_tab_keep_the_sidebar() {
+    let st = on_a_page(1280.0, Screen::MangaDetail);
+    assert_eq!(st.side_frame(), 232.0 * 1.5);
+    assert_eq!(st.width, (1280.0 - 232.0) * 1.5, "the page lays itself out beside it");
+    for full in [Screen::Reader, Screen::Player] {
+        let st = on_a_page(1280.0, full.clone());
+        assert_eq!((st.side_frame(), st.width), (0.0, 1280.0 * 1.5), "{full:?} keeps the whole window");
+    }
+    assert_eq!(on_a_page(800.0, Screen::MangaDetail).side_frame(), 0.0, "too narrow for the sidebar");
+    let mut phone = library(false, 1280.0);
+    phone.push_screen(Screen::MangaDetail);
+    phone.fit_frame();
+    assert_eq!(phone.side_frame(), 0.0, "the phone keeps its full-screen pages");
+}
+
+#[test]
+fn a_click_on_the_sidebar_of_a_page_opens_that_tab() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = on_a_page(1280.0, Screen::Settings);
+    let y = 72.0 * 1.5 + 48.0 * 1.5 * 2.5; // the third tab: History
+    st.on_touch(0, 40.0, y, 0, &db);
+    st.on_touch(2, 40.0, y, 50, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::History));
+    st.fit_frame();
+    assert_eq!(st.width, 1280.0 * 1.5, "a tab gets the whole window back");
+}
+
+#[test]
+fn a_click_on_a_page_lands_where_the_page_was_drawn() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = on_a_page(1280.0, Screen::Settings);
+    let y = st.top_ins + 27.0 * 1.5;
+    // The page's back arrow sits just right of the sidebar.
+    st.on_touch(0, 232.0 * 1.5 + 24.0, y, 0, &db);
+    st.on_touch(2, 232.0 * 1.5 + 24.0, y, 50, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library), "back to where it was opened from");
+}

@@ -84,9 +84,12 @@ impl Prompt {
     }
 
     /// Where the search bar's text goes in a window [width] wide; none for a dialog.
-    pub fn inline_rect(&self, width: f32) -> Option<Rect> {
+    /// Where the search box sits in a window `width` across, for a page that starts `side`
+    /// from the left (beside the sidebar).
+    pub fn inline_rect(&self, width: f32, side: f32) -> Option<Rect> {
         let (left, top, right, height) = self.inline?;
-        Some(Rect::new(left as f32, top as f32, (width - left as f32 - right as f32).max(0.0), height as f32))
+        let x = side + left as f32;
+        Some(Rect::new(x, top as f32, (width - x - right as f32).max(0.0), height as f32))
     }
 
     /// The text (or the hint) with a caret, centred on its line.
@@ -111,13 +114,13 @@ impl Prompt {
     pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
         let d = st.density;
         batch.clear();
-        match self.inline_rect(st.width) {
+        match self.inline_rect(st.window_w(), st.side_frame()) {
             Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d),
             None => {
-                batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
-                let w = (480.0 * d).min(st.width - 32.0 * d);
+                batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
+                let w = (480.0 * d).min(st.window_w() - 32.0 * d);
                 let h = 168.0 * d;
-                let b = Rect::new((st.width - w) / 2.0, (st.height - h) / 2.0, w, h);
+                let b = Rect::new((st.window_w() - w) / 2.0, (st.height - h) / 2.0, w, h);
                 batch.rect(b, Rgba::hex(0x141414), 0.0);
                 batch.outline(b, Rgba::hex(0x262626), 0.0, 1.0 * d);
                 let pad = 24.0 * d;
@@ -132,7 +135,7 @@ impl Prompt {
                 r.text(gl, batch, note, b.x + pad, b.y + h - pad, 12.0 * d, w - 2.0 * pad, Rgba::hex(MUTED), Weight::Regular);
             }
         }
-        r.draw_layer(gl, batch, (st.width as i32, st.height as i32), false);
+        r.draw_layer(gl, batch, (st.window_w() as i32, st.height as i32), false);
     }
 }
 
@@ -185,7 +188,8 @@ mod tests {
     #[test]
     fn the_search_text_sits_inside_the_bar_the_app_names() {
         let p = Prompt::inline(String::new(), "Search".into(), true, (100, 50, 48, 40));
-        assert_eq!(p.inline_rect(1000.0), Some(Rect::new(100.0, 50.0, 852.0, 40.0)));
-        assert_eq!(Prompt::dialog(3, "Add repo".into(), String::new(), String::new()).inline_rect(1000.0), None);
+        assert_eq!(p.inline_rect(1000.0, 0.0), Some(Rect::new(100.0, 50.0, 852.0, 40.0)));
+        assert_eq!(p.inline_rect(1000.0, 200.0), Some(Rect::new(300.0, 50.0, 652.0, 40.0)), "a page beside the sidebar");
+        assert_eq!(Prompt::dialog(3, "Add repo".into(), String::new(), String::new()).inline_rect(1000.0, 0.0), None);
     }
 }

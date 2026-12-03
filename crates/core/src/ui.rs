@@ -705,6 +705,11 @@ pub struct GridMetrics {
 
 pub struct AppState {
     pub width: f32,
+    /// The desktop window's whole width; `width` is what the page gets beside the sidebar.
+    /// 0 on the phone, where the two are the same.
+    pub window_width: f32,
+    /// A press that started on the sidebar beside a page.
+    side_press: bool,
     pub height: f32,
     pub density: f32,
     pub top_ins: f32,
@@ -942,6 +947,8 @@ impl AppState {
     pub fn new(density: f32) -> Self {
         Self {
             width: 1080.0,
+            window_width: 0.0,
+            side_press: false,
             height: 2160.0,
             density: density.max(1.0),
             top_ins: 0.0,
@@ -2389,6 +2396,47 @@ impl AppState {
         if self.desktop { "computer" } else { "phone" }
     }
 
+    /// The desktop window was resized to `w` pixels across.
+    pub fn set_window_width(&mut self, w: f32) {
+        self.window_width = w;
+        self.fit_frame();
+    }
+
+    /// The window's whole width, sidebar included.
+    pub fn window_w(&self) -> f32 {
+        if self.window_width > 0.0 { self.window_width } else { self.width }
+    }
+
+    /// On the desktop, pages opened from a tab (a title's page, settings, search...) keep
+    /// the sidebar beside them; this is its width, 0 when it isn't there. The reader and the
+    /// video player keep the whole window, and so does a window too narrow for labels.
+    pub fn side_frame(&self) -> f32 {
+        if !self.desktop || self.window_width <= 0.0 || matches!(self.screen, Screen::Main(_) | Screen::Reader | Screen::Player) {
+            return 0.0;
+        }
+        if self.window_width / self.density.max(0.01) < 900.0 {
+            return 0.0;
+        }
+        232.0 * self.density
+    }
+
+    /// Gives the page its width: the window less the sidebar beside it, if any.
+    pub fn fit_frame(&mut self) {
+        if self.window_width > 0.0 {
+            self.width = (self.window_width - self.side_frame()).max(1.0);
+        }
+    }
+
+    /// The tab a page was opened from, which the sidebar beside it shows as current.
+    pub fn home_tab(&self) -> MainTab {
+        self.back_stack.iter().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }).unwrap_or(MainTab::Library)
+    }
+
+    /// Where the labelled sidebar's tabs start and how tall each is.
+    pub fn sidebar_layout(&self) -> (f32, f32) {
+        (72.0 * self.density, 48.0 * self.density)
+    }
+
     pub fn wide_sidebar(&self) -> bool {
         self.desktop && self.use_nav_rail() && self.width / self.density.max(0.01) >= 900.0
     }
@@ -2397,7 +2445,7 @@ impl AppState {
     pub fn nav_rail_layout(&self) -> (f32, f32) {
         let d = self.density;
         if self.wide_sidebar() {
-            return (72.0 * d, 48.0 * d);
+            return self.sidebar_layout();
         }
         let item_h = 72.0 * d;
         let total_h = item_h * MainTab::ALL.len() as f32;
@@ -3992,6 +4040,27 @@ impl AppState {
     }
 
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        // A page beside the desktop's sidebar: presses on the sidebar pick a tab, and the
+        // page gets its own positions, as it was drawn shifted right.
+        self.fit_frame();
+        let side = self.side_frame();
+        if side > 0.0 {
+            if kind == 0 {
+                self.side_press = x < side;
+            }
+            if self.side_press {
+                if kind == 2 {
+                    self.side_press = false;
+                    let (start, item) = self.sidebar_layout();
+                    if y >= start && let Some(&tab) = MainTab::ALL.get(((y - start) / item) as usize) {
+                        self.switch_main_tab(tab, db);
+                        self.fit_frame();
+                    }
+                }
+                return;
+            }
+        }
+        let x = x - side;
         if self.toast_touch(kind, x, y) {
             return;
         }
