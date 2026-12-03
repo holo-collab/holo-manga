@@ -70,9 +70,10 @@ fn tap_more_row(desktop: bool, rows_down: f32) -> Screen {
 }
 
 #[test]
-fn the_more_page_has_its_translations_row_on_both() {
+fn the_more_page_has_its_downloads_and_translations_rows_on_both() {
     for desktop in [false, true] {
-        assert!(matches!(tap_more_row(desktop, 2.0), Screen::Translations), "{:?}", tap_more_row(desktop, 2.0));
+        assert!(matches!(tap_more_row(desktop, 2.0), Screen::Downloads), "{:?}", tap_more_row(desktop, 2.0));
+        assert!(matches!(tap_more_row(desktop, 3.0), Screen::Translations), "{:?}", tap_more_row(desktop, 3.0));
     }
 }
 

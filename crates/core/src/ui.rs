@@ -197,6 +197,8 @@ pub enum Screen {
     /// Many manga being matched and moved at once.
     BulkMigrate,
     /// Every translation pressed, newest first.
+    /// More > Downloads: running, failed and finished downloads.
+    Downloads,
     Translations,
     /// One translation's step-by-step log.
     TranslationLog,
@@ -1007,6 +1009,8 @@ pub struct AppState {
     pub continue_items: Vec<ContinueItem>,
     /// The History entry the last Remove took out, for Undo.
     pub history_undo: Option<HistoryEntry>,
+    /// Downloads started this session, for the Downloads page.
+    pub download_jobs: Vec<DownloadJob>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1181,6 +1185,7 @@ impl AppState {
             title_menu: None,
             continue_items: Vec::new(),
             history_undo: None,
+            download_jobs: Vec::new(),
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -3615,6 +3620,8 @@ impl AppState {
             return;
         }
         self.downloading_chapters.insert(ch.id, (0, 0));
+        let m = m.clone();
+        self.track_download(&m, ch);
         if m.kind == 1 {
             self.cmds.push(self.episode_download_cmd(m.source_id, m.id, ch));
             self.toast(format!("Downloading {}...", ch.name));
@@ -3657,15 +3664,19 @@ impl AppState {
         }
         let n = targets.len();
         if anime {
+            let m = self.detail_manga.clone().unwrap_or_default();
             for ch in &targets {
                 self.downloading_chapters.insert(ch.id, (0, 0));
+                self.track_download(&m, ch);
                 self.cmds.push(self.episode_download_cmd(source_id, manga_id, ch));
             }
             self.toast(if n == 1 { "Downloading 1 unwatched episode...".to_string() } else { format!("Downloading {n} unwatched episodes...") });
             return;
         }
+        let m = self.detail_manga.clone().unwrap_or_default();
         for ch in targets {
             self.downloading_chapters.insert(ch.id, (0, 0));
+            self.track_download(&m, &ch);
             self.cmds.push(AppCmd::DownloadChapter {
                 source_id,
                 manga_id,
@@ -3771,6 +3782,7 @@ impl AppState {
     pub fn cancel_download(&mut self, chapter_id: i64, db: &MangaDb) {
         self.download_cancel_armed = None;
         self.drop_waiting_translate(chapter_id, "the download was cancelled", db);
+        self.download_ended(chapter_id, None);
         if self.downloading_chapters.remove(&chapter_id).is_some() {
             self.cmds.push(AppCmd::CancelDownload { chapter_id });
             self.toast("Download cancelled");
@@ -3791,9 +3803,11 @@ impl AppState {
             if !was_running {
                 return; // cancelled: the user already saw "Download cancelled"
             }
-            self.toast(format!("Download failed: {err}"));
+            self.download_ended(chapter_id, Some(Err(err.clone())));
+            self.toast(format!("Download failed: {err}. See More > Downloads"));
             return;
         }
+        self.download_ended(chapter_id, Some(Ok(())));
         let _ = db.set_chapter_downloaded(chapter_id, &local_dir);
         self.translated_marks.borrow_mut().remove(&chapter_id);
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
@@ -5191,6 +5205,12 @@ impl AppState {
                         return;
                     }
                     cur += row_h;
+                    // Downloads: running, failed, finished
+                    if rel_y >= cur && rel_y < cur + row_h {
+                        self.open_downloads();
+                        return;
+                    }
+                    cur += row_h;
                     // Row 5: Translations (what ran, and why one failed)
                     if rel_y >= cur && rel_y < cur + row_h {
                         self.open_translations(db);
@@ -5632,6 +5652,7 @@ impl AppState {
             Screen::Languages => self.handle_languages_tap(y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(y, db),
+            Screen::Downloads => self.downloads_tap(x, y, db),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
@@ -6742,6 +6763,9 @@ pub use ui_continue::ContinueItem;
 #[path = "ui_history.rs"]
 mod ui_history;
 pub use ui_history::HistoryRow;
+#[path = "ui_downloads.rs"]
+mod ui_downloads;
+pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -6759,3 +6783,6 @@ mod continue_tests;
 #[cfg(test)]
 #[path = "history_tests.rs"]
 mod history_tests;
+#[cfg(test)]
+#[path = "downloads_tests.rs"]
+mod downloads_tests;

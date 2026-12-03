@@ -179,6 +179,20 @@ impl AppState {
                         out.push(icon(94.0, "Open the website"));
                     }
                     Screen::Languages => out.push(icon(30.0, "Find a language (Ctrl+F)")),
+                    Screen::Downloads => {
+                        for (_, _, row) in self.downloads_layout() {
+                            if let DlRow::Job(i) = row {
+                                for (rect, b) in self.download_job_buttons(i) {
+                                    let tip = match b {
+                                        DlButton::Cancel => "Cancel this download",
+                                        DlButton::Dismiss => "Take it off this list",
+                                        DlButton::Retry => "",
+                                    };
+                                    out.push(HoverSpot { rect, tip });
+                                }
+                            }
+                        }
+                    }
                     Screen::PrivateLibrary => {
                         out.push(icon(154.0, "Search the private library (Ctrl+F)"));
                         out.push(icon(106.0, "Filter, sort and display"));

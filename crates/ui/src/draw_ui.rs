@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -141,6 +141,10 @@ pub fn draw_app(
         Screen::Translations => {
             draw_translations(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Translations", &[]);
+        }
+        Screen::Downloads => {
+            draw_downloads(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Downloads", &[]);
         }
         Screen::TranslateModels => {
             draw_model_picker(gl, r, batch, st);
@@ -1432,7 +1436,7 @@ fn draw_main_content(
             // 1:1 Mihon More tab in clean Dark Holo style!
             let header_h = 92.0 * d;
             let row_h = 58.0 * d;
-            let total_h = header_h + row_h * 8.0 + 60.0 * d;
+            let total_h = header_h + row_h * 9.0 + 60.0 * d;
             st.max_scroll = (total_h - view_h).max(0.0);
 
             let mut y = hb - st.scroll_y;
@@ -1478,10 +1482,14 @@ fn draw_main_content(
             // Data and storage (Backup & Restore!)
             draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Storage, "Data and storage", "Save or restore a backup, free up space");
             y += row_h;
+            // Downloads: running, failed, finished
+            let dl_sub = st.downloads_summary();
+            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Downloads", &dl_sub);
+            y += row_h;
             // Translations: what ran, and why one failed
             let running = st.translating.len();
             let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Translations", &tl_sub);
+            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Translate, "Translations", &tl_sub);
             y += row_h;
 
             batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
@@ -3075,6 +3083,82 @@ fn tl_status_colour(status: &str) -> u32 {
         "running" => HOLO,
         "waiting" | "cancelled" => SUB,
         _ => RED,
+    }
+}
+
+/// More > Downloads: a heading per section, then each download with its title, chapter,
+/// how far it got (or why it stopped) and its buttons.
+fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let hb = st.header_bottom();
+    let (cx, cw) = (st.content_left(), st.content_width());
+    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    let layout = st.downloads_layout();
+    if layout.is_empty() {
+        st.max_scroll = 0.0;
+        let msg = "Nothing downloading";
+        let sub = "Downloads you start from a title's page show up here, with any that didn't finish";
+        let mw = r.measure(msg, 17.0 * d, cw, Weight::Bold);
+        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, 17.0 * d, cw, Rgba::hex(WHITE), Weight::Bold);
+        draw_wrapped_text(gl, r, batch, sub, cx + 32.0 * d, hb + view_h * 0.42 + 28.0 * d, 13.0 * d, 18.0 * d, cw - 64.0 * d, 3, Rgba::hex(SUB), Weight::Regular);
+        return;
+    }
+    if let Some(&(ly, lh, _)) = layout.last() {
+        st.max_scroll = (ly + lh + st.scroll_y - hb - view_h + 24.0 * d).max(0.0);
+    }
+    let rw = st.history_row_w();
+    let jobs = st.download_jobs.clone();
+    for (y, row_h, row) in layout {
+        if y + row_h < hb || y > st.height {
+            continue;
+        }
+        let i = match row {
+            DlRow::Header(label) => {
+                r.text(gl, batch, &label, cx + 16.0 * d, y + 25.0 * d, 13.0 * d, rw - 32.0 * d, Rgba::hex(SUB), Weight::Bold);
+                continue;
+            }
+            DlRow::Job(i) => i,
+        };
+        let j = &jobs[i];
+        batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(CARD), 0.0);
+        let thumb = Rect::new(cx + 14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
+        batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
+        let key = j.manga.cover_key();
+        if let Some(uv) = r.icon_uv(&key) {
+            batch.image(thumb, uv, 3.0 * d, 1.0);
+        } else {
+            st.request_cover_if_needed(j.manga.source_id, &key, &j.manga.thumbnail_url);
+        }
+        let buttons = st.download_job_buttons(i);
+        let text_right = buttons.iter().map(|(b, _)| b.x).fold(cx + rw - 12.0 * d, f32::min);
+        let tx = cx + 62.0 * d;
+        let tw = (text_right - tx - 8.0 * d).max(60.0);
+        let line1 = format!("{} · {}", j.manga.title, j.chapter.name);
+        r.text(gl, batch, &line1, tx, y + 27.0 * d, 14.5 * d, tw, Rgba::hex(WHITE), Weight::Bold);
+        let status = st.download_job_status(i);
+        let col = match j.state {
+            DlState::Failed(_) => Rgba::hex(RED),
+            DlState::Finished => Rgba::hex(GREEN),
+            DlState::Running => Rgba::hex(HOLO),
+        };
+        r.text(gl, batch, &status, tx, y + 49.0 * d, 12.0 * d, tw, col, Weight::Regular);
+        if j.state == DlState::Running {
+            if let Some(&(done, total)) = st.downloading_chapters.get(&j.chapter.id).filter(|p| p.1 > 0) {
+                let bar = Rect::new(tx, y + row_h - 8.0 * d, tw, 3.0 * d);
+                batch.rect(bar, Rgba::hex(0xFFFFFF).with_alpha(0.12), 1.5 * d);
+                batch.rect(Rect::new(bar.x, bar.y, bar.w * (done as f32 / total as f32).clamp(0.02, 1.0), bar.h), Rgba::hex(HOLO), 1.5 * d);
+            }
+        }
+        for (b, kind) in buttons {
+            match kind {
+                DlButton::Cancel | DlButton::Dismiss => draw_close_icon(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d, Rgba::hex(SUB)),
+                DlButton::Retry => {
+                    batch.rect(b, Rgba::hex(HOLO).with_alpha(0.18), 5.0 * d);
+                    let lw = r.measure("Retry", 12.5 * d, b.w, Weight::Bold);
+                    r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 4.5 * d, 12.5 * d, b.w, Rgba::hex(HOLO), Weight::Bold);
+                }
+            }
+        }
     }
 }
 
