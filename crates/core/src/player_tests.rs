@@ -489,22 +489,78 @@ fn subtitle_text_arrives_for_the_chosen_track_only() {
     assert_eq!(p.sub_gen, gen0 + 1);
 }
 
+fn panel_labels(st: &AppState) -> Vec<String> {
+    st.player_panel_items().into_iter().map(|(l, cur, _)| if cur { format!("{l} *") } else { l }).collect()
+}
+
+fn tap_panel(st: &mut AppState, db: &MangaDb, label: &str, at: u64) {
+    let i = st.player_panel_items().iter().position(|(l, _, _)| l == label).expect(label);
+    let r = st.player_drawer_row_rect(i);
+    tap(st, db, r.x + r.w * 0.5, r.y + r.h * 0.5, at);
+}
+
+fn tap_rect(st: &mut AppState, db: &MangaDb, r: Rect, at: u64) {
+    tap(st, db, r.x + r.w * 0.5, r.y + r.h * 0.5, at);
+}
+
 #[test]
-fn subs_button_cycles_tracks_and_off() {
+fn subs_button_opens_a_list_with_off_first() {
     let (db, mut st, m) = anime_state();
     play_with_subs(&db, &mut st, &m);
     st.on_playback_state(true, false, 60_000, 1_440_000, 1920, 1080, &db);
     st.on_subtitle_loaded("https://v/en.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nHello", "");
     tap(&mut st, &db, 1100.0, 1300.0, 10_000); // controls on
     let r = st.player_subs_rect();
-    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000); // English → off
+    tap_rect(&mut st, &db, r, 11_000);
+    assert!(st.player_drawer_open());
+    assert_eq!(panel_labels(&st), ["Subtitles", "Off", "French", "English *"]);
+    st.cmds.clear();
+    tap_panel(&mut st, &db, "French", 12_000);
+    assert!(!st.player_drawer_open(), "picking closes the list");
+    assert_eq!(st.player.as_ref().unwrap().sub_track, Some(0));
+    assert_eq!(sub_cmd(&st).as_deref(), Some("https://v/fr.vtt"));
+    assert!(st.player_osd_visible(), "the controls stay up after picking");
+    tap_rect(&mut st, &db, r, 15_000);
+    tap_panel(&mut st, &db, "Off", 16_000);
     let p = st.player.as_ref().unwrap();
     assert_eq!(p.sub_track, None);
     assert!(p.sub_text.is_none());
-    st.cmds.clear();
-    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 12_000); // off → French
-    assert_eq!(st.player.as_ref().unwrap().sub_track, Some(0));
-    assert_eq!(sub_cmd(&st).as_deref(), Some("https://v/fr.vtt"));
+}
+
+#[test]
+fn speed_button_opens_a_list_of_speeds() {
+    let (db, mut st) = playing_state();
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
+    assert_eq!(st.player_speed_label(), "1x");
+    let r = st.player_speed_rect();
+    tap_rect(&mut st, &db, r, 11_000);
+    assert_eq!(panel_labels(&st), ["Speed", "0.5x", "0.75x", "Normal *", "1.25x", "1.5x", "2x"]);
+    tap_panel(&mut st, &db, "1.5x", 12_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetPlayerSpeed { speed } if *speed == 1.5)));
+    assert_eq!(st.player.as_ref().unwrap().speed, 1.5);
+    assert_eq!(st.player_speed_label(), "1.5x");
+}
+
+#[test]
+fn episodes_button_lists_the_episodes() {
+    let (db, mut st) = playing_state();
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
+    assert!(st.player_shows_episodes_button());
+    let r = st.player_episodes_rect();
+    tap_rect(&mut st, &db, r, 11_000);
+    assert_eq!(panel_labels(&st), ["Episodes", "Episode 2", "Episode 1 *"]);
+    tap_panel(&mut st, &db, "Episode 2", 12_000);
+    assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 2");
+}
+
+#[test]
+fn top_bar_buttons_do_not_overlap() {
+    let (db, mut st, m) = anime_state();
+    play_with_subs(&db, &mut st, &m);
+    let rects = [st.player_episodes_rect(), st.player_speed_rect(), st.player_subs_rect(), st.player_quality_rect()];
+    for w in rects.windows(2) {
+        assert!(w[0].x + w[0].w <= w[1].x, "{:?} runs into {:?}", w[0], w[1]);
+    }
 }
 
 // ---- Task 6: Player settings ----

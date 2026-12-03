@@ -1,7 +1,7 @@
 //! Touches, timers and buttons on the anime player screen.
 
 use super::*;
-use crate::player::{Drag, Hud};
+use crate::player::{Drag, Hud, PlayerPanel};
 
 pub(crate) const OSD_MS: u64 = 3_500;
 const DOUBLE_TAP_MS: u64 = 300;
@@ -102,20 +102,13 @@ impl AppState {
     }
 
     /// CC button: next track, and after the last one, off.
-    fn player_cycle_subs(&mut self, now: u64) {
+    /// Shows subtitle track `track` (`None` = off).
+    pub(crate) fn player_set_subs(&mut self, track: Option<usize>, now: u64) {
         let Some(p) = self.player.as_mut() else { return };
         let Some(v) = p.current_video() else { return };
-        let n = v.subtitles.len();
-        if n == 0 {
-            return;
-        }
-        let next = match p.sub_track {
-            None => Some(0),
-            Some(i) if i + 1 < n => Some(i + 1),
-            Some(_) => None,
-        };
-        let fetch = next.and_then(|i| v.subtitles.get(i)).map(|t| (t.url.clone(), t.lang.clone(), v.headers.clone()));
-        p.sub_track = next;
+        let track = track.filter(|&i| i < v.subtitles.len());
+        let fetch = track.and_then(|i| v.subtitles.get(i)).map(|t| (t.url.clone(), t.lang.clone(), v.headers.clone()));
+        p.sub_track = track;
         p.sub_text = None;
         p.sub_gen += 1;
         p.osd_until = now + 3_500;
@@ -407,6 +400,11 @@ impl AppState {
             self.request_episode_videos();
             return;
         }
+        let (speed_b, eps_b, eps_shown) = (self.player_speed_rect(), self.player_episodes_rect(), self.player_shows_episodes_button());
+        if self.player.as_ref().is_some_and(|p| p.drawer_open && p.panel != PlayerPanel::Quality) {
+            self.player_panel_tap(x, y, now, db);
+            return;
+        }
         let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
         let rows: Vec<Rect> = {
             let n = self.player.as_ref().map(|p| p.drawer_rows().len()).unwrap_or(0);
@@ -483,13 +481,26 @@ impl AppState {
                 p.lock_hint_until = now + 2_000;
                 return;
             }
-            if subs_shown && subs.contains(x, y) {
-                self.player_cycle_subs(now);
-                return;
-            }
-            if quality.contains(x, y) {
+            let panel = if subs_shown && subs.contains(x, y) {
+                Some(PlayerPanel::Subtitles)
+            } else if quality.contains(x, y) {
+                Some(PlayerPanel::Quality)
+            } else if speed_b.contains(x, y) {
+                Some(PlayerPanel::Speed)
+            } else if eps_shown && eps_b.contains(x, y) {
+                Some(PlayerPanel::Episodes)
+            } else {
+                None
+            };
+            if let Some(panel) = panel {
                 p.drawer_open = true;
-                p.drawer_scroll = 0.0;
+                p.panel = panel;
+                // The episode list opens with the playing episode in view.
+                p.drawer_scroll = if panel == PlayerPanel::Episodes {
+                    ((p.episode_idx as f32 + 1.0) * 52.0 * self.density - self.height * 0.5).max(0.0)
+                } else {
+                    0.0
+                };
                 return;
             }
             if play.contains(x, y) {

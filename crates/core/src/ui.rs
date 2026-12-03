@@ -6703,6 +6703,9 @@ mod anime_tests;
 mod player_tests;
 #[path = "ui_player.rs"]
 mod ui_player;
+#[path = "ui_player_panel.rs"]
+mod ui_player_panel;
+pub use ui_player_panel::PanelAct;
 #[cfg(test)]
 #[path = "translate_tests.rs"]
 mod translate_tests;

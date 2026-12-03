@@ -81,6 +81,10 @@ impl AppState {
                 if self.player_shows_subs_button() {
                     out.push(HoverSpot { rect: self.player_subs_rect(), tip: "Subtitles" });
                 }
+                out.push(HoverSpot { rect: self.player_speed_rect(), tip: "Speed" });
+                if self.player_shows_episodes_button() {
+                    out.push(HoverSpot { rect: self.player_episodes_rect(), tip: "Episodes" });
+                }
                 out.push(HoverSpot { rect: self.player_play_rect(), tip: "Play or pause (Space)" });
                 out.push(HoverSpot { rect: self.player_skip_rect(-1), tip: "Skip back (Left arrow)" });
                 out.push(HoverSpot { rect: self.player_skip_rect(1), tip: "Skip forward (Right arrow)" });

@@ -72,6 +72,16 @@ pub enum Hud {
     Speed(f32),
 }
 
+/// What the side panel lists.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayerPanel {
+    #[default]
+    Quality,
+    Subtitles,
+    Speed,
+    Episodes,
+}
+
 #[derive(Clone, Debug)]
 pub struct PlayerState {
     pub manga: MangaItem,
@@ -100,6 +110,8 @@ pub struct PlayerState {
     pub lock_hint_until: u64,
     pub drawer_open: bool,
     pub drawer_scroll: f32,
+    /// What the side panel lists while it's open.
+    pub panel: PlayerPanel,
     pub drag: Drag,
     pub hud: Option<(Hud, u64)>,
     /// Finger down: x, y, time.
@@ -163,6 +175,7 @@ impl PlayerState {
             lock_hint_until: 0,
             drawer_open: false,
             drawer_scroll: 0.0,
+            panel: PlayerPanel::Quality,
             drag: Drag::None,
             hud: None,
             down: None,

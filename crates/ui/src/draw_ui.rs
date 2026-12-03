@@ -4151,7 +4151,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
         draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(WHITE));
         let subs_shown = st.player_shows_subs_button();
-        let right_edge = if subs_shown { st.player_subs_rect().x } else { st.player_quality_rect().x };
+        let right_edge = if st.player_shows_episodes_button() { st.player_episodes_rect().x } else { st.player_speed_rect().x };
         let tw = (right_edge - 72.0 * d).max(60.0 * d);
         r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, tw, Rgba::hex(HOLO), Weight::Regular);
@@ -4162,6 +4162,22 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         if st.player_shows_lock() {
             let l = st.player_lock_rect();
             draw_menu_icon(batch, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(WHITE));
+        }
+        // Speed ("1x", lit when not normal) and the episode list.
+        let sp = st.player_speed_rect();
+        let fast = st.player.as_ref().is_some_and(|p| (p.speed - 1.0).abs() > 0.01);
+        batch.rect(sp, Rgba::hex(HOLO).with_alpha(if fast { 0.32 } else { 0.18 }), 4.0 * d);
+        let sl = st.player_speed_label();
+        let sw = r.measure(&sl, 12.5 * d, sp.w, Weight::Bold);
+        r.text(gl, batch, &sl, sp.x + (sp.w - sw) * 0.5, sp.y + 25.0 * d, 12.5 * d, sp.w, Rgba::hex(HOLO), Weight::Bold);
+        if st.player_shows_episodes_button() {
+            let e = st.player_episodes_rect();
+            let (ex, ey) = (e.x + e.w * 0.5, e.y + e.h * 0.5);
+            for k in 0..3 {
+                let ly = ey - 6.0 * d + k as f32 * 6.0 * d;
+                batch.rect(Rect::new(ex - 9.0 * d, ly - d, 2.5 * d, 2.5 * d), Rgba::hex(WHITE), 1.2 * d);
+                batch.rect(Rect::new(ex - 4.5 * d, ly - d, 13.0 * d, 2.2 * d), Rgba::hex(WHITE), 1.0 * d);
+            }
         }
         if subs_shown {
             let c = st.player_subs_rect();
@@ -4272,6 +4288,25 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     let dr = st.player_drawer_rect();
     batch.rect(dr, Rgba::hex(BAR).with_alpha(0.97), 0.0);
     batch.rect(Rect::new(dr.x, 0.0, 2.0 * d, dr.h), Rgba::hex(HOLO), 0.0);
+    let items = st.player_panel_items();
+    if !items.is_empty() {
+        // Subtitles, speed or episodes: a title, then one line each, the current one lit.
+        for (i, (label, on, act)) in items.into_iter().enumerate() {
+            let row = st.player_drawer_row_rect(i);
+            if row.y + row.h < 0.0 || row.y > st.height {
+                continue;
+            }
+            if act.is_none() {
+                r.text(gl, batch, &label, row.x + 20.0 * d, row.y + 32.0 * d, 13.0 * d, row.w - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                continue;
+            }
+            if on {
+                batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(HOLO).with_alpha(0.2), 4.0 * d);
+            }
+            r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 44.0 * d, Rgba::hex(if on { HOLO } else { WHITE }), Weight::Regular);
+        }
+        return;
+    }
     for (i, (si, vi)) in p.drawer_rows().into_iter().enumerate() {
         let row = st.player_drawer_row_rect(i);
         if row.y + row.h < 0.0 || row.y > st.height {
