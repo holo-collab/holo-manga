@@ -178,6 +178,10 @@ if [ "$os" = macos ]; then
 </dict>
 </plist>
 EOF
+    # An ad-hoc signature over the app (no Apple developer account): without one, a Mac
+    # with Apple silicon calls a downloaded app "damaged". The libraries inside keep the
+    # signatures their makers gave them.
+    codesign --force --sign - "$app"
     dmg_dir=$root/target/bundle/dmg
     rm -rf "$dmg_dir" && mkdir -p "$dmg_dir"
     cp -R "$app" "$dmg_dir/"
