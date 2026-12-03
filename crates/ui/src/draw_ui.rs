@@ -3216,7 +3216,7 @@ fn draw_settings_sub(
                 RowKind::Action("PICK"),
             ),
             ("Clear cover cache", "Free disk & GPU thumbnail cache".into(), RowKind::Action("CLEAR")),
-            ("Clear reading history", format!("{} history entries", st.history.len()), RowKind::Action("CLEAR")),
+            ("Clear all history", "Every manga and anime history entry".into(), RowKind::Action("CLEAR")),
             ("Clear downloaded chapters", format!("{} manga with offline downloads", st.downloaded_manga_ids.len()), RowKind::Action("CLEAR")),
             (
                 "Clear private library",

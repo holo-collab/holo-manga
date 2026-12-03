@@ -1771,24 +1771,24 @@ class MainActivity : Activity() {
 
     private fun showRestoreDestinationDialog(tmpPath: String) {
         val msg = TextView(this).apply {
-            text = "Choose where to restore the manga in this .tachibk backup:"
+            text = "Where should the titles in this backup go? The private library is hidden behind its lock."
             setTextColor(Color.parseColor("#D8D8D8"))
             textSize = 14f
         }
         val ref = arrayOfNulls<Dialog>(1)
         ref[0] = showHoloDialog(
-            "Restore Backup Destination",
+            "Restore backup",
             listOf(msg),
             listOf(
-                Triple("CANCEL", Color.parseColor("#AAAAAA")) { ref[0]?.dismiss() },
-                Triple("NORMAL LIBRARY", Color.parseColor("#33B5E5")) {
+                Triple("Cancel", Color.parseColor("#AAAAAA")) { ref[0]?.dismiss() },
+                Triple("My library", Color.parseColor("#33B5E5")) {
                     ref[0]?.dismiss()
                     ioPool.execute {
-                        nativeToast("Restoring into Normal Library...")
+                        nativeToast("Restoring into your library...")
                         nativeRestoreBackup(tmpPath, false)
                     }
                 },
-                Triple("PRIVATE LIBRARY", Color.parseColor("#99CC00")) {
+                Triple("Private", Color.parseColor("#99CC00")) {
                     ref[0]?.dismiss()
                     ioPool.execute {
                         nativeRestoreBackup(tmpPath, true)

@@ -882,6 +882,29 @@ impl MangaDb {
         Ok(())
     }
 
+    /// History entries: of one kind (0 manga, 1 anime) as the History tab shows them,
+    /// private titles left out, or every entry when `kind` is None.
+    pub fn count_history(&self, kind: Option<i32>) -> rusqlite::Result<usize> {
+        let n: i64 = match kind {
+            None => self.conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))?,
+            Some(k) => self.conn.query_row(
+                "SELECT COUNT(*) FROM history h JOIN manga m ON m.id = h.manga_id WHERE m.kind = ?1 AND m.is_private = 0",
+                params![k],
+                |r| r.get(0),
+            )?,
+        };
+        Ok(n as usize)
+    }
+
+    /// Deletes the history the History tab shows for one kind; private titles keep theirs.
+    pub fn clear_history_of_kind(&self, kind: i32) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM history WHERE manga_id IN (SELECT id FROM manga WHERE kind = ?1 AND is_private = 0)",
+            params![kind],
+        )?;
+        Ok(())
+    }
+
     pub fn clear_private_library(&self) -> rusqlite::Result<usize> {
         self.conn.execute(
             "DELETE FROM history WHERE manga_id IN (SELECT id FROM manga WHERE is_private = 1)",

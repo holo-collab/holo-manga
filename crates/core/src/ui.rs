@@ -214,6 +214,7 @@ impl CategoryStrip {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClearWhat {
     History,
+    AllHistory,
     Downloads,
     /// One chapter's download, by chapter id.
     Download(i64),
@@ -1482,18 +1483,23 @@ impl AppState {
         if self.desktop { "Click" } else { "Tap" }
     }
 
-    pub fn clear_history_asked(&mut self, db: &MangaDb) {
-        let n = db.list_history(100_000, self.kind()).map(|h| h.len()).unwrap_or(0);
+    /// Clear on the History tab (`everything` false) empties the history it shows, manga or
+    /// anime; the one in Data and storage empties all of it. Both say how many first.
+    pub fn clear_history_asked(&mut self, db: &MangaDb, everything: bool) {
+        let kind = self.kind();
+        let n = db.count_history((!everything).then_some(kind)).unwrap_or(0);
+        let what = if everything { "all reading and watching history" } else if kind == 1 { "your anime watch history" } else { "your manga reading history" };
         if n == 0 {
             self.clear_armed = None;
-            self.toast("Reading history is already empty");
+            self.toast(if everything { "History is already empty" } else { "This history is already empty" });
             return;
         }
-        let ask = format!("{} CLEAR again to delete all reading history ({n})", self.click_word());
-        if self.second_click(ClearWhat::History, ask) {
-            let _ = db.clear_history();
-            self.history.clear();
-            self.toast("Reading history cleared");
+        let ask = format!("{} Clear again to delete {what} ({n})", self.click_word());
+        let armed = if everything { ClearWhat::AllHistory } else { ClearWhat::History };
+        if self.second_click(armed, ask) {
+            let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
+            self.history = db.list_history(120, kind).unwrap_or_default();
+            self.toast(format!("Deleted {n} history entries"));
         }
     }
 
@@ -4619,7 +4625,7 @@ impl AppState {
                 }
                 Screen::Main(MainTab::History) => {
                     if x > self.width - 86.0 * d {
-                        self.clear_history_asked(db);
+                        self.clear_history_asked(db, false);
                     }
                 }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
@@ -5288,7 +5294,7 @@ impl AppState {
                             self.cmds.push(AppCmd::ClearCoverCache);
                             self.toast("Cover cache cleared");
                         }
-                        5 => self.clear_history_asked(db),
+                        5 => self.clear_history_asked(db, true),
                         6 => self.clear_downloads_asked(db),
                         7 => {
                             if self.private_count == 0 {

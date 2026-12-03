@@ -1167,10 +1167,10 @@ fn clearing_history_asks_first_and_a_second_click_clears() {
     one_history_entry(&db);
     let mut st = AppState::new(1.5);
     st.history = db.list_history(120, 0).unwrap();
-    st.clear_history_asked(&db);
+    st.clear_history_asked(&db, false);
     assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "one click only asks");
     assert!(st.toast_msg.contains("again"), "{}", st.toast_msg);
-    st.clear_history_asked(&db);
+    st.clear_history_asked(&db, false);
     assert!(db.list_history(10, 0).unwrap().is_empty());
     assert!(st.history.is_empty());
 }
@@ -1180,9 +1180,9 @@ fn a_click_elsewhere_between_the_two_cancels_the_clear() {
     let db = MangaDb::open_in_memory().unwrap();
     one_history_entry(&db);
     let mut st = AppState::new(1.5);
-    st.clear_history_asked(&db);
+    st.clear_history_asked(&db, false);
     st.clear_downloads_asked(&db);
-    st.clear_history_asked(&db);
+    st.clear_history_asked(&db, false);
     assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "the downloads click changed the question; history wasn't asked twice in a row");
 }
 
@@ -1450,4 +1450,40 @@ fn main_tabs_keep_their_title_and_the_switch_sits_beside_it() {
     assert!(p.x >= st.content_left() + st.main_title_slot() - 0.1, "the title comes first");
     assert!(p.x + p.w <= st.width - 146.0 * d, "clear of the search, filter and refresh icons");
     assert!(p.h >= 28.0 * d);
+}
+
+fn manga_and_anime_history(db: &MangaDb) {
+    for (kind, url) in [(0, "/m"), (1, "/a")] {
+        let m = db
+            .upsert_manga(&MangaItem { source_id: 1, url: url.into(), title: url.into(), in_library: true, kind, ..Default::default() })
+            .unwrap();
+        db.sync_chapters(m.id, &[ChapterItem { url: format!("{url}/c1"), name: "1".into(), ..Default::default() }], 1000).unwrap();
+        let c = db.list_chapters(m.id).unwrap();
+        db.update_chapter_progress(c[0].id, m.id, 3, 10, false, 2000, true).unwrap();
+    }
+}
+
+#[test]
+fn the_history_tab_clears_only_the_history_it_shows() {
+    let db = MangaDb::open_in_memory().unwrap();
+    manga_and_anime_history(&db);
+    let mut st = AppState::new(1.5);
+    assert_eq!(st.kind(), 0);
+    st.clear_history_asked(&db, false);
+    assert!(st.toast_msg.contains("manga") && st.toast_msg.contains("(1)"), "{}", st.toast_msg);
+    st.clear_history_asked(&db, false);
+    assert!(db.list_history(10, 0).unwrap().is_empty(), "the manga history went");
+    assert_eq!(db.list_history(10, 1).unwrap().len(), 1, "the anime history stays");
+}
+
+#[test]
+fn clearing_everything_names_the_real_total() {
+    let db = MangaDb::open_in_memory().unwrap();
+    manga_and_anime_history(&db);
+    let mut st = AppState::new(1.5);
+    st.history = db.list_history(120, 0).unwrap();
+    st.clear_history_asked(&db, true);
+    assert!(st.toast_msg.contains("(2)"), "both manga and anime counted: {}", st.toast_msg);
+    st.clear_history_asked(&db, true);
+    assert!(db.list_history(10, 0).unwrap().is_empty() && db.list_history(10, 1).unwrap().is_empty());
 }
