@@ -1,0 +1,624 @@
+[
+ {
+  "id": "aom",
+  "name": "libaom",
+  "source": "https://aomedia.googlesource.com/aom",
+  "version": "newest source at the build time",
+  "what": "Plays AV1 video.",
+  "extra": [
+   "PATENTS"
+  ],
+  "license": "BSD-2-Clause, with the Alliance for Open Media Patent License 1.0"
+ },
+ {
+  "id": "brotli",
+  "name": "Brotli",
+  "source": "https://github.com/google/brotli.git",
+  "version": "1.2.0",
+  "what": "Unpacks compressed web downloads and fonts.",
+  "license": "MIT"
+ },
+ {
+  "id": "bzip2",
+  "name": "bzip2",
+  "source": "https://gitlab.com/bzip2/bzip2.git",
+  "version": "1.1.0",
+  "what": "Unpacks .bz2 data.",
+  "license": "bzip2-1.0.6"
+ },
+ {
+  "id": "c-ares",
+  "name": "c-ares",
+  "source": "https://github.com/c-ares/c-ares.git",
+  "version": "1.34.5",
+  "what": "Looks up web addresses for streams.",
+  "license": "MIT"
+ },
+ {
+  "id": "curl",
+  "name": "curl",
+  "source": "https://github.com/curl/curl.git",
+  "version": "8.23.1-DEV",
+  "what": "Downloads streams from the web.",
+  "license": "curl"
+ },
+ {
+  "id": "dav1d",
+  "name": "dav1d",
+  "source": "https://code.videolan.org/videolan/dav1d.git",
+  "version": "newest source at the build time",
+  "what": "Plays AV1 video.",
+  "license": "BSD-2-Clause"
+ },
+ {
+  "id": "fast_float",
+  "name": "fast_float",
+  "source": "https://github.com/fastfloat/fast_float.git",
+  "version": "newest source at the build time",
+  "what": "Reads numbers in shader and colour files.",
+  "license": "Apache-2.0 OR MIT OR BSL-1.0"
+ },
+ {
+  "id": "fontconfig",
+  "name": "Fontconfig",
+  "source": "https://gitlab.freedesktop.org/fontconfig/fontconfig.git",
+  "version": "2.18.3",
+  "what": "Finds fonts for subtitles.",
+  "license": "MIT-style (see text)"
+ },
+ {
+  "id": "freetype",
+  "name": "FreeType",
+  "source": "https://github.com/freetype/freetype.git",
+  "version": "26.7.20 (library version number)",
+  "what": "Draws subtitle letters. Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.",
+  "extra": [
+   "docs/FTL.TXT"
+  ],
+  "license": "FTL OR GPL-2.0-or-later (used under the FreeType License)",
+  "copyright": [
+   "Copyright 1996-2002, 2006 by David Turner, Robert Wilhelm, and Werner Lemberg"
+  ]
+ },
+ {
+  "id": "fribidi",
+  "name": "GNU FriBidi",
+  "source": "https://github.com/fribidi/fribidi.git",
+  "version": "1.0.18",
+  "what": "Lays out right-to-left subtitle text.",
+  "license": "LGPL-2.1-or-later"
+ },
+ {
+  "id": "glad",
+  "name": "glad (generated loader code)",
+  "source": "https://github.com/Dav1dde/glad.git",
+  "version": "newest source at the build time",
+  "what": "Connects the video renderer to OpenGL.",
+  "license": "MIT (generator; see text for the generated code)"
+ },
+ {
+  "id": "glslang",
+  "name": "glslang",
+  "source": "https://github.com/KhronosGroup/glslang.git",
+  "version": "newest source at the build time",
+  "what": "Prepares the picture shaders.",
+  "license": "BSD-3-Clause and others (see text)"
+ },
+ {
+  "id": "graphengine",
+  "name": "graphengine",
+  "source": "https://github.com/sekrit-twc/graphengine.git",
+  "version": "newest source at the build time",
+  "what": "Runs zimg's picture scaling steps.",
+  "license": "WTFPL"
+ },
+ {
+  "id": "harfbuzz",
+  "name": "HarfBuzz",
+  "source": "https://github.com/harfbuzz/harfbuzz.git",
+  "version": "15.2.0",
+  "what": "Shapes subtitle text.",
+  "license": "MIT (\"Old MIT\") and Unicode-3.0"
+ },
+ {
+  "id": "highway",
+  "name": "Highway",
+  "source": "https://github.com/google/highway.git",
+  "version": "newest source at the build time",
+  "what": "Speeds up JPEG XL pictures.",
+  "license": "Apache-2.0 OR BSD-3-Clause"
+ },
+ {
+  "id": "lame",
+  "name": "LAME",
+  "source": "https://gitlab.com/shinchiro/lame.git",
+  "version": "newest source at the build time",
+  "what": "Handles MP3 sound.",
+  "license": "LGPL-2.0-or-later"
+ },
+ {
+  "id": "lcms2",
+  "name": "Little CMS",
+  "source": "https://github.com/mm2/Little-CMS.git",
+  "version": "2.20",
+  "what": "Keeps colours right.",
+  "license": "MIT"
+ },
+ {
+  "id": "libarchive",
+  "name": "libarchive",
+  "source": "https://github.com/libarchive/libarchive.git",
+  "version": "3.9.0",
+  "what": "Opens videos inside archives.",
+  "license": "BSD-2-Clause and others (see text)",
+  "copyright": [
+   "The libarchive distribution as a whole is Copyright by Tim Kientzle; parts by other authors (see the license text)"
+  ]
+ },
+ {
+  "id": "libaribcaption",
+  "name": "libaribcaption",
+  "source": "https://github.com/xqq/libaribcaption.git",
+  "version": "newest source at the build time",
+  "what": "Shows Japanese TV captions.",
+  "license": "MIT"
+ },
+ {
+  "id": "libass",
+  "name": "libass",
+  "source": "https://github.com/libass/libass.git",
+  "version": "0.17.5",
+  "what": "Draws styled subtitles.",
+  "license": "ISC"
+ },
+ {
+  "id": "libbluray",
+  "name": "libbluray",
+  "source": "https://code.videolan.org/videolan/libbluray.git",
+  "version": "1.5.2",
+  "what": "Opens Blu-ray folders.",
+  "license": "LGPL-2.1-or-later"
+ },
+ {
+  "id": "libbs2b",
+  "name": "libbs2b",
+  "source": "https://github.com/alexmarsev/libbs2b.git",
+  "version": "newest source at the build time",
+  "what": "Headphone sound filter.",
+  "license": "MIT"
+ },
+ {
+  "id": "libiconv",
+  "name": "GNU libiconv",
+  "source": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.19.1.tar.gz",
+  "version": "1.19.1",
+  "what": "Converts subtitle text encodings.",
+  "skip": [
+   "COPYING"
+  ],
+  "license": "LGPL-2.1-or-later"
+ },
+ {
+  "id": "libjpeg-turbo",
+  "name": "libjpeg-turbo",
+  "source": "https://github.com/libjpeg-turbo/libjpeg-turbo.git",
+  "version": "3.2.2",
+  "what": "Reads and saves JPEG pictures. This software is based in part on the work of the Independent JPEG Group.",
+  "extra": [
+   "README.ijg"
+  ],
+  "license": "IJG AND BSD-3-Clause AND Zlib"
+ },
+ {
+  "id": "libjxl",
+  "name": "libjxl",
+  "source": "https://github.com/libjxl/libjxl.git",
+  "version": "newest source at the build time",
+  "what": "Reads JPEG XL pictures.",
+  "license": "BSD-3-Clause, with a patent grant",
+  "extra": [
+   "PATENTS"
+  ]
+ },
+ {
+  "id": "libmodplug",
+  "name": "libmodplug",
+  "source": "https://github.com/Konstanty/libmodplug.git",
+  "version": "newest source at the build time",
+  "what": "Plays tracker music files.",
+  "license": "Public domain"
+ },
+ {
+  "id": "libmysofa",
+  "name": "libmysofa",
+  "source": "https://github.com/hoene/libmysofa.git",
+  "version": "newest source at the build time",
+  "what": "3D headphone sound filter.",
+  "license": "BSD-3-Clause"
+ },
+ {
+  "id": "libopenmpt",
+  "name": "libopenmpt",
+  "source": "https://lib.openmpt.org/files/libopenmpt/src/libopenmpt-0.8.10+release.autotools.tar.gz",
+  "version": "0.8.10",
+  "what": "Plays tracker music files.",
+  "license": "BSD-3-Clause"
+ },
+ {
+  "id": "libplacebo",
+  "name": "libplacebo",
+  "source": "https://github.com/haasn/libplacebo.git",
+  "version": "7.403.0",
+  "what": "Draws and scales the video picture.",
+  "license": "LGPL-2.1-or-later"
+ },
+ {
+  "id": "libpng",
+  "name": "libpng",
+  "source": "https://github.com/glennrp/libpng.git",
+  "version": "1.6.60",
+  "what": "Reads PNG pictures.",
+  "license": "libpng-2.0"
+ },
+ {
+  "id": "libpsl",
+  "name": "libpsl",
+  "source": "https://github.com/rockdaboot/libpsl.git",
+  "version": "0.23.3",
+  "what": "Checks web cookie domains for downloads.",
+  "license": "MIT; its built-in Public Suffix List data: MPL-2.0"
+ },
+ {
+  "id": "sdl2",
+  "name": "SDL",
+  "source": "https://github.com/libsdl-org/SDL.git",
+  "version": "2.33.0",
+  "what": "Game controller and sound support.",
+  "license": "Zlib"
+ },
+ {
+  "id": "libsixel",
+  "name": "libsixel",
+  "source": "https://github.com/saitoha/libsixel.git",
+  "version": "1.8.7",
+  "what": "Sixel picture output.",
+  "license": "MIT and others (see text)",
+  "skip": [
+   "LICENSE.images",
+   "LICENSE.pngsuite",
+   "LICENSE.mesa"
+  ]
+ },
+ {
+  "id": "soxr",
+  "name": "SoX Resampler (soxr)",
+  "source": "https://gitlab.com/shinchiro/soxr.git",
+  "version": "newest source at the build time",
+  "what": "Changes the sound's sample rate.",
+  "license": "LGPL-2.1-or-later"
+ },
+ {
+  "id": "libssh",
+  "name": "libssh",
+  "source": "https://gitlab.com/libssh/libssh-mirror.git",
+  "version": "0.12.0",
+  "what": "SFTP downloads in curl.",
+  "license": "LGPL-2.1"
+ },
+ {
+  "id": "libudfread",
+  "name": "libudfread",
+  "source": "https://code.videolan.org/videolan/libudfread.git",
+  "version": "1.2.0",
+  "what": "Reads disc images.",
+  "license": "LGPL-2.1-or-later"
+ },
+ {
+  "id": "libunibreak",
+  "name": "libunibreak",
+  "source": "https://github.com/adah1972/libunibreak.git",
+  "version": "8.0.1",
+  "what": "Breaks subtitle lines.",
+  "license": "Zlib"
+ },
+ {
+  "id": "libva",
+  "name": "libva",
+  "source": "https://github.com/intel/libva.git",
+  "version": "1.25.0",
+  "what": "Hardware video decoding.",
+  "license": "MIT"
+ },
+ {
+  "id": "libvpl",
+  "name": "Intel VPL",
+  "source": "https://github.com/intel/libvpl.git",
+  "version": "newest source at the build time",
+  "what": "Intel hardware video decoding.",
+  "license": "MIT"
+ },
+ {
+  "id": "libvpx",
+  "name": "libvpx",
+  "source": "https://chromium.googlesource.com/webm/libvpx.git",
+  "version": "newest source at the build time",
+  "what": "Plays VP8 and VP9 video.",
+  "extra": [
+   "PATENTS"
+  ],
+  "license": "BSD-3-Clause, with a patent grant"
+ },
+ {
+  "id": "libwebp",
+  "name": "libwebp",
+  "source": "https://chromium.googlesource.com/webm/libwebp.git",
+  "version": "newest source at the build time",
+  "what": "Reads WebP pictures.",
+  "extra": [
+   "PATENTS"
+  ],
+  "license": "BSD-3-Clause, with a patent grant"
+ },
+ {
+  "id": "libxml2",
+  "name": "libxml2",
+  "source": "https://github.com/GNOME/libxml2.git",
+  "version": "2.16.0",
+  "what": "Reads XML (stream lists, fonts setup).",
+  "license": "MIT"
+ },
+ {
+  "id": "zimg",
+  "name": "zimg",
+  "source": "https://github.com/sekrit-twc/zimg.git",
+  "version": "3.0.6",
+  "what": "Scales and converts pictures.",
+  "license": "WTFPL"
+ },
+ {
+  "id": "luajit",
+  "name": "LuaJIT (OpenResty)",
+  "source": "https://github.com/openresty/luajit2.git",
+  "version": "2.1",
+  "what": "Runs Lua scripts.",
+  "license": "MIT"
+ },
+ {
+  "id": "mujs",
+  "name": "MuJS",
+  "source": "https://codeberg.org/ccxvii/mujs.git",
+  "version": "1.3.11",
+  "what": "Runs JavaScript scripts.",
+  "license": "ISC"
+ },
+ {
+  "id": "nghttp2",
+  "name": "nghttp2",
+  "source": "https://github.com/nghttp2/nghttp2.git",
+  "version": "1.71.90",
+  "what": "HTTP/2 for downloads.",
+  "license": "MIT"
+ },
+ {
+  "id": "nghttp3",
+  "name": "nghttp3",
+  "source": "https://github.com/ngtcp2/nghttp3.git",
+  "version": "1.19.90",
+  "what": "HTTP/3 for downloads.",
+  "license": "MIT"
+ },
+ {
+  "id": "ngtcp2",
+  "name": "ngtcp2",
+  "source": "https://github.com/ngtcp2/ngtcp2.git",
+  "version": "1.26.90",
+  "what": "HTTP/3 connections for downloads.",
+  "license": "MIT"
+ },
+ {
+  "id": "nv-codec-headers",
+  "name": "nv-codec-headers",
+  "source": "https://github.com/FFmpeg/nv-codec-headers.git",
+  "version": "13.1.15.1.2",
+  "what": "Connects to NVIDIA's hardware video decoding.",
+  "extra": [
+   "include/ffnvcodec/dynlink_loader.h"
+  ],
+  "license": "MIT"
+ },
+ {
+  "id": "amf",
+  "name": "AMD AMF headers",
+  "source": "https://github.com/GPUOpen-LibrariesAndSDKs/AMF.git",
+  "version": "newest source at the build time",
+  "what": "Connects to AMD's hardware video encoding.",
+  "license": "MIT"
+ },
+ {
+  "id": "ogg",
+  "name": "libogg",
+  "source": "https://github.com/xiph/ogg.git",
+  "version": "newest source at the build time",
+  "what": "Reads Ogg files.",
+  "license": "BSD-3-Clause"
+ },
+ {
+  "id": "openal-soft",
+  "name": "OpenAL Soft",
+  "source": "https://github.com/kcat/openal-soft.git",
+  "version": "newest source at the build time",
+  "what": "OpenAL sound (FFmpeg device).",
+  "license": "LGPL-2.0-or-later, parts BSD-3-Clause and Apache-2.0"
+ },
+ {
+  "id": "openssl",
+  "name": "OpenSSL",
+  "source": "https://github.com/openssl/openssl.git",
+  "version": "newest source at the build time",
+  "what": "Secure web connections.",
+  "license": "Apache-2.0"
+ },
+ {
+  "id": "opus",
+  "name": "Opus",
+  "source": "https://github.com/xiph/opus.git",
+  "version": "newest source at the build time",
+  "what": "Plays Opus sound.",
+  "license": "BSD-3-Clause",
+  "copyright": [
+   "Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon"
+  ]
+ },
+ {
+  "id": "shaderc",
+  "name": "shaderc",
+  "source": "https://github.com/google/shaderc.git",
+  "version": "2026.5.0",
+  "what": "Prepares the picture shaders.",
+  "license": "Apache-2.0"
+ },
+ {
+  "id": "speex",
+  "name": "Speex",
+  "source": "https://github.com/xiph/speex.git",
+  "version": "newest source at the build time",
+  "what": "Plays Speex sound.",
+  "license": "BSD-3-Clause"
+ },
+ {
+  "id": "spirv-cross",
+  "name": "SPIRV-Cross",
+  "source": "https://github.com/KhronosGroup/SPIRV-Cross.git",
+  "version": "0.70.0",
+  "what": "Prepares the picture shaders.",
+  "license": "Apache-2.0"
+ },
+ {
+  "id": "spirv-headers",
+  "name": "SPIRV-Headers",
+  "source": "https://github.com/KhronosGroup/SPIRV-Headers.git",
+  "version": "newest source at the build time",
+  "what": "Shader format tables.",
+  "license": "MIT-style (Khronos, see text)"
+ },
+ {
+  "id": "spirv-tools",
+  "name": "SPIRV-Tools",
+  "source": "https://github.com/KhronosGroup/SPIRV-Tools.git",
+  "version": "newest source at the build time",
+  "what": "Prepares the picture shaders.",
+  "license": "Apache-2.0"
+ },
+ {
+  "id": "subrandr",
+  "name": "subrandr",
+  "source": "https://github.com/afishhh/subrandr.git",
+  "version": "1.5.0",
+  "what": "Draws web-style subtitles.",
+  "rust_root": "subrandr",
+  "license": "MPL-2.0"
+ },
+ {
+  "id": "svt-av1",
+  "name": "SVT-AV1",
+  "source": "https://github.com/AOMediaCodec/SVT-AV1.git",
+  "version": "newest source at the build time",
+  "what": "AV1 video.",
+  "extra": [
+   "PATENTS.md"
+  ],
+  "license": "BSD-3-Clause-Clear, with the Alliance for Open Media Patent License 1.0"
+ },
+ {
+  "id": "uavs3d",
+  "name": "uavs3d",
+  "source": "https://github.com/uavs3/uavs3d.git",
+  "version": "newest source at the build time",
+  "what": "Plays AVS3 video.",
+  "license": "BSD-3-Clause"
+ },
+ {
+  "id": "uchardet",
+  "name": "uchardet",
+  "source": "https://gitlab.freedesktop.org/uchardet/uchardet.git",
+  "version": "0.0.8",
+  "what": "Guesses subtitle text encodings.",
+  "license": "MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later (used under MPL-1.1)"
+ },
+ {
+  "id": "vorbis",
+  "name": "libvorbis",
+  "source": "https://github.com/xiph/vorbis.git",
+  "version": "newest source at the build time",
+  "what": "Plays Vorbis sound.",
+  "license": "BSD-3-Clause"
+ },
+ {
+  "id": "xxhash",
+  "name": "xxHash",
+  "source": "https://github.com/Cyan4973/xxHash.git",
+  "version": "0.8.5",
+  "what": "Quick checksums for the shader cache.",
+  "license": "BSD-2-Clause"
+ },
+ {
+  "id": "xz",
+  "name": "XZ Utils (liblzma)",
+  "source": "https://github.com/tukaani-project/xz.git",
+  "version": "newest source at the build time",
+  "what": "Unpacks .xz data.",
+  "skip": [
+   "COPYING.GPLv2",
+   "COPYING.GPLv3",
+   "COPYING.LGPLv2.1"
+  ],
+  "license": "0BSD"
+ },
+ {
+  "id": "zlib-ng",
+  "name": "zlib-ng",
+  "source": "https://github.com/zlib-ng/zlib-ng.git",
+  "version": "1.3.2 (zlib-ng)",
+  "what": "Unpacks compressed data.",
+  "license": "Zlib"
+ },
+ {
+  "id": "zstd",
+  "name": "Zstandard",
+  "source": "https://github.com/meta/zstd.git",
+  "version": "1.6.0",
+  "what": "Unpacks compressed data.",
+  "skip": [
+   "COPYING"
+  ],
+  "license": "BSD-3-Clause"
+ },
+ {
+  "id": "llvm-runtime",
+  "name": "LLVM runtime (libc++, libc++abi, libunwind, compiler-rt builtins)",
+  "source": "https://github.com/llvm/llvm-project.git",
+  "tag": "llvmorg-23.1.7",
+  "version": "23.1.7",
+  "what": "The C++ runtime and compiler helpers built into the file.",
+  "dirs": [
+   "libcxx",
+   "libcxxabi",
+   "libunwind",
+   "compiler-rt"
+  ],
+  "license": "Apache-2.0 WITH LLVM-exception"
+ },
+ {
+  "id": "mingw-w64",
+  "name": "mingw-w64 runtime and winpthreads",
+  "source": "https://github.com/mingw-w64/mingw-w64.git",
+  "version": "newest source at the build time",
+  "what": "Windows start-up code and threads built into the file.",
+  "dirs": [
+   "",
+   "mingw-w64-crt",
+   "mingw-w64-libraries/winpthreads"
+  ],
+  "license": "ZPL-2.1 and others; winpthreads MIT AND BSD-3-Clause (see text)"
+ }
+]

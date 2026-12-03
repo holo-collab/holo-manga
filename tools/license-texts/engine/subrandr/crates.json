@@ -1,0 +1,473 @@
+[
+ {
+  "name": "core_maths",
+  "version": "0.1.1",
+  "license": "MIT",
+  "url": "https://github.com/robertbastian/core_maths",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "Robert Bastian <me@robertbastian.dev"
+  ]
+ },
+ {
+  "name": "foldhash",
+  "version": "0.1.5",
+  "license": "Zlib",
+  "url": "https://github.com/orlp/foldhash",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "Orson Peters"
+  ]
+ },
+ {
+  "name": "hashbrown",
+  "version": "0.15.2",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/rust-lang/hashbrown",
+  "files": [
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "Amanieu d'Antras"
+  ]
+ },
+ {
+  "name": "icu_collections",
+  "version": "2.0.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_locale",
+  "version": "2.0.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_locale_core",
+  "version": "2.0.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_locale_data",
+  "version": "2.0.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_properties",
+  "version": "2.0.2",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_properties_data",
+  "version": "2.0.1",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_provider",
+  "version": "2.0.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_segmenter",
+  "version": "2.0.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "icu_segmenter_data",
+  "version": "2.0.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "libm",
+  "version": "0.2.13",
+  "license": "MIT",
+  "url": "https://github.com/rust-lang/compiler-builtins",
+  "files": [
+   "LICENSE.txt"
+  ],
+  "authors": [
+   "Jorge Aparicio"
+  ]
+ },
+ {
+  "name": "litemap",
+  "version": "0.8.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "memchr",
+  "version": "2.7.4",
+  "license": "Unlicense OR MIT",
+  "url": "https://github.com/BurntSushi/memchr",
+  "files": [
+   "COPYING",
+   "LICENSE-MIT",
+   "UNLICENSE"
+  ],
+  "authors": [
+   "Andrew Gallant",
+   "bluss"
+  ]
+ },
+ {
+  "name": "once_cell",
+  "version": "1.21.3",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/matklad/once_cell",
+  "files": [
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "Aleksey Kladov"
+  ]
+ },
+ {
+  "name": "potential_utf",
+  "version": "0.1.2",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "quick-xml",
+  "version": "0.36.2",
+  "license": "MIT",
+  "url": "https://github.com/tafia/quick-xml",
+  "files": [
+   "LICENSE-MIT.md"
+  ],
+  "authors": []
+ },
+ {
+  "name": "serde",
+  "version": "1.0.228",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/serde-rs/serde",
+  "files": [
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "Erick Tryzelaar",
+   "David Tolnay"
+  ]
+ },
+ {
+  "name": "serde_core",
+  "version": "1.0.228",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/serde-rs/serde",
+  "files": [
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "Erick Tryzelaar",
+   "David Tolnay"
+  ]
+ },
+ {
+  "name": "stable_deref_trait",
+  "version": "1.2.0",
+  "license": "MIT/Apache-2.0",
+  "url": "https://github.com/storyyeller/stable_deref_trait",
+  "files": [
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "Robert Grosse"
+  ]
+ },
+ {
+  "name": "thiserror",
+  "version": "1.0.63",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/dtolnay/thiserror",
+  "files": [
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "David Tolnay"
+  ]
+ },
+ {
+  "name": "tinystr",
+  "version": "0.8.1",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "unicode-bidi",
+  "version": "0.3.18",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/servo/unicode-bidi",
+  "files": [
+   "COPYRIGHT",
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "The Servo Project Developers"
+  ]
+ },
+ {
+  "name": "utf8_iter",
+  "version": "1.0.4",
+  "license": "Apache-2.0 OR MIT",
+  "url": "https://github.com/hsivonen/utf8_iter",
+  "files": [
+   "COPYRIGHT",
+   "LICENSE-APACHE",
+   "LICENSE-MIT"
+  ],
+  "authors": [
+   "Henri Sivonen"
+  ]
+ },
+ {
+  "name": "windows",
+  "version": "0.61.1",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": [
+   "Microsoft"
+  ]
+ },
+ {
+  "name": "windows-collections",
+  "version": "0.2.0",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": []
+ },
+ {
+  "name": "windows-core",
+  "version": "0.61.0",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": [
+   "Microsoft"
+  ]
+ },
+ {
+  "name": "windows-future",
+  "version": "0.2.0",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": []
+ },
+ {
+  "name": "windows-link",
+  "version": "0.1.1",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": [
+   "Microsoft"
+  ]
+ },
+ {
+  "name": "windows-numerics",
+  "version": "0.2.0",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": []
+ },
+ {
+  "name": "windows-result",
+  "version": "0.3.2",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": [
+   "Microsoft"
+  ]
+ },
+ {
+  "name": "windows-strings",
+  "version": "0.4.0",
+  "license": "MIT OR Apache-2.0",
+  "url": "https://github.com/microsoft/windows-rs",
+  "files": [
+   "license-apache-2.0",
+   "license-mit"
+  ],
+  "authors": [
+   "Microsoft"
+  ]
+ },
+ {
+  "name": "writeable",
+  "version": "0.6.1",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "yoke",
+  "version": "0.8.0",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "Manish Goregaokar"
+  ]
+ },
+ {
+  "name": "zerofrom",
+  "version": "0.1.6",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "Manish Goregaokar"
+  ]
+ },
+ {
+  "name": "zerotrie",
+  "version": "0.2.2",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ },
+ {
+  "name": "zerovec",
+  "version": "0.11.2",
+  "license": "Unicode-3.0",
+  "url": "https://github.com/unicode-org/icu4x",
+  "files": [
+   "LICENSE"
+  ],
+  "authors": [
+   "The ICU4X Project Developers"
+  ]
+ }
+]

@@ -356,12 +356,56 @@ def model_entries(t):
 
 MPV_COMMIT = "6a981983120a7008d206bfd754837749ab8ea128"
 FFMPEG_COMMIT = "a2c031c45"
-# Built into libmpv-2.dll beside mpv and FFmpeg, from the build recipe's package list.
-ENGINE_PARTS = ("aom, bzip2, curl, dav1d, fontconfig, FreeType, FriBidi, HarfBuzz, LAME, Little CMS, libaribcaption, "
-                "libarchive, libass, libbluray, libbs2b, libiconv, libjpeg-turbo, libjxl, libmodplug, libmysofa, "
-                "libopenmpt, libplacebo, libpng, libsixel, libsoxr, libva, libvpl, libvpx, libwebp, libxml2, LuaJIT, "
-                "MuJS, OpenSSL, Opus, SDL2, shaderc, Speex, SPIRV-Cross, subrandr, SVT-AV1, uchardet, Vorbis, "
-                "Vulkan loader, zimg, zlib")
+ENGINE = os.path.join(TEXTS, "engine")
+# The copyright of a license text itself, not of the library under it.
+LICENSE_AUTHORS = ("Free Software Foundation", "Sam Hocevar")
+
+
+def engine_part_entries(t):
+    """Every library built into libmpv-2.dll beside mpv and FFmpeg: the list in
+    tools/engine-parts.json, with the files tools/fetch-engine-licenses.py saved."""
+    parts = json.load(open(os.path.join(ROOT, "tools", "engine-parts.json"), encoding="utf-8"))
+    mpl2 = None
+    out = []
+    for p in parts:
+        folder = os.path.join(ENGINE, p["id"])
+        source, ref = open(os.path.join(folder, "SOURCE"), encoding="utf-8").read().split("\n")[:2]
+        texts, ids = [], []
+        for f in sorted(os.listdir(folder)):
+            path = os.path.join(folder, f)
+            if f == "SOURCE" or f.startswith("crates") or not os.path.isfile(path):
+                continue
+            text = open(path, encoding="utf-8", errors="replace").read()
+            texts.append(text)
+            ids.append(t.add(f"{p['name']} — {f.replace('__', '/')}", text))
+            if p["id"] == "subrandr":
+                mpl2 = ids[-1]
+        e = entry(p["name"], p["version"], p["license"], source.removesuffix(".git"), texts, ids)
+        e["copyright"] = p.get("copyright") or [
+            c.replace("<br>", "").strip() for c in e["copyright"]
+            if not any(a in c for a in LICENSE_AUTHORS) and not c.lower().startswith("copyright holder")
+        ] or [f"Copyright © the {p['name']} authors and contributors (see its source)"]
+        at = f"at {ref}" if not ref.endswith((".tar.gz", ".tar.xz")) else f"release file {ref}"
+        e["note"] = f"{p['what']} Built into libmpv-2.dll. Source: {source.removesuffix('.git')} {at}."
+        out.append(e)
+        if p.get("rust_root"):
+            for c in json.load(open(os.path.join(folder, "crates.json"), encoding="utf-8")):
+                sub = os.path.join(folder, "crates", f"{c['name']}-{c['version']}")
+                ctexts = [open(os.path.join(sub, f), encoding="utf-8", errors="replace").read() for f in c["files"]]
+                cids = [t.add(f"{c['name']} — {f}", x) for f, x in zip(c["files"], ctexts)]
+                if not cids:
+                    cids = [x for x in (t.standard(i) for i in spdx_ids(c["license"])) if x is not None]
+                ce = entry(c["name"], c["version"], c["license"] or "see license text", c["url"], ctexts, cids,
+                           f"Rust library inside subrandr, built into libmpv-2.dll.")
+                if not ce["copyright"] and c["authors"]:
+                    ce["copyright"] = ["By " + ", ".join(a for a in c["authors"] if a)]
+                out.append(ce)
+    for e in out:
+        if e["name"] == "libpsl" and mpl2 is not None:
+            # The Public Suffix List compiled into libpsl is under the MPL 2.0.
+            e["texts"] = sorted(set(e["texts"]) | {mpl2})
+            e["note"] += " Its built-in Public Suffix List (https://publicsuffix.org) is under the Mozilla Public License 2.0."
+    return out
 
 
 def engine_entries(t):
@@ -387,8 +431,8 @@ def engine_entries(t):
               [t.add("FFmpeg — COPYING.LGPLv3", lgpl3), t.add("FFmpeg — COPYING.GPLv3 (part of the LGPL version 3)", gpl3)],
               "Reads and decodes the video, built into libmpv-2.dll. " + recipe +
               f"Source: https://github.com/FFmpeg/FFmpeg/tree/{FFMPEG_COMMIT}. "
-              "Also built into that file, each under its own open-source license (see its source): " + ENGINE_PARTS + "."),
-    ]
+              "The other libraries built into that file are listed below, each with its license."),
+    ] + engine_part_entries(t)
 
 
 def shader_entries(t):
