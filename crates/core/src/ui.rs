@@ -5915,6 +5915,19 @@ impl AppState {
         self.settings.local_dir = path;
         let _ = db.save_settings(&self.settings);
         self.toast("Local manga folder updated");
+        self.add_local_source();
+    }
+
+    /// The installed extensions' sources, with the local folder's in front when one is chosen.
+    pub fn on_sources_loaded(&mut self, list: Vec<SourceInfo>) {
+        self.sources = list.into_iter().filter(|s| s.id != LOCAL_SOURCE_ID).collect();
+        if !self.settings.local_dir.is_empty() {
+            self.add_local_source();
+        }
+        self.sync_installed_flags();
+    }
+
+    fn add_local_source(&mut self) {
         if !self.sources.iter().any(|s| s.id == LOCAL_SOURCE_ID) {
             self.sources.insert(
                 0,

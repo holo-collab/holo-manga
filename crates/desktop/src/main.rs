@@ -813,10 +813,7 @@ impl App {
         let db = &self.db;
         let st = &mut self.state;
         match msg {
-            Msg::Sources(list) => {
-                st.sources = list;
-                st.sync_installed_flags();
-            }
+            Msg::Sources(list) => st.on_sources_loaded(list),
             Msg::Feed { source_id, page, items, more, err } => st.on_source_feed_loaded(source_id, page, items, more, err, db),
             Msg::GlobalSearch { source_id, query, items, err } => st.on_global_search_loaded(source_id, &query, items, err),
             Msg::Details { item, err } => st.on_manga_details_loaded(if err.is_some() { MangaItem::default() } else { *item }, err, db),

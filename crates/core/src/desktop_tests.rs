@@ -354,3 +354,16 @@ fn back_on_the_library_never_closes_the_desktop_app() {
     phone.handle_back(&db);
     assert!(phone.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::ExitApp)), "the phone's back button still leaves the app");
 }
+
+#[test]
+fn the_local_folder_stays_in_the_source_list_when_the_extensions_report_in() {
+    let mut st = library(true, 1280.0);
+    st.settings.local_dir = "/home/me/Manga".into();
+    st.on_sources_loaded(vec![SourceInfo { id: 7, name: "MangaDex".into(), ..Default::default() }]);
+    assert_eq!(st.sources.iter().map(|s| s.id).collect::<Vec<_>>(), vec![LOCAL_SOURCE_ID, 7]);
+    st.on_sources_loaded(vec![SourceInfo { id: 7, name: "MangaDex".into(), ..Default::default() }]);
+    assert_eq!(st.sources.len(), 2, "never twice");
+    st.settings.local_dir.clear();
+    st.on_sources_loaded(vec![]);
+    assert!(st.sources.is_empty(), "no folder chosen, no local source");
+}

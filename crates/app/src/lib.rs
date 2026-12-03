@@ -613,25 +613,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::SourcesLoaded(json) => {
-                    let mut list: Vec<SourceInfo> = serde_json::from_str(&json).unwrap_or_default();
-                    if !state.settings.local_dir.is_empty() {
-                        list.insert(
-                            0,
-                            SourceInfo {
-                                id: LOCAL_SOURCE_ID,
-                                name: "Local source".into(),
-                                lang: "local".into(),
-                                pkg_name: "local".into(),
-                                supports_latest: false,
-                                is_nsfw: false,
-                                is_local: true,
-                                base_url: String::new(),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    state.sources = list;
-                    state.sync_installed_flags();
+                    let list: Vec<SourceInfo> = serde_json::from_str(&json).unwrap_or_default();
+                    state.on_sources_loaded(list);
                     dirty = true;
                 }
                 Msg::SourceFeedLoaded { source_id, page, items_json, has_next, error } => {
