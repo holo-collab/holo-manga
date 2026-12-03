@@ -1416,12 +1416,12 @@ fn a_source_that_failed_to_load_offers_a_retry_button() {
     st.open_source(SourceInfo { id: 7, name: "Src".into(), supports_latest: true, ..Default::default() });
     st.on_source_feed_loaded(7, 1, vec![], false, Some("HTTP 503".into()), &db);
     st.cmds.clear();
-    let b = st.browse_retry_rect().expect("a button when nothing loaded");
+    let b = st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::TryAgain).map(|(r, _)| r).expect("a button when nothing loaded");
     st.on_touch(0, b.x + 5.0, b.y + 5.0, 1000, &db);
     st.on_touch(2, b.x + 5.0, b.y + 5.0, 1040, &db);
     assert!(st.browse_error.is_none());
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { .. })), "asks the source again");
-    assert!(st.browse_retry_rect().is_none(), "gone while it loads");
+    assert!(st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::TryAgain).map(|(r, _)| r).is_none(), "gone while it loads");
 }
 
 #[test]

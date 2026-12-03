@@ -44,14 +44,9 @@ impl AppState {
         self.sources.iter().find(|s| s.id == id)
     }
 
-    /// The language a site's row opens: the one used last, else the first.
+    /// The language a site's row opens: the one used most recently, else the first.
     pub fn site_main(&self, ids: &[i64]) -> i64 {
-        let last = self.settings.last_source_id;
-        if ids.contains(&last) {
-            last
-        } else {
-            ids.first().copied().unwrap_or(0)
-        }
+        self.settings.recent_sources.iter().find(|id| ids.contains(id)).or(ids.first()).copied().unwrap_or(0)
     }
 
     pub fn site_pinned(&self, ids: &[i64]) -> bool {
@@ -61,9 +56,12 @@ impl AppState {
     /// The list as drawn: `(y, height, row)` from the top of the list (before scrolling).
     pub fn source_rows(&self) -> Vec<(f32, f32, SourceRow)> {
         let d = self.density;
+        let sites = self.source_sites();
+        // This side's most recently opened site.
+        let last_used = self.settings.recent_sources.iter().find_map(|id| sites.iter().position(|ids| ids.contains(id)));
         let (mut last, mut pinned, mut rest) = (Vec::new(), Vec::new(), Vec::new());
-        for ids in self.source_sites() {
-            if ids.contains(&self.settings.last_source_id) {
+        for (n, ids) in sites.into_iter().enumerate() {
+            if Some(n) == last_used {
                 last.push(ids);
             } else if self.site_pinned(&ids) {
                 pinned.push(ids);
@@ -232,8 +230,10 @@ impl AppState {
     /// Opens source `id` on `feed` and remembers it as the last used.
     fn open_source_id(&mut self, id: i64, feed: BrowseFeed, db: &MangaDb) {
         let Some(src) = self.source_by_id(id).cloned() else { return };
-        if self.settings.last_source_id != id {
-            self.settings.last_source_id = id;
+        if self.settings.recent_sources.first() != Some(&id) {
+            self.settings.recent_sources.retain(|r| *r != id);
+            self.settings.recent_sources.insert(0, id);
+            self.settings.recent_sources.truncate(8);
             let _ = db.save_settings(&self.settings);
         }
         self.open_source_with_feed(src, feed);

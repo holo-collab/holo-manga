@@ -468,8 +468,9 @@ pub struct AppSettings {
     pub reader_hint_seen: bool,
     /// The one-time tip about holding (or right-clicking) a chapter to select several was shown.
     pub select_tip_seen: bool,
-    /// The source last opened from Browse (0 = none), shown under "Last used".
-    pub last_source_id: i64,
+    /// Sources opened from Browse, newest first (a few); each side shows its newest under
+    /// "Last used".
+    pub recent_sources: Vec<i64>,
     /// Sources pinned to the top of Browse.
     pub pinned_sources: Vec<i64>,
 }
@@ -535,7 +536,7 @@ impl Default for AppSettings {
             show_translated: true,
             reader_hint_seen: false,
             select_tip_seen: false,
-            last_source_id: 0,
+            recent_sources: Vec::new(),
             pinned_sources: Vec::new(),
         }
     }

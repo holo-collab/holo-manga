@@ -66,7 +66,7 @@ fn the_row_opens_the_site_and_it_goes_on_top() {
     let (_, r) = row_rect(&st, "MangaDex");
     tap(&mut st, &db, Rect::new(r.x + 200.0, r.y, 1.0, r.h * 0.4));
     assert_eq!(st.active_source.as_ref().unwrap().id, 1, "English first");
-    assert_eq!(db.load_settings().last_source_id, 1, "remembered");
+    assert_eq!(db.load_settings().recent_sources.first(), Some(&1), "remembered");
     st.handle_back(&db);
     assert_eq!(names(&st), ["# Last used", "MangaDex", "# English (2)", "Asura Scans", "Cubari", "+"]);
 }
@@ -199,4 +199,21 @@ fn the_extensions_tab_counts_waiting_updates() {
     assert_eq!(st.browse_tab_label(BrowseSubTab::Sources), "Sources");
     st.repo_extensions.clear();
     assert_eq!(st.browse_tab_label(BrowseSubTab::Extensions), "Extensions");
+}
+
+#[test]
+fn each_side_keeps_its_own_last_used() {
+    let (db, mut st) = browse();
+    st.sources.push(SourceInfo { id: 50, name: "AnimeSite".into(), lang: "en".into(), kind: 1, ..Default::default() });
+    st.settings.media_kind = MediaKind::Anime;
+    let (_, r) = row_rect(&st, "AnimeSite");
+    tap(&mut st, &db, Rect::new(r.x + 200.0, r.y, 1.0, r.h * 0.4));
+    st.handle_back(&db);
+    st.settings.media_kind = MediaKind::Manga;
+    let (_, r) = row_rect(&st, "Cubari");
+    tap(&mut st, &db, Rect::new(r.x + 200.0, r.y, 1.0, r.h * 0.4));
+    st.handle_back(&db);
+    assert_eq!(names(&st)[..2], ["# Last used", "Cubari"]);
+    st.settings.media_kind = MediaKind::Anime;
+    assert_eq!(names(&st)[..2], ["# Last used", "AnimeSite"], "the anime side still has its own");
 }

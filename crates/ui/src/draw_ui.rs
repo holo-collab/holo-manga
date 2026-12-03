@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{CardButton, UpdButton, SourceButton, SourceRow, MoreRow, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -2084,11 +2084,32 @@ fn draw_source_browse(
     let view_h = (st.height - st.bot_ins - grid_top).max(1.0);
 
     if let Some(err) = st.browse_error.clone().filter(|_| st.browse_items.is_empty()) {
-        draw_wrapped_text(gl, r, batch, &err, 16.0 * d, grid_top + 40.0 * d, 14.0 * d, 19.0 * d, st.width - 32.0 * d, 2, Rgba::hex(RED), Weight::Regular);
-        if let Some(b) = st.browse_retry_rect() {
-            batch.rect(b, Rgba::hex(HOLO).with_alpha(0.22), 4.0 * d);
-            let lw = r.measure("Retry", 14.0 * d, b.w, Weight::Bold);
-            r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + 26.0 * d, 14.0 * d, b.w, Rgba::hex(HOLO), Weight::Bold);
+        // What went wrong in words; the raw error only on request.
+        let (head, tip) = st.browse_error_words().unwrap_or_default();
+        let tw = st.width - 32.0 * d;
+        draw_wrapped_text(gl, r, batch, &head, 16.0 * d, grid_top + 44.0 * d, 18.0 * d, 24.0 * d, tw, 2, Rgba::hex(WHITE), Weight::Bold);
+        draw_wrapped_text(gl, r, batch, &tip, 16.0 * d, grid_top + 92.0 * d, 14.0 * d, 19.0 * d, tw, 2, Rgba::hex(SUB), Weight::Regular);
+        let buttons = st.browse_error_buttons();
+        for (b, kind) in &buttons {
+            let (lbl, fill, fg) = match kind {
+                ErrButton::TryAgain => ("Try again".to_string(), Some(Rgba::hex(HOLO)), Rgba::hex(0x000000)),
+                ErrButton::Website => ("Open the website".to_string(), None, Rgba::hex(HOLO)),
+                ErrButton::Details => {
+                    let l = if st.browse_error_details_open { "Hide the technical details" } else { "Show the technical details" };
+                    (l.to_string(), None, Rgba::hex(SUB))
+                }
+            };
+            match (kind, fill) {
+                (_, Some(f)) => batch.rect(*b, f, 6.0 * d),
+                (ErrButton::Website, None) => batch.outline(*b, Rgba::hex(HOLO).with_alpha(0.6), 6.0 * d, 1.2 * d),
+                _ => {}
+            }
+            let lw = r.measure(&lbl, 14.0 * d, b.w, Weight::Bold);
+            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w, fg, Weight::Bold);
+        }
+        if st.browse_error_details_open {
+            let y = buttons.last().map_or(grid_top + 240.0 * d, |(b, _)| b.y + b.h + 20.0 * d);
+            draw_wrapped_text(gl, r, batch, &err, 16.0 * d, y, 12.5 * d, 17.0 * d, tw, 6, Rgba::hex(SUB), Weight::Regular);
         }
     }
     if st.browse_loading && st.browse_items.is_empty() {
@@ -4244,14 +4265,14 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             let pr = st.player_prev_rect();
             batch.rect(pr, Rgba::hex(0x000000).with_alpha(0.55), 4.0 * d);
             batch.outline(pr, Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
-            let pw = r.measure("‹  PREV EP", 13.0 * d, pr.w, Weight::Bold);
-            r.text(gl, batch, "‹  PREV EP", pr.x + (pr.w - pw) * 0.5, pr.y + 26.0 * d, 13.0 * d, pr.w, Rgba::hex(HOLO), Weight::Bold);
+            let pw = r.measure("‹  Previous", 13.0 * d, pr.w, Weight::Bold);
+            r.text(gl, batch, "‹  Previous", pr.x + (pr.w - pw) * 0.5, pr.y + 26.0 * d, 13.0 * d, pr.w, Rgba::hex(HOLO), Weight::Bold);
         }
         if has_next {
             let nr = st.player_next_rect();
             batch.rect(nr, Rgba::hex(HOLO), 4.0 * d);
-            let nw = r.measure("NEXT EP  ›", 13.0 * d, nr.w, Weight::Bold);
-            r.text(gl, batch, "NEXT EP  ›", nr.x + (nr.w - nw) * 0.5, nr.y + 26.0 * d, 13.0 * d, nr.w, Rgba::hex(0x000000), Weight::Bold);
+            let nw = r.measure("Next episode  ›", 13.0 * d, nr.w, Weight::Bold);
+            r.text(gl, batch, "Next episode  ›", nr.x + (nr.w - nw) * 0.5, nr.y + 26.0 * d, 13.0 * d, nr.w, Rgba::hex(0x000000), Weight::Bold);
         }
     }
 
@@ -4269,7 +4290,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             }
             Hud::Brightness(v) => format!("Brightness  {}%", (v * 100.0).round() as i32),
             Hud::Volume(v) => format!("Volume  {}%", (v * 100.0).round() as i32),
-            Hud::Speed(v) => format!("{v:.0}× speed"),
+            Hud::Speed(v) => format!("{} speed", manga_core::ui::speed_label(v)),
         };
         let tw = r.measure(&text, 16.0 * d, w, Weight::Bold) + 32.0 * d;
         let hr = Rect::new((w - tw) * 0.5, h * 0.22, tw, 44.0 * d);

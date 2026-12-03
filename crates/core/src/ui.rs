@@ -1010,6 +1010,8 @@ pub struct AppState {
     pub tab_scroll: Vec<((MainTab, i32, BrowseSubTab), f32)>,
     /// Titles in the library on the other side (anime when showing manga, and back).
     pub other_side_count: usize,
+    /// A site's failure page shows the raw error.
+    pub browse_error_details_open: bool,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
     pub title_menu: Option<TitleMenu>,
     /// The Library's Continue reading row (wide windows only).
@@ -1196,6 +1198,7 @@ impl AppState {
             source_langs_open: None,
             tab_scroll: Vec::new(),
             other_side_count: 0,
+            browse_error_details_open: false,
             title_menu: None,
             continue_items: Vec::new(),
             history_undo: None,
@@ -2807,6 +2810,7 @@ impl AppState {
         self.browse_has_next = false;
         self.browse_items.clear();
         self.browse_error = None;
+        self.browse_error_details_open = false;
         self.browse_loading = true;
         if self.browse_filters_source != sid {
             self.browse_filters.clear();
@@ -2884,15 +2888,6 @@ impl AppState {
 
     /// The "Couldn't load more, tap to retry" line was tapped.
     /// The Retry button under the message when a source's page failed and nothing loaded.
-    pub fn browse_retry_rect(&self) -> Option<Rect> {
-        if self.screen != Screen::SourceBrowse || self.browse_error.is_none() || !self.browse_items.is_empty() || self.browse_loading {
-            return None;
-        }
-        let d = self.density;
-        let top = self.header_bottom() + 42.0 * d;
-        Some(Rect::new(16.0 * d, top + 100.0 * d, 120.0 * d, 40.0 * d))
-    }
-
     pub fn retry_browse(&mut self) {
         self.browse_error = None;
         self.load_more_browse();
@@ -5437,9 +5432,7 @@ impl AppState {
                     }
                     return;
                 }
-                if self.browse_retry_rect().is_some_and(|b| b.contains(x, y)) {
-                    let (feed, query) = (self.browse_feed, self.browse_query.clone());
-                    self.set_browse_feed(feed, query);
+                if self.browse_error_tap(x, y) {
                     return;
                 }
                 let grid_top = hb + bar_h;
@@ -6660,7 +6653,7 @@ mod player_tests;
 mod ui_player;
 #[path = "ui_player_panel.rs"]
 mod ui_player_panel;
-pub use ui_player_panel::PanelAct;
+pub use ui_player_panel::{speed_label, PanelAct};
 #[cfg(test)]
 #[path = "translate_tests.rs"]
 mod translate_tests;
@@ -6714,6 +6707,9 @@ pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
 pub use ui_choices::Choice;
+#[path = "ui_site_error.rs"]
+mod ui_site_error;
+pub use ui_site_error::ErrButton;
 #[path = "ui_more.rs"]
 mod ui_more;
 pub use ui_more::MoreRow;
@@ -6772,3 +6768,6 @@ mod tab_memory_tests;
 #[cfg(test)]
 #[path = "other_side_tests.rs"]
 mod other_side_tests;
+#[cfg(test)]
+#[path = "site_error_tests.rs"]
+mod site_error_tests;

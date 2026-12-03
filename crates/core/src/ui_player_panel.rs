@@ -14,7 +14,8 @@ pub enum PanelAct {
 
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
-fn speed_text(s: f32) -> String {
+/// "1.5x", "2x": a playback speed as people write it.
+pub fn speed_label(s: f32) -> String {
     format!("{}x", (s * 100.0).round() / 100.0)
 }
 
@@ -39,7 +40,7 @@ impl AppState {
 
     /// "1x", "1.5x": what the speed button says.
     pub fn player_speed_label(&self) -> String {
-        speed_text(self.player.as_ref().map_or(1.0, |p| p.speed))
+        speed_label(self.player.as_ref().map_or(1.0, |p| p.speed))
     }
 
     /// The open panel's lines: a title, then `(label, is the current one, what picking does)`.
@@ -61,7 +62,7 @@ impl AppState {
             PlayerPanel::Speed => {
                 out.push(("Speed".to_string(), false, None));
                 for s in SPEEDS {
-                    let label = if s == 1.0 { "Normal".to_string() } else { speed_text(s) };
+                    let label = if s == 1.0 { "Normal".to_string() } else { speed_label(s) };
                     out.push((label, (p.speed - s).abs() < 0.01, Some(PanelAct::Speed(s))));
                 }
             }

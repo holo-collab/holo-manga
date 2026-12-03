@@ -954,3 +954,10 @@ fn the_desktop_player_has_no_padlock() {
     tap(&mut st, &db, l.x + l.w * 0.5, l.y + l.h * 0.5, 1_000);
     assert!(!st.player.as_ref().unwrap().locked);
 }
+
+#[test]
+fn speeds_read_as_written() {
+    assert_eq!(speed_label(1.5), "1.5x");
+    assert_eq!(speed_label(2.0), "2x");
+    assert_eq!(speed_label(0.75), "0.75x");
+}
