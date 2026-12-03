@@ -13,8 +13,8 @@ android {
         applicationId = "dev.mangareader.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.5.3"
+        versionCode = 9
+        versionName = "0.6.0"
         ndk { abiFilters += "arm64-v8a" }
     }
 
