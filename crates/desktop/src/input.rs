@@ -152,6 +152,20 @@ pub fn text_key(key: &winit::keyboard::Key, text: Option<&str>, ctrl: bool) -> T
 
 /// Clipboard text for a one-line box: line breaks and tabs become spaces, other control
 /// characters go, and the ends are trimmed.
+/// A key press in a text box on a Mac: Cmd+arrow goes to the line's start or end and
+/// Option moves or deletes a word, as in every Mac app; Cmd letters are the shortcuts.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_text_key(key: &winit::keyboard::Key, text: Option<&str>, cmd: bool, option: bool) -> TextKey {
+    use winit::keyboard::{Key, NamedKey as N};
+    use crate::prompt::Edit as E;
+    match key {
+        Key::Named(N::ArrowLeft) if cmd => TextKey::Edit(E::Home),
+        Key::Named(N::ArrowRight) if cmd => TextKey::Edit(E::End),
+        Key::Named(N::ArrowLeft | N::ArrowRight | N::Backspace | N::Delete) if option => text_key(key, text, true),
+        _ => text_key(key, text, cmd),
+    }
+}
+
 pub fn pasted(text: &str) -> String {
     let one_line: String = text.replace("\r\n", " ").chars().filter_map(|c| match c {
         '\n' | '\r' | '\t' => Some(' '),
@@ -264,6 +278,22 @@ mod tests {
         assert_eq!(mac_window_key(&c("f"), true, true), Some(WindowKey::Fullscreen), "Ctrl+Cmd+F");
         assert_eq!(mac_window_key(&c("f"), true, false), None, "Cmd+F searches instead");
         assert_eq!(mac_window_key(&c("w"), false, false), None);
+    }
+
+    #[test]
+    fn mac_text_boxes_move_like_other_mac_apps() {
+        use crate::prompt::Edit;
+        let n = |k| Key::Named(k);
+        let c = |s: &str| Key::Character(s.into());
+        assert_eq!(mac_text_key(&n(NamedKey::ArrowLeft), None, true, false), TextKey::Edit(Edit::Home), "Cmd+Left: line start");
+        assert_eq!(mac_text_key(&n(NamedKey::ArrowRight), None, true, false), TextKey::Edit(Edit::End), "Cmd+Right: line end");
+        assert_eq!(mac_text_key(&n(NamedKey::ArrowLeft), None, false, true), TextKey::Edit(Edit::WordLeft), "Option+Left: a word");
+        assert_eq!(mac_text_key(&n(NamedKey::ArrowRight), None, false, true), TextKey::Edit(Edit::WordRight));
+        assert_eq!(mac_text_key(&n(NamedKey::Backspace), None, false, true), TextKey::Edit(Edit::WordBackspace), "Option+Delete: a word");
+        assert_eq!(mac_text_key(&n(NamedKey::Delete), None, false, true), TextKey::Edit(Edit::WordDelete));
+        assert_eq!(mac_text_key(&n(NamedKey::ArrowLeft), None, false, false), TextKey::Edit(Edit::Left));
+        assert_eq!(mac_text_key(&c("v"), Some("v"), true, false), TextKey::Paste);
+        assert_eq!(mac_text_key(&c("ø"), Some("ø"), false, true), TextKey::Type("ø".into()), "Option letters type accents");
     }
 
     use super::*;

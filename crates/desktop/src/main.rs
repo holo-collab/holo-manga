@@ -1315,7 +1315,11 @@ impl App {
         match key {
             Key::Named(NamedKey::Enter) => self.prompt_confirm(),
             Key::Named(NamedKey::Escape) => self.prompt_cancel(),
-            _ => match input::text_key(key, text, ctrl) {
+            _ => match if cfg!(target_os = "macos") {
+                input::mac_text_key(key, text, ctrl, self.mods.alt_key())
+            } else {
+                input::text_key(key, text, ctrl)
+            } {
                 TextKey::Backspace => {
                     p.backspace();
                     self.prompt_changed();
@@ -1859,6 +1863,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
     use std::path::PathBuf;
 
     fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
