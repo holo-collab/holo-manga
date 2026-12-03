@@ -1060,44 +1060,62 @@ impl App {
         }
     }
 
+    /// A dialog box (not the search bar) is open over the app.
+    fn dialog_open(&self) -> bool {
+        self.prompt.as_ref().is_some_and(|p| p.inline.is_none())
+    }
+
+    /// Enter, or the dialog's OK: the search runs, or the dialog answers.
+    fn prompt_confirm(&mut self) {
+        let Some(p) = self.prompt.as_mut() else { return };
+        if p.inline.is_some() {
+            p.focused = false;
+            let text = p.text.clone();
+            self.state.on_inline_search_submit(text);
+            return;
+        }
+        match p.submit() {
+            None => {}
+            Some(Answer::Text { kind: SETTING_TEXT, text }) => {
+                self.prompt = None;
+                if let (Some(key), Some(panel)) = (self.editing_setting.take(), self.settings.as_ref()) {
+                    self.host.set_setting(panel.source, key, serde_json::json!(text));
+                }
+            }
+            Some(Answer::Text { kind, text }) => {
+                self.prompt = None;
+                self.state.on_prompt_result(kind, text, &self.db);
+            }
+            Some(Answer::Password { kind, p1, p2 }) => {
+                self.prompt = None;
+                self.state.on_private_password_submit(kind, p1, p2, &self.db);
+                self.run_pending_private_backup();
+            }
+        }
+    }
+
+    /// Esc, or the dialog's Cancel: the search box lets go, a dialog closes unanswered.
+    fn prompt_cancel(&mut self) {
+        let Some(p) = self.prompt.as_mut() else { return };
+        if p.inline.is_some() {
+            p.focused = false;
+            return;
+        }
+        if p.secret {
+            // What the password was asked for doesn't happen later by surprise.
+            self.state.pending_private_action = None;
+        }
+        self.editing_setting = None;
+        self.prompt = None;
+    }
+
     /// Keys while a text box is open; false when the box doesn't want them.
     fn prompt_key(&mut self, key: &Key, text: Option<&str>) -> bool {
         let ctrl = self.ctrl();
         let Some(p) = self.prompt.as_mut().filter(|p| p.focused) else { return false };
         match key {
-            Key::Named(NamedKey::Enter) => {
-                if p.inline.is_some() {
-                    p.focused = false;
-                    let text = p.text.clone();
-                    self.state.on_inline_search_submit(text);
-                } else {
-                    match p.submit() {
-                        None => {}
-                        Some(Answer::Text { kind: SETTING_TEXT, text }) => {
-                            self.prompt = None;
-                            if let (Some(key), Some(panel)) = (self.editing_setting.take(), self.settings.as_ref()) {
-                                self.host.set_setting(panel.source, key, serde_json::json!(text));
-                            }
-                        }
-                        Some(Answer::Text { kind, text }) => {
-                            self.prompt = None;
-                            self.state.on_prompt_result(kind, text, &self.db);
-                        }
-                        Some(Answer::Password { kind, p1, p2 }) => {
-                            self.prompt = None;
-                            self.state.on_private_password_submit(kind, p1, p2, &self.db);
-                            self.run_pending_private_backup();
-                        }
-                    }
-                }
-            }
-            Key::Named(NamedKey::Escape) => {
-                if p.inline.is_some() {
-                    p.focused = false;
-                } else {
-                    self.prompt = None;
-                }
-            }
+            Key::Named(NamedKey::Enter) => self.prompt_confirm(),
+            Key::Named(NamedKey::Escape) => self.prompt_cancel(),
             _ => match input::text_key(key, text, ctrl) {
                 TextKey::Backspace => {
                     p.backspace();
@@ -1229,8 +1247,16 @@ impl ApplicationHandler<Msg> for App {
                                 return;
                             }
                             Some(_) => p.focused = false,
-                            // A dialog box keeps the clicks to itself.
-                            None => return,
+                            // A dialog box keeps the clicks to itself; its buttons answer it.
+                            None => {
+                                match p.buttons(&self.state) {
+                                    Some((ok, _)) if ok.contains(x, y) => self.prompt_confirm(),
+                                    Some((_, cancel)) if cancel.contains(x, y) => self.prompt_cancel(),
+                                    _ => {}
+                                }
+                                self.dirty = true;
+                                return;
+                            }
                         }
                     }
                     if self.settings_click(x, y) {
@@ -1246,11 +1272,11 @@ impl ApplicationHandler<Msg> for App {
                     let (vx, vy) = self.vel.get(now_ms());
                     self.touch(Touch::Up { x: self.cursor.0, y: self.cursor.1, vx, vy });
                 }
-                (MouseButton::Back, ElementState::Pressed) => self.back(),
+                (MouseButton::Back, ElementState::Pressed) if !self.dialog_open() => self.back(),
                 _ => {}
             },
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.pressed {
+                if self.pressed || self.dialog_open() {
                     return;
                 }
                 let (dx, dy) = match delta {

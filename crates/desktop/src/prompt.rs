@@ -225,7 +225,8 @@ impl Prompt {
         Some(Rect::new(x, top as f32, (width - x - right as f32).max(0.0), height as f32))
     }
 
-    /// The text (or the hint) with a caret, centred on its line.
+    /// The text (or the hint) with a caret, centred on its line. Text longer than the box
+    /// slides left so the caret, where typing happens, stays in view.
     fn field(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rect: Rect, em: f32, d: f32) {
         let baseline = rect.y + rect.h / 2.0 + r.ascent(em) * 0.4;
         let (before, pre, after) = self.shown();
@@ -234,8 +235,11 @@ impl Prompt {
         } else {
             (before, after)
         };
+        let room = rect.w - 4.0 * d;
+        let start = first_shown(&mut |t: &str| r.measure(t, em, f32::MAX, Weight::Regular), &format!("{before}{pre}"), room);
+        let before: String = before.chars().skip(start).collect();
         let whole = format!("{before}{pre}{after}");
-        let w = if whole.is_empty() {
+        let w = if whole.is_empty() && start == 0 {
             r.text(gl, batch, &self.hint, rect.x, baseline, em, rect.w, Rgba::hex(MUTED), Weight::Regular);
             0.0
         } else {
@@ -247,20 +251,33 @@ impl Prompt {
         }
         if self.focused {
             let h = em * 1.3;
-            let x0 = if before.is_empty() { 0.0 } else { r.measure(&before, em, rect.w, Weight::Regular) };
-            let x1 = if pre.is_empty() { x0 } else { r.measure(&format!("{before}{pre}"), em, rect.w, Weight::Regular) };
+            let x0 = if before.is_empty() { 0.0 } else { r.measure(&before, em, f32::MAX, Weight::Regular) };
+            let x1 = if pre.is_empty() { x0 } else { r.measure(&format!("{before}{pre}"), em, f32::MAX, Weight::Regular) };
             // A word still being composed is underlined; the caret follows it.
             if x1 > x0 {
                 batch.rect(Rect::new(rect.x + x0, baseline + 3.0 * d, x1 - x0, 1.5 * d), Rgba::hex(TEXT), 0.0);
             }
-            batch.rect(Rect::new(rect.x + x1 + 1.0 * d, rect.y + (rect.h - h) / 2.0, 2.0 * d, h), Rgba::hex(ACCENT), 0.0);
+            batch.rect(Rect::new(rect.x + x1.min(room) + 1.0 * d, rect.y + (rect.h - h) / 2.0, 2.0 * d, h), Rgba::hex(ACCENT), 0.0);
         }
+    }
+
+    /// The dialog's Cancel and OK buttons; none for the search bar.
+    pub fn buttons(&self, st: &AppState) -> Option<(Rect, Rect)> {
+        if self.inline.is_some() {
+            return None;
+        }
+        let (b, d) = (Self::dialog_box(st), st.density);
+        let (w, h, pad, gap) = (88.0 * d, 36.0 * d, 16.0 * d, 8.0 * d);
+        let y = b.y + b.h - pad - h;
+        let ok = Rect::new(b.x + b.w - pad - w, y, w, h);
+        let cancel = Rect::new(ok.x - gap - w, y, w, h);
+        Some((ok, cancel))
     }
 
     fn dialog_box(st: &AppState) -> Rect {
         let d = st.density;
         let w = (480.0 * d).min(st.window_w() - 32.0 * d);
-        let h = 168.0 * d;
+        let h = 184.0 * d;
         Rect::new((st.window_w() - w) / 2.0, (st.height - h) / 2.0, w, h)
     }
 
@@ -284,7 +301,7 @@ impl Prompt {
             None => {
                 batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
                 let b = Self::dialog_box(st);
-                let (w, h) = (b.w, b.h);
+                let w = b.w;
                 batch.rect(b, Rgba::hex(0x141414), 0.0);
                 batch.outline(b, Rgba::hex(0x262626), 0.0, 1.0 * d);
                 let pad = 24.0 * d;
@@ -295,12 +312,41 @@ impl Prompt {
                 if !self.error.is_empty() {
                     r.text(gl, batch, &self.error, b.x + pad, b.y + pad + 30.0 * d, 13.0 * d, w - 2.0 * pad, Rgba::hex(0xFF6B6B), Weight::Regular);
                 }
-                let note = "Enter to confirm · Esc to cancel";
-                r.text(gl, batch, note, b.x + pad, b.y + h - pad, 12.0 * d, w - 2.0 * pad, Rgba::hex(MUTED), Weight::Regular);
+                if let Some((ok, cancel)) = self.buttons(st) {
+                    let note = "Enter · Esc";
+                    r.text(gl, batch, note, b.x + pad, ok.y + ok.h / 2.0 + r.ascent(12.0 * d) * 0.4, 12.0 * d, cancel.x - b.x - pad, Rgba::hex(MUTED), Weight::Regular);
+                    for (rect, label, fill) in [(cancel, "Cancel", None), (ok, "OK", Some(ACCENT))] {
+                        match fill {
+                            Some(c) => batch.rect(rect, Rgba::hex(c), 4.0 * d),
+                            None => batch.outline(rect, Rgba::hex(0x3A3A3A), 4.0 * d, 1.0 * d),
+                        }
+                        let em = 14.0 * d;
+                        let tw = r.measure(label, em, rect.w, Weight::Bold);
+                        let color = if fill.is_some() { Rgba::hex(0x0A0A0A) } else { Rgba::hex(TEXT) };
+                        r.text(gl, batch, label, rect.x + (rect.w - tw) / 2.0, rect.y + rect.h / 2.0 + r.ascent(em) * 0.4, em, rect.w, color, Weight::Bold);
+                    }
+                }
             }
         }
         r.draw_layer(gl, batch, (st.window_w() as i32, st.height as i32), false);
     }
+}
+
+/// The first letter of `before` (the text left of the caret) to show, so what's shown of
+/// it fits in `room`: 0 while it all fits, later once typing reaches the right edge.
+fn first_shown(width: &mut dyn FnMut(&str) -> f32, before: &str, room: f32) -> usize {
+    if width(before) <= room {
+        return 0;
+    }
+    let letters: Vec<(usize, char)> = before.char_indices().collect();
+    // Fewest letters dropped from the left that make the rest fit.
+    let (mut lo, mut hi) = (0, letters.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let rest = letters.get(mid).map_or("", |&(i, _)| &before[i..]);
+        if width(rest) <= room { hi = mid } else { lo = mid + 1 }
+    }
+    lo
 }
 
 #[cfg(test)]
@@ -438,5 +484,35 @@ mod tests {
         assert_eq!(p.inline_rect(1000.0, 0.0), Some(Rect::new(100.0, 50.0, 852.0, 40.0)));
         assert_eq!(p.inline_rect(1000.0, 200.0), Some(Rect::new(300.0, 50.0, 652.0, 40.0)), "a page beside the sidebar");
         assert_eq!(Prompt::dialog(3, "Add repo".into(), String::new(), String::new()).inline_rect(1000.0, 0.0), None);
+    }
+
+    #[test]
+    fn a_long_text_slides_left_so_the_caret_stays_in_the_box() {
+        // One unit a letter, ten units of room (less a little at the edge).
+        let mut w = |t: &str| t.chars().count() as f32;
+        assert_eq!(first_shown(&mut w, "short", 10.0), 0, "fits: starts at the first letter");
+        let url = "https://raw.githubusercontent.com/x/index.min.json";
+        let start = first_shown(&mut w, url, 10.0);
+        let shown: String = url.chars().skip(start).collect();
+        assert!(w(&shown) <= 10.0, "what's left of the caret fits: {shown}");
+        assert!(shown.ends_with("min.json"), "the end being typed is in view: {shown}");
+    }
+
+    #[test]
+    fn a_dialog_has_ok_and_cancel_buttons_inside_it_below_the_text() {
+        let mut st = AppState::new(1.0);
+        st.width = 1280.0;
+        st.height = 800.0;
+        let p = Prompt::dialog(3, "Add repo".into(), String::new(), String::new());
+        let (ok, cancel) = p.buttons(&st).expect("a dialog has buttons");
+        let b = Prompt::dialog_box(&st);
+        let field = p.field_rect(&st);
+        for r in [ok, cancel] {
+            assert!(r.x >= b.x && r.x + r.w <= b.x + b.w && r.y >= field.y + field.h && r.y + r.h <= b.y + b.h, "{r:?} inside {b:?}");
+            assert!(r.w >= 72.0 && r.h >= 32.0, "big enough to hit");
+        }
+        assert!(cancel.x + cancel.w <= ok.x, "Cancel, then OK at the right");
+        let search = Prompt::inline(String::new(), "Search".into(), true, (100, 50, 48, 40));
+        assert!(search.buttons(&st).is_none(), "the search bar has none");
     }
 }
