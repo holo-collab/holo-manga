@@ -3385,12 +3385,12 @@ fn draw_settings_sub(
             if st.desktop {
                 ("Two pages side by side", "In a wide window, like an open book".into(), RowKind::Toggle(st.settings.auto_dual_page))
             } else {
-                ("Auto dual-page on unfold", "Show 2 pages side-by-side when unfolded / tablet".into(), RowKind::Toggle(st.settings.auto_dual_page))
+                ("Two pages when unfolded", "Side by side, like an open book, on a wide screen".into(), RowKind::Toggle(st.settings.auto_dual_page))
             },
             ("Keep screen on", "Prevent sleep while reading".into(), RowKind::Toggle(st.settings.keep_screen_on)),
-            ("AI Upscaler (4x)", "Sharpens pages 4x while you read (online & downloaded)".into(), RowKind::Toggle(st.settings.npu_upscale)),
+            ("Sharpen pages", "Clearer pages while you read, a little slower".into(), RowKind::Toggle(st.settings.npu_upscale)),
             (
-                "Upscaler model",
+                "Sharpening model",
                 if st.sharpen_with_rtx() {
                     "NVIDIA RTX Video Super Resolution on the graphics card (fastest)".into()
                 } else if st.settings.npu_model_realesrgan {

@@ -5325,9 +5325,9 @@ impl AppState {
                             self.settings.auto_dual_page = !self.settings.auto_dual_page;
                             let _ = db.save_settings(&self.settings);
                             self.toast(if self.settings.auto_dual_page {
-                                "Auto dual-page on unfold enabled"
+                                "Two pages side by side on a wide screen"
                             } else {
-                                "Auto dual-page on unfold disabled"
+                                "One page at a time"
                             });
                         }
                         2 => {
