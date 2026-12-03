@@ -33,7 +33,7 @@ pub struct Options {
     pub mpv_lib: Option<PathBuf>,
     /// The size of the picture wanted, in pixels: the app's video area.
     pub size: (u32, u32),
-    /// The app enlarges the frames itself (the Mac's FSR and NIS): mpv hands them over at
+    /// The app enlarges the frames itself (FSR and NIS): mpv hands them over at
     /// the video's own size.
     pub app_scales: bool,
     pub host: GlHost,

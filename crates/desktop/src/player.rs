@@ -4,12 +4,11 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The shaders mpv runs for the player's upscaler setting, built into the program.
-const SHADERS: [(&str, &str); 4] = [
+/// The shaders mpv runs for the player's upscaler setting, built into the program. FSR
+/// and NIS aren't among them: see [app_upscaler].
+const SHADERS: [(&str, &str); 2] = [
     ("Anime4K_Restore_CNN_S.glsl", include_str!("../assets/mpv/Anime4K_Restore_CNN_S.glsl")),
     ("Anime4K_Upscale_CNN_x2_S.glsl", include_str!("../assets/mpv/Anime4K_Upscale_CNN_x2_S.glsl")),
-    ("FSR.glsl", include_str!("../assets/mpv/FSR.glsl")),
-    ("NVScaler.glsl", include_str!("../assets/mpv/NVScaler.glsl")),
 ];
 
 /// Puts the shaders in `dir` for mpv to read, rewriting any that changed.
@@ -24,15 +23,13 @@ pub fn write_shaders(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// mpv options for the player's look: the upscaler (the phone's choices; Snapdragon GSR
-/// has no mpv version, so FSR stands in), smooth motion (frames blended to the screen's
+/// mpv options for the player's look: the upscaler mpv runs (Anime4K; see [mpv_upscaler]),
+/// smooth motion (frames blended to the screen's
 /// `refresh`, unless NVIDIA's frame generation makes them: `rtx_frames`), and subtitles
 /// starting off when the setting says so.
 pub fn look_args(upscaler: &str, smooth: u32, shaders: &Path, rtx_frames: bool, refresh: Option<f64>, subs_on: bool) -> Vec<String> {
     let files: &[&str] = match upscaler {
         "anime4k" => &["Anime4K_Restore_CNN_S.glsl", "Anime4K_Upscale_CNN_x2_S.glsl"],
-        "fsr" | "gsr" => &["FSR.glsl"],
-        "nis" => &["NVScaler.glsl"],
         _ => &[],
     };
     let mut a: Vec<String> = files.iter().map(|f| format!("--glsl-shaders-append={}", shaders.join(f).display())).collect();
@@ -49,20 +46,22 @@ pub fn look_args(upscaler: &str, smooth: u32, shaders: &Path, rtx_frames: bool, 
     a
 }
 
-/// The upscaler the app runs itself on the graphics chip: FSR and NIS on a Mac, where
-/// mpv draws with Apple's OpenGL, which can't run them (no compute shaders).
-pub fn app_upscaler(upscaler: &str, mac: bool) -> Option<manga_platform::gpu::Upscaler> {
+/// The upscaler the app runs itself on the graphics chip: FSR (also standing in for the
+/// phone's Snapdragon GSR) and NIS, on every computer. mpv's versions need its newer
+/// renderer (gpu-next) to read their settings, and an embedded mpv only uses that from
+/// 2025 on: the Mac's mpv and many Linux systems' don't, and drew the video without them.
+pub fn app_upscaler(upscaler: &str) -> Option<manga_platform::gpu::Upscaler> {
     use manga_platform::gpu::Upscaler;
     match upscaler {
-        "fsr" | "gsr" if mac => Some(Upscaler::Fsr),
-        "nis" if mac => Some(Upscaler::Nis),
+        "fsr" | "gsr" => Some(Upscaler::Fsr),
+        "nis" => Some(Upscaler::Nis),
         _ => None,
     }
 }
 
 /// The upscaler left for mpv to run: "off" when the app runs it itself.
-pub fn mpv_upscaler(upscaler: &str, mac: bool) -> &str {
-    if app_upscaler(upscaler, mac).is_some() { "off" } else { upscaler }
+pub fn mpv_upscaler(upscaler: &str) -> &str {
+    if app_upscaler(upscaler).is_some() { "off" } else { upscaler }
 }
 
 /// Whether `nvidia-smi --query-gpu=name` lists an RTX card.
@@ -103,27 +102,23 @@ mod tests {
         let look = |u: &str, smooth: u32| look_args(u, smooth, dir, false, None, true);
         assert!(look("off", 0).is_empty());
         assert_eq!(look("anime4k", 0), ["--glsl-shaders-append=/d/Anime4K_Restore_CNN_S.glsl", "--glsl-shaders-append=/d/Anime4K_Upscale_CNN_x2_S.glsl"]);
-        assert_eq!(look("fsr", 0), ["--glsl-shaders-append=/d/FSR.glsl"]);
-        assert_eq!(look("gsr", 0), ["--glsl-shaders-append=/d/FSR.glsl"], "no mpv GSR: the nearest, FSR");
-        assert_eq!(look("nis", 0), ["--glsl-shaders-append=/d/NVScaler.glsl"]);
+        // FSR and NIS are the app's own (see app_upscaler): mpv is given no shader for them.
+        assert!(look("fsr", 0).is_empty() && look("gsr", 0).is_empty() && look("nis", 0).is_empty());
         assert_eq!(look("off", 3), ["--video-sync=display-resample", "--interpolation=yes", "--tscale=oversample"]);
         assert_eq!(look_args("off", 3, dir, false, Some(144.0), true)[3], "--display-fps-override=144", "the screen's pace, as mpv can't see it");
     }
 
     #[test]
-    fn on_a_mac_the_app_runs_fsr_and_nis_itself() {
+    fn the_app_runs_fsr_and_nis_itself_on_every_computer() {
         use manga_platform::gpu::Upscaler;
-        assert_eq!(app_upscaler("fsr", true), Some(Upscaler::Fsr));
-        assert_eq!(app_upscaler("gsr", true), Some(Upscaler::Fsr), "GSR's stand-in, as in mpv");
-        assert_eq!(app_upscaler("nis", true), Some(Upscaler::Nis));
-        assert_eq!(app_upscaler("anime4k", true), None, "mpv runs Anime4K on a Mac too");
-        assert_eq!(app_upscaler("off", true), None);
-        assert_eq!(app_upscaler("fsr", false), None, "elsewhere mpv runs them");
-        // mpv is then given no shader for them.
-        let dir = Path::new("/d");
-        assert!(look_args(mpv_upscaler("nis", true), 0, dir, false, None, true).is_empty());
-        assert_eq!(mpv_upscaler("anime4k", true), "anime4k");
-        assert_eq!(mpv_upscaler("nis", false), "nis");
+        assert_eq!(app_upscaler("fsr"), Some(Upscaler::Fsr));
+        assert_eq!(app_upscaler("gsr"), Some(Upscaler::Fsr), "GSR's stand-in, as in the phone's list");
+        assert_eq!(app_upscaler("nis"), Some(Upscaler::Nis));
+        assert_eq!(app_upscaler("anime4k"), None, "mpv runs Anime4K");
+        assert_eq!(app_upscaler("rtx"), None);
+        assert_eq!(app_upscaler("off"), None);
+        assert_eq!(mpv_upscaler("nis"), "off");
+        assert_eq!(mpv_upscaler("anime4k"), "anime4k");
     }
 
     #[test]
@@ -138,7 +133,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("holo-shaders-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         write_shaders(&dir).unwrap();
-        for f in ["Anime4K_Restore_CNN_S.glsl", "Anime4K_Upscale_CNN_x2_S.glsl", "FSR.glsl", "NVScaler.glsl"] {
+        for f in ["Anime4K_Restore_CNN_S.glsl", "Anime4K_Upscale_CNN_x2_S.glsl"] {
             assert!(std::fs::read_to_string(dir.join(f)).unwrap().contains("//!HOOK"), "{f}");
         }
         let _ = std::fs::remove_dir_all(&dir);

@@ -38,7 +38,7 @@ pub struct PagePass {
     video: VideoUp,
 }
 
-/// The video's own upscaler (the Mac's player can't run FSR or NIS itself): which one,
+/// The video's own upscaler (FSR or NIS, which the app runs rather than mpv): which one,
 /// its pipelines once used, and what it last made, so each frame is enlarged once.
 #[cfg(feature = "wgpu")]
 #[derive(Default)]

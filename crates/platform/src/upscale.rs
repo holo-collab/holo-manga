@@ -1,6 +1,7 @@
 //! FSR and NIS for video frames, run on the graphics chip by the app itself (see
-//! upscale.wgsl). The Mac's video engine can't run them: Apple's OpenGL has no compute
-//! shaders, so the player hands over frames at the video's size and they're enlarged here.
+//! upscale.wgsl). mpv's own versions need its newer renderer, which an embedded mpv often
+//! doesn't use (and Apple's OpenGL can't run them at all), so the player hands over frames
+//! at the video's size and they're enlarged here, the same on every computer.
 
 use super::{Gl, PageTile};
 

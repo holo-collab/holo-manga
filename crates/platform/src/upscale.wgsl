@@ -1,4 +1,4 @@
-// Video upscalers run by the app itself: AMD FidelityFX Super Resolution 1 (EASU to
+// Video upscalers run by the app itself on every computer: AMD FidelityFX Super Resolution 1 (EASU to
 // enlarge, RCAS to sharpen) and NVIDIA Image Scaling v1.0.3, written for wgpu from the
 // mpv versions in crates/desktop/assets/mpv (FSR.glsl, NVScaler.glsl), with their
 // default settings. Both originals are under the MIT License (see those files).

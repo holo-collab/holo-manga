@@ -679,9 +679,8 @@ impl App {
         let s = &self.state.settings;
         let frames = if rtx.is_some() && s.player_smooth >= 2 { s.player_smooth } else { 0 };
         let dir = data_dir().join("shaders");
-        let mac = cfg!(target_os = "macos");
-        let app_up = player::app_upscaler(&s.player_upscaler, mac);
-        let mpv_up = player::mpv_upscaler(&s.player_upscaler, mac);
+        let app_up = player::app_upscaler(&s.player_upscaler);
+        let mpv_up = player::mpv_upscaler(&s.player_upscaler);
         if mpv_up != "off" && !mpv_up.is_empty() && let Err(e) = player::write_shaders(&dir) {
             log::warn!("couldn't write the player's shaders: {e}");
         }
