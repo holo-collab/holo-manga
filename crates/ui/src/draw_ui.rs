@@ -2412,7 +2412,7 @@ fn draw_manga_detail(
         cur_local += desc_lines as f32 * 17.0 * d + 10.0 * d;
         // Show More/Less (folded) + Copy Synopsis pill
         if !two_pane {
-            let exp_lbl = if st.detail_desc_expanded { "▲ SHOW LESS" } else { "▼ SHOW MORE" };
+            let exp_lbl = if st.detail_desc_expanded { "▲ Show less" } else { "▼ Show more" };
             r.text(gl, batch, exp_lbl, 16.0 * d, info_y0 + cur_local + 13.0 * d, 11.0 * d, 120.0 * d, Rgba::hex(HOLO), Weight::Bold);
         }
         let cp_lbl = "Copy text";
