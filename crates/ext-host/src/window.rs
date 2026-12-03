@@ -23,6 +23,10 @@ const CHECKING: [&str; 6] = ["just a moment", "checking your browser", "ddos-gua
 /// box to tick, so waiting on it only leaves a window in the way.
 const BLOCKED: [&str; 4] = ["you have been blocked", "error 1020", "error 1006", "access denied"];
 
+/// The window opens hidden; if the page still says nothing after this long, it is shown so
+/// the person can see why.
+const SHOW_AFTER: Duration = Duration::from_secs(4);
+
 /// How long the person gets to pass a check.
 const LIMIT: Duration = Duration::from_secs(300);
 
@@ -64,6 +68,8 @@ struct Open {
     /// Everyone waiting on this page: later requests for the same site wait on the window already open.
     replies: Vec<Sender<Value>>,
     started: Instant,
+    /// Whether the window is on screen yet (it opens hidden).
+    shown: bool,
     /// The page's latest title and the engine's real User-Agent, filled in by a script callback.
     title: Arc<Mutex<Option<String>>>,
     engine_ua: Arc<Mutex<String>>,
@@ -97,7 +103,7 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                     return;
                 }
                 match make(target, &url, &headers) {
-                    Ok((window, webview)) => open.push(Open { url, host, replies: vec![reply], started: Instant::now(), title: Arc::default(), engine_ua: Arc::default(), webview, _window: window }),
+                    Ok((window, webview)) => open.push(Open { url, host, replies: vec![reply], started: Instant::now(), shown: false, title: Arc::default(), engine_ua: Arc::default(), webview, _window: window }),
                     Err(e) => {
                         let _ = reply.send(json!({"url": url, "cookies": [], "err": e}));
                     }
@@ -118,8 +124,13 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                 });
             }
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
-                open.retain(|o| {
+                open.retain_mut(|o| {
                     let title = o.title.lock().unwrap().clone();
+                    if !o.shown && should_show(title.as_deref(), o.started.elapsed()) {
+                        o._window.set_visible(true);
+                        o._window.set_focus();
+                        o.shown = true;
+                    }
                     if title.as_deref().is_some_and(blocked) {
                         refused.block(&o.host);
                         for r in &o.replies {
@@ -161,6 +172,8 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
 fn make(target: &tao::event_loop::EventLoopWindowTarget<Ask>, url: &str, headers: &Value) -> Result<(Window, WebView), String> {
     let window = WindowBuilder::new()
         .with_title("Holo Manga — site check")
+        // Hidden until the page turns out to need a person (see should_show).
+        .with_visible(false)
         .with_inner_size(tao::dpi::LogicalSize::new(900.0, 800.0))
         .build(target)
         .map_err(|e| format!("couldn't open a window: {e}"))?;
@@ -232,6 +245,16 @@ fn seen(kind: &str, title: &str, text: &str) -> String {
     format!("{title} {text}")
 }
 
+/// Whether the hidden window should now be shown: only for a check a person has to pass
+/// (never for a block page or a page that got through by itself), or a page that has
+/// shown nothing for [SHOW_AFTER].
+fn should_show(seen: Option<&str>, elapsed: Duration) -> bool {
+    match seen {
+        Some(s) => !blocked(s) && !past_the_check(s),
+        None => elapsed >= SHOW_AFTER,
+    }
+}
+
 /// The page is the site turning us away for good, not a check to pass.
 fn blocked(seen: &str) -> bool {
     let t = seen.to_lowercase();
@@ -279,5 +302,18 @@ mod tests {
         assert!(!past_the_check(&seen("text/html", "Just a moment...", "")));
         assert!(!past_the_check(&seen("text/html", "DDoS-Guard", "Checking your browser")));
         assert!(!past_the_check(&seen("text/html", "", "")));
+    }
+
+    #[test]
+    fn the_window_shows_only_when_a_person_is_needed() {
+        let check = seen("text/html", "Just a moment...", "Verifying you are human");
+        let block = seen("text/html", "Attention Required! | Cloudflare", "Sorry, you have been blocked");
+        let page = seen("text/html", "AnimePahe", "Latest releases");
+        let early = Duration::from_millis(800);
+        assert!(should_show(Some(&check), early), "a check to pass");
+        assert!(!should_show(Some(&block), early), "a block page is never shown");
+        assert!(!should_show(Some(&page), early), "a page that passed by itself is never shown");
+        assert!(!should_show(None, early), "still loading");
+        assert!(should_show(None, SHOW_AFTER + early), "nothing after a while: let the person see why");
     }
 }
