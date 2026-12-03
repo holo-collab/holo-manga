@@ -71,6 +71,8 @@ impl AppState {
             rect: Rect::new(w - left * d, self.top_ins + 6.0 * d, (left - right) * d, 42.0 * d),
             tip,
         };
+        let anime = if self.screen == Screen::MangaDetail { self.detail_unit_plural() == "episodes" } else { self.kind() == 1 };
+        let check_new = if anime { "Check for new episodes (F5)" } else { "Check for new chapters (F5)" };
         let mut out = Vec::new();
         if self.screen == Screen::Player {
             if let Some(p) = self.player.as_ref().filter(|p| p.osd_visible && !p.drawer_open) {
@@ -113,9 +115,9 @@ impl AppState {
                     MainTab::Library => {
                         out.push(icon(132.0, "Search library (Ctrl+F)"));
                         out.push(icon(80.0, "Filter, sort and display"));
-                        out.push(icon(28.0, "Check for new chapters (F5)"));
+                        out.push(icon(28.0, check_new));
                     }
-                    MainTab::Updates => out.push(icon(28.0, "Check for new chapters (F5)")),
+                    MainTab::Updates => out.push(icon(28.0, check_new)),
                     MainTab::History => out.push(header(86.0, 0.0, "")),
                     MainTab::Browse => match self.browse_subtab {
                         BrowseSubTab::Sources => {
@@ -135,7 +137,7 @@ impl AppState {
                 out.push(HoverSpot { rect: Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d), tip: "Back (Esc)" });
                 match &self.screen {
                     Screen::MangaDetail => {
-                        out.push(icon(108.0, "Check for new chapters (F5)"));
+                        out.push(icon(108.0, check_new));
                         out.push(header(88.0, 0.0, "Download the next 5 unread chapters"));
                         if let Some(fab) = self.detail_fab_rect() {
                             out.push(HoverSpot { rect: fab, tip: "" });
