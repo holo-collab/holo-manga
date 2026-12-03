@@ -67,7 +67,7 @@ A 1080p frame shrunk to 360p and compressed like a low-quality stream, then enla
 ![Shop corner](.github/readme/video-upscalers-shop.png)
 
 ### On the desktop, with NVIDIA RTX
-Measured on the desktop app with an RTX 4090 laptop graphics card. Each test shrinks real pictures, lets every method enlarge or rebuild them, and compares the result with the original. In every picture below, the first tile is that original (no method ever sees it) and the second is the shrunk version every method was given. Three scores: PSNR and SSIM say how close the pixels are (higher is better); LPIPS says how different the result looks, judged by a network trained on what people notice (lower is better). "Best" counts the pictures where a method had the lowest LPIPS.
+Measured on the desktop app with an RTX 4090 laptop graphics card. Each test shrinks real pictures, lets every method enlarge or rebuild them, and compares the result with the original. In every picture below, the first tile is that original (no method ever sees it) and the second is the shrunk version every method was given. Apple MetalFX ran in the Mac app on a Mac mini M2. Three scores: PSNR and SSIM say how close the pixels are (higher is better); LPIPS says how different the result looks, judged by a network trained on what people notice (lower is better). "Best" counts the pictures where a method had the lowest LPIPS.
 
 #### Manga page sharpening (4x)
 Five pages shrunk from 3855x5432 to 857x1208, then enlarged 4x to 3428x4832. XLSR and Real-ESRGAN ran exactly as the app runs them. NVIDIA RTX ran at the same 4x size for a fair comparison (the app draws RTX pages 4096 pixels tall).
@@ -92,17 +92,26 @@ XLSR wins on every page. It keeps screentone dots that Real-ESRGAN paints over w
 |---|---|---|---|---|---|---|
 | Off (plain stretch) | 0.063 (0) | 0.143 (0) | **0.007 (7)** | 0.103 (0) | 0.179 (0) | 0.013 (1) |
 | Anime4K | 0.082 (0) | 0.136 (1) | 0.035 (0) | 0.098 (1) | 0.149 (0) | 0.028 (0) |
-| AMD FSR | 0.046 (5) | **0.119 (4)** | 0.010 (5) | 0.078 (3) | 0.147 (1) | **0.011 (9)** |
-| NVIDIA NIS | **0.042 (8)** | 0.120 (4) | 0.009 (2) | **0.073 (6)** | 0.144 (2) | 0.012 (4) |
-| NVIDIA RTX VSR | 0.076 (1) | 0.124 (5) | 0.048 (0) | 0.074 (4) | **0.119 (11)** | 0.043 (0) |
+| AMD FSR | 0.046 (4) | 0.119 (3) | 0.010 (5) | 0.078 (0) | 0.147 (0) | **0.011 (9)** |
+| NVIDIA NIS | **0.042 (5)** | 0.120 (3) | 0.009 (2) | 0.073 (3) | 0.144 (1) | 0.012 (4) |
+| NVIDIA RTX VSR | 0.076 (0) | 0.124 (3) | 0.048 (0) | 0.074 (4) | **0.119 (11)** | 0.043 (0) |
+| Apple MetalFX (Mac) | 0.043 (5) | **0.118 (4)** | 0.025 (0) | **0.071 (6)** | 0.143 (2) | 0.024 (0) |
 
 - RTX VSR is clearly best on a sharp show streamed at low quality: it won 11 of 14 frames and smooths away the blocky compression the others keep.
 - It also cleans up pictures that need no cleaning, so on clean 720p it comes last. Leave it for low-quality streams.
 - FSR and NIS are the safe choice on clean video. On a 720p source the plain stretch is already almost perfect.
+- On a Mac, MetalFX does about as well as NIS on 360p video and has the best average on two of the sets. Like RTX VSR, it softens clean 720p, so it helps most on low-resolution streams.
 
 ![Eyes](.github/readme/desktop-upscalers-eyes.png)
 ![Face](.github/readme/desktop-upscalers-face.png)
 ![Forest](.github/readme/desktop-upscalers-forest.png)
+
+#### Real low-resolution manga
+Pages from two chapters that only exist at about 800 pixels wide (*Inu ga Hito ni Naru Hanashi* and *Kinnikuman II-Sei*), enlarged 4x. No sharper version exists, so there are no scores: the first tile is the scan itself, each pixel shown as a block. XLSR keeps the dot shading on faces and hair; RTX is the cleanest but softer; Real-ESRGAN draws bold, clean lines but turns the shading into flat grey.
+
+![Eyes](.github/readme/lowres-sharpen-eyes.png)
+![Tears](.github/readme/lowres-sharpen-tears.png)
+![Surprised face](.github/readme/lowres-sharpen-face.png)
 
 #### Smooth motion (in-between frames)
 Nine moving shots from *Big Buck Bunny* at 60 frames a second. Each method got frames 1 and 3 and had to make frame 2, which was then compared with the real frame 2. "Off" repeats a frame. "Blend" mixes the two frames, which is what mpv's smooth motion shows when a screen refresh falls between them. NVIDIA RTX frame generation works out how things move and draws the new position.
