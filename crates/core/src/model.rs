@@ -494,7 +494,8 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             default_reader_mode: ReaderMode::Rtl,
-            show_nsfw_sources: true,
+            // Fresh installs start with 18+ off; an install that saved a choice keeps it.
+            show_nsfw_sources: false,
             source_langs: vec!["en".into(), "all".into()],
             local_dir: String::new(),
             library_columns: 3,

@@ -217,3 +217,25 @@ fn each_side_keeps_its_own_last_used() {
     st.settings.media_kind = MediaKind::Anime;
     assert_eq!(names(&st)[..2], ["# Last used", "AnimeSite"], "the anime side still has its own");
 }
+
+#[test]
+fn a_fresh_install_hides_adult_sources() {
+    let db = MangaDb::open_in_memory().unwrap();
+    assert!(!db.load_settings().show_nsfw_sources, "off until asked for");
+    let mut s = db.load_settings();
+    s.show_nsfw_sources = true;
+    db.save_settings(&s).unwrap();
+    assert!(db.load_settings().show_nsfw_sources, "an install that chose keeps its choice");
+}
+
+#[test]
+fn adult_sources_the_library_uses_stay_visible() {
+    let (_db, mut st) = browse();
+    st.settings.show_nsfw_sources = false;
+    st.sources.push(SourceInfo { id: 60, name: "Adult".into(), lang: "en".into(), is_nsfw: true, ..Default::default() });
+    st.sources.push(SourceInfo { id: 61, name: "Adult Two".into(), lang: "en".into(), is_nsfw: true, ..Default::default() });
+    st.library = vec![MangaItem { source_id: 60, title: "Restored".into(), in_library: true, ..Default::default() }];
+    let shown: Vec<String> = st.filtered_sources().into_iter().map(|s| s.name).collect();
+    assert!(shown.contains(&"Adult".to_string()), "the library reads from it");
+    assert!(!shown.contains(&"Adult Two".to_string()));
+}

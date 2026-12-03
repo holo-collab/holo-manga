@@ -1672,12 +1672,17 @@ impl AppState {
         self.toast("Refreshing details & chapters...");
     }
 
+    /// With 18+ off, an adult source still shows when the library reads from it.
+    fn source_shown_for_age(&self, s: &SourceInfo) -> bool {
+        self.settings.show_nsfw_sources || !s.is_nsfw || self.library.iter().any(|m| m.source_id == s.id)
+    }
+
     pub fn filtered_sources(&self) -> Vec<SourceInfo> {
         let q = self.source_query.trim().to_ascii_lowercase();
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
-            .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
+            .filter(|s| self.source_shown_for_age(s))
             .filter(|s| s.kind == self.kind())
             .filter(|s| {
                 if !(s.is_local || self.lang_ok(&s.lang)) {
@@ -2092,7 +2097,7 @@ impl AppState {
         let mut out: Vec<SourceInfo> = self
             .sources
             .iter()
-            .filter(|s| self.settings.show_nsfw_sources || !s.is_nsfw)
+            .filter(|s| self.source_shown_for_age(s))
             .filter(|s| s.kind == self.kind())
             .cloned()
             .collect();
