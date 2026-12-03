@@ -310,7 +310,8 @@ impl Prompt {
                 self.field(gl, r, batch, field, 16.0 * d, d);
                 batch.rect(Rect::new(field.x, field.y + field.h, field.w, 2.0 * d), Rgba::hex(ACCENT), 0.0);
                 if !self.error.is_empty() {
-                    r.text(gl, batch, &self.error, b.x + pad, b.y + pad + 30.0 * d, 13.0 * d, w - 2.0 * pad, Rgba::hex(0xFF6B6B), Weight::Regular);
+                    // Under the typing line, clear of the title above it.
+                    r.text(gl, batch, &self.error, field.x, field.y + field.h + 2.0 * d + 16.0 * d, 13.0 * d, w - 2.0 * pad, Rgba::hex(0xFF6B6B), Weight::Regular);
                 }
                 if let Some((ok, cancel)) = self.buttons(st) {
                     let note = "Enter · Esc";

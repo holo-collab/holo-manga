@@ -22,9 +22,13 @@ impl AppState {
     /// the private library goes back behind the lock even when picked from the plain
     /// "Restore backup", so its titles never show in the open library.
     pub fn on_backup_picked(&mut self, db: &mut MangaDb, path: &Path, create: bool, private: bool) {
-        let private = private || (!create && backup::backup_file_is_private(path));
+        let marked = !create && !private && backup::backup_file_is_private(path);
+        let private = private || marked;
         let shown = path.display().to_string();
         if private && !self.private_unlocked {
+            if marked {
+                self.toast("That's a private backup: it goes into the private library, behind its password");
+            }
             let action = if create { PendingPrivateAction::CreateBackup(shown) } else { PendingPrivateAction::RestoreBackup(shown) };
             self.request_private_unlock(action);
         } else if create {
@@ -41,6 +45,13 @@ impl AppState {
                 if stats.manga_count + stats.anime_count > 0 && self.settings.downloaded_only {
                     self.settings.downloaded_only = false;
                     let _ = db.save_settings(&self.settings);
+                }
+                // Show the side that got the titles: a manga backup restored from the Anime
+                // side would otherwise leave "No anime in your Library" on screen.
+                if stats.anime_count == 0 && stats.manga_count > 0 && self.kind() != 0 {
+                    self.set_media_kind(MediaKind::Manga, db);
+                } else if stats.manga_count == 0 && stats.anime_count > 0 && self.kind() != 1 {
+                    self.set_media_kind(MediaKind::Anime, db);
                 }
                 self.load_from_db(db);
                 self.requested_covers.clear();

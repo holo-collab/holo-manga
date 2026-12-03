@@ -509,3 +509,32 @@ fn an_empty_private_library_says_there_is_nothing_to_back_up() {
     st.ask_to_create_private_backup(&db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToCreate { is_private: true })), "a private anime is worth a backup");
 }
+
+#[test]
+fn a_restore_shows_the_side_that_got_the_titles() {
+    let (normal, private) = backups_of_both_libraries("side");
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.on_backup_picked(&mut db, &normal, false, false);
+    assert_eq!(st.kind(), 0, "a manga backup restored from the Anime side shows the manga");
+
+    // The same for the private library, once it is unlocked.
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.private_vault_exists = true;
+    st.private_unlocked = true;
+    st.on_backup_picked(&mut db, &private, false, false);
+    let _ = (std::fs::remove_file(&normal), std::fs::remove_file(&private));
+    assert_eq!(st.kind(), 0);
+    assert_eq!(st.private_library.len(), 1, "the restored private title is on screen");
+}
+
+#[test]
+fn a_private_backup_from_the_plain_restore_says_why_it_needs_the_password() {
+    let (normal, private) = backups_of_both_libraries("why");
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.on_backup_picked(&mut db, &private, false, false);
+    let _ = (std::fs::remove_file(&normal), std::fs::remove_file(&private));
+    assert!(st.toast_msg.contains("private backup"), "{}", st.toast_msg);
+}
