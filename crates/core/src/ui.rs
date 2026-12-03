@@ -2283,7 +2283,7 @@ impl AppState {
 
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toast_msg = msg.into();
-        self.toast_until = Some(Instant::now() + Duration::from_secs(3));
+        self.toast_until = Some(Instant::now() + Duration::from_secs(Self::toast_secs(&self.toast_msg)));
         self.toast_action = None;
     }
 
@@ -2291,7 +2291,8 @@ impl AppState {
     /// stays up longer, so there is time to reach the button.
     pub fn toast_with(&mut self, msg: impl Into<String>, action: ToastAction) {
         self.toast(msg);
-        self.toast_until = Some(Instant::now() + Duration::from_secs(6));
+        let secs = Self::toast_secs(&self.toast_msg).max(6);
+        self.toast_until = Some(Instant::now() + Duration::from_secs(secs));
         self.toast_action = Some(action);
     }
 
@@ -3016,11 +3017,58 @@ impl AppState {
     pub fn detail_fab_label(&self) -> &'static str {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
-        match (started, anime) {
-            (true, _) => "RESUME",
-            (false, true) => "WATCH",
-            (false, false) => "START",
+        match (started, anime, self.detail_is_two_pane()) {
+            (true, false, true) => "Continue reading",
+            (true, true, true) => "Continue watching",
+            (false, false, true) => "Start reading",
+            (false, true, true) => "Start watching",
+            (true, _, false) => "Resume",
+            (false, true, false) => "Watch",
+            (false, false, false) => "Start",
         }
+    }
+
+    /// Where the Start / Resume button sits, if the title has chapters. A wide window
+    /// puts it under the cover in the left panel; on a phone it floats bottom right and
+    /// shrinks to a round play icon once the list is scrolled, so it covers less of the rows.
+    pub fn detail_fab_rect(&self) -> Option<Rect> {
+        if self.detail_chapters.is_empty() {
+            return None;
+        }
+        let d = self.density;
+        let bottom = self.height - self.bot_ins - 16.0 * d;
+        if self.detail_is_two_pane() {
+            let w = self.detail_left_pane_w() - 32.0 * d;
+            return Some(Rect::new(16.0 * d, bottom - 48.0 * d, w, 48.0 * d));
+        }
+        let w = if self.detail_fab_compact() { 48.0 * d } else { 124.0 * d };
+        Some(Rect::new(self.width - w - 16.0 * d, bottom - 48.0 * d, w, 48.0 * d))
+    }
+
+    /// The phone's Start button is a round icon while the chapter list is scrolled.
+    pub fn detail_fab_compact(&self) -> bool {
+        !self.detail_is_two_pane() && self.scroll_y > 8.0 * self.density
+    }
+
+    /// The lower edge of a short message: above the Start button on a title's page,
+    /// near the bottom everywhere else.
+    pub fn toast_bottom(&self) -> f32 {
+        let d = self.density;
+        let low = self.height - self.bot_ins - 60.0 * d;
+        match (self.screen == Screen::MangaDetail).then(|| self.detail_fab_rect()).flatten() {
+            Some(fab) => low.min(fab.y - 12.0 * d),
+            None => low,
+        }
+    }
+
+    /// How long a message stays up: longer ones and errors get time to be read.
+    pub fn toast_secs(msg: &str) -> u64 {
+        let lower = msg.to_lowercase();
+        let error = ["fail", "couldn't", "can't", "cannot", "error", "http ", "not found", "too long"]
+            .iter()
+            .any(|w| lower.contains(w));
+        let by_length = 3 + msg.chars().count().saturating_sub(40) as u64 / 20;
+        by_length.max(if error { 6 } else { 3 }).min(10)
     }
 
     /// Left edge of the settings gear on a Browse → Sources row (40dp wide),
@@ -5302,17 +5350,7 @@ impl AppState {
                 }
             }
             Screen::MangaDetail => {
-                // Mihon Floating Holo Action Button (bottom-right: START / RESUME)
-                let fab_w = 124.0 * d;
-                let fab_h = 48.0 * d;
-                let fab_x = self.width - fab_w - 16.0 * d;
-                let fab_y = self.height - self.bot_ins - fab_h - 16.0 * d;
-                if !self.detail_chapters.is_empty()
-                    && x >= fab_x
-                    && x <= fab_x + fab_w
-                    && y >= fab_y
-                    && y <= fab_y + fab_h
-                {
+                if self.detail_fab_rect().is_some_and(|f| f.contains(x, y)) {
                     if let Some(m) = self.detail_manga.clone() {
                         let chs = self.deduped_detail_chapters();
                         let target = chs.iter().rposition(|c| !c.read).unwrap_or(0);

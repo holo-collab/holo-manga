@@ -867,8 +867,17 @@ fn draw_wrapped_text(
     color: Rgba,
     weight: Weight,
 ) -> usize {
+    let lines = wrap_lines(r, text, em_px, max_w, max_lines, weight);
+    for (i, line) in lines.iter().enumerate() {
+        r.text(gl, batch, line, x, y_first_baseline + i as f32 * line_h, em_px, max_w, color, weight);
+    }
+    lines.len()
+}
+
+/// Splits text into at most `max_lines` lines that fit `max_w`; the last line keeps the rest.
+fn wrap_lines(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, max_lines: usize, weight: Weight) -> Vec<String> {
     if text.is_empty() || max_lines == 0 || max_w <= 4.0 {
-        return 0;
+        return Vec::new();
     }
     let mut lines: Vec<String> = Vec::with_capacity(max_lines);
     let mut cur = String::new();
@@ -896,10 +905,7 @@ fn draw_wrapped_text(
     if !cur.is_empty() && lines.len() < max_lines {
         lines.push(cur);
     }
-    for (i, line) in lines.iter().enumerate() {
-        r.text(gl, batch, line, x, y_first_baseline + i as f32 * line_h, em_px, max_w, color, weight);
-    }
-    lines.len()
+    lines
 }
 
 // --- Main 5 Mihon Tabs ---
@@ -2525,15 +2531,21 @@ fn draw_manga_detail(
     }
 
     // Floating Dark Holo RESUME / START Action Button
-    if !st.detail_chapters.is_empty() {
-        let fab_w = 124.0 * d;
-        let fab_h = 48.0 * d;
-        let fab_x = st.width - fab_w - 16.0 * d;
-        let fab_y = st.height - st.bot_ins - fab_h - 16.0 * d;
-        batch.rect(Rect::new(fab_x, fab_y, fab_w, fab_h), Rgba::hex(HOLO), 6.0 * d);
-        let flbl = st.detail_fab_label();
-        let flw = r.measure(flbl, 14.0 * d, fab_w, Weight::Bold);
-        r.text(gl, batch, flbl, fab_x + (fab_w - flw) * 0.5, fab_y + 30.0 * d, 14.0 * d, fab_w, Rgba::hex(0x000000), Weight::Bold);
+    if let Some(fab) = st.detail_fab_rect() {
+        if two_pane {
+            // Under the cover, on a strip of the panel's own colour so long text above stops short of it.
+            let strip = Rect::new(0.0, fab.y - 12.0 * d, left_w, st.height - fab.y + 12.0 * d);
+            batch.rect(strip, Rgba::hex(bg(st)), 0.0);
+        }
+        if st.detail_fab_compact() {
+            batch.rect(fab, Rgba::hex(HOLO), fab.w * 0.5);
+            draw_play_icon(batch, fab.x + fab.w * 0.5 + 2.0 * d, fab.y + fab.h * 0.5, 18.0 * d, Rgba::hex(0x000000));
+        } else {
+            batch.rect(fab, Rgba::hex(HOLO), 6.0 * d);
+            let flbl = st.detail_fab_label();
+            let flw = r.measure(flbl, 14.0 * d, fab.w, Weight::Bold);
+            r.text(gl, batch, flbl, fab.x + (fab.w - flw) * 0.5, fab.y + 30.0 * d, 14.0 * d, fab.w, Rgba::hex(0x000000), Weight::Bold);
+        }
     }
 
     // Pull to refresh: a circle follows the finger, filling as it nears the
@@ -3550,14 +3562,19 @@ fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     }
     let cx = st.content_left();
     let cw = st.content_width();
-    let tw = r.measure(msg, 13.0 * d, cw - 64.0 * d, Weight::Bold);
-    let bw = (tw + 28.0 * d).min(cw - 32.0 * d);
-    let bh = 36.0 * d;
+    let (em, lh) = (13.0 * d, 18.0 * d);
+    let text_max = (cw - 60.0 * d).min(560.0 * d);
+    let lines = wrap_lines(r, msg, em, text_max, 3, Weight::Bold);
+    let tw = lines.iter().map(|l| r.measure(l, em, text_max, Weight::Bold)).fold(0.0, f32::max);
+    let bw = tw + 28.0 * d;
+    let bh = 18.0 * d + lines.len() as f32 * lh;
     let bx = cx + (cw - bw) * 0.5;
-    let by = st.height - st.bot_ins - 96.0 * d;
+    let by = st.toast_bottom() - bh;
     batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x202020).with_alpha(0.95), 4.0 * d);
     batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
-    r.text(gl, batch, msg, bx + 14.0 * d, by + 23.0 * d, 13.0 * d, bw - 28.0 * d, Rgba::hex(WHITE), Weight::Bold);
+    for (i, line) in lines.iter().enumerate() {
+        r.text(gl, batch, line, bx + 14.0 * d, by + 22.0 * d + i as f32 * lh, em, text_max, Rgba::hex(WHITE), Weight::Bold);
+    }
 }
 
 /// Where the video goes: as large as fits, keeping its shape, centred.

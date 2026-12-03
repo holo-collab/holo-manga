@@ -141,7 +141,7 @@ fn anime_detail_lists_episodes_with_episode_wording() {
     let a = add_title(&db, 9, "/anime", 1);
     st.open_manga_detail(a.clone(), &db);
     assert_eq!(st.detail_unit_plural(), "episodes");
-    assert_eq!(st.detail_fab_label(), "WATCH");
+    assert_eq!(st.detail_fab_label(), "Watch");
     let chs = db.list_chapters(a.id).unwrap();
     st.cmds.clear();
     st.open_reader(a.clone(), chs, 0);
@@ -152,7 +152,7 @@ fn anime_detail_lists_episodes_with_episode_wording() {
     let m = add_title(&db, 5, "/manga", 0);
     st.open_manga_detail(m, &db);
     assert_eq!(st.detail_unit_plural(), "chapters");
-    assert_eq!(st.detail_fab_label(), "START");
+    assert_eq!(st.detail_fab_label(), "Start");
 }
 
 #[test]

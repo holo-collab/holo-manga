@@ -1291,3 +1291,59 @@ fn left_to_right_guide_points_forward_on_the_right() {
     let labels: Vec<&str> = zones.iter().map(|z| z.1.as_str()).collect();
     assert_eq!(labels, ["Scroll to read. Tap for the menu"]);
 }
+
+// --- The Start button stays off the chapter rows; messages sit above it ---
+
+#[test]
+fn phone_start_button_shrinks_to_a_round_icon_once_the_list_scrolls() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    st.open_manga_detail(m, &db);
+    let d = st.density;
+    let full = st.detail_fab_rect().unwrap();
+    assert_eq!(full.w, 124.0 * d);
+    st.scroll_y = 300.0;
+    let small = st.detail_fab_rect().unwrap();
+    assert_eq!((small.w, small.h), (48.0 * d, 48.0 * d), "only a play icon while reading the list");
+    assert!(small.x + small.w <= st.width - 16.0 * d + 0.1);
+    // Tapping the small one still opens the reader.
+    st.on_touch(0, small.x + 10.0, small.y + 10.0, 1000, &db);
+    st.on_touch(2, small.x + 10.0, small.y + 10.0, 1040, &db);
+    assert_eq!(st.screen, Screen::Reader);
+}
+
+#[test]
+fn wide_window_puts_the_start_button_under_the_cover() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    st.desktop = true;
+    st.density = 1.5;
+    st.width = 1280.0 * 1.5;
+    st.height = 820.0 * 1.5;
+    st.open_manga_detail(m, &db);
+    assert!(st.detail_is_two_pane());
+    let b = st.detail_fab_rect().unwrap();
+    assert!(b.x + b.w <= st.detail_left_pane_w(), "stays in the left panel, away from the chapter rows");
+    assert!(b.w > 200.0 * 1.5, "a full-width button there");
+    assert_eq!(st.detail_fab_label(), "Start reading");
+}
+
+#[test]
+fn messages_float_above_the_start_button() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    st.open_manga_detail(m, &db);
+    let fab = st.detail_fab_rect().unwrap();
+    assert!(st.toast_bottom() <= fab.y - 8.0 * st.density);
+    st.screen = Screen::Main(MainTab::Library);
+    assert!(st.toast_bottom() > fab.y, "elsewhere they stay low");
+}
+
+#[test]
+fn long_messages_and_errors_stay_up_longer() {
+    assert_eq!(AppState::toast_secs("Added to library"), 3);
+    let long = "Couldn't reach the translation service. Check the address in Settings and try again later.";
+    assert!(AppState::toast_secs(long) >= 6, "{}", AppState::toast_secs(long));
+    assert!(AppState::toast_secs("Download failed: HTTP 404") >= 6, "errors get time to be read");
+    assert!(AppState::toast_secs(&"x".repeat(2000)) <= 10);
+}
