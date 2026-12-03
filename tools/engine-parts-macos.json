@@ -1,0 +1,78 @@
+[
+ {
+  "id": "dav1d",
+  "name": "dav1d",
+  "version": "1.2.1",
+  "license": "BSD-2-Clause",
+  "source": "https://code.videolan.org/videolan/dav1d/-/archive/1.2.1/dav1d-1.2.1.tar.bz2",
+  "what": "Plays AV1 video. File libdav1d.dylib."
+ },
+ {
+  "id": "freetype",
+  "name": "FreeType",
+  "version": "2.13.2",
+  "license": "FTL OR GPL-2.0-or-later (used under the FreeType License)",
+  "source": "https://downloads.sourceforge.net/project/freetype/freetype2/2.13.2/freetype-2.13.2.tar.xz",
+  "what": "Draws subtitle letters. File libfreetype.dylib. Portions of this software are copyright © 2023 The FreeType Project (https://freetype.org). All rights reserved.",
+  "extra": [
+   "docs/FTL.TXT"
+  ]
+ },
+ {
+  "id": "fribidi",
+  "name": "GNU FriBidi",
+  "version": "1.0.13",
+  "license": "LGPL-2.1-or-later",
+  "source": "https://github.com/fribidi/fribidi/releases/download/v1.0.13/fribidi-1.0.13.tar.xz",
+  "what": "Lays out right-to-left subtitle text. File libfribidi.dylib."
+ },
+ {
+  "id": "harfbuzz",
+  "name": "HarfBuzz",
+  "version": "8.1.1",
+  "license": "MIT (\"Old MIT\")",
+  "source": "https://github.com/harfbuzz/harfbuzz/archive/8.1.1.tar.gz",
+  "what": "Shapes subtitle text. File libharfbuzz.dylib."
+ },
+ {
+  "id": "libass",
+  "name": "libass",
+  "version": "0.17.1",
+  "license": "ISC",
+  "source": "https://github.com/libass/libass/releases/download/0.17.1/libass-0.17.1.tar.xz",
+  "what": "Draws styled subtitles. File libass.dylib."
+ },
+ {
+  "id": "libpng",
+  "name": "libpng",
+  "version": "1.6.40",
+  "license": "libpng-2.0",
+  "source": "https://github.com/pnggroup/libpng/archive/v1.6.40.tar.gz",
+  "what": "Reads PNG pictures. File libpng16.dylib."
+ },
+ {
+  "id": "libxml2",
+  "name": "libxml2",
+  "version": "2.11.5",
+  "license": "MIT",
+  "source": "https://download.gnome.org/sources/libxml2/2.11/libxml2-2.11.5.tar.xz",
+  "what": "Reads XML (stream lists). File libxml2.dylib."
+ },
+ {
+  "id": "mbedtls",
+  "name": "Mbed TLS",
+  "version": "3.4.1",
+  "license": "Apache-2.0 OR GPL-2.0-or-later (used under Apache-2.0)",
+  "source": "https://github.com/Mbed-TLS/mbedtls/archive/refs/tags/v3.4.1.tar.gz",
+  "what": "Makes secure (https) connections for video streams. Files libmbedtls.dylib, libmbedx509.dylib and libmbedcrypto.dylib."
+ },
+ {
+  "id": "uchardet",
+  "name": "uchardet",
+  "version": "0.0.8",
+  "license": "MPL-1.1 OR GPL-2.0-or-later OR LGPL-2.1-or-later (used under MPL-1.1)",
+  "source": "https://gitlab.freedesktop.org/uchardet/uchardet.git",
+  "what": "Guesses subtitle text encodings. File libuchardet.dylib.",
+  "tag": "v0.0.8"
+ }
+]

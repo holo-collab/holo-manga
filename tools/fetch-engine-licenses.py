@@ -7,8 +7,14 @@ shinchiro/mpv-winbuild-cmake with its LGPL patch. Its recipe builds most parts f
 project's newest source, so the files are taken as they stood at the build time.
 The list of parts is tools/engine-parts.json; gen-licenses.py --desktop reads both.
 
+The Mac app's engine is a different build: media-kit/libmpv-darwin-build v0.7.3, whose
+libraries ship as separate files. Its list is tools/engine-parts-macos.json, each part
+taken from the exact release file that build used; --mac fetches those into
+tools/license-texts/engine-macos/<part>/.
+
     tools/fetch-engine-licenses.py            fetch what is missing
     tools/fetch-engine-licenses.py --again    fetch everything again
+    tools/fetch-engine-licenses.py --mac      the same for the Mac's engine
 """
 import io
 import json
@@ -106,7 +112,7 @@ def rust_crates(url, sha, root, dest):
     return len(listed)
 
 
-def from_tarball(url, subdirs, dest, skip=()):
+def from_tarball(url, subdirs, dest, skip=(), extra=()):
     data = urllib.request.urlopen(url, timeout=300).read()
     got = []
     with tarfile.open(fileobj=io.BytesIO(data)) as t:
@@ -115,7 +121,7 @@ def from_tarball(url, subdirs, dest, skip=()):
             if len(parts) < 2 or not m.isfile():
                 continue
             sub, name = os.path.split(parts[1])
-            if sub in subdirs and NAMES.match(name) and name not in skip:
+            if (sub in subdirs and NAMES.match(name) and name not in skip) or parts[1] in extra:
                 path = f"{sub}/{name}" if sub else name
                 save(dest, path.replace("/", "__"), t.extractfile(m).read())
                 got.append(path)
@@ -129,8 +135,13 @@ def save(dest, name, data):
 
 
 def main():
+    global OUT
     again = "--again" in sys.argv
-    parts = json.load(open(PARTS, encoding="utf-8"))
+    parts_file = PARTS
+    if "--mac" in sys.argv:
+        parts_file = os.path.join(ROOT, "tools", "engine-parts-macos.json")
+        OUT = os.path.join(ROOT, "tools", "license-texts", "engine-macos")
+    parts = json.load(open(parts_file, encoding="utf-8"))
     failed = []
     for p in parts:
         dest = os.path.join(OUT, p["id"])
@@ -141,7 +152,7 @@ def main():
             shutil.rmtree(dest)
         try:
             if p["source"].endswith((".tar.gz", ".tar.xz", ".tar.bz2")):
-                ref, got = from_tarball(p["source"], subdirs, dest, p.get("skip", ()))
+                ref, got = from_tarball(p["source"], subdirs, dest, p.get("skip", ()), p.get("extra", ()))
             else:
                 ref, got = from_git(p["source"], subdirs, dest, p.get("tag"), p.get("extra", ()), p.get("skip", ()))
         except Exception as e:  # noqa: BLE001 - report every failure at the end

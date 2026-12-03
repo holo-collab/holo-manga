@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Writes android/app/src/main/assets/licenses.html, the app's open-source licenses page.
-With --desktop, writes crates/desktop/assets/licenses.html for the Linux and Windows app
+With --desktop, writes crates/desktop/assets/licenses.html for the Linux, Windows and Mac app
 instead (it also runs the desktop extension helper's Gradle build).
 
 It lists everything that ships inside the app: the Rust libraries built into
@@ -361,14 +361,17 @@ ENGINE = os.path.join(TEXTS, "engine")
 LICENSE_AUTHORS = ("Free Software Foundation", "Sam Hocevar")
 
 
-def engine_part_entries(t):
+def engine_part_entries(t, mac=False):
     """Every library built into libmpv-2.dll beside mpv and FFmpeg: the list in
-    tools/engine-parts.json, with the files tools/fetch-engine-licenses.py saved."""
-    parts = json.load(open(os.path.join(ROOT, "tools", "engine-parts.json"), encoding="utf-8"))
+    tools/engine-parts.json, with the files tools/fetch-engine-licenses.py saved. With
+    mac, the Mac engine's libraries instead (tools/engine-parts-macos.json), each its own
+    file in the app's Frameworks folder."""
+    name = "engine-parts-macos.json" if mac else "engine-parts.json"
+    parts = json.load(open(os.path.join(ROOT, "tools", name), encoding="utf-8"))
     mpl2 = None
     out = []
     for p in parts:
-        folder = os.path.join(ENGINE, p["id"])
+        folder = os.path.join(ENGINE + ("-macos" if mac else ""), p["id"])
         source, ref = open(os.path.join(folder, "SOURCE"), encoding="utf-8").read().split("\n")[:2]
         texts, ids = [], []
         for f in sorted(os.listdir(folder)):
@@ -385,8 +388,9 @@ def engine_part_entries(t):
             c.replace("<br>", "").strip() for c in e["copyright"]
             if not any(a in c for a in LICENSE_AUTHORS) and not c.lower().startswith("copyright holder")
         ] or [f"Copyright © the {p['name']} authors and contributors (see its source)"]
-        at = f"at {ref}" if not ref.endswith((".tar.gz", ".tar.xz")) else f"release file {ref}"
-        e["note"] = f"{p['what']} Built into libmpv-2.dll. Source: {source.removesuffix('.git')} {at}."
+        at = f"at {ref}" if not ref.endswith((".tar.gz", ".tar.xz", ".tar.bz2")) else f"release file {ref}"
+        where = "Mac only, in the app's Frameworks folder." if mac else "Built into libmpv-2.dll."
+        e["note"] = f"{p['what']} {where} Source: {source.removesuffix('.git')} {at}."
         out.append(e)
         if p.get("rust_root"):
             for c in json.load(open(os.path.join(folder, "crates.json"), encoding="utf-8")):
@@ -435,6 +439,37 @@ def engine_entries(t):
     ] + engine_part_entries(t)
 
 
+MAC_MPV = "0.36.0"
+MAC_FFMPEG = "6.0"
+
+
+def mac_engine_entries(t):
+    """mpv's engine in the Mac app: media-kit's LGPL build, as separate library files."""
+    mpv_text = open(os.path.join(TEXTS, "extra", "mpv-LGPL-2.1.txt"), encoding="utf-8").read()
+    lgpl3 = open(os.path.join(TEXTS, "extra", "ffmpeg-LGPL-3.0.txt"), encoding="utf-8").read()
+    gpl3 = open(os.path.join(TEXTS, "extra", "ffmpeg-GPL-3.0.txt"), encoding="utf-8").read()
+    where = ("Mac only: the file libmpv.dylib in the app's Frameworks folder (Holo Manga.app/Contents/Frameworks). "
+             "It stays its own file: you may replace it with your own build of the same mpv version, and nothing in "
+             "the app's terms forbids changing it or taking it apart to fix it. ")
+    recipe = ("Built as an LGPL build (mpv -Dgpl=false; FFmpeg with --enable-version3 and without --enable-gpl) by "
+              "https://github.com/media-kit/libmpv-darwin-build, release v0.7.3, file "
+              "libmpv-libs_v0.7.3_macos-arm64-video-full.tar.gz. ")
+    ff = "libavcodec, libavfilter, libavformat, libavutil, libswresample and libswscale"
+    return [
+        entry("mpv (libmpv)", MAC_MPV, "LGPL-2.1-or-later", f"https://github.com/mpv-player/mpv/tree/v{MAC_MPV}",
+              ["Copyright © the mpv developers, and the MPlayer and mplayer2 developers before them"],
+              [t.add("mpv — LICENSE.LGPL", mpv_text)],
+              "The video engine inside the app's player. " + where + recipe +
+              f"Source: https://github.com/mpv-player/mpv/archive/refs/tags/v{MAC_MPV}.tar.gz"),
+        entry("FFmpeg", MAC_FFMPEG, "LGPL-3.0-or-later", "https://ffmpeg.org",
+              ["Copyright © the FFmpeg developers"],
+              [t.add("FFmpeg — COPYING.LGPLv3", lgpl3), t.add("FFmpeg — COPYING.GPLv3 (part of the LGPL version 3)", gpl3)],
+              f"Reads and decodes the video. Mac only: the files {ff} (.dylib) in the app's Frameworks folder. " +
+              recipe + f"Source: https://ffmpeg.org/releases/ffmpeg-{MAC_FFMPEG}.tar.xz, with the four patches "
+              "in that build's patches folder. The other libraries beside it are listed below, each with its license."),
+    ] + engine_part_entries(t, mac=True)
+
+
 def shader_entries(t):
     d = os.path.join(ROOT, "crates", "desktop", "assets", "mpv")
     anime = open(os.path.join(d, "LICENSE-Anime4K"), encoding="utf-8").read()
@@ -473,12 +508,13 @@ def nvidia_entries():
 
 def desktop_main():
     t = Texts()
-    rust = rust_entries(t, "holo-desktop", ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc"))
+    rust = rust_entries(t, "holo-desktop", ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"))
     helper = gradle_coords("desktop/ext-helper", "dependencies", "runtimeClasspath")
     java_open, java_not_open = gradle_entries(t, helper)
     sections = [
         ("Built into the app (Rust)", "", rust),
         ("The video engine (Windows)", "", engine_entries(t)),
+        ("The video engine (Mac)", "", mac_engine_entries(t)),
         ("Extension helper (Java)", "", java_open + java_entries()),
         ("Code adapted from other projects", "", copied_entries(t)),
         ("Video upscaler shaders", "", shader_entries(t)),
