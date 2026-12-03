@@ -126,7 +126,9 @@ fn cstr(s: &str) -> CString {
 
 #[cfg(windows)]
 const NAMES: [&str; 2] = ["libmpv-2.dll", "mpv-2.dll"];
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+const NAMES: [&str; 2] = ["libmpv.2.dylib", "libmpv.dylib"];
+#[cfg(not(any(windows, target_os = "macos")))]
 const NAMES: [&str; 3] = ["libmpv.so.2", "libmpv.so.1", "libmpv.so"];
 
 /// mpv's library: the file `at` if given and there, else the system's.

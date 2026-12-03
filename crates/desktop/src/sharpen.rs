@@ -21,6 +21,7 @@ pub enum Model {
     Xlsr,
     RealEsrgan,
     /// NVIDIA's RTX Video Super Resolution, from the libraries in this folder (Linux, Windows).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Rtx(std::path::PathBuf),
 }
 

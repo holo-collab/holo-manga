@@ -27,6 +27,7 @@ pub enum Msg {
     /// there is an RTX card at all (for pages).
     Rtx { video: bool, hdr: bool, card: bool },
     /// NVIDIA's RTX video files finished downloading, or why not.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     RtxFiles(Result<(), String>),
     /// A sharpened page or chapter.
     Sharpened(crate::sharpen::Done),
@@ -45,7 +46,7 @@ pub enum Msg {
     PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
     PlayFailed(String),
     /// News from the video playing in the window.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(video)]
     Video(holo_rtx_player::engine::Note),
     /// A subtitle file's text, or why it didn't load.
     Subtitle { url: String, text: String, err: String },

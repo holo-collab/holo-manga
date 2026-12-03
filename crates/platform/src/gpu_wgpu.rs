@@ -685,6 +685,9 @@ pub fn write_frame(gl: &Gl, t: &PageTile, w: u32, h: u32, rgba: &[u8]) {
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
         wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
+    // Send it now: frames can come faster than the window draws (or while it is hidden and
+    // draws nothing), and unsent writes would pile up.
+    gl.queue.submit([]);
 }
 
 /// Letting go of the tile frees it once the chip has finished drawing it.

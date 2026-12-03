@@ -217,6 +217,28 @@ type GlContext = glutin::api::egl::context::PossiblyCurrentContext;
 /// Windows: the context with the hidden window's surface it is current on (dropped after it).
 #[cfg(windows)]
 type GlContext = (glutin::api::wgl::context::PossiblyCurrentContext, glutin::api::wgl::surface::Surface<glutin::surface::WindowSurface>);
+#[cfg(target_os = "macos")]
+type VideoDisplay = glutin::api::cgl::display::Display;
+#[cfg(target_os = "macos")]
+type GlContext = glutin::api::cgl::context::PossiblyCurrentContext;
+
+/// The Mac: OpenGL (Apple's, which mpv draws with) current with no window, drawing only
+/// into its own textures.
+#[cfg(target_os = "macos")]
+fn open_gl(_host: &GlHost, _nvidia: bool) -> Result<(Box<VideoDisplay>, GlContext), String> {
+    use glutin::config::ConfigTemplateBuilder;
+    use glutin::context::{ContextApi, ContextAttributesBuilder, Version};
+    use glutin::prelude::*;
+    use raw_window_handle::{AppKitDisplayHandle, RawDisplayHandle};
+    let display = Box::new(unsafe { VideoDisplay::new(RawDisplayHandle::AppKit(AppKitDisplayHandle::new())) }.map_err(|e| format!("no OpenGL: {e}"))?);
+    let template = ConfigTemplateBuilder::new().build();
+    let config = unsafe { display.find_configs(template) }.map_err(|e| e.to_string())?.next().ok_or("no OpenGL setup")?;
+    // The newest OpenGL the Mac has (4.1, core); mpv's shaders need more than the old 2.1.
+    let attrs = ContextAttributesBuilder::new().with_context_api(ContextApi::OpenGl(Some(Version::new(4, 1)))).build(None);
+    let ctx = unsafe { display.create_context(&config, &attrs) }.map_err(|e| format!("no OpenGL: {e}"))?;
+    let ctx = ctx.make_current_surfaceless().map_err(|e| format!("OpenGL won't start: {e}"))?;
+    Ok((display, ctx))
+}
 
 /// An OpenGL context current on this thread, drawing nowhere but into its own textures.
 /// Linux: on the NVIDIA card when `nvidia`, else the first real (not software) chip.
@@ -288,6 +310,9 @@ fn target(gl: &glow::Context, cuda: Option<&Cuda>, w: u32, h: u32) -> Result<Tar
         let fbo = gl.create_framebuffer()?;
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
         gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+        // Black until mpv draws: a new texture holds whatever was in memory (magenta on a Mac).
+        gl.clear_color(0.0, 0.0, 0.0, 1.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         let shared = match cuda {
             Some(c) => Some(c.register_texture(tex.0.get(), false)?),
@@ -478,8 +503,25 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         ("hwdec", "auto-safe"),
         ("terminal", "no"),
     ] {
-        if k == "vo" || !has(k) {
+        if k == "vo" {
             mpv.set_option(k, v)?;
+        } else if !has(k) && let Err(e) = mpv.set_option(k, v) {
+            // A build without that part (the Mac's has no on-screen controls to turn off)
+            // still plays.
+            note(Note::Said(format!("skipped: {e}")));
+        }
+    }
+    // HOLO_MPV_LOG=<file>: mpv's own log, for finding out why a video won't play;
+    // HOLO_MPV_OPTS="--a=b --c": more mpv options, for trying things.
+    if let Some(f) = std::env::var_os("HOLO_MPV_LOG") {
+        let _ = mpv.set_option("log-file", &f.to_string_lossy());
+    }
+    if let Some(extra) = std::env::var_os("HOLO_MPV_OPTS") {
+        let args: Vec<String> = extra.to_string_lossy().split_whitespace().map(String::from).collect();
+        for (k, v) in mpv_options(&args).0 {
+            if let Err(e) = mpv.set_option(&k, &v) {
+                note(Note::Said(e));
+            }
         }
     }
     if opts.start_ms > 0 {

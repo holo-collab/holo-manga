@@ -9,6 +9,7 @@ mod browser;
 mod bundle;
 mod convert;
 mod icon;
+mod mac_icon;
 mod tl_pack;
 mod translator;
 #[cfg(target_os = "linux")]
@@ -21,7 +22,7 @@ mod pickers;
 #[cfg(any(target_os = "linux", windows))]
 mod rtx_files;
 mod player;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(video)]
 mod video;
 mod prompt;
 mod script;
@@ -226,16 +227,21 @@ fn browser_program(parts: Option<&Path>) -> PathBuf {
 }
 
 /// mpv's engine for the app's own player: HOLO_MPV_LIB if set; on Windows the LGPL build
-/// that comes with the app, unpacked with the other parts or beside the program. None
-/// uses the system's (Linux).
+/// that comes with the app, unpacked with the other parts or beside the program; on the Mac
+/// the LGPL build in the app's Frameworks folder. None uses the system's (Linux).
 fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("HOLO_MPV_LIB") {
         return Some(p.into());
     }
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
+    if cfg!(target_os = "macos") {
+        // Inside the app: Contents/Frameworks, beside Contents/MacOS.
+        return exe_dir.map(|d| d.join("../Frameworks/libmpv.dylib")).filter(|p| p.is_file());
+    }
     if !cfg!(windows) {
         return None;
     }
-    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("libmpv-2.dll")));
+    let beside = exe_dir.map(|d| d.join("libmpv-2.dll"));
     parts.map(|p| p.join("libmpv-2.dll")).into_iter().chain(beside).find(|p| p.is_file())
 }
 
@@ -504,7 +510,7 @@ struct App {
     ime_on: bool,
     ime_area: Option<(i32, i32)>,
     /// The video playing in the window, and the hold that keeps its relay up.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(video)]
     video: Option<(holo_rtx_player::engine::Engine, Option<host::Hold>)>,
     /// The subtitle version last handed to the video.
     video_subs: u64,
@@ -651,7 +657,7 @@ impl App {
     }
 
     /// Plays a video in the window, replacing any playing. `hold` keeps its relay up.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(video)]
     fn play(&mut self, url: String, title: String, resume_ms: i64, hold: Option<host::Hold>) {
         use holo_rtx_player::engine::{Engine, GlHost, Options};
         self.stop_video();
@@ -708,7 +714,7 @@ impl App {
     }
 
     /// Stops the video, if one plays; mpv shuts down on its own thread.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(video)]
     fn stop_video(&mut self) {
         if let Some(v) = self.video.take() {
             std::thread::spawn(move || drop(v));
@@ -719,7 +725,7 @@ impl App {
         }
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(video)]
     fn video_ctl(&self, c: holo_rtx_player::engine::Ctl) {
         if let Some((v, _)) = &self.video {
             v.send(c);
@@ -727,7 +733,7 @@ impl App {
     }
 
     /// Puts the video's newest picture where the player screen draws it.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(video)]
     fn show_frame(&mut self) {
         let (Some((v, _)), Some(g)) = (self.video.as_ref(), self.gfx.as_mut()) else { return };
         if let Some(f) = v.take_frame() {
@@ -738,7 +744,7 @@ impl App {
     }
 
     /// Hands the player's chosen subtitles to the video when they change.
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(video)]
     fn sync_subtitles(&mut self) {
         use holo_rtx_player::engine::Ctl;
         let Some(p) = self.state.player.as_ref() else { return };
@@ -788,6 +794,12 @@ impl App {
         {
             g.window.set_fullscreen(None);
         }
+    }
+
+    /// The Mac has no NVIDIA card: videos play without RTX.
+    #[cfg(target_os = "macos")]
+    fn rtx_libs(&mut self) -> Option<PathBuf> {
+        None
     }
 
     /// NVIDIA's libraries for the player when RTX is chosen and they're here; fetches them
@@ -888,25 +900,25 @@ impl App {
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 AppCmd::StopPlayer => {
                     self.stop_video();
                     self.leave_player_fullscreen();
                 }
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 AppCmd::PausePlayer => self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true)),
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 AppCmd::ResumePlayer => self.video_ctl(holo_rtx_player::engine::Ctl::Pause(false)),
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 AppCmd::SeekPlayer { ms } => self.video_ctl(holo_rtx_player::engine::Ctl::Seek(ms)),
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 AppCmd::SetPlayerSpeed { speed } => self.video_ctl(holo_rtx_player::engine::Ctl::Speed(speed)),
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 AppCmd::SetVolume { frac } => {
                     self.video_volume = frac.clamp(0.0, 1.0);
                     self.video_ctl(holo_rtx_player::engine::Ctl::Volume(frac));
                 }
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
                 AppCmd::ToggleFullscreen => self.toggle_fullscreen(),
                 AppCmd::Haptic => {}
@@ -1094,13 +1106,13 @@ impl App {
             },
             Msg::Hoster { token, json, err } => st.on_hoster_loaded(&token, &json, &err),
             Msg::Resolved { json, err } => st.on_video_resolved(&json, &err),
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(video)]
             Msg::PlayAt { url, title, resume_ms, hold } => self.play(url, title, resume_ms, hold),
-            #[cfg(not(any(target_os = "linux", windows)))]
+            #[cfg(not(video))]
             Msg::PlayAt { .. } => st.on_playback_error("Videos don't play on this computer yet"),
             Msg::PlayFailed(e) => st.on_playback_error(&e),
             Msg::Subtitle { url, text, err } => st.on_subtitle_loaded(&url, &text, &err),
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(video)]
             Msg::Video(n) => {
                 use holo_rtx_player::engine::Note;
                 match n {
@@ -1427,7 +1439,7 @@ impl ApplicationHandler<Msg> for App {
                 if let Some(g) = self.gfx.as_mut() {
                     g.resize((s.width.max(1), s.height.max(1)));
                 }
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(video)]
                 self.video_ctl(holo_rtx_player::engine::Ctl::Size(s.width.max(2), s.height.max(2)));
                 self.dirty = true;
             }
@@ -1607,7 +1619,7 @@ impl ApplicationHandler<Msg> for App {
             self.state.player_tick(now);
             self.dirty |= shown != self.state.player_osd_visible() || self.state.player.as_ref().is_some_and(|p| p.hud.is_some());
         }
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(video)]
         self.sync_subtitles();
         // The pointer hides with the player's controls, as nothing on the picture needs it.
         let hide = self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible();
@@ -1671,6 +1683,14 @@ fn main() {
     if let Some(root) = std::env::args().find_map(|a| a.strip_prefix("--package-files=").map(PathBuf::from)) {
         if let Err(e) = menu_entry::package_files(&root) {
             eprintln!("couldn't write the package files: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    // tools/bundle-desktop.sh macos: the Mac app's icon file, then stop.
+    if let Some(out) = std::env::args().find_map(|a| a.strip_prefix("--write-icns=").map(PathBuf::from)) {
+        if let Err(e) = std::fs::write(&out, mac_icon::icns()) {
+            eprintln!("couldn't write {}: {e}", out.display());
             std::process::exit(1);
         }
         return;
@@ -1820,7 +1840,7 @@ fn main() {
         mods: winit::keyboard::ModifiersState::empty(),
         ime_on: false,
         ime_area: None,
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(video)]
         video: None,
         video_subs: 0,
         player_fullscreen: false,

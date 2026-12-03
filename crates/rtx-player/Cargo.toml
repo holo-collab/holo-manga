@@ -7,11 +7,15 @@ description = "The desktop app's video engine (mpv's engine inside), with NVIDIA
 [dependencies]
 libloading = "0.8"
 
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+[target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
 glow = "0.16"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 glutin = { version = "0.32", default-features = false, features = ["egl"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+glutin = { version = "0.32", default-features = false }
+raw-window-handle = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 glutin = { version = "0.32", default-features = false, features = ["wgl"] }

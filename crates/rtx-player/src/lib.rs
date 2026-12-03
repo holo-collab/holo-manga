@@ -2,9 +2,9 @@
 //! Resolution and Frame Generation for it and for pages. NVIDIA's libraries are downloaded
 //! when first chosen, not shipped.
 pub mod cuda;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod engine;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
 pub mod mpv;
 pub mod page;
 pub mod vfx;

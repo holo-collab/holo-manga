@@ -28,6 +28,17 @@ fn main() {
         std::fs::write(&out, &bytes).unwrap();
     }
     println!("cargo:rustc-env=HOLO_BUNDLE_ID={id}");
+    // `video`: the computers whose builds play videos in the window (mpv's engine).
+    println!("cargo::rustc-check-cfg=cfg(video)");
+    let os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if matches!(os.as_str(), "linux" | "windows" | "macos") {
+        println!("cargo::rustc-cfg=video");
+    }
+    // The Mac: mpv's engine and its libraries sit in the app's Frameworks folder, and find
+    // each other through the program's search path.
+    if os == "macos" {
+        println!("cargo:rustc-link-arg-bins=-Wl,-rpath,@executable_path/../Frameworks");
+    }
     // Laptops with two graphics chips: NVIDIA's and AMD's Windows drivers give the program
     // the fast chip when it lists these two markers (defined in main.rs) as exports.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
