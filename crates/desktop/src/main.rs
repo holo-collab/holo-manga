@@ -1251,6 +1251,15 @@ impl log::Log for Logger {
 }
 
 fn main() {
+    // tools/package-linux.sh: the menu entry and icons for a .deb or .rpm, then stop.
+    #[cfg(target_os = "linux")]
+    if let Some(root) = std::env::args().find_map(|a| a.strip_prefix("--package-files=").map(PathBuf::from)) {
+        if let Err(e) = menu_entry::package_files(&root) {
+            eprintln!("couldn't write the package files: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     // Two memory pools, not one per busy thread: the picture threads otherwise each keep
     // what they freed, and the app holds far more memory than it uses.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -1293,13 +1302,18 @@ fn main() {
     // unpacks them).
     let parts = bundle::ready(&data, bundle::PARTS, bundle::PARTS_ID);
     // The single-file build adds itself to the app menu, so it shows its name and icon.
+    // Installed from a package, the package's entry is used and the loose file's goes.
     #[cfg(target_os = "linux")]
     if parts.is_some() {
         let share = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
         if let (Some(share), Ok(exe)) = (share, std::env::current_exe()) {
-            menu_entry::install(&share, &exe);
+            if menu_entry::adds_entry(&exe, Path::new("/usr/share")) {
+                menu_entry::install(&share, &exe);
+            } else {
+                menu_entry::remove_own(&share);
+            }
         }
     }
     let browser = Arc::new(browser::Browser::new(browser_program(parts.as_deref()), Vec::new()));

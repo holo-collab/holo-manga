@@ -41,6 +41,43 @@ pub fn install(share: &Path, exe: &Path) -> bool {
     }
 }
 
+/// Whether the program at `exe` should add its own menu entry: only the loose file, and
+/// only while no .deb or .rpm package has put an entry of the same name under
+/// `system_share` (normally /usr/share). A personal entry would hide the package's and
+/// keep starting the loose file.
+pub fn adds_entry(exe: &Path, system_share: &Path) -> bool {
+    !exe.starts_with("/usr") && !system_share.join("applications/holo-manga.desktop").exists()
+}
+
+/// Removes the entry and icon the loose file wrote, once a package has taken over, so
+/// the menu doesn't list the app twice. An entry someone wrote themselves stays. True
+/// when something was removed.
+pub fn remove_own(share: &Path) -> bool {
+    let entry = share.join("applications/holo-manga.desktop");
+    let ours = std::fs::read_to_string(&entry).is_ok_and(|t| t.contains("\nName=Holo Manga\n") && t.contains("\nStartupWMClass=holo-manga\n"));
+    if !ours {
+        return false;
+    }
+    let _ = std::fs::remove_file(share.join("icons/hicolor/128x128/apps/holo-manga.png"));
+    std::fs::remove_file(&entry).is_ok()
+}
+
+/// The menu entry and icons a .deb or .rpm package installs, written under `root`
+/// (as `root/usr/share/...`). Used by tools/package-linux.sh through `--package-files`.
+pub fn package_files(root: &Path) -> Result<(), String> {
+    let share = root.join("usr/share");
+    for size in [64u32, 128, 256, 512] {
+        let png = share.join(format!("icons/hicolor/{size}x{size}/apps/holo-manga.png"));
+        std::fs::create_dir_all(png.parent().unwrap()).map_err(|e| e.to_string())?;
+        image::RgbaImage::from_raw(size, size, crate::icon::rgba(size)).ok_or("icon size")?.save(&png).map_err(|e| e.to_string())?;
+    }
+    let entry = share.join("applications/holo-manga.desktop");
+    std::fs::create_dir_all(entry.parent().unwrap()).map_err(|e| e.to_string())?;
+    let text = "[Desktop Entry]\nType=Application\nName=Holo Manga\nComment=Read manga and watch anime from Mihon and Aniyomi extensions\n\
+                Exec=holo-manga\nIcon=holo-manga\nTerminal=false\nCategories=Graphics;Viewer;\nStartupWMClass=holo-manga\n";
+    std::fs::write(&entry, text).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,6 +97,49 @@ mod tests {
         assert!(t.contains("\nIcon=/home/a/.local/share/icons/hicolor/128x128/apps/holo-manga.png\n"));
         assert!(t.contains("\nStartupWMClass=holo-manga\n"));
         assert!(t.contains("\nType=Application\n"));
+    }
+
+    #[test]
+    fn the_loose_file_steps_aside_once_the_package_is_installed() {
+        let system = dir("system");
+        let loose = Path::new("/home/a/Downloads/holo-manga-linux-x64");
+        assert!(adds_entry(loose, &system), "no package: the loose file adds its entry");
+        std::fs::create_dir_all(system.join("applications")).unwrap();
+        std::fs::write(system.join("applications/holo-manga.desktop"), "[Desktop Entry]\n").unwrap();
+        assert!(!adds_entry(loose, &system), "the package's entry has the same name, so the loose one would hide it");
+        assert!(!adds_entry(Path::new("/usr/bin/holo-manga"), &system));
+        let _ = std::fs::remove_dir_all(&system);
+    }
+
+    #[test]
+    fn the_entry_the_loose_file_wrote_goes_when_the_package_takes_over() {
+        let share = dir("handover");
+        assert!(install(&share, Path::new("/home/a/Downloads/holo-manga-linux-x64")));
+        assert!(remove_own(&share), "its own entry and icon go");
+        assert!(!share.join("applications/holo-manga.desktop").exists());
+        assert!(!share.join("icons/hicolor/128x128/apps/holo-manga.png").exists());
+        assert!(!remove_own(&share), "nothing left to remove");
+        // An entry the person wrote themselves stays.
+        std::fs::create_dir_all(share.join("applications")).unwrap();
+        std::fs::write(share.join("applications/holo-manga.desktop"), "[Desktop Entry]\nName=Mine\nExec=/opt/x\n").unwrap();
+        assert!(!remove_own(&share));
+        assert!(share.join("applications/holo-manga.desktop").exists());
+        let _ = std::fs::remove_dir_all(&share);
+    }
+
+    #[test]
+    fn a_package_gets_its_menu_entry_and_icons() {
+        let root = dir("package");
+        package_files(&root).unwrap();
+        let entry = std::fs::read_to_string(root.join("usr/share/applications/holo-manga.desktop")).unwrap();
+        assert!(entry.contains("\nExec=holo-manga\n"), "{entry}");
+        assert!(entry.contains("\nIcon=holo-manga\n"), "{entry}");
+        assert!(entry.contains("\nStartupWMClass=holo-manga\n"));
+        for size in [64, 128, 256, 512] {
+            let png = root.join(format!("usr/share/icons/hicolor/{size}x{size}/apps/holo-manga.png"));
+            assert_eq!(image::image_dimensions(&png).unwrap(), (size, size));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
