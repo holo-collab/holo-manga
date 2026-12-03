@@ -382,3 +382,20 @@ fn the_chapter_list_buttons_say_what_they_do_and_never_overlap() {
     let st = library(true, 1280.0);
     assert_eq!([st.detail_chip_label(0), st.detail_chip_label(1), st.detail_chip_label(2)], ["Hide repeats", "Unread", "Newest first"]);
 }
+
+#[test]
+fn computer_appearance_settings_leave_out_the_phone_grid_columns() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+    st.scroll_y = 0.0;
+    let d = st.density;
+    let (cols, badges) = (st.settings.library_columns, st.settings.show_unread_badges);
+    // The second row is the badges switch on a computer.
+    let y = st.header_bottom() + 68.0 * d * 1.5;
+    st.on_touch(0, st.width * 0.6, y, 1000, &db);
+    st.on_touch(2, st.width * 0.6, y, 1040, &db);
+    assert_eq!(st.settings.library_columns, cols);
+    assert_ne!(st.settings.show_unread_badges, badges);
+    assert!(!SettingsSection::Appearance.subtitle_for(true).contains("columns"));
+}

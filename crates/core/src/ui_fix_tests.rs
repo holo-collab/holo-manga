@@ -1439,3 +1439,15 @@ fn a_source_that_failed_to_load_offers_a_retry_button() {
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { .. })), "asks the source again");
     assert!(st.browse_retry_rect().is_none(), "gone while it loads");
 }
+
+#[test]
+fn main_tabs_keep_their_title_and_the_switch_sits_beside_it() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library_with(&db, 1);
+    st.screen = Screen::Main(MainTab::Library);
+    let d = st.density;
+    let p = st.media_switch_rect();
+    assert!(p.x >= st.content_left() + st.main_title_slot() - 0.1, "the title comes first");
+    assert!(p.x + p.w <= st.width - 146.0 * d, "clear of the search, filter and refresh icons");
+    assert!(p.h >= 28.0 * d);
+}

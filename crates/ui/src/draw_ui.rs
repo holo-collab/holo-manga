@@ -511,21 +511,22 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         MainTab::More => "More",
     };
     let ty = st.top_ins + 34.0 * d;
-    let tw = if st.shows_media_switch() {
+    let title_max = if st.shows_media_switch() { st.main_title_slot() - 20.0 * d } else { (cw - 180.0 * d).max(60.0) };
+    r.text(gl, batch, title, cx + 16.0 * d, ty, 18.0 * d, title_max, Rgba::hex(WHITE), Weight::Bold);
+    if st.shows_media_switch() {
         draw_media_switch(gl, r, batch, st);
-        st.media_switch_rect().w - 4.0 * d
-    } else {
-        r.text(gl, batch, title, cx + 16.0 * d, ty, 20.0 * d, (cw - 180.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold)
-    };
+    }
     let icy = st.top_ins + 27.0 * d;
 
     match tab {
         MainTab::Library => {
             let cnt_val = st.visible_library().len();
-            if cnt_val > 0 || !st.library.is_empty() {
+            // The count goes after the switch where there's room for it (not on a phone).
+            let sw = st.media_switch_rect();
+            if (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 48.0 * d < st.width - 146.0 * d {
                 let cnt = cnt_val.to_string();
                 let cw_pill = (r.measure(&cnt, 11.0 * d, 60.0 * d, Weight::Bold) + 14.0 * d).max(24.0 * d);
-                let px = cx + 16.0 * d + tw + 8.0 * d;
+                let px = sw.x + sw.w + 8.0 * d;
                 batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 10.0 * d);
                 r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, 11.0 * d, cw_pill, Rgba::hex(HOLO), Weight::Bold);
             }
@@ -571,7 +572,7 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
     let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
     batch.rect(on, Rgba::hex(HOLO), p.h * 0.5);
-    for (i, lbl) in ["MANGA", "ANIME"].into_iter().enumerate() {
+    for (i, lbl) in ["Manga", "Anime"].into_iter().enumerate() {
         let active = (i == 1) == anime;
         let col = if active { Rgba::hex(0x000000) } else { Rgba::hex(SUB) };
         let lw = r.measure(lbl, 12.0 * d, half, Weight::Bold);
@@ -3020,7 +3021,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         draw_menu_icon(batch, 30.0 * d, y + row_h * 0.5, d, icon, Rgba::hex(HOLO));
 
         r.text(gl, batch, sec.title(), 58.0 * d, y + 29.0 * d, 15.5 * d, st.width - 96.0 * d, Rgba::hex(WHITE), Weight::Bold);
-        r.text(gl, batch, sec.subtitle(), 58.0 * d, y + 49.0 * d, 12.0 * d, st.width - 96.0 * d, Rgba::hex(SUB), Weight::Regular);
+        r.text(gl, batch, sec.subtitle_for(st.desktop), 58.0 * d, y + 49.0 * d, 12.0 * d, st.width - 96.0 * d, Rgba::hex(SUB), Weight::Regular);
     }
 }
 
@@ -3054,11 +3055,17 @@ fn draw_settings_sub(
                 (t.as_str(), s.clone(), k)
             })
             .collect(),
-        SettingsSection::Appearance => vec![
-            ("Library display mode", st.settings.library_display.label().into(), RowKind::Value(st.settings.library_display.label().into())),
-            ("Grid columns", format!("{} columns (auto-expands on Fold)", st.settings.library_columns), RowKind::Value(format!("{}x", st.settings.library_columns))),
-            ("Show unread count badges", "Display Holo Blue chapter count on covers".into(), RowKind::Toggle(st.settings.show_unread_badges)),
-        ],
+        SettingsSection::Appearance => {
+            let mut rows = vec![
+                ("Library display mode", st.settings.library_display.label().into(), RowKind::Value(st.settings.library_display.label().into())),
+                ("Grid columns", format!("{} columns on a phone; more when unfolded", st.settings.library_columns), RowKind::Value(format!("{}x", st.settings.library_columns))),
+                ("Show unread count badges", "The number of unread chapters on each cover".into(), RowKind::Toggle(st.settings.show_unread_badges)),
+            ];
+            if st.desktop {
+                rows.remove(1);
+            }
+            rows
+        }
         SettingsSection::Library => vec![
             ("Categories", format!("{} custom categories", st.categories.len()), RowKind::Action("")),
             ("Default sort", st.settings.library_sort.label().into(), RowKind::Value(st.settings.library_sort.label().into())),

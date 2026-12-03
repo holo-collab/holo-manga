@@ -127,6 +127,14 @@ impl SettingsSection {
         }
     }
 
+    /// The subtitle as a computer shows it: no phone-only settings mentioned.
+    pub fn subtitle_for(self, desktop: bool) -> &'static str {
+        match self {
+            SettingsSection::Appearance if desktop => "Display mode, badges",
+            _ => self.subtitle(),
+        }
+    }
+
     pub fn subtitle(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Display mode, grid columns, badges",
@@ -3010,9 +3018,15 @@ impl AppState {
     }
 
     /// The MANGA | ANIME pill that takes the title's place on the main headers.
+    /// Room for a main tab's name ("Library", "History"...) at the left of its header.
+    pub fn main_title_slot(&self) -> f32 {
+        100.0 * self.density
+    }
+
+    /// The Manga | Anime switch, just right of the screen's name.
     pub fn media_switch_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(self.content_left() + 12.0 * d, self.top_ins + 11.0 * d, 150.0 * d, 32.0 * d)
+        Rect::new(self.content_left() + self.main_title_slot(), self.top_ins + 12.0 * d, 108.0 * d, 30.0 * d)
     }
 
     /// True on the screens whose header shows the Manga / Anime pill.
@@ -5108,7 +5122,8 @@ impl AppState {
                 }
                 let idx = (rel_y / row_h) as usize;
                 match sec {
-                    SettingsSection::Appearance => match idx {
+                    // A computer sizes its cards to the window, so the phone's column count isn't offered.
+                    SettingsSection::Appearance => match if self.desktop && idx >= 1 { idx + 1 } else { idx } {
                         0 => {
                             self.settings.library_display = match self.settings.library_display {
                                 LibraryDisplay::CompactGrid => LibraryDisplay::ComfortableGrid,
