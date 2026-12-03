@@ -1043,6 +1043,8 @@ pub struct AppState {
     pub base_density: f32,
     /// The phone's text size setting, 1.0 when it is the default.
     pub system_text_scale: f32,
+    /// The settings changed without a tap (see `save_settings_if_changed`).
+    pub settings_unsaved: bool,
     pub toast_until: Option<Instant>,
     /// What the button on the current message does, if it has one.
     pub toast_action: Option<ToastAction>,
@@ -1221,6 +1223,7 @@ impl AppState {
             ext_installing: HashSet::new(),
             base_density: density,
             system_text_scale: 1.0,
+            settings_unsaved: false,
             toast_until: None,
             toast_action: None,
             toast_pressed: false,
@@ -1686,7 +1689,12 @@ impl AppState {
 
     /// With 18+ off, an adult source still shows when the library reads from it.
     fn source_shown_for_age(&self, s: &SourceInfo) -> bool {
-        self.settings.show_nsfw_sources || !s.is_nsfw || self.library.iter().any(|m| m.source_id == s.id)
+        // The extension list's rating wins over the extension's own label when it is known.
+        let adult = match self.repo_extensions.iter().find(|e| e.pkg == s.pkg_name && !s.pkg_name.is_empty()) {
+            Some(e) => e.nsfw != 0,
+            None => s.is_nsfw && !self.settings.all_ages_pkgs.contains(&s.pkg_name),
+        };
+        self.settings.show_nsfw_sources || !adult || self.library.iter().any(|m| m.source_id == s.id)
     }
 
     pub fn filtered_sources(&self) -> Vec<SourceInfo> {
@@ -1756,6 +1764,33 @@ impl AppState {
                     ext.installed_code = ext.code.max(1);
                 }
             }
+        }
+        self.remember_list_ratings();
+    }
+
+    /// Installed extensions that call themselves 18+ while the extension list rates them for
+    /// all ages (MangaDex does): kept in the settings, so they stay shown before the list
+    /// is fetched again.
+    fn remember_list_ratings(&mut self) {
+        let mut all_ages = self.settings.all_ages_pkgs.clone();
+        for e in &self.repo_extensions {
+            let flagged = self.sources.iter().any(|s| s.pkg_name == e.pkg && s.is_nsfw);
+            all_ages.retain(|p| *p != e.pkg);
+            if flagged && e.nsfw == 0 {
+                all_ages.push(e.pkg.clone());
+            }
+        }
+        all_ages.sort();
+        if all_ages != self.settings.all_ages_pkgs {
+            self.settings.all_ages_pkgs = all_ages;
+            self.settings_unsaved = true;
+        }
+    }
+
+    /// Saves the settings if something the app worked out on its own changed them.
+    pub fn save_settings_if_changed(&mut self, db: &MangaDb) {
+        if std::mem::take(&mut self.settings_unsaved) {
+            let _ = db.save_settings(&self.settings);
         }
     }
 

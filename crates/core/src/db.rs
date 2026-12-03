@@ -1080,6 +1080,7 @@ impl MangaDb {
                     match row.0.as_str() {
                         "default_reader_mode" => s.default_reader_mode = ReaderMode::from_str(&row.1),
                         "show_nsfw_sources" => s.show_nsfw_sources = row.1 == "1",
+                        "all_ages_pkgs" => s.all_ages_pkgs = row.1.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect(),
                         "source_langs" => {
                             s.source_langs = row.1.split(',').map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
                         }
@@ -1165,6 +1166,7 @@ impl MangaDb {
             ("library_display", s.library_display.as_str().to_string()),
             ("show_unread_badges", if s.show_unread_badges { "1" } else { "0" }.to_string()),
             ("ui_scale", s.ui_scale.to_string()),
+            ("all_ages_pkgs", s.all_ages_pkgs.join(",")),
             ("show_category_tabs", if s.show_category_tabs { "1" } else { "0" }.to_string()),
             ("incognito_mode", if s.incognito_mode { "1" } else { "0" }.to_string()),
             ("downloaded_only", if s.downloaded_only { "1" } else { "0" }.to_string()),

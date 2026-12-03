@@ -397,6 +397,9 @@ impl BackupStats {
 pub struct AppSettings {
     pub default_reader_mode: ReaderMode,
     pub show_nsfw_sources: bool,
+    /// Installed extensions the extension list rates for all ages though they call
+    /// themselves 18+.
+    pub all_ages_pkgs: Vec<String>,
     /// Languages of sources and extensions to show (lowercase codes); empty means all.
     pub source_langs: Vec<String>,
     pub local_dir: String,
@@ -498,6 +501,7 @@ impl Default for AppSettings {
             default_reader_mode: ReaderMode::Rtl,
             // Fresh installs start with 18+ off; an install that saved a choice keeps it.
             show_nsfw_sources: false,
+            all_ages_pkgs: Vec::new(),
             source_langs: vec!["en".into(), "all".into()],
             local_dir: String::new(),
             library_columns: 3,

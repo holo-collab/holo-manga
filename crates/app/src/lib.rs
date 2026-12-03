@@ -618,6 +618,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::SourcesLoaded(json) => {
                     let list: Vec<SourceInfo> = serde_json::from_str(&json).unwrap_or_default();
                     state.on_sources_loaded(list);
+                    if let Some(d) = db.as_ref() {
+                        state.save_settings_if_changed(d);
+                    }
                     dirty = true;
                 }
                 Msg::SourceFeedLoaded { source_id, page, items_json, has_next, error } => {
@@ -713,6 +716,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     } else {
                         let list: Vec<RepoExtension> = serde_json::from_str(&json).unwrap_or_default();
                         state.merge_repo_extensions(list);
+                        if let Some(d) = db.as_ref() {
+                            state.save_settings_if_changed(d);
+                        }
                     }
                     dirty = true;
                 }

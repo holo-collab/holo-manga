@@ -958,7 +958,10 @@ impl App {
         let db = &self.db;
         let st = &mut self.state;
         match msg {
-            Msg::Sources(list) => st.on_sources_loaded(list),
+            Msg::Sources(list) => {
+                st.on_sources_loaded(list);
+                st.save_settings_if_changed(db);
+            }
             Msg::Feed { source_id, page, items, more, err } => st.on_source_feed_loaded(source_id, page, items, more, err, db),
             Msg::GlobalSearch { source_id, query, items, err } => st.on_global_search_loaded(source_id, &query, items, err),
             Msg::Details { item, err } => st.on_manga_details_loaded(if err.is_some() { MangaItem::default() } else { *item }, err, db),
@@ -1008,7 +1011,10 @@ impl App {
                 }
                 st.on_cover_result(&key, ok);
             }
-            Msg::Repo(Ok(list)) => st.merge_repo_extensions(list),
+            Msg::Repo(Ok(list)) => {
+                st.merge_repo_extensions(list);
+                st.save_settings_if_changed(db);
+            }
             Msg::Repo(Err(e)) => st.toast(format!("Repo error: {e}")),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),

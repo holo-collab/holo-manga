@@ -239,3 +239,38 @@ fn adult_sources_the_library_uses_stay_visible() {
     assert!(shown.contains(&"Adult".to_string()), "the library reads from it");
     assert!(!shown.contains(&"Adult Two".to_string()));
 }
+
+#[test]
+fn a_site_the_extension_list_calls_all_ages_shows_even_if_its_files_say_18_plus() {
+    // MangaDex marks itself 18+ inside its files while the list marks it for all ages;
+    // hiding it right after installing it from that list makes it look broken.
+    let (_db, mut st) = browse();
+    st.settings.show_nsfw_sources = false;
+    st.sources.push(SourceInfo { id: 70, name: "FlaggedDex".into(), lang: "en".into(), is_nsfw: true, pkg_name: "eu.kanade.tachiyomi.extension.all.mangadex".into(), ..Default::default() });
+    st.sources.push(SourceInfo { id: 71, name: "Adult".into(), lang: "en".into(), is_nsfw: true, pkg_name: "eu.kanade.tachiyomi.extension.en.adult".into(), ..Default::default() });
+    st.repo_extensions = vec![
+        RepoExtension { pkg: "eu.kanade.tachiyomi.extension.all.mangadex".into(), nsfw: 0, ..Default::default() },
+        RepoExtension { pkg: "eu.kanade.tachiyomi.extension.en.adult".into(), nsfw: 1, ..Default::default() },
+    ];
+    let shown: Vec<String> = st.filtered_sources().into_iter().map(|s| s.name).collect();
+    assert!(shown.contains(&"FlaggedDex".to_string()));
+    assert!(!shown.contains(&"Adult".to_string()));
+}
+
+#[test]
+fn the_extension_lists_verdict_is_remembered_for_the_next_start() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+    let flagged = SourceInfo { id: 70, name: "FlaggedDex".into(), lang: "en".into(), is_nsfw: true, pkg_name: "pkg.flagged".into(), ..Default::default() };
+    st.on_sources_loaded(vec![flagged.clone()]);
+    st.merge_repo_extensions(vec![RepoExtension { pkg: "pkg.flagged".into(), nsfw: 0, ..Default::default() }]);
+    st.save_settings_if_changed(&db);
+
+    // Next start: the list hasn't been fetched yet.
+    let mut st = AppState::new(3.0);
+    st.load_from_db(&db);
+    st.on_sources_loaded(vec![flagged]);
+    let shown: Vec<String> = st.filtered_sources().into_iter().map(|s| s.name).collect();
+    assert!(shown.contains(&"FlaggedDex".to_string()));
+}
