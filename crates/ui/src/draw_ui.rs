@@ -3572,6 +3572,10 @@ fn draw_reader_screen(
                     vec![lbl.as_str()]
                 };
                 let top = h * 0.5 - (lines.len() as f32 - 1.0) * 10.0 * d;
+                // A dark pill behind the words, so they read over bright pages.
+                let widest = lines.iter().map(|l| r.measure(l, em, max, Weight::Bold)).fold(0.0, f32::max);
+                let pill = Rect::new(z.x + (z.w - widest) * 0.5 - 12.0 * d, top - 22.0 * d, widest + 24.0 * d, lines.len() as f32 * 20.0 * d + 16.0 * d);
+                batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.8), 8.0 * d);
                 for (k, line) in lines.iter().enumerate() {
                     let lw = r.measure(line, em, max, Weight::Bold);
                     let y = top + k as f32 * 20.0 * d;

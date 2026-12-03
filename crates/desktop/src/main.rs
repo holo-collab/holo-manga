@@ -534,6 +534,22 @@ impl App {
 
     /// A key press: the open prompt takes it first, then going back, full screen and the reader.
     fn key(&mut self, key: &Key, text: Option<&str>) {
+        self.key_inner(key, text);
+        // A key may have changed the screen under a resting pointer: look again.
+        if self.state.hover.take().is_some() {
+            self.dirty = true;
+        }
+        if !self.pressed && self.prompt.is_none() && self.settings.is_none() {
+            let (x, y) = self.cursor;
+            self.state.on_pointer_hover(x, y, now_ms());
+        }
+        if let Some(g) = self.gfx.as_ref() {
+            let icon = if self.state.hover.is_some() { winit::window::CursorIcon::Pointer } else { winit::window::CursorIcon::Default };
+            g.window.set_cursor(icon);
+        }
+    }
+
+    fn key_inner(&mut self, key: &Key, text: Option<&str>) {
         if self.prompt_key(key, text) {
             return;
         }
