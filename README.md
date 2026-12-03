@@ -61,13 +61,13 @@ A 360p stream on a 1080p screen, paused on the same shot, without and with Anime
 ![Character and picture frame](.github/readme/anime4k-character.png)
 
 ### All four video upscalers
-A 1080p frame shrunk to 360p and compressed like a low-quality stream, then enlarged back to 1080p by each upscaler on a Snapdragon 845 phone. Anime4K draws the boldest lines; GSR and FSR stay closest to the original; NIS enlarges at most 2x and leaves the rest to a plain stretch.
+A 1080p frame shrunk to 360p and compressed like a low-quality stream, then enlarged back to 1080p by each upscaler on a Snapdragon 845 phone. The first tile is the original 1080p frame, kept only to check against; the second is the small frame every upscaler was given. Anime4K draws the boldest lines; GSR and FSR stay closest to the original; NIS enlarges at most 2x and leaves the rest to a plain stretch.
 
 ![Eyes](.github/readme/video-upscalers-eyes.png)
 ![Shop corner](.github/readme/video-upscalers-shop.png)
 
 ### On the desktop, with NVIDIA RTX
-Measured on the desktop app with an RTX 4090 laptop graphics card. Each test shrinks real pictures, lets every method enlarge or rebuild them, and compares the result with the original. Three scores: PSNR and SSIM say how close the pixels are (higher is better); LPIPS says how different the result looks, judged by a network trained on what people notice (lower is better). "Best" counts the pictures where a method had the lowest LPIPS.
+Measured on the desktop app with an RTX 4090 laptop graphics card. Each test shrinks real pictures, lets every method enlarge or rebuild them, and compares the result with the original. In every picture below, the first tile is that original (no method ever sees it) and the second is the shrunk version every method was given. Three scores: PSNR and SSIM say how close the pixels are (higher is better); LPIPS says how different the result looks, judged by a network trained on what people notice (lower is better). "Best" counts the pictures where a method had the lowest LPIPS.
 
 #### Manga page sharpening (4x)
 Five pages shrunk from 3855x5432 to 857x1208, then enlarged 4x to 3428x4832. XLSR and Real-ESRGAN ran exactly as the app runs them. NVIDIA RTX ran at the same 4x size for a fair comparison (the app draws RTX pages 4096 pixels tall).
@@ -79,7 +79,7 @@ Five pages shrunk from 3855x5432 to 857x1208, then enlarged 4x to 3428x4832. XLS
 | Real-ESRGAN | 17.39 | 0.832 | 0.200 | 0/5 |
 | NVIDIA RTX | 17.59 | 0.825 | 0.204 | 0/5 |
 
-XLSR wins on every page. It keeps screentone dots that Real-ESRGAN paints over with flat grey. RTX keeps the dots too, but softer, and draws thinner ink lines.
+XLSR wins on every page. It keeps screentone dots that Real-ESRGAN paints over with flat grey. RTX keeps the dots too, but softer, and draws thinner ink lines. The eye is shown at twice real size: the dots inside it were lost when the page was shrunk, so no method can bring them back.
 
 ![Eye](.github/readme/desktop-sharpen-eye.png)
 ![Town](.github/readme/desktop-sharpen-town.png)
@@ -100,6 +100,7 @@ XLSR wins on every page. It keeps screentone dots that Real-ESRGAN paints over w
 - It also cleans up pictures that need no cleaning, so on clean 720p it comes last. Leave it for low-quality streams.
 - FSR and NIS are the safe choice on clean video. On a 720p source the plain stretch is already almost perfect.
 
+![Eyes](.github/readme/desktop-upscalers-eyes.png)
 ![Face](.github/readme/desktop-upscalers-face.png)
 ![Forest](.github/readme/desktop-upscalers-forest.png)
 
