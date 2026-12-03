@@ -533,9 +533,11 @@ mod ui_translate_runs;
 pub use ui_translate_runs::{clock_hms, run_status_line, TlLogButton, TL_RUN_ROW_H};
 
 /// Widths in points of the chapter list's header buttons (see [AppState::detail_chip]).
-pub const DETAIL_CHIP_W: [f32; 3] = [84.0, 74.0, 84.0];
+pub const DETAIL_CHIP_W: [f32; 3] = [86.0, 70.0, 86.0];
 
 pub const EXT_LANG_CHIPS: [&str; 4] = ["NEED", "LANG", "ALL", "INST"];
+/// The extension list's filter chips: 36 tall, with a little room under them.
+pub const EXT_CHIP_ROW_H: f32 = 40.0;
 
 /// One running library update.
 #[derive(Clone, Debug, Default)]
@@ -5730,7 +5732,7 @@ impl AppState {
         }
 
         let chips_top = cur_y + 8.0 * d;
-        let chips_bot = chips_top + 34.0 * d;
+        let chips_bot = chips_top + EXT_CHIP_ROW_H * d;
         if rel_y >= chips_top && rel_y <= chips_bot {
             let cx = self.content_left();
             let cw = self.content_width();
@@ -5935,7 +5937,7 @@ impl AppState {
                 self.handle_back(db);
             } else if x > self.width - 110.0 * d {
                 self.reader_cycle_mode(db);
-            } else if x > self.width - 196.0 * d {
+            } else if x > self.width - 212.0 * d {
                 self.toggle_npu_upscale(db);
             }
             return;

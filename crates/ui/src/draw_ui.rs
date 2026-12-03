@@ -566,22 +566,25 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(HOLO), Rgba::hex(BAR));
         }
         MainTab::History => {
-            r.text(gl, batch, "CLEAR", st.width - 66.0 * d, ty, 12.0 * d, 58.0 * d, Rgba::hex(ORANGE), Weight::Bold);
+            batch.rect(Rect::new(st.width - 76.0 * d, st.top_ins + 9.0 * d, 64.0 * d, 36.0 * d), Rgba::hex(ORANGE).with_alpha(0.12), 5.0 * d);
+            let lw = r.measure("Clear", 13.5 * d, 58.0 * d, Weight::Bold);
+            r.text(gl, batch, "Clear", st.width - 44.0 * d - lw * 0.5, ty, 13.5 * d, 58.0 * d, Rgba::hex(ORANGE), Weight::Bold);
         }
         MainTab::Browse => match st.browse_subtab {
             BrowseSubTab::Sources => {
                 let scol = if st.source_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
                 draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
-                let lbl = format!("LANG: {}", st.lang_label());
-                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 14.0 * d, 72.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
-                let lw = r.measure(&lbl, 11.0 * d, 68.0 * d, Weight::Bold);
-                r.text(gl, batch, &lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, st.top_ins + 31.0 * d, 11.0 * d, 68.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                let lbl = "Languages";
+                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 5.0 * d);
+                let lw = r.measure(lbl, 13.0 * d, 68.0 * d, Weight::Bold);
+                r.text(gl, batch, lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, ty, 13.0 * d, 68.0 * d, Rgba::hex(HOLO), Weight::Bold);
             }
             BrowseSubTab::Extensions => {
                 let scol = if st.ext_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
                 draw_search_icon(batch, st.width - 106.0 * d, icy, d, scol);
-                let w = r.measure("Add repo", 12.5 * d, 64.0 * d, Weight::Bold);
-                r.text(gl, batch, "Add repo", st.width - 12.0 * d - w, ty, 12.5 * d, 64.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                let w = r.measure("Add repo", 13.5 * d, 70.0 * d, Weight::Bold);
+                batch.rect(Rect::new(st.width - 20.0 * d - w, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
+                r.text(gl, batch, "Add repo", st.width - 13.0 * d - w, ty, 13.5 * d, 70.0 * d, Rgba::hex(HOLO), Weight::Bold);
             }
             BrowseSubTab::Migrate => {}
         },
@@ -629,8 +632,13 @@ fn draw_sub_header(
     for (i, act) in actions.iter().rev().enumerate() {
         let right = st.width - (i as f32) * 68.0 * d - 12.0 * d;
         let room = if i == 0 { 80.0 * d } else { 64.0 * d };
-        let w = r.measure(act, 12.5 * d, room, Weight::Bold);
-        r.text(gl, batch, act, right - w, ty, 12.5 * d, room, Rgba::hex(HOLO), Weight::Bold);
+        if act.is_empty() {
+            continue;
+        }
+        // A faint box, so the words read as a button.
+        let w = r.measure(act, 13.5 * d, room, Weight::Bold);
+        batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
+        r.text(gl, batch, act, right - w, ty, 13.5 * d, room, Rgba::hex(HOLO), Weight::Bold);
     }
 }
 
@@ -1209,8 +1217,9 @@ fn draw_main_content(
                             r.text(gl, batch, &meta, cx + 70.0 * d, y + 49.0 * d, 11.0 * d, cw - 70.0 * d - right_reserve, Rgba::hex(SUB), Weight::Regular);
 
                             if src.supports_latest {
-                                batch.rect(Rect::new(st.width - 78.0 * d, y + 17.0 * d, 64.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 3.0 * d);
-                                r.text(gl, batch, "Latest", st.width - 66.0 * d, y + 36.0 * d, 12.0 * d, 52.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                                batch.rect(Rect::new(st.width - 80.0 * d, y + 13.0 * d, 68.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
+                                let lw = r.measure("Latest", 13.0 * d, 60.0 * d, Weight::Bold);
+                                r.text(gl, batch, "Latest", st.width - 46.0 * d - lw * 0.5, y + 36.0 * d, 13.0 * d, 60.0 * d, Rgba::hex(HOLO), Weight::Bold);
                             }
                         }
                     }
@@ -2556,10 +2565,10 @@ fn draw_manga_detail(
         let (cx, cw) = st.detail_chip(i);
         let col = if lit { HOLO } else { SUB };
         let alpha = if i == 2 { 0.16 } else if lit { 0.22 } else { 0.10 };
-        batch.rect(Rect::new(cx, ch_hdr_screen_y + 10.0 * d, cw, 28.0 * d), Rgba::hex(col).with_alpha(alpha), 4.0 * d);
+        batch.rect(Rect::new(cx, ch_hdr_screen_y + 6.0 * d, cw, 36.0 * d), Rgba::hex(col).with_alpha(alpha), 5.0 * d);
         let lbl = st.detail_chip_label(i);
-        let lw = r.measure(lbl, 11.5 * d, cw - 6.0 * d, Weight::Bold);
-        r.text(gl, batch, lbl, cx + (cw - lw) * 0.5, ch_hdr_screen_y + 28.5 * d, 11.5 * d, cw - 6.0 * d, Rgba::hex(col), Weight::Bold);
+        let lw = r.measure(lbl, 12.5 * d, cw - 4.0 * d, Weight::Bold);
+        r.text(gl, batch, lbl, cx + (cw - lw) * 0.5, ch_hdr_screen_y + 28.5 * d, 12.5 * d, cw - 4.0 * d, Rgba::hex(col), Weight::Bold);
     }
 
     // Floating Dark Holo RESUME / START Action Button
@@ -2689,9 +2698,9 @@ fn draw_extensions_body(
         } else {
             Rgba::hex(CARD)
         };
-        batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 30.0 * d), bg, 3.0 * d);
+        batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 4.0 * d);
         if active {
-            batch.rect(Rect::new(chip_x + 2.0 * d, y + 28.0 * d, chip_w - 4.0 * d, 2.0 * d), Rgba::hex(accent), 0.0);
+            batch.rect(Rect::new(chip_x + 2.0 * d, y + 34.0 * d, chip_w - 4.0 * d, 2.0 * d), Rgba::hex(accent), 0.0);
         }
         let lbl = match *chip {
             "NEED" if is_need => format!("Needed ({})", missing.len()),
@@ -2701,11 +2710,11 @@ fn draw_extensions_body(
             "ALL" => "All".to_string(),
             other => other.to_string(),
         };
-        let lbl_w = r.measure(&lbl, 10.5 * d, chip_w - 6.0 * d, Weight::Bold);
+        let lbl_w = r.measure(&lbl, 12.0 * d, chip_w - 6.0 * d, Weight::Bold);
         let col = if active || is_need { Rgba::hex(accent) } else { Rgba::hex(SUB) };
-        r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 20.0 * d, 10.5 * d, chip_w - 6.0 * d, col, Weight::Bold);
+        r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 22.5 * d, 12.0 * d, chip_w - 6.0 * d, col, Weight::Bold);
     }
-    y += 34.0 * d;
+    y += manga_core::ui::EXT_CHIP_ROW_H * d;
 
     // Highlighted Backup QOL Banner: Missing extensions needed for your Library + 1-tap INSTALL ALL!
     if !missing.is_empty() {
@@ -3462,11 +3471,11 @@ fn draw_reader_screen(
             } else {
                 reader.mode.label()
             };
-            let mw = r.measure(mlbl, 12.0 * d, 120.0 * d, Weight::Bold);
+            let mw = r.measure(mlbl, 13.0 * d, 120.0 * d, Weight::Bold);
             let mode_left = w - mw - 24.0 * d;
 
             let npu_lbl = if st.settings.npu_upscale { "Upscale on" } else { "Upscale off" };
-            let nw = r.measure(npu_lbl, 12.0 * d, 80.0 * d, Weight::Bold);
+            let nw = r.measure(npu_lbl, 13.0 * d, 90.0 * d, Weight::Bold);
             let npu_w = nw + 14.0 * d;
             let npu_left = mode_left - npu_w - 8.0 * d;
             let npu_bg = if st.settings.npu_upscale {
@@ -3479,8 +3488,8 @@ fn draw_reader_screen(
             } else {
                 Rgba::hex(SUB)
             };
-            batch.rect(Rect::new(npu_left, st.top_ins + 14.0 * d, npu_w, 28.0 * d), npu_bg, 4.0 * d);
-            r.text(gl, batch, npu_lbl, npu_left + 7.0 * d, ty - 1.0 * d, 12.0 * d, nw + 4.0 * d, npu_fg, Weight::Bold);
+            batch.rect(Rect::new(npu_left, st.top_ins + 9.0 * d, npu_w, 36.0 * d), npu_bg, 5.0 * d);
+            r.text(gl, batch, npu_lbl, npu_left + 7.0 * d, ty - 1.0 * d, 13.0 * d, nw + 4.0 * d, npu_fg, Weight::Bold);
 
             let tl_switch = st.reader_translate_switch();
             let title_right = tl_switch.map_or(npu_left, |s| s.x);
@@ -3492,14 +3501,14 @@ fn draw_reader_screen(
                     ("Original", Rgba::hex(SUB), Rgba::hex(0x404040).with_alpha(0.45))
                 };
                 batch.rect(sw, bg, 4.0 * d);
-                let lw = r.measure(lbl, 12.0 * d, sw.w, Weight::Bold);
-                r.text(gl, batch, lbl, sw.x + (sw.w - lw) * 0.5, ty - 1.0 * d, 12.0 * d, sw.w, fg, Weight::Bold);
+                let lw = r.measure(lbl, 13.0 * d, sw.w, Weight::Bold);
+                r.text(gl, batch, lbl, sw.x + (sw.w - lw) * 0.5, ty - 1.0 * d, 13.0 * d, sw.w, fg, Weight::Bold);
             }
             let title_max_w = (title_right - 60.0 * d).max(40.0 * d);
             r.text(gl, batch, ch_title, 52.0 * d, ty, 15.0 * d, title_max_w, Rgba::hex(WHITE), Weight::Bold);
 
-            batch.rect(Rect::new(mode_left, st.top_ins + 14.0 * d, mw + 14.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 4.0 * d);
-            r.text(gl, batch, mlbl, w - mw - 17.0 * d, ty - 1.0 * d, 12.0 * d, mw + 4.0 * d, Rgba::hex(HOLO), Weight::Bold);
+            batch.rect(Rect::new(mode_left, st.top_ins + 9.0 * d, mw + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 5.0 * d);
+            r.text(gl, batch, mlbl, w - mw - 17.0 * d, ty - 1.0 * d, 13.0 * d, mw + 4.0 * d, Rgba::hex(HOLO), Weight::Bold);
 
             let bot_h = 74.0 * d + st.bot_ins;
             let bot_top = h - bot_h;

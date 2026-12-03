@@ -120,7 +120,7 @@ impl AppState {
                     MainTab::Browse => match self.browse_subtab {
                         BrowseSubTab::Sources => {
                             out.push(icon(112.0, "Search all sources (Ctrl+F)"));
-                            out.push(header(86.0, 14.0, "Languages of the sources shown"));
+                            out.push(header(86.0, 14.0, ""));
                         }
                         BrowseSubTab::Extensions => {
                             out.push(icon(106.0, "Search extensions (Ctrl+F)"));
