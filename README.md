@@ -133,7 +133,7 @@ The same shot as a real HDR picture (HDR10, tagged for browsers). On an HDR scre
 
 ![RTX HDR sample](.github/readme/rtx-hdr-sample.png)
 
-<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. Desktop samples from *RE: united*, *From Far Away* and *Hotel Inhumans* season 2, shown only to compare the methods. All rights belong to their owners. *Big Buck Bunny* © Blender Foundation, [peach.blender.org](https://peach.blender.org), used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
+<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. Desktop samples from *MAXED OUT!*, *From Far Away* and *Hotel Inhumans* season 2, shown only to compare the methods. All rights belong to their owners. *Big Buck Bunny* © Blender Foundation, [peach.blender.org](https://peach.blender.org), used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
 ## Building
 
