@@ -11,6 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "upscale.rs"]
 mod upscale;
 pub use upscale::{Upscaler, VideoUpscale};
+#[path = "hdr.rs"]
+mod hdr;
+pub use hdr::{HdrFrame, HdrOut};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Format {
@@ -41,6 +44,8 @@ type PageInstance = [f32; 8];
 enum Op {
     Ui { bind: wgpu::BindGroup, first: u32, count: u32 },
     Page { bind: wgpu::BindGroup, index: u32 },
+    /// Clears a rectangle (whole pixels) to see-through: where the HDR video goes.
+    Hole(Rect),
 }
 
 #[derive(Default)]
@@ -64,6 +69,7 @@ pub struct Gl {
     ui_pipeline: wgpu::RenderPipeline,
     page_pipeline: wgpu::RenderPipeline,
     mip_pipeline: wgpu::RenderPipeline,
+    hole_pipeline: wgpu::RenderPipeline,
     smooth: wgpu::Sampler,
     trilinear: wgpu::Sampler,
     max_tex: u32,
@@ -71,6 +77,19 @@ pub struct Gl {
     ui_buf: RefCell<Option<wgpu::Buffer>>,
     page_buf: RefCell<Option<wgpu::Buffer>>,
 }
+
+const HOLE_WGSL: &str = r#"
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let c = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+"#;
 
 const UI_WGSL: &str = r#"
 struct Screen { size: vec2<f32>, pad: vec2<f32> };
@@ -321,6 +340,7 @@ impl Gl {
             &device, PAGE_WGSL, &[Some(&screen_layout), Some(&page_layout)], &vec4_attrs(2),
             std::mem::size_of::<PageInstance>() as u64, format, blend, true,
         );
+        let hole_pipeline = pipeline(&device, HOLE_WGSL, &[], &[], 0, format, None, false);
         let mip_pipeline = pipeline(&device, MIP_WGSL, &[Some(&page_layout)], &[], 0, wgpu::TextureFormat::Rgba8Unorm, None, false);
         let clamp = wgpu::AddressMode::ClampToEdge;
         let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -351,6 +371,7 @@ impl Gl {
             ui_pipeline,
             page_pipeline,
             mip_pipeline,
+            hole_pipeline,
             smooth,
             trilinear,
             max_tex,
@@ -426,11 +447,30 @@ impl Gl {
                         pass.set_vertex_buffer(0, buf.slice(..));
                         pass.draw(0..4, *index..index + 1);
                     }
+                    (Op::Hole(r), _, _) => {
+                        let x0 = r.x.max(0.0).floor() as u32;
+                        let y0 = r.y.max(0.0).floor() as u32;
+                        let x1 = ((r.x + r.w).ceil().max(0.0) as u32).min(size.0);
+                        let y1 = ((r.y + r.h).ceil().max(0.0) as u32).min(size.1);
+                        if x1 > x0 && y1 > y0 {
+                            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                            pass.set_pipeline(&self.hole_pipeline);
+                            pass.draw(0..3, 0..1);
+                            pass.set_scissor_rect(0, 0, size.0, size.1);
+                            pass.set_bind_group(0, &self.screen_bind, &[]);
+                        }
+                    }
                     _ => {}
                 }
             }
         }
         enc.finish()
+    }
+
+    /// Leaves `r` see-through in this frame's picture: the HDR video shows there (see
+    /// `HdrOut`). Drawn in order, so what's drawn after it covers it.
+    pub fn hole(&self, r: Rect) {
+        self.frame.borrow_mut().ops.push(Op::Hole(r));
     }
 
     /// Draws this frame's work onto [target] (the window's picture).

@@ -36,6 +36,12 @@ pub struct PagePass {
     tile_rows: u32,
     #[cfg(feature = "wgpu")]
     video: VideoUp,
+    /// The video's frame when it is HDR, by key: drawn as a hole the HDR window fills.
+    #[cfg(feature = "wgpu")]
+    hdr: Option<(String, gpu::HdrFrame)>,
+    /// Where the HDR frame was drawn since `hdr_shown` was last asked.
+    #[cfg(feature = "wgpu")]
+    hdr_at: Option<Rect>,
 }
 
 /// The video's own upscaler (FSR or NIS, which the app runs rather than mpv): which one,
@@ -60,6 +66,10 @@ impl PagePass {
             tile_rows: TILE_ROWS.min(gpu::max_texture_size(gl)),
             #[cfg(feature = "wgpu")]
             video: VideoUp::default(),
+            #[cfg(feature = "wgpu")]
+            hdr: None,
+            #[cfg(feature = "wgpu")]
+            hdr_at: None,
         }
     }
 
@@ -71,11 +81,44 @@ impl PagePass {
     }
 
     pub fn has(&self, key: &str) -> bool {
-        self.pages.contains_key(key)
+        self.pages.contains_key(key) || self.hdr_size(key).is_some()
     }
 
     pub fn size(&self, key: &str) -> Option<(u32, u32)> {
-        self.pages.get(key).map(|p| (p.w, p.h))
+        self.pages.get(key).map(|p| (p.w, p.h)).or_else(|| self.hdr_size(key))
+    }
+
+    #[cfg(feature = "wgpu")]
+    fn hdr_size(&self, key: &str) -> Option<(u32, u32)> {
+        self.hdr.as_ref().filter(|(k, _)| k == key).map(|(_, f)| (f.w, f.h))
+    }
+
+    #[cfg(not(feature = "wgpu"))]
+    fn hdr_size(&self, _: &str) -> Option<(u32, u32)> {
+        None
+    }
+
+    /// A video frame in HDR10 words (see `gpu::HdrFrame`), in place of an ordinary one.
+    #[cfg(feature = "wgpu")]
+    pub fn hdr_frame(&mut self, gl: &Gl, key: &str, w: u32, h: u32, words: &[u8]) {
+        if w == 0 || h == 0 || words.len() < (w * h * 4) as usize {
+            return;
+        }
+        if let Some(old) = self.pages.remove(key) {
+            Self::delete(gl, old);
+        }
+        if self.hdr.as_ref().is_none_or(|(k, f)| k != key || (f.w, f.h) != (w, h)) {
+            self.hdr = Some((key.to_string(), gpu::HdrFrame::new(gl, w, h)));
+        }
+        self.hdr.as_ref().unwrap().1.write(gl, words);
+    }
+
+    /// The HDR frame and where it was drawn, if it was drawn since the last time this
+    /// was asked: for the HDR window to show it there.
+    #[cfg(feature = "wgpu")]
+    pub fn hdr_shown(&mut self) -> Option<(&gpu::HdrFrame, Rect)> {
+        let at = self.hdr_at.take()?;
+        self.hdr.as_ref().map(|(_, f)| (f, at))
     }
 
     pub fn upload_rgba(&mut self, gl: &Gl, key: String, w: u32, h: u32, rgba: &[u8]) {
@@ -118,6 +161,10 @@ impl PagePass {
         if w == 0 || h == 0 || rgba.len() < (w * h * 4) as usize {
             return;
         }
+        #[cfg(feature = "wgpu")]
+        if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
+            self.hdr = None;
+        }
         self.tick += 1;
         match self.pages.get_mut(key) {
             Some(p) if (p.w, p.h) == (w, h) && p.tiles.len() == 1 => p.last_used = self.tick,
@@ -141,6 +188,10 @@ impl PagePass {
         if let Some(p) = self.pages.remove(key) {
             Self::delete(gl, p);
         }
+        #[cfg(feature = "wgpu")]
+        if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
+            self.hdr = None;
+        }
     }
 
     fn delete(gl: &Gl, p: PageTex) {
@@ -160,6 +211,12 @@ impl PagePass {
             return false;
         }
         self.tick += 1;
+        #[cfg(feature = "wgpu")]
+        if self.hdr.as_ref().is_some_and(|(k, _)| k == key) {
+            gl.hole(dst);
+            self.hdr_at = Some(dst);
+            return true;
+        }
         let Some(entry) = self.pages.get_mut(key) else {
             return false;
         };
