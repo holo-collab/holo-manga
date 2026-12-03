@@ -1011,6 +1011,8 @@ pub struct AppState {
     pub history_undo: Option<HistoryEntry>,
     /// Downloads started this session, for the Downloads page.
     pub download_jobs: Vec<DownloadJob>,
+    /// A settings row's open list of values, and the row it hangs from.
+    pub choice_menu: Option<(Choice, Rect)>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1186,6 +1188,7 @@ impl AppState {
             continue_items: Vec::new(),
             history_undo: None,
             download_jobs: Vec::new(),
+            choice_menu: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -4161,7 +4164,7 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
-        if self.title_menu.take().is_some() {
+        if self.title_menu.take().is_some() || self.choice_menu.take().is_some() {
             return;
         }
         if self.reader_sheet_open {
@@ -4473,7 +4476,7 @@ impl AppState {
                 }
             }
             1 => {
-                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() || self.title_menu.is_some() {
+                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() || self.title_menu.is_some() || self.choice_menu.is_some() {
                     return;
                 }
                 let dx = x - self.touch.last_x;
@@ -4660,6 +4663,10 @@ impl AppState {
         }
         if self.screen == Screen::MangaDetail && self.title_menu.is_some() {
             self.title_menu_tap(x, y, db);
+            return;
+        }
+        if self.choice_menu.is_some() {
+            self.choice_tap(x, y, db);
             return;
         }
 
@@ -5246,6 +5253,9 @@ impl AppState {
                     return;
                 }
                 let idx = (rel_y / row_h) as usize;
+                if self.settings_row_choice(sec, idx) {
+                    return;
+                }
                 match sec {
                     // A computer sizes its cards to the window, so the phone's column count isn't offered.
                     SettingsSection::Appearance => match if self.desktop && idx >= 1 { idx + 1 } else { idx } {
@@ -6766,6 +6776,9 @@ pub use ui_history::HistoryRow;
 #[path = "ui_downloads.rs"]
 mod ui_downloads;
 pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
+#[path = "ui_choices.rs"]
+mod ui_choices;
+pub use ui_choices::Choice;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -6786,3 +6799,6 @@ mod history_tests;
 #[cfg(test)]
 #[path = "downloads_tests.rs"]
 mod downloads_tests;
+#[cfg(test)]
+#[path = "choices_tests.rs"]
+mod choices_tests;

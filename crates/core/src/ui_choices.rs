@@ -1,0 +1,207 @@
+//! Settings rows with more than two values open a short list of every value, the current one
+//! ticked. (Rows with two values still flip on a tap.)
+
+use super::*;
+
+/// A settings row that opens a list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    LibraryDisplay,
+    GridColumns,
+    LibrarySort,
+    ReaderMode,
+    PageUpscaler,
+    PlayerQuality,
+    PlayerSkip,
+    WatchedPct,
+    PlayerUpscaler,
+    PlayerSmooth,
+}
+
+const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
+const SKIPS: [i32; 5] = [5, 10, 15, 20, 30];
+const WATCHED: [i32; 5] = [80, 85, 90, 95, 100];
+const SMOOTH: [u32; 5] = [0, 2, 3, 4, 5];
+const COLUMNS: [u32; 3] = [2, 3, 4];
+const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage];
+const LIST_ROW: f32 = 48.0;
+
+impl AppState {
+    /// The list behind settings row `idx` of `sec`, if it has one.
+    pub fn setting_choice_at(&self, sec: SettingsSection, idx: usize) -> Option<Choice> {
+        match sec {
+            // A computer has no grid-columns row, so its rows after the first move up one.
+            SettingsSection::Appearance => match if self.desktop && idx >= 1 { idx + 1 } else { idx } {
+                0 => Some(Choice::LibraryDisplay),
+                1 => Some(Choice::GridColumns),
+                _ => None,
+            },
+            SettingsSection::Library if idx == 1 => Some(Choice::LibrarySort),
+            SettingsSection::Reader => match idx {
+                0 => Some(Choice::ReaderMode),
+                4 if self.page_upscalers().len() > 2 => Some(Choice::PageUpscaler),
+                _ => None,
+            },
+            SettingsSection::Player => match idx {
+                0 => Some(Choice::PlayerQuality),
+                1 => Some(Choice::PlayerSkip),
+                2 => Some(Choice::WatchedPct),
+                4 => Some(Choice::PlayerUpscaler),
+                5 => Some(Choice::PlayerSmooth),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The page upscalers this device has, by name.
+    fn page_upscalers(&self) -> Vec<&'static str> {
+        let mut v = vec!["XLSR", "Real-ESRGAN"];
+        if self.desktop && self.rtx_pages {
+            v.push("NVIDIA RTX");
+        }
+        v
+    }
+
+    /// The video upscalers this device has, as (setting key, name).
+    fn player_upscalers(&self) -> Vec<(&'static str, &'static str)> {
+        crate::model::PLAYER_UPSCALERS
+            .iter()
+            .copied()
+            .filter(|(k, _)| match *k {
+                "gsr" => !self.desktop,
+                "rtx" => self.desktop && self.rtx_video,
+                _ => true,
+            })
+            .collect()
+    }
+
+    /// Every value of `c` in order, and which one is set now.
+    pub fn choice_options(&self, c: Choice) -> (Vec<String>, usize) {
+        let s = &self.settings;
+        let pos = |found: Option<usize>| found.unwrap_or(0);
+        match c {
+            Choice::LibraryDisplay => (
+                LibraryDisplay::ALL.iter().map(|v| v.label().to_string()).collect(),
+                pos(LibraryDisplay::ALL.iter().position(|v| *v == s.library_display)),
+            ),
+            Choice::GridColumns => (COLUMNS.iter().map(|n| format!("{n} columns")).collect(), pos(COLUMNS.iter().position(|n| *n == s.library_columns))),
+            Choice::LibrarySort => (
+                LibrarySort::ALL.iter().map(|v| v.label().to_string()).collect(),
+                pos(LibrarySort::ALL.iter().position(|v| *v == s.library_sort)),
+            ),
+            Choice::ReaderMode => (MODES.iter().map(|m| m.label().to_string()).collect(), pos(MODES.iter().position(|m| *m == s.default_reader_mode))),
+            Choice::PageUpscaler => {
+                let all = self.page_upscalers();
+                let cur = all.iter().position(|n| *n == self.page_upscaler_name());
+                (all.iter().map(|n| n.to_string()).collect(), pos(cur))
+            }
+            Choice::PlayerQuality => (
+                QUALITIES.iter().map(|q| if q.is_empty() { "Best".to_string() } else { q.to_string() }).collect(),
+                pos(QUALITIES.iter().position(|q| *q == s.player_quality)),
+            ),
+            Choice::PlayerSkip => (SKIPS.iter().map(|n| format!("{n} s")).collect(), pos(SKIPS.iter().position(|n| *n == s.player_skip_s))),
+            Choice::WatchedPct => (WATCHED.iter().map(|n| format!("{n} %")).collect(), pos(WATCHED.iter().position(|n| *n == s.player_watched_pct))),
+            Choice::PlayerUpscaler => {
+                let all = self.player_upscalers();
+                let cur = all.iter().position(|(k, _)| *k == s.player_upscaler);
+                (all.iter().map(|(_, n)| n.to_string()).collect(), pos(cur))
+            }
+            Choice::PlayerSmooth => (
+                SMOOTH.iter().map(|n| if *n == 0 { "Off".to_string() } else { format!("{n}x") }).collect(),
+                pos(SMOOTH.iter().position(|n| *n == s.player_smooth)),
+            ),
+        }
+    }
+
+    /// Opens the list for settings row `idx`, hanging from that row.
+    fn open_choice(&mut self, c: Choice, row: Rect) {
+        self.choice_menu = Some((c, row));
+    }
+
+    /// The open list's lines: where each is, its words, and whether it is the one set now.
+    pub fn choice_rows(&self) -> Vec<(Rect, String, bool)> {
+        let Some((c, row)) = self.choice_menu else { return Vec::new() };
+        let d = self.density;
+        let (labels, cur) = self.choice_options(c);
+        let w = (240.0 * d).min(self.content_width() - 16.0 * d);
+        let h = labels.len() as f32 * LIST_ROW * d + 12.0 * d;
+        let x = (row.x + row.w - w - 16.0 * d).max(self.content_left() + 8.0 * d);
+        let mut y = row.y + row.h - 8.0 * d;
+        if y + h > self.height - self.bot_ins - 8.0 * d {
+            y = (row.y + 8.0 * d - h).max(self.top_ins + 8.0 * d);
+        }
+        labels
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| (Rect::new(x, y + 6.0 * d + i as f32 * LIST_ROW * d, w, LIST_ROW * d), l, i == cur))
+            .collect()
+    }
+
+    /// The open list's box.
+    pub fn choice_rect(&self) -> Option<Rect> {
+        let rows = self.choice_rows();
+        let (first, last) = (rows.first()?.0, rows.last()?.0);
+        let d = self.density;
+        Some(Rect::new(first.x, first.y - 6.0 * d, first.w, last.y + last.h - first.y + 12.0 * d))
+    }
+
+    /// A tap while the list is open: a line sets that value; anywhere else just closes it.
+    pub(crate) fn choice_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let hit = self.choice_rows().into_iter().position(|(r, _, _)| r.contains(x, y));
+        let Some((c, _)) = self.choice_menu.take() else { return };
+        if let Some(i) = hit {
+            self.apply_choice(c, i, db);
+        }
+    }
+
+    /// A settings row was tapped: open its list if it has one. True when it did.
+    pub(crate) fn settings_row_choice(&mut self, sec: SettingsSection, idx: usize) -> bool {
+        let Some(c) = self.setting_choice_at(sec, idx) else { return false };
+        let d = self.density;
+        let y = self.header_bottom() + idx as f32 * 68.0 * d - self.scroll_y;
+        let row = Rect::new(self.content_left(), y, self.content_width(), 68.0 * d);
+        self.open_choice(c, row);
+        true
+    }
+
+    fn apply_choice(&mut self, c: Choice, i: usize, db: &MangaDb) {
+        match c {
+            Choice::LibraryDisplay => self.settings.library_display = LibraryDisplay::ALL[i.min(2)],
+            Choice::GridColumns => self.settings.library_columns = COLUMNS[i.min(2)],
+            Choice::LibrarySort => {
+                if let Some(&v) = LibrarySort::ALL.get(i) {
+                    self.settings.library_sort = v;
+                }
+            }
+            Choice::ReaderMode => self.settings.default_reader_mode = MODES[i.min(3)],
+            Choice::PageUpscaler => {
+                // Step the existing switch until it lands on the pick, so its side effects
+                // (fetching NVIDIA's files, the message) happen as before.
+                let Some(&want) = self.page_upscalers().get(i) else { return };
+                for _ in 0..3 {
+                    if self.page_upscaler_name() == want {
+                        break;
+                    }
+                    self.cycle_page_upscaler(db);
+                }
+                return;
+            }
+            Choice::PlayerQuality => self.settings.player_quality = QUALITIES[i.min(4)].to_string(),
+            Choice::PlayerSkip => self.settings.player_skip_s = SKIPS[i.min(4)],
+            Choice::WatchedPct => self.settings.player_watched_pct = WATCHED[i.min(4)],
+            Choice::PlayerUpscaler => {
+                let Some(&(want, _)) = self.player_upscalers().get(i) else { return };
+                let n = self.player_upscalers().len();
+                for _ in 0..n {
+                    if self.settings.player_upscaler == want {
+                        break;
+                    }
+                    self.cycle_player_upscaler(db);
+                }
+            }
+            Choice::PlayerSmooth => self.settings.player_smooth = SMOOTH[i.min(4)],
+        }
+        let _ = db.save_settings(&self.settings);
+    }
+}

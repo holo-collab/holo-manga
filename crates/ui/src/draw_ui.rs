@@ -210,6 +210,9 @@ pub fn draw_app(
         draw_migrate_confirm_sheet(gl, r, batch, st);
     }
 
+    if st.choice_menu.is_some() {
+        draw_choice_list(gl, r, batch, st);
+    }
     draw_toast(gl, r, batch, st);
     let side = st.side_frame();
     if side > 0.0 {
@@ -665,6 +668,23 @@ fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         batch.rect(bar, Rgba::hex(0xFFFFFF).with_alpha(0.12), 2.0 * d);
         if item.progress > 0.0 {
             batch.rect(Rect::new(bar.x, bar.y, (bar.w * item.progress).max(4.0 * d), bar.h), Rgba::hex(HOLO), 2.0 * d);
+        }
+    }
+}
+
+/// A settings row's list of values, the current one ticked, over a dimmed page.
+fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(b) = st.choice_rect() else { return };
+    let d = st.density;
+    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.35), 0.0);
+    batch.rect(Rect::new(b.x + 2.0 * d, b.y + 4.0 * d, b.w, b.h), Rgba::hex(0x000000).with_alpha(0.5), 8.0 * d);
+    batch.rect(b, Rgba::hex(0x1A1A1A), 8.0 * d);
+    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.55), 8.0 * d, 1.0 * d);
+    for (row, label, on) in st.choice_rows() {
+        let col = if on { Rgba::hex(HOLO) } else { Rgba::hex(WHITE) };
+        r.text(gl, batch, &label, row.x + 16.0 * d, row.y + row.h * 0.5 + 5.0 * d, 14.0 * d, row.w - 60.0 * d, col, Weight::Bold);
+        if on {
+            draw_check_circle_icon(batch, row.x + row.w - 26.0 * d, row.y + row.h * 0.5, d, Rgba::hex(HOLO));
         }
     }
 }

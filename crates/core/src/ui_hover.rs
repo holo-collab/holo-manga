@@ -108,6 +108,10 @@ impl AppState {
         if self.search_active {
             return out;
         }
+        if self.choice_menu.is_some() {
+            out.extend(self.choice_rows().into_iter().map(|(rect, _, _)| HoverSpot { rect, tip: "" }));
+            return out;
+        }
         if self.shows_media_switch() {
             out.push(HoverSpot { rect: self.media_switch_rect(), tip: "" });
         }

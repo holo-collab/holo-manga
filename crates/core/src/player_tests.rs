@@ -522,25 +522,33 @@ fn player_settings_rows_change_settings() {
         st.on_touch(2, 300.0, y, t + 40, &db);
         t += 1_000;
     };
+    // Rows with several values open a list; picking a line sets and saves it.
+    let mut choose = |st: &mut AppState, row: usize, label: &str| {
+        tap_row(st, row);
+        let r = st.choice_rows().into_iter().find(|(_, l, _)| l == label).map(|(r, _, _)| r).expect(label);
+        st.on_touch(0, r.x + 10.0, r.y + 10.0, 900_000, &db);
+        st.on_touch(2, r.x + 10.0, r.y + 10.0, 900_040, &db);
+    };
     assert_eq!(st.settings.player_quality, "");
-    tap_row(&mut st, 0);
+    choose(&mut st, 0, "1080p");
     assert_eq!(db.load_settings().player_quality, "1080p");
-    tap_row(&mut st, 1);
+    choose(&mut st, 1, "15 s");
     assert_eq!(db.load_settings().player_skip_s, 15);
-    tap_row(&mut st, 2);
+    choose(&mut st, 2, "95 %");
     assert_eq!(db.load_settings().player_watched_pct, 95);
-    tap_row(&mut st, 3);
-    assert!(!db.load_settings().player_subs_on);
     assert_eq!(st.settings.player_upscaler, "off", "the upscaler starts off");
-    for want in ["anime4k", "gsr", "fsr", "nis", "off"] {
-        tap_row(&mut st, 4);
+    for (label, want) in [("Anime4K", "anime4k"), ("Snapdragon GSR", "gsr"), ("AMD FSR", "fsr"), ("NVIDIA NIS", "nis"), ("Off", "off")] {
+        choose(&mut st, 4, label);
         assert_eq!(db.load_settings().player_upscaler, want);
     }
     assert_eq!(st.settings.player_smooth, 0, "smooth motion starts off");
-    for want in [2, 3, 4, 5, 0] {
-        tap_row(&mut st, 5);
+    for (label, want) in [("2x", 2), ("3x", 3), ("4x", 4), ("5x", 5), ("Off", 0)] {
+        choose(&mut st, 5, label);
         assert_eq!(db.load_settings().player_smooth, want);
     }
+    drop(choose);
+    tap_row(&mut st, 3);
+    assert!(!db.load_settings().player_subs_on, "two values still flip");
 }
 
 #[test]
