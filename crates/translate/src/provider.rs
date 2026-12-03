@@ -423,6 +423,18 @@ pub struct Http {
     timeout: Duration,
 }
 
+/// A failed request as the person should hear it. Not getting connected at all
+/// (a firewall, a wrong address) is a network problem, not a slow model.
+fn from_ureq(e: ureq::Error, timeout: Duration) -> AskError {
+    match e {
+        ureq::Error::Timeout(ureq::Timeout::Connect | ureq::Timeout::Resolve) => {
+            AskError::Network("no answer from that address; check it, and that this computer may connect to it".into())
+        }
+        ureq::Error::Timeout(_) => AskError::TimedOut(timeout),
+        e => AskError::Network(e.to_string()),
+    }
+}
+
 /// Room for a model that thinks before it answers, on a few pages at once.
 const TIMEOUT: Duration = Duration::from_secs(300);
 const RETRIES: usize = 2;
@@ -442,10 +454,7 @@ impl Http {
     }
 
     fn send(&self, r: &HttpRequest) -> Result<(u16, String), AskError> {
-        let net = |e: ureq::Error| match e {
-            ureq::Error::Timeout(_) => AskError::TimedOut(self.timeout),
-            e => AskError::Network(e.to_string()),
-        };
+        let net = |e: ureq::Error| from_ureq(e, self.timeout);
         let mut resp = if r.method == "GET" {
             let mut q = self.agent.get(&r.url);
             for (k, v) in &r.headers {
@@ -533,5 +542,17 @@ mod timeout_tests {
         assert!(!e.is_retryable());
         assert!(t.elapsed() < Duration::from_secs(2), "retried: {:?}", t.elapsed());
         assert!(e.to_string().contains("took too long"), "{e}");
+    }
+
+    /// A computer that can't reach the service at all (a firewall that drops the
+    /// connection) is told so, not that the model was slow.
+    #[test]
+    fn a_service_that_cannot_be_reached_is_not_called_slow() {
+        let e = from_ureq(ureq::Error::Timeout(ureq::Timeout::Connect), Duration::from_secs(300));
+        assert!(matches!(e, AskError::Network(_)), "{e:?}");
+        assert!(e.is_retryable());
+        assert!(e.to_string().starts_with("could not reach the service"), "{e}");
+        let slow = from_ureq(ureq::Error::Timeout(ureq::Timeout::Global), Duration::from_secs(300));
+        assert_eq!(slow.to_string(), "the service took too long to answer (over 5 minutes)");
     }
 }
