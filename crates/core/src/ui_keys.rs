@@ -199,6 +199,7 @@ impl AppState {
         };
         if let Some(to) = jump {
             r.current_page = to;
+            r.end_card = false;
             r.zoom = 1.0;
             r.pan_x = 0.0;
             r.pan_y = 0.0;

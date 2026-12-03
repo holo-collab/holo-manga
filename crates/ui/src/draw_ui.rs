@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{CardButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -668,6 +668,58 @@ fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         batch.rect(bar, Rgba::hex(0xFFFFFF).with_alpha(0.12), 2.0 * d);
         if item.progress > 0.0 {
             batch.rect(Rect::new(bar.x, bar.y, (bar.w * item.progress).max(4.0 * d), bar.h), Rgba::hex(HOLO), 2.0 * d);
+        }
+    }
+}
+
+/// The card between chapters: what was finished, what's next, a skipped-chapter warning,
+/// and its buttons, on the reader's black.
+fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(card) = st.chapter_card() else { return };
+    let d = st.density;
+    let (w, h) = (st.width, st.height);
+    batch.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x000000), 0.0);
+    let col_w = (w - 64.0 * d).min(420.0 * d);
+    let center = |r: &mut Renderer, text: &str, size: f32, weight: Weight| -> f32 {
+        let tw = r.measure(text, size, col_w, weight);
+        (w - tw) * 0.5
+    };
+    let mut y = h * 0.5 - 120.0 * d;
+    let lbl = "Finished";
+    let x = center(r, lbl, 13.0 * d, Weight::Bold);
+    r.text(gl, batch, lbl, x, y, 13.0 * d, col_w, Rgba::hex(SUB), Weight::Bold);
+    y += 28.0 * d;
+    let x = center(r, &card.finished, 18.0 * d, Weight::Bold);
+    r.text(gl, batch, &card.finished, x.max((w - col_w) * 0.5), y, 18.0 * d, col_w, Rgba::hex(WHITE), Weight::Bold);
+    y += 40.0 * d;
+    let (lbl, name) = match card.next.as_deref() {
+        Some(n) => ("Next", n.to_string()),
+        None => ("That was the last chapter", "You're all caught up".to_string()),
+    };
+    let x = center(r, lbl, 13.0 * d, Weight::Bold);
+    r.text(gl, batch, lbl, x, y, 13.0 * d, col_w, Rgba::hex(SUB), Weight::Bold);
+    y += 26.0 * d;
+    let x = center(r, &name, 16.0 * d, Weight::Bold);
+    r.text(gl, batch, &name, x.max((w - col_w) * 0.5), y, 16.0 * d, col_w, Rgba::hex(HOLO), Weight::Bold);
+    if let Some(gap) = card.gap.as_deref() {
+        y += 26.0 * d;
+        let x = center(r, gap, 13.0 * d, Weight::Bold);
+        r.text(gl, batch, gap, x.max((w - col_w) * 0.5), y, 13.0 * d, col_w, Rgba::hex(0xE0A040), Weight::Bold);
+    }
+    for (b, kind) in st.chapter_card_buttons() {
+        let (lbl, fill, fg) = match kind {
+            CardButton::ReadNext => ("Read next chapter", Rgba::hex(HOLO), Rgba::hex(0x000000)),
+            CardButton::AddToLibrary => ("Add this series to my library", Rgba::hex(HOLO).with_alpha(0.16), Rgba::hex(HOLO)),
+        };
+        batch.rect(b, fill, 6.0 * d);
+        let lw = r.measure(lbl, 14.0 * d, b.w - 16.0 * d, Weight::Bold);
+        r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w - 16.0 * d, fg, Weight::Bold);
+    }
+    let hint = if card.next.is_some() { format!("or keep {}", if st.desktop { "turning pages" } else { "swiping" }) } else { String::new() };
+    if let Some((last, _)) = st.chapter_card_buttons().last() {
+        if !hint.is_empty() {
+            let x = center(r, &hint, 12.5 * d, Weight::Regular);
+            r.text(gl, batch, &hint, x, last.y + last.h + 28.0 * d, 12.5 * d, col_w, Rgba::hex(SUB), Weight::Regular);
         }
     }
 }
@@ -3731,6 +3783,10 @@ fn draw_reader_screen(
         r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, Rgba::hex(SUB), Weight::Regular);
     } else if let Some(err) = reader.error.as_ref() {
         r.text(gl, batch, err, 20.0 * d, h * 0.48, 14.0 * d, w - 40.0 * d, Rgba::hex(RED), Weight::Regular);
+    }
+
+    if st.chapter_card().is_some() {
+        draw_chapter_card(gl, r, batch, st);
     }
 
     if let Some(reader) = st.reader.as_ref() {

@@ -724,6 +724,8 @@ pub struct ReaderState {
     /// Webtoon mode: keep this page at the top of the screen until you scroll
     /// yourself (resuming, or switching mode mid-chapter).
     pub strip_anchor: Option<usize>,
+    /// Paged past the last page: the card between chapters is showing.
+    pub end_card: bool,
 }
 
 impl ReaderState {
@@ -2677,7 +2679,7 @@ impl AppState {
     /// Which page (or pair of pages) is on screen, out of how many: "Pages 3-4 of 52" in the
     /// reader's bar, "3-4 / 52" in the small corner count.
     pub fn reader_page_label(&self, long: bool) -> String {
-        let Some(r) = self.reader.as_ref().filter(|r| !r.pages.is_empty()) else { return String::new() };
+        let Some(r) = self.reader.as_ref().filter(|r| !r.pages.is_empty() && !r.end_card) else { return String::new() };
         let (n, a) = (r.pages.len(), r.current_page + 1);
         let partner_is_wide = r.page_sizes.get(&a).is_some_and(|&(w, h)| w as f32 > h.max(1) as f32 * 1.15);
         let pair = self.is_dual_page_active() && a < n && !partner_is_wide;
@@ -3596,6 +3598,7 @@ impl AppState {
             page_errors: HashMap::new(),
             auto_webtoon: auto && mode != ReaderMode::Webtoon,
             strip_anchor: None,
+            end_card: false,
         });
         self.push_screen(Screen::Reader);
         if self.settings.keep_screen_on {
@@ -4058,6 +4061,15 @@ impl AppState {
         if r.pages.is_empty() {
             return false;
         }
+        // On the card between chapters: on to the next chapter, or back to the last page.
+        if r.end_card {
+            r.end_card = false;
+            if delta > 0 {
+                self.reader_switch_chapter_at(-1, false, now_ms, db);
+                return false;
+            }
+            return true;
+        }
         let cur = r.current_page as isize;
         let next = cur + delta * step;
         if next < 0 {
@@ -4075,8 +4087,16 @@ impl AppState {
             return false;
         }
         if next >= r.pages.len() as isize {
-            self.reader_switch_chapter_at(-1, false, now_ms, db);
-            return false;
+            // The long strip scrolls on into the next chapter; pages stop at the card first.
+            if r.mode == ReaderMode::Webtoon {
+                self.reader_switch_chapter_at(-1, false, now_ms, db);
+                return false;
+            }
+            r.end_card = true;
+            r.zoom = 1.0;
+            r.pan_x = 0.0;
+            r.pan_y = 0.0;
+            return true;
         }
         r.current_page = next as usize;
         r.zoom = 1.0;
@@ -4110,6 +4130,7 @@ impl AppState {
             }
             r.chapter_idx = target as usize;
             r.current_page = 0;
+            r.end_card = false;
             r.open_at_end = open_at_end;
             r.pages.clear();
             r.page_sizes.clear();
@@ -6023,6 +6044,10 @@ impl AppState {
             return;
         }
 
+        if self.chapter_card_tap(x, y, now_ms as i64, db) {
+            return;
+        }
+
         // The page shown, or in a two-page spread its partner, that failed.
         let failed_here = self.reader.as_ref().and_then(|r| {
             let cur = r.current_page;
@@ -6100,6 +6125,7 @@ impl AppState {
     fn scrub_to(&mut self, page: usize) {
         if let Some(r) = self.reader.as_mut() {
             r.current_page = page;
+            r.end_card = false;
             r.zoom = 1.0;
             r.pan_x = 0.0;
             r.pan_y = 0.0;
@@ -6779,6 +6805,9 @@ pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
 pub use ui_choices::Choice;
+#[path = "ui_chapter_card.rs"]
+mod ui_chapter_card;
+pub use ui_chapter_card::{CardButton, ChapterCard};
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -6802,3 +6831,6 @@ mod downloads_tests;
 #[cfg(test)]
 #[path = "choices_tests.rs"]
 mod choices_tests;
+#[cfg(test)]
+#[path = "chapter_card_tests.rs"]
+mod chapter_card_tests;
