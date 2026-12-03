@@ -221,6 +221,10 @@ pub fn draw_app(
         draw_sidebar(gl, r, batch, st, st.home_tab(), side);
     }
     draw_hover(gl, r, batch, st);
+    // Phone: a light over whatever the finger is on.
+    if let Some(p) = st.pressed {
+        batch.rect(p, Rgba::hex(WHITE).with_alpha(0.12), 6.0 * st.density);
+    }
     r.draw(gl, batch, screen);
 }
 

@@ -1,0 +1,39 @@
+//! On a phone, the thing under the finger lights up the moment it is touched, so a slow
+//! answer doesn't look like a missed tap. A computer has its hover light instead.
+
+use super::*;
+
+impl AppState {
+    /// What lights up for a touch at (x, y): a button, or a row or cover of the list.
+    pub(crate) fn press_target(&self, x: f32, y: f32) -> Option<Rect> {
+        if self.desktop || matches!(self.screen, Screen::Reader | Screen::Player) {
+            return None;
+        }
+        if let Some(s) = self.hover_spot_at(x, y) {
+            return Some(s.rect);
+        }
+        let row_of = |layout: Vec<(f32, f32, bool)>| {
+            layout
+                .into_iter()
+                .find(|&(ry, h, item)| item && y >= ry && y < ry + h)
+                .map(|(ry, h, _)| Rect::new(self.content_left(), ry, self.history_row_w(), h))
+        };
+        match &self.screen {
+            Screen::MangaDetail => self.detail_row_at(x, y).and_then(|r| self.detail_row_rect(r)),
+            Screen::Main(MainTab::History) => {
+                row_of(self.history_layout().into_iter().map(|(ry, h, r)| (ry, h, matches!(r, HistoryRow::Item(_)))).collect())
+            }
+            Screen::Downloads => row_of(self.downloads_layout().into_iter().map(|(ry, h, r)| (ry, h, matches!(r, DlRow::Job(_)))).collect()),
+            Screen::Main(MainTab::Library) if self.settings.library_display != LibraryDisplay::List => {
+                let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+                let top = self.library_grid_top();
+                let n = self.visible_library().len();
+                self.hit_manga_grid(x, y, top, n, comfortable).map(|i| {
+                    let r = self.grid_card_rect(i, top, comfortable);
+                    Rect::new(r.x, r.y, r.w, r.h + self.grid_metrics(comfortable).below)
+                })
+            }
+            _ => None,
+        }
+    }
+}

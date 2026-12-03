@@ -1015,6 +1015,8 @@ pub struct AppState {
     pub download_jobs: Vec<DownloadJob>,
     /// A settings row's open list of values, and the row it hangs from.
     pub choice_menu: Option<(Choice, Rect)>,
+    /// Phone: what is lit up under the finger right now.
+    pub pressed: Option<Rect>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1191,6 +1193,7 @@ impl AppState {
             history_undo: None,
             download_jobs: Vec::new(),
             choice_menu: None,
+            pressed: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -4449,6 +4452,11 @@ impl AppState {
         if self.toast_touch(kind, x, y, db) {
             return;
         }
+        match kind {
+            0 => self.pressed = self.press_target(x, y),
+            2 => self.pressed = None,
+            _ => {}
+        }
         if self.screen == Screen::Player {
             self.player_touch(kind, x, y, now_ms, db);
             return;
@@ -4504,6 +4512,7 @@ impl AppState {
                 let dy = y - self.touch.last_y;
                 if (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop {
                     self.touch.moved = true;
+                    self.pressed = None;
                 }
                 let dt = ((now_ms.saturating_sub(self.touch.last_ms)) as f32 / 1000.0).max(0.004);
                 let inst_vx = dx / dt;
@@ -6808,6 +6817,8 @@ pub use ui_choices::Choice;
 #[path = "ui_chapter_card.rs"]
 mod ui_chapter_card;
 pub use ui_chapter_card::{CardButton, ChapterCard};
+#[path = "ui_pressed.rs"]
+mod ui_pressed;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -6834,3 +6845,6 @@ mod choices_tests;
 #[cfg(test)]
 #[path = "chapter_card_tests.rs"]
 mod chapter_card_tests;
+#[cfg(test)]
+#[path = "pressed_tests.rs"]
+mod pressed_tests;
