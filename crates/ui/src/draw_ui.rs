@@ -76,6 +76,14 @@ pub fn draw_app(
     match st.screen.clone() {
         Screen::Main(tab) => {
             draw_main_content(gl, r, batch, st, tab);
+            if st.scroll_y > st.max_scroll.max(0.0) + 0.5 && !st.touch.active {
+                // A remembered place past the end of a list that has since got shorter:
+                // draw the page again at its end rather than show empty space.
+                st.scroll_y = st.max_scroll.max(0.0);
+                batch.clear();
+                batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
+                draw_main_content(gl, r, batch, st, tab);
+            }
             draw_main_header(gl, r, batch, st, tab);
             if tab == MainTab::Library {
                 if let Some(sync) = st.lib_sync.as_ref() {

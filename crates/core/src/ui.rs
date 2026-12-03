@@ -1006,6 +1006,8 @@ pub struct AppState {
     pub reader_sheet_open: bool,
     /// Browse: the site (its first source id) showing all its languages.
     pub source_langs_open: Option<i64>,
+    /// Where each main tab was scrolled to, per side (manga / anime) and Browse tab.
+    pub tab_scroll: Vec<((MainTab, i32, BrowseSubTab), f32)>,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
     pub title_menu: Option<TitleMenu>,
     /// The Library's Continue reading row (wide windows only).
@@ -1190,6 +1192,7 @@ impl AppState {
             shift_down: false,
             reader_sheet_open: false,
             source_langs_open: None,
+            tab_scroll: Vec::new(),
             title_menu: None,
             continue_items: Vec::new(),
             history_undo: None,
@@ -2736,9 +2739,25 @@ impl AppState {
         self.close_inline_search();
         self.lib_sheet_open = false;
         self.clear_armed = None;
+        // Remember the place in the tab being left (under any inner screen); tapping the
+        // tab you're already on goes to its top, as before.
+        let leaving = match &self.screen {
+            Screen::Main(t) => Some((*t, self.scroll_y)),
+            _ => self.back_stack.iter().find_map(|(s, y)| if let Screen::Main(t) = s { Some((*t, *y)) } else { None }),
+        };
+        let same_tab = self.screen == Screen::Main(tab);
+        if let Some((t, y)) = leaving {
+            let key = self.tab_scroll_key(t);
+            self.tab_scroll.retain(|(k, _)| *k != key);
+            self.tab_scroll.push((key, y));
+        }
         self.back_stack.clear();
         self.screen = Screen::Main(tab);
-        self.scroll_y = 0.0;
+        let key = self.tab_scroll_key(tab);
+        let saved = if same_tab { 0.0 } else { self.tab_scroll.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, y)| *y) };
+        // The next frame re-measures the page and clamps this.
+        self.scroll_y = saved;
+        self.max_scroll = self.max_scroll.max(saved);
         self.fling_vel = 0.0;
         match tab {
             MainTab::Library => {
@@ -2765,6 +2784,11 @@ impl AppState {
         }
         self.refresh_secure_screen();
         self.sync_inline_search();
+    }
+
+    fn tab_scroll_key(&self, tab: MainTab) -> (MainTab, i32, BrowseSubTab) {
+        let sub = if tab == MainTab::Browse { self.browse_subtab } else { BrowseSubTab::Sources };
+        (tab, self.kind(), sub)
     }
 
     pub fn open_source(&mut self, source: SourceInfo) {
@@ -6711,3 +6735,6 @@ mod browse_sources_tests;
 #[cfg(test)]
 #[path = "migrate_list_tests.rs"]
 mod migrate_list_tests;
+#[cfg(test)]
+#[path = "tab_memory_tests.rs"]
+mod tab_memory_tests;
