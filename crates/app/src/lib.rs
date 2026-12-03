@@ -1696,6 +1696,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             // NVIDIA's video files are for the desktop; the phone never asks for them.
             AppCmd::GetRtxFiles => {}
+            // Full screen is the computer window's; the phone is always full screen.
+            AppCmd::ToggleFullscreen => {}
         }
         Ok(())
     });
