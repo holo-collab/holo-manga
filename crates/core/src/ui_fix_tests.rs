@@ -1146,3 +1146,35 @@ fn a_short_manga_page_opens_the_chapter_tapped() {
     let ch = st.reader.as_ref().and_then(|r| r.chapter()).map(|c| c.name.clone());
     assert_eq!(ch.as_deref(), Some("Ch.2"), "the row drawn first is the one opened");
 }
+
+fn one_history_entry(db: &MangaDb) {
+    let m = db.upsert_manga(&MangaItem { source_id: 1, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
+    db.sync_chapters(m.id, &[ChapterItem { url: "/c1".into(), name: "Ch 1".into(), chapter_number: 1.0, ..Default::default() }], 1000).unwrap();
+    let c = db.list_chapters(m.id).unwrap();
+    db.update_chapter_progress(c[0].id, m.id, 3, 10, false, 2000, true).unwrap();
+}
+
+#[test]
+fn clearing_history_asks_first_and_a_second_click_clears() {
+    let db = MangaDb::open_in_memory().unwrap();
+    one_history_entry(&db);
+    let mut st = AppState::new(1.5);
+    st.history = db.list_history(120, 0).unwrap();
+    st.clear_history_asked(&db);
+    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "one click only asks");
+    assert!(st.toast_msg.contains("again"), "{}", st.toast_msg);
+    st.clear_history_asked(&db);
+    assert!(db.list_history(10, 0).unwrap().is_empty());
+    assert!(st.history.is_empty());
+}
+
+#[test]
+fn a_click_elsewhere_between_the_two_cancels_the_clear() {
+    let db = MangaDb::open_in_memory().unwrap();
+    one_history_entry(&db);
+    let mut st = AppState::new(1.5);
+    st.clear_history_asked(&db);
+    st.clear_downloads_asked(&db);
+    st.clear_history_asked(&db);
+    assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "the downloads click changed the question; history wasn't asked twice in a row");
+}

@@ -181,6 +181,13 @@ pub enum Screen {
     TranslateLanguages,
 }
 
+/// A wipe that waits for a second click.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearWhat {
+    History,
+    Downloads,
+}
+
 #[derive(Clone, Debug)]
 pub enum AppCmd {
     ReloadExtensions,
@@ -912,6 +919,8 @@ pub struct AppState {
     pub private_master_key: Option<VaultKey>,
     pub pending_private_action: Option<PendingPrivateAction>,
     pub clear_private_armed: bool,
+    /// Which wipe (history or downloads) was clicked once and waits for a second click.
+    pub clear_armed: Option<ClearWhat>,
     pub last_secure_screen: bool,
 
     // Toast
@@ -1073,6 +1082,7 @@ impl AppState {
             private_master_key: None,
             pending_private_action: None,
             clear_private_armed: false,
+            clear_armed: None,
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -1396,6 +1406,49 @@ impl AppState {
                 // Handled in crates/app/src/lib.rs where backup I/O runs
                 self.pending_private_action = Some(action);
             }
+        }
+    }
+
+    /// True on the second click in a row on the same wipe; the first only asks.
+    fn second_click(&mut self, what: ClearWhat, question: String) -> bool {
+        if self.clear_armed == Some(what) {
+            self.clear_armed = None;
+            return true;
+        }
+        self.clear_armed = Some(what);
+        self.toast(question);
+        false
+    }
+
+    fn click_word(&self) -> &'static str {
+        if self.desktop { "Click" } else { "Tap" }
+    }
+
+    pub fn clear_history_asked(&mut self, db: &MangaDb) {
+        let n = db.list_history(100_000, self.kind()).map(|h| h.len()).unwrap_or(0);
+        if n == 0 {
+            self.clear_armed = None;
+            self.toast("Reading history is already empty");
+            return;
+        }
+        let ask = format!("{} CLEAR again to delete all reading history ({n})", self.click_word());
+        if self.second_click(ClearWhat::History, ask) {
+            let _ = db.clear_history();
+            self.history.clear();
+            self.toast("Reading history cleared");
+        }
+    }
+
+    pub fn clear_downloads_asked(&mut self, db: &MangaDb) {
+        let ask = format!("{} CLEAR again to delete every downloaded chapter", self.click_word());
+        if self.second_click(ClearWhat::Downloads, ask) {
+            let _ = db.clear_all_downloaded_paths();
+            self.downloaded_manga_ids.clear();
+            for dc in &mut self.detail_chapters {
+                dc.downloaded_path.clear();
+            }
+            self.cmds.push(AppCmd::ClearAllDownloads);
+            self.toast("Downloaded chapters cleared");
         }
     }
 
@@ -2527,6 +2580,7 @@ impl AppState {
         self.close_inline_search();
         self.lib_sheet_open = false;
         self.clear_private_armed = false;
+        self.clear_armed = None;
         if self.screen != next {
             self.back_stack.push((self.screen.clone(), self.scroll_y));
             self.screen = next;
@@ -2540,6 +2594,7 @@ impl AppState {
     pub fn switch_main_tab(&mut self, tab: MainTab, db: &MangaDb) {
         self.close_inline_search();
         self.lib_sheet_open = false;
+        self.clear_armed = None;
         self.back_stack.clear();
         self.screen = Screen::Main(tab);
         self.scroll_y = 0.0;
@@ -4370,9 +4425,7 @@ impl AppState {
                 }
                 Screen::Main(MainTab::History) => {
                     if x > self.width - 86.0 * d {
-                        let _ = db.clear_history();
-                        self.history.clear();
-                        self.toast("History cleared");
+                        self.clear_history_asked(db);
                     }
                 }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
@@ -5026,20 +5079,8 @@ impl AppState {
                             self.cmds.push(AppCmd::ClearCoverCache);
                             self.toast("Cover cache cleared");
                         }
-                        5 => {
-                            let _ = db.clear_history();
-                            self.history.clear();
-                            self.toast("Reading history cleared");
-                        }
-                        6 => {
-                            let _ = db.clear_all_downloaded_paths();
-                            self.downloaded_manga_ids.clear();
-                            for dc in &mut self.detail_chapters {
-                                dc.downloaded_path.clear();
-                            }
-                            self.cmds.push(AppCmd::ClearAllDownloads);
-                            self.toast("Downloaded chapters cleared");
-                        }
+                        5 => self.clear_history_asked(db),
+                        6 => self.clear_downloads_asked(db),
                         7 => {
                             if self.private_count == 0 {
                                 self.clear_private_armed = false;
