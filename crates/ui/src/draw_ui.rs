@@ -2375,7 +2375,7 @@ fn draw_migrate_source(
         draw_filter_box(batch, st.width - 57.0 * d, y + all_h * 0.5, d, all as i32);
         let lbl = if picked > 0 { format!("{picked} of {} ticked", items.len()) } else { format!("Select all ({})", items.len()) };
         r.text(gl, batch, &lbl, 16.0 * d, y + all_h * 0.5 + 5.0 * d, 13.5 * d, st.width - 120.0 * d, Rgba::hex(HOLO), Weight::Bold);
-        r.text(gl, batch, "Tick manga to migrate many at once", 16.0 * d, y + all_h - 6.0 * d, 10.5 * d, st.width - 120.0 * d, Rgba::hex(DIM), Weight::Regular);
+        r.text(gl, batch, "Tick manga to migrate many at once", 16.0 * d, y + all_h - 6.0 * d, 12.0 * d, st.width - 120.0 * d, Rgba::hex(SUB), Weight::Regular);
     }
     for (i, item) in items.iter().enumerate() {
         let y = hb + all_h + i as f32 * row_h - st.scroll_y;
@@ -2441,7 +2441,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let rx = lx + half + 20.0 * d;
         let rw = st.width - rx - 12.0 * d;
         let (top, bottom, col) = match &it.state {
-            BulkState::Waiting => ("Waiting".to_string(), String::new(), DIM),
+            BulkState::Waiting => ("Waiting".to_string(), String::new(), SUB),
             BulkState::Searching => ("Searching...".to_string(), String::new(), SUB),
             BulkState::Found { new, source } => (new.title.clone(), source.clone(), WHITE),
             BulkState::NotFound => ("No match".to_string(), says(st, "Tap to search by hand"), 0xE57373),
@@ -2547,7 +2547,7 @@ fn draw_grouped_search(
                 } else if let Some(e) = &g.error {
                     (format!("Failed: {e}"), Rgba::hex(0xE57373))
                 } else {
-                    ("No results".to_string(), Rgba::hex(DIM))
+                    ("No results".to_string(), Rgba::hex(SUB))
                 };
                 let name_w = (st.width * 0.45).min(220.0 * d);
                 r.text(gl, batch, &g.name, 16.0 * d, y + 25.0 * d, 13.0 * d, name_w, Rgba::hex(SUB), Weight::Bold);
@@ -2742,7 +2742,7 @@ fn draw_manga_detail(
         if !ch.read {
             batch.rect(Rect::new(ch_x + 16.0 * d, cy + 20.0 * d, 6.0 * d, 6.0 * d), Rgba::hex(HOLO), 3.0 * d);
         }
-        let tc = if ch.read { Rgba::hex(DIM) } else { Rgba::hex(WHITE) };
+        let tc = if ch.read { Rgba::hex(SUB) } else { Rgba::hex(WHITE) };
         let nx = if ch.read { ch_x + 16.0 * d } else { ch_x + 28.0 * d };
         let selecting = st.selecting_chapters();
         let tl_circle = st.shows_translate_circle() && !selecting;
@@ -2791,7 +2791,7 @@ fn draw_manga_detail(
         }
         if !sub.is_empty() {
             let sub_col = if !ch.downloaded_path.is_empty() { Rgba::hex(GREEN) } else { Rgba::hex(SUB) };
-            r.text(gl, batch, &sub, nx, cy + 47.0 * d, 11.5 * d, text_max_w, sub_col, Weight::Regular);
+            r.text(gl, batch, &sub, nx, cy + 47.0 * d, 12.5 * d, text_max_w, sub_col, Weight::Regular);
         }
 
         let btn_cx = st.width - 30.0 * d;
@@ -3326,7 +3326,7 @@ fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         r.text(gl, batch, &line, 16.0 * d, y + 63.0 * d, 12.0 * d, w, Rgba::hex(tl_status_colour(&run.status)), Weight::Bold);
         let when = clock_hms(run.created_ms, st.tz_offset_ms);
         let ww = r.measure(&when[..5], 11.0 * d, 60.0 * d, Weight::Regular);
-        r.text(gl, batch, &when[..5], st.width - ww - 32.0 * d, y + 24.0 * d, 11.0 * d, 60.0 * d, Rgba::hex(DIM), Weight::Regular);
+        r.text(gl, batch, &when[..5], st.width - ww - 32.0 * d, y + 24.0 * d, 12.0 * d, 60.0 * d, Rgba::hex(SUB), Weight::Regular);
     }
 }
 
@@ -3358,7 +3358,7 @@ fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         let (stamp, text) = entry.split_once("  ").unwrap_or(("", entry));
         let sw = 62.0 * d;
         let col = if text.starts_with("Failed") || text.contains("refus") || text.starts_with("No reply") { RED } else { SUB };
-        r.text(gl, batch, stamp, 16.0 * d, y + 15.0 * d, 11.0 * d, sw, Rgba::hex(DIM), Weight::Regular);
+        r.text(gl, batch, stamp, 16.0 * d, y + 15.0 * d, 12.0 * d, sw, Rgba::hex(SUB), Weight::Regular);
         let n = draw_wrapped_text(gl, r, batch, text, 16.0 * d + sw, y + 15.0 * d, 12.0 * d, 17.0 * d, w - sw, 40, Rgba::hex(col), Weight::Regular);
         y += n.max(1) as f32 * 17.0 * d + 6.0 * d;
     }
@@ -3927,17 +3927,17 @@ fn draw_reader_screen(
             }
 
             let pg_lbl = &page_long;
-            let pw = r.measure(pg_lbl, 12.0 * d, w, Weight::Bold);
-            r.text(gl, batch, pg_lbl, (w - pw) * 0.5, bot_top + 56.0 * d, 12.0 * d, w, Rgba::hex(WHITE), Weight::Bold);
+            let pw = r.measure(pg_lbl, 13.0 * d, w, Weight::Bold);
+            r.text(gl, batch, pg_lbl, (w - pw) * 0.5, bot_top + 56.0 * d, 13.0 * d, w, Rgba::hex(WHITE), Weight::Bold);
         } else if !reader.pages.is_empty() && !reader.hint {
             // With the bars hidden, a small page count stays in the bottom corner.
             let lbl = &page_short;
-            let lw = r.measure(lbl, 11.0 * d, w, Weight::Bold);
-            let (bw, bh) = (lw + 14.0 * d, 20.0 * d);
+            let lw = r.measure(lbl, 12.5 * d, w, Weight::Bold);
+            let (bw, bh) = (lw + 16.0 * d, 24.0 * d);
             let bx = w - bw - 10.0 * d;
             let by = h - st.bot_ins - bh - 8.0 * d;
             batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x000000).with_alpha(0.55), 10.0 * d);
-            r.text(gl, batch, lbl, bx + 7.0 * d, by + 14.0 * d, 11.0 * d, bw, Rgba::hex(WHITE).with_alpha(0.85), Weight::Bold);
+            r.text(gl, batch, lbl, bx + 8.0 * d, by + 17.0 * d, 12.5 * d, bw, Rgba::hex(WHITE).with_alpha(0.85), Weight::Bold);
         }
         let zones = st.reader_hint_zones();
         if !zones.is_empty() {
