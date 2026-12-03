@@ -14,6 +14,7 @@ mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
 mod host;
+mod clipboard;
 mod input;
 mod memos;
 mod pickers;
@@ -41,7 +42,7 @@ pub static NvOptimusEnablement: u32 = 1;
 pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
 
 use host::{Host, Msg};
-use input::{Touch, Velocity, Wheel};
+use input::{TextKey, Touch, Velocity, Wheel};
 use manga_core::db::MangaDb;
 use manga_core::model::MangaItem;
 use manga_core::ui::{AppCmd, AppState, PendingPrivateAction};
@@ -411,7 +412,12 @@ struct App {
     shot: Option<PathBuf>,
     /// For answers from threads the window starts (file choosers).
     send: host::Sender,
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<clipboard::Clipboard>,
+    /// Ctrl, Shift, Alt and the logo key, as held now.
+    mods: winit::keyboard::ModifiersState,
+    /// The input method is switched on, and where its word list was last placed.
+    ime_on: bool,
+    ime_area: Option<(i32, i32)>,
     /// The video playing in the window, and the hold that keeps its relay up.
     #[cfg(any(target_os = "linux", windows))]
     video: Option<(holo_rtx_player::engine::Engine, Option<host::Hold>)>,
@@ -465,11 +471,27 @@ impl App {
                     g.window.set_fullscreen((!full).then_some(winit::window::Fullscreen::Borderless(None)));
                 }
             }
-            _ if self.settings.is_none() => {
+            _ if self.settings.is_some() => {
+                // The source settings panel scrolls with the keys too.
+                let (w, h, d) = (self.state.window_w(), self.state.height, self.state.density);
+                if let (Some(dy), Some(p)) = (input::reader_key_for(key).and_then(|k| input::scroll_for(k, h, d)), self.settings.as_mut()) {
+                    p.scroll_by(-dy, w, h, d);
+                    self.dirty = true;
+                }
+            }
+            _ => {
                 if let Some(k) = input::reader_key_for(key)
                     && (self.state.player_key(k, now_ms()) || self.state.reader_key(k, now_ms() as i64, &self.db))
                 {
                     self.dirty = true;
+                } else if let Some(dy) = input::reader_key_for(key).and_then(|k| input::scroll_for(k, self.state.height, self.state.density))
+                    && !matches!(self.state.screen, manga_core::ui::Screen::Player | manga_core::ui::Screen::Reader)
+                {
+                    // Elsewhere the keys scroll the list under the pointer, as the wheel does.
+                    let (x, y) = self.cursor;
+                    for t in self.wheel.scroll(x, y, 0.0, dy, now_ms()) {
+                        self.touch(t);
+                    }
                 } else if self.state.screen == manga_core::ui::Screen::Player
                     && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("f"))
                     && let Some(g) = self.gfx.as_ref()
@@ -480,7 +502,6 @@ impl App {
                     self.player_fullscreen = false;
                 }
             }
-            _ => {}
         }
     }
 
@@ -765,13 +786,23 @@ impl App {
     /// Puts text on the clipboard. The clipboard is kept open: on Linux the text is only
     /// there while the program that put it there is running.
     fn copy(&mut self, text: &str) {
-        if self.clipboard.is_none() {
-            self.clipboard = arboard::Clipboard::new().map_err(|e| log::warn!("no clipboard: {e}")).ok();
-        }
-        match self.clipboard.as_mut().map(|c| c.set_text(text.to_string())) {
-            Some(Ok(())) => self.state.toast("Copied"),
+        match self.clipboard().map(|c| c.set_text(text)) {
+            Some(true) => self.state.toast("Copied"),
             _ => self.state.toast("Couldn't copy"),
         }
+    }
+
+    /// The clipboard, opened once the window exists.
+    fn clipboard(&mut self) -> Option<&mut clipboard::Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = Some(clipboard::Clipboard::new(&self.gfx.as_ref()?.window));
+        }
+        self.clipboard.as_mut()
+    }
+
+    /// The clipboard's text, if it holds any.
+    fn clipboard_text(&mut self) -> Option<String> {
+        self.clipboard()?.text()
     }
 
     fn answer(&mut self, msg: Msg) {
@@ -990,17 +1021,32 @@ impl App {
                 Step::Type(t) => {
                     self.prompt_key(&Key::Character(t.as_str().into()), Some(&t));
                 }
-                Step::Key(k) => {
-                    let named = match k {
-                        ScriptKey::Enter => NamedKey::Enter,
-                        ScriptKey::Escape => NamedKey::Escape,
-                        ScriptKey::Backspace => NamedKey::Backspace,
-                        ScriptKey::Right => NamedKey::ArrowRight,
-                        ScriptKey::Left => NamedKey::ArrowLeft,
-                        ScriptKey::Space => NamedKey::Space,
-                        ScriptKey::F11 => NamedKey::F11,
+                Step::Key { ctrl, key } => {
+                    // The same path as a real key press, with Ctrl held for the press.
+                    let named = |n| Key::Named(n);
+                    let (k, text): (Key, Option<String>) = match key {
+                        ScriptKey::Enter => (named(NamedKey::Enter), None),
+                        ScriptKey::Escape => (named(NamedKey::Escape), None),
+                        ScriptKey::Backspace => (named(NamedKey::Backspace), None),
+                        ScriptKey::Delete => (named(NamedKey::Delete), None),
+                        ScriptKey::Right => (named(NamedKey::ArrowRight), None),
+                        ScriptKey::Left => (named(NamedKey::ArrowLeft), None),
+                        ScriptKey::Up => (named(NamedKey::ArrowUp), None),
+                        ScriptKey::Down => (named(NamedKey::ArrowDown), None),
+                        ScriptKey::PageUp => (named(NamedKey::PageUp), None),
+                        ScriptKey::PageDown => (named(NamedKey::PageDown), None),
+                        ScriptKey::Home => (named(NamedKey::Home), None),
+                        ScriptKey::End => (named(NamedKey::End), None),
+                        ScriptKey::Space => (named(NamedKey::Space), Some(" ".into())),
+                        ScriptKey::F11 => (named(NamedKey::F11), None),
+                        ScriptKey::Char(c) => (Key::Character(c.to_string().into()), Some(c.to_string())),
                     };
-                    self.key(&Key::Named(named), None);
+                    let held = self.mods;
+                    if ctrl {
+                        self.mods = winit::keyboard::ModifiersState::CONTROL;
+                    }
+                    self.key(&k, text.as_deref());
+                    self.mods = held;
                 }
                 Step::Shot(file) => {
                     self.shot = Some(file.into());
@@ -1013,6 +1059,7 @@ impl App {
 
     /// Keys while a text box is open; false when the box doesn't want them.
     fn prompt_key(&mut self, key: &Key, text: Option<&str>) -> bool {
+        let ctrl = self.ctrl();
         let Some(p) = self.prompt.as_mut().filter(|p| p.focused) else { return false };
         match key {
             Key::Named(NamedKey::Enter) => {
@@ -1048,24 +1095,77 @@ impl App {
                     self.prompt = None;
                 }
             }
-            Key::Named(NamedKey::Backspace) => {
-                p.text.pop();
-                if p.inline.is_some() {
-                    let t = p.text.clone();
-                    self.state.on_inline_search_changed(t);
+            _ => match input::text_key(key, text, ctrl) {
+                TextKey::Backspace => {
+                    p.backspace();
+                    self.prompt_changed();
                 }
-            }
-            _ => {
-                let Some(t) = text.filter(|t| !t.chars().any(char::is_control)) else { return true };
-                p.text.push_str(t);
-                if p.inline.is_some() {
-                    let t = p.text.clone();
-                    self.state.on_inline_search_changed(t);
+                TextKey::Edit(e) => {
+                    let before = p.text.len();
+                    p.edit(e);
+                    if p.text.len() != before {
+                        self.prompt_changed();
+                    }
                 }
-            }
+                TextKey::Type(t) => {
+                    p.insert(&t);
+                    self.prompt_changed();
+                }
+                TextKey::Paste => {
+                    let Some(t) = self.clipboard_text().map(|t| input::pasted(&t)).filter(|t| !t.is_empty()) else { return true };
+                    if let Some(p) = self.prompt.as_mut() {
+                        p.insert(&t);
+                    }
+                    self.prompt_changed();
+                }
+                TextKey::Copy => {
+                    if let Some(t) = p.copyable().map(String::from) {
+                        self.copy(&t);
+                    }
+                }
+                TextKey::Cut => {
+                    if p.copyable().is_some() {
+                        let t = p.take_all();
+                        self.copy(&t);
+                        self.prompt_changed();
+                    }
+                }
+                TextKey::SelectAll => p.select_all(),
+                TextKey::Nothing => {}
+            },
         }
         self.dirty = true;
         true
+    }
+
+    /// The search bar searches again whenever its text changes.
+    fn prompt_changed(&mut self) {
+        if let Some(p) = self.prompt.as_ref().filter(|p| p.inline.is_some()) {
+            let t = p.text.clone();
+            self.state.on_inline_search_changed(t);
+        }
+    }
+
+    /// The system's input method is on while a text box has the keyboard, with its word
+    /// list under the text line; off otherwise, so it doesn't take the reader's keys.
+    fn sync_ime(&mut self) {
+        let Some(g) = self.gfx.as_ref() else { return };
+        let field = self.prompt.as_ref().filter(|p| p.focused).map(|p| p.field_rect(&self.state));
+        if field.is_some() != self.ime_on {
+            self.ime_on = field.is_some();
+            g.window.set_ime_allowed(self.ime_on);
+        }
+        if let Some(f) = field
+            && self.ime_area != Some((f.x as i32, f.y as i32))
+        {
+            self.ime_area = Some((f.x as i32, f.y as i32));
+            g.window.set_ime_cursor_area(winit::dpi::PhysicalPosition::new(f.x, f.y), winit::dpi::PhysicalSize::new(f.w, f.h));
+        }
+    }
+
+    /// Ctrl is held (Cmd on a Mac).
+    fn ctrl(&self) -> bool {
+        if cfg!(target_os = "macos") { self.mods.super_key() } else { self.mods.control_key() }
     }
 }
 
@@ -1077,6 +1177,9 @@ impl ApplicationHandler<Msg> for App {
         match Gfx::new(el) {
             Ok(g) => {
                 self.gfx = Some(g);
+                // Opened with the window: on Wayland it starts up in the background and
+                // must be ready (and know the window has the keyboard) before the first copy.
+                self.clipboard();
                 // The video engine sets OpenGL up on a window of its own, never shown.
                 #[cfg(windows)]
                 {
@@ -1169,6 +1272,24 @@ impl ApplicationHandler<Msg> for App {
                     self.touch(t);
                 }
             }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            // Japanese, Chinese, Korean and other input methods: the word being composed,
+            // then the finished text.
+            WindowEvent::Ime(ime) => {
+                if let Some(p) = self.prompt.as_mut().filter(|p| p.focused) {
+                    match ime {
+                        winit::event::Ime::Preedit(word, _) => p.preedit = word,
+                        winit::event::Ime::Commit(text) => {
+                            p.preedit.clear();
+                            p.insert(&text);
+                            self.prompt_changed();
+                        }
+                        winit::event::Ime::Disabled => p.preedit.clear(),
+                        winit::event::Ime::Enabled => {}
+                    }
+                    self.dirty = true;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(&event.logical_key, event.text.as_deref());
             }
@@ -1184,6 +1305,8 @@ impl ApplicationHandler<Msg> for App {
         if !self.sharpen.stop(std::time::Duration::from_secs(5)) {
             eprintln!("Holo Manga: the sharpener was still busy when the app closed");
         }
+        // The clipboard uses the window's connection, which closes after this.
+        self.clipboard = None;
         self.gfx = None;
     }
 
@@ -1192,6 +1315,7 @@ impl ApplicationHandler<Msg> for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        self.sync_ime();
         let now = now_ms();
         self.state.clock_ms = now;
         self.state.tz_offset_ms = local_utc_offset_ms();
@@ -1414,6 +1538,9 @@ fn main() {
         shot: None,
         send: window_send,
         clipboard: None,
+        mods: winit::keyboard::ModifiersState::empty(),
+        ime_on: false,
+        ime_area: None,
         #[cfg(any(target_os = "linux", windows))]
         video: None,
         video_subs: 0,

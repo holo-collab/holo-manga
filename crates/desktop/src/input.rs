@@ -99,6 +99,85 @@ impl Velocity {
     }
 }
 
+/// What a key press does in a text box.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TextKey {
+    Type(String),
+    Paste,
+    Copy,
+    Cut,
+    SelectAll,
+    Backspace,
+    /// A caret move or deletion.
+    Edit(crate::prompt::Edit),
+    Nothing,
+}
+
+/// A key press in a text box: with Ctrl (Cmd on a Mac) a letter is a shortcut and never
+/// typed; otherwise the text the key makes is typed.
+pub fn text_key(key: &winit::keyboard::Key, text: Option<&str>, ctrl: bool) -> TextKey {
+    use winit::keyboard::{Key, NamedKey as N};
+    use crate::prompt::Edit as E;
+    let edit = |plain, with_ctrl| TextKey::Edit(if ctrl { with_ctrl } else { plain });
+    match key {
+        Key::Named(N::Paste) => return TextKey::Paste,
+        Key::Named(N::Copy) => return TextKey::Copy,
+        Key::Named(N::Cut) => return TextKey::Cut,
+        Key::Named(N::ArrowLeft) => return edit(E::Left, E::WordLeft),
+        Key::Named(N::ArrowRight) => return edit(E::Right, E::WordRight),
+        Key::Named(N::Home) => return TextKey::Edit(E::Home),
+        Key::Named(N::End) => return TextKey::Edit(E::End),
+        Key::Named(N::Delete) => return edit(E::Delete, E::WordDelete),
+        Key::Named(N::Backspace) if ctrl => return TextKey::Edit(E::WordBackspace),
+        Key::Named(N::Backspace) => return TextKey::Backspace,
+        _ => {}
+    }
+    if ctrl {
+        return match key {
+            Key::Character(c) => match c.to_lowercase().as_str() {
+                "v" => TextKey::Paste,
+                "c" => TextKey::Copy,
+                "x" => TextKey::Cut,
+                "a" => TextKey::SelectAll,
+                _ => TextKey::Nothing,
+            },
+            _ => TextKey::Nothing,
+        };
+    }
+    match text.filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
+        Some(t) => TextKey::Type(t.to_string()),
+        None => TextKey::Nothing,
+    }
+}
+
+/// Clipboard text for a one-line box: line breaks and tabs become spaces, other control
+/// characters go, and the ends are trimmed.
+pub fn pasted(text: &str) -> String {
+    let one_line: String = text.replace("\r\n", " ").chars().filter_map(|c| match c {
+        '\n' | '\r' | '\t' => Some(' '),
+        c if c.is_control() => None,
+        c => Some(c),
+    }).collect();
+    one_line.trim().to_string()
+}
+
+/// How far a key scrolls a list, in the wheel's terms (negative goes down the page): an
+/// arrow is one wheel notch, Page Down and Space most of a screen, End and Home all the way.
+pub fn scroll_for(key: manga_core::ui::ReaderKey, page_h: f32, density: f32) -> Option<f32> {
+    use manga_core::ui::ReaderKey as R;
+    let notch = 60.0 * density;
+    let page = (page_h * 0.85).round();
+    Some(match key {
+        R::Down => -notch,
+        R::Up => notch,
+        R::PageDown | R::Space => -page,
+        R::PageUp => page,
+        R::End => -page_h * 50.0,
+        R::Home => page_h * 50.0,
+        _ => return None,
+    })
+}
+
 /// The reader's key for a key press, if it has one.
 pub fn reader_key_for(key: &winit::keyboard::Key) -> Option<manga_core::ui::ReaderKey> {
     use manga_core::ui::ReaderKey as R;
@@ -123,6 +202,58 @@ mod tests {
     use super::*;
     use manga_core::ui::ReaderKey;
     use winit::keyboard::{Key, NamedKey};
+
+    #[test]
+    fn ctrl_with_a_letter_is_a_shortcut_never_typing() {
+        let c = |s: &str| Key::Character(s.into());
+        assert_eq!(text_key(&c("v"), Some("v"), true), TextKey::Paste);
+        assert_eq!(text_key(&c("V"), Some("\u{16}"), true), TextKey::Paste, "X11 sends a control character");
+        assert_eq!(text_key(&c("c"), None, true), TextKey::Copy);
+        assert_eq!(text_key(&c("x"), Some("x"), true), TextKey::Cut);
+        assert_eq!(text_key(&c("a"), Some("a"), true), TextKey::SelectAll);
+        assert_eq!(text_key(&c("k"), Some("k"), true), TextKey::Nothing, "other shortcuts type nothing");
+        assert_eq!(text_key(&c("v"), Some("v"), false), TextKey::Type("v".into()));
+        assert_eq!(text_key(&c("V"), Some("V"), false), TextKey::Type("V".into()));
+        assert_eq!(text_key(&Key::Named(NamedKey::Insert), None, false), TextKey::Nothing);
+        assert_eq!(text_key(&Key::Named(NamedKey::Paste), None, false), TextKey::Paste, "a keyboard's own paste key");
+    }
+
+    #[test]
+    fn arrows_home_end_delete_and_backspace_edit_the_text() {
+        use crate::prompt::Edit;
+        let n = |k| Key::Named(k);
+        assert_eq!(text_key(&n(NamedKey::ArrowLeft), None, false), TextKey::Edit(Edit::Left));
+        assert_eq!(text_key(&n(NamedKey::ArrowLeft), None, true), TextKey::Edit(Edit::WordLeft));
+        assert_eq!(text_key(&n(NamedKey::ArrowRight), None, false), TextKey::Edit(Edit::Right));
+        assert_eq!(text_key(&n(NamedKey::ArrowRight), None, true), TextKey::Edit(Edit::WordRight));
+        assert_eq!(text_key(&n(NamedKey::Home), None, false), TextKey::Edit(Edit::Home));
+        assert_eq!(text_key(&n(NamedKey::End), None, false), TextKey::Edit(Edit::End));
+        assert_eq!(text_key(&n(NamedKey::Delete), Some("\u{7f}"), false), TextKey::Edit(Edit::Delete));
+        assert_eq!(text_key(&n(NamedKey::Delete), None, true), TextKey::Edit(Edit::WordDelete));
+        assert_eq!(text_key(&n(NamedKey::Backspace), Some("\u{8}"), false), TextKey::Backspace);
+        assert_eq!(text_key(&n(NamedKey::Backspace), None, true), TextKey::Edit(Edit::WordBackspace));
+        assert_eq!(text_key(&n(NamedKey::Space), Some(" "), false), TextKey::Type(" ".into()), "space types a space");
+    }
+
+    #[test]
+    fn pasted_text_fits_on_one_line() {
+        assert_eq!(pasted("  https://example.org/index.min.json\n"), "https://example.org/index.min.json");
+        assert_eq!(pasted("one\r\ntwo\tthree"), "one two three");
+        assert_eq!(pasted("a\u{0}b"), "ab");
+    }
+
+    #[test]
+    fn keys_scroll_lists_like_the_wheel_does() {
+        let (page, d) = (800.0, 1.5);
+        assert_eq!(scroll_for(ReaderKey::Down, page, d), Some(-90.0), "an arrow is one wheel notch");
+        assert_eq!(scroll_for(ReaderKey::Up, page, d), Some(90.0));
+        assert_eq!(scroll_for(ReaderKey::PageDown, page, d), Some(-680.0), "a page keeps a little of the last one in view");
+        assert_eq!(scroll_for(ReaderKey::Space, page, d), Some(-680.0));
+        assert_eq!(scroll_for(ReaderKey::PageUp, page, d), Some(680.0));
+        assert!(scroll_for(ReaderKey::End, page, d).unwrap() < -page * 20.0, "End goes to the bottom");
+        assert!(scroll_for(ReaderKey::Home, page, d).unwrap() > page * 20.0, "Home goes to the top");
+        assert_eq!(scroll_for(ReaderKey::Left, page, d), None);
+    }
 
     #[test]
     fn reading_keys_are_the_arrows_page_keys_space_home_and_end() {

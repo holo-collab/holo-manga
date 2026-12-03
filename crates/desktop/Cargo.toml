@@ -33,5 +33,10 @@ rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The clipboard through the window's own Wayland connection, as normal apps use it (GNOME
+# has no clipboard-manager protocol for arboard).
+[target.'cfg(target_os = "linux")'.dependencies]
+smithay-clipboard = "0.7.3"
+
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 holo-rtx-player = { path = "../rtx-player" }

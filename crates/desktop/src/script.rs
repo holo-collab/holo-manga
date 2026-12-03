@@ -19,10 +19,19 @@ pub enum ScriptKey {
     Enter,
     Escape,
     Backspace,
+    Delete,
     Right,
     Left,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
     Space,
     F11,
+    /// A letter, number or sign key.
+    Char(char),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -33,7 +42,8 @@ pub enum Step {
     Scroll(f32),
     Drag(f32, f32, f32, f32),
     Type(String),
-    Key(ScriptKey),
+    /// A key, with Ctrl held or not.
+    Key { ctrl: bool, key: ScriptKey },
     Shot(String),
     Quit,
 }
@@ -58,16 +68,31 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "scroll" => numbers(rest, 1, "scroll needs a number of turns").map(|v| Step::Scroll(v[0])),
             "drag" => numbers(rest, 4, "drag needs x, y and how far").map(|v| Step::Drag(v[0], v[1], v[2], v[3])),
             "type" => Ok(Step::Type(rest.to_string())),
-            "key" => match rest {
-                "enter" => Ok(Step::Key(ScriptKey::Enter)),
-                "esc" => Ok(Step::Key(ScriptKey::Escape)),
-                "backspace" => Ok(Step::Key(ScriptKey::Backspace)),
-                "right" => Ok(Step::Key(ScriptKey::Right)),
-                "left" => Ok(Step::Key(ScriptKey::Left)),
-                "space" => Ok(Step::Key(ScriptKey::Space)),
-                "f11" => Ok(Step::Key(ScriptKey::F11)),
-                _ => Err("key is enter, esc or backspace".to_string()),
-            },
+            "key" => {
+                let (ctrl, name) = match rest.strip_prefix("ctrl+") {
+                    Some(n) => (true, n),
+                    None => (false, rest),
+                };
+                let key = match name {
+                    "enter" => Some(ScriptKey::Enter),
+                    "esc" => Some(ScriptKey::Escape),
+                    "backspace" => Some(ScriptKey::Backspace),
+                    "delete" => Some(ScriptKey::Delete),
+                    "right" => Some(ScriptKey::Right),
+                    "left" => Some(ScriptKey::Left),
+                    "up" => Some(ScriptKey::Up),
+                    "down" => Some(ScriptKey::Down),
+                    "pageup" => Some(ScriptKey::PageUp),
+                    "pagedown" => Some(ScriptKey::PageDown),
+                    "home" => Some(ScriptKey::Home),
+                    "end" => Some(ScriptKey::End),
+                    "space" => Some(ScriptKey::Space),
+                    "f11" => Some(ScriptKey::F11),
+                    n if n.chars().count() == 1 => n.chars().next().map(ScriptKey::Char),
+                    _ => None,
+                };
+                key.map(|key| Step::Key { ctrl, key }).ok_or_else(|| format!("unknown key {name:?}"))
+            }
             "shot" if !rest.is_empty() => Ok(Step::Shot(rest.to_string())),
             "shot" => Err("shot needs a file name".to_string()),
             "quit" => Ok(Step::Quit),
@@ -85,7 +110,7 @@ mod tests {
     #[test]
     fn steps_are_read_one_a_line_skipping_notes_and_blanks() {
         let keys = parse("key right\nkey left\nkey space\nkey f11\n").unwrap();
-        assert_eq!(keys, vec![Step::Key(ScriptKey::Right), Step::Key(ScriptKey::Left), Step::Key(ScriptKey::Space), Step::Key(ScriptKey::F11)]);
+        assert_eq!(keys, vec![Step::Key { ctrl: false, key: ScriptKey::Right }, Step::Key { ctrl: false, key: ScriptKey::Left }, Step::Key { ctrl: false, key: ScriptKey::Space }, Step::Key { ctrl: false, key: ScriptKey::F11 }]);
         let s = parse("wait 300\n\n# a note\nclick 10 20.5\nmove 5 6\nscroll -3\ndrag 1 2 3 -4\ntype One Piece\nkey esc\nshot a b.png\nquit\n").unwrap();
         assert_eq!(
             s,
@@ -96,7 +121,7 @@ mod tests {
                 Step::Scroll(-3.0),
                 Step::Drag(1.0, 2.0, 3.0, -4.0),
                 Step::Type("One Piece".into()),
-                Step::Key(ScriptKey::Escape),
+                Step::Key { ctrl: false, key: ScriptKey::Escape },
                 Step::Shot("a b.png".into()),
                 Step::Quit,
             ]
@@ -104,9 +129,31 @@ mod tests {
     }
 
     #[test]
+    fn keys_can_be_held_with_ctrl_and_include_the_editing_and_page_keys() {
+        let k = |ctrl, key| Step::Key { ctrl, key };
+        assert_eq!(
+            parse("key ctrl+v\nkey ctrl+left\nkey ctrl+backspace\nkey pagedown\nkey pageup\nkey home\nkey end\nkey delete\nkey up\nkey down\nkey a\n").unwrap(),
+            vec![
+                k(true, ScriptKey::Char('v')),
+                k(true, ScriptKey::Left),
+                k(true, ScriptKey::Backspace),
+                k(false, ScriptKey::PageDown),
+                k(false, ScriptKey::PageUp),
+                k(false, ScriptKey::Home),
+                k(false, ScriptKey::End),
+                k(false, ScriptKey::Delete),
+                k(false, ScriptKey::Up),
+                k(false, ScriptKey::Down),
+                k(false, ScriptKey::Char('a')),
+            ]
+        );
+        assert_eq!(parse("key ctrl+").unwrap_err(), "line 1: unknown key \"\"");
+    }
+
+    #[test]
     fn a_wrong_line_says_which_and_why() {
         assert_eq!(parse("wait 1\nclick 10").unwrap_err(), "line 2: click needs x and y");
         assert_eq!(parse("jump").unwrap_err(), "line 1: unknown step \"jump\"");
-        assert_eq!(parse("key f5").unwrap_err(), "line 1: key is enter, esc or backspace");
+        assert_eq!(parse("key f5").unwrap_err(), "line 1: unknown key \"f5\"");
     }
 }

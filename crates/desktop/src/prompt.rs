@@ -23,6 +23,26 @@ pub struct Prompt {
     /// A password question asked in steps: the step titles, and the answers so far.
     steps: Vec<&'static str>,
     answers: Vec<String>,
+    /// Ctrl+A: the next paste, letter or Backspace replaces the whole text.
+    pub all_selected: bool,
+    /// The caret, as letters from the end, so it stays after text set from outside.
+    from_end: usize,
+    /// A word the system's input method is still composing (Japanese, Chinese, Korean).
+    pub preedit: String,
+}
+
+/// A caret move or a deletion, from the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edit {
+    Left,
+    Right,
+    WordLeft,
+    WordRight,
+    Home,
+    End,
+    Delete,
+    WordBackspace,
+    WordDelete,
 }
 
 /// What a dialog gave when Enter was pressed on its last step.
@@ -38,8 +58,120 @@ const TEXT: u32 = 0xF5F5F5;
 const MUTED: u32 = 0x9A9A9A;
 
 impl Prompt {
+    /// The text around the caret, with the word being composed between: (before, word, after).
+    pub fn shown(&self) -> (String, String, String) {
+        let at = self.byte_at(self.caret());
+        (self.text[..at].to_string(), self.preedit.clone(), self.text[at..].to_string())
+    }
+
+    /// Where the caret is, in letters from the start.
+    pub fn caret(&self) -> usize {
+        self.text.chars().count().saturating_sub(self.from_end)
+    }
+
+    fn byte_at(&self, letter: usize) -> usize {
+        self.text.char_indices().nth(letter).map_or(self.text.len(), |(i, _)| i)
+    }
+
+    fn set_caret(&mut self, at: usize) {
+        let n = self.text.chars().count();
+        self.from_end = n - at.min(n);
+    }
+
+    /// Removes the letters from `a` to `b` and leaves the caret there.
+    fn remove(&mut self, a: usize, b: usize) {
+        let (ba, bb) = (self.byte_at(a), self.byte_at(b));
+        self.text.replace_range(ba..bb, "");
+        self.set_caret(a);
+    }
+
+    /// Where a word starts going left from `at`, or ends going right.
+    fn word_left(&self, at: usize) -> usize {
+        let c: Vec<char> = self.text.chars().collect();
+        let mut i = at;
+        while i > 0 && c[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        while i > 0 && !c[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        i
+    }
+
+    fn word_right(&self, at: usize) -> usize {
+        let c: Vec<char> = self.text.chars().collect();
+        let mut i = at;
+        while i < c.len() && c[i].is_whitespace() {
+            i += 1;
+        }
+        while i < c.len() && !c[i].is_whitespace() {
+            i += 1;
+        }
+        i
+    }
+
+    /// Typed or pasted text at the caret, replacing everything when all of it is selected.
+    pub fn insert(&mut self, s: &str) {
+        if std::mem::take(&mut self.all_selected) {
+            self.text.clear();
+            self.from_end = 0;
+        }
+        let at = self.byte_at(self.caret());
+        self.text.insert_str(at, s);
+    }
+
+    /// Backspace: the letter before the caret, or everything when all of it is selected.
+    pub fn backspace(&mut self) {
+        if std::mem::take(&mut self.all_selected) {
+            self.text.clear();
+            self.from_end = 0;
+        } else if let Some(at) = self.caret().checked_sub(1) {
+            self.remove(at, at + 1);
+        }
+    }
+
+    /// Moves the caret or deletes, as the key says. Any of these ends a select-all, and
+    /// a deletion with everything selected empties the box.
+    pub fn edit(&mut self, e: Edit) {
+        let all = std::mem::take(&mut self.all_selected);
+        let (at, n) = (self.caret(), self.text.chars().count());
+        if all && matches!(e, Edit::Delete | Edit::WordBackspace | Edit::WordDelete) {
+            self.text.clear();
+            self.from_end = 0;
+            return;
+        }
+        match e {
+            Edit::Left => self.set_caret(at.saturating_sub(1)),
+            Edit::Right => self.set_caret(at + 1),
+            Edit::WordLeft => self.set_caret(self.word_left(at)),
+            Edit::WordRight => self.set_caret(self.word_right(at)),
+            Edit::Home => self.set_caret(0),
+            Edit::End => self.set_caret(n),
+            Edit::Delete if at < n => self.remove(at, at + 1),
+            Edit::WordBackspace => self.remove(self.word_left(at), at),
+            Edit::WordDelete => self.remove(at, self.word_right(at)),
+            Edit::Delete => {}
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.all_selected = !self.text.is_empty();
+    }
+
+    /// The text to copy; never a password.
+    pub fn copyable(&self) -> Option<&str> {
+        (!self.secret && !self.text.is_empty()).then_some(self.text.as_str())
+    }
+
+    /// Cut: the whole text, leaving the box empty.
+    pub fn take_all(&mut self) -> String {
+        self.all_selected = false;
+        self.from_end = 0;
+        std::mem::take(&mut self.text)
+    }
+
     pub fn dialog(kind: i32, title: String, hint: String, initial: String) -> Prompt {
-        Prompt { kind, title, hint, text: initial, focused: true, inline: None, secret: false, error: String::new(), steps: Vec::new(), answers: Vec::new() }
+        Prompt { kind, title, hint, text: initial, focused: true, inline: None, secret: false, error: String::new(), steps: Vec::new(), answers: Vec::new(), all_selected: false, from_end: 0, preedit: String::new() }
     }
 
     pub fn inline(initial: String, hint: String, focused: bool, edges: (i32, i32, i32, i32)) -> Prompt {
@@ -59,6 +191,7 @@ impl Prompt {
     /// Enter: the answer if this was the last step, or None while there are more steps.
     pub fn submit(&mut self) -> Option<Answer> {
         let text = std::mem::take(&mut self.text);
+        (self.from_end, self.all_selected) = (0, false);
         if self.steps.is_empty() {
             return Some(Answer::Text { kind: self.kind, text });
         }
@@ -95,19 +228,51 @@ impl Prompt {
     /// The text (or the hint) with a caret, centred on its line.
     fn field(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rect: Rect, em: f32, d: f32) {
         let baseline = rect.y + rect.h / 2.0 + r.ascent(em) * 0.4;
-        let w = if self.text.is_empty() {
+        let (before, pre, after) = self.shown();
+        let (before, after) = if self.secret {
+            ("•".repeat(before.chars().count()), "•".repeat(after.chars().count()))
+        } else {
+            (before, after)
+        };
+        let whole = format!("{before}{pre}{after}");
+        let w = if whole.is_empty() {
             r.text(gl, batch, &self.hint, rect.x, baseline, em, rect.w, Rgba::hex(MUTED), Weight::Regular);
             0.0
-        } else if self.secret {
-            let dots = "•".repeat(self.text.chars().count());
-            r.text(gl, batch, &dots, rect.x, baseline, em, rect.w, Rgba::hex(TEXT), Weight::Regular)
         } else {
-            r.text(gl, batch, &self.text, rect.x, baseline, em, rect.w, Rgba::hex(TEXT), Weight::Regular)
+            r.text(gl, batch, &whole, rect.x, baseline, em, rect.w, Rgba::hex(TEXT), Weight::Regular)
         };
+        if self.focused && self.all_selected && w > 0.0 {
+            let h = em * 1.4;
+            batch.rect(Rect::new(rect.x - 2.0 * d, rect.y + (rect.h - h) / 2.0, w + 4.0 * d, h), Rgba::hex(ACCENT).with_alpha(0.35), 0.0);
+        }
         if self.focused {
             let h = em * 1.3;
-            batch.rect(Rect::new(rect.x + w + 1.0 * d, rect.y + (rect.h - h) / 2.0, 2.0 * d, h), Rgba::hex(ACCENT), 0.0);
+            let x0 = if before.is_empty() { 0.0 } else { r.measure(&before, em, rect.w, Weight::Regular) };
+            let x1 = if pre.is_empty() { x0 } else { r.measure(&format!("{before}{pre}"), em, rect.w, Weight::Regular) };
+            // A word still being composed is underlined; the caret follows it.
+            if x1 > x0 {
+                batch.rect(Rect::new(rect.x + x0, baseline + 3.0 * d, x1 - x0, 1.5 * d), Rgba::hex(TEXT), 0.0);
+            }
+            batch.rect(Rect::new(rect.x + x1 + 1.0 * d, rect.y + (rect.h - h) / 2.0, 2.0 * d, h), Rgba::hex(ACCENT), 0.0);
         }
+    }
+
+    fn dialog_box(st: &AppState) -> Rect {
+        let d = st.density;
+        let w = (480.0 * d).min(st.window_w() - 32.0 * d);
+        let h = 168.0 * d;
+        Rect::new((st.window_w() - w) / 2.0, (st.height - h) / 2.0, w, h)
+    }
+
+    /// Where the text line is drawn: the search bar, or the line inside the dialog. The
+    /// input method puts its word list just below it.
+    pub fn field_rect(&self, st: &AppState) -> Rect {
+        if let Some(r) = self.inline_rect(st.window_w(), st.side_frame()) {
+            return r;
+        }
+        let (b, d) = (Self::dialog_box(st), st.density);
+        let pad = 24.0 * d;
+        Rect::new(b.x + pad, b.y + 64.0 * d, b.w - 2.0 * pad, 40.0 * d)
     }
 
     /// Draws over the app's frame.
@@ -118,14 +283,13 @@ impl Prompt {
             Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d),
             None => {
                 batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
-                let w = (480.0 * d).min(st.window_w() - 32.0 * d);
-                let h = 168.0 * d;
-                let b = Rect::new((st.window_w() - w) / 2.0, (st.height - h) / 2.0, w, h);
+                let b = Self::dialog_box(st);
+                let (w, h) = (b.w, b.h);
                 batch.rect(b, Rgba::hex(0x141414), 0.0);
                 batch.outline(b, Rgba::hex(0x262626), 0.0, 1.0 * d);
                 let pad = 24.0 * d;
                 r.text(gl, batch, &self.title, b.x + pad, b.y + pad + r.ascent(18.0 * d), 18.0 * d, w - 2.0 * pad, Rgba::hex(TEXT), Weight::Regular);
-                let field = Rect::new(b.x + pad, b.y + 64.0 * d, w - 2.0 * pad, 40.0 * d);
+                let field = self.field_rect(st);
                 self.field(gl, r, batch, field, 16.0 * d, d);
                 batch.rect(Rect::new(field.x, field.y + field.h, field.w, 2.0 * d), Rgba::hex(ACCENT), 0.0);
                 if !self.error.is_empty() {
@@ -146,6 +310,89 @@ mod tests {
     fn type_in(p: &mut Prompt, text: &str) -> Option<Answer> {
         p.text = text.into();
         p.submit()
+    }
+
+    #[test]
+    fn select_all_then_paste_or_backspace_replaces_everything() {
+        let mut p = Prompt::dialog(1, "Add repo".into(), String::new(), "old address".into());
+        p.insert("!");
+        assert_eq!(p.text, "old address!");
+        p.select_all();
+        p.insert("https://new");
+        assert_eq!(p.text, "https://new", "the pasted text replaces what was selected");
+        p.insert("/x");
+        assert_eq!(p.text, "https://new/x", "after that, typing adds again");
+        p.select_all();
+        p.backspace();
+        assert_eq!(p.text, "");
+        p.insert("ab");
+        p.backspace();
+        assert_eq!(p.text, "a");
+        p.select_all();
+        assert_eq!(p.take_all(), "a", "cut empties the box");
+        assert_eq!(p.text, "");
+    }
+
+    #[test]
+    fn the_caret_moves_and_edits_happen_where_it_is() {
+        let mut p = Prompt::dialog(1, String::new(), String::new(), "one three".into());
+        assert_eq!(p.caret(), 9, "a box opens with the caret after its text");
+        p.edit(Edit::WordLeft);
+        assert_eq!(p.caret(), 4);
+        p.insert("two ");
+        assert_eq!(p.text, "one two three");
+        p.edit(Edit::Home);
+        p.edit(Edit::Delete);
+        assert_eq!(p.text, "ne two three");
+        p.edit(Edit::Right);
+        p.edit(Edit::Right);
+        p.backspace();
+        assert_eq!(p.text, "n two three");
+        p.edit(Edit::End);
+        p.edit(Edit::WordBackspace);
+        assert_eq!(p.text, "n two ");
+        p.edit(Edit::Left);
+        p.edit(Edit::WordDelete);
+        assert_eq!(p.text, "n two", "the space after the caret goes");
+        p.edit(Edit::Right);
+        p.edit(Edit::Right);
+        assert_eq!(p.caret(), 5, "the caret stops at the end");
+        p.edit(Edit::Home);
+        p.edit(Edit::Left);
+        assert_eq!(p.caret(), 0, "and at the start");
+    }
+
+    #[test]
+    fn the_caret_counts_letters_not_bytes() {
+        let mut p = Prompt::dialog(1, String::new(), String::new(), "ワンピース".into());
+        p.edit(Edit::Left);
+        p.insert("・");
+        assert_eq!(p.text, "ワンピー・ス");
+        p.backspace();
+        p.backspace();
+        assert_eq!(p.text, "ワンピス");
+        assert_eq!(p.shown().0, "ワンピ");
+    }
+
+    #[test]
+    fn a_word_being_composed_shows_at_the_caret_until_it_is_finished() {
+        let mut p = Prompt::dialog(1, String::new(), String::new(), "ワン".into());
+        p.edit(Edit::Home);
+        p.preedit = "ぴーす".into();
+        assert_eq!(p.shown(), ("".to_string(), "ぴーす".to_string(), "ワン".to_string()));
+        assert_eq!(p.text, "ワン", "nothing is typed until the word is finished");
+        p.preedit.clear();
+        p.insert("ピース");
+        assert_eq!(p.text, "ピースワン");
+    }
+
+    #[test]
+    fn a_password_is_never_copied() {
+        let mut p = Prompt::password(1, "");
+        p.insert("secret");
+        assert_eq!(p.copyable(), None);
+        let p = Prompt::dialog(1, String::new(), String::new(), "a b".into());
+        assert_eq!(p.copyable(), Some("a b"));
     }
 
     #[test]
