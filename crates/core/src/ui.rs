@@ -3267,6 +3267,15 @@ impl AppState {
     }
 
     /// Leaves the player, saving where it stopped, and stops playback.
+    /// The window is closing: the page being read and the spot in the episode are kept.
+    pub fn on_closing(&mut self, db: &MangaDb) {
+        self.player_progress(db, true);
+        if self.screen == Screen::Reader && self.reader.as_ref().is_some_and(|r| !r.pages.is_empty()) {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            self.save_reader_progress(now, db);
+        }
+    }
+
     pub fn close_player(&mut self, db: &MangaDb) {
         self.player_progress(db, true);
         if let Some(p) = self.player.take() {

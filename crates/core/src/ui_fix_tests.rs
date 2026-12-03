@@ -1193,3 +1193,15 @@ fn leaving_a_strip_saves_the_page_it_was_scrolled_to() {
     assert_eq!(saved.last_page_read, 1, "the place is kept");
     assert_eq!(db.list_history(10, 0).unwrap().len(), 1, "and it shows in History");
 }
+
+#[test]
+fn closing_the_app_keeps_the_page_being_read() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_with_pages(&db);
+    let r = st.reader.as_mut().unwrap();
+    r.mode = ReaderMode::Webtoon;
+    r.current_page = 2;
+    let manga = r.manga.id;
+    st.on_closing(&db);
+    assert_eq!(db.list_chapters(manga).unwrap()[0].last_page_read, 2);
+}

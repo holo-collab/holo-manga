@@ -509,12 +509,27 @@ fn plain_get(url: &str) -> Result<Vec<u8>, String> {
     resp.body_mut().with_config().limit(32 << 20).read_to_vec().map_err(|e| e.to_string())
 }
 
+/// Chapters still downloading when the app last closed (`downloads/s*/m*/c*.part`).
+fn remove_half_downloads(downloads: &Path) {
+    let dirs = |p: &Path| std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect::<Vec<_>>();
+    for source in dirs(downloads) {
+        for manga in dirs(&source) {
+            for ch in dirs(&manga) {
+                if ch.extension().is_some_and(|e| e == "part") {
+                    let _ = std::fs::remove_dir_all(&ch);
+                }
+            }
+        }
+    }
+}
+
 impl Host {
     /// Ready to take requests. The extension helper starts when one first needs it and
     /// stops after [IDLE_LIMIT] without use.
     pub fn start(launch: Launch, handlers: Handlers, data: &Path, send: Sender) -> Host {
         let _ = std::fs::create_dir_all(data);
         let _ = std::fs::remove_dir_all(data.join("scratch"));
+        remove_half_downloads(&data.join("downloads"));
         let shared = Arc::new(Shared {
             engine: Mutex::new(Engine::Off),
             changed: Condvar::new(),
@@ -945,6 +960,20 @@ mod tests {
             assert!(std::time::Instant::now() < give_up, "still there");
             std::thread::sleep(Duration::from_millis(20));
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn half_downloaded_chapters_from_a_closed_app_are_cleared_at_the_next_start() {
+        let dir = data("download-leftover");
+        let left = dir.join("downloads/s9/m4/c6.part");
+        let kept = dir.join("downloads/s9/m4/c7");
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::write(left.join("001.jpg"), b"x").unwrap();
+        std::fs::create_dir_all(&kept).unwrap();
+        let (_host, _rx) = fake(&dir);
+        assert!(!left.exists(), "the half-done chapter is gone");
+        assert!(kept.exists(), "finished chapters stay");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
