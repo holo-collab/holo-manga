@@ -141,7 +141,7 @@ fn anime_detail_lists_episodes_with_episode_wording() {
     let a = add_title(&db, 9, "/anime", 1);
     st.open_manga_detail(a.clone(), &db);
     assert_eq!(st.detail_unit_plural(), "episodes");
-    assert_eq!(st.detail_fab_label(), "Watch");
+    assert_eq!(st.detail_fab_label(), "Start watching · Episode 1");
     let chs = db.list_chapters(a.id).unwrap();
     st.cmds.clear();
     st.open_reader(a.clone(), chs, 0);
@@ -152,7 +152,7 @@ fn anime_detail_lists_episodes_with_episode_wording() {
     let m = add_title(&db, 5, "/manga", 0);
     st.open_manga_detail(m, &db);
     assert_eq!(st.detail_unit_plural(), "chapters");
-    assert_eq!(st.detail_fab_label(), "Start");
+    assert!(st.detail_fab_label().starts_with("Start reading · "), "{}", st.detail_fab_label());
 }
 
 #[test]
@@ -249,7 +249,7 @@ fn batch_download_takes_unwatched_episodes() {
     st.open_manga_detail(a.clone(), &db);
     st.detail_chapters = db.list_chapters(a.id).unwrap();
     st.cmds.clear();
-    st.queue_batch_download_unread();
+    st.queue_batch_download_unread(5);
     let urls: Vec<String> = episode_cmds(&st).into_iter().map(|c| c.1).collect();
     assert_eq!(urls, vec!["/anime/2".to_string()]);
     assert_eq!(st.active_toast(), Some("Downloading 1 unwatched episode..."));

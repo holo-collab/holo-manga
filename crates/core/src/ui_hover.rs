@@ -155,8 +155,13 @@ impl AppState {
                 out.push(HoverSpot { rect: Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d), tip: "Back (Esc)" });
                 match &self.screen {
                     Screen::MangaDetail => {
-                        out.push(icon(108.0, check_new));
-                        out.push(header(88.0, 0.0, "Download the next 5 unread chapters"));
+                        if self.title_menu.is_some() {
+                            out.clear();
+                            out.extend(self.title_menu_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+                            return out;
+                        }
+                        out.push(icon(28.0, check_new));
+                        out.extend(self.title_action_buttons().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
                         if let Some(fab) = self.detail_fab_rect() {
                             out.push(HoverSpot { rect: fab, tip: "" });
                         }

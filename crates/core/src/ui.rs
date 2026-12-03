@@ -989,6 +989,8 @@ pub struct AppState {
     pub shift_down: bool,
     /// The reader's settings list is open.
     pub reader_sheet_open: bool,
+    /// The title page's open pop-up list (Download, More, or Filter & sort).
+    pub title_menu: Option<TitleMenu>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1160,6 +1162,7 @@ impl AppState {
             chapter_selection: None,
             shift_down: false,
             reader_sheet_open: false,
+            title_menu: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -2935,6 +2938,7 @@ impl AppState {
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
         self.chapter_selection = None;
+        self.title_menu = None;
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
         self.detail_loading = !is_priv;
@@ -3112,41 +3116,53 @@ impl AppState {
         if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) { "episodes" } else { "chapters" }
     }
 
-    /// The label on the big button at the bottom of a title's page.
-    pub fn detail_fab_label(&self) -> &'static str {
+    /// The chapter the Start / Continue button opens: the oldest unread one.
+    pub fn detail_fab_target(&self) -> Option<(Vec<ChapterItem>, usize)> {
+        let chs = self.deduped_detail_chapters();
+        if chs.is_empty() {
+            return None;
+        }
+        let target = chs.iter().rposition(|c| !c.read).unwrap_or(0);
+        Some((chs, target))
+    }
+
+    /// The words on that button: what it does and which chapter, with the page when the
+    /// chapter was left part way: "Continue reading · Ch 1, page 4".
+    pub fn detail_fab_label(&self) -> String {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
-        match (started, anime, self.detail_is_two_pane()) {
-            (true, false, true) => "Continue reading",
-            (true, true, true) => "Continue watching",
-            (false, false, true) => "Start reading",
-            (false, true, true) => "Start watching",
-            (true, _, false) => "Resume",
-            (false, true, false) => "Watch",
-            (false, false, false) => "Start",
+        let verb = match (started, anime) {
+            (true, false) => "Continue reading",
+            (true, true) => "Continue watching",
+            (false, false) => "Start reading",
+            (false, true) => "Start watching",
+        };
+        let Some((chs, i)) = self.detail_fab_target() else { return verb.to_string() };
+        let ch = &chs[i];
+        // An episode called only "3" reads better as "Episode 3".
+        let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
+        if !anime && !ch.read && ch.last_page_read > 0 {
+            format!("{verb} · {name}, page {}", ch.last_page_read + 1)
+        } else {
+            format!("{verb} · {name}")
         }
     }
 
-    /// Where the Start / Resume button sits, if the title has chapters. A wide window
-    /// puts it under the cover in the left panel; on a phone it floats bottom right and
-    /// shrinks to a round play icon once the list is scrolled, so it covers less of the rows.
+    /// Where the Start / Continue button sits, if the title has chapters. A wide window
+    /// puts it under the cover in the left panel; a phone docks it full width along the
+    /// bottom, so it never sits on top of a row's buttons (the list stops above it).
     pub fn detail_fab_rect(&self) -> Option<Rect> {
         if self.detail_chapters.is_empty() || self.selecting_chapters() {
             return None;
         }
         let d = self.density;
-        let bottom = self.height - self.bot_ins - 16.0 * d;
         if self.detail_is_two_pane() {
+            let bottom = self.height - self.bot_ins - 16.0 * d;
             let w = self.detail_left_pane_w() - 32.0 * d;
             return Some(Rect::new(16.0 * d, bottom - 48.0 * d, w, 48.0 * d));
         }
-        let w = if self.detail_fab_compact() { 48.0 * d } else { 124.0 * d };
-        Some(Rect::new(self.width - w - 16.0 * d, bottom - 48.0 * d, w, 48.0 * d))
-    }
-
-    /// The phone's Start button is a round icon while the chapter list is scrolled.
-    pub fn detail_fab_compact(&self) -> bool {
-        !self.detail_is_two_pane() && self.scroll_y > 8.0 * self.density
+        let h = 56.0 * d;
+        Some(Rect::new(0.0, self.height - self.bot_ins - h, self.width, h))
     }
 
     /// The lower edge of a short message: above the Start button on a title's page,
@@ -3594,7 +3610,8 @@ impl AppState {
         self.toast(format!("Downloading {}...", ch.name));
     }
 
-    pub fn queue_batch_download_unread(&mut self) {
+    /// Downloads the next `limit` unread chapters (oldest first) that aren't downloaded yet.
+    pub fn queue_batch_download_unread(&mut self, limit: usize) {
         let Some(m) = self.detail_manga.as_ref() else { return };
         let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
@@ -3612,7 +3629,7 @@ impl AppState {
             .into_iter()
             .rev()
             .filter(|c| c.id > 0 && !c.read && c.downloaded_path.is_empty() && !self.downloading_chapters.contains_key(&c.id))
-            .take(5)
+            .take(limit)
             .collect();
         if targets.is_empty() {
             self.toast(if anime { "No unwatched episodes left to download" } else { "No unread chapters left to download" });
@@ -3637,7 +3654,7 @@ impl AppState {
                 chapter_name: ch.name,
             });
         }
-        self.toast(format!("Downloading {n} unread chapters..."));
+        self.toast(if n == 1 { "Downloading 1 unread chapter...".to_string() } else { format!("Downloading {n} unread chapters...") });
     }
 
     pub fn delete_chapter_download(&mut self, ch: &ChapterItem, db: &MangaDb) {
@@ -4110,6 +4127,9 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        if self.title_menu.take().is_some() {
+            return;
+        }
         if self.reader_sheet_open {
             self.reader_sheet_open = false;
             return;
@@ -4419,7 +4439,7 @@ impl AppState {
                 }
             }
             1 => {
-                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() {
+                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() || self.title_menu.is_some() {
                     return;
                 }
                 let dx = x - self.touch.last_x;
@@ -4604,6 +4624,10 @@ impl AppState {
             self.selection_tap(x, y, db);
             return;
         }
+        if self.screen == Screen::MangaDetail && self.title_menu.is_some() {
+            self.title_menu_tap(x, y, db);
+            return;
+        }
 
         // Modal bottom sheets first (Mihon Filter/Sort/Display sheet & Migration Confirm sheet)
         if self.lib_sheet_open {
@@ -4773,9 +4797,7 @@ impl AppState {
                     }
                 }
                 Screen::MangaDetail => {
-                    if x > self.width - 88.0 * d {
-                        self.queue_batch_download_unread();
-                    } else if x > self.width - 136.0 * d {
+                    if x > self.width - 60.0 * d {
                         self.refresh_detail_manga();
                     }
                 }
@@ -5473,9 +5495,7 @@ impl AppState {
             }
             Screen::MangaDetail => {
                 if self.detail_fab_rect().is_some_and(|f| f.contains(x, y)) {
-                    if let Some(m) = self.detail_manga.clone() {
-                        let chs = self.deduped_detail_chapters();
-                        let target = chs.iter().rposition(|c| !c.read).unwrap_or(0);
+                    if let (Some(m), Some((chs, target))) = (self.detail_manga.clone(), self.detail_fab_target()) {
                         self.open_reader(m, chs, target);
                     }
                     return;
@@ -5502,49 +5522,9 @@ impl AppState {
                         return;
                     }
 
-                    // 5-Icon Mihon Action Bar: In library | Private | Migrate | WebView | Copy
-                    let act_top = 178.0 * d;
-                    let act_bot = 240.0 * d;
-                    if info_y >= act_top && info_y <= act_bot {
-                        let fifth = left_w / 5.0;
-                        let col = ((x / fifth).floor() as usize).min(4);
-                        match col {
-                            0 => self.toggle_detail_library(db),
-                            1 => {
-                                if let Some(id) = self.detail_manga.as_ref().map(|m| m.id) {
-                                    if self.private_unlocked {
-                                        self.apply_toggle_detail_private(db);
-                                    } else {
-                                        self.request_private_unlock(PendingPrivateAction::ToggleMangaPrivate(id));
-                                    }
-                                }
-                            }
-                            2 => {
-                                if let Some(m) = self.detail_manga.clone() {
-                                    self.start_migrate_for_manga(m);
-                                }
-                            }
-                            3 => {
-                                if let Some(m) = self.detail_manga.as_ref() {
-                                    if let Some(src) = self.resolve_source_info(m.source_id) {
-                                        let full_url = if m.url.starts_with("http") {
-                                            m.url.clone()
-                                        } else {
-                                            format!("{}{}", src.base_url.trim_end_matches('/'), m.url)
-                                        };
-                                        self.cmds.push(AppCmd::OpenWebView {
-                                            url: full_url,
-                                            title: m.title.clone(),
-                                        });
-                                    } else {
-                                        self.toast("Extension not installed for WebView");
-                                    }
-                                }
-                            }
-                            _ => {
-                                self.open_detail_select_text();
-                            }
-                        }
+                    // In library | Download | More
+                    if let Some(b) = self.title_action_buttons().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| b) {
+                        self.press_title_button(b, db);
                         return;
                     }
 
@@ -5595,6 +5575,12 @@ impl AppState {
                 };
 
                 if ch_rel_y >= ch_hdr_top && ch_rel_y < ch_top {
+                    if let Some(b) = self.detail_filter_button() {
+                        if x >= b.x - 3.0 * d {
+                            self.open_title_menu(TitleMenu::Filter);
+                        }
+                        return;
+                    }
                     let hit = |i: usize| {
                         let (cx, cw) = self.detail_chip(i);
                         x >= cx - 3.0 * d && x < cx + cw + 3.0 * d
@@ -5605,20 +5591,7 @@ impl AppState {
                         self.detail_unread_only = !self.detail_unread_only;
                         self.scroll_y = 0.0;
                     } else if hit(0) {
-                        self.set_dedup_chapters(!self.settings.dedup_chapters, db);
-                        self.scroll_y = 0.0;
-                        if self.settings.dedup_chapters {
-                            let raw = self.detail_chapters.len();
-                            let deduped = self.deduped_detail_chapters().len();
-                            let hidden = raw.saturating_sub(deduped);
-                            if hidden > 0 {
-                                self.toast(format!("Hiding {hidden} repeated {} (same number from another group)", if hidden == 1 { "chapter" } else { "chapters" }));
-                            } else {
-                                self.toast("Hide repeats is on (no repeated chapters here)");
-                            }
-                        } else {
-                            self.toast(format!("Showing all {} chapters", self.detail_chapters.len()));
-                        }
+                        self.toggle_detail_dedup(db);
                     }
                     return;
                 }
@@ -6757,6 +6730,9 @@ mod ui_select;
 #[path = "ui_reader_sheet.rs"]
 mod ui_reader_sheet;
 pub use ui_reader_sheet::SheetRow;
+#[path = "ui_title_menu.rs"]
+mod ui_title_menu;
+pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -6765,3 +6741,6 @@ mod select_tests;
 #[cfg(test)]
 #[path = "reader_sheet_tests.rs"]
 mod reader_sheet_tests;
+#[cfg(test)]
+#[path = "title_page_tests.rs"]
+mod title_page_tests;

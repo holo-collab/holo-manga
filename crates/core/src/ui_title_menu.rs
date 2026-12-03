@@ -1,0 +1,261 @@
+//! The title page's buttons under the cover (In library, Download, More), the small pop-up
+//! lists that Download, More and a phone's "Filter & sort" open, and what each line does.
+
+use super::*;
+
+/// The three buttons under a title's cover, left to right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleButton {
+    Library,
+    Download,
+    More,
+}
+
+/// Which pop-up list is open on the title page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleMenu {
+    Download,
+    More,
+    Filter,
+}
+
+/// What a line in one of those lists does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleAct {
+    /// Download this many unread chapters, oldest first (`usize::MAX`: all of them).
+    Download(usize),
+    OpenWebsite,
+    Migrate,
+    TogglePrivate,
+    CopyTitle,
+    SelectText,
+    HideRepeats,
+    UnreadOnly,
+    NewestFirst,
+    OldestFirst,
+}
+
+/// One line of a pop-up list. `tick` is Some for lines that are on or off.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TitleMenuItem {
+    pub label: String,
+    pub tick: Option<bool>,
+    pub act: TitleAct,
+}
+
+const MENU_ROW: f32 = 48.0;
+
+/// A group name worth showing under a chapter. Some sites hand over a line of their own
+/// code (`group.setName("temp")`) instead of a name; that is left out.
+pub fn shown_scanlator(s: &str) -> &str {
+    let t = s.trim();
+    let looks_like_code = t.ends_with(')') && t.find('(').is_some_and(|i| i > 0 && !t[..i].contains(' ') && t[..i].contains('.'));
+    if looks_like_code { "" } else { t }
+}
+
+impl AppState {
+    /// The top of the title's info block on screen (it scrolls with the list on a phone).
+    fn title_info_top(&self) -> f32 {
+        let hb = self.header_bottom();
+        if self.detail_is_two_pane() { hb } else { hb - self.scroll_y }
+    }
+
+    /// The three buttons under the cover and where they are.
+    pub fn title_action_buttons(&self) -> Vec<(Rect, TitleButton)> {
+        let d = self.density;
+        let left_w = if self.detail_is_two_pane() { self.detail_left_pane_w() } else { self.width };
+        let y = self.title_info_top() + 180.0 * d;
+        let w = left_w / 3.0;
+        [TitleButton::Library, TitleButton::Download, TitleButton::More]
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| (Rect::new(i as f32 * w, y, w, 58.0 * d), b))
+            .collect()
+    }
+
+    /// The chapter list's header on screen.
+    pub fn detail_ch_header_y(&self) -> f32 {
+        if self.detail_is_two_pane() {
+            self.header_bottom()
+        } else {
+            self.title_info_top() + self.detail_ch_hdr_y.max(DETAIL_CH_HDR_MIN * self.density)
+        }
+    }
+
+    /// A phone's one "Filter & sort" button over the chapter list. A wide window keeps the
+    /// three separate buttons (see [AppState::detail_chip]).
+    pub fn detail_filter_button(&self) -> Option<Rect> {
+        if self.detail_is_two_pane() {
+            return None;
+        }
+        let d = self.density;
+        let w = 124.0 * d;
+        Some(Rect::new(self.width - 14.0 * d - w, self.detail_ch_header_y() + 6.0 * d, w, 36.0 * d))
+    }
+
+    /// Something in the Filter & sort list is not the usual, so its button lights up.
+    pub fn detail_filter_active(&self) -> bool {
+        self.settings.dedup_chapters || self.detail_unread_only || self.detail_chapters_asc
+    }
+
+    pub fn open_title_menu(&mut self, menu: TitleMenu) {
+        self.title_menu = Some(menu);
+    }
+
+    /// The lines of the open list.
+    pub fn title_menu_items(&self) -> Vec<TitleMenuItem> {
+        let Some(menu) = self.title_menu else { return Vec::new() };
+        let Some(m) = self.detail_manga.as_ref() else { return Vec::new() };
+        let anime = m.kind == 1;
+        let item = |label: &str, tick: Option<bool>, act: TitleAct| TitleMenuItem { label: label.to_string(), tick, act };
+        match menu {
+            TitleMenu::Download => {
+                let (one, many, all) = if anime {
+                    ("Next episode", "episodes", "All unwatched episodes")
+                } else {
+                    ("Next chapter", "chapters", "All unread chapters")
+                };
+                vec![
+                    item(one, None, TitleAct::Download(1)),
+                    item(&format!("Next 5 {many}"), None, TitleAct::Download(5)),
+                    item(&format!("Next 10 {many}"), None, TitleAct::Download(10)),
+                    item(all, None, TitleAct::Download(usize::MAX)),
+                ]
+            }
+            TitleMenu::More => {
+                let private = if m.in_library && m.is_private { "Move back to the library" } else { "Move to the private library" };
+                vec![
+                    item("Open the website", None, TitleAct::OpenWebsite),
+                    item("Move to another source", None, TitleAct::Migrate),
+                    item(private, None, TitleAct::TogglePrivate),
+                    item("Copy title", None, TitleAct::CopyTitle),
+                    item("Select text to copy", None, TitleAct::SelectText),
+                ]
+            }
+            TitleMenu::Filter => vec![
+                item("Hide repeats", Some(self.settings.dedup_chapters), TitleAct::HideRepeats),
+                item(if anime { "Unwatched only" } else { "Unread only" }, Some(self.detail_unread_only), TitleAct::UnreadOnly),
+                item("Newest first", Some(!self.detail_chapters_asc), TitleAct::NewestFirst),
+                item("Oldest first", Some(self.detail_chapters_asc), TitleAct::OldestFirst),
+            ],
+        }
+    }
+
+    /// The button the open list hangs from.
+    fn title_menu_anchor(&self) -> Option<Rect> {
+        let want = match self.title_menu? {
+            TitleMenu::Download => TitleButton::Download,
+            TitleMenu::More => TitleButton::More,
+            TitleMenu::Filter => return self.detail_filter_button(),
+        };
+        self.title_action_buttons().into_iter().find(|(_, b)| *b == want).map(|(r, _)| r)
+    }
+
+    /// The open list's box: under its button, or above it when there's no room below.
+    pub fn title_menu_rect(&self) -> Option<Rect> {
+        let anchor = self.title_menu_anchor()?;
+        let d = self.density;
+        let n = self.title_menu_items().len() as f32;
+        let w = (260.0 * d).min(self.width - 16.0 * d);
+        let h = n * MENU_ROW * d + 12.0 * d;
+        let x = (anchor.x + anchor.w * 0.5 - w * 0.5).clamp(8.0 * d, self.width - w - 8.0 * d);
+        let mut y = anchor.y + anchor.h + 4.0 * d;
+        if y + h > self.height - self.bot_ins - 8.0 * d {
+            y = (anchor.y - h - 4.0 * d).max(self.top_ins + 8.0 * d);
+        }
+        Some(Rect::new(x, y, w, h))
+    }
+
+    /// Each line of the open list and where it is.
+    pub fn title_menu_rows(&self) -> Vec<(Rect, TitleMenuItem)> {
+        let Some(b) = self.title_menu_rect() else { return Vec::new() };
+        let d = self.density;
+        self.title_menu_items()
+            .into_iter()
+            .enumerate()
+            .map(|(i, it)| (Rect::new(b.x, b.y + 6.0 * d + i as f32 * MENU_ROW * d, b.w, MENU_ROW * d), it))
+            .collect()
+    }
+
+    /// A tap while a list is open: a line does its thing; anywhere else just closes it.
+    pub(crate) fn title_menu_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let hit = self.title_menu_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, it)| it.act);
+        self.title_menu = None;
+        if let Some(act) = hit {
+            self.run_title_act(act, db);
+        }
+    }
+
+    /// One of the three buttons under the cover was pressed.
+    pub(crate) fn press_title_button(&mut self, b: TitleButton, db: &MangaDb) {
+        match b {
+            TitleButton::Library => self.toggle_detail_library(db),
+            TitleButton::Download => self.open_title_menu(TitleMenu::Download),
+            TitleButton::More => self.open_title_menu(TitleMenu::More),
+        }
+    }
+
+    fn run_title_act(&mut self, act: TitleAct, db: &MangaDb) {
+        match act {
+            TitleAct::Download(n) => self.queue_batch_download_unread(n),
+            TitleAct::OpenWebsite => self.open_detail_website(),
+            TitleAct::Migrate => {
+                if let Some(m) = self.detail_manga.clone() {
+                    self.start_migrate_for_manga(m);
+                }
+            }
+            TitleAct::TogglePrivate => {
+                if let Some(id) = self.detail_manga.as_ref().map(|m| m.id) {
+                    if self.private_unlocked {
+                        self.apply_toggle_detail_private(db);
+                    } else {
+                        self.request_private_unlock(PendingPrivateAction::ToggleMangaPrivate(id));
+                    }
+                }
+            }
+            TitleAct::CopyTitle => {
+                if let Some(t) = self.detail_manga.as_ref().map(|m| m.title.clone()) {
+                    self.copy_text("title", &t);
+                }
+            }
+            TitleAct::SelectText => self.open_detail_select_text(),
+            TitleAct::HideRepeats => self.toggle_detail_dedup(db),
+            TitleAct::UnreadOnly => {
+                self.detail_unread_only = !self.detail_unread_only;
+                self.scroll_y = 0.0;
+            }
+            TitleAct::NewestFirst => self.detail_chapters_asc = false,
+            TitleAct::OldestFirst => self.detail_chapters_asc = true,
+        }
+    }
+
+    /// Opens the title's page on its site, inside the app.
+    pub(crate) fn open_detail_website(&mut self) {
+        let Some(m) = self.detail_manga.as_ref() else { return };
+        let Some(src) = self.resolve_source_info(m.source_id) else {
+            let msg = self.site_error(m.source_id, String::new());
+            self.toast(msg);
+            return;
+        };
+        let url = if m.url.starts_with("http") { m.url.clone() } else { format!("{}{}", src.base_url.trim_end_matches('/'), m.url) };
+        let title = m.title.clone();
+        self.cmds.push(AppCmd::OpenWebView { url, title });
+    }
+
+    /// Hide repeats on or off, saying how many it hides.
+    pub(crate) fn toggle_detail_dedup(&mut self, db: &MangaDb) {
+        self.set_dedup_chapters(!self.settings.dedup_chapters, db);
+        self.scroll_y = 0.0;
+        if self.settings.dedup_chapters {
+            let raw = self.detail_chapters.len();
+            let hidden = raw.saturating_sub(self.deduped_detail_chapters().len());
+            if hidden > 0 {
+                self.toast(format!("Hiding {hidden} repeated {} (same number from another group)", if hidden == 1 { "chapter" } else { "chapters" }));
+            } else {
+                self.toast("Hide repeats is on (no repeated chapters here)");
+            }
+        } else {
+            self.toast(format!("Showing all {} chapters", self.detail_chapters.len()));
+        }
+    }
+}

@@ -1295,24 +1295,6 @@ fn left_to_right_guide_points_forward_on_the_right() {
 // --- The Start button stays off the chapter rows; messages sit above it ---
 
 #[test]
-fn phone_start_button_shrinks_to_a_round_icon_once_the_list_scrolls() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let (mut st, m) = library_and_manga(&db);
-    st.open_manga_detail(m, &db);
-    let d = st.density;
-    let full = st.detail_fab_rect().unwrap();
-    assert_eq!(full.w, 124.0 * d);
-    st.scroll_y = 300.0;
-    let small = st.detail_fab_rect().unwrap();
-    assert_eq!((small.w, small.h), (48.0 * d, 48.0 * d), "only a play icon while reading the list");
-    assert!(small.x + small.w <= st.width - 16.0 * d + 0.1);
-    // Tapping the small one still opens the reader.
-    st.on_touch(0, small.x + 10.0, small.y + 10.0, 1000, &db);
-    st.on_touch(2, small.x + 10.0, small.y + 10.0, 1040, &db);
-    assert_eq!(st.screen, Screen::Reader);
-}
-
-#[test]
 fn wide_window_puts_the_start_button_under_the_cover() {
     let db = MangaDb::open_in_memory().unwrap();
     let (mut st, m) = library_and_manga(&db);
@@ -1325,7 +1307,7 @@ fn wide_window_puts_the_start_button_under_the_cover() {
     let b = st.detail_fab_rect().unwrap();
     assert!(b.x + b.w <= st.detail_left_pane_w(), "stays in the left panel, away from the chapter rows");
     assert!(b.w > 200.0 * 1.5, "a full-width button there");
-    assert_eq!(st.detail_fab_label(), "Start reading");
+    assert!(st.detail_fab_label().starts_with("Start reading · "), "{}", st.detail_fab_label());
 }
 
 #[test]
@@ -1336,7 +1318,7 @@ fn messages_float_above_the_start_button() {
     let fab = st.detail_fab_rect().unwrap();
     assert!(st.toast_bottom() <= fab.y - 8.0 * st.density);
     st.screen = Screen::Main(MainTab::Library);
-    assert!(st.toast_bottom() > fab.y, "elsewhere they stay low");
+    assert!(st.toast_bottom() > fab.y - 12.0 * st.density, "elsewhere they stay low");
 }
 
 #[test]

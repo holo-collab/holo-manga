@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -117,11 +117,11 @@ pub fn draw_app(
             if st.selecting_chapters() {
                 draw_selection_header(gl, r, batch, st);
             } else {
-                draw_sub_header(gl, r, batch, st, &title, &["", "Download 5"]);
+                draw_sub_header(gl, r, batch, st, &title, &[""]);
                 let d = st.density;
                 draw_sync_icon(
                     batch,
-                    st.width - 108.0 * d,
+                    st.width - 28.0 * d,
                     st.top_ins + 27.0 * d,
                     d,
                     Rgba::hex(HOLO),
@@ -631,6 +631,23 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
 }
 
+/// The title page's pop-up list (Download, More, or Filter & sort), hanging from its button.
+fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(b) = st.title_menu_rect() else { return };
+    let d = st.density;
+    batch.rect(Rect::new(b.x + 2.0 * d, b.y + 4.0 * d, b.w, b.h), Rgba::hex(0x000000).with_alpha(0.5), 8.0 * d);
+    batch.rect(b, Rgba::hex(0x1A1A1A), 8.0 * d);
+    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.55), 8.0 * d, 1.0 * d);
+    for (row, item) in st.title_menu_rows() {
+        let text_x = row.x + 16.0 * d;
+        let room = row.w - 32.0 * d - if item.tick.is_some() { 28.0 * d } else { 0.0 };
+        r.text(gl, batch, &item.label, text_x, row.y + row.h * 0.5 + 5.0 * d, 14.0 * d, room, Rgba::hex(WHITE), Weight::Bold);
+        if let Some(on) = item.tick {
+            draw_holo_checkbox(batch, row.x + row.w - 36.0 * d, row.y + (row.h - 20.0 * d) * 0.5, d, on);
+        }
+    }
+}
+
 /// The title page's header while chapters are being picked: a cross to stop, how many
 /// are picked, and "Select all".
 fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
@@ -788,28 +805,6 @@ fn draw_heart_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba, fille
             batch.rect(Rect::new(cx + 4.9 * d - s, cy + 0.5 * d + s, 2.1 * d, 2.1 * d), col, 0.5 * d);
         }
     }
-}
-
-fn draw_migrate_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    // Two opposing horizontal arrows (⇄)
-    batch.rect(Rect::new(cx - 7.5 * d, cy - 4.6 * d, 13.5 * d, 2.0 * d), col, 0.6 * d);
-    batch.rect(Rect::new(cx + 3.2 * d, cy - 7.6 * d, 2.0 * d, 4.0 * d), col, 0.5 * d);
-    batch.rect(Rect::new(cx + 5.0 * d, cy - 6.0 * d, 2.5 * d, 3.0 * d), col, 0.5 * d);
-    batch.rect(Rect::new(cx - 6.0 * d, cy + 2.6 * d, 13.5 * d, 2.0 * d), col, 0.6 * d);
-    batch.rect(Rect::new(cx - 5.2 * d, cy + 3.6 * d, 2.0 * d, 4.0 * d), col, 0.5 * d);
-    batch.rect(Rect::new(cx - 7.5 * d, cy + 2.2 * d, 2.5 * d, 3.0 * d), col, 0.5 * d);
-}
-
-fn draw_globe_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    batch.outline(Rect::new(cx - 8.2 * d, cy - 8.2 * d, 16.4 * d, 16.4 * d), col, 8.2 * d, 1.7 * d);
-    batch.outline(Rect::new(cx - 4.0 * d, cy - 8.2 * d, 8.0 * d, 16.4 * d), col, 4.0 * d, 1.4 * d);
-    batch.rect(Rect::new(cx - 7.6 * d, cy - 0.8 * d, 15.2 * d, 1.6 * d), col, 0.0);
-}
-
-fn draw_copy_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
-    batch.outline(Rect::new(cx - 7.0 * d, cy - 7.8 * d, 10.2 * d, 12.2 * d), col.with_alpha(0.65), 1.5 * d, 1.5 * d);
-    batch.rect(Rect::new(cx - 3.0 * d, cy - 4.2 * d, 10.2 * d, 12.2 * d), Rgba::hex(BG), 1.5 * d);
-    batch.outline(Rect::new(cx - 3.0 * d, cy - 4.2 * d, 10.2 * d, 12.2 * d), col, 1.5 * d, 1.7 * d);
 }
 
 fn draw_person_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
@@ -2410,36 +2405,45 @@ fn draw_manga_detail(
     let src_name = st.source_display_name(m.source_id);
     let status = format!("{}  ·  {}", m.status_label(), src_name);
     r.text(gl, batch, &status, tx, meta_y, 12.0 * d, tw, Rgba::hex(HOLO), Weight::Bold);
-    meta_y += 18.0 * d;
-    r.text(gl, batch, if st.desktop { "Click title or author to copy" } else { "Tap title or author to copy" }, tx, meta_y, 10.0 * d, tw, Rgba::hex(DIM), Weight::Regular);
+    let _ = meta_y;
 
-    // 5-Icon Dark Holo Action Bar: In library | Private | Migrate | WebView | Copy
+    // In library | Download | More
     let act_y = info_y0 + 180.0 * d;
     let act_h = 58.0 * d;
-    let q_w = left_w / 5.0;
-    let lib_col = if m.in_library { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
-    draw_heart_icon(batch, q_w * 0.5, act_y + 20.0 * d, d, lib_col, m.in_library);
-    let lib_lbl = if m.in_library { "In library" } else { "Add" };
-    let llw = r.measure(lib_lbl, 10.5 * d, q_w - 4.0 * d, Weight::Bold);
-    r.text(gl, batch, lib_lbl, (q_w - llw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, lib_col, Weight::Bold);
-
-    let is_priv = m.in_library && m.is_private;
-    let priv_col = if is_priv { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
-    draw_menu_icon(batch, q_w * 1.5, act_y + 20.0 * d, d, MenuIcon::Lock, priv_col);
-    let plw = r.measure("Private", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
-    r.text(gl, batch, "Private", q_w + (q_w - plw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, priv_col, Weight::Bold);
-
-    draw_migrate_icon(batch, q_w * 2.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
-    let mlw = r.measure("Migrate", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
-    r.text(gl, batch, "Migrate", q_w * 2.0 + (q_w - mlw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, Rgba::hex(SUB), Weight::Bold);
-
-    draw_globe_icon(batch, q_w * 3.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
-    let wlw = r.measure("Website", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
-    r.text(gl, batch, "Website", q_w * 3.0 + (q_w - wlw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, Rgba::hex(SUB), Weight::Bold);
-
-    draw_copy_icon(batch, q_w * 4.5, act_y + 20.0 * d, d, Rgba::hex(SUB));
-    let clw = r.measure("Copy", 10.5 * d, q_w - 4.0 * d, Weight::Bold);
-    r.text(gl, batch, "Copy", q_w * 4.0 + (q_w - clw) * 0.5, act_y + 46.0 * d, 10.5 * d, q_w - 4.0 * d, Rgba::hex(SUB), Weight::Bold);
+    for (b, kind) in st.title_action_buttons() {
+        let cx = b.x + b.w * 0.5;
+        let iy = b.y + 20.0 * d;
+        let open = match kind {
+            TitleButton::Download => st.title_menu == Some(TitleMenu::Download),
+            TitleButton::More => st.title_menu == Some(TitleMenu::More),
+            TitleButton::Library => false,
+        };
+        let col = match kind {
+            TitleButton::Library if !m.in_library => Rgba::hex(SUB),
+            _ => Rgba::hex(HOLO),
+        };
+        if open {
+            batch.rect(Rect::new(b.x + 6.0 * d, b.y, b.w - 12.0 * d, b.h), Rgba::hex(HOLO).with_alpha(0.14), 6.0 * d);
+        }
+        let lbl = match kind {
+            TitleButton::Library => {
+                draw_heart_icon(batch, cx, iy, d, col, m.in_library);
+                if m.in_library { "In library" } else { "Add to library" }
+            }
+            TitleButton::Download => {
+                draw_menu_icon(batch, cx, iy, d, MenuIcon::Download, col);
+                "Download"
+            }
+            TitleButton::More => {
+                for k in [-1.0f32, 0.0, 1.0] {
+                    batch.circle(cx + k * 7.0 * d, iy, 2.4 * d, col);
+                }
+                "More"
+            }
+        };
+        let lw = r.measure(lbl, 11.5 * d, b.w - 4.0 * d, Weight::Bold);
+        r.text(gl, batch, lbl, cx - lw * 0.5, b.y + 46.0 * d, 11.5 * d, b.w - 4.0 * d, col, Weight::Bold);
+    }
 
     batch.rect(Rect::new(16.0 * d, act_y + act_h, left_w - 32.0 * d, d), Rgba::hex(0x1E1E1E), 0.0);
 
@@ -2559,11 +2563,12 @@ fn draw_manga_detail(
             }
             sub.push_str(t);
         }
-        if !ch.scanlator.is_empty() {
+        let group = manga_core::ui::shown_scanlator(&ch.scanlator);
+        if !group.is_empty() {
             if !sub.is_empty() {
                 sub.push_str("  ·  ");
             }
-            sub.push_str(&ch.scanlator);
+            sub.push_str(group);
         }
         if ch.last_page_read > 0 && !ch.read {
             if !sub.is_empty() {
@@ -2639,19 +2644,30 @@ fn draw_manga_detail(
     } else {
         counted(dedup_count as i64, st.detail_unit_plural().trim_end_matches('s'))
     };
-    let chips_left = st.detail_chip(0).0;
-    r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, 14.5 * d, (chips_left - ch_x - 24.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
-
-    // Hide repeats, unread only, sort: lit while on.
-    let on = [st.settings.dedup_chapters, st.detail_unread_only, true];
-    for (i, lit) in on.into_iter().enumerate() {
-        let (cx, cw) = st.detail_chip(i);
+    if let Some(fb) = st.detail_filter_button() {
+        // A phone: one "Filter & sort" button, lit when something isn't the usual.
+        let fb = Rect::new(fb.x, ch_hdr_screen_y + 6.0 * d, fb.w, fb.h);
+        r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, 14.5 * d, (fb.x - ch_x - 24.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
+        let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let col = if lit { HOLO } else { SUB };
-        let alpha = if i == 2 { 0.16 } else if lit { 0.22 } else { 0.10 };
-        batch.rect(Rect::new(cx, ch_hdr_screen_y + 6.0 * d, cw, 36.0 * d), Rgba::hex(col).with_alpha(alpha), 5.0 * d);
-        let lbl = st.detail_chip_label(i);
-        let lw = r.measure(lbl, 12.5 * d, cw - 4.0 * d, Weight::Bold);
-        r.text(gl, batch, lbl, cx + (cw - lw) * 0.5, ch_hdr_screen_y + 28.5 * d, 12.5 * d, cw - 4.0 * d, Rgba::hex(col), Weight::Bold);
+        batch.rect(fb, Rgba::hex(col).with_alpha(if lit { 0.22 } else { 0.10 }), 5.0 * d);
+        let lbl = "Filter & sort";
+        let lw = r.measure(lbl, 12.5 * d, fb.w - 4.0 * d, Weight::Bold);
+        r.text(gl, batch, lbl, fb.x + (fb.w - lw) * 0.5, ch_hdr_screen_y + 28.5 * d, 12.5 * d, fb.w - 4.0 * d, Rgba::hex(col), Weight::Bold);
+    } else {
+        let chips_left = st.detail_chip(0).0;
+        r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, 14.5 * d, (chips_left - ch_x - 24.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
+        // Hide repeats, unread only, sort: lit while on.
+        let on = [st.settings.dedup_chapters, st.detail_unread_only, true];
+        for (i, lit) in on.into_iter().enumerate() {
+            let (cx, cw) = st.detail_chip(i);
+            let col = if lit { HOLO } else { SUB };
+            let alpha = if i == 2 { 0.16 } else if lit { 0.22 } else { 0.10 };
+            batch.rect(Rect::new(cx, ch_hdr_screen_y + 6.0 * d, cw, 36.0 * d), Rgba::hex(col).with_alpha(alpha), 5.0 * d);
+            let lbl = st.detail_chip_label(i);
+            let lw = r.measure(lbl, 12.5 * d, cw - 4.0 * d, Weight::Bold);
+            r.text(gl, batch, lbl, cx + (cw - lw) * 0.5, ch_hdr_screen_y + 28.5 * d, 12.5 * d, cw - 4.0 * d, Rgba::hex(col), Weight::Bold);
+        }
     }
 
     // Floating Dark Holo RESUME / START Action Button
@@ -2661,15 +2677,20 @@ fn draw_manga_detail(
             let strip = Rect::new(0.0, fab.y - 12.0 * d, left_w, st.height - fab.y + 12.0 * d);
             batch.rect(strip, Rgba::hex(bg(st)), 0.0);
         }
-        if st.detail_fab_compact() {
-            batch.rect(fab, Rgba::hex(HOLO), fab.w * 0.5);
-            draw_play_icon(batch, fab.x + fab.w * 0.5 + 2.0 * d, fab.y + fab.h * 0.5, 18.0 * d, Rgba::hex(0x000000));
-        } else {
-            batch.rect(fab, Rgba::hex(HOLO), 6.0 * d);
-            let flbl = st.detail_fab_label();
-            let flw = r.measure(flbl, 14.0 * d, fab.w, Weight::Bold);
-            r.text(gl, batch, flbl, fab.x + (fab.w - flw) * 0.5, fab.y + 30.0 * d, 14.0 * d, fab.w, Rgba::hex(0x000000), Weight::Bold);
+        if !two_pane {
+            // A phone: docked along the bottom, the list stops above it.
+            batch.rect(Rect::new(0.0, fab.y, st.width, st.height - fab.y), Rgba::hex(bg(st)), 0.0);
         }
+        let b = if two_pane { fab } else { Rect::new(12.0 * d, fab.y + 4.0 * d, fab.w - 24.0 * d, fab.h - 8.0 * d) };
+        batch.rect(b, Rgba::hex(HOLO), 6.0 * d);
+        let flbl = st.detail_fab_label();
+        let room = b.w - 24.0 * d;
+        let flw = r.measure(&flbl, 14.0 * d, room, Weight::Bold);
+        r.text(gl, batch, &flbl, b.x + (b.w - flw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, room, Rgba::hex(0x000000), Weight::Bold);
+    }
+
+    if st.title_menu.is_some() {
+        draw_title_menu(gl, r, batch, st);
     }
 
     draw_selection_bar(gl, r, batch, st);
