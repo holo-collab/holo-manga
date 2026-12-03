@@ -181,6 +181,27 @@ pub enum Screen {
     TranslateLanguages,
 }
 
+/// Where the library's category tabs are; see [AppState::category_strip].
+#[derive(Clone, Copy, Debug)]
+pub struct CategoryStrip {
+    /// Where the first shown tab starts (after the left arrow, if any).
+    pub left: f32,
+    pub tab_w: f32,
+    pub first: usize,
+    pub shown: usize,
+    pub arrows: bool,
+    pub arrow_w: f32,
+    /// The strip's right edge.
+    pub right: f32,
+}
+
+impl CategoryStrip {
+    /// Where tab `i` (counting All as 0) starts.
+    pub fn tab_x(&self, i: usize) -> f32 {
+        self.left + (i as f32 - self.first as f32) * self.tab_w
+    }
+}
+
 /// A wipe that waits for a second click.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClearWhat {
@@ -926,6 +947,8 @@ pub struct AppState {
     pub clear_armed: Option<ClearWhat>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
+    /// The first category tab shown when they don't all fit.
+    pub cat_first: usize,
     pub last_secure_screen: bool,
 
     // Toast
@@ -1089,6 +1112,7 @@ impl AppState {
             clear_private_armed: false,
             clear_armed: None,
             reader_wheel_acc: 0.0,
+            cat_first: 0,
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -2566,6 +2590,22 @@ impl AppState {
         } else {
             base
         }
+    }
+
+    /// The library's category tabs (All, Default, then each category): their width, which
+    /// are shown, and whether arrows at the ends scroll them.
+    pub fn category_strip(&self) -> CategoryStrip {
+        let d = self.density;
+        let (cx, cw) = (self.content_left(), self.content_width());
+        let n = self.categories.len() + 2;
+        let tab_w = (cw / n.min(5) as f32).max(64.0 * d);
+        if n as f32 * tab_w <= cw + 0.5 {
+            return CategoryStrip { left: cx, tab_w, first: 0, shown: n, arrows: false, arrow_w: 0.0, right: cx + cw };
+        }
+        let arrow_w = 36.0 * d;
+        let shown = (((cw - 2.0 * arrow_w) / tab_w).floor() as usize).max(1).min(n);
+        let first = self.cat_first.min(n - shown);
+        CategoryStrip { left: cx + arrow_w, tab_w, first, shown, arrows: true, arrow_w, right: cx + cw }
     }
 
     pub fn has_category_tabs(&self) -> bool {
@@ -4600,9 +4640,19 @@ impl AppState {
                 if self.has_category_tabs() {
                     let cat_h = 38.0 * d;
                     if y < content_top + cat_h {
-                        let total_tabs = self.categories.len() + 2; // All, Default, ...cats
-                        let tab_w = (cw / total_tabs.min(5) as f32).max(64.0 * d);
-                        let idx = ((x - cx).max(0.0) / tab_w).floor() as usize;
+                        let strip = self.category_strip();
+                        if strip.arrows && x < strip.left {
+                            self.cat_first = strip.first.saturating_sub(1);
+                            return;
+                        }
+                        if strip.arrows && x >= strip.right - strip.arrow_w {
+                            self.cat_first = strip.first + 1;
+                            return;
+                        }
+                        let idx = strip.first + ((x - strip.left).max(0.0) / strip.tab_w).floor() as usize;
+                        if idx >= strip.first + strip.shown {
+                            return;
+                        }
                         if idx == 0 {
                             self.active_category = None;
                         } else if idx == 1 {

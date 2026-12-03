@@ -1205,3 +1205,28 @@ fn closing_the_app_keeps_the_page_being_read() {
     st.on_closing(&db);
     assert_eq!(db.list_chapters(manga).unwrap()[0].last_page_read, 2);
 }
+
+#[test]
+fn every_category_tab_can_be_reached_even_when_they_dont_fit() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.show_category_tabs = true;
+    st.categories = (1..=6).map(|i| Category { id: i, name: format!("Cat {i}"), sort_order: i as i32 }).collect();
+    let strip = st.category_strip();
+    assert!(strip.arrows, "8 tabs don't fit a phone");
+    let y = st.header_bottom() + 10.0;
+    // Keep pressing the right arrow, then the last tab shown is the last category.
+    for _ in 0..10 {
+        let right = st.content_left() + st.content_width() - 10.0;
+        st.on_touch(0, right, y, 0, &db);
+        st.on_touch(2, right, y, 30, &db);
+    }
+    let strip = st.category_strip();
+    assert_eq!(strip.first + strip.shown, 8, "scrolled to the end");
+    let last_x = strip.tab_x(7) + strip.tab_w / 2.0;
+    st.on_touch(0, last_x, y, 100, &db);
+    st.on_touch(2, last_x, y, 130, &db);
+    assert_eq!(st.active_category, Some(6), "the sixth category is reachable");
+}

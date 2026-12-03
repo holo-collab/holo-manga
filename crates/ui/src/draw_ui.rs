@@ -981,9 +981,22 @@ fn draw_main_content(
                 for c in &st.categories {
                     tabs.push((Some(c.id), c.name.clone()));
                 }
-                let tab_w = (cw / tabs.len().min(5) as f32).max(64.0 * d);
-                for (ti, (cid, name)) in tabs.iter().take(6).enumerate() {
-                    let tx0 = cx + ti as f32 * tab_w;
+                let strip = st.category_strip();
+                let tab_w = strip.tab_w;
+                if strip.arrows {
+                    // ‹ and › scroll the tabs; dimmed at either end.
+                    let mid = hb + cat_h / 2.0;
+                    let at_start = strip.first == 0;
+                    let at_end = strip.first + strip.shown >= tabs.len();
+                    for (ax, dir, dim) in [(cx + strip.arrow_w / 2.0, -1.0f32, at_start), (strip.right - strip.arrow_w / 2.0, 1.0, at_end)] {
+                        let col = Rgba::hex(if dim { DIV } else { HOLO });
+                        let (w, h) = (5.0 * d, 8.0 * d);
+                        batch.line(ax - dir * w / 2.0, mid - h, ax + dir * w / 2.0, mid, 2.0 * d, col);
+                        batch.line(ax + dir * w / 2.0, mid, ax - dir * w / 2.0, mid + h, 2.0 * d, col);
+                    }
+                }
+                for (ti, (cid, name)) in tabs.iter().enumerate().skip(strip.first).take(strip.shown) {
+                    let tx0 = strip.tab_x(ti);
                     let act = st.active_category == *cid;
                     if act {
                         batch.rect(Rect::new(tx0 + 8.0 * d, hb + cat_h - 3.0 * d, tab_w - 16.0 * d, 3.0 * d), Rgba::hex(HOLO), 0.0);
