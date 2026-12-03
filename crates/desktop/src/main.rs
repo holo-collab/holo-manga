@@ -395,6 +395,10 @@ struct App {
     translator: translator::Translator,
     sharpen: sharpen::Worker,
     awake: awake::Awake,
+    /// The player's volume, kept from one episode to the next.
+    video_volume: f32,
+    /// Wheel travel over the video not yet turned into a volume step.
+    player_wheel: f32,
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
@@ -541,7 +545,12 @@ impl App {
         let engine = Engine::start(opts, move |n| send(Msg::Video(n)));
         self.video = Some((engine, hold));
         self.video_subs = 0;
-        self.state.on_player_levels(1.0, 1.0);
+        // The volume carries over from the last episode, and the screen stays on while it plays.
+        self.state.on_player_levels(self.video_volume, 1.0);
+        if self.video_volume < 1.0 {
+            self.video_ctl(holo_rtx_player::engine::Ctl::Volume(self.video_volume));
+        }
+        self.awake.set(true);
         // Like the phone: the video fills the screen while it plays.
         if let Some(g) = self.gfx.as_ref()
             && g.window.fullscreen().is_none()
@@ -569,6 +578,7 @@ impl App {
     fn stop_video(&mut self) {
         if let Some(v) = self.video.take() {
             std::thread::spawn(move || drop(v));
+            self.awake.set(self.state.screen == manga_core::ui::Screen::Reader);
         }
         if let Some(g) = self.gfx.as_mut() {
             g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
@@ -736,7 +746,10 @@ impl App {
                 #[cfg(any(target_os = "linux", windows))]
                 AppCmd::SetPlayerSpeed { speed } => self.video_ctl(holo_rtx_player::engine::Ctl::Speed(speed)),
                 #[cfg(any(target_os = "linux", windows))]
-                AppCmd::SetVolume { frac } => self.video_ctl(holo_rtx_player::engine::Ctl::Volume(frac)),
+                AppCmd::SetVolume { frac } => {
+                    self.video_volume = frac.clamp(0.0, 1.0);
+                    self.video_ctl(holo_rtx_player::engine::Ctl::Volume(frac));
+                }
                 #[cfg(any(target_os = "linux", windows))]
                 AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
                 AppCmd::PromptPrivateSetup { error } => self.prompt = Some(Prompt::password(1, &error)),
@@ -1286,9 +1299,18 @@ impl ApplicationHandler<Msg> for App {
                     return;
                 }
                 // Over the video the wheel is the volume.
+                // A notch a step: a touchpad's many small steps add up first.
                 if self.state.screen == manga_core::ui::Screen::Player {
-                    let k = if dy > 0.0 { manga_core::ui::ReaderKey::Up } else { manga_core::ui::ReaderKey::Down };
-                    if dy != 0.0 && self.state.player_key(k, now_ms()) {
+                    if self.player_wheel.signum() != dy.signum() {
+                        self.player_wheel = 0.0;
+                    }
+                    self.player_wheel += dy;
+                    if self.player_wheel.abs() + 0.01 < 60.0 * self.state.density {
+                        return;
+                    }
+                    let k = if self.player_wheel > 0.0 { manga_core::ui::ReaderKey::Up } else { manga_core::ui::ReaderKey::Down };
+                    self.player_wheel = 0.0;
+                    if self.state.player_key(k, now_ms()) {
                         self.dirty = true;
                     }
                     return;
@@ -1554,6 +1576,8 @@ fn main() {
         translator,
         sharpen,
         awake: awake::Awake::new(),
+        video_volume: 1.0,
+        player_wheel: 0.0,
         state,
         db,
         gfx: None,
