@@ -1394,7 +1394,8 @@ fn history_cover_opens_the_title_page_and_the_row_resumes() {
     st.screen = Screen::Main(MainTab::History);
     st.scroll_y = 0.0;
     let d = st.density;
-    let (cx, y) = (st.content_left(), st.header_bottom() + 30.0 * d);
+    // Below the day's heading.
+    let (cx, y) = (st.content_left(), st.header_bottom() + 36.0 * d + 30.0 * d);
     st.on_touch(0, cx + 30.0 * d, y, 1000, &db);
     st.on_touch(2, cx + 30.0 * d, y, 1040, &db);
     assert_eq!(st.screen, Screen::MangaDetail, "the cover opens the title's page");

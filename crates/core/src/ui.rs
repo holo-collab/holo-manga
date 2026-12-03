@@ -94,6 +94,18 @@ pub fn titles_label(n: usize) -> String {
 pub enum ToastAction {
     /// Opens Settings → Translation.
     TranslateSettings,
+    /// Puts back the History entry just removed.
+    UndoHistory,
+}
+
+impl ToastAction {
+    /// The words on the button.
+    pub fn label(self) -> &'static str {
+        match self {
+            ToastAction::TranslateSettings => "Settings",
+            ToastAction::UndoHistory => "Undo",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -993,6 +1005,8 @@ pub struct AppState {
     pub title_menu: Option<TitleMenu>,
     /// The Library's Continue reading row (wide windows only).
     pub continue_items: Vec<ContinueItem>,
+    /// The History entry the last Remove took out, for Undo.
+    pub history_undo: Option<HistoryEntry>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1166,6 +1180,7 @@ impl AppState {
             reader_sheet_open: false,
             title_menu: None,
             continue_items: Vec::new(),
+            history_undo: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,
@@ -2362,7 +2377,7 @@ impl AppState {
     /// stays up longer, so there is time to reach the button.
     pub fn toast_with(&mut self, msg: impl Into<String>, action: ToastAction) {
         self.toast(msg);
-        let secs = Self::toast_secs(&self.toast_msg).max(6);
+        let secs = Self::toast_secs(&self.toast_msg).max(8);
         self.toast_until = Some(Instant::now() + Duration::from_secs(secs));
         self.toast_action = Some(action);
     }
@@ -2384,7 +2399,7 @@ impl AppState {
     }
 
     /// Taps on the message's button. Returns true when the touch was its.
-    fn toast_touch(&mut self, kind: i32, x: f32, y: f32) -> bool {
+    fn toast_touch(&mut self, kind: i32, x: f32, y: f32, db: &MangaDb) -> bool {
         if kind == 0 {
             self.toast_pressed = self.toast_action_rects().is_some_and(|(_, b)| b.contains(x, y));
             return self.toast_pressed;
@@ -2404,6 +2419,7 @@ impl AppState {
                         self.push_screen(Screen::SettingsSub(SettingsSection::Translation));
                     }
                 }
+                Some(ToastAction::UndoHistory) => self.undo_history_removal(db),
                 None => {}
             }
         }
@@ -4392,7 +4408,7 @@ impl AppState {
             }
         }
         let x = x - side;
-        if self.toast_touch(kind, x, y) {
+        if self.toast_touch(kind, x, y, db) {
             return;
         }
         if self.screen == Screen::Player {
@@ -5026,27 +5042,7 @@ impl AppState {
                     }
                 }
             }
-            Screen::Main(MainTab::History) => {
-                let row_h = 72.0 * d;
-                let rel_y = y - hb + self.scroll_y;
-                if rel_y >= 0.0 {
-                    let idx = (rel_y / row_h) as usize;
-                    if let Some(h) = self.history.get(idx).cloned() {
-                        if let Ok(Some(m)) = db.get_manga_by_id(h.manga_id) {
-                            // The cover opens the title's page; the rest of the row carries on reading.
-                            let on_cover = x < self.content_left() + 60.0 * d;
-                            let chapters = db.list_chapters(m.id).unwrap_or_default();
-                            if on_cover {
-                                self.open_manga_detail(m, db);
-                            } else if let Some(ci) = chapters.iter().position(|c| c.id == h.chapter_id) {
-                                self.open_reader(m, chapters, ci);
-                            } else {
-                                self.open_manga_detail(m, db);
-                            }
-                        }
-                    }
-                }
-            }
+            Screen::Main(MainTab::History) => self.history_tap(x, y, db),
             Screen::Main(MainTab::Browse) => {
                 // Mihon 3-subtab strip: SOURCES | EXTENSIONS | MIGRATE
                 let sub_h = 42.0 * d;
@@ -6743,6 +6739,9 @@ pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, Title
 #[path = "ui_continue.rs"]
 mod ui_continue;
 pub use ui_continue::ContinueItem;
+#[path = "ui_history.rs"]
+mod ui_history;
+pub use ui_history::HistoryRow;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -6757,3 +6756,6 @@ mod title_page_tests;
 #[cfg(test)]
 #[path = "continue_tests.rs"]
 mod continue_tests;
+#[cfg(test)]
+#[path = "history_tests.rs"]
+mod history_tests;

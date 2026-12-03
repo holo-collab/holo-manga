@@ -893,6 +893,22 @@ impl MangaDb {
         Ok(out)
     }
 
+    /// Takes one chapter out of history; its progress stays.
+    pub fn remove_history(&self, chapter_id: i64) -> rusqlite::Result<()> {
+        self.conn.execute("DELETE FROM history WHERE chapter_id = ?1", params![chapter_id])?;
+        Ok(())
+    }
+
+    /// Puts a removed history entry back with its old time.
+    pub fn restore_history(&self, chapter_id: i64, manga_id: i64, last_read_ms: i64) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO history (chapter_id, manga_id, last_read_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT(chapter_id) DO UPDATE SET last_read_ms = excluded.last_read_ms",
+            params![chapter_id, manga_id, last_read_ms],
+        )?;
+        Ok(())
+    }
+
     pub fn clear_history(&self) -> rusqlite::Result<()> {
         self.conn.execute("DELETE FROM history", [])?;
         Ok(())

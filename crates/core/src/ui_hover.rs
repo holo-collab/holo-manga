@@ -131,7 +131,14 @@ impl AppState {
                         out.push(icon(28.0, check_new));
                     }
                     MainTab::Updates => out.push(icon(28.0, check_new)),
-                    MainTab::History => out.push(header(86.0, 0.0, "")),
+                    MainTab::History => {
+                        out.push(header(86.0, 0.0, ""));
+                        for i in 0..self.history.len() {
+                            if let Some(rect) = self.history_remove_rect(i) {
+                                out.push(HoverSpot { rect, tip: "Remove from history" });
+                            }
+                        }
+                    }
                     MainTab::Browse => match self.browse_subtab {
                         BrowseSubTab::Sources => {
                             out.push(icon(112.0, "Search all sources (Ctrl+F)"));

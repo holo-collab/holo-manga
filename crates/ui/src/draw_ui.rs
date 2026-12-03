@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -1226,9 +1226,8 @@ fn draw_main_content(
             }
         }
         MainTab::History => {
-            let row_h = 72.0 * d;
-            st.max_scroll = (st.history.len() as f32 * row_h - view_h).max(0.0);
             if st.history.is_empty() {
+                st.max_scroll = 0.0;
                 let msg = if st.kind() == 1 { "No watch history yet" } else { "No reading history yet" };
                 let sub = if st.kind() == 1 { "Episodes you play will appear here for quick resume" } else { "Chapters you open will appear here for quick resume" };
                 let mw = r.measure(msg, 17.0 * d, cw, Weight::Bold);
@@ -1237,13 +1236,25 @@ fn draw_main_content(
                 r.text(gl, batch, sub, cx + (cw - sw) * 0.5, hb + view_h * 0.42 + 26.0 * d, 13.0 * d, cw - 36.0 * d, Rgba::hex(SUB), Weight::Regular);
                 return;
             }
+            let layout = st.history_layout();
+            if let Some(&(ly, lh, _)) = layout.last() {
+                st.max_scroll = (ly + lh + st.scroll_y - hb - view_h).max(0.0);
+            }
+            let rw = st.history_row_w();
             let hist = st.history.clone();
-            for (i, h) in hist.iter().enumerate() {
-                let y = hb + i as f32 * row_h - st.scroll_y;
+            for (y, row_h, row) in layout {
                 if y + row_h < hb || y > st.bottom_bar_top() {
                     continue;
                 }
-                batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(CARD), 0.0);
+                let i = match row {
+                    HistoryRow::Header(label) => {
+                        r.text(gl, batch, &label, cx + 16.0 * d, y + 25.0 * d, 13.0 * d, rw - 32.0 * d, Rgba::hex(SUB), Weight::Bold);
+                        continue;
+                    }
+                    HistoryRow::Item(i) => i,
+                };
+                let h = &hist[i];
+                batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(CARD), 0.0);
                 let thumb = Rect::new(cx + 14.0 * d, y + 9.0 * d, 37.0 * d, 54.0 * d);
                 batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
                 let key = format!("cov:{}:{}", h.source_id, h.manga_url);
@@ -1252,13 +1263,16 @@ fn draw_main_content(
                 } else {
                     st.request_cover_if_needed(h.source_id, &key, &h.thumbnail_url);
                 }
-                r.text(gl, batch, &h.manga_title, cx + 63.0 * d, y + 29.0 * d, 15.0 * d, cw - 142.0 * d, Rgba::hex(WHITE), Weight::Bold);
+                let time = st.history_time(i);
+                let tw_time = r.measure(&time, 12.0 * d, 60.0 * d, Weight::Regular);
+                let text_w = (rw - 63.0 * d - 64.0 * d - tw_time - 12.0 * d).max(60.0);
+                r.text(gl, batch, &h.manga_title, cx + 63.0 * d, y + 29.0 * d, 15.0 * d, text_w, Rgba::hex(WHITE), Weight::Bold);
                 let sub = if st.kind() == 1 { h.chapter_name.clone() } else { format!("{}  ·  Page {}", h.chapter_name, h.last_page_read + 1) };
-                r.text(gl, batch, &sub, cx + 63.0 * d, y + 51.0 * d, 12.0 * d, cw - 142.0 * d, Rgba::hex(HOLO), Weight::Regular);
-                batch.rect(Rect::new(st.width - 74.0 * d, y + 21.0 * d, 60.0 * d, 28.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
-                let act = if st.kind() == 1 { "Watch" } else { "Read" };
-                let aw = r.measure(act, 11.0 * d, 56.0 * d, Weight::Bold);
-                r.text(gl, batch, act, st.width - 74.0 * d + (60.0 * d - aw) * 0.5, y + 40.0 * d, 11.0 * d, 56.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                r.text(gl, batch, &sub, cx + 63.0 * d, y + 51.0 * d, 12.0 * d, text_w, Rgba::hex(HOLO), Weight::Regular);
+                if let Some(xr) = st.history_remove_rect(i) {
+                    r.text(gl, batch, &time, xr.x - tw_time - 4.0 * d, y + 40.0 * d, 12.0 * d, 60.0 * d, Rgba::hex(SUB), Weight::Regular);
+                    draw_close_icon(batch, xr.x + xr.w * 0.5, xr.y + xr.h * 0.5, d, Rgba::hex(SUB));
+                }
             }
         }
         MainTab::Browse => {
@@ -3817,7 +3831,7 @@ fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         let lines = ((full / text_w).ceil() as usize).clamp(1, 3);
         let first = bx.y + (bx.h - lines as f32 * lh) * 0.5 + 12.5 * d;
         draw_wrapped_text(gl, r, batch, msg, bx.x + 14.0 * d, first, em, lh, text_w, 3, Rgba::hex(WHITE), Weight::Bold);
-        let label = "Settings";
+        let label = st.toast_action().map_or("", |a| a.label());
         let lw = r.measure(label, 13.0 * d, btn.w, Weight::Bold);
         r.text(gl, batch, label, btn.x + (btn.w - lw) * 0.5, btn.y + btn.h * 0.5 + 5.0 * d, 13.0 * d, btn.w, Rgba::hex(HOLO), Weight::Bold);
         return;
