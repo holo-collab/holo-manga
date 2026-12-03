@@ -5624,7 +5624,13 @@ impl AppState {
     /// The button on an extension's row: install or update it, once.
     pub fn tap_repo_extension(&mut self, ext: RepoExtension) {
         if ext.installed_code > 0 && ext.installed_code >= ext.code {
-            self.toast(format!("{} is up to date", ext.name));
+            // Installed and current: its button opens it. An extension with several
+            // languages opens the one the language setting picks, else the first.
+            let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
+            match mine.iter().find(|s| self.lang_ok(&s.lang)).or(mine.first()) {
+                Some(src) => self.open_source(src.clone()),
+                None => self.toast(format!("{} is up to date", ext.name)),
+            }
             return;
         }
         if !self.ext_installing.insert(ext.pkg.clone()) {

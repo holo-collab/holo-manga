@@ -2734,7 +2734,7 @@ fn draw_extensions_body(
             let (lbl, col) = if st.ext_installing.contains(&ext.pkg) {
                 ("INSTALLING", SUB)
             } else if ext.installed_code >= ext.code && ext.installed_code > 0 {
-                ("INSTALLED", GREEN)
+                ("OPEN", GREEN)
             } else if ext.installed_code > 0 {
                 ("UPDATE", ORANGE)
             } else {

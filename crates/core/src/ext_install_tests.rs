@@ -68,3 +68,14 @@ fn searching_extensions_looks_through_all_of_them_whatever_chip_is_picked() {
     let found = st.filtered_repo_extensions();
     assert_eq!(found.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["MangaDex"], "a search isn't hidden by the chip");
 }
+
+#[test]
+fn an_installed_extension_s_button_opens_its_source() {
+    let mut st = AppState::new(3.0);
+    let e = ext(27, 27);
+    st.sources = vec![SourceInfo { id: 5, name: "Weeb Central".into(), pkg_name: e.pkg.clone(), lang: "en".into(), ..Default::default() }];
+    st.repo_extensions = vec![e.clone()];
+    st.tap_repo_extension(e);
+    assert_eq!(installs(&st), 0);
+    assert_eq!(st.active_source.as_ref().map(|s| s.id), Some(5), "straight to its manga");
+}
