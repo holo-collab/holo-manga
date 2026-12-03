@@ -742,11 +742,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::RestoreBackup { path, to_private } => {
                     if let Some(d) = db.as_mut() {
-                        if to_private && !state.private_unlocked {
-                            state.request_private_unlock(PendingPrivateAction::RestoreBackup(path));
-                        } else {
-                            run_restore_backup(&mut state, d, &path, to_private);
-                        }
+                        // A private backup goes behind the lock whichever library was picked.
+                        state.on_backup_picked(d, Path::new(&path), false, to_private);
                         dirty = true;
                     }
                 }

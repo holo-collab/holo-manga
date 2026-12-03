@@ -1041,16 +1041,7 @@ impl App {
                     Event::Pack { installed, key_set } => st.on_translate_pack(installed, key_set),
                 }
             }
-            Msg::BackupPicked { path, create, private } => {
-                let action = if create { PendingPrivateAction::CreateBackup(path.clone()) } else { PendingPrivateAction::RestoreBackup(path.clone()) };
-                if private && !st.private_unlocked {
-                    st.request_private_unlock(action);
-                } else if create {
-                    st.create_backup(&self.db, Path::new(&path), private);
-                } else {
-                    st.restore_backup(&mut self.db, Path::new(&path), private);
-                }
-            }
+            Msg::BackupPicked { path, create, private } => st.on_backup_picked(&mut self.db, Path::new(&path), create, private),
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
             Msg::Settings { source, json, err } => match self.settings.as_mut() {
                 Some(p) if p.source == source => p.refresh(&json, err),

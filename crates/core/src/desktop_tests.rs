@@ -463,3 +463,34 @@ fn the_back_arrow_beside_the_sidebar_is_found_where_it_is_drawn() {
     let tab = st.hover_spot_at(40.0 * d, st.sidebar_layout().0 + 10.0 * d).expect("a sidebar tab");
     assert_eq!(tab.tip, "", "the sidebar has its labels already");
 }
+
+/// A library with one open title and one private one, and its two backups on disk.
+fn backups_of_both_libraries(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let db = MangaDb::open_in_memory().unwrap();
+    db.upsert_manga(&MangaItem { source_id: 1, url: "/open".into(), title: "Open".into(), in_library: true, ..Default::default() }).unwrap();
+    db.upsert_manga(&MangaItem { source_id: 1, url: "/hidden".into(), title: "Hidden".into(), in_library: true, is_private: true, ..Default::default() }).unwrap();
+    let dir = std::env::temp_dir();
+    let normal = dir.join(format!("holo-{}-{tag}-normal.tachibk", std::process::id()));
+    let private = dir.join(format!("holo-{}-{tag}-private.tachibk", std::process::id()));
+    crate::backup::create_tachibk_file_filtered(&db, &normal, false).unwrap();
+    crate::backup::create_tachibk_file_filtered(&db, &private, true).unwrap();
+    (normal, private)
+}
+
+#[test]
+fn restoring_a_private_backup_from_the_plain_restore_row_goes_behind_the_lock() {
+    let (normal, private) = backups_of_both_libraries("lock");
+    let mut db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.private_vault_exists = true;
+    st.on_backup_picked(&mut db, &private, false, false);
+    assert_eq!(st.pending_private_action, Some(PendingPrivateAction::RestoreBackup(private.display().to_string())));
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PromptPrivateUnlock { .. })), "asks to unlock first");
+    assert!(db.list_library(None, "", 0).unwrap().is_empty(), "nothing lands in the open library");
+
+    // A normal backup restores straight away, into the open library.
+    st.on_backup_picked(&mut db, &normal, false, false);
+    let open: Vec<String> = db.list_library(None, "", 0).unwrap().into_iter().map(|m| m.title).collect();
+    let _ = (std::fs::remove_file(&normal), std::fs::remove_file(&private));
+    assert_eq!(open, vec!["Open".to_string()]);
+}

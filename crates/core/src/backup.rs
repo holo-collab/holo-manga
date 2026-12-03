@@ -55,6 +55,9 @@ struct PbManga {
 /// Top-level field holding Holo's anime entries (same layout as a manga entry). Mihon
 /// and TachiyomiSY skip fields they do not know, so manga restores there unchanged.
 const HOLO_ANIME: u32 = 1000;
+/// Top-level mark on a backup of the private library, so a computer restoring it through
+/// the plain "Restore backup" sends it behind the lock instead of into the open library.
+const HOLO_PRIVATE: u32 = 1001;
 /// Episode fields inside an anime entry's chapter message.
 const EP_POSITION: u32 = 1000;
 const EP_DURATION: u32 = 1001;
@@ -132,6 +135,41 @@ fn for_each_field<'a, F: FnMut(u32, u8, u64, &'a [u8])>(buf: &'a [u8], mut f: F)
         }
     }
 }
+
+/// True when `buf` reads as a whole message from start to end: a picture or a text file
+/// renamed to .tachibk falls apart somewhere along the way.
+fn wire_is_clean(buf: &[u8]) -> bool {
+    let mut pos = 0usize;
+    while pos < buf.len() {
+        let Some(tag) = read_varint(buf, &mut pos) else { return false };
+        if tag >> 3 == 0 {
+            return false;
+        }
+        let skip = match tag & 7 {
+            0 => {
+                if read_varint(buf, &mut pos).is_none() {
+                    return false;
+                }
+                0
+            }
+            1 => 8,
+            2 => match read_varint(buf, &mut pos) {
+                Some(len) => len as usize,
+                None => return false,
+            },
+            5 => 4,
+            _ => return false,
+        };
+        match pos.checked_add(skip).filter(|&end| end <= buf.len()) {
+            Some(end) => pos = end,
+            None => return false,
+        }
+    }
+    true
+}
+
+const EMPTY_BACKUP: &str = "This backup is empty: it was made from a library with nothing in it";
+const NOT_A_BACKUP: &str = "This file isn't a backup. Pick a .tachibk file made by Holo Manga, Mihon or Tachiyomi";
 
 fn as_str(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
@@ -212,22 +250,31 @@ pub fn restore_tachibk_bytes(db: &mut MangaDb, raw: &[u8]) -> Result<BackupStats
 }
 
 pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) -> Result<BackupStats, String> {
-    let pb = if raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B {
+    let zipped = raw.len() >= 2 && raw[0] == 0x1F && raw[1] == 0x8B;
+    let pb = if zipped {
         let mut dec = GzDecoder::new(raw);
         let mut out = Vec::new();
         dec.read_to_end(&mut out)
-            .map_err(|e| format!("Invalid gzip backup: {e}"))?;
+            .map_err(|_| "This backup file is damaged or incomplete".to_string())?;
         out
     } else {
         raw.to_vec()
     };
+    if pb.is_empty() && zipped {
+        return Err(EMPTY_BACKUP.into());
+    }
+    if pb.is_empty() || !wire_is_clean(&pb) {
+        return Err(NOT_A_BACKUP.into());
+    }
 
     let mut mangas = Vec::new();
     let mut categories = Vec::new();
     let mut sources = Vec::new();
     let mut repos = Vec::new();
+    let mut marked_private = false;
 
-    for_each_field(&pb, |fn_num, wt, _, b| match (fn_num, wt) {
+    for_each_field(&pb, |fn_num, wt, v, b| match (fn_num, wt) {
+        (HOLO_PRIVATE, 0) => marked_private = v == 1,
         (1, 2) | (HOLO_ANIME, 2) => {
             let mut m = parse_manga(b);
             if fn_num == HOLO_ANIME {
@@ -275,6 +322,13 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
         }
         _ => {}
     });
+
+    if mangas.is_empty() && categories.is_empty() && sources.is_empty() && repos.is_empty() {
+        if marked_private {
+            return Err(EMPTY_BACKUP.into());
+        }
+        return Err(NOT_A_BACKUP.into());
+    }
 
     let local_dir = db.load_settings().local_dir;
     for m in mangas.iter_mut().filter(|m| m.source_id == crate::model::LOCAL_SOURCE_ID) {
@@ -534,6 +588,31 @@ fn write_i64(out: &mut Vec<u8>, fn_num: u32, v: i64) {
     }
 }
 
+/// True for a backup made from the private library (one made by this app since the mark
+/// was added). Anything unreadable counts as not private.
+pub fn backup_file_is_private(path: &Path) -> bool {
+    let Ok(raw) = std::fs::read(path) else { return false };
+    let pb = if raw.starts_with(&[0x1F, 0x8B]) {
+        let mut out = Vec::new();
+        if GzDecoder::new(&raw[..]).read_to_end(&mut out).is_err() {
+            return false;
+        }
+        out
+    } else {
+        raw
+    };
+    if !wire_is_clean(&pb) {
+        return false;
+    }
+    let mut private = false;
+    for_each_field(&pb, |fn_num, wt, v, _| {
+        if fn_num == HOLO_PRIVATE && wt == 0 && v == 1 {
+            private = true;
+        }
+    });
+    private
+}
+
 /// Exports either the Normal (`is_private = false`) or Private (`is_private = true`) Library
 /// into a valid Mihon-compatible gzip-protobuf `.tachibk` file.
 pub fn create_tachibk_file(db: &MangaDb, path: &Path) -> Result<BackupStats, String> {
@@ -644,6 +723,10 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
         write_str(&mut rb, 2, &repo.name);
         write_bytes(&mut pb, 106, &rb);
         stats.repo_count += 1;
+    }
+
+    if is_private {
+        write_i64(&mut pb, HOLO_PRIVATE, 1);
     }
 
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
@@ -1016,5 +1099,325 @@ mod tests {
         assert_eq!(h[0].chapter_url, "/lib/1");
     }
 
-}
+    /// A library with two categories, a title in the second one with every detail filled
+    /// in, two chapters with progress and history, a source name and a repo.
+    fn detailed_library() -> MangaDb {
+        use crate::model::{ChapterItem, MangaItem};
+        let db = MangaDb::open_in_memory().unwrap();
+        db.add_category("Reading").unwrap();
+        let later = db.add_category("Later").unwrap();
+        let m = db
+            .upsert_manga(&MangaItem {
+                source_id: 4242,
+                url: "/m/vinland".into(),
+                title: "Vinland Saga".into(),
+                author: "Makoto Yukimura".into(),
+                artist: "Yukimura".into(),
+                description: "Thorfinn grows up.".into(),
+                genre: "Action, History".into(),
+                status: 2,
+                thumbnail_url: "https://example.com/v.jpg".into(),
+                in_library: true,
+                category_id: later,
+                ..Default::default()
+            })
+            .unwrap();
+        db.sync_chapters(
+            m.id,
+            &[
+                ChapterItem { url: "/c/2".into(), name: "Ch. 12.5".into(), scanlator: "Team A".into(), chapter_number: 12.5, date_upload: 1_700_000_000_000, ..Default::default() },
+                ChapterItem { url: "/c/1".into(), name: "Ch. 1".into(), scanlator: "Team A".into(), chapter_number: 1.0, date_upload: 1_600_000_000_000, ..Default::default() },
+            ],
+            500,
+        )
+        .unwrap();
+        let chs = db.list_chapters(m.id).unwrap();
+        let c1 = chs.iter().find(|c| c.url == "/c/1").unwrap();
+        let c2 = chs.iter().find(|c| c.url == "/c/2").unwrap();
+        db.update_chapter_progress(c1.id, m.id, 30, 31, true, 1_000_000, true).unwrap();
+        db.update_chapter_progress(c2.id, m.id, 7, 40, false, 2_000_000, true).unwrap();
+        db.upsert_source_name(4242, "MangaSite (EN)").unwrap();
+        db.add_repo("https://example.com/repo/index.min.json", "Example repo").unwrap();
+        db
+    }
 
+    fn temp_backup(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("holo-{}-{name}", std::process::id()))
+    }
+
+    #[test]
+    fn a_restored_backup_keeps_every_detail() {
+        let db1 = detailed_library();
+        let path = temp_backup("detail.tachibk");
+        create_tachibk_file(&db1, &path).unwrap();
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        let got = restore_tachibk_file(&mut db2, &path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!((got.manga_count, got.chapter_count, got.history_count, got.repo_count), (1, 2, 2, 1));
+
+        let lib = db2.list_library(None, "", 0).unwrap();
+        assert_eq!(lib.len(), 1);
+        let m = &lib[0];
+        assert_eq!(m.title, "Vinland Saga");
+        assert_eq!(m.author, "Makoto Yukimura");
+        assert_eq!(m.artist, "Yukimura");
+        assert_eq!(m.description, "Thorfinn grows up.");
+        assert_eq!(m.genre, "Action, History");
+        assert_eq!(m.status, 2);
+        assert_eq!(m.thumbnail_url, "https://example.com/v.jpg");
+        let cats = db2.list_categories().unwrap();
+        let names: Vec<&str> = cats.iter().map(|c| c.name.as_str()).collect();
+        assert!(names.contains(&"Reading") && names.contains(&"Later"), "{names:?}");
+        let later = cats.iter().find(|c| c.name == "Later").unwrap();
+        assert_eq!(m.category_id, later.id, "the title stays in its own category");
+
+        let chs = db2.list_chapters(m.id).unwrap();
+        let c1 = chs.iter().find(|c| c.url == "/c/1").unwrap();
+        let c2 = chs.iter().find(|c| c.url == "/c/2").unwrap();
+        assert!(c1.read && !c2.read);
+        assert_eq!(c2.last_page_read, 7, "half-read chapter keeps its page");
+        assert_eq!(c2.chapter_number, 12.5);
+        assert_eq!(c2.scanlator, "Team A");
+        assert_eq!(c2.date_upload, 1_700_000_000_000);
+        let order: Vec<&str> = chs.iter().map(|c| c.url.as_str()).collect();
+        let before: Vec<String> = db1.list_chapters(db1.list_library(None, "", 0).unwrap()[0].id).unwrap().into_iter().map(|c| c.url).collect();
+        assert_eq!(order, before, "chapter order is kept");
+
+        let mut hist: Vec<(String, i64)> = db2.history_of_manga(m.id).unwrap();
+        hist.sort();
+        assert_eq!(hist, vec![("/c/1".to_string(), 1_000_000), ("/c/2".to_string(), 2_000_000)]);
+        assert_eq!(db2.list_source_names().get(&4242).map(String::as_str), Some("MangaSite (EN)"));
+        let repos = db2.list_repos().unwrap();
+        assert_eq!(repos.len(), 1);
+        assert_eq!(repos[0].url, "https://example.com/repo/index.min.json");
+    }
+
+    fn snapshot(db: &MangaDb) -> (usize, usize, usize, usize, usize, Vec<(String, bool, i32)>) {
+        let lib = db.list_library(None, "", 0).unwrap();
+        let mut chs = Vec::new();
+        let mut hist = 0;
+        for m in &lib {
+            for c in db.list_chapters(m.id).unwrap() {
+                chs.push((c.url, c.read, c.last_page_read));
+            }
+            hist += db.history_of_manga(m.id).unwrap().len();
+        }
+        chs.sort();
+        (lib.len(), chs.len(), hist, db.list_categories().unwrap().len(), db.list_repos().unwrap().len(), chs)
+    }
+
+    #[test]
+    fn restoring_the_same_backup_twice_adds_nothing() {
+        let db1 = detailed_library();
+        let path = temp_backup("twice.tachibk");
+        create_tachibk_file(&db1, &path).unwrap();
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file(&mut db2, &path).unwrap();
+        let once = snapshot(&db2);
+        restore_tachibk_file(&mut db2, &path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(snapshot(&db2), once);
+        // And a backup restored onto the library it came from changes nothing either.
+        let mut db1 = db1;
+        let path = temp_backup("self.tachibk");
+        create_tachibk_file(&db1, &path).unwrap();
+        let before = snapshot(&db1);
+        restore_tachibk_file(&mut db1, &path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(snapshot(&db1), before);
+    }
+
+    #[test]
+    fn an_older_backup_never_undoes_newer_reading() {
+        let mut db = detailed_library();
+        let path = temp_backup("old.tachibk");
+        create_tachibk_file(&db, &path).unwrap();
+        // After the backup: chapter 12.5 finished, read later than before.
+        let m = db.list_library(None, "", 0).unwrap()[0].clone();
+        let c2 = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.url == "/c/2").unwrap();
+        db.update_chapter_progress(c2.id, m.id, 39, 40, true, 9_000_000, true).unwrap();
+        restore_tachibk_file(&mut db, &path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let c2 = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.url == "/c/2").unwrap();
+        assert!(c2.read, "still read");
+        assert_eq!(c2.last_page_read, 39, "still on the later page");
+        let h: HashMap<String, i64> = db.history_of_manga(m.id).unwrap().into_iter().collect();
+        assert_eq!(h["/c/2"], 9_000_000, "history keeps the newer time");
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_backup_is_refused_and_changes_nothing() {
+        let mut db = detailed_library();
+        let before = snapshot(&db);
+        let png = [0x89u8, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0x0D, b'I', b'H', b'D', b'R', 0, 0, 1, 0, 0, 0, 1, 0, 8, 6, 0, 0, 0];
+        let text = b"Hello, this is a text file and not a backup at all.\n".to_vec();
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(b"plain words inside a zip").unwrap();
+        let zipped_text = gz.finish().unwrap();
+        let good = {
+            let p = temp_backup("cut.tachibk");
+            create_tachibk_file(&db, &p).unwrap();
+            let b = std::fs::read(&p).unwrap();
+            let _ = std::fs::remove_file(&p);
+            b
+        };
+        let cut = good[..good.len() / 2].to_vec();
+        for (what, bytes) in [("picture", png.to_vec()), ("text", text), ("empty", Vec::new()), ("zipped text", zipped_text), ("cut short", cut)] {
+            let r = restore_tachibk_bytes(&mut db, &bytes);
+            assert!(r.is_err(), "{what}: should be refused, got {r:?}");
+            assert_eq!(snapshot(&db), before, "{what}: library unchanged");
+        }
+    }
+
+    #[test]
+    fn a_backup_saved_in_a_folder_with_spaces_and_accents_restores() {
+        let db1 = detailed_library();
+        let dir = temp_backup("Mes sauvegardes été 漫画");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("holo manga backup (1).tachibk");
+        create_tachibk_file(&db1, &path).unwrap();
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        let got = restore_tachibk_file(&mut db2, &path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got.manga_count, 1);
+    }
+
+    #[test]
+    fn a_mihon_backup_with_parts_we_do_not_use_still_restores() {
+        // Built the way Mihon writes one: tracking, flags, preferences and source
+        // settings around the parts this app reads.
+        let mut ch = Vec::new();
+        write_str(&mut ch, 1, "/chapter/10");
+        write_str(&mut ch, 2, "Chapter 10");
+        write_i64(&mut ch, 4, 1);
+        write_i64(&mut ch, 5, 1); // bookmark
+        write_i64(&mut ch, 6, 0);
+        write_i64(&mut ch, 7, 1_650_000_000_000); // date fetched
+        write_tag(&mut ch, 9, 5);
+        ch.extend_from_slice(&10.0f32.to_le_bytes());
+        write_i64(&mut ch, 11, 1_700_000_000); // last modified
+        let mut track = Vec::new();
+        write_i64(&mut track, 1, 2);
+        write_str(&mut track, 4, "Some title on a tracker");
+        write_tag(&mut track, 10, 5);
+        track.extend_from_slice(&7.5f32.to_le_bytes());
+        let mut hist = Vec::new();
+        write_str(&mut hist, 1, "/chapter/10");
+        write_i64(&mut hist, 2, 1_690_000_000_000);
+        write_i64(&mut hist, 3, 600_000); // time read
+        let mut m = Vec::new();
+        write_i64(&mut m, 1, 2499283573021220255);
+        write_str(&mut m, 2, "/title/abc");
+        write_str(&mut m, 3, "Frieren");
+        write_i64(&mut m, 13, 1_640_000_000_000);
+        write_i64(&mut m, 14, 1); // viewer
+        write_bytes(&mut m, 16, &ch);
+        write_tag(&mut m, 17, 0);
+        write_varint(&mut m, 1);
+        write_bytes(&mut m, 18, &track);
+        write_i64(&mut m, 100, 1);
+        write_i64(&mut m, 101, 0); // chapter flags
+        write_bytes(&mut m, 104, &hist);
+        write_str(&mut m, 105, "Excluded group");
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 1, &m);
+        for (name, order) in [("Default-ish", 0i64), ("Fantasy", 1)] {
+            let mut c = Vec::new();
+            write_str(&mut c, 1, name);
+            write_i64(&mut c, 2, order);
+            write_i64(&mut c, 100, 0); // flags
+            write_bytes(&mut pb, 2, &c);
+        }
+        let mut src = Vec::new();
+        write_str(&mut src, 1, "MangaDex (EN)");
+        write_i64(&mut src, 2, 2499283573021220255);
+        write_bytes(&mut pb, 101, &src);
+        let mut pref = Vec::new();
+        write_str(&mut pref, 1, "pref_theme");
+        write_bytes(&mut pref, 2, b"\x0a\x04dark");
+        write_bytes(&mut pb, 104, &pref);
+        write_bytes(&mut pb, 105, b"\x0a\x03abc");
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        gz.write_all(&pb).unwrap();
+        let bytes = gz.finish().unwrap();
+
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let got = restore_tachibk_bytes(&mut db, &bytes).unwrap();
+        assert_eq!((got.manga_count, got.chapter_count, got.history_count), (1, 1, 1));
+        let lib = db.list_library(None, "", 0).unwrap();
+        assert_eq!(lib[0].title, "Frieren");
+        let fantasy = db.list_categories().unwrap().into_iter().find(|c| c.name == "Fantasy").unwrap();
+        assert_eq!(lib[0].category_id, fantasy.id);
+        let chs = db.list_chapters(lib[0].id).unwrap();
+        assert!(chs[0].read);
+        assert_eq!(chs[0].chapter_number, 10.0);
+        assert_eq!(db.list_source_names().get(&2499283573021220255).map(String::as_str), Some("MangaDex (EN)"));
+    }
+
+    /// A real backup file named by HOLO_BACKUP restores, and how long it took.
+    #[test]
+    #[ignore]
+    fn real_backup_file_restores() {
+        let Ok(path) = std::env::var("HOLO_BACKUP") else { return };
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let t = std::time::Instant::now();
+        let got = restore_tachibk_file(&mut db, Path::new(&path)).unwrap();
+        println!("{path}: {got:?} in {:?}", t.elapsed());
+        let out = temp_backup("again.tachibk");
+        let t = std::time::Instant::now();
+        let made = create_tachibk_file(&db, &out).unwrap();
+        println!("made again: {made:?} in {:?}", t.elapsed());
+        let _ = std::fs::remove_file(&out);
+        assert_eq!(made.manga_count + made.anime_count, got.manga_count + got.anime_count);
+    }
+
+    #[test]
+    fn a_private_backup_says_so_and_a_normal_one_does_not() {
+        use crate::model::MangaItem;
+        let db = MangaDb::open_in_memory().unwrap();
+        db.upsert_manga(&MangaItem { source_id: 1, url: "/open".into(), title: "Open".into(), in_library: true, ..Default::default() }).unwrap();
+        db.upsert_manga(&MangaItem { source_id: 1, url: "/hidden".into(), title: "Hidden".into(), in_library: true, is_private: true, ..Default::default() }).unwrap();
+        let normal = temp_backup("normal.tachibk");
+        let private = temp_backup("private.tachibk");
+        create_tachibk_file_filtered(&db, &normal, false).unwrap();
+        create_tachibk_file_filtered(&db, &private, true).unwrap();
+        let junk = temp_backup("junk.tachibk");
+        std::fs::write(&junk, b"not a backup").unwrap();
+        let answers = (backup_file_is_private(&normal), backup_file_is_private(&private), backup_file_is_private(&junk), backup_file_is_private(&temp_backup("missing")));
+        // The mark doesn't get in the way of restoring it.
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        let got = restore_tachibk_file_to(&mut db2, &private, true).unwrap();
+        for p in [normal, private, junk] {
+            let _ = std::fs::remove_file(p);
+        }
+        assert_eq!(answers, (false, true, false, false));
+        assert_eq!(got.manga_count, 1);
+    }
+
+    #[test]
+    fn a_backup_of_an_empty_library_says_it_is_empty() {
+        let empty = MangaDb::open_in_memory().unwrap();
+        let path = temp_backup("empty.tachibk");
+        create_tachibk_file(&empty, &path).unwrap();
+        let mut db = detailed_library();
+        let before = snapshot(&db);
+        let e = restore_tachibk_file(&mut db, &path).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(e.starts_with("This backup is empty"), "{e}");
+        assert_eq!(snapshot(&db), before);
+        // Same for a backup of a private library with nothing in it.
+        create_tachibk_file_filtered(&empty, &path, true).unwrap();
+        let e = restore_tachibk_file_to(&mut db, &path, true).unwrap_err();
+        let _ = std::fs::remove_file(&path);
+        assert!(e.starts_with("This backup is empty"), "{e}");
+    }
+
+    #[test]
+    fn saving_where_the_app_cannot_write_says_why() {
+        let db = detailed_library();
+        let path = temp_backup("no-such-folder").join("x.tachibk");
+        let e = create_tachibk_file(&db, &path).unwrap_err();
+        assert!(e.starts_with("Cannot write backup"), "{e}");
+    }
+
+}

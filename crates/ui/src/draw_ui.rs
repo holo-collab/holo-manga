@@ -3207,9 +3207,13 @@ fn draw_settings_sub(
             ("Reload Mihon extensions", format!("{} sources currently loaded", st.sources.len()), RowKind::Action("RELOAD")),
         ],
         SettingsSection::DataStorage => vec![
-            ("Create backup", "Export Normal Library, Chapters, History & Repos (.tachibk)".into(), RowKind::Action("EXPORT")),
-            ("Create private backup", "Export Private Library .tachibk (separated from Normal)".into(), RowKind::Action("EXPORT")),
-            ("Restore backup", "Import .tachibk into Normal or Private Library".into(), RowKind::Action("IMPORT")),
+            ("Create backup", "Save your library, reading progress, history and repos to a file".into(), RowKind::Action("EXPORT")),
+            ("Create private backup", "Save the private library to a file of its own".into(), RowKind::Action("EXPORT")),
+            (
+                "Restore backup",
+                if st.desktop { "Bring titles back from a backup file. Private ones go behind the lock" } else { "Bring titles back from a backup file, into your library or the private one" }.into(),
+                RowKind::Action("IMPORT"),
+            ),
             (
                 "Local manga folder",
                 if st.settings.local_dir.is_empty() { says(st, "Tap to choose CBZ / ZIP / folder path") } else { st.settings.local_dir.clone() },

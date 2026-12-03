@@ -6,6 +6,22 @@ use crate::backup;
 use std::path::Path;
 
 impl AppState {
+    /// The person picked a file to save a backup to, or one to restore. A backup made from
+    /// the private library goes back behind the lock even when picked from the plain
+    /// "Restore backup", so its titles never show in the open library.
+    pub fn on_backup_picked(&mut self, db: &mut MangaDb, path: &Path, create: bool, private: bool) {
+        let private = private || (!create && backup::backup_file_is_private(path));
+        let shown = path.display().to_string();
+        if private && !self.private_unlocked {
+            let action = if create { PendingPrivateAction::CreateBackup(shown) } else { PendingPrivateAction::RestoreBackup(shown) };
+            self.request_private_unlock(action);
+        } else if create {
+            self.create_backup(db, path, private);
+        } else {
+            self.restore_backup(db, path, private);
+        }
+    }
+
     /// Restores a backup into the library (or the private one).
     pub fn restore_backup(&mut self, db: &mut MangaDb, path: &Path, to_private: bool) {
         match backup::restore_tachibk_file_to(db, path, to_private) {
