@@ -182,8 +182,23 @@ pub fn scroll_for(key: manga_core::ui::ReaderKey, page_h: f32, density: f32) -> 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WindowKey {
     Shortcut(manga_core::ui::Shortcut),
-    /// Alt+Left: as Esc or the back arrow.
+    /// Alt+Left (Cmd+[ on a Mac): as Esc or the back arrow.
     Back,
+    /// Cmd+W on a Mac: the window closes.
+    Close,
+    /// Ctrl+Cmd+F on a Mac: full screen on or off.
+    Fullscreen,
+}
+
+/// The Mac's own window keys: `cmd` is the Command key, `ctrl` the Control key.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn mac_window_key(key: &winit::keyboard::Key, cmd: bool, ctrl: bool) -> Option<WindowKey> {
+    let winit::keyboard::Key::Character(c) = key else { return None };
+    match (c.to_lowercase().as_str(), cmd, ctrl) {
+        ("w", true, false) => Some(WindowKey::Close),
+        ("f", true, true) => Some(WindowKey::Fullscreen),
+        _ => None,
+    }
 }
 
 /// Ctrl+F searches, F5 (or Ctrl+R) loads again, Ctrl+1 to Ctrl+5 pick a tab, Alt+Left goes back.
@@ -194,6 +209,7 @@ pub fn window_key_for(key: &winit::keyboard::Key, ctrl: bool, alt: bool) -> Opti
         Key::Named(N::F5) => Some(WindowKey::Shortcut(S::Refresh)),
         Key::Named(N::ArrowLeft) if alt && !ctrl => Some(WindowKey::Back),
         Key::Character(c) if ctrl && !alt => match c.to_lowercase().as_str() {
+            "[" => Some(WindowKey::Back),
             "f" => Some(WindowKey::Shortcut(S::Search)),
             "r" => Some(WindowKey::Shortcut(S::Refresh)),
             n @ ("1" | "2" | "3" | "4" | "5") => Some(WindowKey::Shortcut(S::Tab(n.parse::<usize>().unwrap() - 1))),
@@ -238,6 +254,16 @@ mod tests {
         assert_eq!(window_key_for(&Key::Named(NamedKey::ArrowLeft), false, true), Some(WindowKey::Back));
         assert_eq!(window_key_for(&Key::Named(NamedKey::ArrowLeft), false, false), None);
         assert_eq!(window_key_for(&c("f"), true, true), None, "AltGr letters type");
+        assert_eq!(window_key_for(&c("["), true, false), Some(WindowKey::Back), "Cmd+[ as in a Mac browser");
+    }
+
+    #[test]
+    fn mac_window_keys() {
+        let c = |s: &str| Key::Character(s.into());
+        assert_eq!(mac_window_key(&c("w"), true, false), Some(WindowKey::Close));
+        assert_eq!(mac_window_key(&c("f"), true, true), Some(WindowKey::Fullscreen), "Ctrl+Cmd+F");
+        assert_eq!(mac_window_key(&c("f"), true, false), None, "Cmd+F searches instead");
+        assert_eq!(mac_window_key(&c("w"), false, false), None);
     }
 
     use super::*;

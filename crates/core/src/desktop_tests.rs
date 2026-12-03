@@ -439,7 +439,7 @@ fn hovering_an_icon_button_names_it() {
     let d = st.density;
     let icy = st.top_ins + 27.0 * d;
     let s = st.hover_spot_at(st.width - 132.0 * d, icy).expect("the magnifier");
-    assert_eq!(s.tip, "Search library (Ctrl+F)");
+    assert_eq!(s.tip, if cfg!(target_os = "macos") { "Search library (⌘F)" } else { "Search library (Ctrl+F)" });
     assert!(st.hover_spot_at(st.width * 0.6, st.height * 0.6).is_none(), "empty space");
     assert!(st.on_pointer_hover(st.width - 28.0 * d, icy, 1_000), "a change to draw");
     assert!(!st.on_pointer_hover(st.width - 29.0 * d, icy, 1_050), "same button, nothing new");

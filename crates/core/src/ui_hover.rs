@@ -1,6 +1,13 @@
 //! The mouse resting on a button, on the desktop: which spots can be clicked (for the hand
 //! pointer and a light highlight) and, for buttons that are only an icon, what they do.
 
+/// A tooltip naming the search key: Ctrl+F, or ⌘F on a Mac.
+macro_rules! find_tip {
+    ($s:literal) => {
+        if cfg!(target_os = "macos") { concat!($s, " (⌘F)") } else { concat!($s, " (Ctrl+F)") }
+    };
+}
+
 use super::*;
 
 /// How long the pointer rests on a button before its tip shows.
@@ -134,7 +141,7 @@ impl AppState {
                 match tab {
                     MainTab::Library => {
                         out.extend(self.continue_cards().into_iter().map(|rect| HoverSpot { rect, tip: "" }));
-                        out.push(icon(132.0, "Search library (Ctrl+F)"));
+                        out.push(icon(132.0, find_tip!("Search library")));
                         out.push(icon(80.0, "Filter, sort and display"));
                         out.push(icon(28.0, check_new));
                     }
@@ -154,7 +161,7 @@ impl AppState {
                     }
                     MainTab::Browse => match self.browse_subtab {
                         BrowseSubTab::Sources => {
-                            out.push(icon(112.0, "Search all sources (Ctrl+F)"));
+                            out.push(icon(112.0, find_tip!("Search all sources")));
                             out.push(header(86.0, 14.0, ""));
                             for (i, (_, _, row)) in self.source_rows().into_iter().enumerate() {
                                 let SourceRow::Site(ids) = row else { continue };
@@ -171,7 +178,7 @@ impl AppState {
                             }
                         }
                         BrowseSubTab::Extensions => {
-                            out.push(icon(112.0, "Search extensions (Ctrl+F)"));
+                            out.push(icon(112.0, find_tip!("Search extensions")));
                             out.push(header(86.0, 14.0, ""));
                         }
                         BrowseSubTab::Migrate => {}
@@ -201,10 +208,10 @@ impl AppState {
                         }
                     }
                     Screen::SourceBrowse => {
-                        out.push(icon(30.0, "Search this source (Ctrl+F)"));
+                        out.push(icon(30.0, find_tip!("Search this source")));
                         out.push(icon(94.0, "Open the website"));
                     }
-                    Screen::Languages => out.push(icon(30.0, "Find a language (Ctrl+F)")),
+                    Screen::Languages => out.push(icon(30.0, find_tip!("Find a language"))),
                     Screen::Downloads => {
                         for (_, _, row) in self.downloads_layout() {
                             if let DlRow::Job(i) = row {
@@ -220,7 +227,7 @@ impl AppState {
                         }
                     }
                     Screen::PrivateLibrary => {
-                        out.push(icon(154.0, "Search the private library (Ctrl+F)"));
+                        out.push(icon(154.0, find_tip!("Search the private library")));
                         out.push(icon(106.0, "Filter, sort and display"));
                         out.push(header(84.0, 0.0, "Lock the private library"));
                     }

@@ -1,5 +1,5 @@
-//! Keeps the screen on while a chapter is open, as the phone does. Windows has a call for
-//! it. On Linux the app asks the desktop (through its portal, which KDE and GNOME both
+//! Keeps the screen on while a chapter is open, as the phone does. Windows and the Mac
+//! have a call for it. On Linux the app asks the desktop (through its portal, which KDE and GNOME both
 //! answer) not to blank the screen; the request lasts while the app keeps its line to the
 //! desktop open, so closing that line ends it.
 
@@ -8,6 +8,9 @@ use std::sync::{Arc, Mutex};
 
 pub struct Awake {
     on: bool,
+    /// The Mac's power request that keeps the screen on, while held.
+    #[cfg(target_os = "macos")]
+    held_mac: Option<u32>,
     /// Which request is current, and the open line that holds it.
     #[cfg(target_os = "linux")]
     held: Arc<Mutex<(u64, Option<std::os::unix::net::UnixStream>)>>,
@@ -17,6 +20,8 @@ impl Awake {
     pub fn new() -> Self {
         Self {
             on: false,
+            #[cfg(target_os = "macos")]
+            held_mac: None,
             #[cfg(target_os = "linux")]
             held: Arc::new(Mutex::new((0, None))),
         }
@@ -29,6 +34,15 @@ impl Awake {
         self.on = on;
         #[cfg(windows)]
         windows::set(on);
+        #[cfg(target_os = "macos")]
+        {
+            if let Some(id) = self.held_mac.take() {
+                mac::release(id);
+            }
+            if on {
+                self.held_mac = mac::hold();
+            }
+        }
         #[cfg(target_os = "linux")]
         {
             let mut held = self.held.lock().unwrap();
@@ -47,6 +61,42 @@ impl Awake {
                 });
             }
         }
+    }
+}
+
+/// The Mac: a power request, as video players make, that the screen stays on.
+#[cfg(target_os = "macos")]
+mod mac {
+    use std::ffi::{c_char, c_void};
+    type CFStringRef = *const c_void;
+    const UTF8: u32 = 0x0800_0100;
+    const LEVEL_ON: u32 = 255;
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFStringCreateWithCString(alloc: *const c_void, s: *const c_char, encoding: u32) -> CFStringRef;
+        fn CFRelease(p: *const c_void);
+    }
+    #[link(name = "IOKit", kind = "framework")]
+    unsafe extern "C" {
+        fn IOPMAssertionCreateWithName(kind: CFStringRef, level: u32, name: CFStringRef, id: *mut u32) -> i32;
+        fn IOPMAssertionRelease(id: u32) -> i32;
+    }
+    pub fn hold() -> Option<u32> {
+        unsafe {
+            let kind = CFStringCreateWithCString(std::ptr::null(), c"PreventUserIdleDisplaySleep".as_ptr(), UTF8);
+            let name = CFStringCreateWithCString(std::ptr::null(), c"Reading in Holo Manga".as_ptr(), UTF8);
+            let mut id = 0u32;
+            let ok = IOPMAssertionCreateWithName(kind, LEVEL_ON, name, &mut id) == 0;
+            CFRelease(kind);
+            CFRelease(name);
+            if !ok {
+                log::info!("couldn't keep the screen on");
+            }
+            ok.then_some(id)
+        }
+    }
+    pub fn release(id: u32) {
+        unsafe { IOPMAssertionRelease(id) };
     }
 }
 

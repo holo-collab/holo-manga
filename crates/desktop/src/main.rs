@@ -250,7 +250,8 @@ fn save_shot(gl: &Gl, (w, h): (u32, u32), file: &Path) {
 
 /// Opens an address in the computer's own browser.
 /// Private manga stay out of screenshots and screen sharing, as the phone keeps them out of
-/// its screenshots. Windows can do this for a window; Linux desktops have no such request.
+/// its screenshots. Windows and the Mac can do this for a window; Linux desktops have no
+/// such request.
 fn hide_from_capture(window: &Window, on: bool) {
     #[cfg(windows)]
     {
@@ -275,7 +276,22 @@ fn hide_from_capture(window: &Window, on: bool) {
             }
         }
     }
-    #[cfg(not(windows))]
+    // The Mac leaves a window out of screenshots and screen sharing when asked.
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::{NSView, NSWindowSharingType};
+        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = window.window_handle()
+            && let RawWindowHandle::AppKit(a) = h.as_raw()
+        {
+            // SAFETY: winit's view, used on the window's own (main) thread.
+            let view: &NSView = unsafe { a.ns_view.cast().as_ref() };
+            if let Some(w) = view.window() {
+                w.setSharingType(if on { NSWindowSharingType::None } else { NSWindowSharingType::ReadOnly });
+            }
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     let _ = (window, on);
 }
 
@@ -562,9 +578,19 @@ impl App {
         if self.prompt_key(key, text) {
             return;
         }
+        #[cfg(target_os = "macos")]
+        match input::mac_window_key(key, self.mods.super_key(), self.mods.control_key()) {
+            Some(input::WindowKey::Close) => {
+                self.quit = true;
+                return;
+            }
+            Some(input::WindowKey::Fullscreen) => return self.toggle_fullscreen(),
+            _ => {}
+        }
         if self.settings.is_none() {
-            match input::window_key_for(key, self.mods.control_key(), self.mods.alt_key()) {
+            match input::window_key_for(key, self.ctrl(), self.mods.alt_key()) {
                 Some(input::WindowKey::Back) => return self.back(),
+                Some(input::WindowKey::Close | input::WindowKey::Fullscreen) => {}
                 Some(input::WindowKey::Shortcut(s)) => {
                     if self.state.shortcut(s, &self.db) {
                         self.dirty = true;
@@ -574,7 +600,7 @@ impl App {
                 None => {}
             }
             if self.state.screen == manga_core::ui::Screen::Player
-                && !self.mods.control_key()
+                && !self.ctrl()
                 && matches!(key, Key::Character(c) if c.eq_ignore_ascii_case("m"))
             {
                 self.dirty |= self.state.player_toggle_mute(now_ms());
@@ -1107,7 +1133,7 @@ impl App {
                 // A test script's picture is drawn on its own, so a script still runs on a
                 // computer whose screen is locked or off (a locked Mac shows the window nothing).
                 if let Some(file) = self.shot.take() {
-                    // Letters new to this frame show from the next one, so draw until settled.
+                    // Letters and covers new to a frame show from a later one.
                     for _ in 0..3 {
                         g.gl.begin_frame();
                         draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
@@ -1116,9 +1142,6 @@ impl App {
                         }
                         if let Some(p) = self.prompt.as_ref() {
                             p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
-                        }
-                        if !g.renderer.wants_redraw() {
-                            break;
                         }
                         let _ = g.gl.capture((1, 1));
                     }
@@ -1203,7 +1226,7 @@ impl App {
                     };
                     let held = self.mods;
                     if ctrl {
-                        self.mods = winit::keyboard::ModifiersState::CONTROL;
+                        self.mods = if cfg!(target_os = "macos") { winit::keyboard::ModifiersState::SUPER } else { winit::keyboard::ModifiersState::CONTROL };
                     }
                     self.key(&k, text.as_deref());
                     self.mods = held;
