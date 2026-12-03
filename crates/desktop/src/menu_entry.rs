@@ -46,7 +46,8 @@ pub fn install(share: &Path, exe: &Path) -> bool {
 /// `system_share` (normally /usr/share). A personal entry would hide the package's and
 /// keep starting the loose file.
 pub fn adds_entry(exe: &Path, system_share: &Path) -> bool {
-    !exe.starts_with("/usr") && !system_share.join("applications/holo-manga.desktop").exists()
+    // /usr: a .deb, .rpm or Arch package; /app: a Flatpak. Both bring their own entry.
+    !exe.starts_with("/usr") && !exe.starts_with("/app") && !system_share.join("applications/holo-manga.desktop").exists()
 }
 
 /// Removes the entry and icon the loose file wrote, once a package has taken over, so
@@ -108,6 +109,8 @@ mod tests {
         std::fs::write(system.join("applications/holo-manga.desktop"), "[Desktop Entry]\n").unwrap();
         assert!(!adds_entry(loose, &system), "the package's entry has the same name, so the loose one would hide it");
         assert!(!adds_entry(Path::new("/usr/bin/holo-manga"), &system));
+        let empty = dir("empty");
+        assert!(!adds_entry(Path::new("/app/bin/holo-manga"), &empty), "a Flatpak brings its own entry");
         let _ = std::fs::remove_dir_all(&system);
     }
 

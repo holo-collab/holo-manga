@@ -164,17 +164,31 @@ fn sharpen_model(st: &manga_core::ui::AppState, realesrgan: bool) -> sharpen::Mo
 }
 
 fn data_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("HOLO_DATA") {
+    data_dir_from(&|k| std::env::var_os(k))
+}
+
+/// The data folder, from these environment settings. In a Flatpak, XDG_DATA_HOME is the
+/// app's own folder; the library stays in the computer's usual one (the Flatpak may write
+/// there), so it is the same library as the loose file's and the packages'.
+fn data_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    if let Some(d) = env("HOLO_DATA") {
         return d.into();
     }
-    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+    let home = || env("HOME").map(PathBuf::from).unwrap_or_default();
     if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home).join("Holo Manga")
+        env("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(home).join("Holo Manga")
     } else if cfg!(target_os = "macos") {
         home().join("Library/Application Support/Holo Manga")
     } else {
-        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("holo-manga")
+        let data = if env("FLATPAK_ID").is_some() { env("HOST_XDG_DATA_HOME") } else { env("XDG_DATA_HOME") };
+        data.map(PathBuf::from).unwrap_or_else(|| home().join(".local/share")).join("holo-manga")
     }
+}
+
+/// What the window calls itself, so the task bar matches it to its menu entry: the
+/// Flatpak's name inside a Flatpak, whose entry is named after it.
+fn window_app_id(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> String {
+    env("FLATPAK_ID").map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "holo-manga".into())
 }
 
 /// How to start the extension helper: Java and the helper's jars, looked for beside the
@@ -329,7 +343,8 @@ impl Gfx {
             .with_window_icon(icon);
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
         #[cfg(target_os = "linux")]
-        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "holo-manga", "holo-manga");
+        let app_id = window_app_id(&|k| std::env::var_os(k));
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, &app_id, &app_id);
         let window = Arc::new(el.create_window(attrs).map_err(|e| format!("the window wasn't made: {e}"))?);
         // WGPU_BACKEND=vulkan|dx12|metal|gl picks the graphics system when the default misbehaves.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
@@ -1418,6 +1433,31 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.into())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_flatpak_keeps_the_same_library_as_the_other_linux_versions() {
+        let plain = [("HOME", "/home/a"), ("XDG_DATA_HOME", "/home/a/.local/share")];
+        assert_eq!(super::data_dir_from(&env(&plain)), PathBuf::from("/home/a/.local/share/holo-manga"));
+        // Flatpak points XDG_DATA_HOME at the app's own folder; the library stays where it was.
+        let flatpak = [("HOME", "/home/a"), ("FLATPAK_ID", "io.github.adiirfan.HoloManga"), ("XDG_DATA_HOME", "/home/a/.var/app/io.github.adiirfan.HoloManga/data")];
+        assert_eq!(super::data_dir_from(&env(&flatpak)), PathBuf::from("/home/a/.local/share/holo-manga"));
+        let moved = [("HOME", "/home/a"), ("FLATPAK_ID", "x"), ("XDG_DATA_HOME", "/home/a/.var/app/x/data"), ("HOST_XDG_DATA_HOME", "/data/a")];
+        assert_eq!(super::data_dir_from(&env(&moved)), PathBuf::from("/data/a/holo-manga"));
+        assert_eq!(super::data_dir_from(&env(&[("HOLO_DATA", "/t"), ("FLATPAK_ID", "x")])), PathBuf::from("/t"));
+    }
+
+    #[test]
+    fn the_window_is_named_after_the_flatpak_so_the_task_bar_finds_its_icon() {
+        assert_eq!(super::window_app_id(&env(&[])), "holo-manga");
+        assert_eq!(super::window_app_id(&env(&[("FLATPAK_ID", "io.github.adiirfan.HoloManga")])), "io.github.adiirfan.HoloManga");
+    }
+
     #[test]
     fn the_licenses_page_is_written_out_for_the_browser() {
         let data = std::env::temp_dir().join(format!("holo-licenses-{}", std::process::id()));
