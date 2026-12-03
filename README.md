@@ -66,7 +66,74 @@ A 1080p frame shrunk to 360p and compressed like a low-quality stream, then enla
 ![Eyes](.github/readme/video-upscalers-eyes.png)
 ![Shop corner](.github/readme/video-upscalers-shop.png)
 
-<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. All rights belong to their owners.</sub>
+### On the desktop, with NVIDIA RTX
+Measured on the desktop app with an RTX 4090 laptop graphics card. Each test shrinks real pictures, lets every method enlarge or rebuild them, and compares the result with the original. Three scores: PSNR and SSIM say how close the pixels are (higher is better); LPIPS says how different the result looks, judged by a network trained on what people notice (lower is better). "Best" counts the pictures where a method had the lowest LPIPS.
+
+#### Manga page sharpening (4x)
+Five pages shrunk from 3855x5432 to 857x1208, then enlarged 4x to 3428x4832. XLSR and Real-ESRGAN ran exactly as the app runs them. NVIDIA RTX ran at the same 4x size for a fair comparison (the app draws RTX pages 4096 pixels tall).
+
+| Method | PSNR | SSIM | LPIPS | Best |
+|---|---|---|---|---|
+| Plain enlarge | 16.12 | 0.753 | 0.386 | 0/5 |
+| XLSR | **18.16** | **0.835** | **0.184** | **5/5** |
+| Real-ESRGAN | 17.39 | 0.832 | 0.200 | 0/5 |
+| NVIDIA RTX | 17.59 | 0.825 | 0.204 | 0/5 |
+
+XLSR wins on every page. It keeps screentone dots that Real-ESRGAN paints over with flat grey. RTX keeps the dots too, but softer, and draws thinner ink lines.
+
+![Eye](.github/readme/desktop-sharpen-eye.png)
+![Town](.github/readme/desktop-sharpen-town.png)
+![Speech bubble text](.github/readme/desktop-sharpen-text.png)
+
+#### Video upscalers in the desktop player
+28 frames, 14 from a soft-looking show and 14 from a sharp one, shrunk and enlarged back to 1080p as the desktop player draws them. Numbers are LPIPS (lower is better) and how many of the 14 frames each method won.
+
+| Method | Soft, 360p | Soft, 360p compressed | Soft, 720p | Sharp, 360p | Sharp, 360p compressed | Sharp, 720p |
+|---|---|---|---|---|---|---|
+| Off (plain stretch) | 0.063 (0) | 0.143 (0) | **0.007 (7)** | 0.103 (0) | 0.179 (0) | 0.013 (1) |
+| Anime4K | 0.082 (0) | 0.136 (1) | 0.035 (0) | 0.098 (1) | 0.149 (0) | 0.028 (0) |
+| AMD FSR | 0.046 (5) | **0.119 (4)** | 0.010 (5) | 0.078 (3) | 0.147 (1) | **0.011 (9)** |
+| NVIDIA NIS | **0.042 (8)** | 0.120 (4) | 0.009 (2) | **0.073 (6)** | 0.144 (2) | 0.012 (4) |
+| NVIDIA RTX VSR | 0.076 (1) | 0.124 (5) | 0.048 (0) | 0.074 (4) | **0.119 (11)** | 0.043 (0) |
+
+- RTX VSR is clearly best on a sharp show streamed at low quality: it won 11 of 14 frames and smooths away the blocky compression the others keep.
+- It also cleans up pictures that need no cleaning, so on clean 720p it comes last. Leave it for low-quality streams.
+- FSR and NIS are the safe choice on clean video. On a 720p source the plain stretch is already almost perfect.
+
+![Face](.github/readme/desktop-upscalers-face.png)
+![Forest](.github/readme/desktop-upscalers-forest.png)
+
+#### Smooth motion (in-between frames)
+Nine moving shots from *Big Buck Bunny* at 60 frames a second. Each method got frames 1 and 3 and had to make frame 2, which was then compared with the real frame 2. "Off" repeats a frame. "Blend" mixes the two frames, which is what mpv's smooth motion shows when a screen refresh falls between them. NVIDIA RTX frame generation works out how things move and draws the new position.
+
+| Method | PSNR | SSIM | LPIPS | Best |
+|---|---|---|---|---|
+| Off (repeat a frame) | 22.09 | 0.867 | 0.094 | 0/9 |
+| Blend (mpv smoothing) | 24.27 | 0.880 | 0.095 | 0/9 |
+| NVIDIA RTX frame gen | **33.30** | **0.947** | **0.037** | **9/9** |
+
+RTX frame generation won every shot. Blending leaves a double image; RTX puts things where they should be. On very fast, blurred motion it still smears (the rabbit's head below), but less than blending.
+
+![Moving log](.github/readme/frame-gen-log.png)
+![Fast head turn](.github/readme/frame-gen-rabbit.png)
+
+#### RTX HDR (not in the player yet)
+NVIDIA RTX Video HDR turns a normal picture into HDR10. The app already downloads it, but the player cannot show HDR yet, so this is a preview of what it does. Six frames (four anime, two from *Big Buck Bunny*), measured in nits, the unit screens use for brightness. Normal white on an HDR screen is about 203 nits.
+
+| Peak setting | Brightest 0.1% | Average | Brighter than normal white | Brighter than 400 nits |
+|---|---|---|---|---|
+| 650 nits | 480-647 | 175 | 37% of the picture | 9% |
+| 1000 nits | 639-997 | 207 | 39% of the picture | 19% |
+
+It pushes the sky, clouds and other bright areas past normal white and leaves darker parts close to where they were. On bright anime frames that includes pale skin. In orange below: everything it made brighter than normal white.
+
+![RTX HDR brightness](.github/readme/rtx-hdr-brightness.jpg)
+
+The same shot as a real HDR picture (HDR10, tagged for browsers). On an HDR screen in a browser that understands the tag, the sky glows brighter than the page's white; elsewhere it looks washed out:
+
+![RTX HDR sample](.github/readme/rtx-hdr-sample.png)
+
+<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. Desktop samples from *RE: united*, *From Far Away* and *Hotel Inhumans* season 2, shown only to compare the methods. All rights belong to their owners. *Big Buck Bunny* © Blender Foundation, [peach.blender.org](https://peach.blender.org), used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
 ## Building
 
