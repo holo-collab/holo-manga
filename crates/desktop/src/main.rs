@@ -188,6 +188,7 @@ fn data_dir_from(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
 
 /// What the window calls itself, so the task bar matches it to its menu entry: the
 /// Flatpak's name inside a Flatpak, whose entry is named after it.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn window_app_id(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> String {
     env("FLATPAK_ID").map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "holo-manga".into())
 }
@@ -344,8 +345,10 @@ impl Gfx {
             .with_window_icon(icon);
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
         #[cfg(target_os = "linux")]
-        let app_id = window_app_id(&|k| std::env::var_os(k));
-        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, &app_id, &app_id);
+        let attrs = {
+            let app_id = window_app_id(&|k| std::env::var_os(k));
+            winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, &app_id, &app_id)
+        };
         let window = Arc::new(el.create_window(attrs).map_err(|e| format!("the window wasn't made: {e}"))?);
         // WGPU_BACKEND=vulkan|dx12|metal|gl picks the graphics system when the default misbehaves.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
