@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{CardButton, UpdButton, SourceButton, SourceRow, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{CardButton, UpdButton, SourceButton, SourceRow, MoreRow, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -181,6 +181,10 @@ pub fn draw_app(
         Screen::Categories => {
             draw_categories(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Categories", &["Add"]);
+        }
+        Screen::MigrateList => {
+            draw_migrate_list(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Move library to another source", &[]);
         }
         Screen::MigrateSource => {
             draw_migrate_source(gl, r, batch, st);
@@ -1489,72 +1493,13 @@ fn draw_main_content(
                 BrowseSubTab::Extensions => {
                     draw_extensions_body(gl, r, batch, st, content_top, sub_view_h);
                 }
-                BrowseSubTab::Migrate => {
-                    let list = st.migrate_sources();
-                    let sec_h = 34.0 * d;
-                    let row_h = 64.0 * d;
-                    st.max_scroll = (sec_h + list.len() as f32 * row_h - sub_view_h).max(0.0);
-                    if list.is_empty() {
-                        let msg = "No library manga to migrate";
-                        let sub = "Add manga or restore a .tachibk backup first";
-                        let mw = r.measure(msg, 16.0 * d, cw, Weight::Bold);
-                        let sw = r.measure(sub, 12.5 * d, cw - 36.0 * d, Weight::Regular);
-                        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, content_top + sub_view_h * 0.40, 16.0 * d, cw, Rgba::hex(WHITE), Weight::Bold);
-                        r.text(gl, batch, sub, cx + (cw - sw) * 0.5, content_top + sub_view_h * 0.40 + 24.0 * d, 12.5 * d, cw - 36.0 * d, Rgba::hex(SUB), Weight::Regular);
-                    } else {
-                        let sec_y = content_top - st.scroll_y;
-                        r.text(
-                            gl,
-                            batch,
-                            &format!("Sources ({}) · tick one to move all its titles", list.len()),
-                            cx + 16.0 * d,
-                            sec_y + 23.0 * d,
-                            11.0 * d,
-                            cw - 32.0 * d,
-                            Rgba::hex(HOLO),
-                            Weight::Bold,
-                        );
-                        for (i, ms) in list.iter().enumerate() {
-                            let y = content_top + sec_h + i as f32 * row_h - st.scroll_y;
-                            if y + row_h < content_top || y > st.bottom_bar_top() {
-                                continue;
-                            }
-                            batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(CARD), 0.0);
-                            let sc = if ms.is_installed { GREEN } else { ORANGE };
-                            batch.rect(Rect::new(cx + 14.0 * d, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), 4.0 * d);
-                            r.text(gl, batch, &ms.name, cx + 32.0 * d, y + 29.0 * d, 15.0 * d, cw - 110.0 * d, Rgba::hex(WHITE), Weight::Bold);
-                            let sub = if ms.is_installed { "Installed" } else { "Extension not installed" };
-                            r.text(gl, batch, sub, cx + 32.0 * d, y + 49.0 * d, 11.5 * d, cw - 110.0 * d, Rgba::hex(if ms.is_installed { SUB } else { ORANGE }), Weight::Regular);
-
-                            let cnt = ms.manga_count.to_string();
-                            let cnt_w = (r.measure(&cnt, 12.0 * d, 64.0 * d, Weight::Bold) + 18.0 * d).max(34.0 * d);
-                            let cnt_x = st.width - cnt_w - 72.0 * d;
-                            batch.rect(Rect::new(cnt_x, y + 18.0 * d, cnt_w, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 13.0 * d);
-                            let tw = r.measure(&cnt, 12.0 * d, cnt_w, Weight::Bold);
-                            r.text(gl, batch, &cnt, cnt_x + (cnt_w - tw) * 0.5, y + 36.0 * d, 12.0 * d, cnt_w, Rgba::hex(HOLO), Weight::Bold);
-                            let ticked = st.migrate_sources_selected.contains(&ms.source_id);
-                            draw_filter_box(batch, st.width - 47.0 * d, y + 31.0 * d, d, ticked as i32);
-                        }
-                        let picked: Vec<_> = list.iter().filter(|m| st.migrate_sources_selected.contains(&m.source_id)).collect();
-                        if !picked.is_empty() {
-                            let manga: usize = picked.iter().map(|m| m.manga_count).sum();
-                            let bar_top = st.migrate_sources_bar_top();
-                            batch.rect(Rect::new(cx, bar_top, cw, st.bottom_bar_top() - bar_top), Rgba::hex(BAR), 0.0);
-                            let b = Rect::new(cx + 16.0 * d, bar_top + 10.0 * d, cw - 32.0 * d, 44.0 * d);
-                            batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
-                            let n = picked.len();
-                            let lbl = format!("Migrate {n} source{} · {}", if n == 1 { "" } else { "s" }, manga_core::ui::titles_label(manga));
-                            let lw = r.measure(&lbl, 14.0 * d, b.w, Weight::Bold);
-                            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + 28.0 * d, 14.0 * d, b.w, Rgba::hex(BAR), Weight::Bold);
-                        }
-                    }
-                }
+                BrowseSubTab::Migrate => {}
             }
 
-            // Pinned Mihon 3-subtab strip: SOURCES | EXTENSIONS | MIGRATE
+            // Pinned tab strip: Sources | Extensions
             batch.rect(Rect::new(cx, hb, cw, sub_h), Rgba::hex(BAR), 0.0);
             batch.rect(Rect::new(cx, hb + sub_h - d, cw, d), Rgba::hex(DIV), 0.0);
-            let third = cw / 3.0;
+            let third = cw / BrowseSubTab::ALL.len() as f32;
             for (si, subtab) in BrowseSubTab::ALL.iter().enumerate() {
                 let x0 = cx + si as f32 * third;
                 let act = st.browse_subtab == *subtab;
@@ -1570,11 +1515,10 @@ fn draw_main_content(
         MainTab::More => {
             // 1:1 Mihon More tab in clean Dark Holo style!
             let header_h = 92.0 * d;
-            let row_h = 58.0 * d;
-            let total_h = header_h + row_h * 9.0 + 60.0 * d;
+            let total_h = st.more_layout().last().map_or(header_h, |(y, h, _)| y + h) + 60.0 * d;
             st.max_scroll = (total_h - view_h).max(0.0);
 
-            let mut y = hb - st.scroll_y;
+            let y = hb - st.scroll_y;
             // Clean centered emblem header
             let title = "Holo Manga";
             let tw = r.measure(title, 20.0 * d, cw, Weight::Bold);
@@ -1583,58 +1527,47 @@ fn draw_main_content(
             let sw = r.measure(&sub, 12.0 * d, cw - 32.0 * d, Weight::Regular);
             r.text(gl, batch, &sub, cx + (cw - sw) * 0.5, y + 68.0 * d, 12.0 * d, cw - 32.0 * d, Rgba::hex(SUB), Weight::Regular);
             batch.rect(Rect::new(cx, y + header_h - d, cw, d), Rgba::hex(DIV), 0.0);
-            y += header_h;
 
-            // Toggle row 1: Downloaded only
-            draw_more_toggle_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Downloaded only", "Show only titles with downloaded chapters", st.settings.downloaded_only);
-            y += row_h;
-            // Toggle row 2: Incognito mode
-            draw_more_toggle_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Incognito, "Incognito mode", "Reading isn't added to your history", st.settings.incognito_mode);
-            y += row_h;
-
-            batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
-            y += 12.0 * d;
-
-            // Private Library (Holo Security Vault)
-            let priv_sub = if !st.private_vault_exists {
-                if st.desktop { "Set up a password lock".to_string() } else { "Set up password & fingerprint lock".to_string() }
-            } else if st.private_unlocked {
-                format!("Unlocked · {} private manga", st.private_library.len())
-            } else if st.private_has_bio {
-                "Locked · Fingerprint & Password".to_string()
-            } else {
-                "Locked · Password protected".to_string()
-            };
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Lock, "Private Library", &priv_sub);
-            y += row_h;
-
-            batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
-            y += 12.0 * d;
-
-            // Categories
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Categories, "Categories", &format!("{} custom categories", st.categories.len()));
-            y += row_h;
-            // Data and storage (Backup & Restore!)
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Storage, "Data and storage", "Save or restore a backup, free up space");
-            y += row_h;
-            // Downloads: running, failed, finished
-            let dl_sub = st.downloads_summary();
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Download, "Downloads", &dl_sub);
-            y += row_h;
-            // Translations: what ran, and why one failed
-            let running = st.translating.len();
-            let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Translate, "Translations", &tl_sub);
-            y += row_h;
-
-            batch.rect(Rect::new(cx, y + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
-            y += 12.0 * d;
-
-            // Settings
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::Settings, "Settings", "Appearance, Library, Reader, Player, Browse");
-            y += row_h;
-            // About
-            draw_more_nav_row(gl, r, batch, cx, cw, y, row_h, d, MenuIcon::About, "About", "Version 0.6.0");
+            let page_top = y;
+            let mut prev_end = header_h;
+            for (ry, rh, row) in st.more_layout() {
+                if ry > prev_end + 0.5 {
+                    // A new group: a line in the gap.
+                    batch.rect(Rect::new(cx, page_top + prev_end + 5.0 * d, cw, d), Rgba::hex(DIV), 0.0);
+                }
+                prev_end = ry + rh;
+                let y = page_top + ry;
+                match row {
+                    MoreRow::DownloadedOnly => draw_more_toggle_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Download, "Downloaded only", "Show only titles with downloaded chapters", st.settings.downloaded_only),
+                    MoreRow::Incognito => draw_more_toggle_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Incognito, "Incognito mode", "Reading isn't added to your history", st.settings.incognito_mode),
+                    MoreRow::PrivateLibrary => {
+                        let priv_sub = if !st.private_vault_exists {
+                            if st.desktop { "Set up a password lock".to_string() } else { "Set up password & fingerprint lock".to_string() }
+                        } else if st.private_unlocked {
+                            format!("Unlocked · {} private manga", st.private_library.len())
+                        } else if st.private_has_bio {
+                            "Locked · Fingerprint & Password".to_string()
+                        } else {
+                            "Locked · Password protected".to_string()
+                        };
+                        draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Lock, "Private Library", &priv_sub);
+                    }
+                    MoreRow::Categories => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Categories, "Categories", &format!("{} custom categories", st.categories.len())),
+                    MoreRow::DataStorage => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Storage, "Data and storage", "Save or restore a backup, free up space"),
+                    MoreRow::Downloads => {
+                        let dl_sub = st.downloads_summary();
+                        draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Download, "Downloads", &dl_sub);
+                    }
+                    MoreRow::Translations => {
+                        let running = st.translating.len();
+                        let tl_sub = if running > 0 { format!("{running} running · see progress and details") } else { "Progress, results, and why one failed".to_string() };
+                        draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Translate, "Translations", &tl_sub);
+                    }
+                    MoreRow::MoveLibrary => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Browse, "Move library to another source", "When a site closes or another has better copies"),
+                    MoreRow::Settings => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Settings, "Settings", "Appearance, Library, Reader, Player, Browse"),
+                    MoreRow::About => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::About, "About", "Version 0.6.0"),
+                }
+            }
         }
     }
 }
@@ -3227,6 +3160,74 @@ fn tl_status_colour(status: &str) -> u32 {
 
 /// More > Downloads: a heading per section, then each download with its title, chapter,
 /// how far it got (or why it stopped) and its buttons.
+/// More > "Move library to another source": each source the library uses, with tick boxes
+/// to move all of a source's titles at once.
+fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let d = st.density;
+    let top = st.header_bottom();
+    let (cx, cw) = (st.content_left(), st.content_width());
+    let bottom = st.height - st.bot_ins;
+    let view_h = (bottom - top).max(1.0);
+    let list = st.migrate_sources();
+    let sec_h = 34.0 * d;
+    let row_h = 64.0 * d;
+    st.max_scroll = (sec_h + list.len() as f32 * row_h - view_h).max(0.0);
+    if list.is_empty() {
+        let msg = "Nothing in your library to move";
+        let sub = "Add titles or restore a backup first";
+        let mw = r.measure(msg, 16.0 * d, cw, Weight::Bold);
+        let sw = r.measure(sub, 12.5 * d, cw - 36.0 * d, Weight::Regular);
+        r.text(gl, batch, msg, cx + (cw - mw) * 0.5, top + view_h * 0.40, 16.0 * d, cw, Rgba::hex(WHITE), Weight::Bold);
+        r.text(gl, batch, sub, cx + (cw - sw) * 0.5, top + view_h * 0.40 + 24.0 * d, 12.5 * d, cw - 36.0 * d, Rgba::hex(SUB), Weight::Regular);
+    } else {
+        let sec_y = top - st.scroll_y;
+        r.text(
+            gl,
+            batch,
+            &format!("Sources ({}) · tick one to move all its titles", list.len()),
+            cx + 16.0 * d,
+            sec_y + 23.0 * d,
+            12.0 * d,
+            cw - 32.0 * d,
+            Rgba::hex(HOLO),
+            Weight::Bold,
+        );
+        for (i, ms) in list.iter().enumerate() {
+            let y = top + sec_h + i as f32 * row_h - st.scroll_y;
+            if y + row_h < top || y > bottom {
+                continue;
+            }
+            batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(CARD), 0.0);
+            let sc = if ms.is_installed { GREEN } else { ORANGE };
+            batch.rect(Rect::new(cx + 14.0 * d, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), 4.0 * d);
+            r.text(gl, batch, &ms.name, cx + 32.0 * d, y + 29.0 * d, 15.0 * d, cw - 110.0 * d, Rgba::hex(WHITE), Weight::Bold);
+            let sub = if ms.is_installed { "Installed" } else { "Not installed" };
+            r.text(gl, batch, sub, cx + 32.0 * d, y + 49.0 * d, 11.5 * d, cw - 110.0 * d, Rgba::hex(if ms.is_installed { SUB } else { ORANGE }), Weight::Regular);
+
+            let cnt = ms.manga_count.to_string();
+            let cnt_w = (r.measure(&cnt, 12.0 * d, 64.0 * d, Weight::Bold) + 18.0 * d).max(34.0 * d);
+            let cnt_x = st.width - cnt_w - 72.0 * d;
+            batch.rect(Rect::new(cnt_x, y + 18.0 * d, cnt_w, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 13.0 * d);
+            let tw = r.measure(&cnt, 12.0 * d, cnt_w, Weight::Bold);
+            r.text(gl, batch, &cnt, cnt_x + (cnt_w - tw) * 0.5, y + 36.0 * d, 12.0 * d, cnt_w, Rgba::hex(HOLO), Weight::Bold);
+            let ticked = st.migrate_sources_selected.contains(&ms.source_id);
+            draw_filter_box(batch, st.width - 47.0 * d, y + 31.0 * d, d, ticked as i32);
+        }
+        let picked: Vec<_> = list.iter().filter(|m| st.migrate_sources_selected.contains(&m.source_id)).collect();
+        if !picked.is_empty() {
+            let manga: usize = picked.iter().map(|m| m.manga_count).sum();
+            let bar_top = st.migrate_sources_bar_top();
+            batch.rect(Rect::new(cx, bar_top, cw, bottom - bar_top), Rgba::hex(BAR), 0.0);
+            let b = Rect::new(cx + 16.0 * d, bar_top + 10.0 * d, cw - 32.0 * d, 44.0 * d);
+            batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+            let n = picked.len();
+            let lbl = format!("Move {n} source{} · {}", if n == 1 { "" } else { "s" }, manga_core::ui::titles_label(manga));
+            let lw = r.measure(&lbl, 14.0 * d, b.w, Weight::Bold);
+            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + 28.0 * d, 14.0 * d, b.w, Rgba::hex(BAR), Weight::Bold);
+        }
+    }
+}
+
 fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let d = st.density;
     let hb = st.header_bottom();

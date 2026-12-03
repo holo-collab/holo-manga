@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn tabs_are_written_in_normal_case() {
     let browse: Vec<&str> = BrowseSubTab::ALL.iter().map(|t| t.label()).collect();
-    assert_eq!(browse, ["Sources", "Extensions", "Migrate"]);
+    assert_eq!(browse, ["Sources", "Extensions"]);
     let sheet: Vec<&str> = LibSheetTab::ALL.iter().map(|t| t.label()).collect();
     assert_eq!(sheet, ["Filter", "Sort", "Display"]);
 }

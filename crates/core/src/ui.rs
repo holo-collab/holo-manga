@@ -51,11 +51,8 @@ pub enum BrowseSubTab {
 }
 
 impl BrowseSubTab {
-    pub const ALL: [BrowseSubTab; 3] = [
-        BrowseSubTab::Sources,
-        BrowseSubTab::Extensions,
-        BrowseSubTab::Migrate,
-    ];
+    /// Migrate isn't a tab any more: it lives in More as "Move library to another source".
+    pub const ALL: [BrowseSubTab; 2] = [BrowseSubTab::Sources, BrowseSubTab::Extensions];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -185,6 +182,8 @@ pub enum Screen {
     Categories,
     MigrateSource,
     MigrateSearch,
+    /// More > "Move library to another source": each source the library uses.
+    MigrateList,
     Settings,
     SettingsSub(SettingsSection),
     Player,
@@ -1880,10 +1879,6 @@ impl AppState {
     }
 
     /// Top of the "Migrate N sources" bar on the Migrate tab.
-    pub fn migrate_sources_bar_top(&self) -> f32 {
-        self.bottom_bar_top() - 64.0 * self.density
-    }
-
     pub fn migrate_source_mangas(&self) -> Vec<MangaItem> {
         let mut out: Vec<MangaItem> = self
             .library
@@ -5052,11 +5047,12 @@ impl AppState {
             }
             Screen::Main(MainTab::History) => self.history_tap(x, y, db),
             Screen::Main(MainTab::Browse) => {
-                // Mihon 3-subtab strip: SOURCES | EXTENSIONS | MIGRATE
+                // Two tabs: Sources | Extensions
                 let sub_h = 42.0 * d;
                 if y < hb + sub_h {
-                    let third = cw / 3.0;
-                    let idx = (((x - cx).max(0.0) / third).floor() as usize).min(2);
+                    let n = BrowseSubTab::ALL.len();
+                    let part = cw / n as f32;
+                    let idx = (((x - cx).max(0.0) / part).floor() as usize).min(n - 1);
                     let next = BrowseSubTab::ALL[idx];
                     if self.browse_subtab != next {
                         self.browse_subtab = next;
@@ -5107,108 +5103,11 @@ impl AppState {
                     BrowseSubTab::Extensions => {
                         self.handle_extensions_tap(x, y, content_top);
                     }
-                    BrowseSubTab::Migrate => {
-                        // Tick boxes on the right pick whole sources; the bar at the
-                        // bottom then migrates all their manga. Tapping a source with
-                        // none ticked opens its manga list.
-                        if !self.migrate_sources_selected.is_empty() && y >= self.migrate_sources_bar_top() {
-                            self.start_bulk_migrate_sources();
-                            return;
-                        }
-                        let list = self.migrate_sources();
-                        let sec_h = 34.0 * d;
-                        let row_h = 64.0 * d;
-                        let rel_y = y - content_top + self.scroll_y;
-                        if rel_y >= sec_h {
-                            let idx = ((rel_y - sec_h) / row_h) as usize;
-                            if let Some(ms) = list.get(idx) {
-                                if x > self.width - 82.0 * d || !self.migrate_sources_selected.is_empty() {
-                                    self.toggle_migrate_source_select(ms.source_id);
-                                } else {
-                                    self.migrate_source_id = ms.source_id;
-                                    self.migrate_source_name = ms.name.clone();
-                                    self.push_screen(Screen::MigrateSource);
-                                }
-                            }
-                        }
-                    }
+                    BrowseSubTab::Migrate => {}
                 }
             }
-            Screen::Main(MainTab::More) => {
-                // 1:1 Mihon More screen layout!
-                let rel_y = y - hb + self.scroll_y;
-                let header_h = 92.0 * d;
-                let row_h = 58.0 * d;
-                if rel_y >= header_h {
-                    let mut cur = header_h;
-                    // Row 0: Downloaded only
-                    if rel_y < cur + row_h {
-                        self.settings.downloaded_only = !self.settings.downloaded_only;
-                        let _ = db.save_settings(&self.settings);
-                        return;
-                    }
-                    cur += row_h;
-                    // Row 1: Incognito mode
-                    if rel_y < cur + row_h {
-                        self.settings.incognito_mode = !self.settings.incognito_mode;
-                        let _ = db.save_settings(&self.settings);
-                        self.toast(if self.settings.incognito_mode {
-                            "Incognito mode enabled (history paused)"
-                        } else {
-                            "Incognito mode disabled"
-                        });
-                        return;
-                    }
-                    cur += row_h + 12.0 * d; // divider gap
-                    // Row 2: Private Library (Holo Security)
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        if self.private_unlocked {
-                            self.reload_private_library(db);
-                            self.private_count = self.private_library.len();
-                            self.push_screen(Screen::PrivateLibrary);
-                        } else {
-                            self.request_private_unlock(PendingPrivateAction::OpenPrivateLibrary);
-                        }
-                        return;
-                    }
-                    cur += row_h + 12.0 * d; // divider gap
-                    // Row 3: Categories
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        self.categories = db.list_categories().unwrap_or_default();
-                        self.push_screen(Screen::Categories);
-                        return;
-                    }
-                    cur += row_h;
-                    // Row 4: Data and storage (Backup & Restore)
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        self.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
-                        return;
-                    }
-                    cur += row_h;
-                    // Downloads: running, failed, finished
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        self.open_downloads();
-                        return;
-                    }
-                    cur += row_h;
-                    // Row 5: Translations (what ran, and why one failed)
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        self.open_translations(db);
-                        return;
-                    }
-                    cur += row_h + 12.0 * d; // divider gap
-                    // Row 5: Settings
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        self.push_screen(Screen::Settings);
-                        return;
-                    }
-                    cur += row_h;
-                    // Row 6: About
-                    if rel_y >= cur && rel_y < cur + row_h {
-                        self.push_screen(Screen::SettingsSub(SettingsSection::About));
-                    }
-                }
-            }
+            Screen::MigrateList => self.migrate_list_tap(x, y),
+            Screen::Main(MainTab::More) => self.more_tap(y, db),
             Screen::Settings => {
                 let row_h = 68.0 * d;
                 let rel_y = y - hb + self.scroll_y;
@@ -6760,6 +6659,9 @@ pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
 pub use ui_choices::Choice;
+#[path = "ui_more.rs"]
+mod ui_more;
+pub use ui_more::MoreRow;
 #[path = "ui_sources.rs"]
 mod ui_sources;
 pub use ui_sources::{SourceButton, SourceRow};
@@ -6806,3 +6708,6 @@ mod updates_group_tests;
 #[cfg(test)]
 #[path = "browse_sources_tests.rs"]
 mod browse_sources_tests;
+#[cfg(test)]
+#[path = "migrate_list_tests.rs"]
+mod migrate_list_tests;
