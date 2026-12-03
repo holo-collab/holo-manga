@@ -3604,7 +3604,7 @@ fn draw_settings_sub(
             ),
         ],
         SettingsSection::Player => {
-            vec![
+            let mut rows = vec![
             (
                 "Preferred quality",
                 "Starts at this quality when a server has it".into(),
@@ -3642,7 +3642,11 @@ fn draw_settings_sub(
                     n => format!("{n}x"),
                 }),
             ),
-            ]
+            ];
+            if st.desktop && st.rtx_hdr {
+                rows.push(("NVIDIA RTX HDR", st.rtx_hdr_note(), RowKind::Toggle(st.settings.player_rtx_hdr)));
+            }
+            rows
         }
         SettingsSection::Browse => vec![
             ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action("")),

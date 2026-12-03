@@ -1057,8 +1057,10 @@ pub struct AppState {
     pub desktop: bool,
     /// The computer's graphics card and video player can run NVIDIA RTX Super Resolution.
     pub rtx_video: bool,
-    /// ...and RTX HDR, which needs a newer player.
+    /// ...and RTX Video HDR, which turns ordinary video into HDR.
     pub rtx_hdr: bool,
+    /// Whether the screen is showing HDR now (Windows' HDR switch); None when unknown.
+    pub hdr_screen: Option<bool>,
     /// RTX video needs NVIDIA's libraries downloaded first (Linux).
     pub rtx_files_needed: bool,
     /// The computer can sharpen pages with NVIDIA's RTX Video Super Resolution.
@@ -1231,6 +1233,7 @@ impl AppState {
             desktop: false,
             rtx_video: false,
             rtx_hdr: false,
+            hdr_screen: None,
             rtx_files_needed: false,
             rtx_pages: false,
             rtx_frames: false,
@@ -2541,6 +2544,12 @@ impl AppState {
                     _ => 0,
                 }
             }
+            6 if self.desktop && self.rtx_hdr => {
+                self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr;
+                if self.settings.player_rtx_hdr && self.rtx_frames && self.rtx_files_needed {
+                    self.cmds.push(AppCmd::GetRtxFiles);
+                }
+            }
             _ => return,
         }
         let _ = db.save_settings(&self.settings);
@@ -2555,6 +2564,23 @@ impl AppState {
         }
     }
 
+    /// Whether videos play in HDR made by NVIDIA RTX Video HDR.
+    pub fn rtx_hdr_on(&self) -> bool {
+        self.desktop && self.rtx_hdr && self.settings.player_rtx_hdr
+    }
+
+    /// The HDR setting's sentence: what it does and what it still needs.
+    pub fn rtx_hdr_note(&self) -> String {
+        let place = if cfg!(windows) { "Windows' display settings" } else { "the display settings" };
+        if self.rtx_files_needed {
+            "Turns ordinary video into HDR on an HDR screen; turning it on downloads NVIDIA's files once (443 MB)".into()
+        } else if self.hdr_screen == Some(false) {
+            format!("Turns ordinary video into HDR. This screen isn't showing HDR now: turn on HDR in {place}")
+        } else {
+            "Turns ordinary video into HDR on an HDR screen, brightening highlights past normal white".into()
+        }
+    }
+
     /// Whether pages are sharpened by NVIDIA RTX.
     pub fn sharpen_with_rtx(&self) -> bool {
         self.desktop && self.rtx_pages && self.settings.sharpen_rtx
@@ -2563,7 +2589,8 @@ impl AppState {
     /// NVIDIA's files are missing while a setting needs them: pages with RTX, or RTX video
     /// through the app's own player.
     pub fn rtx_files_wanted(&self) -> bool {
-        self.rtx_files_needed && (self.sharpen_with_rtx() || (self.rtx_frames && self.settings.player_upscaler == "rtx"))
+        self.rtx_files_needed
+            && (self.sharpen_with_rtx() || (self.rtx_frames && (self.settings.player_upscaler == "rtx" || self.rtx_hdr_on())))
     }
 
     /// The page upscaler's short name.

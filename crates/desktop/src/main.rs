@@ -8,6 +8,7 @@ mod awake;
 mod browser;
 mod bundle;
 mod convert;
+mod hdr_window;
 mod icon;
 mod mac_icon;
 mod tl_pack;
@@ -336,9 +337,15 @@ fn open_in_browser(url: &str) {
 struct Gfx {
     renderer: Renderer,
     pages: PagePass,
+    /// Copies the app and the HDR video into the window while it is in HDR10.
+    hdr: Option<manga_platform::gpu::HdrOut>,
     gl: Gl,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
+    adapter: wgpu::Adapter,
+    /// The window's ordinary format, and its HDR10 one if the screen takes it.
+    sdr_format: wgpu::TextureFormat,
+    hdr_format: Option<wgpu::TextureFormat>,
     window: Arc<Window>,
 }
 
@@ -443,7 +450,9 @@ impl Gfx {
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
             .ok_or("this graphics chip can't draw into the window")?;
         // Plain 8-bit colour, not the sRGB kind: the app's colours are already final.
-        let formats = surface.get_capabilities(&adapter).formats;
+        let caps = surface.get_capabilities(&adapter);
+        let hdr_format = hdr_window::hdr_format(&caps.format_capabilities);
+        let formats = caps.formats;
         config.format = [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Rgba8Unorm]
             .into_iter()
             .find(|f| formats.contains(f))
@@ -455,12 +464,35 @@ impl Gfx {
         let gl = Gl::new(device, queue, config.format);
         let renderer = Renderer::new(&gl, RENDERER);
         let pages = PagePass::new(&gl);
-        Ok(Gfx { renderer, pages, gl, surface, config, window })
+        let sdr_format = config.format;
+        Ok(Gfx { renderer, pages, hdr: None, gl, surface, config, adapter, sdr_format, hdr_format, window })
     }
 
     fn size(&self) -> (u32, u32) {
         let s = self.window.inner_size();
         (s.width.max(1), s.height.max(1))
+    }
+
+    /// Puts the window in HDR10 while an HDR video shows, and back in ordinary colour after.
+    fn set_hdr(&mut self, on: bool) {
+        let (format, space) = match self.hdr_format {
+            Some(f) if on => (f, wgpu::SurfaceColorSpace::Bt2100Pq),
+            _ => (self.sdr_format, wgpu::SurfaceColorSpace::Auto),
+        };
+        if self.config.format != format {
+            log::info!("the window now shows {}", if format == self.sdr_format { "ordinary colour" } else { "HDR10" });
+            self.config.format = format;
+            self.config.color_space = space;
+            self.surface.configure(&self.gl.device, &self.config);
+            if format != self.sdr_format && self.hdr.is_none() {
+                self.hdr = Some(manga_platform::gpu::HdrOut::new(&self.gl, format));
+            }
+        }
+    }
+
+    /// What the screen says about HDR now.
+    fn screen(&self) -> hdr_window::Screen {
+        hdr_window::screen(&self.surface.display_hdr_info(&self.adapter))
     }
 
     fn resize(&mut self, (w, h): (u32, u32)) {
@@ -521,6 +553,10 @@ struct App {
     /// Windows: a hidden window OpenGL sets up on, for the video engine.
     #[cfg(windows)]
     gl_host: Option<Arc<Window>>,
+    /// The video's frames are HDR10: the window shows them in HDR.
+    hdr_video: bool,
+    /// Ordinary white on the HDR screen, in nits (Windows' "SDR content brightness").
+    sdr_white: f32,
     /// mpv's engine that came with the app (Windows), for the video.
     mpv_lib: Option<PathBuf>,
     /// NVIDIA's RTX video files are being downloaded.
@@ -679,7 +715,17 @@ impl App {
         let s = &self.state.settings;
         let frames = if rtx.is_some() && s.player_smooth >= 2 { s.player_smooth } else { 0 };
         let dir = data_dir().join("shaders");
-        let app_up = player::app_upscaler(&s.player_upscaler);
+        // HDR: NVIDIA's effect runs in the player; the window's HDR format was found at start.
+        let screen = self.gfx.as_ref().map(|g| g.screen());
+        let hdr = (rtx.is_some() && self.state.rtx_hdr_on() && self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some()))
+            .then(|| holo_rtx_player::engine::hdr_peak(screen.and_then(|s| s.peak)));
+        if let Some(sc) = screen {
+            self.sdr_white = sc.sdr_white;
+            self.state.hdr_screen = sc.hdr_on;
+        }
+        let s = &self.state.settings;
+        // The app's own FSR and NIS work on ordinary frames, not HDR ones.
+        let app_up = if hdr.is_some() { None } else { player::app_upscaler(&s.player_upscaler) };
         let mpv_up = player::mpv_upscaler(&s.player_upscaler);
         if mpv_up != "off" && !mpv_up.is_empty() && let Err(e) = player::write_shaders(&dir) {
             log::warn!("couldn't write the player's shaders: {e}");
@@ -688,7 +734,8 @@ impl App {
         let (set, lists) = holo_rtx_player::engine::mpv_options(&look);
         let send = self.send.clone();
         let app_scales = app_up.is_some();
-        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales };
+        let vsr = s.player_upscaler == "rtx";
+        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -729,6 +776,7 @@ impl App {
         if let Some(g) = self.gfx.as_mut() {
             g.pages.remove(&g.gl, draw_ui::VIDEO_FRAME);
         }
+        self.hdr_video = false;
     }
 
     #[cfg(video)]
@@ -743,7 +791,12 @@ impl App {
     fn show_frame(&mut self) {
         let (Some((v, _)), Some(g)) = (self.video.as_ref(), self.gfx.as_mut()) else { return };
         if let Some(f) = v.take_frame() {
-            g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+            if f.hdr {
+                g.pages.hdr_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+            } else {
+                g.pages.video_frame(&g.gl, draw_ui::VIDEO_FRAME, f.w, f.h, &f.rgba);
+            }
+            self.hdr_video = f.hdr;
             v.give_back(f.rgba);
             self.dirty = true;
         }
@@ -813,7 +866,8 @@ impl App {
     #[cfg(any(target_os = "linux", windows))]
     fn rtx_libs(&mut self) -> Option<PathBuf> {
         let st = &self.state;
-        if !(st.rtx_video && st.settings.player_upscaler == "rtx") {
+        let hdr = st.rtx_hdr_on() && self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some());
+        if !(st.rtx_video && (st.settings.player_upscaler == "rtx" || hdr)) {
             return None;
         }
         let data = data_dir();
@@ -1136,6 +1190,8 @@ impl App {
     fn draw(&mut self) {
         let Some(g) = self.gfx.as_mut() else { return };
         let (w, h) = g.size();
+        let hdr = self.hdr_video && g.hdr_format.is_some();
+        g.set_hdr(hdr);
         g.resize((w, h));
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
@@ -1180,7 +1236,17 @@ impl App {
             p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
         }
         let view = frame.texture.create_view(&Default::default());
-        g.gl.finish(&view, (w, h));
+        match g.hdr.as_mut().filter(|_| hdr) {
+            Some(out) => {
+                let canvas = out.canvas(&g.gl, (w, h));
+                g.gl.finish(&canvas, (w, h));
+                out.present(&g.gl, &view, (w, h), g.pages.hdr_shown(), self.sdr_white);
+            }
+            None => {
+                g.gl.finish(&view, (w, h));
+                let _ = g.pages.hdr_shown();
+            }
+        }
         g.gl.queue.present(frame);
         if let Some(file) = self.shot.take() {
             save_shot(&g.gl, (w, h), &file);
@@ -1857,6 +1923,8 @@ fn main() {
         cursor_hidden: false,
         #[cfg(windows)]
         gl_host: None,
+        hdr_video: false,
+        sdr_white: 203.0,
         mpv_lib: mpv_library(parts.as_deref()),
         rtx_getting: false,
         settings: None,

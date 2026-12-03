@@ -214,16 +214,47 @@ fn the_rtx_upscaler_is_offered_only_when_the_computer_can_run_it() {
 }
 
 #[test]
-fn the_desktop_player_settings_end_at_smooth_motion() {
-    // Videos play only inside the app: no outside player to pick, and no HDR (outside mpv's).
+fn rtx_hdr_is_a_player_setting_where_the_card_can_do_it() {
     let db = MangaDb::open_in_memory().unwrap();
+    // No NVIDIA card: the settings end at smooth motion.
     let mut st = library(true, 1280.0);
-    st.rtx_hdr = true;
     let before = format!("{:?}", st.settings);
     for row in 6..9 {
         st.player_settings_tap(row, &db);
     }
     assert_eq!(format!("{:?}", st.settings), before);
+    // With one, row 6 turns RTX HDR on and off, and it's kept.
+    st.rtx_hdr = true;
+    st.player_settings_tap(6, &db);
+    assert!(st.settings.player_rtx_hdr && db.load_settings().player_rtx_hdr);
+    st.player_settings_tap(6, &db);
+    assert!(!db.load_settings().player_rtx_hdr);
+    // The phone's player has no RTX.
+    let mut phone = library(false, 1080.0);
+    phone.rtx_hdr = true;
+    phone.player_settings_tap(6, &db);
+    assert!(!phone.settings.player_rtx_hdr);
+}
+
+#[test]
+fn turning_rtx_hdr_on_fetches_nvidias_files_where_they_are_missing() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    (st.rtx_hdr, st.rtx_frames, st.rtx_files_needed) = (true, true, true);
+    st.player_settings_tap(6, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)));
+    assert!(st.rtx_files_wanted(), "still wanted until they're here");
+}
+
+#[test]
+fn the_hdr_setting_says_what_it_needs() {
+    let mut st = library(true, 1280.0);
+    st.rtx_hdr = true;
+    assert!(st.rtx_hdr_note().contains("HDR screen"), "{}", st.rtx_hdr_note());
+    st.hdr_screen = Some(false);
+    assert!(st.rtx_hdr_note().contains("turn on HDR"), "{}", st.rtx_hdr_note());
+    st.rtx_files_needed = true;
+    assert!(st.rtx_hdr_note().contains("downloads NVIDIA's files"), "{}", st.rtx_hdr_note());
 }
 
 #[test]

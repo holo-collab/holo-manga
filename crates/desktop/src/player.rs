@@ -70,12 +70,11 @@ pub fn has_rtx(names: &str) -> bool {
 }
 
 /// Asks the computer once what RTX can do here: (video, HDR, card). The card comes from
-/// the NVIDIA driver's `nvidia-smi`; the app's player does RTX video with it. No HDR: it
-/// needs a picture the app's window can't show yet. HOLO_RTX=1 says yes, to look at the
-/// settings.
+/// the NVIDIA driver's `nvidia-smi`; the app's player does RTX video and RTX HDR with it.
+/// HOLO_RTX=1 says yes, to look at the settings.
 pub fn rtx_check() -> (bool, bool, bool) {
     if std::env::var("HOLO_RTX").as_deref() == Ok("1") {
-        return (true, false, true);
+        return (true, true, true);
     }
     if !cfg!(any(target_os = "linux", windows)) {
         return (false, false, false);
@@ -89,7 +88,8 @@ pub fn rtx_check() -> (bool, bool, bool) {
     }
     let names = cmd.output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
     let card = has_rtx(&names);
-    (card, false, card)
+    // RTX Video HDR comes in the same NVIDIA files as the upscaler.
+    (card, card, card)
 }
 
 #[cfg(test)]
