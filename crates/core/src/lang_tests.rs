@@ -69,7 +69,7 @@ fn all_languages_shows_every_source() {
     st.open_language_picker();
     tap_lang(&mut st, &db, None);
     assert_eq!(st.all_searchable_sources().len(), 5);
-    assert_eq!(st.lang_label(), "ALL");
+    assert_eq!(st.lang_label(), "All");
     tap_lang(&mut st, &db, Some("ja"));
     let ids: Vec<i64> = st.all_searchable_sources().iter().map(|s| s.id).collect();
     assert_eq!(ids, vec![2], "picking one after All keeps just that one");

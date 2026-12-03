@@ -1645,7 +1645,7 @@ class MainActivity : Activity() {
     fun onPromptPrivateSetup(errorMsg: String) {
         main.post {
             val sub = TextView(this).apply {
-                text = "Lock TachiyomiSY / adult library behind password & fingerprint (separated from history)"
+                text = "Keep some titles behind a password (and your fingerprint). They stay out of your history."
                 setTextColor(Color.parseColor("#B0B0B0"))
                 textSize = 13f
             }

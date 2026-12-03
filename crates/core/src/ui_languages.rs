@@ -156,12 +156,12 @@ impl AppState {
         langs.is_empty() || langs.iter().any(|l| l.eq_ignore_ascii_case(lang))
     }
 
-    /// "ALL", "EN", or "EN +2" for the button that opens the page.
+    /// "All", "EN", or "EN +2" for the button that opens the page.
     pub fn lang_label(&self) -> String {
         let langs: Vec<&String> = self.settings.source_langs.iter().filter(|l| *l != "all").collect();
         match langs.as_slice() {
-            [] if self.settings.source_langs.is_empty() => "ALL".into(),
-            [] => "MULTI".into(),
+            [] if self.settings.source_langs.is_empty() => "All".into(),
+            [] => "Multi".into(),
             [one] => one.to_ascii_uppercase(),
             [first, rest @ ..] => format!("{} +{}", first.to_ascii_uppercase(), rest.len()),
         }

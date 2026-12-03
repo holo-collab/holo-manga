@@ -166,9 +166,9 @@ fn repo_page_labels_anime_repos() {
         ext("https://x/both", 0),
         ext("https://x/both", 1),
     ];
-    assert_eq!(st.repo_kind_label(&repo("https://x/manga/index.min.json")), "MANGA");
-    assert_eq!(st.repo_kind_label(&repo("https://x/anime/index.min.json")), "ANIME");
-    assert_eq!(st.repo_kind_label(&repo("https://x/both/index.pb")), "MANGA + ANIME");
+    assert_eq!(st.repo_kind_label(&repo("https://x/manga/index.min.json")), "Manga");
+    assert_eq!(st.repo_kind_label(&repo("https://x/anime/index.min.json")), "Anime");
+    assert_eq!(st.repo_kind_label(&repo("https://x/both/index.pb")), "Manga + anime");
     assert_eq!(st.repo_kind_label(&repo("https://x/empty/index.pb")), "");
 }
 

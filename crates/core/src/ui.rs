@@ -59,9 +59,9 @@ impl BrowseSubTab {
 
     pub fn label(self) -> &'static str {
         match self {
-            BrowseSubTab::Sources => "SOURCES",
-            BrowseSubTab::Extensions => "EXTENSIONS",
-            BrowseSubTab::Migrate => "MIGRATE",
+            BrowseSubTab::Sources => "Sources",
+            BrowseSubTab::Extensions => "Extensions",
+            BrowseSubTab::Migrate => "Migrate",
         }
     }
 }
@@ -77,11 +77,16 @@ impl LibSheetTab {
     pub const ALL: [LibSheetTab; 3] = [LibSheetTab::Filter, LibSheetTab::Sort, LibSheetTab::Display];
     pub fn label(self) -> &'static str {
         match self {
-            LibSheetTab::Filter => "FILTER",
-            LibSheetTab::Sort => "SORT",
-            LibSheetTab::Display => "DISPLAY",
+            LibSheetTab::Filter => "Filter",
+            LibSheetTab::Sort => "Sort",
+            LibSheetTab::Display => "Display",
         }
     }
+}
+
+/// "1 title", "387 titles".
+pub fn titles_label(n: usize) -> String {
+    if n == 1 { "1 title".into() } else { format!("{n} titles") }
 }
 
 /// What the button on a message does.
@@ -140,11 +145,11 @@ impl SettingsSection {
             SettingsSection::Appearance => "Display mode, grid columns, badges",
             SettingsSection::Library => "Categories, sorting, tabs, what updates check",
             SettingsSection::Reader => "Reading mode, keep screen on",
-            SettingsSection::Player => "Anime quality, skip length, mark watched, subtitles, upscaler",
+            SettingsSection::Player => "Video quality, skipping, subtitles",
             SettingsSection::Browse => "Extension repos, 18+ sources, language",
-            SettingsSection::DataStorage => "Create & restore .tachibk backup, local folder, cache",
+            SettingsSection::DataStorage => "Save or restore a backup, your own files, free up space",
             SettingsSection::Translation => "Translate downloaded chapters with your own service",
-            SettingsSection::About => "Holo Manga version & engine details",
+            SettingsSection::About => "Version and the software it's built with",
         }
     }
 }
@@ -1523,7 +1528,7 @@ impl AppState {
         self.private_query.clear();
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
-        self.toast(format!("Cleared {removed} private manga (Normal Library untouched)"));
+        self.toast(format!("Removed {} from the private library. Your library isn't touched", titles_label(removed)));
     }
 
     pub fn lock_private_library(&mut self, db: &MangaDb) {
@@ -1576,9 +1581,9 @@ impl AppState {
             }
             self.refresh_secure_screen();
             self.toast(if next_private {
-                "Moved to Private Library (hidden from history)"
+                "Moved to the private library. It stays out of your history"
             } else {
-                "Moved to Normal Library"
+                "Moved back to your library"
             });
         }
     }
@@ -2611,6 +2616,21 @@ impl AppState {
         true
     }
 
+    /// Which page (or pair of pages) is on screen, out of how many: "Pages 3-4 of 52" in the
+    /// reader's bar, "3-4 / 52" in the small corner count.
+    pub fn reader_page_label(&self, long: bool) -> String {
+        let Some(r) = self.reader.as_ref() else { return String::new() };
+        let (n, a) = (r.pages.len(), r.current_page + 1);
+        let partner_is_wide = r.page_sizes.get(&a).is_some_and(|&(w, h)| w as f32 > h.max(1) as f32 * 1.15);
+        let pair = self.is_dual_page_active() && a < n && !partner_is_wide;
+        match (pair, long) {
+            (true, true) => format!("Pages {a}-{} of {n}", a + 1),
+            (true, false) => format!("{a}-{} / {n}", a + 1),
+            (false, true) => format!("Page {a} of {n}"),
+            (false, false) => format!("{a} / {n}"),
+        }
+    }
+
     pub fn grid_cols(&self) -> usize {
         if self.desktop {
             // As many cards of at least 156 points as fit, with 20-point gaps and
@@ -3135,9 +3155,9 @@ impl AppState {
             if e.kind == 1 { anime = true } else { manga = true }
         }
         match (manga, anime) {
-            (true, true) => "MANGA + ANIME",
-            (true, false) => "MANGA",
-            (false, true) => "ANIME",
+            (true, true) => "Manga + anime",
+            (true, false) => "Manga",
+            (false, true) => "Anime",
             (false, false) => "",
         }
     }
@@ -6689,3 +6709,7 @@ mod bulk_migrate_tests;
 #[cfg(test)]
 #[path = "desktop_tests.rs"]
 mod desktop_tests;
+
+#[cfg(test)]
+#[path = "wording_tests.rs"]
+mod wording_tests;

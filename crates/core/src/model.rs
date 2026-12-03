@@ -19,10 +19,10 @@ pub enum ReaderMode {
 impl ReaderMode {
     pub fn label(self) -> &'static str {
         match self {
-            ReaderMode::Rtl => "Paged (RTL)",
-            ReaderMode::Ltr => "Paged (LTR)",
+            ReaderMode::Rtl => "Right to left",
+            ReaderMode::Ltr => "Left to right",
             ReaderMode::Webtoon => "Webtoon",
-            ReaderMode::DualPage => "Dual Page",
+            ReaderMode::DualPage => "Two pages",
         }
     }
 

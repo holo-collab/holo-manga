@@ -64,9 +64,9 @@ impl AppState {
                         self.push_screen(Screen::PrivateLibrary);
                     }
                     self.scroll_y = 0.0;
-                    self.toast(format!("Restored {} into Private Library ({} repos)", stats.titles_label(), stats.repo_count));
+                    self.toast(format!("Restored {} into the private library", stats.titles_label()));
                 } else {
-                    self.toast(format!("Restored {} ({} repos) — check Browse > Extensions", stats.titles_label(), stats.repo_count));
+                    self.toast(format!("Restored {}. Install their sites in Browse > Extensions", stats.titles_label()));
                 }
             }
             Err(e) => {
