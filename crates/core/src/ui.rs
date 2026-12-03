@@ -1700,7 +1700,8 @@ impl AppState {
             .iter()
             .filter(|e| e.kind == self.kind())
             .filter(|e| self.settings.show_nsfw_sources || e.nsfw == 0 || idx.count(e) > 0)
-            .filter(|e| match lang {
+            // A search looks through everything; the chips only narrow the plain list.
+            .filter(|e| !q.is_empty() || match lang {
                 "NEED" => idx.count(e) > 0,
                 "ALL" => true,
                 "INST" => e.installed_code > 0,

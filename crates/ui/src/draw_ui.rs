@@ -2674,9 +2674,9 @@ fn draw_extensions_body(
     // Built once and reused while scrolling; only the rows on screen are drawn.
     let filtered = st.extensions_view();
     let hdr = if st.ext_query.is_empty() {
-        format!("EXTENSIONS ({} of {})", filtered.len(), st.repo_extensions.iter().filter(|e| e.kind == st.kind()).count())
+        format!("Extensions ({} of {})", filtered.len(), st.repo_extensions.iter().filter(|e| e.kind == st.kind()).count())
     } else {
-        format!("SEARCH \"{}\" ({})", st.ext_query, filtered.len())
+        format!("Search \"{}\" in all ({})", st.ext_query, filtered.len())
     };
     r.text(gl, batch, &hdr, cx + 16.0 * d, y + 21.0 * d, 11.0 * d, cw - 104.0 * d, Rgba::hex(HOLO), Weight::Bold);
     if !st.ext_query.is_empty() {
@@ -2687,6 +2687,19 @@ fn draw_extensions_body(
     let row_h = 64.0 * d;
     let total_h = (y - y0) + filtered.len() as f32 * row_h + 40.0 * d;
     st.max_scroll = (total_h - view_h).max(0.0);
+    // Never a silently empty list: say why, and where the rest are.
+    if filtered.is_empty() && !st.repo_extensions.is_empty() {
+        let why = if !st.ext_query.is_empty() {
+            format!("No extension's name matches \"{}\".", st.ext_query)
+        } else {
+            match st.ext_lang_filter.as_str() {
+                "INST" => "None installed yet. Pick All to see every extension.".to_string(),
+                "NEED" => "Your library doesn't need any missing extensions.".to_string(),
+                _ => "None in this language. Pick All to see every extension.".to_string(),
+            }
+        };
+        r.text(gl, batch, &why, cx + 16.0 * d, y + 24.0 * d, 13.0 * d, cw - 32.0 * d, Rgba::hex(SUB), Weight::Regular);
+    }
 
     // Jump straight to the first row on screen instead of walking every row.
     let first = (((top - y) / row_h).floor().max(0.0) as usize).min(filtered.len());

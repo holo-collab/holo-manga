@@ -53,3 +53,18 @@ fn a_failed_install_names_the_extension_and_the_reason() {
     assert!(st.ext_installing.is_empty());
     assert_eq!(st.toast_msg, "Couldn't install Weeb Central: HTTP 404 from repo.example");
 }
+
+#[test]
+fn searching_extensions_looks_through_all_of_them_whatever_chip_is_picked() {
+    let mut st = AppState::new(3.0);
+    let mut dex = ext(0, 3);
+    dex.name = "MangaDex".into();
+    dex.pkg = "eu.kanade.tachiyomi.extension.all.mangadex".into();
+    dex.lang = "all".into();
+    st.repo_extensions = vec![ext(27, 27), dex];
+    st.ext_lang_filter = "INST".into();
+    assert_eq!(st.filtered_repo_extensions().len(), 1, "the chip alone shows the installed one");
+    st.ext_query = "mangadex".into();
+    let found = st.filtered_repo_extensions();
+    assert_eq!(found.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["MangaDex"], "a search isn't hidden by the chip");
+}
