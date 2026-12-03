@@ -24,4 +24,10 @@ fn main() {
         std::fs::write(&out, &bytes).unwrap();
     }
     println!("cargo:rustc-env=HOLO_BUNDLE_ID={id}");
+    // Laptops with two graphics chips: NVIDIA's and AMD's Windows drivers give the program
+    // the fast chip when it lists these two markers (defined in main.rs) as exports.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rustc-link-arg-bins=/EXPORT:NvOptimusEnablement,DATA");
+        println!("cargo:rustc-link-arg-bins=/EXPORT:AmdPowerXpressRequestHighPerformance,DATA");
+    }
 }

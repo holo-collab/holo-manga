@@ -28,6 +28,18 @@ mod settings_panel;
 mod sharpen;
 mod source_list;
 
+/// Asks NVIDIA's Windows driver for the NVIDIA card on laptops with two graphics chips
+/// (exported by build.rs).
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[used]
+pub static NvOptimusEnablement: u32 = 1;
+/// The same for AMD's driver.
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+#[used]
+pub static AmdPowerXpressRequestHighPerformance: u32 = 1;
+
 use host::{Host, Msg};
 use input::{Touch, Velocity, Wheel};
 use manga_core::db::MangaDb;
