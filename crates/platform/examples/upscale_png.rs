@@ -1,6 +1,6 @@
-//! Enlarges a picture as the player shows a video frame with FSR or NIS: the app's own
+//! Enlarges a picture as the player shows a video frame with FSR, NIS or MetalFX: the app's own
 //! upscaler, then drawn into a screen of the asked size, and saved:
-//! `cargo run -p manga-platform --features wgpu --example upscale_png -- <fsr|nis|plain> <in.png> <out.png> <W> <H>`
+//! `cargo run -p manga-platform --features wgpu --example upscale_png -- <fsr|nis|metalfx|plain> <in.png> <out.png> <W> <H>`
 use manga_draw::Rect;
 use manga_platform::gpu::{Gl, Upscaler};
 use manga_platform::page_pass::PagePass;
@@ -10,6 +10,7 @@ fn main() {
     let how = match a[1].as_str() {
         "fsr" => Some(Upscaler::Fsr),
         "nis" => Some(Upscaler::Nis),
+        "metalfx" => Some(Upscaler::MetalFx),
         _ => None,
     };
     let img = image::open(&a[2]).expect("a picture").to_rgba8();

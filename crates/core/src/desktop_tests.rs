@@ -570,3 +570,25 @@ fn a_private_backup_from_the_plain_restore_says_why_it_needs_the_password() {
     let _ = (std::fs::remove_file(&normal), std::fs::remove_file(&private));
     assert!(st.toast_msg.contains("private backup"), "{}", st.toast_msg);
 }
+
+#[test]
+fn apples_metalfx_is_a_video_upscaler_on_a_mac_only() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let offered = |st: &mut AppState| {
+        let mut out = Vec::new();
+        for _ in 0..9 {
+            st.cycle_player_upscaler(&db);
+            out.push(st.settings.player_upscaler.clone());
+        }
+        out
+    };
+    let mut pc = library(true, 1280.0);
+    assert!(!offered(&mut pc).contains(&"metalfx".to_string()));
+    let mut mac = library(true, 1280.0);
+    mac.metalfx = true;
+    assert!(offered(&mut mac).contains(&"metalfx".to_string()));
+    assert_eq!(crate::model::player_upscaler_name("metalfx"), "Apple MetalFX");
+    let mut phone = library(false, 1080.0);
+    phone.metalfx = true;
+    assert!(!offered(&mut phone).contains(&"metalfx".to_string()), "the phone's player has its own list");
+}

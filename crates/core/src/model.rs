@@ -446,7 +446,7 @@ pub struct AppSettings {
     /// Draw frames in between the video's own so motion looks smoother:
     /// 0 is off, 2 to 5 shows that many pictures for each video frame.
     pub player_smooth: u32,
-    /// Kept for old saved settings; nothing offers it now.
+    /// Desktop with an NVIDIA RTX card: turn video into HDR with RTX Video HDR.
     pub player_rtx_hdr: bool,
     /// Translation: the language to translate into ("English" or "Indonesian").
     pub translate_language: String,
@@ -481,13 +481,14 @@ pub struct AppSettings {
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
-pub const PLAYER_UPSCALERS: [(&str, &str); 6] = [
+pub const PLAYER_UPSCALERS: [(&str, &str); 7] = [
     ("off", "Off"),
     ("anime4k", "Anime4K"),
     ("gsr", "Snapdragon GSR"),
     ("fsr", "AMD FSR"),
     ("nis", "NVIDIA NIS"),
     ("rtx", "NVIDIA RTX"),
+    ("metalfx", "Apple MetalFX"),
 ];
 
 /// The name shown for an upscaler key; anything unknown counts as off.

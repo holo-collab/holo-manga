@@ -13,6 +13,11 @@ mod upscale;
 pub use upscale::{Upscaler, VideoUpscale};
 #[path = "hdr.rs"]
 mod hdr;
+#[cfg(target_os = "macos")]
+#[path = "metalfx.rs"]
+mod metalfx;
+#[cfg(target_os = "macos")]
+pub use metalfx::MetalFx;
 pub use hdr::{HdrFrame, HdrOut};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

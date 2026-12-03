@@ -54,7 +54,8 @@ fn greyness(p: &[u8], w: u32, y: u32) -> u32 {
     (0..w).map(|x| px(p, w, x, y)[1]).map(|v| v.min(255 - v) as u32).sum()
 }
 
-const BOTH: [Upscaler; 2] = [Upscaler::Fsr, Upscaler::Nis];
+/// FSR, NIS and Apple's MetalFX (the real one on a Mac, FSR elsewhere).
+const BOTH: [Upscaler; 3] = [Upscaler::Fsr, Upscaler::Nis, Upscaler::MetalFx];
 
 #[test]
 fn a_flat_colour_stays_flat() {
@@ -151,3 +152,13 @@ fn the_video_is_drawn_through_the_upscaler_once_one_is_chosen() {
     assert_eq!(px(&draw(&mut pass), 48, 24, 8), [200, 10, 10], "drawn plainly again");
 }
 
+
+#[test]
+#[cfg(not(target_os = "macos"))]
+fn metalfx_is_fsr_away_from_a_mac() {
+    let Some(gl) = gl() else { return };
+    let src = picture(24, 8, |x, y| [(x * 10) as u8, (y * 30) as u8, 128]);
+    let fsr = enlarge(&gl, &src, (24, 8), (48, 16), Some(Upscaler::Fsr));
+    let mfx = enlarge(&gl, &src, (24, 8), (48, 16), Some(Upscaler::MetalFx));
+    assert_eq!(fsr, mfx);
+}

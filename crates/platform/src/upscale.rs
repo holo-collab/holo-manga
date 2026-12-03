@@ -12,6 +12,8 @@ pub enum Upscaler {
     Fsr,
     /// NVIDIA Image Scaling: enlarges and sharpens in one step.
     Nis,
+    /// Apple's MetalFX spatial upscaler, up to 4x per side (Macs); FSR elsewhere.
+    MetalFx,
 }
 
 /// FSR's sharpening in stops (0 sharpest), the mpv version's default.
@@ -20,6 +22,8 @@ const FSR_SHARPNESS_STOPS: f32 = 0.2;
 const NIS_SHARPNESS: f32 = 0.25;
 /// FSR enlarges at most this much per side, as AMD advises; plain smoothing does the rest.
 const FSR_MAX_SCALE: u32 = 2;
+/// MetalFX takes up to this much per side in one go (checked on an M2).
+const METALFX_MAX_SCALE: u32 = 4;
 
 /// NIS's sharpening strength and limit for a slider value: (min, range, min, range).
 fn nis_strength(slider: f32) -> [f32; 4] {
@@ -52,6 +56,8 @@ pub struct VideoUpscale {
     luma: Option<Target>,
     edges: Option<Target>,
     out: Option<(Target, PageTile)>,
+    #[cfg(target_os = "macos")]
+    mfx: Option<super::MetalFx>,
 }
 
 /// The picture formats: colour; NIS's brightness; NIS's edge weights.
@@ -114,15 +120,24 @@ impl VideoUpscale {
             mapped_at_creation: false,
         });
         gl.queue.write_buffer(&coef_buf, 0, bytemuck::cast_slice(&coef));
-        VideoUpscale { layout, easu, rcas, nis, nis_luma, nis_edges, params, coef: coef_buf, mid: None, luma: None, edges: None, out: None }
+        VideoUpscale { layout, easu, rcas, nis, nis_luma, nis_edges, params,
+            coef: coef_buf,
+            mid: None,
+            luma: None,
+            edges: None,
+            out: None,
+            #[cfg(target_os = "macos")]
+            mfx: None,
+        }
     }
 
     /// Enlarges the frame `src` (`size`) towards `to` with `how` and returns the picture
-    /// to draw (FSR stops at twice the size; drawing it at `to` does the rest). The work
-    /// is sent to the chip now, ahead of the frame that draws it.
+    /// to draw (FSR stops at twice the size, MetalFX at four times; drawing it at `to` does
+    /// the rest). The work is sent to the chip now, ahead of the frame that draws it.
     pub fn run(&mut self, gl: &Gl, src: &PageTile, size: (u32, u32), to: (u32, u32), how: Upscaler) -> &PageTile {
         let out_size = match how {
-            Upscaler::Fsr => (to.0.min(size.0 * FSR_MAX_SCALE).max(1), to.1.min(size.1 * FSR_MAX_SCALE).max(1)),
+            Upscaler::MetalFx if cfg!(target_os = "macos") => (to.0.min(size.0 * METALFX_MAX_SCALE).max(1), to.1.min(size.1 * METALFX_MAX_SCALE).max(1)),
+            Upscaler::Fsr | Upscaler::MetalFx => (to.0.min(size.0 * FSR_MAX_SCALE).max(1), to.1.min(size.1 * FSR_MAX_SCALE).max(1)),
             Upscaler::Nis => (to.0.max(1), to.1.max(1)),
         };
         let nis = nis_strength(NIS_SHARPNESS);
@@ -130,10 +145,38 @@ impl VideoUpscale {
         gl.queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&params));
         if self.out.as_ref().is_none_or(|(t, _)| t.size != out_size) {
             let tex = target(gl, out_size, COLOUR, "upscaled frame");
+            // Cleared once through wgpu, so it counts as holding a picture: otherwise wgpu
+            // would wipe what MetalFX writes outside its sight before the first draw.
+            let mut enc = gl.device.create_command_encoder(&Default::default());
+            enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear upscaled frame"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &tex.create_view(&Default::default()),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            gl.queue.submit([enc.finish()]);
             let tile = PageTile { bind: super::frame_bind(gl, &tex), tex: Some(tex.clone()) };
             self.out = Some((Target { tex, size: out_size }, tile));
         }
         let Some(src_tex) = src.tex.as_ref() else { return &self.out.as_ref().unwrap().1 };
+        #[cfg(target_os = "macos")]
+        if how == Upscaler::MetalFx {
+            if self.mfx.as_ref().is_none_or(|m| (m.from, m.to) != (size, out_size)) {
+                self.mfx = super::MetalFx::new(gl, size, out_size);
+            }
+            if let Some(m) = &self.mfx
+                && m.run(gl, src_tex, &self.out.as_ref().unwrap().0.tex)
+            {
+                return &self.out.as_ref().unwrap().1;
+            }
+        }
         let src_view = src_tex.create_view(&Default::default());
         let out_view = self.out.as_ref().unwrap().0.tex.create_view(&Default::default());
         let mut enc = gl.device.create_command_encoder(&Default::default());
@@ -145,7 +188,8 @@ impl VideoUpscale {
                 self.pass(gl, &mut enc, &self.nis_edges, [&src_view, &luma, &src_view], &edges);
                 self.pass(gl, &mut enc, &self.nis, [&src_view, &luma, &edges], &out_view);
             }
-            Upscaler::Fsr => {
+            // MetalFX lands here only away from a Mac, or where it wouldn't start.
+            Upscaler::Fsr | Upscaler::MetalFx => {
                 let mid = keep(&mut self.mid, gl, out_size, COLOUR, "fsr enlarged");
                 self.pass(gl, &mut enc, &self.easu, [&src_view, &src_view, &src_view], &mid);
                 self.pass(gl, &mut enc, &self.rcas, [&mid, &mid, &mid], &out_view);
@@ -209,7 +253,10 @@ fn target(gl: &Gl, (w, h): (u32, u32), format: wgpu::TextureFormat, label: &str)
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        // MetalFX writes its colour output as a shader does.
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::RENDER_ATTACHMENT
+            | if format == COLOUR { wgpu::TextureUsages::STORAGE_BINDING } else { wgpu::TextureUsages::empty() },
         view_formats: &[],
     })
 }

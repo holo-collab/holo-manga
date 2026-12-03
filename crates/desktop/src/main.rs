@@ -734,6 +734,7 @@ impl App {
         let (set, lists) = holo_rtx_player::engine::mpv_options(&look);
         let send = self.send.clone();
         let app_scales = app_up.is_some();
+        log::info!("video: upscaler {:?} in the app, {mpv_up:?} in mpv, HDR {hdr:?}", app_up);
         let vsr = s.player_upscaler == "rtx";
         let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales };
         if let Some(g) = self.gfx.as_mut() {
@@ -1863,6 +1864,7 @@ fn main() {
     let scale = std::env::var("HOLO_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
     let mut state = AppState::new(scale);
     state.desktop = true;
+    state.metalfx = cfg!(target_os = "macos");
     state.load_from_db(&db);
     state.cmds.push(AppCmd::ReloadExtensions);
     if !state.library.is_empty() {

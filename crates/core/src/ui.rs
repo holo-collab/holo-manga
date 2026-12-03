@@ -1067,6 +1067,8 @@ pub struct AppState {
     pub rtx_pages: bool,
     /// The video player makes in-between frames with NVIDIA's RTX Video Frame Generation.
     pub rtx_frames: bool,
+    /// The computer can run Apple's MetalFX upscaler (a Mac).
+    pub metalfx: bool,
     /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
     /// processor; None before the first page.
     pub sharpen_device: Option<String>,
@@ -1237,6 +1239,7 @@ impl AppState {
             rtx_files_needed: false,
             rtx_pages: false,
             rtx_frames: false,
+            metalfx: false,
             sharpen_device: None,
         }
     }
@@ -2631,6 +2634,7 @@ impl AppState {
             .filter(|k| match *k {
                 "gsr" => !self.desktop,
                 "rtx" => self.desktop && self.rtx_video,
+                "metalfx" => self.desktop && self.metalfx,
                 _ => true,
             })
             .collect();

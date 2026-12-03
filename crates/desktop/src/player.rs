@@ -55,6 +55,7 @@ pub fn app_upscaler(upscaler: &str) -> Option<manga_platform::gpu::Upscaler> {
     match upscaler {
         "fsr" | "gsr" => Some(Upscaler::Fsr),
         "nis" => Some(Upscaler::Nis),
+        "metalfx" => Some(Upscaler::MetalFx),
         _ => None,
     }
 }
@@ -114,6 +115,8 @@ mod tests {
         assert_eq!(app_upscaler("fsr"), Some(Upscaler::Fsr));
         assert_eq!(app_upscaler("gsr"), Some(Upscaler::Fsr), "GSR's stand-in, as in the phone's list");
         assert_eq!(app_upscaler("nis"), Some(Upscaler::Nis));
+        assert_eq!(app_upscaler("metalfx"), Some(Upscaler::MetalFx), "Apple's, on a Mac");
+        assert_eq!(mpv_upscaler("metalfx"), "off");
         assert_eq!(app_upscaler("anime4k"), None, "mpv runs Anime4K");
         assert_eq!(app_upscaler("rtx"), None);
         assert_eq!(app_upscaler("off"), None);
