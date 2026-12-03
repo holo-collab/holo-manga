@@ -28,10 +28,16 @@ const FALLBACK: &[(&str, u32)] = &[
     ("msyh.ttc", 0),
     ("DroidSansFallbackFull.ttf", 0),
     ("DroidSansFallback.ttf", 0),
+    // The Mac's: Hiragino Sans for Japanese, then Korean, Chinese and a broad catch-all.
+    ("ヒラギノ角ゴシック W3.ttc", 0),
+    ("AppleSDGothicNeo.ttc", 0),
+    ("Hiragino Sans GB.ttc", 0),
+    ("Arial Unicode.ttf", 0),
 ];
 
 /// The files to try for [weight], in order: Roboto as on the phone, then (on a computer)
-/// Noto Sans, Segoe UI and DejaVu, each in that weight before its regular, then [FALLBACK].
+/// Noto Sans, Segoe UI and DejaVu, each in that weight before its regular, the Mac's San
+/// Francisco (one file holds every weight), then [FALLBACK].
 fn wanted(weight: Weight) -> Vec<(&'static str, u32)> {
     let roboto: &[&str] = match weight {
         Weight::Light => &["Roboto-Light.ttf", "Roboto-Regular.ttf"],
@@ -43,10 +49,10 @@ fn wanted(weight: Weight) -> Vec<(&'static str, u32)> {
     let desktop: &[&str] = &[];
     #[cfg(not(target_os = "android"))]
     let desktop: &[&str] = match weight {
-        Weight::Light => &["NotoSans-Light.ttf", "NotoSans-Regular.ttf", "NotoSans[wght].ttf", "segoeuil.ttf", "segoeui.ttf", "DejaVuSans.ttf"],
-        Weight::Regular => &["NotoSans-Regular.ttf", "NotoSans[wght].ttf", "segoeui.ttf", "DejaVuSans.ttf"],
-        Weight::Medium => &["NotoSans-Medium.ttf", "NotoSans-Regular.ttf", "NotoSans[wght].ttf", "seguisb.ttf", "segoeui.ttf", "DejaVuSans.ttf"],
-        Weight::Bold => &["NotoSans-Bold.ttf", "NotoSans-Regular.ttf", "NotoSans[wght].ttf", "segoeuib.ttf", "segoeui.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf"],
+        Weight::Light => &["NotoSans-Light.ttf", "NotoSans-Regular.ttf", "NotoSans[wght].ttf", "segoeuil.ttf", "segoeui.ttf", "DejaVuSans.ttf", "SFNS.ttf"],
+        Weight::Regular => &["NotoSans-Regular.ttf", "NotoSans[wght].ttf", "segoeui.ttf", "DejaVuSans.ttf", "SFNS.ttf"],
+        Weight::Medium => &["NotoSans-Medium.ttf", "NotoSans-Regular.ttf", "NotoSans[wght].ttf", "seguisb.ttf", "segoeui.ttf", "DejaVuSans.ttf", "SFNS.ttf"],
+        Weight::Bold => &["NotoSans-Bold.ttf", "NotoSans-Regular.ttf", "NotoSans[wght].ttf", "segoeuib.ttf", "segoeui.ttf", "DejaVuSans-Bold.ttf", "DejaVuSans.ttf", "SFNS.ttf"],
     };
     roboto.iter().chain(desktop).map(|&n| (n, 0)).chain(FALLBACK.iter().copied()).collect()
 }
@@ -109,6 +115,12 @@ fn font_dirs() -> Vec<PathBuf> {
                     dirs.push(if var == "WINDIR" { base.join("Fonts") } else { base.join("Microsoft/Windows/Fonts") });
                 }
             }
+        } else if cfg!(target_os = "macos") {
+            if let Some(h) = std::env::var_os("HOME") {
+                dirs.push(PathBuf::from(h).join("Library/Fonts"));
+            }
+            dirs.push(PathBuf::from("/Library/Fonts"));
+            dirs.push(PathBuf::from("/System/Library/Fonts"));
         } else {
             if let Some(h) = std::env::var_os("HOME") {
                 dirs.push(PathBuf::from(&h).join(".local/share/fonts"));
@@ -119,6 +131,37 @@ fn font_dirs() -> Vec<PathBuf> {
         }
         dirs
     }
+}
+
+/// How a font file's name is looked up: lower case, with Japanese sound marks that the Mac
+/// keeps apart ("キ" + mark) joined to the one letter ("ギ") as the names here are written.
+#[cfg_attr(target_os = "android", allow(dead_code))]
+fn file_key(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.to_lowercase().chars() {
+        let add = match c {
+            '\u{3099}' => 1,
+            '\u{309A}' => 2,
+            _ => {
+                out.push(c);
+                continue;
+            }
+        };
+        let joined = match out.chars().last() {
+            Some('ウ') if add == 1 => Some('ヴ'),
+            Some('う') if add == 1 => Some('ゔ'),
+            Some(b) if ('\u{3041}'..='\u{30FA}').contains(&b) => char::from_u32(b as u32 + add),
+            _ => None,
+        };
+        match joined {
+            Some(j) => {
+                out.pop();
+                out.push(j);
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 /// Every font file under [dirs] (a few folders deep), by lower-case file name; the first one found wins.
@@ -134,7 +177,7 @@ fn index_dirs(dirs: &[PathBuf]) -> HashMap<String, PathBuf> {
                     walk(&p, depth + 1, out);
                 }
             } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                out.entry(name.to_lowercase()).or_insert(p);
+                out.entry(file_key(name)).or_insert(p);
             }
         }
     }
@@ -155,7 +198,7 @@ fn find(name: &str) -> Option<PathBuf> {
         return p.exists().then_some(p);
     }
     #[cfg(not(target_os = "android"))]
-    INDEX.get_or_init(|| index_dirs(&font_dirs())).get(&name.to_lowercase()).cloned()
+    INDEX.get_or_init(|| index_dirs(&font_dirs())).get(&file_key(name)).cloned()
 }
 
 /// Map a font file for the life of the app (fonts are never unloaded).
@@ -204,5 +247,30 @@ mod tests {
             assert!(at("segoeuib.ttf") < at("segoeui.ttf"));
             assert!(names.contains(&"NotoSansCJK-VF.ttc") && names.contains(&"YuGothR.ttc"));
         }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_mac_uses_san_francisco_then_hiragino_for_japanese() {
+        for w in [Weight::Light, Weight::Regular, Weight::Medium, Weight::Bold] {
+            let names: Vec<&str> = wanted(w).iter().map(|(n, _)| *n).collect();
+            let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
+            assert!(at("SFNS.ttf") < at(FALLBACK[0].0), "the Mac's own font before the wide-coverage ones");
+            assert!(names.contains(&"ヒラギノ角ゴシック W3.ttc") && names.contains(&"AppleSDGothicNeo.ttc"));
+        }
+    }
+
+    #[test]
+    fn a_name_with_split_japanese_marks_matches_the_joined_one() {
+        // The Mac stores "ギ" as "キ" plus a separate mark in file names.
+        assert_eq!(file_key("ヒラキ\u{3099}ノ角コ\u{3099}シック W3.ttc"), file_key("ヒラギノ角ゴシック W3.ttc"));
+        assert_eq!(file_key("ハ\u{309A}ウ\u{3099}"), "パヴ");
+        assert_eq!(file_key("SFNS.TTF"), "sfns.ttf");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_mac_finds_its_system_fonts() {
+        assert!(find("SFNS.ttf").is_some());
     }
 }

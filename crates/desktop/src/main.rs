@@ -239,6 +239,15 @@ fn mpv_library(parts: Option<&Path>) -> Option<PathBuf> {
     parts.map(|p| p.join("libmpv-2.dll")).into_iter().chain(beside).find(|p| p.is_file())
 }
 
+/// Saves this frame's picture for a test script.
+fn save_shot(gl: &Gl, (w, h): (u32, u32), file: &Path) {
+    let px = gl.capture((w, h));
+    match image::save_buffer(file, &px, w, h, image::ColorType::Rgba8) {
+        Ok(()) => log::info!("saved {}", file.display()),
+        Err(e) => log::warn!("couldn't save {}: {e}", file.display()),
+    }
+}
+
 /// Opens an address in the computer's own browser.
 /// Private manga stay out of screenshots and screen sharing, as the phone keeps them out of
 /// its screenshots. Windows can do this for a window; Linux desktops have no such request.
@@ -1089,6 +1098,26 @@ impl App {
             }
             other => {
                 log::debug!("no frame to draw into: {}", match other { wgpu::CurrentSurfaceTexture::Timeout => "timed out", wgpu::CurrentSurfaceTexture::Occluded => "window hidden", _ => "other" });
+                // A test script's picture is drawn on its own, so a script still runs on a
+                // computer whose screen is locked or off (a locked Mac shows the window nothing).
+                if let Some(file) = self.shot.take() {
+                    // Letters new to this frame show from the next one, so draw until settled.
+                    for _ in 0..3 {
+                        g.gl.begin_frame();
+                        draw_ui::draw_app(&g.gl, &mut g.renderer, &mut g.pages, &mut self.batch, &mut self.state);
+                        if let Some(p) = self.settings.as_ref() {
+                            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
+                        }
+                        if let Some(p) = self.prompt.as_ref() {
+                            p.draw(&g.gl, &mut g.renderer, &mut self.batch, &self.state);
+                        }
+                        if !g.renderer.wants_redraw() {
+                            break;
+                        }
+                        let _ = g.gl.capture((1, 1));
+                    }
+                    save_shot(&g.gl, (w, h), &file);
+                }
                 // Try again in a while, not at once: a hidden window would spin the processor.
                 self.dirty = true;
                 self.redraw_after = Some(Instant::now() + Duration::from_millis(250));
@@ -1107,11 +1136,7 @@ impl App {
         g.gl.finish(&view, (w, h));
         g.gl.queue.present(frame);
         if let Some(file) = self.shot.take() {
-            let px = g.gl.capture((w, h));
-            match image::save_buffer(&file, &px, w, h, image::ColorType::Rgba8) {
-                Ok(()) => log::info!("saved {}", file.display()),
-                Err(e) => log::warn!("couldn't save {}: {e}", file.display()),
-            }
+            save_shot(&g.gl, (w, h), &file);
         }
         self.dirty = g.renderer.wants_redraw();
     }
