@@ -3566,7 +3566,7 @@ fn draw_settings_sub(
                 RowKind::Value(manga_core::ui::auto_update_label(st.settings.auto_update_hours).into()),
             ),
             ("Automatic updates: Wi-Fi only", "Never uses mobile data".into(), RowKind::Toggle(st.settings.auto_update_wifi_only)),
-            ("Automatic updates: only when charging", "Waits until the phone is plugged in".into(), RowKind::Toggle(st.settings.auto_update_charging)),
+            ("Automatic updates: charging only", "Waits until the phone is plugged in".into(), RowKind::Toggle(st.settings.auto_update_charging)),
             ];
             if st.desktop {
                 rows.truncate(8);
