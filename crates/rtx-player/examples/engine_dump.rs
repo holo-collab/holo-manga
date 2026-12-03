@@ -1,5 +1,5 @@
 //! Plays a video off screen with the app's engine and reports, for checking without the app:
-//! `engine_dump <file> [--rtx-libs=<dir>] [--rtx-frames=N] [--size=WxH] [--seconds=S] [--dump=<frame.ppm>]`
+//! `engine_dump <file> [--rtx-libs=<dir>] [--rtx-frames=N] [--size=WxH] [--seconds=S] [--dump=<frame.ppm>] [--mpv=<mpv option>]...`
 #[cfg(target_os = "linux")]
 fn main() {
     use holo_rtx_player::engine::{Engine, GlHost, Note, Options};
@@ -9,14 +9,16 @@ fn main() {
     let file = args.iter().find(|a| !a.starts_with("--")).expect("a file").clone();
     let (w, h) = get("size").and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((1920, 1080));
     let seconds: u64 = get("seconds").and_then(|s| s.parse().ok()).unwrap_or(8);
+    // mpv options as the app passes them, e.g. --mpv=--interpolation=yes
+    let mpv = holo_rtx_player::engine::mpv_options(&args.iter().filter_map(|a| a.strip_prefix("--mpv=").map(String::from)).collect::<Vec<_>>());
     let (tx, rx) = std::sync::mpsc::channel();
     let engine = Engine::start(
         Options {
             url: file,
             title: String::new(),
             start_ms: 0,
-            set: vec![],
-            lists: vec![],
+            set: mpv.0,
+            lists: mpv.1,
             rtx: get("rtx-libs").map(Into::into),
             quality: 4,
             frames: get("rtx-frames").and_then(|s| s.parse().ok()).unwrap_or(0),

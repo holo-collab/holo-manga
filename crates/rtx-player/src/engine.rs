@@ -418,6 +418,9 @@ struct State {
 }
 
 struct Player<'a> {
+    /// Smooth motion: how often the screen refreshes, and when the last picture went out.
+    pace: Option<Duration>,
+    last_swap: Option<Instant>,
     gl: glow::Context,
     mpv: Mpv,
     rtx: Option<Rtx>,
@@ -540,7 +543,10 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         told: State::default(),
         told_at: Instant::now(),
         ended: false,
+        pace: None,
+        last_swap: None,
     };
+    p.pace = screen_pace(&p.opts.set);
     let result = p.serve(&rx);
     p.release();
     result
@@ -699,6 +705,22 @@ impl Player<'_> {
         Ok(())
     }
 
+    /// Tells mpv the picture is on screen. With smooth motion mpv keeps time by these, one
+    /// per screen refresh, so they wait for the next refresh; drawing off screen, nothing
+    /// else would hold them back and the video would race.
+    fn swap(&mut self) {
+        if let Some(pace) = self.pace {
+            let now = Instant::now();
+            let next = match self.last_swap {
+                Some(last) if now < last + pace * 2 => last + pace,
+                _ => now,
+            };
+            wait_until(next);
+            self.last_swap = Some(next);
+        }
+        self.mpv.swapped();
+    }
+
     /// Draws mpv's frame and hands it (enlarged, and with the frames between) to the app.
     fn render(&mut self) -> Result<(), String> {
         let Some(t) = &self.target else {
@@ -710,7 +732,7 @@ impl Player<'_> {
         if self.rtx.is_none() {
             let (fbo, w, h) = (t.fbo, t.w, t.h);
             self.publish_fbo(fbo, w, h);
-            self.mpv.swapped();
+            self.swap();
             return Ok(());
         }
         let r = self.rtx.as_ref().unwrap();
@@ -725,7 +747,7 @@ impl Player<'_> {
                 None => {
                     let (fbo, w, h) = (t.fbo, t.w, t.h);
                     self.publish_fbo(fbo, w, h);
-                    self.mpv.swapped();
+                    self.swap();
                     return Ok(());
                 }
             },
@@ -765,7 +787,7 @@ impl Player<'_> {
         } else {
             self.publish_mem(now, w, h)?;
         }
-        self.mpv.swapped();
+        self.swap();
         Ok(())
     }
 
@@ -840,6 +862,17 @@ impl Player<'_> {
     }
 }
 
+/// How often to hand pictures over when mpv paces the video to the screen (smooth motion,
+/// `video-sync=display-...`): the screen's rate from `display-fps-override`, else 60.
+pub fn screen_pace(set: &[(String, String)]) -> Option<Duration> {
+    let get = |k: &str| set.iter().rev().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    if !get("video-sync").is_some_and(|v| v.starts_with("display-")) {
+        return None;
+    }
+    let hz = get("display-fps-override").and_then(|v| v.parse::<f64>().ok()).filter(|h| *h >= 1.0).unwrap_or(60.0);
+    Some(Duration::from_secs_f64(1.0 / hz))
+}
+
 fn wait_until(t: Instant) {
     let now = Instant::now();
     if t > now {
@@ -879,6 +912,15 @@ mod tests {
         assert_eq!(frames_for(3, 23.976, Some(72.0)), 3, "a hair over the screen still counts");
         assert_eq!(frames_for(2, 60.0, Some(60.0)), 1, "60 a second on a 60 screen: nothing to add");
         assert_eq!(frames_for(4, 24.0, None), 4, "screen unknown: as asked");
+    }
+
+    #[test]
+    fn smooth_motion_hands_pictures_over_at_the_screens_pace() {
+        let set = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        let smooth = set(&[("video-sync", "display-resample"), ("interpolation", "yes"), ("display-fps-override", "144")]);
+        assert_eq!(screen_pace(&smooth), Some(Duration::from_secs_f64(1.0 / 144.0)));
+        assert_eq!(screen_pace(&set(&[("video-sync", "display-resample")])), Some(Duration::from_secs_f64(1.0 / 60.0)), "60 when the screen's rate is unknown");
+        assert_eq!(screen_pace(&set(&[("display-fps-override", "144")])), None, "without smooth motion mpv keeps its own time");
     }
 
     #[test]
