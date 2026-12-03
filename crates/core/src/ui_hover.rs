@@ -58,7 +58,7 @@ impl AppState {
     }
 
     /// This screen's clickable spots, in the page's own positions.
-    fn hover_spots(&self) -> Vec<HoverSpot> {
+    pub(crate) fn hover_spots(&self) -> Vec<HoverSpot> {
         let d = self.density;
         let w = self.width;
         let icy = self.top_ins + 27.0 * d;
@@ -134,7 +134,12 @@ impl AppState {
                         out.push(icon(80.0, "Filter, sort and display"));
                         out.push(icon(28.0, check_new));
                     }
-                    MainTab::Updates => out.push(icon(28.0, check_new)),
+                    MainTab::Updates => {
+                        out.push(icon(28.0, check_new));
+                        for (ry, rh, _) in self.updates_layout(0.0) {
+                            out.extend(self.updates_buttons_at(ry, rh).into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+                        }
+                    }
                     MainTab::History => {
                         out.push(header(86.0, 0.0, ""));
                         for i in 0..self.history.len() {

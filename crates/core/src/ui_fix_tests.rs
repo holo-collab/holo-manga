@@ -100,8 +100,8 @@ fn updates_rows_put_a_header_before_each_day() {
     let mut st = AppState::new(1.0);
     st.clock_ms = (20_000 * day + 10 * 3_600_000) as u64;
     let now = st.clock_ms as i64;
-    let e = |t: i64| UpdateEntry { date_fetch_ms: t, ..Default::default() };
-    st.updates = vec![e(now - 1000), e(now - 2000), e(now - day), e(now - 3 * day)];
+    let e = |t: i64, manga_id: i64| UpdateEntry { date_fetch_ms: t, manga_id, ..Default::default() };
+    st.updates = vec![e(now - 1000, 1), e(now - 2000, 2), e(now - day, 1), e(now - 3 * day, 1)];
     let rows: Vec<UpdatesRow> = st.updates_layout(0.0).into_iter().map(|(_, _, r)| r).collect();
     assert_eq!(
         rows,
@@ -342,6 +342,7 @@ fn back_from_the_reader_restores_the_manga_page_then_the_list() {
 fn updates_with_one_entry(db: &MangaDb) -> AppState {
     let (mut st, _m) = library_and_manga(db);
     st.updates = db.list_updates(120, 0).unwrap();
+    st.updates.truncate(1); // one new chapter: a plain row, not a card
     st.clock_ms = 2;
     st.screen = Screen::Main(MainTab::Updates);
     st

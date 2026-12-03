@@ -2358,28 +2358,6 @@ impl AppState {
         }
     }
 
-    /// The Updates list as drawn: `(y, height, row)` from the list top `top`
-    /// (before scrolling), a day heading before each new local day.
-    pub fn updates_layout(&self, top: f32) -> Vec<(f32, f32, UpdatesRow)> {
-        let d = self.density;
-        let (hdr_h, row_h) = (36.0 * d, 68.0 * d);
-        let now = self.clock_ms as i64;
-        let mut out = Vec::with_capacity(self.updates.len() + 8);
-        let mut y = top;
-        let mut last = String::new();
-        for (i, u) in self.updates.iter().enumerate() {
-            let label = day_label(u.date_fetch_ms, now, self.tz_offset_ms);
-            if label != last {
-                out.push((y, hdr_h, UpdatesRow::Header(label.clone())));
-                y += hdr_h;
-                last = label;
-            }
-            out.push((y, row_h, UpdatesRow::Item(i)));
-            y += row_h;
-        }
-        out
-    }
-
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toast_msg = msg.into();
         self.toast_until = Some(Instant::now() + Duration::from_secs(Self::toast_secs(&self.toast_msg)));
@@ -5071,27 +5049,7 @@ impl AppState {
                     self.push_screen(Screen::UpdateErrors);
                     return;
                 }
-                let rel_y = y - hb + self.scroll_y - self.updates_banner_h();
-                let hit = self.updates_layout(0.0).into_iter().find_map(|(ry, rh, row)| match row {
-                    UpdatesRow::Item(i) if rel_y >= ry && rel_y < ry + rh => Some(i),
-                    _ => None,
-                });
-                if let Some(idx) = hit {
-                    if let Some(u) = self.updates.get(idx).cloned() {
-                        // The cover opens the manga's page; the title and chapter open the reader.
-                        let on_cover = x < self.content_left() + 56.0 * d;
-                        if let Ok(Some(m)) = db.get_manga_by_id(u.manga_id) {
-                            let chapters = db.list_chapters(m.id).unwrap_or_default();
-                            if on_cover {
-                                self.open_manga_detail(m, db);
-                            } else if let Some(ci) = chapters.iter().position(|c| c.id == u.chapter_id) {
-                                self.open_reader(m, chapters, ci);
-                            } else {
-                                self.open_manga_detail(m, db);
-                            }
-                        }
-                    }
-                }
+                self.updates_tap(x, y, db);
             }
             Screen::Main(MainTab::History) => self.history_tap(x, y, db),
             Screen::Main(MainTab::Browse) => {
@@ -6814,6 +6772,9 @@ pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
 pub use ui_choices::Choice;
+#[path = "ui_updates.rs"]
+mod ui_updates;
+pub use ui_updates::UpdButton;
 #[path = "ui_chapter_card.rs"]
 mod ui_chapter_card;
 pub use ui_chapter_card::{CardButton, ChapterCard};
@@ -6848,3 +6809,6 @@ mod chapter_card_tests;
 #[cfg(test)]
 #[path = "pressed_tests.rs"]
 mod pressed_tests;
+#[cfg(test)]
+#[path = "updates_group_tests.rs"]
+mod updates_group_tests;

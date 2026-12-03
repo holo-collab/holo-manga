@@ -962,7 +962,7 @@ impl MangaDb {
                     c.id, c.url, c.name, c.date_fetch, c.read
              FROM chapters c
              JOIN manga m ON m.id = c.manga_id
-             WHERE m.in_library = 1 AND m.is_private = 0 AND m.kind = ?2
+             WHERE m.in_library = 1 AND m.is_private = 0 AND m.kind = ?2 AND c.date_fetch > 0
              ORDER BY c.date_fetch DESC, c.source_order ASC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit as i64, kind], |r| {

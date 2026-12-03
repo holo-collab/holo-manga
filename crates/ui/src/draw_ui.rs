@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{CardButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{CardButton, UpdButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, EXT_LANG_CHIPS, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -1282,11 +1282,24 @@ fn draw_main_content(
                         } else {
                             st.request_cover_if_needed(u.source_id, &key, &u.thumbnail_url);
                         }
-                        let tc = if u.read { Rgba::hex(SUB) } else { Rgba::hex(WHITE) };
+                        let unread = st.updates_group(i).iter().any(|&j| !updates[j].read);
+                        let tc = if unread { Rgba::hex(WHITE) } else { Rgba::hex(SUB) };
                         r.text(gl, batch, &u.manga_title, cx + 62.0 * d, y + 28.0 * d, 15.0 * d, cw - 96.0 * d, tc, Weight::Bold);
-                        r.text(gl, batch, &u.chapter_name, cx + 62.0 * d, y + 50.0 * d, 12.0 * d, cw - 96.0 * d, Rgba::hex(SUB), Weight::Regular);
-                        if !u.read {
+                        let summary = st.updates_summary(i);
+                        r.text(gl, batch, &summary, cx + 62.0 * d, y + 50.0 * d, 12.0 * d, cw - 96.0 * d, Rgba::hex(SUB), Weight::Regular);
+                        if unread {
                             batch.rect(Rect::new(st.width - 24.0 * d, y + 29.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(HOLO), 4.0 * d);
+                        }
+                        // A card of several chapters: Read the oldest new one, or download them all.
+                        for (b, kind) in st.updates_buttons(i) {
+                            let (fill, fg) = match kind {
+                                UpdButton::Read => (Rgba::hex(HOLO), Rgba::hex(0x000000)),
+                                UpdButton::Download => (Rgba::hex(HOLO).with_alpha(0.16), Rgba::hex(HOLO)),
+                            };
+                            let lbl = st.updates_button_label(i, kind);
+                            batch.rect(b, fill, 6.0 * d);
+                            let lw = r.measure(&lbl, 13.0 * d, b.w - 12.0 * d, Weight::Bold);
+                            r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 13.0 * d, b.w - 12.0 * d, fg, Weight::Bold);
                         }
                     }
                 }
