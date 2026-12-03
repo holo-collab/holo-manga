@@ -468,6 +468,10 @@ pub struct AppSettings {
     pub reader_hint_seen: bool,
     /// The one-time tip about holding (or right-clicking) a chapter to select several was shown.
     pub select_tip_seen: bool,
+    /// The source last opened from Browse (0 = none), shown under "Last used".
+    pub last_source_id: i64,
+    /// Sources pinned to the top of Browse.
+    pub pinned_sources: Vec<i64>,
 }
 
 /// The player's upscalers, in the order the settings row cycles through them.
@@ -531,6 +535,8 @@ impl Default for AppSettings {
             show_translated: true,
             reader_hint_seen: false,
             select_tip_seen: false,
+            last_source_id: 0,
+            pinned_sources: Vec::new(),
         }
     }
 }

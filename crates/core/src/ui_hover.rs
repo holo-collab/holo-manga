@@ -152,6 +152,19 @@ impl AppState {
                         BrowseSubTab::Sources => {
                             out.push(icon(112.0, "Search all sources (Ctrl+F)"));
                             out.push(header(86.0, 14.0, ""));
+                            for (i, (_, _, row)) in self.source_rows().into_iter().enumerate() {
+                                let SourceRow::Site(ids) = row else { continue };
+                                for (rect, b) in self.source_buttons(i) {
+                                    let tip = match b {
+                                        SourceButton::Pin if self.site_pinned(&ids) => "Unpin",
+                                        SourceButton::Pin => "Pin to the top",
+                                        SourceButton::Settings => "Site settings",
+                                        SourceButton::Latest => "Newest titles",
+                                    };
+                                    out.push(HoverSpot { rect, tip });
+                                }
+                                out.extend(self.source_chips(i).into_iter().map(|(rect, _, _)| HoverSpot { rect, tip: "" }));
+                            }
                         }
                         BrowseSubTab::Extensions => {
                             out.push(icon(106.0, "Search extensions (Ctrl+F)"));

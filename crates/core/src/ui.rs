@@ -1005,6 +1005,8 @@ pub struct AppState {
     pub shift_down: bool,
     /// The reader's settings list is open.
     pub reader_sheet_open: bool,
+    /// Browse: the site (its first source id) showing all its languages.
+    pub source_langs_open: Option<i64>,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
     pub title_menu: Option<TitleMenu>,
     /// The Library's Continue reading row (wide windows only).
@@ -1188,6 +1190,7 @@ impl AppState {
             chapter_selection: None,
             shift_down: false,
             reader_sheet_open: false,
+            source_langs_open: None,
             title_menu: None,
             continue_items: Vec::new(),
             history_undo: None,
@@ -3198,11 +3201,6 @@ impl AppState {
 
     /// Left edge of the settings gear on a Browse → Sources row (40dp wide),
     /// just left of the Latest button or the arrow.
-    pub fn source_gear_left(&self, src: &SourceInfo) -> f32 {
-        let d = self.density;
-        self.width - if src.supports_latest { 124.0 * d } else { 60.0 * d }
-    }
-
     /// MANGA, ANIME or MANGA + ANIME for a repo, from the extensions it lists;
     /// empty while its list has not loaded.
     pub fn repo_kind_label(&self, repo: &ExtensionRepo) -> &'static str {
@@ -5103,21 +5101,7 @@ impl AppState {
                             }
                             return;
                         }
-                        let sec_h = 30.0 * d;
-                        let row_h = 64.0 * d;
-                        if rel_y >= offset + sec_h {
-                            let idx = ((rel_y - offset - sec_h) / row_h) as usize;
-                            if let Some(src) = visible_sources.get(idx).cloned() {
-                                let gx = self.source_gear_left(&src);
-                                if src.configurable && x >= gx && x < gx + 40.0 * d {
-                                    self.cmds.push(AppCmd::OpenSourceSettings { source_id: src.id });
-                                } else if src.supports_latest && x > self.width - 84.0 * d {
-                                    self.open_source_with_feed(src, BrowseFeed::Latest);
-                                } else {
-                                    self.open_source_with_feed(src, BrowseFeed::Popular);
-                                }
-                            }
-                        }
+                        self.sources_tap(x, y, db);
                     }
                     BrowseSubTab::Extensions => {
                         self.handle_extensions_tap(x, y, content_top);
@@ -6772,6 +6756,9 @@ pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
 pub use ui_choices::Choice;
+#[path = "ui_sources.rs"]
+mod ui_sources;
+pub use ui_sources::{SourceButton, SourceRow};
 #[path = "ui_updates.rs"]
 mod ui_updates;
 pub use ui_updates::UpdButton;
@@ -6812,3 +6799,6 @@ mod pressed_tests;
 #[cfg(test)]
 #[path = "updates_group_tests.rs"]
 mod updates_group_tests;
+#[cfg(test)]
+#[path = "browse_sources_tests.rs"]
+mod browse_sources_tests;

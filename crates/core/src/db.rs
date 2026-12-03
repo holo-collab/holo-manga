@@ -1127,6 +1127,8 @@ impl MangaDb {
                         "show_translated" => s.show_translated = row.1 == "1",
                         "reader_hint_seen" => s.reader_hint_seen = row.1 == "1",
                         "select_tip_seen" => s.select_tip_seen = row.1 == "1",
+                        "last_source_id" => s.last_source_id = row.1.parse().unwrap_or(0),
+                        "pinned_sources" => s.pinned_sources = row.1.split(',').filter_map(|v| v.trim().parse().ok()).collect(),
                         _ => {}
                     }
                 }
@@ -1183,6 +1185,8 @@ impl MangaDb {
             ("show_translated", if s.show_translated { "1" } else { "0" }.to_string()),
             ("reader_hint_seen", if s.reader_hint_seen { "1" } else { "0" }.to_string()),
             ("select_tip_seen", if s.select_tip_seen { "1" } else { "0" }.to_string()),
+            ("last_source_id", s.last_source_id.to_string()),
+            ("pinned_sources", s.pinned_sources.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")),
         ] {
             self.conn.execute(
                 "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",

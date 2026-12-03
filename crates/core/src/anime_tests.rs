@@ -182,20 +182,26 @@ fn gear_opens_settings_only_for_configurable_sources() {
         SourceInfo { id: 21, name: "A Plain".into(), lang: "en".into(), supports_latest: true, ..Default::default() },
         SourceInfo { id: 22, name: "B Configurable".into(), lang: "en".into(), supports_latest: true, configurable: true, ..Default::default() },
     ];
-    let d = st.density;
-    let first_row_mid = st.header_bottom() + 42.0 * d + 30.0 * d + 32.0 * d;
     let settings_cmds = |st: &AppState| {
         st.cmds.iter().filter_map(|c| match c { AppCmd::OpenSourceSettings { source_id } => Some(*source_id), _ => None }).collect::<Vec<_>>()
     };
-    for (row, src) in st.filtered_sources().into_iter().enumerate() {
+    let rows: Vec<(usize, Vec<i64>)> = st
+        .source_rows()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, (_, _, r))| if let SourceRow::Site(ids) = r { Some((i, ids)) } else { None })
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for (i, ids) in rows {
         st.cmds.clear();
-        let gx = st.source_gear_left(&src) + 20.0 * d;
-        st.handle_tap(gx, first_row_mid + row as f32 * 64.0 * d, 0, &db);
-        if src.configurable {
-            assert_eq!(settings_cmds(&st), vec![src.id]);
-            assert!(!matches!(st.screen, Screen::SourceBrowse), "the gear does not open the source");
+        let cog = st.source_buttons(i).into_iter().find(|(_, b)| *b == SourceButton::Settings);
+        if ids == [22] {
+            let r = cog.expect("a cog on the configurable source").0;
+            st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
+            assert_eq!(settings_cmds(&st), vec![22]);
+            assert!(!matches!(st.screen, Screen::SourceBrowse), "the cog does not open the source");
         } else {
-            assert!(settings_cmds(&st).is_empty());
+            assert!(cog.is_none(), "no cog on a source without settings");
         }
         st.screen = Screen::Main(MainTab::Browse);
     }
