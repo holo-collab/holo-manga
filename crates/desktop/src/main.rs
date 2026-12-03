@@ -505,9 +505,31 @@ impl App {
         match t {
             Touch::Down(x, y) => self.state.on_touch(0, x, y, now, &self.db),
             Touch::Move(x, y) => self.state.on_touch(1, x, y, now, &self.db),
-            Touch::Up { x, y, vx, vy } => self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db),
+            Touch::Up { x, y, vx, vy } => {
+                self.state.on_touch_up_with_vel(x, y, vx, vy, now, &self.db);
+                // The click may have changed the screen under the pointer.
+                self.state.hover = None;
+                self.hover_at(Some((x, y)));
+            }
         }
         self.dirty = true;
+    }
+
+    /// The button under the mouse: a hand pointer over it, an arrow elsewhere. None when
+    /// the pointer left the window.
+    fn hover_at(&mut self, at: Option<(f32, f32)>) {
+        let changed = match at {
+            Some((x, y)) => self.state.on_pointer_hover(x, y, now_ms()),
+            None => self.state.hover.take().is_some(),
+        };
+        if !changed {
+            return;
+        }
+        self.dirty = true;
+        if let Some(g) = self.gfx.as_ref() {
+            let icon = if self.state.hover.is_some() { winit::window::CursorIcon::Pointer } else { winit::window::CursorIcon::Default };
+            g.window.set_cursor(icon);
+        }
     }
 
     /// A key press: the open prompt takes it first, then going back, full screen and the reader.
@@ -622,6 +644,9 @@ impl App {
     /// brings the controls back. Test scripts move it the same way.
     fn pointer_moved(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
+        if !self.pressed && self.prompt.is_none() && self.settings.is_none() {
+            self.hover_at(Some((x, y)));
+        }
         if !self.pressed && self.state.player_pointer_moved(now_ms()) {
             self.dirty = true;
         }
@@ -1350,6 +1375,7 @@ impl ApplicationHandler<Msg> for App {
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position.x as f32, position.y as f32),
+            WindowEvent::CursorLeft { .. } => self.hover_at(None),
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let (x, y) = self.cursor;

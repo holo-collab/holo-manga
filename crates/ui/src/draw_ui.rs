@@ -59,12 +59,14 @@ pub fn draw_app(
             page_pass.draw(gl, screen_u, VIDEO_FRAME, fit_picture(vw, vh, st.width, st.height), 1.0);
         }
         draw_player_overlay(gl, r, batch, st);
+        draw_hover(gl, r, batch, st);
         r.draw_layer(gl, batch, screen, false);
         return;
     }
     if st.screen == Screen::Player {
         // The video itself was drawn by lib.rs; this adds the controls on top.
         draw_player_overlay(gl, r, batch, st);
+        draw_hover(gl, r, batch, st);
         r.draw_layer(gl, batch, screen, false);
         return;
     }
@@ -207,7 +209,31 @@ pub fn draw_app(
         batch.shift_x(0, side);
         draw_sidebar(gl, r, batch, st, st.home_tab(), side);
     }
+    draw_hover(gl, r, batch, st);
     r.draw(gl, batch, screen);
+}
+
+/// Desktop: a light wash over the button under the mouse, and after a moment, for a
+/// button that is only an icon, a tip saying what it does. In window positions.
+fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let Some((spot, _)) = st.hover else { return };
+    let d = st.density;
+    batch.rect(spot.rect, Rgba::hex(WHITE).with_alpha(0.08), 6.0 * d);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
+    if st.hover_tip_pending(now) {
+        st.spinner_drawn = true; // keep drawing until the tip is due
+    }
+    let Some((tip, at)) = st.hover_tip(now) else { return };
+    let ww = st.window_w();
+    let em = 12.0 * d;
+    let tw = r.measure(tip, em, ww, Weight::Regular);
+    let (bw, bh) = (tw + 20.0 * d, 28.0 * d);
+    let bx = (at.x + (at.w - bw) * 0.5).clamp(4.0 * d, (ww - bw - 4.0 * d).max(4.0 * d));
+    let below = at.y + at.h + 6.0 * d;
+    let by = if below + bh < st.height - 4.0 * d { below } else { at.y - bh - 6.0 * d };
+    batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x2a2a2a).with_alpha(0.97), 4.0 * d);
+    batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(DIV), 4.0 * d, 1.0 * d);
+    r.text(gl, batch, tip, bx + 10.0 * d, by + 18.5 * d, em, tw + 4.0 * d, Rgba::hex(WHITE), Weight::Regular);
 }
 
 // --- Geometric Dark Holo Icons & Controls ---

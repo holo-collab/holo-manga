@@ -430,3 +430,36 @@ fn f5_refreshes_and_ctrl_numbers_change_tab() {
     assert_eq!(st.screen, Screen::Main(MainTab::History));
     assert!(!st.shortcut(Shortcut::Tab(9), &db));
 }
+
+#[test]
+fn hovering_an_icon_button_names_it() {
+    let mut st = library(true, 1280.0);
+    st.screen = Screen::Main(MainTab::Library);
+    let d = st.density;
+    let icy = st.top_ins + 27.0 * d;
+    let s = st.hover_spot_at(st.width - 132.0 * d, icy).expect("the magnifier");
+    assert_eq!(s.tip, "Search library (Ctrl+F)");
+    assert!(st.hover_spot_at(st.width * 0.6, st.height * 0.6).is_none(), "empty space");
+    assert!(st.on_pointer_hover(st.width - 28.0 * d, icy, 1_000), "a change to draw");
+    assert!(!st.on_pointer_hover(st.width - 29.0 * d, icy, 1_050), "same button, nothing new");
+    assert_eq!(st.hover_tip(1_100), None, "the tip waits a moment");
+    assert_eq!(st.hover_tip(1_600).map(|t| t.0), Some("Check for new chapters (F5)"));
+}
+
+#[test]
+fn the_back_arrow_beside_the_sidebar_is_found_where_it_is_drawn() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.window_width = st.width;
+    st.switch_main_tab(MainTab::More, &db);
+    st.push_screen(Screen::SettingsSub(SettingsSection::Appearance));
+    st.fit_frame();
+    let side = st.side_frame();
+    assert!(side > 0.0);
+    let d = st.density;
+    let s = st.hover_spot_at(side + 20.0 * d, st.top_ins + 27.0 * d).expect("back arrow");
+    assert_eq!(s.tip, "Back (Esc)");
+    assert!(s.rect.x >= side, "in window positions");
+    let tab = st.hover_spot_at(40.0 * d, st.sidebar_layout().0 + 10.0 * d).expect("a sidebar tab");
+    assert_eq!(tab.tip, "", "the sidebar has its labels already");
+}

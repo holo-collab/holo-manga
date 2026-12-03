@@ -516,6 +516,9 @@ pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;
+#[path = "ui_hover.rs"]
+mod ui_hover;
+pub use ui_hover::HoverSpot;
 #[path = "ui_keys.rs"]
 mod ui_keys;
 pub use ui_keys::{ReaderKey, Shortcut};
@@ -963,6 +966,8 @@ pub struct AppState {
     pub clear_armed: Option<ClearWhat>,
     /// The player's volume before M muted it.
     pub unmute_volume: f32,
+    /// Desktop: the button under the mouse, and since when.
+    pub hover: Option<(HoverSpot, u64)>,
     /// Wheel travel not yet turned into a page, so small touchpad steps add up.
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
@@ -1130,6 +1135,7 @@ impl AppState {
             clear_private_armed: false,
             clear_armed: None,
             unmute_volume: 1.0,
+            hover: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
             last_secure_screen: false,

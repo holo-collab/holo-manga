@@ -1,0 +1,160 @@
+//! The mouse resting on a button, on the desktop: which spots can be clicked (for the hand
+//! pointer and a light highlight) and, for buttons that are only an icon, what they do.
+
+use super::*;
+
+/// How long the pointer rests on a button before its tip shows.
+const TIP_DELAY_MS: u64 = 500;
+
+/// A place that does something when clicked. `tip` is empty for buttons that already say
+/// what they do. `rect` is in window positions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoverSpot {
+    pub rect: Rect,
+    pub tip: &'static str,
+}
+
+impl AppState {
+    /// The clickable spot under the pointer, if any, at window position (x, y).
+    pub fn hover_spot_at(&self, x: f32, y: f32) -> Option<HoverSpot> {
+        let d = self.density;
+        let side = self.side_frame();
+        if side > 0.0 && x < side {
+            let (start, item) = self.sidebar_layout();
+            let i = ((y - start) / item).floor();
+            if y < start || i as usize >= MainTab::ALL.len() {
+                return None;
+            }
+            let rect = Rect::new(8.0 * d, start + i * item, side - 16.0 * d, item);
+            return Some(HoverSpot { rect, tip: "" });
+        }
+        let lx = x - side;
+        self.hover_spots()
+            .into_iter()
+            .find(|s| s.rect.contains(lx, y))
+            .map(|s| HoverSpot { rect: Rect::new(s.rect.x + side, s.rect.y, s.rect.w, s.rect.h), ..s })
+    }
+
+    /// The pointer moved to (x, y). True when the spot under it changed, so the window
+    /// redraws and changes the pointer's shape.
+    pub fn on_pointer_hover(&mut self, x: f32, y: f32, now_ms: u64) -> bool {
+        let spot = if self.desktop { self.hover_spot_at(x, y) } else { None };
+        if spot.map(|s| s.rect) == self.hover.map(|(s, _)| s.rect) {
+            return false;
+        }
+        self.hover = spot.map(|s| (s, now_ms));
+        true
+    }
+
+    /// The tip to show and the button it belongs to, once the pointer has rested long enough.
+    pub fn hover_tip(&self, now_ms: u64) -> Option<(&'static str, Rect)> {
+        let (s, since) = self.hover?;
+        (!s.tip.is_empty() && now_ms.saturating_sub(since) >= TIP_DELAY_MS).then_some((s.tip, s.rect))
+    }
+
+    /// The button under the pointer is waiting to show its tip, so keep drawing.
+    pub fn hover_tip_pending(&self, now_ms: u64) -> bool {
+        self.hover.is_some_and(|(s, since)| !s.tip.is_empty() && now_ms.saturating_sub(since) < TIP_DELAY_MS + 50)
+    }
+
+    /// This screen's clickable spots, in the page's own positions.
+    fn hover_spots(&self) -> Vec<HoverSpot> {
+        let d = self.density;
+        let w = self.width;
+        let icy = self.top_ins + 27.0 * d;
+        // An icon centred `from_right` from the window's right edge, in the header.
+        let icon = |from_right: f32, tip: &'static str| HoverSpot {
+            rect: Rect::new(w - from_right * d - 22.0 * d, icy - 22.0 * d, 44.0 * d, 44.0 * d),
+            tip,
+        };
+        let header = |left: f32, right: f32, tip: &'static str| HoverSpot {
+            rect: Rect::new(w - left * d, self.top_ins + 6.0 * d, (left - right) * d, 42.0 * d),
+            tip,
+        };
+        let mut out = Vec::new();
+        if self.screen == Screen::Player {
+            if let Some(p) = self.player.as_ref().filter(|p| p.osd_visible && !p.drawer_open) {
+                out.push(HoverSpot { rect: self.player_back_rect(), tip: "Back (Esc)" });
+                out.push(HoverSpot { rect: self.player_quality_rect(), tip: "" });
+                if self.player_shows_subs_button() {
+                    out.push(HoverSpot { rect: self.player_subs_rect(), tip: "Subtitles" });
+                }
+                out.push(HoverSpot { rect: self.player_play_rect(), tip: "Play or pause (Space)" });
+                out.push(HoverSpot { rect: self.player_skip_rect(-1), tip: "Skip back (Left arrow)" });
+                out.push(HoverSpot { rect: self.player_skip_rect(1), tip: "Skip forward (Right arrow)" });
+                if p.has_next_episode() {
+                    out.push(HoverSpot { rect: self.player_next_rect(), tip: "" });
+                }
+                if p.has_prev_episode() {
+                    out.push(HoverSpot { rect: self.player_prev_rect(), tip: "" });
+                }
+            }
+            return out;
+        }
+        if self.screen == Screen::Reader || self.search_active {
+            return out;
+        }
+        if self.shows_media_switch() {
+            out.push(HoverSpot { rect: self.media_switch_rect(), tip: "" });
+        }
+        match &self.screen {
+            Screen::Main(tab) => {
+                if self.use_nav_rail() {
+                    let (start, item) = self.nav_rail_layout();
+                    let rail = self.nav_rail_width();
+                    let names = ["Library", "Updates", "History", "Browse", "More"];
+                    for (i, name) in names.into_iter().enumerate() {
+                        let tip = if self.wide_sidebar() { "" } else { name };
+                        let rect = Rect::new(4.0 * d, start + i as f32 * item, rail - 8.0 * d, item);
+                        out.push(HoverSpot { rect, tip });
+                    }
+                }
+                match tab {
+                    MainTab::Library => {
+                        out.push(icon(132.0, "Search library (Ctrl+F)"));
+                        out.push(icon(80.0, "Filter, sort and display"));
+                        out.push(icon(28.0, "Check for new chapters (F5)"));
+                    }
+                    MainTab::Updates => out.push(icon(28.0, "Check for new chapters (F5)")),
+                    MainTab::History => out.push(header(86.0, 0.0, "")),
+                    MainTab::Browse => match self.browse_subtab {
+                        BrowseSubTab::Sources => {
+                            out.push(icon(112.0, "Search all sources (Ctrl+F)"));
+                            out.push(header(86.0, 14.0, "Languages of the sources shown"));
+                        }
+                        BrowseSubTab::Extensions => {
+                            out.push(icon(106.0, "Search extensions (Ctrl+F)"));
+                            out.push(header(78.0, 0.0, ""));
+                        }
+                        BrowseSubTab::Migrate => {}
+                    },
+                    MainTab::More => {}
+                }
+            }
+            _ => {
+                out.push(HoverSpot { rect: Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d), tip: "Back (Esc)" });
+                match &self.screen {
+                    Screen::MangaDetail => {
+                        out.push(icon(108.0, "Check for new chapters (F5)"));
+                        out.push(header(88.0, 0.0, "Download the next 5 unread chapters"));
+                        if let Some(fab) = self.detail_fab_rect() {
+                            out.push(HoverSpot { rect: fab, tip: "" });
+                        }
+                    }
+                    Screen::SourceBrowse => {
+                        out.push(icon(30.0, "Search this source (Ctrl+F)"));
+                        out.push(icon(94.0, "Open the website"));
+                    }
+                    Screen::Languages => out.push(icon(30.0, "Find a language (Ctrl+F)")),
+                    Screen::PrivateLibrary => {
+                        out.push(icon(154.0, "Search the private library (Ctrl+F)"));
+                        out.push(icon(106.0, "Filter, sort and display"));
+                        out.push(header(84.0, 0.0, "Lock the private library"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        out
+    }
+}
