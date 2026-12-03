@@ -399,6 +399,8 @@ struct App {
     video_volume: f32,
     /// Wheel travel over the video not yet turned into a volume step.
     player_wheel: f32,
+    /// Set when the window was hidden at the last draw: the next try waits until then.
+    redraw_after: Option<Instant>,
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
@@ -975,7 +977,9 @@ impl App {
             }
             other => {
                 log::debug!("no frame to draw into: {}", match other { wgpu::CurrentSurfaceTexture::Timeout => "timed out", wgpu::CurrentSurfaceTexture::Occluded => "window hidden", _ => "other" });
+                // Try again in a while, not at once: a hidden window would spin the processor.
                 self.dirty = true;
+                self.redraw_after = Some(Instant::now() + Duration::from_millis(250));
                 return;
             }
         };
@@ -1067,6 +1071,13 @@ impl App {
                 }
                 Step::Quit => self.quit = true,
             }
+        }
+    }
+
+    fn lock_private(&mut self) {
+        if self.state.private_unlocked {
+            self.state.lock_private_library(&self.db);
+            self.dirty = true;
         }
     }
 
@@ -1231,6 +1242,21 @@ impl ApplicationHandler<Msg> for App {
     fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => el.exit(),
+            // Minimised or fully covered: the private library locks, as on the phone when
+            // the app goes to the background. Showing again redraws at once.
+            WindowEvent::Occluded(hidden) => {
+                if hidden {
+                    self.lock_private();
+                } else {
+                    self.redraw_after = None;
+                    self.dirty = true;
+                }
+            }
+            WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => self.lock_private(),
+            WindowEvent::Focused(true) => {
+                self.redraw_after = None;
+                self.dirty = true;
+            }
             WindowEvent::Resized(s) => {
                 if let Some(g) = self.gfx.as_mut() {
                     g.resize((s.width.max(1), s.height.max(1)));
@@ -1409,6 +1435,14 @@ impl ApplicationHandler<Msg> for App {
             return el.exit();
         }
         let animating = self.state.spinner_drawn || self.state.pending_center_tap.is_some() || self.state.active_toast().is_some();
+        if let Some(at) = self.redraw_after {
+            // The window was hidden at the last try: wait, then try again.
+            if Instant::now() < at {
+                el.set_control_flow(ControlFlow::WaitUntil(at));
+                return;
+            }
+            self.redraw_after = None;
+        }
         if (self.dirty || animating)
             && let Some(g) = self.gfx.as_ref()
         {
@@ -1578,6 +1612,7 @@ fn main() {
         awake: awake::Awake::new(),
         video_volume: 1.0,
         player_wheel: 0.0,
+        redraw_after: None,
         state,
         db,
         gfx: None,
