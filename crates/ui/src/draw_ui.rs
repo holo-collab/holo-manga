@@ -593,7 +593,9 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     };
     let ty = st.top_ins + 34.0 * d;
     let title_max = if st.shows_media_switch() { st.main_title_slot() - 20.0 * d } else { (cw - 180.0 * d).max(60.0) };
-    r.text(gl, batch, title, cx + 16.0 * d, ty, 18.0 * d, title_max, Rgba::hex(WHITE), Weight::Bold);
+    if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
+        r.text(gl, batch, title, cx + 16.0 * d, ty, 18.0 * d, title_max, Rgba::hex(WHITE), Weight::Bold);
+    }
     if st.shows_media_switch() {
         draw_media_switch(gl, r, batch, st);
     }
@@ -3526,6 +3528,17 @@ fn draw_settings_sub(
                 ("Library display mode", st.settings.library_display.label().into(), RowKind::Value(st.settings.library_display.label().into())),
                 ("Grid columns", format!("{} columns on a phone; more when unfolded", st.settings.library_columns), RowKind::Value(format!("{}x", st.settings.library_columns))),
                 ("Show unread count badges", "The number of unread chapters on each cover".into(), RowKind::Toggle(st.settings.show_unread_badges)),
+                (
+                    "Interface size",
+                    if st.settings.ui_scale > 0.0 {
+                        "Text, buttons and covers all grow or shrink together".into()
+                    } else if st.desktop {
+                        "Normal size; pick a size to make everything bigger or smaller".into()
+                    } else {
+                        "Follows your phone's text size".into()
+                    },
+                    RowKind::Value(manga_core::ui::ui_scale_label(st.settings.ui_scale).into()),
+                ),
             ];
             if st.desktop {
                 rows.remove(1);

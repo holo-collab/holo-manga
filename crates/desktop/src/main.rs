@@ -811,7 +811,7 @@ impl App {
 
     fn set_density(&mut self) {
         if let Some(g) = self.gfx.as_ref() {
-            self.state.density = (g.window.scale_factor() as f32 * self.scale).max(0.5);
+            self.state.set_base_density((g.window.scale_factor() as f32 * self.scale).max(0.5));
             self.wheel = Wheel::new(10.0 * self.state.density);
         }
     }

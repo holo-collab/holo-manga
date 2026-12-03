@@ -405,6 +405,8 @@ pub struct AppSettings {
     pub library_sort_asc: bool,
     pub library_display: LibraryDisplay,
     pub show_unread_badges: bool,
+    /// Interface size; 0 = Automatic (follow the phone's text size).
+    pub ui_scale: f32,
     pub show_category_tabs: bool,
     pub incognito_mode: bool,
     pub downloaded_only: bool,
@@ -503,6 +505,7 @@ impl Default for AppSettings {
             library_sort_asc: true,
             library_display: LibraryDisplay::CompactGrid,
             show_unread_badges: true,
+            ui_scale: 0.0,
             show_category_tabs: true,
             incognito_mode: false,
             downloaded_only: false,

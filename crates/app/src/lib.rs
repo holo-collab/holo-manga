@@ -50,6 +50,7 @@ enum Msg {
     Init {
         data_dir: PathBuf,
         density: f32,
+        text_scale: f32,
         activity: Global<JObject<'static>>,
     },
     SurfaceReady(usize),
@@ -442,8 +443,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 
         for msg in msgs {
             match msg {
-                Msg::Init { data_dir, density, activity: act } => {
-                    state.density = density.max(1.0);
+                Msg::Init { data_dir, density, text_scale, activity: act } => {
+                    state.base_density = density.max(1.0);
+                    state.set_system_text_scale(text_scale);
                     activity = Some(act);
                     let opened = MangaDb::open(&data_dir.join("manga.db"))
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
@@ -1761,6 +1763,7 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInit(
     activity: JObject<'_>,
     data_dir: JString<'_>,
     density: jfloat,
+    text_scale: jfloat,
 ) {
     android_logger::init_once(
         android_logger::Config::default()
@@ -1775,7 +1778,7 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInit(
         if ENGINE.get().is_none() {
             spawn_worker();
         }
-        send(Msg::Init { data_dir: dir, density, activity: global });
+        send(Msg::Init { data_dir: dir, density, text_scale, activity: global });
         Ok(())
     });
 }

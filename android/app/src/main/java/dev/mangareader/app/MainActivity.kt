@@ -302,7 +302,7 @@ class MainActivity : Activity() {
             ) { nativeBack() }
         }
 
-        nativeInit(this, filesDir.absolutePath, density)
+        nativeInit(this, filesDir.absolutePath, density, resources.configuration.fontScale)
         nativePrivateCapabilities(canUseBiometrics(), hasPrivateBiometric())
         nativeInitNpu(
             applicationInfo.nativeLibraryDir,
@@ -1807,7 +1807,7 @@ class MainActivity : Activity() {
 
     // --- Native Rust JNI methods ---
 
-    private external fun nativeInit(activity: MainActivity, dataDir: String, density: Float)
+    private external fun nativeInit(activity: MainActivity, dataDir: String, density: Float, textScale: Float)
     private external fun nativePrivateCapabilities(canBio: Boolean, hasBio: Boolean)
     private external fun nativePrivatePasswordSubmit(kind: Int, p1: String, p2: String)
     private external fun nativePrivateBioResult(kind: Int, key32: ByteArray?, err: String)

@@ -144,14 +144,14 @@ impl SettingsSection {
     /// The subtitle as a computer shows it: no phone-only settings mentioned.
     pub fn subtitle_for(self, desktop: bool) -> &'static str {
         match self {
-            SettingsSection::Appearance if desktop => "Display mode, badges",
+            SettingsSection::Appearance if desktop => "Display mode, badges, interface size",
             _ => self.subtitle(),
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            SettingsSection::Appearance => "Display mode, grid columns, badges",
+            SettingsSection::Appearance => "Display mode, columns, badges, size",
             SettingsSection::Library => "Categories, sorting, tabs, what updates check",
             SettingsSection::Reader => "Reading mode, keep screen on",
             SettingsSection::Player => "Video quality, skipping, subtitles",
@@ -539,6 +539,9 @@ pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;
+#[path = "ui_scale.rs"]
+mod ui_scale;
+pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
 #[path = "ui_extensions.rs"]
 mod ui_extensions;
 pub use ui_extensions::{ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H};
@@ -1036,6 +1039,10 @@ pub struct AppState {
     pub toast_msg: String,
     /// Extensions being downloaded right now, by package name.
     pub ext_installing: HashSet<String>,
+    /// The screen's own scale; `density` is this times the interface size.
+    pub base_density: f32,
+    /// The phone's text size setting, 1.0 when it is the default.
+    pub system_text_scale: f32,
     pub toast_until: Option<Instant>,
     /// What the button on the current message does, if it has one.
     pub toast_action: Option<ToastAction>,
@@ -1212,6 +1219,8 @@ impl AppState {
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
+            base_density: density,
+            system_text_scale: 1.0,
             toast_until: None,
             toast_action: None,
             toast_pressed: false,
@@ -1228,6 +1237,7 @@ impl AppState {
 
     pub fn load_from_db(&mut self, db: &MangaDb) {
         self.settings = db.load_settings();
+        self.apply_ui_scale();
         self.stop_runs_left_open(db);
         self.categories = db.list_categories().unwrap_or_default();
         self.reload_library(db);
@@ -3132,13 +3142,21 @@ impl AppState {
     /// The MANGA | ANIME pill that takes the title's place on the main headers.
     /// Room for a main tab's name ("Library", "History"...) at the left of its header.
     pub fn main_title_slot(&self) -> f32 {
-        100.0 * self.density
+        let d = self.density;
+        // Too narrow for name, switch and icons (a small phone at a large interface
+        // size): the name goes, since the bottom tabs already show which page this is.
+        if self.content_width() < 358.0 * d {
+            0.0
+        } else {
+            100.0 * d
+        }
     }
 
     /// The Manga | Anime switch, just right of the screen's name.
     pub fn media_switch_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(self.content_left() + self.main_title_slot(), self.top_ins + 12.0 * d, 108.0 * d, 30.0 * d)
+        let x = self.main_title_slot().max(12.0 * d);
+        Rect::new(self.content_left() + x, self.top_ins + 12.0 * d, 108.0 * d, 30.0 * d)
     }
 
     /// True on the screens whose header shows the Manga / Anime pill.
@@ -5203,6 +5221,7 @@ impl AppState {
                             self.settings.show_unread_badges = !self.settings.show_unread_badges;
                             let _ = db.save_settings(&self.settings);
                         }
+                        3 => self.cycle_ui_scale(db),
                         _ => {}
                     },
                     SettingsSection::Library => match idx {
@@ -6767,3 +6786,7 @@ mod site_error_tests;
 #[cfg(test)]
 #[path = "ext_tab_tests.rs"]
 mod ext_tab_tests;
+
+#[cfg(test)]
+#[path = "ui_scale_tests.rs"]
+mod ui_scale_tests;
