@@ -1423,7 +1423,7 @@ impl AppState {
         false
     }
 
-    fn click_word(&self) -> &'static str {
+    pub(crate) fn click_word(&self) -> &'static str {
         if self.desktop { "Click" } else { "Tap" }
     }
 
@@ -5105,7 +5105,8 @@ impl AppState {
                             } else if !self.clear_private_armed {
                                 self.clear_private_armed = true;
                                 self.toast(format!(
-                                    "Tap Clear private library again to remove {} private manga",
+                                    "{} Clear private library again to remove {} private manga",
+                                    self.click_word(),
                                     self.private_count
                                 ));
                             } else {
@@ -5659,7 +5660,7 @@ impl AppState {
                     self.toast(format!("Removed {name}"));
                 } else {
                     self.repo_remove_armed = Some((repo.id, self.clock_ms + 4_000));
-                    self.toast(format!("Tap again to remove {name}"));
+                    self.toast(format!("{} again to remove {name}", self.click_word()));
                 }
                 return;
             }

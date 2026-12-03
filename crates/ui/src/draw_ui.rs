@@ -1003,7 +1003,7 @@ fn draw_main_content(
             }
             if st.updates.is_empty() && st.lib_sync.is_none() {
                 let msg = "No recent updates";
-                let sub = "Tap the refresh icon above to check library manga for new chapters";
+                let sub = &says(st, "Tap the refresh icon above to check library manga for new chapters");
                 let mw = r.measure(msg, 17.0 * d, cw, Weight::Bold);
                 let sw = r.measure(sub, 13.0 * d, cw - 36.0 * d, Weight::Regular);
                 r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, 17.0 * d, cw, Rgba::hex(WHITE), Weight::Bold);
@@ -1115,14 +1115,14 @@ fn draw_main_content(
                         let y1 = content_top + y_off + 16.0 * d;
                         batch.rect(Rect::new(cx + 14.0 * d, y1, cw - 28.0 * d, card_h), Rgba::hex(CARD), 4.0 * d);
                         batch.rect(Rect::new(cx + 14.0 * d, y1, 4.0 * d, card_h), Rgba::hex(HOLO), 0.0);
-                        r.text(gl, batch, "Install Mihon Extensions", cx + 30.0 * d, y1 + 31.0 * d, 16.0 * d, cw - 72.0 * d, Rgba::hex(WHITE), Weight::Bold);
+                        r.text(gl, batch, if st.kind() == 1 { "Install Aniyomi Extensions" } else { "Install Mihon Extensions" }, cx + 30.0 * d, y1 + 31.0 * d, 16.0 * d, cw - 72.0 * d, Rgba::hex(WHITE), Weight::Bold);
                         r.text(gl, batch, "Switch to EXTENSIONS tab to add repos & install sources", cx + 30.0 * d, y1 + 54.0 * d, 12.0 * d, cw - 72.0 * d, Rgba::hex(HOLO), Weight::Regular);
 
                         let y2 = y1 + card_h + 12.0 * d;
                         batch.rect(Rect::new(cx + 14.0 * d, y2, cw - 28.0 * d, card_h), Rgba::hex(CARD), 4.0 * d);
                         batch.rect(Rect::new(cx + 14.0 * d, y2, 4.0 * d, card_h), Rgba::hex(GREEN), 0.0);
                         r.text(gl, batch, "Local CBZ / Folder Source", cx + 30.0 * d, y2 + 31.0 * d, 16.0 * d, cw - 72.0 * d, Rgba::hex(WHITE), Weight::Bold);
-                        r.text(gl, batch, "Tap to select a local manga folder on this device", cx + 30.0 * d, y2 + 54.0 * d, 12.0 * d, cw - 72.0 * d, Rgba::hex(SUB), Weight::Regular);
+                        r.text(gl, batch, &says(st, "Tap to select a local manga folder on this device"), cx + 30.0 * d, y2 + 54.0 * d, 12.0 * d, cw - 72.0 * d, Rgba::hex(SUB), Weight::Regular);
                     } else {
                         let sec_h = 30.0 * d;
                         let row_h = 64.0 * d;
@@ -1620,7 +1620,7 @@ fn draw_manga_grid(
         if st.browse_loading {
             draw_spinner(batch, &mut st.spinner_drawn, cx, fy + 28.0 * d, 11.0 * d);
         } else if st.browse_error.is_some() {
-            let lbl = "Couldn't load more  \u{00B7}  Tap to retry";
+            let lbl = &says(st, "Couldn't load more  \u{00B7}  Tap to retry");
             let lw = r.measure(lbl, 14.0 * d, st.width, Weight::Bold);
             r.text(gl, batch, lbl, cx - lw * 0.5, fy + 33.0 * d, 14.0 * d, st.width, Rgba::hex(HOLO), Weight::Bold);
         }
@@ -1820,7 +1820,7 @@ fn draw_source_browse(
     }
     if st.browse_loading && st.browse_items.is_empty() {
         draw_spinner(batch, &mut st.spinner_drawn, st.width * 0.5, grid_top + view_h * 0.4, 16.0 * d);
-        let msg = "Loading manga...";
+        let msg = if st.kind() == 1 { "Loading anime..." } else { "Loading manga..." };
         let mw = r.measure(msg, 14.0 * d, st.width, Weight::Regular);
         r.text(gl, batch, msg, (st.width - mw) * 0.5, grid_top + view_h * 0.4 + 44.0 * d, 14.0 * d, st.width, Rgba::hex(SUB), Weight::Regular);
     } else {
@@ -1892,7 +1892,7 @@ fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         }
         SourceFilter::Text { name, state } => {
             r.text(gl, batch, name, x, base, 14.5 * d, w * 0.45, Rgba::hex(WHITE), Weight::Regular);
-            let (v, col) = if state.is_empty() { ("Tap to type", DIM) } else { (state.as_str(), HOLO) };
+            let (v, col) = if state.is_empty() { (if st.desktop { "Click to type" } else { "Tap to type" }, DIM) } else { (state.as_str(), HOLO) };
             let vw = r.measure(v, 13.5 * d, w * 0.5, Weight::Regular);
             r.text(gl, batch, v, x + w - vw, base, 13.5 * d, w * 0.5, Rgba::hex(col), Weight::Regular);
         }
@@ -2112,7 +2112,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             BulkState::Waiting => ("Waiting".to_string(), String::new(), DIM),
             BulkState::Searching => ("Searching...".to_string(), String::new(), SUB),
             BulkState::Found { new, source } => (new.title.clone(), source.clone(), WHITE),
-            BulkState::NotFound => ("No match".to_string(), "Tap to search by hand".to_string(), 0xE57373),
+            BulkState::NotFound => ("No match".to_string(), says(st, "Tap to search by hand"), 0xE57373),
             BulkState::NoSources(lang) => (
                 format!("No {} source installed", manga_core::ui::language_name(lang)),
                 "Install one, or tap to search by hand".to_string(),
@@ -2554,7 +2554,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     if st.repos.is_empty() {
         let c = st.repo_card_rect(0);
         batch.rect(Rect::new(c.x, c.y, c.w, 56.0 * d), Rgba::hex(CARD), 4.0 * d);
-        r.text(gl, batch, "No repositories yet. Tap + REPO to add one.", c.x + 12.0 * d, c.y + 33.0 * d, 13.0 * d, c.w - 24.0 * d, Rgba::hex(SUB), Weight::Regular);
+        r.text(gl, batch, &says(st, "No repositories yet. Tap + REPO to add one."), c.x + 12.0 * d, c.y + 33.0 * d, 13.0 * d, c.w - 24.0 * d, Rgba::hex(SUB), Weight::Regular);
         st.max_scroll = 0.0;
         return;
     }
@@ -2612,7 +2612,7 @@ fn draw_extensions_body(
     if st.repos.is_empty() {
         y += 10.0 * d;
         batch.rect(Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, 42.0 * d), Rgba::hex(CARD), 4.0 * d);
-        r.text(gl, batch, "Tap + REPO to add a Mihon index.pb / index.min.json repo", cx + 26.0 * d, y + 26.0 * d, 12.0 * d, cw - 52.0 * d, Rgba::hex(SUB), Weight::Regular);
+        r.text(gl, batch, &says(st, "Tap + REPO to add a Mihon index.pb / index.min.json repo"), cx + 26.0 * d, y + 26.0 * d, 12.0 * d, cw - 52.0 * d, Rgba::hex(SUB), Weight::Regular);
         y += 48.0 * d;
     }
 
@@ -2838,7 +2838,7 @@ fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     if st.translate_runs.is_empty() {
         st.max_scroll = 0.0;
         let msg = "No translations yet";
-        let sub = "Tap TL on a chapter to translate it";
+        let sub = &says(st, "Tap TL on a chapter to translate it");
         let mw = r.measure(msg, 16.0 * d, st.width, Weight::Bold);
         let sw = r.measure(sub, 12.5 * d, st.width - 36.0 * d, Weight::Regular);
         r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, 16.0 * d, st.width, Rgba::hex(WHITE), Weight::Bold);
@@ -2935,7 +2935,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     if st.categories.is_empty() {
         st.max_scroll = 0.0;
         let msg = "No custom categories yet";
-        let sub = "Tap + ADD above to organize your Library";
+        let sub = &says(st, "Tap + ADD above to organize your Library");
         let mw = r.measure(msg, 16.0 * d, st.width, Weight::Bold);
         let sw = r.measure(sub, 12.5 * d, st.width - 36.0 * d, Weight::Regular);
         r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, 16.0 * d, st.width, Rgba::hex(WHITE), Weight::Bold);
@@ -3125,7 +3125,7 @@ fn draw_settings_sub(
             ("Restore backup", "Import .tachibk into Normal or Private Library".into(), RowKind::Action("IMPORT")),
             (
                 "Local manga folder",
-                if st.settings.local_dir.is_empty() { "Tap to choose CBZ / ZIP / folder path".into() } else { st.settings.local_dir.clone() },
+                if st.settings.local_dir.is_empty() { says(st, "Tap to choose CBZ / ZIP / folder path") } else { st.settings.local_dir.clone() },
                 RowKind::Action("PICK"),
             ),
             ("Clear cover cache", "Free disk & GPU thumbnail cache".into(), RowKind::Action("CLEAR")),
@@ -3680,7 +3680,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(c, Rgba::hex(CARD).with_alpha(0.92), 6.0 * d);
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(RED), Weight::Regular);
-        r.text(gl, batch, "Tap to try again", bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
+        r.text(gl, batch, &says(st, "Tap to try again"), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
     }
 
     if drawer {
@@ -3742,5 +3742,22 @@ mod video_tests {
         assert_eq!(fit_picture(1440, 1080, 1920.0, 1080.0), Rect::new(240.0, 0.0, 1440.0, 1080.0), "bars at the sides");
         assert_eq!(fit_picture(640, 360, 2560.0, 1440.0), Rect::new(0.0, 0.0, 2560.0, 1440.0), "small videos are enlarged");
         assert_eq!(fit_picture(0, 0, 800.0, 600.0), Rect::new(0.0, 0.0, 800.0, 600.0));
+    }
+}
+
+/// Phone wording for a mouse: "Tap" becomes "Click" on the desktop.
+fn says(st: &AppState, phone: &str) -> String {
+    if st.desktop { phone.replace("Tap ", "Click ").replace("tap ", "click ") } else { phone.to_string() }
+}
+
+#[cfg(test)]
+mod says_tests {
+    #[test]
+    fn the_desktop_says_click_where_the_phone_says_tap() {
+        let mut st = manga_core::ui::AppState::new(1.0);
+        assert_eq!(super::says(&st, "Tap to try again"), "Tap to try again");
+        st.desktop = true;
+        assert_eq!(super::says(&st, "Tap to try again"), "Click to try again");
+        assert_eq!(super::says(&st, "Reads x. Tap to add, tap twice to delete"), "Reads x. Click to add, click twice to delete");
     }
 }
