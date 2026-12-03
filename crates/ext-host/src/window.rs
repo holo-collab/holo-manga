@@ -86,10 +86,7 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                     let title = o.title.lock().unwrap().clone();
                     // A page that isn't the check (by title and by its first words) means it was passed.
                     // Plain responses such as JSON have no title, so the text counts too.
-                    let passed = title.as_ref().is_some_and(|t| {
-                        let t = t.to_lowercase();
-                        !t.trim().is_empty() && !CHECKING.iter().any(|c| t.contains(c))
-                    });
+                    let passed = title.as_deref().is_some_and(past_the_check);
                     let timed_out = o.started.elapsed() > LIMIT;
                     if passed || timed_out {
                         let ua = o.engine_ua.lock().unwrap().clone();
@@ -103,10 +100,10 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                         return false;
                     }
                     let (slot, ua_slot) = (o.title.clone(), o.engine_ua.clone());
-                    let js = "[document.title + ' ' + (document.body ? document.body.innerText.slice(0, 300) : ''), navigator.userAgent]";
+                    let js = "[document.contentType || '', document.title, document.body ? document.body.innerText.slice(0, 300) : '', navigator.userAgent]";
                     let _ = o.webview.evaluate_script_with_callback(js, move |t| {
-                        if let Ok((title, ua)) = serde_json::from_str::<(String, String)>(&t) {
-                            *slot.lock().unwrap() = Some(title);
+                        if let Ok((kind, title, text, ua)) = serde_json::from_str::<(String, String, String, String)>(&t) {
+                            *slot.lock().unwrap() = Some(seen(&kind, &title, &text));
                             *ua_slot.lock().unwrap() = ua;
                         }
                     });
@@ -181,4 +178,35 @@ pub fn page_handler(proxy: Proxy) -> crate::helper::CallHandler {
         }
         rx.recv_timeout(LIMIT + Duration::from_secs(20)).unwrap_or_else(|_| json!({"url": url, "err": "no answer from the browser window"}))
     })
+}
+
+/// What the page shows, in words: a picture or other file has no title in WebKitGTK, so
+/// its kind stands in for one (WebView2 titles pictures by their name and size).
+fn seen(kind: &str, title: &str, text: &str) -> String {
+    if !kind.is_empty() && !kind.starts_with("text/html") {
+        return kind.to_string();
+    }
+    format!("{title} {text}")
+}
+
+/// What the page shows (its kind when it isn't a web page, else its title and first
+/// words) says the site's check was passed: something is there, and it isn't the check.
+fn past_the_check(seen: &str) -> bool {
+    let t = seen.to_lowercase();
+    !t.trim().is_empty() && !CHECKING.iter().any(|c| t.contains(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_or_a_page_counts_as_past_the_check_but_the_check_does_not() {
+        assert!(past_the_check(&seen("image/jpeg", "", "")));
+        assert!(past_the_check(&seen("application/json", "", "{\"ok\":1}")));
+        assert!(past_the_check(&seen("text/html", "AnimePahe", "Latest releases")));
+        assert!(!past_the_check(&seen("text/html", "Just a moment...", "")));
+        assert!(!past_the_check(&seen("text/html", "DDoS-Guard", "Checking your browser")));
+        assert!(!past_the_check(&seen("text/html", "", "")));
+    }
 }
