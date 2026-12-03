@@ -320,8 +320,52 @@ fn window_size(screen: Option<(f64, f64)>) -> (f64, f64) {
     }
 }
 
+/// The window's size (in points) and whether it was maximised, kept in `window.txt` in
+/// the data folder when the app closes, for the next start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WindowPlace {
+    w: f64,
+    h: f64,
+    maximised: bool,
+}
+
+impl WindowPlace {
+    fn to_text(self) -> String {
+        format!("{} {} {}", self.w.round(), self.h.round(), self.maximised as u8)
+    }
+
+    fn read(text: &str) -> Option<WindowPlace> {
+        let mut it = text.split_whitespace();
+        let (w, h): (f64, f64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?);
+        let maximised = it.next()? == "1";
+        (w >= 320.0 && h >= 240.0).then_some(WindowPlace { w, h, maximised })
+    }
+
+    /// No bigger than the screen, when the screen's size is known.
+    fn fitted(self, screen: Option<(f64, f64)>) -> WindowPlace {
+        match screen {
+            Some((sw, sh)) => WindowPlace { w: self.w.min(sw), h: self.h.min(sh), ..self },
+            None => self,
+        }
+    }
+
+    fn file() -> PathBuf {
+        data_dir().join("window.txt")
+    }
+}
+
 #[cfg(test)]
 mod window_tests {
+    #[test]
+    fn the_window_comes_back_the_size_it_was_closed_at_and_maximised_if_it_was() {
+        let saved = super::WindowPlace { w: 1500.0, h: 900.0, maximised: true };
+        assert_eq!(super::WindowPlace::read(&saved.to_text()), Some(saved));
+        assert_eq!(super::WindowPlace::read("nonsense"), None);
+        assert_eq!(super::WindowPlace::read("10 10 0"), None, "too small to be a real window");
+        let fits = super::WindowPlace { w: 5000.0, h: 3000.0, maximised: false }.fitted(Some((1920.0, 1080.0)));
+        assert!(fits.w <= 1920.0 && fits.h <= 1080.0, "never bigger than the screen: {fits:?}");
+    }
+
     #[test]
     fn the_first_window_fits_the_screen() {
         assert_eq!(super::window_size(None), (1280.0, 820.0), "screen unknown (Wayland)");
@@ -335,13 +379,20 @@ mod window_tests {
 impl Gfx {
     fn new(el: &ActiveEventLoop) -> Result<Gfx, String> {
         let icon = winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok();
+        let saved = std::fs::read_to_string(WindowPlace::file()).ok().and_then(|t| WindowPlace::read(&t));
         let attrs = Window::default_attributes()
             .with_title("Holo Manga")
             .with_inner_size({
                 let screen = el.primary_monitor().map(|m| m.size().to_logical::<f64>(m.scale_factor())).map(|s| (s.width, s.height));
-                let (w, h) = window_size(screen);
+                let (w, h) = match saved {
+                    Some(p) => (p.fitted(screen).w, p.fitted(screen).h),
+                    None => window_size(screen),
+                };
                 LogicalSize::new(w, h)
             })
+            .with_maximized(saved.is_some_and(|p| p.maximised))
+            // Smaller than this, the screens have no room for their buttons.
+            .with_min_inner_size(LogicalSize::new(480.0, 360.0))
             .with_window_icon(icon);
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
         #[cfg(target_os = "linux")]
@@ -1382,6 +1433,16 @@ impl ApplicationHandler<Msg> for App {
     fn exiting(&mut self, _el: &ActiveEventLoop) {
         // The page being read and the spot in the episode are kept.
         self.state.on_closing(&self.db);
+        // So is the window's size, unless a video had it full screen.
+        if let Some(g) = self.gfx.as_ref()
+            && g.window.fullscreen().is_none()
+        {
+            let size = g.window.inner_size().to_logical::<f64>(g.window.scale_factor());
+            let place = WindowPlace { w: size.width, h: size.height, maximised: g.window.is_maximized() };
+            if place.w >= 320.0 && place.h >= 240.0 {
+                let _ = std::fs::write(WindowPlace::file(), place.to_text());
+            }
+        }
         // The sharpener lets go of the card first; pulling it away mid-page crashed.
         if !self.sharpen.stop(std::time::Duration::from_secs(5)) {
             eprintln!("Holo Manga: the sharpener was still busy when the app closed");
