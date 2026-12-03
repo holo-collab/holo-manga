@@ -207,6 +207,10 @@ impl CategoryStrip {
 pub enum ClearWhat {
     History,
     Downloads,
+    /// One chapter's download, by chapter id.
+    Download(i64),
+    /// A category, by id.
+    Category(i64),
 }
 
 #[derive(Clone, Debug)]
@@ -1443,7 +1447,8 @@ impl AppState {
 
     /// True on the second click in a row on the same wipe; the first only asks.
     fn second_click(&mut self, what: ClearWhat, question: String) -> bool {
-        if self.clear_armed == Some(what) {
+        // The question's message has to still be up, so an old tap never counts.
+        if self.clear_armed == Some(what) && self.active_toast().is_some() {
             self.clear_armed = None;
             return true;
         }
@@ -3602,7 +3607,11 @@ impl AppState {
     /// for a running download show its progress, and cancel it on a second tap within 4 s.
     pub fn on_download_button(&mut self, ch: &ChapterItem, db: &MangaDb, now_ms: u64) {
         if !ch.downloaded_path.is_empty() {
-            self.delete_chapter_download(ch, db);
+            let unit = if self.detail_unit_plural() == "episodes" { "episode" } else { "chapter" };
+            let q = format!("{} the tick again to delete this downloaded {unit}", self.click_word());
+            if self.second_click(ClearWhat::Download(ch.id), q) {
+                self.delete_chapter_download(ch, db);
+            }
             return;
         }
         let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) else {
@@ -5278,7 +5287,12 @@ impl AppState {
                 if rel_y >= 0.0 {
                     let idx = (rel_y / row_h) as usize;
                     if let Some(cat) = self.categories.get(idx).cloned() {
-                        if x > self.width - 56.0 * d {
+                        let q = format!(
+                            "{} the bin again to delete \"{}\". Its titles stay in your library",
+                            self.click_word(),
+                            cat.name
+                        );
+                        if x > self.width - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
                             let _ = db.delete_category(cat.id);
                             self.categories = db.list_categories().unwrap_or_default();
                             if self.active_category == Some(cat.id) {

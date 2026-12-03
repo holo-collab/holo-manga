@@ -1347,3 +1347,57 @@ fn long_messages_and_errors_stay_up_longer() {
     assert!(AppState::toast_secs("Download failed: HTTP 404") >= 6, "errors get time to be read");
     assert!(AppState::toast_secs(&"x".repeat(2000)) <= 10);
 }
+
+// --- Deleting a download or a category asks first ---
+
+#[test]
+fn the_green_tick_asks_before_deleting_a_download() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    let ch = db.list_chapters(m.id).unwrap().remove(0);
+    db.set_chapter_downloaded(ch.id, "/dl/c1").unwrap();
+    st.open_manga_detail(m.clone(), &db);
+    let ch = st.detail_chapters.iter().find(|c| c.id == ch.id).unwrap().clone();
+    st.cmds.clear();
+    st.on_download_button(&ch, &db, 1000);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })), "first tap only asks");
+    assert!(st.toast_msg.contains("again to delete"), "{}", st.toast_msg);
+    st.on_download_button(&ch, &db, 2000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
+}
+
+#[test]
+fn a_tap_on_another_chapter_does_not_confirm_the_first() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    let chs = db.list_chapters(m.id).unwrap();
+    for c in &chs {
+        db.set_chapter_downloaded(c.id, &format!("/dl/{}", c.id)).unwrap();
+    }
+    st.open_manga_detail(m, &db);
+    let (a, b) = (st.detail_chapters[0].clone(), st.detail_chapters[1].clone());
+    st.cmds.clear();
+    st.on_download_button(&a, &db, 1000);
+    st.on_download_button(&b, &db, 1100);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DeleteDownloadedChapter { .. })));
+}
+
+#[test]
+fn deleting_a_category_asks_first_and_says_the_titles_stay() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, _) = library_and_manga(&db);
+    db.add_category("Reading").unwrap();
+    st.categories = db.list_categories().unwrap();
+    st.screen = Screen::Categories;
+    st.scroll_y = 0.0;
+    let d = st.density;
+    let y = st.header_bottom() + 20.0 * d;
+    let x = st.width - 20.0 * d;
+    st.on_touch(0, x, y, 1000, &db);
+    st.on_touch(2, x, y, 1040, &db);
+    assert_eq!(db.list_categories().unwrap().len(), 1, "first tap only asks");
+    assert!(st.toast_msg.contains("stay in your library"), "{}", st.toast_msg);
+    st.on_touch(0, x, y, 2000, &db);
+    st.on_touch(2, x, y, 2040, &db);
+    assert!(db.list_categories().unwrap().is_empty());
+}
