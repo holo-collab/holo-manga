@@ -6,6 +6,18 @@ use crate::backup;
 use std::path::Path;
 
 impl AppState {
+    /// "Create private backup": unlock first, unless there is nothing in the private
+    /// library to save.
+    pub fn ask_to_create_private_backup(&mut self, db: &MangaDb) {
+        if db.count_private_library(0) + db.count_private_library(1) == 0 {
+            self.toast("Your private library is empty, so there's nothing to back up");
+        } else if self.private_unlocked {
+            self.cmds.push(AppCmd::PickBackupToCreate { is_private: true });
+        } else {
+            self.request_private_unlock(PendingPrivateAction::PickPrivateBackupCreate);
+        }
+    }
+
     /// The person picked a file to save a backup to, or one to restore. A backup made from
     /// the private library goes back behind the lock even when picked from the plain
     /// "Restore backup", so its titles never show in the open library.

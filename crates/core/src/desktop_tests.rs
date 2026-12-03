@@ -494,3 +494,18 @@ fn restoring_a_private_backup_from_the_plain_restore_row_goes_behind_the_lock() 
     let _ = (std::fs::remove_file(&normal), std::fs::remove_file(&private));
     assert_eq!(open, vec!["Open".to_string()]);
 }
+
+#[test]
+fn an_empty_private_library_says_there_is_nothing_to_back_up() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library(true, 1280.0);
+    st.private_vault_exists = true;
+    st.private_unlocked = true;
+    st.ask_to_create_private_backup(&db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToCreate { .. })), "no save window for an empty file");
+    assert!(st.toast_msg.contains("empty"), "{}", st.toast_msg);
+
+    db.upsert_manga(&MangaItem { source_id: 1, url: "/a".into(), title: "Hidden anime".into(), in_library: true, is_private: true, kind: 1, ..Default::default() }).unwrap();
+    st.ask_to_create_private_backup(&db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToCreate { is_private: true })), "a private anime is worth a backup");
+}

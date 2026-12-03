@@ -4840,7 +4840,7 @@ impl AppState {
                     let q_w = self.width / 4.0;
                     let col = ((x / q_w).floor() as usize).min(3);
                     match col {
-                        0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: true }),
+                        0 => self.ask_to_create_private_backup(db),
                         1 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true }),
                         2 => {
                             if self.private_has_bio {
@@ -5280,13 +5280,7 @@ impl AppState {
                     SettingsSection::Translation => self.on_translation_row(idx, db),
                     SettingsSection::DataStorage => match idx {
                         0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
-                        1 => {
-                            if self.private_unlocked {
-                                self.cmds.push(AppCmd::PickBackupToCreate { is_private: true });
-                            } else {
-                                self.request_private_unlock(PendingPrivateAction::PickPrivateBackupCreate);
-                            }
-                        }
+                        1 => self.ask_to_create_private_backup(db),
                         2 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false }),
                         3 => self.cmds.push(AppCmd::PickLocalFolder),
                         4 => {

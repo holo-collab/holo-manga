@@ -19,8 +19,38 @@ use wry::{WebView, WebViewBuilder};
 /// Page titles that mean a bot check is still showing.
 const CHECKING: [&str; 6] = ["just a moment", "checking your browser", "ddos-guard", "attention required", "please wait", "performing security verification"];
 
+/// Words on a page that means the site has refused this computer outright: there is no
+/// box to tick, so waiting on it only leaves a window in the way.
+const BLOCKED: [&str; 4] = ["you have been blocked", "error 1020", "error 1006", "access denied"];
+
 /// How long the person gets to pass a check.
 const LIMIT: Duration = Duration::from_secs(300);
+
+/// After the person closed a site's window, its next requests fail at once for this long instead of opening another window (a library of covers would otherwise
+/// reopen it after every close).
+const QUIET: Duration = Duration::from_secs(600);
+
+/// Sites whose window the person closed (and when), and sites that blocked us: those stay
+/// blocked until the app is restarted.
+#[derive(Default)]
+struct Refusals {
+    closed: std::collections::HashMap<String, Instant>,
+    blocked: std::collections::HashSet<String>,
+}
+
+impl Refusals {
+    fn remember(&mut self, host: &str, now: Instant) {
+        self.closed.insert(host.to_string(), now);
+    }
+
+    fn block(&mut self, host: &str) {
+        self.blocked.insert(host.to_string());
+    }
+
+    fn recently(&self, host: &str, now: Instant) -> bool {
+        self.blocked.contains(host) || self.closed.get(host).is_some_and(|&t| now.saturating_duration_since(t) <= QUIET)
+    }
+}
 
 pub enum Ask {
     /// Open [url]; answer on [reply] with `{"url", "cookies": [{"url", "set"}]}` (and "err" if it gave up).
@@ -51,12 +81,17 @@ pub type Proxy = EventLoopProxy<Ask>;
 /// Runs the windows until [Ask::Quit]. Must be called on the main thread.
 pub fn run(event_loop: EventLoop<Ask>) -> ! {
     let mut open: Vec<Open> = Vec::new();
+    let mut refused = Refusals::default();
     event_loop.run(move |event, target, flow| {
         *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(500));
         match event {
             // The extension's wished-for identity (user_agent) is not used; see make().
             Event::UserEvent(Ask::Open { url, headers, user_agent: _, reply }) => {
                 let host = host_of(&url);
+                if refused.recently(&host, Instant::now()) {
+                    let _ = reply.send(json!({"url": url, "cookies": [], "err": "this site was closed or blocked a moment ago"}));
+                    return;
+                }
                 if let Some(o) = open.iter_mut().find(|o| o.host == host) {
                     o.replies.push(reply);
                     return;
@@ -75,6 +110,7 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
                     if o._window.id() != window_id {
                         return true;
                     }
+                    refused.remember(&o.host, Instant::now());
                     for r in &o.replies {
                         let _ = r.send(json!({"url": o.url, "cookies": [], "err": "the window was closed"}));
                     }
@@ -84,6 +120,13 @@ pub fn run(event_loop: EventLoop<Ask>) -> ! {
             Event::NewEvents(StartCause::ResumeTimeReached { .. }) => {
                 open.retain(|o| {
                     let title = o.title.lock().unwrap().clone();
+                    if title.as_deref().is_some_and(blocked) {
+                        refused.block(&o.host);
+                        for r in &o.replies {
+                            let _ = r.send(json!({"url": o.url, "cookies": [], "err": "the site blocked this computer"}));
+                        }
+                        return false;
+                    }
                     // A page that isn't the check (by title and by its first words) means it was passed.
                     // Plain responses such as JSON have no title, so the text counts too.
                     let passed = title.as_deref().is_some_and(past_the_check);
@@ -189,6 +232,12 @@ fn seen(kind: &str, title: &str, text: &str) -> String {
     format!("{title} {text}")
 }
 
+/// The page is the site turning us away for good, not a check to pass.
+fn blocked(seen: &str) -> bool {
+    let t = seen.to_lowercase();
+    BLOCKED.iter().any(|b| t.contains(b))
+}
+
 /// What the page shows (its kind when it isn't a web page, else its title and first
 /// words) says the site's check was passed: something is there, and it isn't the check.
 fn past_the_check(seen: &str) -> bool {
@@ -199,6 +248,28 @@ fn past_the_check(seen: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_block_page_is_final_and_is_not_a_check_to_wait_on() {
+        let cf = seen("text/html", "Attention Required! | Cloudflare", "Sorry, you have been blocked\nYou are unable to access 2xstorage.com");
+        assert!(blocked(&cf));
+        assert!(blocked(&seen("text/html", "Access denied | example.com used Cloudflare to restrict access", "Error 1020")));
+        assert!(!blocked(&seen("text/html", "Just a moment...", "Verifying you are human")));
+        assert!(!blocked(&seen("image/jpeg", "", "")));
+    }
+
+    #[test]
+    fn a_site_whose_window_was_closed_or_blocked_is_left_alone_for_a_while() {
+        let t0 = Instant::now();
+        let mut r = Refusals::default();
+        assert!(!r.recently("2xstorage.com", t0));
+        r.remember("2xstorage.com", t0);
+        assert!(r.recently("2xstorage.com", t0 + Duration::from_secs(60)));
+        assert!(!r.recently("other.com", t0 + Duration::from_secs(60)));
+        assert!(!r.recently("2xstorage.com", t0 + QUIET + Duration::from_secs(1)), "asked again later");
+        r.block("blocked.com");
+        assert!(r.recently("blocked.com", t0 + QUIET * 10), "a site that blocked us stays left alone");
+    }
 
     #[test]
     fn a_picture_or_a_page_counts_as_past_the_check_but_the_check_does_not() {
