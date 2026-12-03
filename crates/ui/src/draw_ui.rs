@@ -1841,7 +1841,12 @@ fn draw_source_browse(
     let view_h = (st.height - st.bot_ins - grid_top).max(1.0);
 
     if let Some(err) = st.browse_error.clone().filter(|_| st.browse_items.is_empty()) {
-        r.text(gl, batch, &err, 16.0 * d, grid_top + 40.0 * d, 14.0 * d, st.width - 32.0 * d, Rgba::hex(RED), Weight::Regular);
+        draw_wrapped_text(gl, r, batch, &err, 16.0 * d, grid_top + 40.0 * d, 14.0 * d, 19.0 * d, st.width - 32.0 * d, 2, Rgba::hex(RED), Weight::Regular);
+        if let Some(b) = st.browse_retry_rect() {
+            batch.rect(b, Rgba::hex(HOLO).with_alpha(0.22), 4.0 * d);
+            let lw = r.measure("Retry", 14.0 * d, b.w, Weight::Bold);
+            r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + 26.0 * d, 14.0 * d, b.w, Rgba::hex(HOLO), Weight::Bold);
+        }
     }
     if st.browse_loading && st.browse_items.is_empty() {
         draw_spinner(batch, &mut st.spinner_drawn, st.width * 0.5, grid_top + view_h * 0.4, 16.0 * d);

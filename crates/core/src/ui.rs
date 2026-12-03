@@ -2770,6 +2770,16 @@ impl AppState {
     }
 
     /// The "Couldn't load more, tap to retry" line was tapped.
+    /// The Retry button under the message when a source's page failed and nothing loaded.
+    pub fn browse_retry_rect(&self) -> Option<Rect> {
+        if self.screen != Screen::SourceBrowse || self.browse_error.is_none() || !self.browse_items.is_empty() || self.browse_loading {
+            return None;
+        }
+        let d = self.density;
+        let top = self.header_bottom() + 42.0 * d;
+        Some(Rect::new(16.0 * d, top + 100.0 * d, 120.0 * d, 40.0 * d))
+    }
+
     pub fn retry_browse(&mut self) {
         self.browse_error = None;
         self.load_more_browse();
@@ -4900,8 +4910,12 @@ impl AppState {
                     let idx = (rel_y / row_h) as usize;
                     if let Some(h) = self.history.get(idx).cloned() {
                         if let Ok(Some(m)) = db.get_manga_by_id(h.manga_id) {
+                            // The cover opens the title's page; the rest of the row carries on reading.
+                            let on_cover = x < self.content_left() + 60.0 * d;
                             let chapters = db.list_chapters(m.id).unwrap_or_default();
-                            if let Some(ci) = chapters.iter().position(|c| c.id == h.chapter_id) {
+                            if on_cover {
+                                self.open_manga_detail(m, db);
+                            } else if let Some(ci) = chapters.iter().position(|c| c.id == h.chapter_id) {
                                 self.open_reader(m, chapters, ci);
                             } else {
                                 self.open_manga_detail(m, db);
@@ -5350,6 +5364,11 @@ impl AppState {
                     } else {
                         self.open_source_filters();
                     }
+                    return;
+                }
+                if self.browse_retry_rect().is_some_and(|b| b.contains(x, y)) {
+                    let (feed, query) = (self.browse_feed, self.browse_query.clone());
+                    self.set_browse_feed(feed, query);
                     return;
                 }
                 let grid_top = hb + bar_h;

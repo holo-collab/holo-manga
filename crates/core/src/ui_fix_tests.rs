@@ -1401,3 +1401,41 @@ fn deleting_a_category_asks_first_and_says_the_titles_stay() {
     st.on_touch(2, x, y, 2040, &db);
     assert!(db.list_categories().unwrap().is_empty());
 }
+
+#[test]
+fn history_cover_opens_the_title_page_and_the_row_resumes() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, m) = library_and_manga(&db);
+    let ch = db.list_chapters(m.id).unwrap().remove(0);
+    db.update_chapter_progress(ch.id, m.id, 2, 10, false, 5_000, true).unwrap();
+    st.history = db.list_history(120, 0).unwrap();
+    st.screen = Screen::Main(MainTab::History);
+    st.scroll_y = 0.0;
+    let d = st.density;
+    let (cx, y) = (st.content_left(), st.header_bottom() + 30.0 * d);
+    st.on_touch(0, cx + 30.0 * d, y, 1000, &db);
+    st.on_touch(2, cx + 30.0 * d, y, 1040, &db);
+    assert_eq!(st.screen, Screen::MangaDetail, "the cover opens the title's page");
+    st.screen = Screen::Main(MainTab::History);
+    st.settings.reader_hint_seen = true;
+    st.on_touch(0, cx + 200.0 * d, y, 2000, &db);
+    st.on_touch(2, cx + 200.0 * d, y, 2040, &db);
+    assert_eq!(st.screen, Screen::Reader, "the rest of the row carries on reading");
+}
+
+#[test]
+fn a_source_that_failed_to_load_offers_a_retry_button() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.open_source(SourceInfo { id: 7, name: "Src".into(), supports_latest: true, ..Default::default() });
+    st.on_source_feed_loaded(7, 1, vec![], false, Some("HTTP 503".into()), &db);
+    st.cmds.clear();
+    let b = st.browse_retry_rect().expect("a button when nothing loaded");
+    st.on_touch(0, b.x + 5.0, b.y + 5.0, 1000, &db);
+    st.on_touch(2, b.x + 5.0, b.y + 5.0, 1040, &db);
+    assert!(st.browse_error.is_none());
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { .. })), "asks the source again");
+    assert!(st.browse_retry_rect().is_none(), "gone while it loads");
+}
