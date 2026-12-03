@@ -318,6 +318,18 @@ impl MangaDb {
         Ok(())
     }
 
+    /// Titles in the open (not private) library on side `kind`.
+    pub fn count_library(&self, kind: i32) -> usize {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM manga WHERE in_library = 1 AND is_private = 0 AND kind = ?1",
+                params![kind],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as usize
+    }
+
     pub fn count_private_library(&self, kind: i32) -> usize {
         self.conn
             .query_row(

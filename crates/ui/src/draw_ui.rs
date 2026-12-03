@@ -1185,27 +1185,27 @@ fn draw_main_content(
             if st.library.is_empty() {
                 st.max_scroll = 0.0;
                 let msg = if st.kind() == 1 { "No anime in your Library" } else { "Your Library is empty" };
-                let sub = if st.kind() == 1 { "Browse anime extensions to add shows" } else { "Browse Mihon extensions or restore a .tachibk backup" };
+                let sub = if st.kind() == 1 { "Add anime sites in Browse to find shows" } else { "Add sites in Browse, or restore a Mihon or Tachiyomi backup" };
                 let mw = r.measure(msg, 18.0 * d, cw, Weight::Bold);
                 let sw = r.measure(sub, 13.0 * d, cw - 40.0 * d, Weight::Regular);
-                let cy = content_top + content_h * 0.40;
+                let [b1r, b2r] = st.empty_library_buttons();
+                let cy = b1r.y - 64.0 * d;
                 r.text(gl, batch, msg, cx + (cw - mw) * 0.5, cy, 18.0 * d, cw, Rgba::hex(WHITE), Weight::Bold);
                 r.text(gl, batch, sub, cx + (cw - sw) * 0.5, cy + 28.0 * d, 13.0 * d, cw - 40.0 * d, Rgba::hex(SUB), Weight::Regular);
 
-                let btn_y = cy + 64.0 * d;
-                let btn_w = (cw - 48.0 * d) * 0.5;
-                batch.rect(Rect::new(cx + 16.0 * d, btn_y, btn_w, 44.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 4.0 * d);
-                batch.rect(Rect::new(cx + 16.0 * d, btn_y + 42.0 * d, btn_w, 2.0 * d), Rgba::hex(HOLO), 0.0);
+                batch.rect(b1r, Rgba::hex(HOLO).with_alpha(0.18), 4.0 * d);
+                batch.rect(Rect::new(b1r.x, b1r.y + 42.0 * d, b1r.w, 2.0 * d), Rgba::hex(HOLO), 0.0);
                 let b1 = "Browse sources";
-                let b1w = r.measure(b1, 12.0 * d, btn_w, Weight::Bold);
-                r.text(gl, batch, b1, cx + 16.0 * d + (btn_w - b1w) * 0.5, btn_y + 27.0 * d, 12.0 * d, btn_w, Rgba::hex(HOLO), Weight::Bold);
+                let b1w = r.measure(b1, 12.5 * d, b1r.w, Weight::Bold);
+                r.text(gl, batch, b1, b1r.x + (b1r.w - b1w) * 0.5, b1r.y + 27.0 * d, 12.5 * d, b1r.w, Rgba::hex(HOLO), Weight::Bold);
 
-                let x2 = cx + 32.0 * d + btn_w;
-                batch.rect(Rect::new(x2, btn_y, btn_w, 44.0 * d), Rgba::hex(CARD), 4.0 * d);
-                batch.rect(Rect::new(x2, btn_y + 42.0 * d, btn_w, 2.0 * d), Rgba::hex(DIV), 0.0);
-                let b2 = "Restore backup";
-                let b2w = r.measure(b2, 12.0 * d, btn_w, Weight::Bold);
-                r.text(gl, batch, b2, x2 + (btn_w - b2w) * 0.5, btn_y + 27.0 * d, 12.0 * d, btn_w, Rgba::hex(WHITE), Weight::Bold);
+                // The other side when it has titles (so an empty side never looks like lost
+                // data), otherwise Restore backup.
+                let b2 = st.other_side_label().unwrap_or_else(|| "Restore backup".to_string());
+                batch.rect(b2r, Rgba::hex(CARD), 4.0 * d);
+                batch.rect(Rect::new(b2r.x, b2r.y + 42.0 * d, b2r.w, 2.0 * d), Rgba::hex(DIV), 0.0);
+                let b2w = r.measure(&b2, 12.5 * d, b2r.w - 8.0 * d, Weight::Bold);
+                r.text(gl, batch, &b2, b2r.x + ((b2r.w - b2w) * 0.5).max(4.0 * d), b2r.y + 27.0 * d, 12.5 * d, b2r.w - 8.0 * d, Rgba::hex(WHITE), Weight::Bold);
             } else if items.is_empty() {
                 st.max_scroll = 0.0;
                 draw_filtered_empty_state(gl, r, batch, cx, cw, content_top, content_h, d, st.library.len(), "Library");

@@ -1008,6 +1008,8 @@ pub struct AppState {
     pub source_langs_open: Option<i64>,
     /// Where each main tab was scrolled to, per side (manga / anime) and Browse tab.
     pub tab_scroll: Vec<((MainTab, i32, BrowseSubTab), f32)>,
+    /// Titles in the library on the other side (anime when showing manga, and back).
+    pub other_side_count: usize,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
     pub title_menu: Option<TitleMenu>,
     /// The Library's Continue reading row (wide windows only).
@@ -1193,6 +1195,7 @@ impl AppState {
             reader_sheet_open: false,
             source_langs_open: None,
             tab_scroll: Vec::new(),
+            other_side_count: 0,
             title_menu: None,
             continue_items: Vec::new(),
             history_undo: None,
@@ -3242,7 +3245,33 @@ impl AppState {
         let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();
         self.apply_dedup_counts(&mut lib, db);
         self.library = lib;
+        self.other_side_count = db.count_library(1 - self.kind());
         self.reload_continue_items(db);
+    }
+
+    /// On an empty side, the button that switches to the side with titles.
+    pub fn other_side_label(&self) -> Option<String> {
+        (self.other_side_count > 0).then(|| {
+            let side = if self.kind() == 1 { "Manga" } else { "Anime" };
+            format!("Switch to {side} · {}", titles_label(self.other_side_count))
+        })
+    }
+
+    /// The two buttons under an empty Library: Browse sources, then the other side (or
+    /// Restore backup when both sides are empty).
+    pub fn empty_library_buttons(&self) -> [Rect; 2] {
+        let d = self.density;
+        let top = self.library_grid_top();
+        let view_h = (self.bottom_bar_top() - top).max(1.0);
+        let (cx, cw) = (self.content_left(), self.content_width());
+        let y = top + view_h * 0.40 + 64.0 * d;
+        if cw / d < 480.0 {
+            // A narrow phone: one above the other, so the longer label fits.
+            let w = cw - 32.0 * d;
+            return [Rect::new(cx + 16.0 * d, y, w, 44.0 * d), Rect::new(cx + 16.0 * d, y + 56.0 * d, w, 44.0 * d)];
+        }
+        let w = (cw - 48.0 * d) * 0.5;
+        [Rect::new(cx + 16.0 * d, y, w, 44.0 * d), Rect::new(cx + 32.0 * d + w, y, w, 44.0 * d)]
     }
 
     fn reload_private_library(&mut self, db: &MangaDb) {
@@ -4942,12 +4971,14 @@ impl AppState {
 
                 let visible = self.visible_library();
                 if visible.is_empty() && self.library.is_empty() {
-                    let view_h = (self.bottom_bar_top() - content_top).max(1.0);
-                    let btn_y = content_top + view_h * 0.40 + 64.0 * d;
-                    if y >= btn_y && y <= btn_y + 44.0 * d {
-                        if x < cx + cw * 0.5 {
-                            self.browse_subtab = BrowseSubTab::Sources;
-                            self.switch_main_tab(MainTab::Browse, db);
+                    let [browse, second] = self.empty_library_buttons();
+                    if browse.contains(x, y) {
+                        self.browse_subtab = BrowseSubTab::Sources;
+                        self.switch_main_tab(MainTab::Browse, db);
+                    } else if second.contains(x, y) {
+                        if self.other_side_count > 0 {
+                            let other = if self.kind() == 1 { MediaKind::Manga } else { MediaKind::Anime };
+                            self.set_media_kind(other, db);
                         } else {
                             self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false });
                         }
@@ -6738,3 +6769,6 @@ mod migrate_list_tests;
 #[cfg(test)]
 #[path = "tab_memory_tests.rs"]
 mod tab_memory_tests;
+#[cfg(test)]
+#[path = "other_side_tests.rs"]
+mod other_side_tests;
