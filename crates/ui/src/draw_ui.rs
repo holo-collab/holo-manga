@@ -5972,7 +5972,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if osd && modern {
         let shown = drag_target.unwrap_or(pos);
         st.refresh_player_clock(shown);
-        crate::media_draw::draw_player_controls(gl, r, batch, st, &title, &ep, &quality, busy, playing, shown);
+        crate::media_draw::draw_player_controls(gl, r, batch, st, &title, &ep, &quality, busy, error.is_some(), playing, shown);
     } else if osd {
         let top = st.top_ins;
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
@@ -6099,7 +6099,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if let Some(err) = error {
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
-        batch.rect(c, Rgba::hex(0x181818).with_alpha(0.92), 0.0);
+        batch.rect(c, Rgba::hex(0x181818).with_alpha(0.92), if modern { 24.0 * d } else { 0.0 });
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
         r.text(gl, batch, &says(st, "Tap to try again"), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);

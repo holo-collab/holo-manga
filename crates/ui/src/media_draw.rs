@@ -190,7 +190,7 @@ fn chip_in_box(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, d: 
 /// The player's controls while they are shown: top bar, the three round buttons, bottom bar.
 /// `shown_ms` is the time on the slider (the finger's, while it is dragging).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, episode: &str, quality: &str, busy: bool, playing: bool, shown_ms: i64) {
+pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, episode: &str, quality: &str, busy: bool, failed: bool, playing: bool, shown_ms: i64) {
     let Some(p) = st.player.as_ref() else { return };
     let (d, pal, fill) = (st.density, &READER, bar_fill(st, false));
     let (ink, soft) = (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT));
@@ -224,7 +224,8 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
 
     // Middle: back some seconds, play or pause, forward. The seconds are written in the
     // two small buttons, under the glyph.
-    for dir in [-1, 1] {
+    // The "can't play" card takes the middle, so the buttons step aside for it.
+    for dir in [-1, 1].into_iter().filter(|_| !failed) {
         let b = st.player_skip_rect(dir);
         glass::draw_capsule(batch, pal, d, b, fill, 0);
         let (cx, cy) = mid(b);
@@ -235,7 +236,7 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
         let w = r.measure(secs, em, b.w, Weight::Medium);
         r.text(gl, batch, secs, cx - w * 0.5, cy + 17.0 * d, em, b.w, soft, Weight::Medium);
     }
-    if !busy {
+    if !busy && !failed {
         let b = st.player_play_rect();
         glass::draw_capsule(batch, pal, d, b, fill, 0);
         let (cx, cy) = mid(b);
