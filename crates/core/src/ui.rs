@@ -4460,8 +4460,7 @@ impl AppState {
             }
             if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 14.0 && !self.touch.active {
                 r.strip_scroll = (r.strip_scroll - r.strip_vel * dt).clamp(0.0, r.strip_max_scroll.max(0.0));
-                // Match Android OverScroller / Compose SplineBasedDecay glide (~2x farther & silkier than -3.2)
-                r.strip_vel *= (-1.55 * dt).exp();
+                r.strip_vel = glide_step(r.strip_vel, dt, self.density);
                 if r.strip_scroll <= 0.0 || r.strip_scroll >= r.strip_max_scroll {
                     r.strip_vel = 0.0;
                 }
@@ -4472,9 +4471,7 @@ impl AppState {
         }
         if self.fling_vel.abs() > 14.0 && !self.touch.active {
             self.scroll_y = (self.scroll_y - self.fling_vel * dt).clamp(0.0, self.max_scroll.max(0.0));
-            // Android OverScroller / Mihon Compose spline-like decay curve: longer effortless glide per flick!
-            let decay = if self.fling_vel.abs() > 2400.0 * self.density { 1.35 } else { 1.65 };
-            self.fling_vel *= (-decay * dt).exp();
+            self.fling_vel = glide_step(self.fling_vel, dt, self.density);
             if self.scroll_y <= 0.0 || self.scroll_y >= self.max_scroll {
                 self.fling_vel = 0.0;
             }
@@ -4752,6 +4749,12 @@ impl AppState {
                     return;
                 }
                 self.touch.active = false;
+                // A finger that rested before lifting has no speed left: an old reading must
+                // not start a glide.
+                if now_ms.saturating_sub(self.touch.last_ms) > 100 {
+                    self.touch.vel_x = 0.0;
+                    self.touch.vel_y = 0.0;
+                }
                 if std::mem::take(&mut self.touch.long_fired) {
                     // The hold already picked the row; letting go does nothing more.
                     self.last_frame = Instant::now();
@@ -6921,6 +6924,10 @@ mod migrate_list_tests;
 #[path = "tab_memory_tests.rs"]
 mod tab_memory_tests;
 #[cfg(test)]
+#[cfg(test)]
+#[path = "glide_tests.rs"]
+mod glide_tests;
+#[cfg(test)]
 #[path = "other_side_tests.rs"]
 mod other_side_tests;
 #[cfg(test)]
@@ -6940,3 +6947,14 @@ mod auto_update_tests;
 #[cfg(test)]
 #[path = "auto_backup_tests.rs"]
 mod auto_backup_tests;
+
+/// One frame of a list gliding after a flick: the speed falls by a share each moment, as on
+/// Android, plus a little steady friction, so it comes to a clean stop instead of crawling a
+/// pixel at a time for a second or two at the end.
+pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
+    let decay = if v.abs() > 2400.0 * density { 1.35 } else { 1.65 };
+    let slowed = v * (-decay * dt).exp();
+    let friction = 90.0 * density * dt;
+    if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
+}
+
