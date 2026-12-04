@@ -107,3 +107,42 @@ fn updates_taps_land_on_the_rects_that_are_drawn_at_1280_and_1920() {
         assert!(matches!(st.screen, Screen::MangaDetail), "the cover opens its title at {w}");
     }
 }
+
+/// The same computer window on History, with three chapters of one series read now, 2 hours
+/// ago and yesterday.
+fn desk_history(w: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = desk(w, 800.0, Screen::Main(MainTab::Updates));
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/h".into(), title: "Clover".into(), in_library: true, ..Default::default() }).unwrap();
+    let chs: Vec<ChapterItem> = (1..=3).rev().map(|n| ChapterItem { url: format!("/hc{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &chs, 100).unwrap();
+    let list = db.list_chapters(m.id).unwrap();
+    let id = |name: &str| list.iter().find(|c| c.name == name).unwrap().id;
+    db.update_chapter_progress(id("Chapter 3"), m.id, 4, 20, false, NOW - 60_000, true).unwrap();
+    db.update_chapter_progress(id("Chapter 2"), m.id, 19, 20, true, NOW - 2 * 3_600_000, true).unwrap();
+    db.update_chapter_progress(id("Chapter 1"), m.id, 19, 20, true, NOW - 86_400_000, true).unwrap();
+    st.history = db.list_history(120, 0).unwrap();
+    st.screen = Screen::Main(MainTab::History);
+    st.fit_frame();
+    (db, st)
+}
+
+#[test]
+fn history_on_a_computer_is_the_glass_page_and_its_taps_use_the_drawn_rects() {
+    for w in [1280.0f32, 1920.0] {
+        let (db, mut st) = desk_history(w);
+        assert!(st.glass_page(), "History on a Modern computer is a glass page");
+        let h = st.header_rects();
+        assert_eq!(h.n_boxes, 2, "search and the bin, in one capsule: no X per row, no Clear pill");
+        let first = st.history_layout().into_iter().find_map(|(_, _, r)| if let HistoryRow::Item(i) = r { Some(i) } else { None }).unwrap();
+        let p = st.history_row_parts(first).expect("glass row parts");
+        assert_eq!((p.end.w, p.row.h), (44.0, 82.0));
+        assert!(p.row.x >= 16.0 && p.row.x + p.row.w <= st.width + 0.01, "inside the column at {w}");
+        // The bin asks before it clears; the end box takes the row out with an Undo.
+        tap_page(&mut st, &db, h.boxes[1]);
+        assert!(st.history_dialog.is_some(), "the bin asks first at {w}");
+        st.history_dialog = None;
+        tap_page(&mut st, &db, p.end);
+        assert_eq!(st.history.len(), 2, "the end box removed that row at {w}");
+        assert_eq!(st.toast_action(), Some(ToastAction::UndoHistory));
+    }
+}

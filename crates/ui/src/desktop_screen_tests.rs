@@ -160,6 +160,10 @@ fn the_list_pages_in_a_computers_window() {
             pg::paint(&gl, &mut r, &st);
             desk(&mut st, w, h);
             save(&format!("page-updates-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let (_db, mut st) = pg::history_state(dark, Look::Modern);
+            pg::paint(&gl, &mut r, &st);
+            desk(&mut st, w, h);
+            save(&format!("page-history-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
         }
     }
 }
