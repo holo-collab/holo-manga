@@ -20,6 +20,10 @@ pub(crate) fn pill_r(pal: &Palette, h: f32) -> f32 {
 /// the button text size. The words are cut to the room inside the button.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, kind: ButtonKind, danger: bool) {
+    if pal.round {
+        crate::glass::draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
+        return;
+    }
     let (fill, text) = match kind {
         ButtonKind::Primary => (Rgba::hex(pal.accent), Rgba::hex(pal.on_accent)),
         ButtonKind::Tinted => (Rgba::hex(pal.accent).with_alpha(0.18), Rgba::hex(pal.accent)),
@@ -38,6 +42,11 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_section_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, text: &str, x: f32, baseline: f32, max_w: f32) {
     let em = pal.px(Role::SectionLabel, d);
+    if pal.round {
+        // Modern: 13 semi-bold grey in plain words (the boards' labels are not capitals).
+        r.text(gl, batch, text, x, baseline, em, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+        return;
+    }
     let up = text.to_uppercase();
     r.text_spaced(gl, batch, &up, x, baseline, em, 0.7 * d, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
 }
@@ -80,14 +89,21 @@ pub(crate) fn measure_desc(r: &mut Renderer, st: &manga_core::ui::AppState, pal:
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, x: f32, top: f32, w: f32, title: &str, desc: &str, lines: usize, split: usize) {
     let (te, de) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
-    r.text(gl, batch, title, x, top + 25.0 * d, te, w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let base = top + 44.0 * d;
+    // Modern: the glass grid's rows (the name 15, the grey lines 13 on an 18 line, the block
+    // centred in a row 60 high or as tall as its lines); Classic: where it always was.
+    let (title_base, desc_base, line_h) = if pal.round {
+        let (t, ds) = manga_core::ui::glass_parts::row_baselines_dp(manga_core::ui::glass_parts::row_min_dp(lines.max(1)), lines.max(1));
+        (top + t * d, top + ds * d, manga_core::ui::glass_parts::ROW_DESC_LINE_DP * d)
+    } else {
+        (top + 25.0 * d, top + 44.0 * d, de * 1.3)
+    };
+    r.text(gl, batch, title, x, title_base, te, w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let col = Rgba::hex(pal.sub);
     if lines <= 1 || split == 0 || split >= desc.len() {
-        r.text(gl, batch, desc, x, base, de, w, col, pal.weight(Role::RowDesc));
+        r.text(gl, batch, desc, x, desc_base, de, w, col, pal.weight(Role::RowDesc));
     } else {
-        r.text(gl, batch, desc[..split].trim_end(), x, base, de, w, col, pal.weight(Role::RowDesc));
-        r.text(gl, batch, &desc[split..], x, base + de * 1.3, de, w, col, pal.weight(Role::RowDesc));
+        r.text(gl, batch, desc[..split].trim_end(), x, desc_base, de, w, col, pal.weight(Role::RowDesc));
+        r.text(gl, batch, &desc[split..], x, desc_base + line_h, de, w, col, pal.weight(Role::RowDesc));
     }
 }
 
@@ -104,30 +120,25 @@ pub(crate) fn draw_book_mark(batch: &mut Batch, pal: &Palette, rect: Rect) {
     batch.rect(Rect::new(x + bw * 0.24, y + bh * 0.26, bw * 0.52, stroke), col, 0.0);
 }
 
-/// One choice out of a few: a single raised track with the chosen option as an accent pill
-/// inside it (Classic: an outlined box with the chosen half filled). `opts` are the
-/// options' rectangles, left to right (the same ones taps use); the track runs from the
-/// first to the last. The labels are centred in their options.
+/// One choice out of a few. Modern: a segmented control on a plain track with the chosen
+/// part a raised thumb (see [crate::glass]); Classic: an outlined box with the chosen half
+/// filled. `opts` are the options' rectangles, left to right (the same ones taps use); the
+/// track runs from the first to the last. The labels are centred in their options.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, opts: &[Rect], labels: &[&str], active: usize) {
     let (Some(first), Some(last)) = (opts.first(), opts.last()) else { return };
     let track = Rect::new(first.x, first.y, last.x + last.w - first.x, first.h);
     if pal.round {
-        batch.rect(track, Rgba::hex(pal.raised), track.h * 0.5);
-    } else {
-        batch.outline(track, Rgba::hex(pal.accent), 0.0, d);
+        let seg = manga_core::ui::glass_parts::segmented(track.x, track.y, track.w, opts.len(), d);
+        crate::glass::draw_segmented(gl, r, batch, pal, d, &seg, labels, active);
+        return;
     }
+    batch.outline(track, Rgba::hex(pal.accent), 0.0, d);
     let em = pal.px(Role::Chip, d);
     for (i, (o, label)) in opts.iter().zip(labels).enumerate() {
         let on = i == active;
         if on {
-            if pal.round {
-                let inset = 3.0 * d;
-                let p = Rect::new(o.x + inset, o.y + inset, o.w - 2.0 * inset, o.h - 2.0 * inset);
-                batch.rect(p, Rgba::hex(pal.accent), p.h * 0.5);
-            } else {
-                batch.rect(*o, Rgba::hex(pal.accent), 0.0);
-            }
+            batch.rect(*o, Rgba::hex(pal.accent), 0.0);
         }
         let tw = r.measure(label, em, o.w - 8.0 * d, pal.weight(Role::Chip));
         let col = if on { Rgba::hex(pal.on_accent) } else { Rgba::hex(pal.sub) };
@@ -199,7 +210,7 @@ mod measured_tests {
                 // One line only if the whole text really fits; else two, and the second
                 // line is what is left after the first, which fits or is the last line.
                 assert_eq!(info.lines == 1, full <= w, "{look:?} {}: {} px of {w}", info.title, full);
-                let want = 58.0 * d + (info.lines as f32 - 1.0) * 17.0 * d;
+                let want = if look == Look::Modern { manga_core::ui::glass_parts::row_min_dp(info.lines) * d } else { 58.0 * d + (info.lines as f32 - 1.0) * 17.0 * d };
                 assert_eq!(info.h, want, "{look:?} {}", info.title);
                 if info.lines == 2 {
                     let first = r.measure(info.desc[..info.split].trim_end(), em, w * 4.0, weight);
@@ -218,7 +229,8 @@ mod measured_tests {
                 let w = st.hub_desc_width_px();
                 let full = r.measure(sec.subtitle_for(false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
                 assert_eq!(hub.lines[i].0 == 1, full <= w, "{look:?} hub {}", sec.title());
-                assert_eq!(hub.tops[i + 1] - hub.tops[i], 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d);
+                let want = if look == Look::Modern { manga_core::ui::glass_parts::row_min_dp(hub.lines[i].0) * d } else { 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d };
+                assert_eq!(hub.tops[i + 1] - hub.tops[i], want);
             }
             // A tap in the last pixel row of the tallest More row still lands in it.
             let tall = rows.iter().max_by(|a, b| a.h.total_cmp(&b.h)).unwrap();

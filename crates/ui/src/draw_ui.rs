@@ -13,7 +13,9 @@ use manga_platform::page_pass::PagePass;
 use manga_platform::render::Renderer;
 
 use crate::palette::{palette, Palette, Role, CLASSIC};
+use crate::glass::{self, Fill};
 use crate::parts::{draw_button, draw_section_label};
+use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{button_rect, button_width, ButtonKind, HEADER_CONTROL_H_DP};
 
 /// The screen's background: the palette's page colour, or its desktop one in the desktop window.
@@ -28,51 +30,31 @@ fn glass_on(st: &AppState) -> bool {
     st.settings.frosted_glass && st.settings.look == Look::Modern && matches!(st.screen, Screen::Main(_))
 }
 
-/// The glass tint of the current palette.
-fn glass_tint(pal: &Palette) -> Rgba {
-    let [r, g, b, a] = pal.glass_tint;
-    Rgba([r, g, b, a])
+/// How a bar the page scrolls under (the tab bar, the desktop's sidebar) is filled: frosted
+/// where the backdrop is captured, else solid in the glass colour.
+fn bar_glass(st: &AppState) -> Fill {
+    if glass_on(st) { Fill::Frost } else { Fill::Solid }
 }
 
-/// The glass header: the title row and, in the library, the category row below it, with
-/// the page scrolling up under it. Not where something solid sits right under the title row
-/// (Browse's tab strip) or where the title row is a search box.
-fn glass_header(st: &AppState) -> bool {
-    glass_on(st) && !st.search_active && !matches!(st.screen, Screen::Main(MainTab::Browse)) && !solid_strip_under_header(st)
+/// How a control that sits on plain page (a header capsule, a sheet, a menu) is filled: the
+/// glass colour over the page, or solid in the glass colour when glass is off. (Nothing
+/// passes under a header any more: it is plain page and only its controls are glass.)
+fn control_glass(st: &AppState) -> Fill {
+    if st.settings.frosted_glass { Fill::Tint } else { Fill::Solid }
 }
 
-/// A solid strip sits right under the header: the library's filter banner or continue row,
-/// the updates page's red or progress strip. Rows must not pass under the glass above it
-/// (they would vanish behind the strip and come out below), so the header stays solid then.
-fn solid_strip_under_header(st: &AppState) -> bool {
-    match st.screen {
-        Screen::Main(MainTab::Library) => (st.has_library_banner() && !st.library.is_empty()) || st.shows_continue_row(),
-        Screen::Main(MainTab::Updates) => st.updates_banner_h() > 0.0,
-        _ => false,
-    }
+/// What a solid copy of the glass looks like over `under`, for drawing icon gaps in it.
+fn glass_over(pal: &Palette, under: u32) -> u32 {
+    let a = pal.glass_alpha;
+    let mix = |sh: u32| (((pal.glass >> sh) & 0xFF) as f32 * a + ((under >> sh) & 0xFF) as f32 * (1.0 - a)).round() as u32;
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
-/// Where the glass header ends: under the category row when there is one.
-fn glass_header_bottom(st: &AppState) -> f32 {
-    let hb = st.header_bottom();
-    if matches!(st.screen, Screen::Main(MainTab::Library)) && st.library_strip() { hb + st.cat_strip_h() } else { hb }
-}
-
-/// Where a list or grid stops drawing its rows at the top: normally where its area starts
-/// (`normal`); under a glass header, the top of the screen, so rows pass under the glass.
-fn content_cull_top(st: &AppState, normal: f32) -> f32 {
-    if glass_header(st) { 0.0 } else { normal }
-}
-
-/// The strips of the screen the glass bars cover: the header (unless it is solid), and the
-/// floating bottom bar on the phone or the inset sidebar on the desktop.
-fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
-    let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
+/// The strips of the screen the frosted bars cover: the floating bottom bar on the phone or
+/// the inset sidebar on the desktop. (The header is plain page; only its controls are glass.)
+fn glass_regions(st: &AppState) -> ([Rect; 1], usize) {
+    let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 1];
     let mut n = 0;
-    if glass_header(st) {
-        out[n] = Rect::new(st.content_left(), 0.0, st.content_width(), glass_header_bottom(st));
-        n += 1;
-    }
     if st.floating_bar() {
         out[n] = st.nav_bar_rect();
         n += 1;
@@ -143,13 +125,10 @@ pub fn draw_app(
             if glass_on(st) {
                 // What is drawn so far is what the glass bars blur; they come next. A page
                 // laid out beside the sidebar is moved to where it will be seen for this.
-                let (mut regions, n) = glass_regions(st);
+                let (regions, n) = glass_regions(st);
                 r.frost_radius = 22.0 * st.density;
                 if shift > 0.0 {
                     batch.shift_x(0, shift);
-                    if glass_header(st) {
-                        regions[0].x += shift; // the header strip is the page's; the sidebar's is the window's
-                    }
                 }
                 r.capture_backdrop(gl, batch, screen, &regions[..n]);
                 if shift > 0.0 {
@@ -157,9 +136,6 @@ pub fn draw_app(
                 }
             }
             draw_main_header(gl, r, batch, st, tab);
-            if tab == MainTab::Library && glass_header(st) && st.library_strip() {
-                draw_category_strip(gl, r, batch, st);
-            }
             if tab == MainTab::Library {
                 if let Some(sync) = st.lib_sync.as_ref() {
                     // Library update progress along the bottom edge of the header.
@@ -203,16 +179,13 @@ pub fn draw_app(
                 draw_sub_header(gl, r, batch, st, &title, &[""]);
                 let d = st.density;
                 if pal.round {
-                    batch.circle(st.width - 28.0 * d, st.top_ins + 27.0 * d, 20.0 * d, Rgba::hex(pal.raised));
+                    // The refresh button is the one control in the header: a round glass button.
+                    let b = st.header_rects().boxes[0];
+                    let glass_bg = glass_over(pal, bg(st));
+                    draw_sync_icon(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d, glass::glass_ink(pal, false), Rgba::hex(glass_bg));
+                } else {
+                    draw_sync_icon(batch, st.width - 28.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
                 }
-                draw_sync_icon(
-                    batch,
-                    st.width - 28.0 * d,
-                    st.top_ins + 27.0 * d,
-                    d,
-                    Rgba::hex(pal.accent),
-                    Rgba::hex(if pal.round { pal.raised } else { pal.bar }),
-                );
             }
         }
         Screen::BulkMigrate => {
@@ -335,7 +308,7 @@ fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
     let hb = st.header_bottom();
     for x in [side, ww - inset] {
         batch.rect(Rect::new(x, 0.0, inset, st.height), Rgba::hex(bg(st)), 0.0);
-        if st.settings.look == Look::Classic && !glass_header(st) {
+        if st.settings.look == Look::Classic {
             batch.rect(Rect::new(x, 0.0, inset, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
             if st.framed_main() {
                 batch.rect(Rect::new(x, hb - d, inset, d), Rgba::hex(pal.div), 0.0);
@@ -775,17 +748,14 @@ fn draw_row_divider_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32,
     batch.rect(Rect::new(x + (inset_dp + div_x) * d, y - d, w - (2.0 * inset_dp + div_x + 16.0) * d, d), Rgba::hex(pal.row_div), 0.0);
 }
 
+/// A switch. `x`, `y` are the top left of the 44 by 22 box Classic draws in. Modern draws
+/// its 51 by 31 switch on the same centre line with its right edge 4 dp inside that box's
+/// (the callers' boxes end 18 dp from the card's content edge, the board has 16 from the
+/// card, so this lands 16 from the card).
 fn draw_holo_switch(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, on: bool) {
     if pal.round {
-        // Modern: 46 x 28 dp with a 22 dp knob, round all over, on the same centre as
-        // the 44 x 22 box it replaces.
-        let (w, h, k) = (46.0 * d, 28.0 * d, 22.0 * d);
-        let (x, y) = (x - 1.0 * d, y - 3.0 * d);
-        let track = Rect::new(x, y, w, h);
-        // Filled track (accent when on, grey when off) and a white knob, in both themes.
-        batch.rect(track, Rgba::hex(if on { pal.accent } else { pal.switch_off }), h * 0.5);
-        let kx = if on { x + w - 3.0 * d - k * 0.5 } else { x + 3.0 * d + k * 0.5 };
-        batch.circle(kx, y + h * 0.5, k * 0.5, Rgba::hex(0xFFFFFF));
+        let (w, h) = (gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
+        glass::draw_switch(batch, pal, d, Rect::new(x + 40.0 * d - w, y + 11.0 * d - h * 0.5, w, h), on);
         return;
     }
     let w = 44.0 * d;
@@ -803,16 +773,9 @@ fn draw_holo_switch(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, on
 fn draw_holo_checkbox(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, checked: bool) {
     let s = 20.0 * d;
     if pal.round {
-        // Modern: a circle, an empty ring when off, filled with a tick when on.
-        let (cx, cy) = (x + s * 0.5, y + s * 0.5);
-        if checked {
-            batch.circle(cx, cy, s * 0.5, Rgba::hex(pal.accent));
-            let col = Rgba::hex(pal.on_accent);
-            batch.stroke(x + 5.0 * d, y + 10.5 * d, x + 8.6 * d, y + 14.0 * d, 2.0 * d, col);
-            batch.stroke(x + 8.6 * d, y + 14.0 * d, x + 15.0 * d, y + 6.5 * d, 2.0 * d, col);
-        } else {
-            batch.outline(Rect::new(x, y, s, s), Rgba::hex(pal.sub), s * 0.5, 1.8 * d);
-        }
+        // Modern: the 24 dp tick, on the same centre. Selected is the main fill with a
+        // white check, empty is a ring.
+        glass::draw_tick(batch, pal, d, x + s * 0.5, y + s * 0.5, checked);
         return;
     }
     batch.outline(Rect::new(x, y, s, s), Rgba::hex(if checked { pal.accent } else { pal.sub }), 0.0, 1.8 * d);
@@ -829,13 +792,23 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let cx = st.content_left();
     let cw = st.content_width();
     batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-    let cy = st.top_ins + 27.0 * d;
+    let cy = gp::header_cy(st.top_ins, d);
     if pal.round {
-        batch.circle(cx + 24.0 * d, cy, 20.0 * d, Rgba::hex(pal.raised));
-        batch.circle(st.width - 26.0 * d, cy, 20.0 * d, Rgba::hex(pal.raised));
-    } else {
-        batch.rect(Rect::new(cx, hb - 2.0 * d, cw, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+        // Back and Clear are round glass buttons at the margins; the field's underline runs
+        // between them where the system's text box sits.
+        let (fill, under) = (control_glass(st), bg(st));
+        let back = gp::round_button(cx + gp::SIDE_DP * d, cy, d);
+        let clear = gp::capsule(cx + cw - gp::SIDE_DP * d, cy, 1, d).rect;
+        for b in [back, clear] {
+            glass::draw_capsule(batch, pal, d, b, fill, under);
+        }
+        glass::draw_back_chevron(batch, back.x + back.w * 0.5, cy, d, glass::glass_ink(pal, false));
+        glass::draw_cross(batch, clear.x + clear.w * 0.5, cy, d, glass::glass_ink(pal, false));
+        let (x0, x1) = (back.x + back.w + 12.0 * d, clear.x - 12.0 * d);
+        batch.rect(Rect::new(x0, cy + 14.0 * d, (x1 - x0).max(20.0), 1.5 * d), Rgba::hex(pal.accent).with_alpha(0.6), 0.0);
+        return;
     }
+    batch.rect(Rect::new(cx, hb - 2.0 * d, cw, 2.0 * d), Rgba::hex(pal.accent), 0.0);
     draw_back_arrow(batch, cx + 24.0 * d, cy, d, Rgba::hex(pal.accent));
     // Subtle Holo text-field underline where native Android EditText sits cleanly
     batch.rect(Rect::new(cx + 48.0 * d, hb - 8.0 * d, (cw - 96.0 * d).max(20.0), 1.5 * d), Rgba::hex(pal.accent).with_alpha(0.6), 0.0);
@@ -848,56 +821,26 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         draw_inline_search_header(gl, r, batch, st);
         return;
     }
+    if pal.round {
+        draw_main_header_modern(gl, r, batch, st, tab);
+        return;
+    }
     let d = st.density;
     let hb = st.header_bottom();
     let cx = st.content_left();
     let cw = st.content_width();
-    if glass_header(st) {
-        batch.frost(Rect::new(cx, 0.0, cw, glass_header_bottom(st)), 0.0, glass_tint(pal));
-    } else {
-        batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-    }
-    let modern = st.settings.look != Look::Classic;
-    if !modern {
-        batch.rect(Rect::new(cx, hb - d, cw, d), Rgba::hex(pal.div), 0.0);
-    }
-    let title = match tab {
-        MainTab::Library => "Library",
-        MainTab::Updates => "Updates",
-        MainTab::History => "History",
-        MainTab::Browse => "Browse",
-        MainTab::More => "More",
-    };
+    batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
+    batch.rect(Rect::new(cx, hb - d, cw, d), Rgba::hex(pal.div), 0.0);
+    let title = main_tab_title(tab);
     let ty = st.top_ins + 34.0 * d;
     let title_max = if st.shows_media_switch() { st.main_title_slot() - 20.0 * d } else { (cw - 180.0 * d).max(60.0) };
-    if modern || !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
-        if modern {
-            // One measure at the big size decides which size fits beside the controls.
-            let (em, room) = if st.shows_media_switch() {
-                let key = crate::palette::title_width_key("main", title, cw, d, pal.round, pal.ty.size(Role::PageTitle));
-                if st.header_title_width.0 != key {
-                    st.header_title_width = (key, r.measure(title, pal.px(Role::PageTitle, d), cw, pal.weight(Role::PageTitle)));
-                }
-                (st.header_title_dp(st.header_title_width.1), (st.main_title_slot() - 20.0 * d).max(20.0 * d))
-            } else {
-                (pal.ty.size(Role::PageTitle), (cw - 32.0 * d).max(60.0))
-            };
-            r.text(gl, batch, title, cx + 16.0 * d, st.top_ins + (27.0 + em * 0.36) * d, em * d, room, Rgba::hex(pal.text), pal.weight(Role::PageTitle));
-        } else {
-            r.text(gl, batch, title, cx + 16.0 * d, ty, pal.px(Role::PageTitle, d), title_max, Rgba::hex(pal.text), pal.weight(Role::PageTitle));
-        }
+    if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
+        r.text(gl, batch, title, cx + 16.0 * d, ty, pal.px(Role::PageTitle, d), title_max, Rgba::hex(pal.text), pal.weight(Role::PageTitle));
     }
     if st.shows_media_switch() {
         draw_media_switch(gl, r, batch, st);
     }
     let icy = st.top_ins + 27.0 * d;
-    // Modern: each icon button sits on a round 40 dp raised disc.
-    let disc = |batch: &mut Batch, x: f32| {
-        if modern {
-            batch.circle(x, icy, 20.0 * d, Rgba::hex(pal.raised));
-        }
-    };
-
     match tab {
         MainTab::Library => {
             let cnt_val = st.visible_library_count();
@@ -905,23 +848,19 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             let sw = st.media_switch_rect();
             let cnt = manga_core::ui::titles_label(cnt_val);
             let cw_pill = (r.measure(&cnt, pal.px(Role::Badge, d), 100.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
-            if !modern && !st.desktop && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
+            if !st.desktop && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
                 let px = sw.x + sw.w + 8.0 * d;
                 batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
                 r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, pal.px(Role::Badge, d), cw_pill, Rgba::hex(pal.accent), pal.weight(Role::Badge));
             }
             let search_col = if st.library_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
-            disc(batch, st.width - 132.0 * d);
             draw_search_icon(batch, st.width - 132.0 * d, icy, d, search_col);
             let filt_col = if st.library_filter.any_active() { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-            disc(batch, st.width - 80.0 * d);
             draw_filter_icon(batch, st.width - 80.0 * d, icy, d, filt_col);
-            disc(batch, st.width - 28.0 * d);
-            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(if modern { pal.raised } else { pal.bar }));
+            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
         }
         MainTab::Updates => {
-            disc(batch, st.width - 28.0 * d);
-            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(if modern { pal.raised } else { pal.bar }));
+            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
         }
         MainTab::History => {
             header_button(gl, r, batch, st, pal, "Clear", 64.0, ButtonKind::Quiet, true);
@@ -930,12 +869,87 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             BrowseSubTab::Sources | BrowseSubTab::Extensions => {
                 let (q, _) = if st.browse_subtab == BrowseSubTab::Sources { (&st.source_query, 0) } else { (&st.ext_query, 0) };
                 let scol = if q.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
-                disc(batch, st.width - 112.0 * d);
                 draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
                 header_button(gl, r, batch, st, pal, "Languages", 72.0, ButtonKind::Tinted, false);
             }
             BrowseSubTab::Migrate => {}
         },
+        MainTab::More => {}
+    }
+}
+
+fn main_tab_title(tab: MainTab) -> &'static str {
+    match tab {
+        MainTab::Library => "Library",
+        MainTab::Updates => "Updates",
+        MainTab::History => "History",
+        MainTab::Browse => "Browse",
+        MainTab::More => "More",
+    }
+}
+
+/// Modern's tab header: plain page, the title at 16, the Manga | Anime track beside the
+/// controls, and the controls as glass (a capsule of icons, a round button, or words).
+fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, tab: MainTab) {
+    let pal = palette(st);
+    let d = st.density;
+    let (cx, cw, hb) = (st.content_left(), st.content_width(), st.header_bottom());
+    let (fill, under) = (control_glass(st), bg(st));
+    batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
+    // The words of a text capsule are measured first: the capsule is as wide as they are.
+    if !st.header_words().is_empty() {
+        let w = glass::text_capsule_words(r, pal, d, st.header_words());
+        st.set_header_words_w(w);
+    }
+    let h = st.header_rects();
+    let title = main_tab_title(tab);
+    // One measure at the big size decides which size fits beside the switch.
+    let (em, room) = if st.shows_media_switch() {
+        let key = crate::palette::title_width_key("main", title, cw, d, pal.round, pal.ty.size(Role::PageTitle));
+        if st.header_title_width.0 != key {
+            st.header_title_width = (key, r.measure(title, pal.px(Role::PageTitle, d), cw, pal.weight(Role::PageTitle)));
+        }
+        (st.header_title_dp(st.header_title_width.1), (st.main_title_slot() - 28.0 * d).max(20.0 * d))
+    } else {
+        (pal.ty.size(Role::PageTitle), h.title_room)
+    };
+    let hh = gp::HeaderRects { title_room: room, ..h };
+    glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
+    if st.shows_media_switch() {
+        draw_media_switch(gl, r, batch, st);
+    }
+    let ink = |on: bool| glass::glass_ink(pal, on);
+    let glass_bg = glass_over(pal, under);
+    let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
+    match tab {
+        MainTab::Library => {
+            if let Some(t) = h.trailing {
+                glass::draw_capsule(batch, pal, d, t, fill, under);
+            }
+            let (x, y) = mid(h.boxes[0]);
+            draw_search_icon(batch, x, y, d, ink(!st.library_query.is_empty()));
+            let (x, y) = mid(h.boxes[1]);
+            draw_filter_icon(batch, x, y, d, ink(st.library_filter.any_active()));
+            let (x, y) = mid(h.boxes[2]);
+            draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+        }
+        MainTab::Updates => {
+            glass::draw_capsule(batch, pal, d, h.boxes[0], fill, under);
+            let (x, y) = mid(h.boxes[0]);
+            draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+        }
+        MainTab::History => {
+            glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Clear", fill, under, Rgba::hex(pal.red));
+        }
+        MainTab::Browse => {
+            if st.browse_subtab != BrowseSubTab::Migrate {
+                let q = if st.browse_subtab == BrowseSubTab::Sources { &st.source_query } else { &st.ext_query };
+                glass::draw_capsule(batch, pal, d, h.boxes[0], fill, under);
+                let (x, y) = mid(h.boxes[0]);
+                draw_search_icon(batch, x, y, d, ink(!q.is_empty()));
+                glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[1], "Languages", fill, under, ink(false));
+            }
+        }
         MainTab::More => {}
     }
 }
@@ -952,28 +966,23 @@ fn header_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
     draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
 }
 
-/// The MANGA | ANIME pill: the side showing is filled Holo blue.
+/// The Manga | Anime switch. Modern: a segmented control on a plain track with a raised
+/// thumb; Classic: the outlined box with the chosen half filled Holo blue.
 fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
     let p = st.media_switch_rect();
-    let classic = st.settings.look == Look::Classic;
-    let half = p.w * 0.5;
     let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
-    if !classic {
-        // Modern: a raised pill, the side showing an accent pill inside it.
-        batch.rect(p, Rgba::hex(pal.raised), p.h * 0.5);
-        let inset = 3.0 * d;
-        let on = Rect::new(if anime { p.x + half } else { p.x + inset }, p.y + inset, half - inset, p.h - 2.0 * inset);
-        batch.rect(on, Rgba::hex(pal.accent), on.h * 0.5);
-    } else {
-        let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
-        batch.rect(on, Rgba::hex(pal.accent), 0.0);
+    if pal.round {
+        let seg = gp::segmented(p.x, p.y, p.w, 2, d);
+        glass::draw_segmented(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], anime as usize);
+        return;
     }
-    if classic {
-        batch.outline(p, Rgba::hex(pal.accent), 0.0, 1.0 * d);
-    }
-    for (i, lbl) in (if classic { ["MANGA", "ANIME"] } else { ["Manga", "Anime"] }).into_iter().enumerate() {
+    let half = p.w * 0.5;
+    let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
+    batch.rect(on, Rgba::hex(pal.accent), 0.0);
+    batch.outline(p, Rgba::hex(pal.accent), 0.0, 1.0 * d);
+    for (i, lbl) in ["MANGA", "ANIME"].into_iter().enumerate() {
         let active = (i == 1) == anime;
         let col = if active { Rgba::hex(pal.on_accent) } else { Rgba::hex(pal.sub) };
         let lw = r.measure(lbl, pal.px(Role::TabLabel, d), half, pal.weight(Role::TabLabel));
@@ -1036,8 +1045,8 @@ fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     r.text_spaced(gl, batch, "CONTINUE READING", tx, card.y + 22.0 * d, pal.px(Role::SectionLabel, d), 0.6 * d, tw, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
     r.text(gl, batch, &item.line, tx, card.y + 40.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let (px, py) = (card.x + card.w - 8.0 * d - play_d * 0.5, card.y + card.h * 0.5);
-    batch.circle(px, py, play_d * 0.5, Rgba::hex(pal.accent));
-    draw_play_triangle(batch, px, py, d * 0.8, Rgba::hex(pal.on_accent));
+    batch.circle(px, py, play_d * 0.5, Rgba::hex(pal.main));
+    draw_play_triangle(batch, px, py, d * 0.8, Rgba::hex(pal.on_main));
 }
 
 /// A right-pointing triangle centred on (cx, cy), drawn as thin vertical slices.
@@ -1090,7 +1099,7 @@ fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
     for (b, kind) in st.chapter_card_buttons() {
         let (lbl, fill, fg) = match kind {
-            CardButton::ReadNext => ("Read next chapter", Rgba::hex(pal.accent), Rgba::hex(pal.on_accent)),
+            CardButton::ReadNext => ("Read next chapter", Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
             CardButton::AddToLibrary => ("Add this series to my library", Rgba::hex(pal.accent).with_alpha(0.16), Rgba::hex(pal.accent)),
         };
         batch.rect(b, fill, 0.0);
@@ -1145,21 +1154,30 @@ fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     let d = st.density;
     let hb = st.header_bottom();
     batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-    if !pal.round {
-        batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-    }
-    let (close, all) = st.selection_header_rects();
+    let title = format!("{} selected", st.selected_count());
     if pal.round {
-        batch.circle(close.x + close.w * 0.5, close.y + close.h * 0.5, 20.0 * d, Rgba::hex(pal.raised));
+        // The same skeleton as every opened page: Close in the round button, the title, and
+        // "Select all" in a text capsule.
+        let (fill, under) = (control_glass(st), bg(st));
+        let w = glass::text_capsule_words(r, pal, d, "Select all");
+        st.set_header_words_w(w);
+        let h = st.header_rects();
+        let close = h.lead.unwrap_or_default();
+        glass::draw_capsule(batch, pal, d, close, fill, under);
+        glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, glass::glass_ink(pal, false));
+        glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, glass::glass_ink(pal, false));
+        glass::draw_header_title(gl, r, batch, pal, d, &h, &title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+        return;
     }
+    batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+    let (close, all) = st.selection_header_rects();
     draw_close_icon(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, Rgba::hex(pal.accent));
     let ty = st.top_ins + 34.0 * d;
-    let title = format!("{} selected", st.selected_count());
     r.text(gl, batch, &title, 52.0 * d, ty, pal.px(Role::SubTitle, d), (all.x - 60.0 * d).max(60.0), Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     let lbl = "Select all";
     let w = r.measure(lbl, pal.px(Role::Button, d), all.w, pal.weight(Role::Button));
-    let right = all.x + all.w - (if pal.round { 7.0 } else { 4.0 }) * d;
-    batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), pill(pal, 36.0 * d));
+    let right = all.x + all.w - 4.0 * d;
+    batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 0.0);
     r.text(gl, batch, lbl, right - w, ty, pal.px(Role::Button, d), all.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
 }
 
@@ -1206,6 +1224,31 @@ fn sub_title_px(r: &mut Renderer, st: &mut AppState, pal: &Palette, title: &str,
     crate::palette::sub_title_dp(pal.ty.size(Role::SubTitle), st.header_title_width.1, room) * d
 }
 
+/// Modern, every opened page: the glass Back button, the title (17, left aligned, taking
+/// all the room the controls leave) and the glass pieces at the right, drawn empty. Returns
+/// where they are so the caller puts its icon or words in the boxes. `words` are the text
+/// capsule's words, if the page has one.
+fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, title: &str, words: &str) -> gp::HeaderRects {
+    let pal = palette(st);
+    let d = st.density;
+    let (fill, under) = (control_glass(st), bg(st));
+    batch.rect(Rect::new(0.0, 0.0, st.width, st.header_bottom()), Rgba::hex(under), 0.0);
+    if !words.is_empty() {
+        let w = glass::text_capsule_words(r, pal, d, words);
+        st.set_header_words_w(w);
+    }
+    let h = st.header_rects();
+    let back = h.lead.unwrap_or_default();
+    glass::draw_capsule(batch, pal, d, back, fill, under);
+    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false));
+    if let (Some(t), Some((_, gp::Trailing::Icons(_)))) = (h.trailing, st.header_spec()) {
+        glass::draw_capsule(batch, pal, d, t, fill, under);
+    }
+    let em = sub_title_px(r, st, pal, title, h.title_room);
+    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text));
+    h
+}
+
 fn draw_sub_header(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -1216,13 +1259,18 @@ fn draw_sub_header(
 ) {
     let pal = palette(st);
     let d = st.density;
+    if pal.round {
+        let words = st.header_words();
+        let h = draw_opened_chrome(gl, r, batch, st, title, words);
+        let (fill, under) = (control_glass(st), bg(st));
+        if !words.is_empty() {
+            glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], words, fill, under, glass::glass_ink(pal, false));
+        }
+        return;
+    }
     let hb = st.header_bottom();
     batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-    if pal.round {
-        batch.circle(24.0 * d, st.top_ins + 27.0 * d, 20.0 * d, Rgba::hex(pal.raised));
-    } else {
-        batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-    }
+    batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
 
     let ty = st.top_ins + 34.0 * d;
     draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
@@ -1234,8 +1282,7 @@ fn draw_sub_header(
     // Each action's words end at the right of its 68-point slot; the rightmost may reach
     // further left (its click area is wider).
     for (i, act) in actions.iter().rev().enumerate() {
-        // Modern: the round button ends 8 dp from the edge, like the icon buttons above.
-        let right = st.width - (i as f32) * 68.0 * d - (if pal.round { 19.0 } else { 12.0 }) * d;
+        let right = st.width - (i as f32) * 68.0 * d - 12.0 * d;
         let room = if i == 0 { 80.0 * d } else { 64.0 * d };
         if act.is_empty() {
             continue;
@@ -1262,16 +1309,24 @@ fn draw_sub_header_with_search(
         return;
     }
     let d = st.density;
+    if pal.round {
+        // A source: Website then search; Languages and Model: search alone.
+        let words = if show_web { "Website" } else { "" };
+        let h = draw_opened_chrome(gl, r, batch, st, title, words);
+        let (fill, under) = (control_glass(st), bg(st));
+        let ink = glass::glass_ink(pal, false);
+        if show_web {
+            glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Website", fill, under, ink);
+            glass::draw_capsule(batch, pal, d, h.boxes[1], fill, under);
+            draw_search_icon(batch, h.boxes[1].x + h.boxes[1].w * 0.5, h.cy, d, ink);
+        } else if show_search {
+            draw_search_icon(batch, h.boxes[0].x + h.boxes[0].w * 0.5, h.cy, d, ink);
+        }
+        return;
+    }
     let hb = st.header_bottom();
     batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-    if pal.round {
-        batch.circle(24.0 * d, st.top_ins + 27.0 * d, 20.0 * d, Rgba::hex(pal.raised));
-        if show_search {
-            batch.circle(st.width - 32.0 * d, st.top_ins + 27.0 * d, 20.0 * d, Rgba::hex(pal.raised));
-        }
-    } else {
-        batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-    }
+    batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
     let ty = st.top_ins + 34.0 * d;
     draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
     let rpad = (if show_web { 64.0 } else { 0.0 } + if show_search { 56.0 } else { 0.0 } + 16.0) * d;
@@ -1300,19 +1355,26 @@ fn draw_search_header_with_lang(
         return;
     }
     let d = st.density;
+    // The chip fits its words ("Language: EN +2"); the title gives way.
+    let lbl = st.lang_chip_text();
+    if pal.round {
+        let em = pal.px(Role::Button, d);
+        let w = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Button));
+        st.set_header_words_w(w);
+        let h = draw_opened_chrome(gl, r, batch, st, title, "");
+        let (fill, under) = (control_glass(st), bg(st));
+        let ink = glass::glass_ink(pal, false);
+        glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], &lbl, fill, under, ink);
+        glass::draw_capsule(batch, pal, d, h.boxes[1], fill, under);
+        draw_search_icon(batch, h.boxes[1].x + h.boxes[1].w * 0.5, h.cy, d, ink);
+        return;
+    }
     let hb = st.header_bottom();
     batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
     let ty = st.top_ins + 34.0 * d;
     let icy = st.top_ins + 27.0 * d;
-    if pal.round {
-        batch.circle(24.0 * d, icy, 20.0 * d, Rgba::hex(pal.raised));
-        batch.circle(st.width - 30.0 * d, icy, 20.0 * d, Rgba::hex(pal.raised));
-    } else {
-        batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-    }
+    batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
     draw_back_arrow(batch, 24.0 * d, icy, d, Rgba::hex(pal.accent));
-    // The chip fits its words ("Language: EN +2"); the title gives way.
-    let lbl = st.lang_chip_text();
     let em = pal.px(Role::Chip, d);
     let lw = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Chip));
     let cw = lw + 16.0 * d;
@@ -1320,7 +1382,7 @@ fn draw_search_header_with_lang(
     let room = (px - 60.0 * d).max(60.0);
     let em_title = sub_title_px(r, st, pal, title, room);
     r.text(gl, batch, title, 52.0 * d, ty, em_title, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
-    batch.rect(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, 26.0 * d));
+    batch.rect(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), 0.0);
     r.text(gl, batch, &lbl, px + 8.0 * d, st.top_ins + 31.0 * d, em, lw + d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
     draw_search_icon(batch, st.width - 30.0 * d, icy, d, Rgba::hex(pal.accent));
 }
@@ -1367,7 +1429,7 @@ fn draw_check_circle_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba
 /// A tab's icon, drawn as the boards draw it: a 22 dp outline icon (stroke 1.9 on a 24 grid,
 /// round ends), the three dots of More filled. `iy` is the top of the icon's old 16 dp
 /// glyph; the 22 dp box is centred on it.
-fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: Rgba) {
+fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: Rgba, modern: bool) {
     let k = 22.0 * d / 24.0;
     let (ox, oy) = (cx - 11.0 * d, iy - 3.0 * d);
     let w = 1.9 * k;
@@ -1411,6 +1473,8 @@ fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: R
             batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5), (15.5, 8.5)]);
         }
+        // Three filled dots. Modern's are the glass icons' (radius 1.8); Classic keeps its 1.7.
+        MainTab::More if modern => glass::draw_dots(batch, cx, iy + 8.0 * d, 22.0 * d, col),
         MainTab::More => {
             for x in [5.0, 12.0, 19.0] {
                 batch.circle(ox + x * k, oy + 12.0 * k, 1.7 * k, col);
@@ -1444,7 +1508,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // this strip would otherwise show the empty window behind it (black, in light).
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
         if glass_on(st) {
-            batch.frost(panel, pal.r_card.max(20.0) * d, glass_tint(pal));
+            batch.frost(panel, pal.r_card.max(20.0) * d, glass::glass_rgba(pal));
         } else {
             batch.rect(panel, Rgba::hex(pal.card), pal.r_card.max(20.0) * d);
         }
@@ -1479,7 +1543,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         }
         let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
         let ix = if modern { panel.x + 30.0 * d } else { 30.0 * d };
-        draw_tab_icon(batch, *t, ix, y0 + (item_h - 16.0 * d) * 0.5, d, col);
+        draw_tab_icon(batch, *t, ix, y0 + (item_h - 16.0 * d) * 0.5, d, col, modern);
         r.text(gl, batch, t.label(), ix + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, pal.px(if on { Role::SideItemOn } else { Role::SideItem }, d), w - 70.0 * d, col, pal.weight(if on { Role::SideItemOn } else { Role::SideItem }));
     }
     // What's installed, along the bottom.
@@ -1518,7 +1582,7 @@ fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
             );
         }
         let col = if is_act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-        draw_tab_icon(batch, *t, cx, y0 + 16.0 * d, d, col);
+        draw_tab_icon(batch, *t, cx, y0 + 16.0 * d, d, col, pal.round);
         let lbl = t.label();
         let tw = r.measure(lbl, pal.px(Role::NavLabel, d), rail_w - 8.0 * d, pal.weight(Role::NavLabel));
         r.text(gl, batch, lbl, (rail_w - tw) * 0.5, y0 + 55.0 * d, pal.px(Role::NavLabel, d), rail_w - 8.0 * d, col, pal.weight(Role::NavLabel));
@@ -1547,45 +1611,27 @@ fn draw_bottom_tabs(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             batch.rect(Rect::new(x0, top, tab_w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
         }
         let col = if is_act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-        draw_tab_icon(batch, *t, cx, top + 12.0 * d, d, col);
+        draw_tab_icon(batch, *t, cx, top + 12.0 * d, d, col, pal.round);
         let lbl = t.label();
         let tw = r.measure(lbl, pal.px(Role::NavLabel, d), tab_w - 4.0 * d, pal.weight(Role::NavLabel));
         r.text(gl, batch, lbl, x0 + (tab_w - tw) * 0.5, top + 47.0 * d, pal.px(Role::NavLabel, d), tab_w - 4.0 * d, col, pal.weight(Role::NavLabel));
     }
 }
 
-/// Modern, phone: a rounded bar floating over the page with a hairline edge and a soft
-/// shadow. Five equal slots; the chosen tab sits on a small pill that hugs its icon and
-/// label ([manga_core::ui::ui_parts] holds the geometry, taps use the same slots).
+/// Modern, phone: a glass bar floating over the page (radius 32, a hairline edge, a soft
+/// shadow). Five equal columns; each item fills its column, 52 high, and the chosen one is
+/// tinted ([gp] holds the geometry, taps use the same columns).
 fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
-    use manga_core::ui::ui_parts::{nav_highlight, nav_slot, NAV_GAP_DP, NAV_ICON_DP};
     let pal = palette(st);
     let d = st.density;
     let bar = st.nav_bar_rect();
-    let rad = bar.h * 0.5;
-    let glass = glass_on(st);
-    batch.glow(Rect::new(bar.x, bar.y + 8.0 * d, bar.w, bar.h), Rgba::hex(0x000000).with_alpha(if st.dark() { 0.40 } else { 0.14 }), rad, 20.0 * d);
-    if glass {
-        batch.frost(bar, rad, glass_tint(pal));
-    } else {
-        batch.rect(bar, Rgba::hex(pal.nav_bar).with_alpha(pal.nav_bar_alpha), rad);
-    }
-    batch.outline(bar, Rgba::hex(pal.nav_edge).with_alpha(if glass { pal.nav_edge_glass_alpha } else { pal.nav_edge_alpha }), rad, 1.0 * d);
-    let em = pal.px(Role::NavLabel, d);
+    glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let n = MainTab::ALL.len();
     for (i, t) in MainTab::ALL.iter().enumerate() {
-        let slot = nav_slot(bar, i, n, d);
-        let cx = slot.x + slot.w * 0.5;
-        let is_act = *t == active;
-        let lbl = t.label();
-        let tw = r.measure(lbl, em, slot.w, pal.weight(Role::NavLabel));
-        let hl = nav_highlight(slot, bar, tw.max(NAV_ICON_DP * d), d);
-        if is_act {
-            batch.rect(hl, Rgba::hex(pal.accent).with_alpha(pal.nav_pill_alpha), 22.0 * d);
-        }
-        let col = if is_act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
-        draw_tab_icon(batch, *t, cx, hl.y + 10.0 * d, d, col);
-        r.text(gl, batch, lbl, cx - tw * 0.5, hl.y + (7.0 + NAV_ICON_DP + NAV_GAP_DP) * d + em * 0.78, em, slot.w, col, pal.weight(Role::NavLabel));
+        let item = gp::bar_item(bar, i, n, d);
+        glass::draw_bar_item(gl, r, batch, pal, d, item, t.label(), *t == active, false, |b, cx, cy, col| {
+            draw_tab_icon(b, *t, cx, cy - 8.0 * d, d, col, true);
+        });
     }
 }
 
@@ -1659,7 +1705,7 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if classic {
         batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
         batch.rect(Rect::new(cx, hb + cat_h - d, full_w, d), Rgba::hex(pal.div), 0.0);
-    } else if !glass_header(st) {
+    } else {
         batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bg(st)), 0.0);
     }
     if !st.has_category_tabs() {
@@ -1768,10 +1814,9 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
                 r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, em, (limit - x - 14.0 * d).max(8.0), col, pal.weight(Role::TabLabel));
             } else {
-                let chip = Rect::new(x, hb + (cat_h - 32.0 * d) * 0.5, w, 32.0 * d);
-                let (fill, col) = if act { (pal.accent, pal.on_accent) } else { (pal.raised, pal.sub) };
-                batch.rect(chip, Rgba::hex(fill), if pal.round { chip.h * 0.5 } else { 0.0 });
-                r.text(gl, batch, &label, x + pad * 0.5, manga_core::ui::ui_parts::label_baseline(chip.y, chip.h, em), em, (w - pad).max(8.0), Rgba::hex(col), pal.weight(Role::Chip));
+                // 36 high, grey on its track fill or tinted when chosen.
+                let chip = Rect::new(x, hb + (cat_h - gp::SEG_H_DP * d) * 0.5, w, gp::SEG_H_DP * d);
+                glass::draw_chip(gl, r, batch, pal, d, chip, &label, act);
             }
             hits[ti] = Rect::new(x, hb, w, cat_h);
             x += w + gap;
@@ -1787,6 +1832,10 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
                 }
             }
         }
+    }
+    if pal.round && st.cat_scroll < (total - cw).max(0.0) - 0.5 {
+        // More chips lie off to the right: the row fades out over its last 40 dp.
+        glass::draw_chip_fade(batch, d, cx + cw, hb + (cat_h - gp::SEG_H_DP * d) * 0.5, gp::SEG_H_DP * d, bg(st));
     }
     if overflow {
         // ‹ and › scroll the tabs; dimmed at either end.
@@ -1904,7 +1953,7 @@ fn draw_main_content(
 
             // Draw pinned Category tabs strip on top of scrolled grid. Under the glass header
             // it is drawn after the glass instead (see draw_app).
-            if show_cats && !glass_header(st) {
+            if show_cats {
                 draw_category_strip(gl, r, batch, st);
             }
         }
@@ -1935,14 +1984,14 @@ fn draw_main_content(
             if modern {
                 let shift = list_top - st.scroll_y;
                 let rows = layout.iter().map(|(ry, rh, row)| (shift + ry, *rh, matches!(row, UpdatesRow::Item(_))));
-                draw_row_cards(batch, pal, d, cx, cw, (content_cull_top(st, list_top), st.content_bottom()), rows);
+                draw_row_cards(batch, pal, d, cx, cw, (list_top, st.content_bottom()), rows);
             }
             let mut prev_item = false;
             for (ry, rh, row) in layout {
                 let y = list_top + ry - st.scroll_y;
                 let after_item = prev_item;
                 prev_item = matches!(row, UpdatesRow::Item(_));
-                if y + rh < content_cull_top(st, list_top) || y > st.content_bottom() {
+                if y + rh < list_top || y > st.content_bottom() {
                     continue;
                 }
                 match row {
@@ -1986,7 +2035,7 @@ fn draw_main_content(
                         // A card of several chapters: Read the oldest new one, or download them all.
                         for (b, kind) in st.updates_buttons(i) {
                             let (fill, fg) = match kind {
-                                UpdButton::Read => (Rgba::hex(pal.accent), Rgba::hex(pal.on_accent)),
+                                UpdButton::Read => (Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
                                 UpdButton::Download => (Rgba::hex(pal.accent).with_alpha(0.16), Rgba::hex(pal.accent)),
                             };
                             let lbl = st.updates_button_label(i, kind);
@@ -2031,13 +2080,13 @@ fn draw_main_content(
             let modern = pal.round;
             if modern {
                 let rows = layout.iter().map(|(y, h, row)| (*y, *h, matches!(row, HistoryRow::Item(_))));
-                draw_row_cards(batch, pal, d, cx, rw, (content_cull_top(st, hb), st.content_bottom()), rows);
+                draw_row_cards(batch, pal, d, cx, rw, (hb, st.content_bottom()), rows);
             }
             let mut prev_item = false;
             for (y, row_h, row) in layout {
                 let after_item = prev_item;
                 prev_item = matches!(row, HistoryRow::Item(_));
-                if y + row_h < content_cull_top(st, hb) || y > st.content_bottom() {
+                if y + row_h < hb || y > st.content_bottom() {
                     continue;
                 }
                 let i = match row {
@@ -2129,7 +2178,7 @@ fn draw_main_content(
                         let modern = pal.round;
                         if modern {
                             let it = rows.iter().map(|(ry, rh, row)| (top + ry, *rh, matches!(row, SourceRow::Site(_))));
-                            draw_row_cards(batch, pal, d, cx, cw, (content_cull_top(st, content_top), st.content_bottom()), it);
+                            draw_row_cards(batch, pal, d, cx, cw, (content_top, st.content_bottom()), it);
                         }
                         let mut prev_site = false;
                         for (i, (ry, rh, row)) in rows.into_iter().enumerate() {
@@ -2234,11 +2283,11 @@ fn draw_main_content(
                     let last = si + 1 == BrowseSubTab::ALL.len();
                     let (lm, rm) = (if si == 0 { 16.0 } else { 4.0 }, if last { 16.0 } else { 4.0 });
                     let chip = Rect::new(x0 + lm * d, hb + 5.0 * d, third - (lm + rm) * d, sub_h - 10.0 * d);
-                    batch.rect(chip, Rgba::hex(if act { pal.accent } else { pal.raised }), chip.h * 0.5);
+                    batch.rect(chip, if act { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, chip.h * 0.5);
                 } else if act {
                     batch.rect(Rect::new(x0 + 10.0 * d, hb + sub_h - 3.0 * d, third - 20.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
                 }
-                let col = if act { Rgba::hex(if pal.round { pal.on_accent } else { pal.accent }) } else { Rgba::hex(pal.sub) };
+                let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
                 let lbl = st.browse_tab_label(*subtab);
                 let lw = r.measure(&lbl, pal.px(Role::TabLabel, d), third - 8.0 * d, pal.weight(Role::TabLabel));
                 r.text(gl, batch, &lbl, x0 + (third - lw) * 0.5, hb + 27.0 * d, pal.px(Role::TabLabel, d), third - 8.0 * d, col, pal.weight(Role::TabLabel));
@@ -2292,7 +2341,7 @@ fn draw_main_content(
                     end = ry + rh;
                     [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, rh, true))]
                 });
-                draw_row_cards_at(batch, pal, d, cx, cw, (content_cull_top(st, hb), st.content_bottom()), rows.flatten(), PAGE_INSET);
+                draw_row_cards_at(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten(), PAGE_INSET);
             }
             let mut prev_end = top;
             for info in more.iter() {
@@ -2469,22 +2518,20 @@ fn draw_private_library(
     if st.search_active {
         draw_inline_search_header(gl, r, batch, st);
     } else {
+        if pal.round {
+            draw_private_header_modern(gl, r, batch, st, visible.len());
+            return;
+        }
         batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
         let cy = st.top_ins + 27.0 * d;
         let ty = st.top_ins + 34.0 * d;
-        if pal.round {
-            for x in [24.0, st.width / d - 154.0, st.width / d - 108.0] {
-                batch.circle(x * d, cy, 20.0 * d, Rgba::hex(pal.raised));
-            }
-        } else {
-            batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-        }
+        batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
         draw_back_arrow(batch, 24.0 * d, cy, d, Rgba::hex(pal.accent));
         let tw = r.text(gl, batch, "Private", 52.0 * d, ty, pal.px(Role::SubTitle, d), (st.width - 240.0 * d).max(60.0), Rgba::hex(pal.text), pal.weight(Role::SubTitle));
         let cnt = visible.len().to_string();
         let cw_pill = (r.measure(&cnt, pal.px(Role::Badge, d), 56.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
         let px = 52.0 * d + tw + 8.0 * d;
-        batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), pill(pal, 20.0 * d));
+        batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
         r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, pal.px(Role::Badge, d), cw_pill, Rgba::hex(pal.accent), pal.weight(Role::Badge));
 
         let scol = if st.private_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
@@ -2494,9 +2541,35 @@ fn draw_private_library(
 
         let lx = st.width - 80.0 * d;
         let lw_box = 66.0 * d;
-        batch.rect(Rect::new(lx, st.top_ins + 14.0 * d, lw_box, 26.0 * d), Rgba::hex(pal.red).with_alpha(0.22), pill(pal, 26.0 * d));
+        batch.rect(Rect::new(lx, st.top_ins + 14.0 * d, lw_box, 26.0 * d), Rgba::hex(pal.red).with_alpha(0.22), 0.0);
         let ltw = r.measure("Lock", pal.px(Role::Chip, d), lw_box, pal.weight(Role::Chip));
         r.text(gl, batch, "Lock", lx + (lw_box - ltw) * 0.5, st.top_ins + 31.0 * d, pal.px(Role::Chip, d), lw_box, Rgba::hex(pal.red), pal.weight(Role::Chip));
+    }
+}
+
+/// Modern's private library header: Back, "Private" with the count after it, and a capsule
+/// of search, filter and lock.
+fn draw_private_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, count: usize) {
+    let pal = palette(st);
+    let d = st.density;
+    let h = draw_opened_chrome(gl, r, batch, st, "Private", "");
+    let ink = |on: bool| glass::glass_ink(pal, on);
+    let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
+    let (x, y) = mid(h.boxes[0]);
+    draw_search_icon(batch, x, y, d, ink(!st.private_query.is_empty()));
+    let (x, y) = mid(h.boxes[1]);
+    draw_filter_icon(batch, x, y, d, ink(st.library_filter.any_active()));
+    let (x, y) = mid(h.boxes[2]);
+    glass::draw_lock(batch, x, y, d, Rgba::hex(pal.red));
+    // The count, as a small tinted pill after the title.
+    let em = pal.px(Role::SubTitle, d);
+    let tw = r.measure("Private", em, h.title_room, pal.weight(Role::SubTitle));
+    let cnt = count.to_string();
+    let bw = (r.measure(&cnt, pal.px(Role::Badge, d), 56.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
+    let px = h.title_x + tw + 8.0 * d;
+    if px + bw < h.trailing.map_or(st.width, |t| t.x) - 8.0 * d {
+        batch.rect(Rect::new(px, h.cy - 10.0 * d, bw, 20.0 * d), glass::on_fill(pal), 10.0 * d);
+        r.text(gl, batch, &cnt, px + 7.0 * d, h.cy + 0.36 * pal.px(Role::Badge, d), pal.px(Role::Badge, d), bw, Rgba::hex(pal.accent), pal.weight(Role::Badge));
     }
 }
 
@@ -2520,7 +2593,7 @@ fn draw_more_row(
     toggle: Option<bool>,
 ) {
     let on = toggle == Some(true);
-    draw_menu_icon(batch, pal, x0 + 30.0 * d, y + h * 0.5, d, icon, Rgba::hex(if toggle.is_some() && !on { pal.sub } else { pal.accent }));
+    draw_menu_icon(batch, pal, x0 + if pal.round { 34.0 } else { 30.0 } * d, y + h * 0.5, d, icon, Rgba::hex(if pal.round { pal.text } else if toggle.is_some() && !on { pal.sub } else { pal.accent }));
     let tw = width - if toggle.is_some() { 130.0 } else { 92.0 } * d;
     crate::parts::draw_row_text(gl, r, batch, pal, d, x0 + 58.0 * d, y, tw, title, sub, lines.0, lines.1);
     if let Some(on) = toggle {
@@ -2562,7 +2635,7 @@ fn draw_manga_grid(
 
     for (i, item) in items.iter().enumerate() {
         let rect = st.grid_card_rect(i, grid_top, comfortable);
-        if rect.y + cell_h < content_cull_top(st, grid_top) || rect.y > clip_bot {
+        if rect.y + cell_h < grid_top || rect.y > clip_bot {
             continue;
         }
         let cov_r = pal.r_cover * d;
@@ -2630,12 +2703,12 @@ fn draw_manga_grid(
             let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 12.0 * d).max(22.0 * d);
             // Classic: flush in the cover's top-left corner.
             let inset = if st.settings.look == Look::Classic { 0.0 } else { 7.0 * d };
-            batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.accent), if pal.round { 10.0 * d } else { 0.0 });
-            r.text(gl, batch, &badge, rect.x + inset + 6.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_accent), pal.weight(Role::Badge));
+            batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
+            r.text(gl, batch, &badge, rect.x + inset + 6.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
         } else if show_in_lib_badge && item.in_library {
             let inset = if st.settings.look == Look::Classic { 0.0 } else { 7.0 * d };
-            batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.accent), if pal.round { 10.0 * d } else { 0.0 });
-            r.text(gl, batch, "In library", rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), 64.0 * d, Rgba::hex(pal.on_accent), pal.weight(Role::Badge));
+            batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
+            r.text(gl, batch, "In library", rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), 64.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
         }
     }
 
@@ -2675,7 +2748,7 @@ fn draw_manga_list(
     }
     for (i, item) in items.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
-        if y + row_h < content_cull_top(st, top) || y > st.content_bottom() {
+        if y + row_h < top || y > st.content_bottom() {
             continue;
         }
         if modern {
@@ -2704,9 +2777,9 @@ fn draw_manga_list(
         if st.settings.show_unread_badges && item.unread_count > 0 {
             let badge = item.unread_count.to_string();
             let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(26.0 * d);
-            batch.rect(Rect::new(st.width - bw - 14.0 * d - sh, y + 22.0 * d, bw, 22.0 * d), Rgba::hex(pal.accent), pill(pal, 22.0 * d));
+            batch.rect(Rect::new(st.width - bw - 14.0 * d - sh, y + 22.0 * d, bw, 22.0 * d), Rgba::hex(pal.main), pill(pal, 22.0 * d));
             let tw = r.measure(&badge, pal.px(Role::Badge, d), bw, pal.weight(Role::Badge));
-            r.text(gl, batch, &badge, st.width - bw - 14.0 * d - sh + (bw - tw) * 0.5, y + 37.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_accent), pal.weight(Role::Badge));
+            r.text(gl, batch, &badge, st.width - bw - 14.0 * d - sh + (bw - tw) * 0.5, y + 37.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
         }
     }
 }
@@ -2730,13 +2803,13 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         let act = st.lib_sheet_tab == *t;
         if pal.round {
             let chip = Rect::new(x0 + 8.0 * d, top + 16.0 * d, third - 16.0 * d, 30.0 * d);
-            batch.rect(chip, Rgba::hex(if act { pal.accent } else { pal.raised }), chip.h * 0.5);
+            batch.rect(chip, if act { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, chip.h * 0.5);
         } else if act {
             batch.rect(Rect::new(x0 + 12.0 * d, top + tab_h - 3.0 * d, third - 24.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
         }
         let lbl = t.label();
         let lw = r.measure(lbl, pal.px(Role::TabLabel, d), third, pal.weight(Role::TabLabel));
-        let (ty, tcol) = if pal.round { (top + 36.0 * d, if act { pal.on_accent } else { pal.sub }) } else { (top + 28.0 * d, if act { pal.accent } else { pal.sub }) };
+        let (ty, tcol) = if pal.round { (top + 36.0 * d, if act { pal.accent } else { pal.sub }) } else { (top + 28.0 * d, if act { pal.accent } else { pal.sub }) };
         r.text(gl, batch, lbl, x0 + (third - lw) * 0.5, ty, pal.px(Role::TabLabel, d), third, Rgba::hex(tcol), pal.weight(Role::TabLabel));
     }
     if !pal.round {
@@ -2843,10 +2916,10 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     r.text(gl, batch, "Cancel", 16.0 * d + (bw - cw) * 0.5, btn_y + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.sub), pal.weight(Role::Button));
 
     let rx = 28.0 * d + bw;
-    batch.rect(Rect::new(rx, btn_y, bw, 44.0 * d), Rgba::hex(pal.accent), btn_r);
+    batch.rect(Rect::new(rx, btn_y, bw, 44.0 * d), Rgba::hex(pal.main), btn_r);
     let mlbl = if mc.migrating { "Migrating…" } else { "Migrate" };
     let mw = r.measure(mlbl, pal.px(Role::Button, d), bw, pal.weight(Role::Button));
-    r.text(gl, batch, mlbl, rx + (bw - mw) * 0.5, btn_y + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.on_accent), pal.weight(Role::Button));
+    r.text(gl, batch, mlbl, rx + (bw - mw) * 0.5, btn_y + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Button));
 }
 
 // --- Sub-Screens: SourceBrowse, GlobalSearch, MigrateSource, MigrateSearch, MangaDetail, Categories, Settings ---
@@ -2874,7 +2947,7 @@ fn draw_source_browse(
         let buttons = st.browse_error_buttons();
         for (b, kind) in &buttons {
             let (lbl, fill, fg) = match kind {
-                ErrButton::TryAgain => ("Try again".to_string(), Some(Rgba::hex(pal.accent)), Rgba::hex(pal.on_accent)),
+                ErrButton::TryAgain => ("Try again".to_string(), Some(Rgba::hex(pal.main)), Rgba::hex(pal.on_main)),
                 ErrButton::Website => ("Open the website".to_string(), None, Rgba::hex(pal.accent)),
                 ErrButton::Details => {
                     let l = if st.browse_error_details_open { "Hide the technical details" } else { "Show the technical details" };
@@ -2917,11 +2990,11 @@ fn draw_source_browse(
         if pal.round {
             // Modern: each tab a pill, the open one filled.
             let chip = Rect::new(tab.x + 4.0 * d, tab.y + 5.0 * d, tab.w - 8.0 * d, tab.h - 10.0 * d);
-            batch.rect(chip, Rgba::hex(if act { pal.accent } else { pal.raised }), chip.h * 0.5);
+            batch.rect(chip, if act { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, chip.h * 0.5);
         } else if act {
             batch.rect(Rect::new(tab.x + 8.0 * d, tab.y + tab.h - 3.0 * d, tab.w - 16.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
         }
-        let col = if act { Rgba::hex(if pal.round { pal.on_accent } else { pal.accent }) } else { Rgba::hex(pal.sub) };
+        let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
         let lw = r.measure(label, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, pal.weight(Role::TabLabel));
         r.text(gl, batch, label, tab.x + (tab.w - lw).max(6.0 * d) * 0.5, tab.y + 27.0 * d, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, col, pal.weight(Role::TabLabel));
     }
@@ -3104,8 +3177,8 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let by = bar_top + 10.0 * d;
     let bh = 44.0 * d;
     batch.outline(Rect::new(16.0 * d, by, half - 24.0 * d, bh), Rgba::hex(pal.accent), pill(pal, bh), 1.5 * d);
-    batch.rect(Rect::new(half + 8.0 * d, by, half - 24.0 * d, bh), Rgba::hex(pal.accent), pill(pal, bh));
-    for (label, x0, col) in [("Reset", 16.0 * d, pal.accent), ("Filter", half + 8.0 * d, if pal.round { pal.on_accent } else { pal.bar })] {
+    batch.rect(Rect::new(half + 8.0 * d, by, half - 24.0 * d, bh), Rgba::hex(pal.main), pill(pal, bh));
+    for (label, x0, col) in [("Reset", 16.0 * d, pal.accent), ("Filter", half + 8.0 * d, if pal.round { pal.on_main } else { pal.bar })] {
         let bw = half - 24.0 * d;
         let lw = r.measure(label, pal.px(Role::Button, d), bw, pal.weight(Role::Button));
         r.text(gl, batch, label, x0 + (bw - lw) * 0.5, by + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(col), pal.weight(Role::Button));
@@ -3254,8 +3327,8 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let w = st.width * 0.5 - 24.0 * d;
     let by = bar_top + 10.0 * d;
     batch.outline(Rect::new(16.0 * d, by, w, 44.0 * d), Rgba::hex(pal.accent), pill(pal, 44.0 * d), 1.5 * d);
-    batch.rect(Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), Rgba::hex(pal.accent), pill(pal, 44.0 * d));
-    for (label, x0, col) in [("Copy", 16.0 * d, pal.accent), ("Migrate", st.width * 0.5 + 8.0 * d, if pal.round { pal.on_accent } else { pal.bar })] {
+    batch.rect(Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), Rgba::hex(pal.main), pill(pal, 44.0 * d));
+    for (label, x0, col) in [("Copy", 16.0 * d, pal.accent), ("Migrate", st.width * 0.5 + 8.0 * d, if pal.round { pal.on_main } else { pal.bar })] {
         let lw = r.measure(label, pal.px(Role::Button, d), w, pal.weight(Role::Button));
         r.text(gl, batch, label, x0 + (w - lw) * 0.5, by + 27.0 * d, pal.px(Role::Button, d), w, Rgba::hex(col), pal.weight(Role::Button));
     }
@@ -3327,8 +3400,8 @@ fn draw_grouped_search(
                     }
                     if item.in_library {
                         let tag = Rect::new(x + 4.0 * d, y + 8.0 * d, 62.0 * d, 18.0 * d);
-                        batch.rect(tag, Rgba::hex(pal.accent), pill(pal, tag.h));
-                        r.text(gl, batch, "In library", tag.x + 5.0 * d, tag.y + 13.0 * d, pal.px(Role::Badge, d), tag.w - 8.0 * d, Rgba::hex(if pal.round { pal.on_accent } else { pal.bar }), pal.weight(Role::Badge));
+                        batch.rect(tag, Rgba::hex(pal.main), pill(pal, tag.h));
+                        r.text(gl, batch, "In library", tag.x + 5.0 * d, tag.y + 13.0 * d, pal.px(Role::Badge, d), tag.w - 8.0 * d, Rgba::hex(if pal.round { pal.on_main } else { pal.bar }), pal.weight(Role::Badge));
                     }
                     draw_wrapped_text(gl, r, batch, &item.title, x, y + 4.0 * d + cov.h + 16.0 * d, pal.px(Role::CoverTitle, d), 15.0 * d, w, 2, Rgba::hex(pal.text), pal.weight(Role::CoverTitle));
                 }
@@ -3703,7 +3776,7 @@ fn draw_manga_detail(
         let room = b.w - 24.0 * d;
         let flbl = r.shorten_keeping_end(&start, &end, pal.px(Role::Button, d), room, pal.weight(Role::Button));
         let flw = r.measure(&flbl, pal.px(Role::Button, d), room, pal.weight(Role::Button));
-        r.text(gl, batch, &flbl, b.x + (b.w - flw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), room, Rgba::hex(pal.on_accent), pal.weight(Role::Button));
+        r.text(gl, batch, &flbl, b.x + (b.w - flw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), room, Rgba::hex(pal.on_main), pal.weight(Role::Button));
     }
 
     if st.title_menu.is_some() {
@@ -3814,7 +3887,7 @@ fn draw_extensions_body(
                     if pal.round {
                         // Modern: a pill each, the chosen one filled.
                         let c = Rect::new(chip_x + 2.0 * d, y + 2.0 * d, chip_w - 4.0 * d, 32.0 * d);
-                        batch.rect(c, Rgba::hex(if active { pal.accent } else { pal.raised }), c.h * 0.5);
+                        batch.rect(c, if active { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, c.h * 0.5);
                     } else {
                         let bg = if active { Rgba::hex(pal.accent).with_alpha(0.24) } else { Rgba::hex(pal.card) };
                         batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 0.0);
@@ -3824,7 +3897,7 @@ fn draw_extensions_body(
                     }
                     let lbl = st.ext_chip_label(chip);
                     let lbl_w = r.measure(&lbl, pal.px(Role::Chip, d), chip_w - 6.0 * d, pal.weight(Role::Chip));
-                    let col = if active { Rgba::hex(if pal.round { pal.on_accent } else { pal.accent }) } else { Rgba::hex(pal.sub) };
+                    let col = if active { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
                     r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 22.5 * d, pal.px(Role::Chip, d), chip_w - 6.0 * d, col, pal.weight(Role::Chip));
                 }
             }
@@ -3841,9 +3914,9 @@ fn draw_extensions_body(
                 r.text(gl, batch, &format!("Updates ready ({n})"), bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &format!("{}{more}", names.join(", ")), bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                batch.rect(b, Rgba::hex(pal.accent), pill(pal, b.h));
+                batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h));
                 let lw = r.measure("Update all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
-                r.text(gl, batch, "Update all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_accent), pal.weight(Role::Chip));
+                r.text(gl, batch, "Update all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
             }
             ExtRow::Missing => {
                 let total_manga: usize = missing.iter().map(|(_, c)| *c).sum();
@@ -3859,9 +3932,9 @@ fn draw_extensions_body(
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.orange), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                batch.rect(b, Rgba::hex(pal.accent), pill(pal, b.h));
+                batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h));
                 let lw = r.measure("Install all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
-                r.text(gl, batch, "Install all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_accent), pal.weight(Role::Chip));
+                r.text(gl, batch, "Install all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
             }
             ExtRow::Header => hdr_y = y,
         }
@@ -3949,10 +4022,10 @@ fn draw_extensions_body(
             };
             // Modern: "Install" is the one thing to press, so it is solid.
             let solid = pal.round && lbl == "Install";
-            let fill = if solid { Rgba::hex(pal.accent) } else { Rgba::hex(col).with_alpha(0.20) };
+            let fill = if solid { Rgba::hex(pal.main) } else { Rgba::hex(col).with_alpha(0.20) };
             batch.rect(Rect::new(st.width - 94.0 * d - sh, y + 17.0 * d, 80.0 * d, 30.0 * d), fill, pill(pal, 30.0 * d));
             let lw = r.measure(lbl, pal.px(Role::Chip, d), 76.0 * d, pal.weight(Role::Chip));
-            let tcol = if solid { Rgba::hex(pal.on_accent) } else { Rgba::hex(col) };
+            let tcol = if solid { Rgba::hex(pal.on_main) } else { Rgba::hex(col) };
             r.text(gl, batch, lbl, st.width - 94.0 * d - sh + (80.0 * d - lw) * 0.5, y + 36.0 * d, pal.px(Role::Chip, d), 76.0 * d, tcol, pal.weight(Role::Chip));
         }
         y += row_h;
@@ -4475,8 +4548,8 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
             SettingsSection::About => MenuIcon::About,
         };
-        draw_menu_icon(batch, pal, 30.0 * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
-        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
+        draw_menu_icon(batch, pal, (if modern { 34.0 } else { 30.0 }) * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(if modern { pal.text } else { pal.accent }));
+        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + if modern { 0.0 } else { 4.0 * d }, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
     }
 }
 
@@ -4846,7 +4919,7 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let row = st.theme_row_rect();
     batch.rect(Rect::new(16.0 * d, row.y + row.h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
     r.text(gl, batch, "Theme", 18.0 * d, row.y + 28.0 * d, pal.px(Role::RowTitle, d), st.width - 110.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("Follow system", ThemeMode::System)];
+    let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
     let opts = st.theme_option_rects();
     let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
     crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
@@ -4857,7 +4930,7 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     if let Some(line2) = line2 {
         r.text(gl, batch, line2, 18.0 * d, g.y + 66.0 * d, pal.px(Role::RowDesc, d), st.width - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     }
-    draw_holo_switch(batch, pal, st.width - 62.0 * d, g.y + (g.h - 22.0 * d) * 0.5, d, st.settings.frosted_glass);
+    draw_holo_switch(batch, pal, st.width - if pal.round { 72.0 } else { 62.0 } * d, g.y + (g.h - 22.0 * d) * 0.5, d, st.settings.frosted_glass);
 }
 
 // --- 120Hz Full-Resolution GPU Manga Reader ---
@@ -5589,89 +5662,52 @@ mod glass_tests {
     }
 
     #[test]
-    fn the_phone_frosts_the_header_and_the_floating_bar_and_the_search_box_stays_solid() {
+    fn only_the_bars_are_frosted_the_header_is_plain_page() {
+        // The header is the page's colour with glass controls on it, so nothing about it is
+        // blurred: the strips that are captured are the floating bar (phone) or the sidebar.
         let mut st = main_screen(Look::Modern, true);
         let (regions, n) = glass_regions(&st);
-        assert_eq!(n, 2);
-        assert_eq!(regions[0], Rect::new(0.0, 0.0, st.width, st.header_bottom()));
-        assert_eq!(regions[1], st.nav_bar_rect());
+        assert_eq!((n, regions[0]), (1, st.nav_bar_rect()));
         st.search_active = true;
         let (regions, n) = glass_regions(&st);
         assert_eq!((n, regions[0]), (1, st.nav_bar_rect()));
-    }
-
-    fn library_with_chips(look: Look, glass: bool) -> AppState {
-        let mut st = main_screen(look, glass);
-        st.settings.show_category_tabs = true;
-        st.categories.push(manga_core::model::Category { id: 7, name: "Faves".into(), ..Default::default() });
-        assert!(st.has_category_tabs());
-        st
+        // Classic's full-width strip is not a floating bar and is not frosted.
+        assert_eq!(glass_regions(&main_screen(Look::Classic, true)).1, 0);
     }
 
     #[test]
-    fn the_glass_header_covers_the_category_row_too() {
-        let st = library_with_chips(Look::Modern, true);
-        let bottom = st.header_bottom() + st.cat_strip_h();
-        assert_eq!(glass_header_bottom(&st), bottom);
-        let (regions, _) = glass_regions(&st);
-        assert_eq!(regions[0], Rect::new(0.0, 0.0, st.width, bottom), "the strip that is blurred is the same one");
-        // No chips: just the title row, as before.
-        let plain = main_screen(Look::Modern, true);
-        assert_eq!(glass_header_bottom(&plain), plain.header_bottom());
-    }
-
-    #[test]
-    fn with_glass_the_grid_reaches_under_the_header() {
-        let st = library_with_chips(Look::Modern, true);
-        let grid_top = 400.0;
-        assert_eq!(content_cull_top(&st, grid_top), 0.0, "rows are drawn from the top of the screen");
-    }
-
-    #[test]
-    fn without_glass_the_grid_is_clipped_where_it_was() {
-        for (look, glass) in [(Look::Modern, false), (Look::Classic, true), (Look::Classic, false)] {
-            let st = library_with_chips(look, glass);
-            assert_eq!(content_cull_top(&st, 400.0), 400.0, "{look:?} glass {glass}");
-            assert!(!glass_header(&st) || (look == Look::Modern && glass));
+    fn glass_off_still_draws_the_bar_and_controls_in_the_glass_colour() {
+        for (look, glass, bar, control) in [
+            (Look::Modern, true, Fill::Frost, Fill::Tint),
+            (Look::Modern, false, Fill::Solid, Fill::Solid),
+        ] {
+            let st = main_screen(look, glass);
+            assert_eq!((bar_glass(&st), control_glass(&st)), (bar, control));
         }
+        // A solid bar is the glass colour at full strength; a tinted control lies on the page.
+        let pal = &crate::palette::MODERN_DARK;
+        let mut b = Batch::new();
+        glass::glass_surface(&mut b, pal, 3.0, Rect::new(10.0, 10.0, 200.0, 60.0), 30.0, Fill::Solid, pal.bg, true);
+        assert!(b.instances().iter().any(|i| i.color == Rgba::hex(pal.glass).premul()), "solid glass is the glass colour");
+        let mut t = Batch::new();
+        glass::glass_surface(&mut t, pal, 3.0, Rect::new(10.0, 10.0, 200.0, 60.0), 30.0, Fill::Tint, pal.bg, false);
+        assert!(t.instances().iter().any(|i| i.color == glass::glass_rgba(pal).premul()));
+        // What a tinted control looks like, flattened (for the gaps of an icon drawn in it).
+        let flat = glass_over(pal, pal.bg);
+        assert_ne!(flat, pal.bg);
+        assert_ne!(flat, pal.glass, "the page still shows through a little");
     }
 
     #[test]
-    fn with_a_banner_rows_stop_below_it() {
-        let mut st = main_screen(Look::Modern, true);
-        st.screen = Screen::Main(MainTab::Updates);
-        assert!(glass_header(&st));
-        st.update_errors.push(manga_core::ui::UpdateError { manga_id: 1, title: "T".into(), source: "S".into(), reason: "R".into() });
-        assert!(st.updates_banner_h() > 0.0);
-        assert!(!glass_header(&st), "the red strip is solid, so the header above it is too");
-        assert_eq!(content_cull_top(&st, 300.0), 300.0, "rows are cut at the strip, as before");
-        // Library: the filter banner is a solid strip as well.
-        let mut lib = library_with_chips(Look::Modern, true);
-        lib.library.push(manga_core::model::MangaItem::default());
-        assert!(glass_header(&lib));
-        lib.settings.downloaded_only = true;
-        assert!(!glass_header(&lib));
-        assert_eq!(content_cull_top(&lib, 400.0), 400.0);
-        // The bottom bar stays glass.
-        assert_eq!(glass_regions(&lib).1, 1);
-    }
-
-    #[test]
-    fn with_the_continue_row_the_grid_stops_below_it() {
-        let mut st = library_with_chips(Look::Modern, true);
-        st.width = 2400.0; // wide enough for the row
-        assert!(glass_header(&st));
-        st.continue_items.push(manga_core::ui::ContinueItem {
-            manga: manga_core::model::MangaItem::default(),
-            title: "T".into(),
-            label: "L".into(),
-            progress: 0.5,
-            chapter_id: 1,
-            line: "T · L".into(),
-        });
-        assert!(st.shows_continue_row());
-        assert!(!glass_header(&st), "the solid row sits right under the header");
-        assert_eq!(content_cull_top(&st, 500.0), 500.0);
+    fn the_floating_bar_has_no_dots_made_of_many_rects() {
+        // More's three dots are three filled circles (one shape each), not a row of specks.
+        let pal = &crate::palette::MODERN_DARK;
+        let mut b = Batch::new();
+        draw_tab_icon(&mut b, MainTab::More, 100.0, 100.0, 3.0, Rgba::hex(pal.text), true);
+        assert_eq!(b.len(), 3, "three dots");
+        let mut b = Batch::new();
+        glass::draw_dots(&mut b, 100.0, 100.0, 66.0, Rgba::hex(pal.text));
+        assert_eq!(b.len(), 3);
     }
 
     #[test]
@@ -5705,37 +5741,7 @@ mod glass_tests {
     }
 
     #[test]
-    fn row_cards_are_drawn_wherever_rows_are() {
-        // A run of rows partly above the old top: with glass the cull is the top of the screen,
-        // and the card behind them is drawn on the same terms.
-        let st = library_with_chips(Look::Modern, true);
-        let pal = palette(&st);
-        let top = content_cull_top(&st, 300.0);
-        let mut b = Batch::new();
-        draw_row_cards(&mut b, pal, 3.0, 0.0, 1080.0, (top, 2000.0), [(100.0, 150.0, true)].into_iter());
-        assert_eq!(b.len(), 1, "rows between the screen top and the old top get their card");
-        let solid = main_screen(Look::Modern, false);
-        let mut b = Batch::new();
-        draw_row_cards(&mut b, pal, 3.0, 0.0, 1080.0, (content_cull_top(&solid, 300.0), 2000.0), [(100.0, 150.0, true)].into_iter());
-        assert_eq!(b.len(), 0, "without glass rows above the top are still skipped");
-    }
-
-    #[test]
-    fn the_header_is_solid_where_nothing_can_pass_under_it() {
-        let mut st = main_screen(Look::Modern, true);
-        assert!(glass_header(&st));
-        st.screen = Screen::Main(MainTab::Browse);
-        assert!(!glass_header(&st), "Browse has its own tab strip under the title row");
-        let (regions, n) = glass_regions(&st);
-        assert_eq!((n, regions[0]), (1, st.nav_bar_rect()), "the bottom bar is still glass");
-        st.screen = Screen::Main(MainTab::Library);
-        st.search_active = true;
-        assert!(!glass_header(&st));
-        assert_eq!(content_cull_top(&st, 400.0), 400.0, "a solid header keeps the clip");
-    }
-
-    #[test]
-    fn the_desktop_frosts_the_header_and_the_sidebar_panel() {
+    fn the_desktop_frosts_the_sidebar_panel_only() {
         let mut st = main_screen(Look::Modern, true);
         st.desktop = true;
         st.density = 1.0;
@@ -5743,9 +5749,7 @@ mod glass_tests {
         st.height = 900.0;
         assert!(st.wide_sidebar());
         let (regions, n) = glass_regions(&st);
-        assert_eq!(n, 2);
-        assert_eq!(regions[1], st.sidebar_rect());
-        assert_eq!(regions[0].x, st.content_left());
+        assert_eq!((n, regions[0]), (1, st.sidebar_rect()));
     }
 }
 

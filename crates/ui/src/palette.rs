@@ -46,15 +46,41 @@ pub struct Palette {
     pub switch_off_knob: u32,
     /// Icons and labels of tabs that are not selected.
     pub nav_idle: u32,
-    /// The floating bottom bar's surface and how solid it is (Modern phone).
-    pub nav_bar: u32,
-    pub nav_bar_alpha: f32,
-    /// The bar's hairline edge (colour, alpha); frosted glass uses a stronger one.
-    pub nav_edge: u32,
-    pub nav_edge_alpha: f32,
-    pub nav_edge_glass_alpha: f32,
-    /// The chosen tab's pill, as a share of the accent.
-    pub nav_pill_alpha: f32,
+    /// The main action's fill (with white words on it) and the words on it. Classic: the
+    /// accent and its words.
+    pub main: u32,
+    pub on_main: u32,
+    /// A switch's fill when on. Off is `off` at `off_alpha`.
+    pub switch_on: u32,
+    pub off: u32,
+    pub off_alpha: f32,
+    /// An empty tick's ring.
+    pub ring: u32,
+    pub ring_alpha: f32,
+    /// What chosen things (a chip, a tab, a tick's row) are tinted with, and how strongly.
+    pub on_tint: u32,
+    pub on_alpha: f32,
+    /// A control's fill: a chip, a segmented track, a grey button (colour, strength). The
+    /// chosen thumb of a segmented control lies on it.
+    pub ctl: u32,
+    pub ctl_alpha: f32,
+    pub thumb: u32,
+    pub thumb_alpha: f32,
+    /// Glass: the fill and how solid it is, the words on it (never the ordinary grey), its
+    /// edge (colour, strength) and the light along its top edge (strength).
+    pub glass: u32,
+    pub glass_alpha: f32,
+    pub glass_ink: u32,
+    pub glass_edge: u32,
+    pub glass_edge_alpha: f32,
+    pub glass_hi_alpha: f32,
+    /// The shadow under glass: its colour and strength for small controls and for bars.
+    pub shadow: u32,
+    pub shadow_small: f32,
+    pub shadow_big: f32,
+    /// What dims the page behind a sheet or a dialog (colour, strength).
+    pub scrim: u32,
+    pub scrim_alpha: f32,
     pub error_text: u32,
     pub warn_text: u32,
     /// The empty part of a progress bar, drawn at `track_alpha`.
@@ -66,8 +92,6 @@ pub struct Palette {
     pub r_sheet: f32,
     /// Chips, pills and icon buttons are fully round.
     pub round: bool,
-    /// Tint laid over blurred pictures when frosted glass is on (r, g, b, alpha).
-    pub glass_tint: [f32; 4],
     /// The size and weight of every kind of text in this look.
     pub ty: &'static TypeScale,
 }
@@ -117,9 +141,11 @@ pub enum Role {
     Badge,
     /// Small grey facts: times, sites, notes.
     Meta,
+    /// A title's big name at the top of its page (Modern 22; Classic keeps Heading's look).
+    BigName,
 }
 
-pub const ROLE_COUNT: usize = 20;
+pub const ROLE_COUNT: usize = 21;
 
 /// One role's size (in dp, multiply by the density) and weight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -151,30 +177,33 @@ impl TypeScale {
     }
 }
 
-/// Modern, from the mockup boards: bold only for page titles and badges, medium for
-/// names, chips, buttons and labels, regular for the grey lines.
+/// Modern, from the glass mockup: six sizes (26 page title, 22 big name, 17 opened-page
+/// title and dialog line, 15 names and buttons, 13 grey lines, chips and labels, 11 bar
+/// words and badges); bold only for page titles and badges, medium for the rest of the
+/// names, regular for the grey lines. (22 is the title page's name, drawn by that page.)
 pub const MODERN_TYPE: TypeScale = TypeScale {
     styles: [
-        ts(28.0, Weight::Bold),    // PageTitle
-        ts(22.0, Weight::Bold),    // SubTitle
-        ts(17.0, Weight::Medium),  // Heading
+        ts(26.0, Weight::Bold),    // PageTitle: a tab page's title
+        ts(17.0, Weight::Medium),  // SubTitle: an opened page's title (the boards' 600 is drawn medium)
+        ts(17.0, Weight::Medium),  // Heading: a dialog's or empty page's line
         ts(17.0, Weight::Medium),  // Wordmark
-        ts(12.0, Weight::Medium),  // SectionLabel
+        ts(13.0, Weight::Medium),  // SectionLabel: the label over a card
         ts(15.0, Weight::Medium),  // RowTitle
         ts(13.0, Weight::Regular), // RowDesc
         ts(13.0, Weight::Medium),  // RowValue
         ts(15.0, Weight::Regular), // Body
-        ts(12.5, Weight::Medium),  // CoverTitle
+        ts(13.0, Weight::Medium),  // CoverTitle
         ts(13.0, Weight::Medium),  // CoverTitleWide
         ts(13.0, Weight::Medium),  // Chip
-        ts(13.0, Weight::Medium),  // Button
-        ts(16.0, Weight::Medium),  // PrimaryButton
-        ts(13.0, Weight::Medium),  // TabLabel
-        ts(10.5, Weight::Medium),  // NavLabel
+        ts(15.0, Weight::Medium),  // Button
+        ts(15.0, Weight::Medium),  // PrimaryButton
+        ts(15.0, Weight::Medium),  // TabLabel: the words of a segmented control
+        ts(11.0, Weight::Medium),  // NavLabel: under a bar icon
         ts(15.0, Weight::Medium),  // SideItem
         ts(15.0, Weight::Medium),  // SideItemOn
         ts(11.0, Weight::Bold),    // Badge
-        ts(12.0, Weight::Regular), // Meta
+        ts(13.0, Weight::Regular), // Meta
+        ts(22.0, Weight::Bold),    // BigName: a title's name on its page
     ],
 };
 
@@ -201,6 +230,7 @@ pub const CLASSIC_TYPE: TypeScale = TypeScale {
         ts(15.0, Weight::Bold),    // SideItemOn
         ts(11.0, Weight::Bold),    // Badge
         ts(11.0, Weight::Regular), // Meta
+        ts(17.0, Weight::Bold),    // BigName
     ],
 };
 
@@ -230,12 +260,30 @@ pub const CLASSIC: Palette = Palette {
     switch_off: 0x444444,
     switch_off_knob: 0x555555,
     nav_idle: 0xC8C8C8,
-    nav_bar: 0x141414,
-    nav_bar_alpha: 1.0,
-    nav_edge: 0x262626,
-    nav_edge_alpha: 1.0,
-    nav_edge_glass_alpha: 1.0,
-    nav_pill_alpha: 0.0,
+    main: 0x33B5E5,
+    on_main: 0x000000,
+    switch_on: 0x33B5E5,
+    off: 0x444444,
+    off_alpha: 1.0,
+    ring: 0x9A9A9A,
+    ring_alpha: 1.0,
+    on_tint: 0x33B5E5,
+    on_alpha: 0.0,
+    ctl: 0xFFFFFF,
+    ctl_alpha: 0.07,
+    thumb: 0xFFFFFF,
+    thumb_alpha: 0.17,
+    glass: 0x141414,
+    glass_alpha: 1.0,
+    glass_ink: 0xC8C8C8,
+    glass_edge: 0x262626,
+    glass_edge_alpha: 1.0,
+    glass_hi_alpha: 0.0,
+    shadow: 0x000000,
+    shadow_small: 0.0,
+    shadow_big: 0.0,
+    scrim: 0x000000,
+    scrim_alpha: 0.5,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
     track: 0xFFFFFF,
@@ -245,7 +293,6 @@ pub const CLASSIC: Palette = Palette {
     r_button: 0.0,
     r_sheet: 0.0,
     round: false,
-    glass_tint: [18.0 / 255.0, 22.0 / 255.0, 29.0 / 255.0, 0.52],
     ty: &CLASSIC_TYPE,
 };
 
@@ -256,18 +303,18 @@ pub const MODERN_DARK: Palette = Palette {
     card: 0x171B22,
     raised: 0x1B2029,
     div: 0x232934,
-    accent: 0x4CB8F0,
+    accent: 0x7CCBF5,
     on_accent: 0x06121B,
-    text: 0xF2F4F7,
-    sub: 0xA4ACB9,
+    text: 0xEEF2F7,
+    sub: 0xA3ACB9,
     dim: 0x6B7482,
     green: 0x99CC00,
     orange: 0xFFBB33,
-    red: 0xFF4444,
+    red: 0xF07A6E,
     placeholder: 0x1B2029,
     menu: 0x1B2029,
     surface_lo: 0x0B0D11,
-    row_div: 0x1A1F28,
+    row_div: 0x272B32,
     info_bg: 0x10222E,
     warn_bg: 0x211C12,
     toast: 0x232934,
@@ -275,44 +322,61 @@ pub const MODERN_DARK: Palette = Palette {
     switch_off: 0x4A5362,
     switch_off_knob: 0x5C6676,
     nav_idle: 0x9AA3B0,
-    nav_bar: 0x1B2029,
-    nav_bar_alpha: 0.94,
-    nav_edge: 0xFFFFFF,
-    nav_edge_alpha: 0.06,
-    nav_edge_glass_alpha: 0.12,
-    nav_pill_alpha: 0.14,
+    main: 0x1877B5,
+    on_main: 0xFFFFFF,
+    switch_on: 0x2E9BD6,
+    off: 0xFFFFFF,
+    off_alpha: 0.34,
+    ring: 0xFFFFFF,
+    ring_alpha: 0.40,
+    on_tint: 0x4CB8F0,
+    on_alpha: 0.16,
+    ctl: 0xFFFFFF,
+    ctl_alpha: 0.07,
+    thumb: 0xFFFFFF,
+    thumb_alpha: 0.17,
+    glass: 0x161B22,
+    glass_alpha: 0.80,
+    glass_ink: 0xC5CCD6,
+    glass_edge: 0xFFFFFF,
+    glass_edge_alpha: 0.12,
+    glass_hi_alpha: 0.14,
+    shadow: 0x000000,
+    shadow_small: 0.32,
+    shadow_big: 0.42,
+    scrim: 0x000000,
+    scrim_alpha: 0.5,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
     track: 0xFFFFFF,
     track_alpha: 0.12,
-    r_cover: 14.0,
-    r_card: 18.0,
+    r_cover: 12.0,
+    r_card: 20.0,
     r_button: 27.0,
-    r_sheet: 24.0,
+    r_sheet: 32.0,
     round: true,
-    glass_tint: [18.0 / 255.0, 22.0 / 255.0, 29.0 / 255.0, 0.52],
     ty: &MODERN_TYPE,
 };
 
 pub const MODERN_LIGHT: Palette = Palette {
-    bg: 0xF4F6F9,
+    bg: 0xF2F4F7,
     bg_desktop: 0xEEF1F5,
-    bar: 0xF4F6F9,
+    bar: 0xF2F4F7,
     card: 0xFFFFFF,
     raised: 0xE6EAF0,
     div: 0xE1E5EB,
-    accent: 0x0076B5,
+    accent: 0x005F91,
     on_accent: 0xFFFFFF,
     text: 0x11151C,
-    sub: 0x5A6372,
+    sub: 0x4F5866,
     dim: 0x7C8594,
     green: 0x3D7A00,
     orange: 0xB25F00,
-    red: 0xC62828,
+    red: 0xB3261E,
     placeholder: 0xE6EAF0,
     menu: 0xFFFFFF,
     surface_lo: 0xEAEDF2,
-    row_div: 0xE9ECF1,
+    row_div: 0xECECED,
     info_bg: 0xDCEEF8,
     warn_bg: 0xFBF0DC,
     toast: 0xFFFFFF,
@@ -320,22 +384,39 @@ pub const MODERN_LIGHT: Palette = Palette {
     switch_off: 0x9AA3B0,
     switch_off_knob: 0x7C8594,
     nav_idle: 0x5A6372,
-    nav_bar: 0xFFFFFF,
-    nav_bar_alpha: 0.96,
-    nav_edge: 0x11151C,
-    nav_edge_alpha: 0.06,
-    nav_edge_glass_alpha: 0.12,
-    nav_pill_alpha: 0.11,
+    main: 0x0077B6,
+    on_main: 0xFFFFFF,
+    switch_on: 0x0077B6,
+    off: 0x11151C,
+    off_alpha: 0.46,
+    ring: 0x7C8594,
+    ring_alpha: 1.0,
+    on_tint: 0x0077B6,
+    on_alpha: 0.12,
+    ctl: 0x11151C,
+    ctl_alpha: 0.06,
+    thumb: 0xFFFFFF,
+    thumb_alpha: 1.0,
+    glass: 0xFFFFFF,
+    glass_alpha: 0.86,
+    glass_ink: 0x3A4350,
+    glass_edge: 0xFFFFFF,
+    glass_edge_alpha: 0.9,
+    glass_hi_alpha: 1.0,
+    shadow: 0x11151C,
+    shadow_small: 0.12,
+    shadow_big: 0.14,
+    scrim: 0x11151C,
+    scrim_alpha: 0.35,
     error_text: 0xC62828,
     warn_text: 0x8F4E00,
     track: 0x000000,
     track_alpha: 0.12,
-    r_cover: 14.0,
-    r_card: 18.0,
+    r_cover: 12.0,
+    r_card: 20.0,
     r_button: 27.0,
-    r_sheet: 24.0,
+    r_sheet: 32.0,
     round: true,
-    glass_tint: [248.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0, 0.60],
     ty: &MODERN_TYPE,
 };
 
@@ -418,7 +499,7 @@ mod tests {
     const B: Weight = Weight::Bold;
 
     fn all_roles() -> [Role; ROLE_COUNT] {
-        [PageTitle, SubTitle, Heading, Wordmark, SectionLabel, RowTitle, RowDesc, RowValue, Body, CoverTitle, CoverTitleWide, Chip, Button, PrimaryButton, TabLabel, NavLabel, SideItem, SideItemOn, Badge, Meta]
+        [PageTitle, SubTitle, Heading, Wordmark, SectionLabel, RowTitle, RowDesc, RowValue, Body, CoverTitle, CoverTitleWide, Chip, Button, PrimaryButton, TabLabel, NavLabel, SideItem, SideItemOn, Badge, Meta, BigName]
     }
 
     #[test]
@@ -429,20 +510,27 @@ mod tests {
     }
 
     #[test]
-    fn modern_type_follows_the_boards() {
-        // Sizes and weights from Main, Light, Appearance and Desk-Modern (the boards'
-        // 600 is drawn as medium: the fonts have no semi-bold).
+    fn modern_type_is_six_sizes_from_the_glass_mockup() {
+        // Sizes and weights from gen2.py (the boards' 600 is drawn as medium: the fonts have
+        // no semi-bold): 26 page title, 22 big name, 17 opened-page title, 15 names and
+        // buttons, 13 grey lines and chips, 11 bar words and badges.
         for (name, p) in [("dark", &MODERN_DARK), ("light", &MODERN_LIGHT)] {
             let want = [
-                (PageTitle, 28.0, B), (SubTitle, 22.0, B), (Heading, 17.0, M), (Wordmark, 17.0, M),
-                (SectionLabel, 12.0, M), (RowTitle, 15.0, M), (RowDesc, 13.0, R), (RowValue, 13.0, M),
-                (Body, 15.0, R), (CoverTitle, 12.5, M), (CoverTitleWide, 13.0, M), (Chip, 13.0, M),
-                (Button, 13.0, M), (PrimaryButton, 16.0, M), (TabLabel, 13.0, M), (NavLabel, 10.5, M),
-                (SideItem, 15.0, M), (SideItemOn, 15.0, M), (Badge, 11.0, B), (Meta, 12.0, R),
+                (PageTitle, 26.0, B), (SubTitle, 17.0, M), (Heading, 17.0, M), (Wordmark, 17.0, M),
+                (SectionLabel, 13.0, M), (RowTitle, 15.0, M), (RowDesc, 13.0, R), (RowValue, 13.0, M),
+                (Body, 15.0, R), (CoverTitle, 13.0, M), (CoverTitleWide, 13.0, M), (Chip, 13.0, M),
+                (Button, 15.0, M), (PrimaryButton, 15.0, M), (TabLabel, 15.0, M), (NavLabel, 11.0, M),
+                (SideItem, 15.0, M), (SideItemOn, 15.0, M), (Badge, 11.0, B), (Meta, 13.0, R), (BigName, 22.0, B),
             ];
+            let mut sizes: Vec<f32> = Vec::new();
             for (role, size, weight) in want {
                 assert_eq!(p.ty.get(role), TextStyle { size, weight }, "{name} {role:?}");
+                if !sizes.contains(&size) {
+                    sizes.push(size);
+                }
             }
+            sizes.sort_by(|a, b| b.total_cmp(a));
+            assert_eq!(sizes, [26.0, 22.0, 17.0, 15.0, 13.0, 11.0], "{name}: only the six sizes");
         }
     }
 
@@ -450,7 +538,7 @@ mod tests {
     fn modern_is_bold_only_for_titles_and_badges() {
         for role in all_roles() {
             let bold = MODERN_DARK.ty.weight(role) == B;
-            assert_eq!(bold, matches!(role, PageTitle | SubTitle | Badge), "{role:?}");
+            assert_eq!(bold, matches!(role, PageTitle | BigName | Badge), "{role:?}");
         }
     }
 
@@ -461,7 +549,7 @@ mod tests {
             (SectionLabel, 12.0, M), (RowTitle, 15.0, M), (RowDesc, 12.0, R), (RowValue, 13.0, M),
             (Body, 15.0, R), (CoverTitle, 12.0, M), (CoverTitleWide, 13.0, M), (Chip, 12.0, M),
             (Button, 13.0, M), (PrimaryButton, 16.0, M), (TabLabel, 13.0, B), (NavLabel, 11.0, B),
-            (SideItem, 15.0, R), (SideItemOn, 15.0, B), (Badge, 11.0, B), (Meta, 11.0, R),
+            (SideItem, 15.0, R), (SideItemOn, 15.0, B), (Badge, 11.0, B), (Meta, 11.0, R), (BigName, 17.0, B),
         ];
         for (role, size, weight) in want {
             assert_eq!(CLASSIC.ty.get(role), TextStyle { size, weight }, "classic {role:?}");
@@ -471,7 +559,7 @@ mod tests {
     #[test]
     fn the_palette_hands_out_the_scale_of_its_look() {
         assert_eq!(CLASSIC.px(PageTitle, 2.0), 36.0);
-        assert_eq!(MODERN_LIGHT.px(PageTitle, 2.0), 56.0);
+        assert_eq!(MODERN_LIGHT.px(PageTitle, 2.0), 52.0);
         assert_eq!(MODERN_DARK.weight(RowTitle), M);
         assert!(std::ptr::eq(MODERN_DARK.ty, MODERN_LIGHT.ty));
     }
@@ -526,21 +614,58 @@ mod tests {
         assert!(CLASSIC_TYPE.size(Chip) <= manga_core::ui::LANG_CHIP_EM);
     }
 
+    /// `over` laid on `under` at strength `a`: what a see-through colour comes to.
+    fn blend(over: u32, a: f32, under: u32) -> u32 {
+        let mix = |sh: u32| (((over >> sh) & 0xFF) as f32 * a + ((under >> sh) & 0xFF) as f32 * (1.0 - a)).round() as u32;
+        (mix(16) << 16) | (mix(8) << 8) | mix(0)
+    }
+
     #[test]
-    fn the_light_bar_is_white_and_the_dark_bar_is_raised() {
-        // The light bar must not share the grey of idle controls (raised).
-        assert_eq!(MODERN_LIGHT.nav_bar, 0xFFFFFF);
-        assert_ne!(MODERN_LIGHT.nav_bar, MODERN_LIGHT.raised);
-        assert_eq!(MODERN_DARK.nav_bar, MODERN_DARK.raised);
-        assert_eq!([MODERN_DARK.nav_bar_alpha, MODERN_LIGHT.nav_bar_alpha], [0.94, 0.96]);
-        assert_eq!([MODERN_DARK.nav_pill_alpha, MODERN_LIGHT.nav_pill_alpha], [0.14, 0.11]);
-        // Idle and chosen words are readable on the bar (the bar is nearly solid).
-        for p in [MODERN_DARK, MODERN_LIGHT] {
-            assert!(contrast(p.nav_idle, p.nav_bar) >= 4.5);
-            assert!(contrast(p.accent, p.nav_bar) >= 4.5);
+    fn the_glass_tokens_are_the_mockups() {
+        // gen2.py .dk / .lt: glass .80 / .86, words on glass, chosen, main, switch, ring, red.
+        let d = MODERN_DARK;
+        assert_eq!([d.glass, d.glass_ink, d.accent, d.main, d.switch_on, d.red], [0x161B22, 0xC5CCD6, 0x7CCBF5, 0x1877B5, 0x2E9BD6, 0xF07A6E]);
+        assert_eq!([d.glass_alpha, d.off_alpha, d.ring_alpha, d.on_alpha, d.ctl_alpha], [0.80, 0.34, 0.40, 0.16, 0.07]);
+        assert_eq!([d.shadow_small, d.shadow_big, d.glass_edge_alpha, d.glass_hi_alpha], [0.32, 0.42, 0.12, 0.14]);
+        assert_eq!((d.on_tint, d.scrim_alpha), (0x4CB8F0, 0.5));
+        let l = MODERN_LIGHT;
+        assert_eq!([l.glass, l.glass_ink, l.accent, l.main, l.switch_on, l.red], [0xFFFFFF, 0x3A4350, 0x005F91, 0x0077B6, 0x0077B6, 0xB3261E]);
+        assert_eq!([l.glass_alpha, l.off_alpha, l.on_alpha, l.ctl_alpha], [0.86, 0.46, 0.12, 0.06]);
+        assert_eq!((l.ring, l.bg, l.card, l.text, l.sub), (0x7C8594, 0xF2F4F7, 0xFFFFFF, 0x11151C, 0x4F5866));
+        assert_eq!((d.bg, d.card, d.text, d.sub), (0x0E1116, 0x171B22, 0xEEF2F7, 0xA3ACB9));
+        // Bars and cards: 32 / 20, covers 12, sheets 32.
+        assert_eq!([d.r_cover, d.r_card, d.r_sheet], [12.0, 20.0, 32.0]);
+        assert_eq!([l.r_cover, l.r_card, l.r_sheet], [12.0, 20.0, 32.0]);
+        // The header and bars are the page itself.
+        assert_eq!([d.bar, l.bar], [d.bg, l.bg]);
+        // Classic's glass colours are inert (square, solid, no shadow).
+        assert_eq!((CLASSIC.glass_alpha, CLASSIC.shadow_small, CLASSIC.shadow_big, CLASSIC.on_alpha), (1.0, 0.0, 0.0, 0.0));
+        assert_eq!((CLASSIC.main, CLASSIC.on_main), (CLASSIC.accent, CLASSIC.on_accent), "Classic's main action is its accent");
+    }
+
+    #[test]
+    fn words_on_glass_are_readable_over_the_page_and_over_bright_or_dark_art() {
+        for (name, p, worst) in [("dark", MODERN_DARK, 0xFFFFFF), ("light", MODERN_LIGHT, 0x000000)] {
+            // Over the page and over the worst art for this theme (white under dark glass,
+            // black under light glass).
+            for under in [p.bg, p.card, worst] {
+                let glass = blend(p.glass, p.glass_alpha, under);
+                let c = contrast(p.glass_ink, glass);
+                assert!(c >= 4.5, "{name}: ink on glass over {under:06X} is {c:.2}");
+                let c = contrast(p.accent, glass);
+                // The chosen words sit on a tint as well; the mockup's own limit is 4.3 over pure black in light.
+                assert!(c >= 4.3, "{name}: chosen words on glass over {under:06X} is {c:.2}");
+            }
+            // White words on the main fill, on the tick, on the switch's knob.
+            assert!(contrast(p.on_main, p.main) >= 4.5, "{name}: on main");
+            assert!(contrast(0xFFFFFF, p.switch_on) >= 3.0, "{name}: knob on the switch");
+            // Delete red on the card and on glass.
+            assert!(contrast(p.red, p.card) >= 4.5, "{name}: red on card");
+            assert!(contrast(p.red, blend(p.glass, p.glass_alpha, p.bg)) >= 4.5, "{name}: red on glass");
+            // The empty tick's ring and the off switch are visible on the card.
+            assert!(contrast(blend(p.ring, p.ring_alpha, p.card), p.card) >= 1.8, "{name}: ring");
+            assert!(contrast(blend(p.off, p.off_alpha, p.card), p.card) >= 1.8, "{name}: off switch");
         }
-        // Classic keeps its square full-width bar colours.
-        assert_eq!([CLASSIC.nav_bar, CLASSIC.nav_edge], [0x141414, 0x262626]);
     }
 
     #[test]
@@ -569,6 +694,8 @@ mod tests {
             }
             let c = contrast(p.on_accent, p.accent);
             assert!(c >= 4.5, "{name}: on-accent is {c:.2}");
+            let c = contrast(p.on_main, p.main);
+            assert!(c >= 4.5, "{name}: on-main is {c:.2}");
             for surface in [p.bg, p.card, p.menu, p.toast, p.tooltip] {
                 let c = contrast(p.accent, surface);
                 assert!(c >= 4.5, "{name}: accent on {surface:06X} is {c:.2}");
@@ -588,6 +715,10 @@ mod tests {
             for surface in [p.bg, p.bar] {
                 let c = contrast(p.nav_idle, surface);
                 assert!(c >= 4.5, "{name}: nav idle on {surface:06X} is {c:.2}");
+            }
+            // The mockup's grey words are readable on the page and on a card.
+            for surface in [p.bg, p.card] {
+                assert!(contrast(p.sub, surface) >= 4.5, "{name}: sub on {surface:06X}");
             }
             for surface in [p.bg, p.card] {
                 let c = contrast(p.accent, surface);

@@ -1,0 +1,581 @@
+//! Drawing for Modern's glass parts. Every size and place comes from
+//! `manga_core::ui::glass_parts` (so taps use the same rectangles); every colour from the
+//! palette. Glass is drawn three ways: frosted (the blurred page behind it, for bars the
+//! page scrolls under), tinted (the glass colour over the page, for controls that sit on
+//! plain page), and solid (the glass colour alone, when glass is off).
+
+use manga_core::ui::glass_parts as gp;
+use manga_core::ui::ui_parts::label_baseline;
+use manga_draw::batch::Batch;
+use manga_draw::{Rect, Rgba};
+use manga_platform::render::Renderer;
+
+use crate::palette::{Palette, Role};
+
+/// How a glass surface is filled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Fill {
+    /// The blurred page behind it under the glass tint (the backdrop must be captured).
+    Frost,
+    /// The glass tint over the page colour (`under`).
+    Tint,
+    /// The glass colour, fully solid.
+    Solid,
+}
+
+/// The glass colour at its strength.
+pub(crate) fn glass_rgba(pal: &Palette) -> Rgba {
+    Rgba::hex(pal.glass).with_alpha(pal.glass_alpha)
+}
+
+/// The words and icons on glass: the chosen colour for what is chosen, else the glass ink
+/// (never the ordinary grey: it is too weak on glass).
+pub(crate) fn glass_ink(pal: &Palette, chosen: bool) -> Rgba {
+    Rgba::hex(if chosen { pal.accent } else { pal.glass_ink })
+}
+
+/// A control's own fill (chip, segmented track, grey button).
+pub(crate) fn ctl_fill(pal: &Palette) -> Rgba {
+    Rgba::hex(pal.ctl).with_alpha(pal.ctl_alpha)
+}
+
+/// What a chosen chip or tab is tinted with.
+pub(crate) fn on_fill(pal: &Palette) -> Rgba {
+    Rgba::hex(pal.on_tint).with_alpha(pal.on_alpha)
+}
+
+/// The soft shadow under glass: small controls are 4 down and 12 soft, bars 10 down and 28.
+pub(crate) fn shadow(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, big: bool) {
+    let (dy, blur, a) = if big { (10.0, 28.0, pal.shadow_big) } else { (4.0, 12.0, pal.shadow_small) };
+    if a <= 0.0 {
+        return;
+    }
+    batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a), radius, blur * d);
+}
+
+/// One piece of glass: its shadow, its fill, a 1 dp edge and the light along the top edge.
+/// `under` is the page colour a tinted piece lies on (it hides the shadow inside the piece).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, fill: Fill, under: u32, big: bool) {
+    shadow(batch, pal, d, rect, radius, big);
+    match fill {
+        Fill::Frost => batch.frost(rect, radius, glass_rgba(pal)),
+        Fill::Tint => {
+            batch.rect(rect, Rgba::hex(under), radius);
+            batch.rect(rect, glass_rgba(pal), radius);
+        }
+        Fill::Solid => batch.rect(rect, Rgba::hex(pal.glass), radius),
+    }
+    batch.outline(rect, Rgba::hex(pal.glass_edge).with_alpha(pal.glass_edge_alpha), radius, d);
+    if pal.glass_hi_alpha > 0.0 && rect.w > 2.0 * radius {
+        batch.rect(Rect::new(rect.x + radius, rect.y + d, rect.w - 2.0 * radius, d), Rgba::hex(pal.glass_edge).with_alpha(pal.glass_hi_alpha), 0.0);
+    }
+}
+
+/// A capsule (or round button): a glass pill the height of the rectangle.
+pub(crate) fn draw_capsule(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Fill, under: u32) {
+    glass_surface(batch, pal, d, rect, rect.h * 0.5, fill, under, false);
+}
+
+// ---- Icons that sit in the 44 dp boxes (20 dp drawn) ----
+
+/// The back chevron: two strokes, like the mockup's `M15 5l-7 7 7 7`.
+pub(crate) fn draw_back_chevron(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    let k = 20.0 * d / 24.0;
+    let w = 1.9 * k;
+    batch.stroke(cx + 3.5 * k, cy - 7.0 * k, cx - 3.5 * k, cy, w, col);
+    batch.stroke(cx - 3.5 * k, cy, cx + 3.5 * k, cy + 7.0 * k, w, col);
+}
+
+/// A cross: two strokes, `M6 6l12 12M18 6L6 18`.
+pub(crate) fn draw_cross(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    let k = 20.0 * d / 24.0;
+    let w = 1.9 * k;
+    batch.stroke(cx - 6.0 * k, cy - 6.0 * k, cx + 6.0 * k, cy + 6.0 * k, w, col);
+    batch.stroke(cx + 6.0 * k, cy - 6.0 * k, cx - 6.0 * k, cy + 6.0 * k, w, col);
+}
+
+/// Three filled dots (More): radius 1.8 on a 24 grid.
+pub(crate) fn draw_dots(batch: &mut Batch, cx: f32, cy: f32, size: f32, col: Rgba) {
+    let k = size / 24.0;
+    for x in [-7.0, 0.0, 7.0] {
+        batch.circle(cx + x * k, cy, 1.8 * k, col);
+    }
+}
+
+/// A padlock (a body and a shackle), `M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3`, 20 dp.
+pub(crate) fn draw_lock(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    let k = 20.0 * d / 24.0;
+    let w = 1.9 * k;
+    batch.outline(Rect::new(cx - 6.0 * k, cy - 1.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
+    // The shackle: two posts and a half circle over them.
+    batch.rect(Rect::new(cx - 3.5 * k - w * 0.5, cy - 4.0 * k, w, 3.2 * k), col, w * 0.5);
+    batch.rect(Rect::new(cx + 3.5 * k - w * 0.5, cy - 4.0 * k, w, 3.2 * k), col, w * 0.5);
+    batch.outline(Rect::new(cx - 3.5 * k, cy - 7.5 * k, 7.0 * k, 7.0 * k), col, 3.5 * k, w);
+}
+
+/// A check mark, `M5 12.5l4.5 4.5L19 7`, in a square `size` wide.
+pub(crate) fn draw_check(batch: &mut Batch, cx: f32, cy: f32, size: f32, width: f32, col: Rgba) {
+    let k = size / 24.0;
+    batch.stroke(cx - 7.0 * k, cy + 0.5 * k, cx - 2.5 * k, cy + 5.0 * k, width, col);
+    batch.stroke(cx - 2.5 * k, cy + 5.0 * k, cx + 7.0 * k, cy - 5.0 * k, width, col);
+}
+
+// ---- Header ----
+
+/// A title in a header: left aligned at the header's title line and vertically centred in
+/// the 44 dp row. Returns the width drawn.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_header_title(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, h: &gp::HeaderRects, title: &str, role: Role, em_px: f32, col: Rgba) -> f32 {
+    let base = label_baseline(h.cy - gp::CONTROL_DP * d * 0.5, gp::CONTROL_DP * d, em_px);
+    r.text(gl, batch, title, h.title_x, base, em_px, h.title_room, col, pal.weight(role))
+}
+
+/// A text capsule: glass with its words centred in it.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_text_capsule(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, fill: Fill, under: u32, col: Rgba) {
+    draw_capsule(batch, pal, d, rect, fill, under);
+    let em = pal.px(Role::Button, d);
+    let room = (rect.w - 2.0 * gp::TEXT_CAPSULE_PAD_DP * d).max(8.0);
+    let w = r.measure(label, em, room, pal.weight(Role::Button));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Button));
+}
+
+/// How wide `label` is as a text capsule's words.
+pub(crate) fn text_capsule_words(r: &mut Renderer, pal: &Palette, d: f32, label: &str) -> f32 {
+    r.measure(label, pal.px(Role::Button, d), 240.0 * d, pal.weight(Role::Button))
+}
+
+// ---- Segmented control ----
+
+/// A segmented control on a plain track: the chosen part has a raised thumb. Words are 15
+/// medium; the chosen one is the ink colour, the others the grey.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: usize) {
+    batch.rect(seg.track, ctl_fill(pal), seg.track.h * 0.5);
+    let em = pal.px(Role::TabLabel, d);
+    for (i, label) in labels.iter().enumerate().take(seg.n) {
+        let t = seg.thumbs[i];
+        let on = i == active;
+        if on {
+            // The thumb has a small shadow of its own (the mockup's lift2).
+            let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
+            batch.glow(Rect::new(t.x, t.y + dy * d, t.w, t.h), Rgba::hex(pal.shadow).with_alpha(a), t.h * 0.5, blur * d);
+            batch.rect(t, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha), t.h * 0.5);
+        }
+        let room = (t.w - 8.0 * d).max(8.0);
+        let tw = r.measure(label, em, room, pal.weight(Role::TabLabel));
+        let col = Rgba::hex(if on { pal.text } else { pal.sub });
+        r.text(gl, batch, label, t.x + (t.w - tw) * 0.5, label_baseline(t.y, t.h, em), em, room, col, pal.weight(Role::TabLabel));
+    }
+}
+
+// ---- Chips ----
+
+/// A chip: grey on its track fill, or tinted with the chosen colour and words.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool) {
+    batch.rect(rect, if chosen { on_fill(pal) } else { ctl_fill(pal) }, rect.h * 0.5);
+    let em = pal.px(Role::Chip, d);
+    let col = Rgba::hex(if chosen { pal.accent } else { pal.sub });
+    let room = (rect.w - 2.0 * gp::CHIP_PAD_DP * d).max(8.0);
+    r.text(gl, batch, label, rect.x + gp::CHIP_PAD_DP * d, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Chip));
+}
+
+/// The fade over the end of a chip row that ends at `right` (it covers `top..top + h`): the
+/// page colour laid over the chips, growing to solid at the end.
+pub(crate) fn draw_chip_fade(batch: &mut Batch, d: f32, right: f32, top: f32, h: f32, page: u32) {
+    for (x, w, strength) in gp::chip_fade(right, d) {
+        batch.rect(Rect::new(x, top, w, h), Rgba::hex(page).with_alpha(strength), 0.0);
+    }
+}
+
+// ---- Buttons ----
+
+/// A button for the three kinds of action: Primary is the main fill with white words,
+/// Tinted is the chosen tint with the chosen words, Quiet is the grey control fill.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, kind: manga_core::ui::ui_parts::ButtonKind, danger: bool) {
+    use manga_core::ui::ui_parts::ButtonKind;
+    let (fill, text) = match kind {
+        ButtonKind::Primary => (Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
+        ButtonKind::Tinted => (on_fill(pal), Rgba::hex(pal.accent)),
+        ButtonKind::Quiet => (ctl_fill(pal), Rgba::hex(if danger { pal.red } else { pal.text })),
+    };
+    batch.rect(rect, fill, rect.h * 0.5);
+    let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
+    let em = pal.px(role, d);
+    let room = (rect.w - 8.0 * d).max(8.0);
+    let w = r.measure(label, em, room, pal.weight(role));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, text, pal.weight(role));
+}
+
+/// The round play button of a row: 36, the main fill, a white triangle.
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
+    batch.rect(rect, Rgba::hex(pal.main), rect.h * 0.5);
+    let (cx, cy, k) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 16.0 * d / 24.0);
+    let col = Rgba::hex(pal.on_main);
+    // M8 5l11 7-11 7z, centred: three strokes make a solid-looking triangle.
+    for i in 0..=8 {
+        let t = i as f32 / 8.0;
+        let h = 7.0 * (1.0 - t);
+        batch.rect(Rect::new(cx + (-5.0 + 11.0 * t) * k - 0.6 * k, cy - h * k, 1.4 * k, 2.0 * h * k), col, 0.0);
+    }
+}
+
+// ---- Switch and ticks ----
+
+/// A switch, 51 by 31: the track is the on colour or the off grey, the knob white with a
+/// small shadow.
+pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
+    let track = if on { Rgba::hex(pal.switch_on) } else { Rgba::hex(pal.off).with_alpha(pal.off_alpha) };
+    batch.rect(sw, track, sw.h * 0.5);
+    let (kx, ky, kr) = gp::switch_knob(sw, on, d);
+    batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25), kr, 4.0 * d);
+    batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
+}
+
+/// A tick: 24 round. Selected is the main fill with a white check; empty is a ring.
+pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32, selected: bool) {
+    let s = gp::TICK_DP * d;
+    let rect = Rect::new(cx - s * 0.5, cy - s * 0.5, s, s);
+    if selected {
+        batch.rect(rect, Rgba::hex(pal.main), s * 0.5);
+        draw_check(batch, cx, cy, 14.0 * d, 2.1 * d, Rgba::hex(pal.on_main));
+    } else {
+        batch.outline(rect, Rgba::hex(pal.ring).with_alpha(pal.ring_alpha), s * 0.5, 1.5 * d);
+    }
+}
+
+/// The mark of a downloaded chapter: a grey circle with a tick (a state, not a choice).
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_downloaded_mark(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
+    let s = 20.0 * d;
+    let col = Rgba::hex(pal.sub);
+    batch.outline(Rect::new(cx - s * 0.5, cy - s * 0.5, s, s), col, s * 0.5, 1.8 * d);
+    draw_check(batch, cx, cy, 12.0 * d, 1.8 * d, col);
+}
+
+// ---- Labels and notes ----
+
+/// A section label over a card: 13 semi-bold grey, on the card's text line (x = 32). The
+/// baseline is that of the 18 dp label box.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, left: f32, box_top: f32, max_w: f32, text: &str) {
+    let em = pal.px(Role::SectionLabel, d);
+    r.text(gl, batch, text, left + gp::LABEL_X_DP * d, label_baseline(box_top, gp::LABEL_H_DP * d, em), em, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+}
+
+/// A note line: 13 grey words (with an optional small icon drawn by `icon` in its 14 dp box)
+/// and an optional text button at the end, on the card text line. `top` is the line's top.
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_note(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, left: f32, top: f32, width: f32, text: &str, icon: Option<&dyn Fn(&mut Batch, Rect, Rgba)>) {
+    let n = gp::note_line(left, top, width, icon.is_some(), d);
+    let col = Rgba::hex(pal.sub);
+    if let (Some(draw), Some(rect)) = (icon, n.icon) {
+        draw(batch, rect, col);
+    }
+    let em = pal.px(Role::Meta, d);
+    r.text(gl, batch, text, n.text_x, label_baseline(top, n.h, em), em, n.text_w, col, pal.weight(Role::Meta));
+}
+
+// ---- Tab bar and tray ----
+
+/// The bar itself: glass, radius 32, the big shadow.
+pub(crate) fn draw_bar(batch: &mut Batch, pal: &Palette, d: f32, bar: Rect, fill: Fill, under: u32) {
+    glass_surface(batch, pal, d, bar, bar.h * 0.5, fill, under, true);
+}
+
+/// One item of the bar or tray: the chosen one is tinted (the whole column, 52 high, radius
+/// 26); `danger` words are red. `icon` draws the 22 dp icon centred at (x, y) in a colour.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_bar_item(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    pal: &Palette,
+    d: f32,
+    item: Rect,
+    label: &str,
+    chosen: bool,
+    danger: bool,
+    icon: impl FnOnce(&mut Batch, f32, f32, Rgba),
+) {
+    if chosen {
+        batch.rect(item, on_fill(pal), item.h * 0.5);
+    }
+    let col = if danger { Rgba::hex(pal.red) } else { glass_ink(pal, chosen) };
+    let (icy, wtop) = gp::bar_item_content(item, d);
+    let cx = item.x + item.w * 0.5;
+    icon(batch, cx, icy, col);
+    let em = pal.px(Role::NavLabel, d);
+    let room = (item.w - 4.0 * d).max(8.0);
+    let tw = r.measure(label, em, room, pal.weight(Role::NavLabel));
+    r.text(gl, batch, label, cx - tw * 0.5, label_baseline(wtop, gp::BAR_WORD_H_DP * d, em), em, room, col, pal.weight(Role::NavLabel));
+}
+
+// ---- Message pill, sheet, dialog, menu ----
+
+/// A short message floating above the bar, with an optional action word. `pill` and
+/// `action` come from [gp::message_pill].
+#[allow(clippy::too_many_arguments)]
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, text: &str, action_label: &str, fill: Fill, under: u32) {
+    glass_surface(batch, pal, d, pill, pill.h * 0.5, fill, under, false);
+    let em = pal.px(Role::Chip, d);
+    let room = (pill.w - 32.0 * d).max(8.0);
+    r.text(gl, batch, text, pill.x + 16.0 * d, label_baseline(pill.y, pill.h, em), em, room, glass_ink(pal, false), pal.weight(Role::Chip));
+    if let Some(a) = action {
+        let w = r.measure(action_label, em, a.w, pal.weight(Role::Chip));
+        r.text(gl, batch, action_label, a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+    }
+}
+
+/// The dim behind a sheet, dialog or menu.
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_scrim(batch: &mut Batch, pal: &Palette, screen: Rect) {
+    batch.rect(screen, Rgba::hex(pal.scrim).with_alpha(pal.scrim_alpha), 0.0);
+}
+
+/// The glass of a bottom sheet with its grab handle. Words inside it are the ink colour.
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_sheet_frame(batch: &mut Batch, pal: &Palette, d: f32, sheet: Rect, fill: Fill, under: u32) {
+    glass_surface(batch, pal, d, sheet, gp::SHEET_R_DP * d, fill, under, true);
+    batch.rect(gp::sheet_grab(sheet, d), Rgba::hex(pal.off).with_alpha(pal.off_alpha), 2.5 * d);
+}
+
+/// The glass of a confirmation box.
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_dialog_frame(batch: &mut Batch, pal: &Palette, d: f32, b: Rect, fill: Fill, under: u32) {
+    glass_surface(batch, pal, d, b, gp::DIALOG_R_DP * d, fill, under, true);
+}
+
+/// The glass of a menu.
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_menu_frame(batch: &mut Batch, pal: &Palette, d: f32, m: Rect, fill: Fill, under: u32) {
+    glass_surface(batch, pal, d, m, gp::MENU_R_DP * d, fill, under, true);
+}
+
+/// A rule between groups of a menu.
+#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
+pub(crate) fn draw_menu_rule(batch: &mut Batch, pal: &Palette, d: f32, menu: Rect, y: f32) {
+    batch.rect(Rect::new(menu.x, y + 4.0 * d, menu.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
+}
+
+#[cfg(all(test, feature = "wgpu"))]
+mod board_tests {
+    //! Every glass part drawn once on a phone-sized page, so the parts nothing uses yet are
+    //! at least drawn somewhere: `VK_DRIVER_FILES=... cargo test -p manga-ui --features
+    //! wgpu`. With `GLASS_BOARD_OUT=/path/prefix` the pictures are saved as raw RGBA
+    //! (`prefix-dark.rgba`, `prefix-light.rgba`, 1080 by 2160) for a look by eye.
+    use super::*;
+    use crate::palette::{MODERN_DARK, MODERN_LIGHT};
+    use manga_platform::gpu::Gl;
+    use manga_platform::render::{Renderer, RendererConfig};
+
+    const D: f32 = 3.0;
+    const W: f32 = 360.0 * D;
+    const H: f32 = 720.0 * D;
+
+    /// Page 0: the header kinds, segmented control, chips, buttons, rows, ticks, the bar and
+    /// the message pill. Page 1: the tray and a menu. Page 2: a sheet. Page 3: a dialog.
+    /// Returns how many parts were drawn.
+    fn draw_board(gl: &Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, fill: Fill, page: usize) -> usize {
+        let d = D;
+        let mut parts = 0;
+        batch.rect(Rect::new(0.0, 0.0, W, H), Rgba::hex(pal.bg), 0.0);
+        let ink = glass_ink(pal, false);
+        // Some page content for the layers on pages 1 to 3 to lie over.
+        let backdrop = |batch: &mut Batch, r: &mut Renderer| {
+            let card = Rect::new(16.0 * d, 100.0 * d, W - 32.0 * d, 560.0 * d);
+            batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+            for i in 0..8 {
+                let y = card.y + 8.0 * d + i as f32 * 68.0 * d;
+                batch.rect(Rect::new(card.x + 16.0 * d, y + 8.0 * d, 44.0 * d, 44.0 * d), Rgba::hex(pal.main).with_alpha(0.5), 8.0 * d);
+                r.text(gl, batch, &format!("A row of the page {i}"), card.x + 72.0 * d, y + 34.0 * d, pal.px(Role::RowTitle, d), 200.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            }
+        };
+        match page {
+            0 => {
+                // Header: tab kind with a two-button capsule.
+                let tab = gp::header(gp::HeaderKind::Tab, 0.0, W, gp::header_cy(24.0 * d, d), d, gp::Trailing::Icons(2));
+                draw_capsule(batch, pal, d, tab.trailing.unwrap(), fill, pal.bg);
+                draw_header_title(gl, r, batch, pal, d, &tab, "Library", Role::PageTitle, pal.px(Role::PageTitle, d), Rgba::hex(pal.text));
+                draw_dots(batch, tab.boxes[0].x + 22.0 * d, tab.cy, 20.0 * d, ink);
+                draw_cross(batch, tab.boxes[1].x + 22.0 * d, tab.cy, d, ink);
+                parts += 2;
+                // Opened kind: round Back, title, a text capsule and a round button.
+                let open = gp::header(gp::HeaderKind::Opened, 0.0, W, gp::header_cy(24.0 * d, d) + 60.0 * d, d, gp::Trailing::TextIcon(r.measure("Select all", pal.px(Role::Button, d), 300.0 * d, pal.weight(Role::Button))));
+                draw_capsule(batch, pal, d, open.lead.unwrap(), fill, pal.bg);
+                draw_back_chevron(batch, open.lead.unwrap().x + 22.0 * d, open.cy, d, ink);
+                draw_text_capsule(gl, r, batch, pal, d, open.boxes[0], "Select all", fill, pal.bg, ink);
+                draw_capsule(batch, pal, d, open.boxes[1], fill, pal.bg);
+                draw_lock(batch, open.boxes[1].x + 22.0 * d, open.cy, d, Rgba::hex(pal.red));
+                draw_header_title(gl, r, batch, pal, d, &open, "Frieren: Beyond Journey's End", Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+                parts += 4;
+                // Segmented control, chips (the row fades), buttons.
+                let seg = gp::segmented(16.0 * d, 200.0 * d, W - 32.0 * d, 3, d);
+                draw_segmented(gl, r, batch, pal, d, &seg, &["Dark", "Light", "System"], 1);
+                let mut x = 16.0 * d;
+                for (i, l) in ["All", "Reading", "Plan to read", "Finished", "On hold"].iter().enumerate() {
+                    let w = r.measure(l, pal.px(Role::Chip, d), 300.0 * d, pal.weight(Role::Chip));
+                    let c = gp::chip_rect(x, 250.0 * d, w, d);
+                    draw_chip(gl, r, batch, pal, d, c, l, i == 0);
+                    x += c.w + gp::CHIP_GAP_DP * d;
+                }
+                draw_chip_fade(batch, d, W, 250.0 * d, 36.0 * d, pal.bg);
+                use manga_core::ui::ui_parts::ButtonKind;
+                draw_button(gl, r, batch, pal, d, Rect::new(16.0 * d, 300.0 * d, 200.0 * d, 48.0 * d), "Start reading", ButtonKind::Primary, false);
+                draw_button(gl, r, batch, pal, d, Rect::new(228.0 * d, 304.0 * d, 100.0 * d, 44.0 * d), "Cancel", ButtonKind::Quiet, false);
+                draw_button(gl, r, batch, pal, d, Rect::new(16.0 * d, 360.0 * d, 100.0 * d, 36.0 * d), "In library", ButtonKind::Tinted, false);
+                draw_play_button(batch, pal, d, Rect::new(130.0 * d, 360.0 * d, 36.0 * d, 36.0 * d));
+                parts += 6;
+                // A label, a card of rows: icon lead + switch, a tick row, a downloaded row.
+                draw_label(gl, r, batch, pal, d, 0.0, 400.0 * d, 300.0 * d, "142 chapters");
+                draw_note(gl, r, batch, pal, d, 0.0, 424.0 * d, W, "Checking for new chapters", Some(&|b: &mut Batch, rc: Rect, col: Rgba| draw_dots(b, rc.x + rc.w * 0.5, rc.y + rc.h * 0.5, rc.w, col)));
+                let card = Rect::new(16.0 * d, 450.0 * d, W - 32.0 * d, 172.0 * d);
+                batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+                let row = Rect::new(card.x, card.y, card.w, 60.0 * d);
+                let g = gp::row_grid(row, gp::RowLead::Icon, gp::RowEnd::Switch, d);
+                draw_dots(batch, g.lead.unwrap().x + 12.0 * d, row.y + 30.0 * d, 22.0 * d, Rgba::hex(pal.text));
+                r.text(gl, batch, "Downloaded only", g.text_x, row.y + 25.0 * d, pal.px(Role::RowTitle, d), g.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                r.text(gl, batch, "Hide what is not saved", g.text_x, row.y + 46.0 * d, pal.px(Role::RowDesc, d), g.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                draw_switch(batch, pal, d, g.end.unwrap(), true);
+                let row2 = Rect::new(card.x, card.y + 60.0 * d, card.w, 52.0 * d);
+                let g2 = gp::row_grid(row2, gp::RowLead::None, gp::RowEnd::Glyph, d);
+                let e = g2.end.unwrap();
+                r.text(gl, batch, "Chapter 107", g2.text_x, row2.y + 31.0 * d, pal.px(Role::RowTitle, d), g2.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                draw_tick(batch, pal, d, e.x + e.w * 0.5, e.y + e.h * 0.5, true);
+                let row3 = Rect::new(card.x, card.y + 112.0 * d, card.w, 60.0 * d);
+                let g3 = gp::row_grid(row3, gp::RowLead::Slot, gp::RowEnd::Glyph, d);
+                let e3 = g3.end.unwrap();
+                r.text(gl, batch, "Chapter 106", g3.text_x, row3.y + 25.0 * d, pal.px(Role::RowTitle, d), g3.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowTitle));
+                draw_downloaded_mark(batch, pal, d, e3.x + e3.w * 0.5, e3.y + e3.h * 0.5);
+                draw_tick(batch, pal, d, e3.x + e3.w * 0.5 - 50.0 * d, e3.y + e3.h * 0.5, false);
+                parts += 6;
+                // The bar with its words, and the message pill above it.
+                let bar = gp::tab_bar(W, H, 48.0, d);
+                draw_bar(batch, pal, d, bar, fill, pal.bg);
+                for (i, l) in ["Library", "Updates", "History", "Browse", "More"].iter().enumerate() {
+                    let item = gp::bar_item(bar, i, 5, d);
+                    draw_bar_item(gl, r, batch, pal, d, item, l, i == 0, false, |b, cx, cy, col| draw_dots(b, cx, cy, 22.0 * d, col));
+                }
+                let tw = r.measure("Removed from history", pal.px(Role::Chip, d), 300.0 * d, pal.weight(Role::Chip));
+                let aw = r.measure("Undo", pal.px(Role::Chip, d), 100.0 * d, pal.weight(Role::Chip));
+                let (pill, action) = gp::message_pill(W, bar.y, tw, aw, d);
+                draw_message_pill(gl, r, batch, pal, d, pill, action, "Removed from history", "Undo", fill, pal.bg);
+                parts += 2;
+            }
+            1 => {
+                backdrop(batch, r);
+                // The tray: the bar again with four items, danger in red.
+                let bar = gp::tab_bar(W, H, 48.0, d);
+                draw_bar(batch, pal, d, bar, fill, pal.bg);
+                for (i, (l, danger)) in [("Mark read", false), ("Mark unread", false), ("Download", false), ("Delete", true)].iter().enumerate() {
+                    let item = gp::bar_item(bar, i, 4, d);
+                    draw_bar_item(gl, r, batch, pal, d, item, l, false, *danger, |b, cx, cy, col| draw_cross(b, cx, cy, d, col));
+                }
+                parts += 1;
+                // A menu over the page, on a scrim.
+                draw_scrim(batch, pal, Rect::new(0.0, 0.0, W, bar.y - 20.0 * d));
+                let m = gp::menu(24.0 * d, 200.0 * d, 250.0 * d, 5, 1, d);
+                draw_menu_frame(batch, pal, d, m, fill, pal.bg);
+                for (i, (l, rule)) in [("Open", 0), ("Mark as read", 0), ("Download unread", 0), ("Move to category", 0), ("Remove from library", 1)].iter().enumerate() {
+                    let it = gp::menu_item(m, i, *rule, d);
+                    let col = Rgba::hex(if i == 4 { pal.red } else { pal.text });
+                    draw_dots(batch, it.x + 26.0 * d, it.y + it.h * 0.5, 20.0 * d, col);
+                    r.text(gl, batch, l, it.x + 48.0 * d, label_baseline(it.y, it.h, pal.px(Role::RowTitle, d)), pal.px(Role::RowTitle, d), it.w - 64.0 * d, col, pal.weight(Role::RowTitle));
+                }
+                draw_menu_rule(batch, pal, d, m, gp::menu_item(m, 3, 0, d).y + gp::MENU_ITEM_H_DP * d);
+                parts += 1;
+            }
+            2 => {
+                backdrop(batch, r);
+                draw_scrim(batch, pal, Rect::new(0.0, 0.0, W, H));
+                let rows_h = 3.0 * 60.0 * d;
+                let sh = gp::sheet(W, H, rows_h, d);
+                draw_sheet_frame(batch, pal, d, sh, fill, pal.bg);
+                r.text(gl, batch, "Download", sh.x + 20.0 * d, label_baseline(sh.y + 21.0 * d, 24.0 * d, pal.px(Role::Heading, d)), pal.px(Role::Heading, d), sh.w - 40.0 * d, Rgba::hex(pal.text), pal.weight(Role::Heading));
+                for (i, (t, dsc)) in [("Download next", "The next unread chapter"), ("Download next 5", "The next five unread chapters"), ("Download unread", "Every chapter you have not read")].iter().enumerate() {
+                    let row = Rect::new(sh.x, gp::sheet_rows_top(sh, d) + i as f32 * 60.0 * d, sh.w, 60.0 * d);
+                    let g = gp::row_grid(row, gp::RowLead::Icon, gp::RowEnd::None, d);
+                    draw_dots(batch, g.lead.unwrap().x + 12.0 * d, row.y + 30.0 * d, 22.0 * d, Rgba::hex(pal.text));
+                    r.text(gl, batch, t, g.text_x, row.y + 25.0 * d, pal.px(Role::RowTitle, d), g.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                    r.text(gl, batch, dsc, g.text_x, row.y + 46.0 * d, pal.px(Role::RowDesc, d), g.text_w, glass_ink(pal, false), pal.weight(Role::RowDesc));
+                }
+                let cancel = gp::sheet_cancel(sh, rows_h, d);
+                draw_button(gl, r, batch, pal, d, cancel, "Cancel", manga_core::ui::ui_parts::ButtonKind::Quiet, false);
+                parts += 1;
+            }
+            _ => {
+                backdrop(batch, r);
+                draw_scrim(batch, pal, Rect::new(0.0, 0.0, W, H));
+                let (db, [l, rr]) = gp::dialog(W, H, 2, d);
+                draw_dialog_frame(batch, pal, d, db, fill, pal.bg);
+                let em = pal.px(Role::Heading, d);
+                let tw = r.measure("Clear all history?", em, db.w, pal.weight(Role::Heading));
+                r.text(gl, batch, "Clear all history?", db.x + (db.w - tw) * 0.5, db.y + 22.0 * d + 16.0 * d, em, db.w, Rgba::hex(pal.text), pal.weight(Role::Heading));
+                for (i, line) in ["This removes 214 entries. Your library and", "downloads stay as they are."].iter().enumerate() {
+                    let dm = pal.px(Role::RowDesc, d);
+                    let lw = r.measure(line, dm, db.w, pal.weight(Role::RowDesc));
+                    r.text(gl, batch, line, db.x + (db.w - lw) * 0.5, db.y + (22.0 + 21.0 + 6.0 + 14.0) * d + i as f32 * 18.0 * d, dm, db.w, glass_ink(pal, false), pal.weight(Role::RowDesc));
+                }
+                use manga_core::ui::ui_parts::ButtonKind;
+                draw_button(gl, r, batch, pal, d, l, "Cancel", ButtonKind::Quiet, false);
+                draw_button(gl, r, batch, pal, d, rr, "Clear", ButtonKind::Quiet, true);
+                parts += 1;
+            }
+        }
+        parts
+    }
+
+    fn render(gl: &Gl, pal: &Palette, name: &str) {
+        let mut r = Renderer::new(gl, RendererConfig::LAUNCHER);
+        r.load_fonts();
+        let mut batch = Batch::new();
+        let mut total = 0;
+        for page in 0..4 {
+            for fill in [Fill::Tint, Fill::Solid] {
+                // Glyphs are made a few at a time: draw again until the page has all its words.
+                let mut px = Vec::new();
+                for _ in 0..30 {
+                    r.begin_frame();
+                    batch.clear();
+                    let parts = draw_board(gl, &mut r, &mut batch, pal, fill, page);
+                    if fill == Fill::Tint {
+                        total += if px.is_empty() { parts } else { 0 };
+                    }
+                    assert!(batch.len() > 20, "{name} page {page}: {} shapes", batch.len());
+                    r.draw(gl, &batch, (W as i32, H as i32));
+                    px = gl.capture((W as u32, H as u32));
+                    if !r.wants_redraw() {
+                        break;
+                    }
+                }
+                if fill == Fill::Tint {
+                    if let Ok(prefix) = std::env::var("GLASS_BOARD_OUT") {
+                        std::fs::write(format!("{prefix}-{name}-{page}.rgba"), &px).unwrap();
+                    }
+                }
+                if page == 0 {
+                    // The bar is on the page: its pixel is the glass over the page, not the page.
+                    let bar = gp::tab_bar(W, H, 48.0, D);
+                    let at = ((bar.y + 4.0 * D) as usize * W as usize + (bar.x + 60.0 * D) as usize) * 4;
+                    let page_px = [((pal.bg >> 16) & 0xFF) as u8, ((pal.bg >> 8) & 0xFF) as u8, (pal.bg & 0xFF) as u8];
+                    assert_ne!(&px[at..at + 3], &page_px[..], "{name} {fill:?}: the bar shows");
+                }
+            }
+        }
+        assert_eq!(total, 24, "{name}: every part is drawn");
+    }
+
+    #[test]
+    fn every_glass_part_draws_in_both_themes() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        render(&gl, &MODERN_DARK, "dark");
+        render(&gl, &MODERN_LIGHT, "light");
+    }
+}
