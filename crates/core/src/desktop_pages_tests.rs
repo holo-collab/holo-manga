@@ -262,3 +262,29 @@ fn search_on_a_computer_is_the_glass_page_with_a_field_in_the_header_and_140_to_
         assert!(!st.cmds.is_empty() || st.screen != Screen::GlobalSearch, "a cover took the tap at {w}");
     }
 }
+
+#[test]
+fn downloads_on_a_computer_is_one_layout_in_the_column_and_taps_use_its_rects() {
+    for w in [1280.0f32, 1920.0] {
+        let (db, mut st) = desk(w, 800.0, Screen::Downloads);
+        let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/d".into(), title: "Clover".into(), in_library: true, ..Default::default() }).unwrap();
+        let ch = |n: i64, state: DlState| DownloadJob {
+            manga: m.clone(),
+            chapter: ChapterItem { id: n, url: format!("/d{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() },
+            state,
+        };
+        st.download_jobs = vec![ch(1, DlState::Running), ch(2, DlState::Failed("Out of space".into()))];
+        st.fit_frame();
+        let rows = st.downloads_layout();
+        assert!(matches!(rows[0].2, DlRow::Note), "the note line comes first at {w}");
+        let p = st.download_job_parts(0).expect("a glass row");
+        assert_eq!(p.end.w, 44.0);
+        assert!(p.row.x >= 16.0 && p.row.x + p.row.w <= st.width + 0.01, "inside the column at {w}");
+        let (r, b) = st.download_job_buttons(1).into_iter().next().unwrap();
+        assert_eq!(b, DlButton::Retry);
+        assert_eq!(r, st.download_job_parts(1).unwrap().end, "the button is the row's end box");
+        st.cmds.clear();
+        tap_page(&mut st, &db, r);
+        assert!(!st.cmds.is_empty() || matches!(st.download_jobs[1].state, DlState::Running), "retry acted at {w}");
+    }
+}

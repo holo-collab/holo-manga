@@ -196,6 +196,11 @@ fn the_list_pages_in_a_computers_window() {
             pg::paint_items(&gl, &mut r, &pv.private_library.clone(), 16);
             desk(&mut pv, w, h);
             save(&format!("page-private-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut pv));
+            let (_db, mut dl) = crate::settings_screen_tests::downloads_state(dark, Look::Modern);
+            crate::settings_screen_tests::paint_jobs(&gl, &mut r, &dl);
+            dl.back_stack.push((Screen::Main(MainTab::More), 0.0));
+            desk(&mut dl, w, h);
+            save(&format!("page-downloads-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut dl));
             for (name, ext) in [("browse", false), ("browse-ext", true)] {
                 let (_db, mut st) = pg::browse_state(dark, Look::Modern, ext);
                 desk(&mut st, w, h);
