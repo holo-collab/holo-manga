@@ -26,20 +26,6 @@ fn glass_on(st: &AppState) -> bool {
     st.settings.frosted_glass && st.settings.look == Look::Modern && matches!(st.screen, Screen::Main(_))
 }
 
-/// How strongly the cover wash tints the window background.
-const WASH_OPACITY: f32 = 0.55;
-
-/// Draws the part of the cover wash that lies under `rect` (the wash stretches over the
-/// whole window). Drawn on top of a solid strip, it puts back what the strip hid. Nothing
-/// when no wash is drawn this frame.
-fn wash_over(batch: &mut Batch, st: &AppState, rect: Rect) {
-    let Some([u0, v0, u1, v1]) = st.wash_uv else { return };
-    let (ww, wh) = (st.window_w().max(1.0), st.height.max(1.0));
-    let at = |t: f32, a: f32, b: f32| a + (b - a) * t.clamp(0.0, 1.0);
-    let uv = [at(rect.x / ww, u0, u1), at(rect.y / wh, v0, v1), at((rect.x + rect.w) / ww, u0, u1), at((rect.y + rect.h) / wh, v0, v1)];
-    batch.image(rect, uv, 0.0, WASH_OPACITY);
-}
-
 /// The glass tint of the current palette.
 fn glass_tint(pal: &Palette) -> Rgba {
     let [r, g, b, a] = pal.glass_tint;
@@ -139,17 +125,6 @@ pub fn draw_app(
     }
 
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
-    // The desktop's cover wash goes first, so the glass blurs it along with the page. The
-    // little picture is made once per cover; each frame only draws one stretched square.
-    st.wash_uv = None;
-    if st.cover_wash_wanted() {
-        let uv = st.cover_wash_key().and_then(|k| r.icon_uv(k));
-        if uv.is_none() {
-            st.request_cover_wash();
-        }
-        st.wash_uv = uv;
-        wash_over(batch, st, Rect::new(0.0, 0.0, st.window_w(), st.height));
-    }
 
     match st.screen.clone() {
         Screen::Main(tab) => {
@@ -160,7 +135,6 @@ pub fn draw_app(
                 st.scroll_y = st.max_scroll.max(0.0);
                 batch.clear();
                 batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
-                wash_over(batch, st, Rect::new(0.0, 0.0, st.window_w(), st.height));
                 draw_main_content(gl, r, batch, st, tab);
             }
             if glass_on(st) {
@@ -824,10 +798,6 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         batch.frost(Rect::new(cx, 0.0, cw, glass_header_bottom(st)), 0.0, glass_tint(pal));
     } else {
         batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-        if pal.round {
-            // Modern's solid header is the page's own colour, so the wash runs through it.
-            wash_over(batch, st, Rect::new(cx, 0.0, cw, hb));
-        }
     }
     let modern = st.settings.look != Look::Classic;
     if !modern {
@@ -966,9 +936,7 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, bottom: f32) {
     let pal = palette(st);
     let d = st.density;
-    let strip = Rect::new(st.content_left(), top, st.content_width(), bottom - top);
-    batch.rect(strip, Rgba::hex(bg(st)), 0.0);
-    wash_over(batch, st, strip);
+    batch.rect(Rect::new(st.content_left(), top, st.content_width(), bottom - top), Rgba::hex(bg(st)), 0.0);
     let classic = st.settings.look == Look::Classic;
     if classic {
         batch.rect(Rect::new(st.content_left() + 16.0 * d, bottom - d, st.content_width() - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
@@ -1378,7 +1346,6 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // The strip round the panel: a page drawn beside the sidebar is shifted right, and
         // this strip would otherwise show the empty window behind it (black, in light).
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
-        wash_over(batch, st, Rect::new(0.0, 0.0, w, st.height));
         if glass_on(st) {
             batch.frost(panel, pal.r_card.max(20.0) * d, glass_tint(pal));
         } else {
@@ -1592,7 +1559,6 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(Rect::new(cx, hb + cat_h - d, cw, d), Rgba::hex(pal.div), 0.0);
     } else if !glass_header(st) {
         batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bg(st)), 0.0);
-        wash_over(batch, st, Rect::new(cx, hb, cw, cat_h));
     }
     let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into()), (Some(0), "Default".into())];
     for c in &st.categories {
@@ -4636,6 +4602,27 @@ fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32) {
     }
 }
 
+/// The hint under the Frosted glass switch, worded for the device it is shown on.
+fn frosted_hint(desktop: bool) -> (&'static str, Option<&'static str>) {
+    if desktop {
+        ("Blurs the page behind the top bar and the side menu.", None)
+    } else {
+        ("Blurs the page behind the top and bottom bars.", Some("Scrolling may be less smooth on older phones."))
+    }
+}
+
+#[cfg(test)]
+mod frosted_hint_tests {
+    use super::frosted_hint;
+    #[test]
+    fn desktop_hint_does_not_mention_phones() {
+        let (a, b) = frosted_hint(true);
+        assert!(!a.to_lowercase().contains("phone"));
+        assert!(b.is_none());
+        assert!(frosted_hint(false).1.unwrap().contains("phones"));
+    }
+}
+
 /// The look cards and, under Modern, the Theme and Frosted glass rows at the top of Appearance.
 fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette) {
     use crate::palette::{MODERN_DARK, MODERN_LIGHT};
@@ -4676,13 +4663,11 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     }
     let g = st.frosted_row_rect();
     r.text(gl, batch, "Frosted glass", 18.0 * d, g.y + 28.0 * d, 15.0 * d, st.width - 110.0 * d, Rgba::hex(pal.text), Weight::Bold);
-    let (line1, line2) = if st.desktop {
-        ("Blurs the page behind the top bar and the side menu.", "The cover you are reading shows through as a soft colour.")
-    } else {
-        ("Blurs the page behind the top and bottom bars.", "Scrolling may be less smooth on older phones.")
-    };
+    let (line1, line2) = frosted_hint(st.desktop);
     r.text(gl, batch, line1, 18.0 * d, g.y + 49.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
-    r.text(gl, batch, line2, 18.0 * d, g.y + 66.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
+    if let Some(line2) = line2 {
+        r.text(gl, batch, line2, 18.0 * d, g.y + 66.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
+    }
     draw_holo_switch(batch, pal, st.width - 62.0 * d, g.y + (g.h - 22.0 * d) * 0.5, d, st.settings.frosted_glass);
 }
 
@@ -5541,61 +5526,6 @@ mod glass_tests {
         assert_eq!(n, 2);
         assert_eq!(regions[1], st.sidebar_rect());
         assert_eq!(regions[0].x, st.content_left());
-    }
-
-    #[test]
-    fn the_wash_is_one_stretched_square_and_strips_take_their_own_slice() {
-        let mut st = main_screen(Look::Modern, true);
-        st.desktop = true;
-        st.window_width = 1000.0;
-        st.height = 500.0;
-        let mut batch = Batch::default();
-        wash_over(&mut batch, &st, Rect::new(0.0, 0.0, 1000.0, 500.0));
-        assert_eq!(batch.len(), 0, "no wash, nothing drawn");
-        st.wash_uv = Some([0.0, 0.0, 0.5, 0.5]);
-        wash_over(&mut batch, &st, Rect::new(0.0, 0.0, 1000.0, 500.0));
-        assert_eq!(batch.len(), 1, "one quad for the whole window");
-        wash_over(&mut batch, &st, Rect::new(500.0, 0.0, 500.0, 250.0));
-        assert_eq!(batch.len(), 2);
-    }
-
-    #[test]
-    fn the_wash_never_breaks_reading_contrast() {
-        use crate::palette::{contrast, MODERN_DARK, MODERN_LIGHT};
-        // Covers at the extremes: white, black, every saturated colour, greys, a busy mix.
-        let flat = |c: [u8; 3]| -> Vec<u8> { (0..64 * 64).flat_map(|_| [c[0], c[1], c[2], 255]).collect() };
-        let mut covers: Vec<Vec<u8>> = [
-            [255, 255, 255], [0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255], [128, 128, 128], [255, 200, 120],
-        ]
-        .into_iter()
-        .map(flat)
-        .collect();
-        let mut busy = flat([0, 0, 0]);
-        for (i, px) in busy.chunks_mut(4).enumerate() {
-            let c = [[255, 255, 255], [255, 0, 0], [0, 0, 0], [0, 255, 0]][(i / 7 + i / 64) % 4];
-            px[..3].copy_from_slice(&c);
-        }
-        covers.push(busy);
-        for (dark, pal) in [(true, &MODERN_DARK), (false, &MODERN_LIGHT)] {
-            let mut worst = f32::MAX;
-            for cover in &covers {
-                let wash = manga_draw::shape::wash_for(cover, 64, 64, dark);
-                for px in wash.chunks(4) {
-                    // Exactly as drawn: the wash at its opacity over the desktop's page colour.
-                    let mix = |shift: u32, c: u8| {
-                        let page = ((pal.bg_desktop >> shift) & 0xFF) as f32;
-                        (page * (1.0 - WASH_OPACITY) + c as f32 * WASH_OPACITY).round() as u32
-                    };
-                    let page = (mix(16, px[0]) << 16) | (mix(8, px[1]) << 8) | mix(0, px[2]);
-                    for (name, ink) in [("text", pal.text), ("sub", pal.sub)] {
-                        let ratio = contrast(ink, page);
-                        worst = worst.min(ratio);
-                        assert!(ratio >= 4.5, "{name} over {page:06X} in {} is only {ratio:.2}:1", if dark { "dark" } else { "light" });
-                    }
-                }
-            }
-            println!("worst reading contrast ({}): {worst:.2}", if dark { "dark" } else { "light" });
-        }
     }
 }
 

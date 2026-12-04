@@ -15,13 +15,6 @@ pub struct ContinueItem {
     pub chapter_id: i64,
 }
 
-/// Atlas keys of cover washes start with this; the host turns such an answer into a wash.
-pub const COVER_WASH_PREFIX: &str = "wash:";
-/// A wash made for the dark look, and for the light look (each is kept dim or pale enough to
-/// read over, in its own way).
-pub const COVER_WASH_DARK: &str = "wash:dark:";
-pub const COVER_WASH_LIGHT: &str = "wash:light:";
-
 const ROW_H: f32 = 100.0;
 const CARD_H: f32 = 80.0;
 
@@ -58,49 +51,6 @@ impl AppState {
             let title = m.title.clone();
             self.continue_items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target });
         }
-    }
-
-    /// The desktop's cover wash is wanted: Modern, frosted glass on, a main screen, and a
-    /// title to take the colours from (the newest in Continue reading). Never for a private
-    /// title: the private library keeps its covers out of the shared window.
-    pub fn cover_wash_wanted(&self) -> bool {
-        self.desktop
-            && self.settings.look == Look::Modern
-            && self.settings.frosted_glass
-            && matches!(self.screen, Screen::Main(_))
-            && self.continue_items.first().is_some_and(|c| !c.manga.is_private)
-    }
-
-    /// The atlas key the wash of the current Continue cover lives under, when one is wanted.
-    /// Built again only when the title or the dark/light look changes.
-    pub fn cover_wash_key(&mut self) -> Option<&str> {
-        if !self.cover_wash_wanted() {
-            return None;
-        }
-        let dark = self.dark();
-        let m = &self.continue_items.first()?.manga;
-        if self.wash_key.0 != m.id || self.wash_key.1.is_empty() || self.wash_key.1.starts_with(COVER_WASH_DARK) != dark {
-            let prefix = if dark { COVER_WASH_DARK } else { COVER_WASH_LIGHT };
-            self.wash_key = (m.id, format!("{prefix}{}", m.cover_key()));
-        }
-        Some(&self.wash_key.1)
-    }
-
-    /// Ask for the current cover's pixels so a wash can be made from them (the host answers
-    /// under the wash key, from its copy on disk when it has one). Allocates nothing while
-    /// the answer is on its way or after a failure that is still waiting to be retried.
-    pub fn request_cover_wash(&mut self) {
-        if self.cover_wash_key().is_none() {
-            return;
-        }
-        let key = self.wash_key.1.as_str();
-        if self.requested_covers.contains(key) || self.cover_failures.get(key).is_some_and(|&(_, retry_at)| self.clock_ms < retry_at) {
-            return;
-        }
-        let key = key.to_owned();
-        let Some(m) = self.continue_items.first() else { return };
-        let (source_id, url) = (m.manga.source_id, m.manga.thumbnail_url.clone());
-        self.request_cover_if_needed(source_id, &key, &url);
     }
 
     /// Wide enough for a row of cards: computers and an unfolded Fold.
