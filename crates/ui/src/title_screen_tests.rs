@@ -223,3 +223,22 @@ fn every_tray_label_fits_on_one_line_at_360_dp_with_five_actions() {
         }
     }
 }
+
+#[test]
+fn the_download_sheet_clears_a_three_button_bar() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let (_db, mut st) = title_state(dark, Look::Modern);
+        paint(&gl, &mut r, &st);
+        st.bot_ins = 48.0 * D;
+        st.open_title_menu(TitleMenu::Download);
+        let sheet = st.dl_sheet().unwrap();
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("dlsheet-bar-{}", if dark { "dark" } else { "light" }), &px);
+        // The Cancel pill ends above the bar's top edge, with the margin between.
+        assert!(sheet.cancel.y + sheet.cancel.h + 8.0 * D <= st.height - st.bot_ins + 0.01, "{:?}", sheet.cancel);
+    }
+}
