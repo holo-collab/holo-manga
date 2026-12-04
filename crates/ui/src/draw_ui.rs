@@ -1107,7 +1107,7 @@ fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     r.text(gl, batch, &title, 52.0 * d, ty, 17.0 * d, (all.x - 60.0 * d).max(60.0), Rgba::hex(pal.text), Weight::Bold);
     let lbl = "Select all";
     let w = r.measure(lbl, 13.5 * d, all.w, Weight::Bold);
-    let right = all.x + all.w - 4.0 * d;
+    let right = all.x + all.w - (if pal.round { 7.0 } else { 4.0 }) * d;
     batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), pill(pal, 36.0 * d));
     r.text(gl, batch, lbl, right - w, ty, 13.5 * d, all.w, Rgba::hex(pal.accent), Weight::Bold);
 }
@@ -1170,7 +1170,8 @@ fn draw_sub_header(
     // Each action's words end at the right of its 68-point slot; the rightmost may reach
     // further left (its click area is wider).
     for (i, act) in actions.iter().rev().enumerate() {
-        let right = st.width - (i as f32) * 68.0 * d - 12.0 * d;
+        // Modern: the round button ends 8 dp from the edge, like the icon buttons above.
+        let right = st.width - (i as f32) * 68.0 * d - (if pal.round { 19.0 } else { 12.0 }) * d;
         let room = if i == 0 { 80.0 * d } else { 64.0 * d };
         if act.is_empty() {
             continue;
@@ -4569,10 +4570,12 @@ fn draw_settings_sub(
             }
             RowKind::Action(a) if !a.is_empty() => {
                 let aw = r.measure(a, 12.0 * d, 84.0 * d, Weight::Bold);
+                // Modern: the button sits inside the card, which stops 6 dp short of the screen edge.
+                let shift = if modern { 14.0 * d } else { 0.0 };
                 if modern {
-                    batch.rect(Rect::new(st.width - aw - 32.0 * d, y + row_h * 0.5 - 15.0 * d, aw + 28.0 * d, 30.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 15.0 * d);
+                    batch.rect(Rect::new(st.width - aw - 32.0 * d - shift, y + row_h * 0.5 - 15.0 * d, aw + 28.0 * d, 30.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 15.0 * d);
                 }
-                r.text(gl, batch, a, st.width - aw - 18.0 * d, y + 38.0 * d, 12.0 * d, 84.0 * d, Rgba::hex(pal.accent), Weight::Bold);
+                r.text(gl, batch, a, st.width - aw - 18.0 * d - shift, y + 38.0 * d, 12.0 * d, 84.0 * d, Rgba::hex(pal.accent), Weight::Bold);
             }
             _ => {}
         }
