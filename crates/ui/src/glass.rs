@@ -397,6 +397,16 @@ pub(crate) enum LineIcon {
     PlayOutline,
     /// Two sheets (copy).
     Copy,
+    /// The outline icons of the More and Settings rows.
+    Lock,
+    Gear,
+    Info,
+    Palette,
+    Data,
+    Translate,
+    Reader,
+    Player,
+    Compass,
 }
 
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
@@ -552,6 +562,70 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
         LineIcon::Copy => {
             batch.outline(Rect::new(ox + 9.0 * k, oy + 9.0 * k, 11.0 * k, 11.0 * k), col, 2.0 * k, w);
             line(batch, &[(5.0, 15.0), (5.0, 5.0), (15.0, 5.0)]);
+        }
+        LineIcon::Lock => {
+            // M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3
+            batch.outline(Rect::new(ox + 6.0 * k, oy + 11.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
+            let mut pts = vec![(8.5, 11.0), (8.5, 8.0)];
+            pts.extend(arc_pts(12.0, 8.0, 3.5, PI, 2.0 * PI, 12));
+            pts.push((15.5, 11.0));
+            line(batch, &pts);
+        }
+        LineIcon::Gear => {
+            // A ring with eight short rays.
+            batch.outline(Rect::new(ox + 9.0 * k, oy + 9.0 * k, 6.0 * k, 6.0 * k), col, 3.0 * k, w);
+            for (a, b) in [((12.0, 2.5), (12.0, 5.5)), ((12.0, 18.5), (12.0, 21.5)), ((2.5, 12.0), (5.5, 12.0)), ((18.5, 12.0), (21.5, 12.0)), ((5.3, 5.3), (7.4, 7.4)), ((16.6, 16.6), (18.7, 18.7)), ((5.3, 18.7), (7.4, 16.6)), ((16.6, 7.4), (18.7, 5.3))] {
+                line(batch, &[a, b]);
+            }
+        }
+        LineIcon::Info => {
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(12.0, 11.0), (12.0, 17.0)]);
+            batch.circle(ox + 12.0 * k, oy + 7.5 * k, 1.1 * k, col);
+        }
+        LineIcon::Palette => {
+            // The round palette: a circle with a thumb notch at the lower right, and three dots.
+            let mut pts = arc_pts(12.0, 12.0, 9.0, -FRAC_PI_2, -1.5 * PI, 30);
+            pts.extend([(13.0, 19.0), (13.2, 17.6), (14.5, 16.5), (17.0, 16.5)]);
+            pts.extend(arc_pts(17.0, 12.5, 4.0, FRAC_PI_2, 0.0, 8));
+            pts.extend(arc_pts(12.0, 12.0, 9.0, 0.0, -FRAC_PI_2, 8));
+            line(batch, &pts);
+            for (x, y) in [(7.5, 11.0), (10.0, 7.5), (14.5, 7.5)] {
+                batch.circle(ox + x * k, oy + y * k, 1.1 * k, col);
+            }
+        }
+        LineIcon::Data => {
+            batch.outline(Rect::new(ox + 4.0 * k, oy + 5.0 * k, 16.0 * k, 6.0 * k), col, 1.5 * k, w);
+            batch.outline(Rect::new(ox + 4.0 * k, oy + 13.0 * k, 16.0 * k, 6.0 * k), col, 1.5 * k, w);
+            batch.circle(ox + 8.0 * k, oy + 8.0 * k, 1.0 * k, col);
+            batch.circle(ox + 8.0 * k, oy + 16.0 * k, 1.0 * k, col);
+        }
+        LineIcon::Translate => {
+            line(batch, &[(4.0, 5.0), (13.0, 5.0)]);
+            line(batch, &[(8.5, 3.0), (8.5, 5.0)]);
+            line(batch, &[(6.0, 5.0), (6.6, 8.0), (9.0, 11.5), (12.0, 13.0)]);
+            line(batch, &[(11.0, 5.0), (10.2, 8.5), (7.5, 11.8), (4.0, 13.0)]);
+            line(batch, &[(13.0, 21.0), (17.0, 12.0), (21.0, 21.0)]);
+            line(batch, &[(14.5, 18.0), (19.5, 18.0)]);
+        }
+        LineIcon::Reader => {
+            // Two open pages, each with a rounded inner edge: M3 5h7a2 2 0 0 1 2 2v12a2 2 0 0 0-2-2H3z, and its mirror.
+            let mut left = vec![(3.0, 5.0), (10.0, 5.0)];
+            left.extend(arc_pts(10.0, 7.0, 2.0, -FRAC_PI_2, 0.0, 6));
+            left.push((12.0, 19.0));
+            left.extend(arc_pts(10.0, 19.0, 2.0, 0.0, -FRAC_PI_2, 6));
+            left.extend([(3.0, 17.0), (3.0, 5.0)]);
+            let right: Vec<(f32, f32)> = left.iter().map(|&(x, y)| (24.0 - x, y)).collect();
+            line(batch, &left);
+            line(batch, &right);
+        }
+        LineIcon::Player => {
+            batch.outline(Rect::new(ox + 4.0 * k, oy + 5.0 * k, 16.0 * k, 14.0 * k), col, 1.5 * k, w);
+            line(batch, &[(10.0, 9.0), (15.0, 12.0), (10.0, 15.0), (10.0, 9.0)]);
+        }
+        LineIcon::Compass => {
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5), (15.5, 8.5)]);
         }
         LineIcon::Arc => {
             // From the top, clockwise, round to the left of the top: 289 degrees.

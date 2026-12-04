@@ -555,7 +555,7 @@ fn classic_and_other_pages_have_no_bar_there() {
     assert_eq!(st.bar_tab(), None);
     assert!(!st.floating_bar());
     let (_db, mut m) = browse(Look::Modern);
-    m.screen = Screen::Settings;
+    m.screen = Screen::Categories;
     assert_eq!(m.bar_tab(), None);
 }
 

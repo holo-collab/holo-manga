@@ -92,7 +92,9 @@ pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
     // Modern: the glass grid's rows (the name 15, the grey lines 13 on an 18 line, the block
     // centred in a row 60 high or as tall as its lines); Classic: where it always was.
     let (title_base, desc_base, line_h) = if pal.round {
-        let (t, ds) = manga_core::ui::glass_parts::row_baselines_dp(manga_core::ui::glass_parts::row_min_dp(lines.max(1)), lines.max(1));
+        // A row with no grey line (52 high) centres its name alone.
+        let n = if desc.is_empty() { 0 } else { lines.max(1) };
+        let (t, ds) = manga_core::ui::glass_parts::row_baselines_dp(manga_core::ui::glass_parts::row_min_dp(n), n);
         (top + t * d, top + ds * d, manga_core::ui::glass_parts::ROW_DESC_LINE_DP * d)
     } else {
         (top + 25.0 * d, top + 44.0 * d, de * 1.3)

@@ -1,0 +1,271 @@
+//! Drawing for the glass More app row, Appearance and Downloads. Every place comes from
+//! `manga_core::ui` (see `ui_more.rs`, `ui_choices.rs`, `ui_downloads.rs`), so a tap lands
+//! where a thing is drawn. Rows are on the shared row grid.
+
+use manga_core::model::{Look, ThemeMode};
+use manga_core::ui::glass_parts as gp;
+use manga_core::ui::ui_parts::label_baseline;
+use manga_core::ui::{AppState, DlRow, DlState};
+use manga_draw::batch::Batch;
+use manga_draw::{Rect, Rgba};
+use manga_platform::render::Renderer;
+
+use crate::draw_ui::bg;
+use crate::glass::{self, LineIcon};
+use crate::palette::{palette, Palette, Role};
+
+/// The boards' cover colours, used for the look previews.
+const TILES: [u32; 6] = [0x2F5F6F, 0x7A5A4A, 0x4A5A8A, 0x6A3A3A, 0x3F6A4A, 0x6B5A2E];
+
+fn card(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
+    batch.rect(rect, Rgba::hex(pal.card), pal.r_card * d);
+}
+
+/// The rule above a card's second and later rows: the whole width of the card.
+pub(crate) fn rule(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32) {
+    batch.rect(Rect::new(card.x, y, card.w, d), Rgba::hex(pal.row_div), 0.0);
+}
+
+// ---- More ----
+
+/// The app row at the top of More: the icon tile, the name and how much is in the library.
+pub(crate) fn draw_more_app_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette) {
+    let Some(row) = st.more_app_rect() else { return };
+    let d = st.density;
+    card(batch, pal, d, row);
+    let g = gp::row_grid(row, gp::RowLead::Slot, gp::RowEnd::None, d);
+    let tile = g.lead.unwrap_or_default();
+    batch.rect(tile, Rgba::hex(pal.on_tint).with_alpha(pal.on_alpha), 8.0 * d);
+    glass::draw_line_icon(batch, LineIcon::Book, tile.x + tile.w * 0.5, tile.y + tile.h * 0.5, 24.0 * d, Rgba::hex(pal.accent));
+    let words = st.library_summary_words();
+    let (tb, db) = gp::row_baselines_dp(row.h / d, 1);
+    r.text(gl, batch, "Holo Manga", g.text_x, row.y + tb * d, pal.px(Role::RowTitle, d), g.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    r.text(gl, batch, &words, g.text_x, row.y + db * d, pal.px(Role::RowDesc, d), g.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+}
+
+// ---- Appearance ----
+
+/// The glass Appearance page: the look cards, Theme, Frosted glass, then the Library and
+/// Size cards. Returns nothing; the scroll range is set here.
+pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use crate::palette::{MODERN_DARK, MODERN_LIGHT};
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let g = st.appearance_geom();
+    st.max_scroll = (g.total_h + 16.0 * d - (st.page_bottom() - hb)).max(0.0);
+    let top = hb - st.scroll_y;
+    let (left, width) = (0.0, st.width);
+    let label_w = width - 2.0 * gp::LABEL_X_DP * d;
+    glass::draw_label(gl, r, batch, pal, d, left, top + g.look_label_y, label_w, "Look");
+    // The two look cards: a preview of the page in that look, the name and what it is.
+    let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
+    let cards = st.look_card_rects();
+    let looks = [("Classic", "Square, the original", Look::Classic), ("Modern", "Rounded, with glass", Look::Modern)];
+    let _ = modern_pal;
+    for (c, (name, what, look)) in cards.iter().zip(looks) {
+        let on = st.settings.look == look;
+        card(batch, pal, d, *c);
+        let round = look == Look::Modern;
+        let inner = Rect::new(c.x + 12.0 * d, c.y + 12.0 * d, c.w - 24.0 * d, 100.0 * d);
+        batch.rect(inner, Rgba::hex(bg(st)), if round { 12.0 * d } else { 0.0 });
+        // Six covers' worth of tiles, 3 by 2, square or rounded as that look draws them.
+        let (pad, gap, th) = (8.0 * d, 5.0 * d, 30.0 * d);
+        let tw = (inner.w - 2.0 * pad - 2.0 * gap) / 3.0;
+        for (k, col) in TILES.iter().enumerate() {
+            let (cx, cy) = ((k % 3) as f32, (k / 3) as f32);
+            let t = Rect::new(inner.x + pad + cx * (tw + gap), inner.y + pad + cy * (th + gap), tw, th);
+            batch.rect(t, Rgba::hex(*col), if round { 6.0 * d } else { 0.0 });
+        }
+        let y0 = c.y + 122.0 * d;
+        let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
+        r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        if on {
+            batch.outline(*c, Rgba::hex(pal.switch_on), pal.r_card * d, 2.0 * d);
+            glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
+        } else {
+            batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
+        }
+    }
+    glass::draw_label(gl, r, batch, pal, d, left, top + g.theme_label_y, label_w, "Theme");
+    let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
+    let opts = st.theme_option_rects();
+    let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
+    crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+    // Frosted glass: a card of its own; on a phone its words use two lines.
+    let f = st.frosted_row_rect();
+    card(batch, pal, d, f);
+    let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
+    let words = st.glass_text();
+    let (lines, split) = if st.frosted_row_two() {
+        crate::parts::measure_desc(r, st, pal, words, fg.text_w);
+        st.desc_measured(words, fg.text_w).unwrap_or((2, 0))
+    } else {
+        (1, 0)
+    };
+    // The row is as tall as two lines; a description that fits on one is centred as one.
+    let rows_h = f.h;
+    let shown = if lines >= 2 { 2 } else { 1 };
+    let (tb, db) = gp::row_baselines_dp(rows_h / d, shown);
+    r.text(gl, batch, "Frosted glass", fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let (de, col, wt) = (pal.px(Role::RowDesc, d), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    if shown == 2 && split > 0 && split < words.len() {
+        r.text(gl, batch, words[..split].trim_end(), fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
+        r.text(gl, batch, &words[split..], fg.text_x, f.y + (db + gp::ROW_DESC_LINE_DP) * d, de, fg.text_w, col, wt);
+    } else {
+        r.text(gl, batch, words, fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
+    }
+    if let Some(e) = fg.end {
+        glass::draw_switch(batch, pal, d, e, st.settings.frosted_glass);
+    }
+    glass::draw_label(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, "Library");
+    let (first, last) = (st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, 0), st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, g.n_rows - 2));
+    let lib = st.card_row_rect(Rect::new(0.0, first.y, width, last.y + last.h - first.y));
+    card(batch, pal, d, lib);
+    glass::draw_label(gl, r, batch, pal, d, left, top + g.size_label_y, label_w, "Size");
+    let size = st.card_row_rect(st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, g.n_rows - 1));
+    card(batch, pal, d, size);
+    for i in 0..g.n_rows {
+        let row = st.card_row_rect(st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, i));
+        if row.y + row.h < hb || row.y > st.height {
+            continue;
+        }
+        let (title, value) = st.appearance_row_words(i);
+        let logical = if st.desktop && i >= 1 { i + 1 } else { i };
+        let end = if logical == 2 { gp::RowEnd::Switch } else { gp::RowEnd::Glyph };
+        let rg = gp::row_grid(row, gp::RowLead::None, end, d);
+        if i > 0 && i != g.n_rows - 1 {
+            rule(batch, pal, d, row, row.y);
+        }
+        if value.is_empty() {
+            let (tb, _) = gp::row_baselines_dp(row.h / d, 0);
+            r.text(gl, batch, title, rg.text_x, row.y + tb * d, pal.px(Role::RowTitle, d), rg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        } else {
+            crate::parts::draw_row_text(gl, r, batch, pal, d, rg.text_x, row.y, rg.text_w, title, &value, 1, 0);
+        }
+        if let Some(e) = rg.end {
+            if logical == 2 {
+                glass::draw_switch(batch, pal, d, e, st.settings.show_unread_badges);
+            } else {
+                glass::draw_line_icon(batch, LineIcon::Chev, e.x + e.w * 0.5, e.y + e.h * 0.5, 18.0 * d, Rgba::hex(pal.sub));
+            }
+        }
+    }
+}
+
+// ---- Downloads ----
+
+/// The glass Downloads page: the note line, then Now, Didn't finish and Waiting, each a label
+/// over a card of rows with a cover, the name, how far, and what the end glyph does.
+pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let (left, cw) = (st.content_left(), st.content_width());
+    if st.downloads_empty() {
+        st.max_scroll = 0.0;
+        let (msg, sub) = st.downloads_empty_words();
+        let view_h = (st.page_bottom() - hb).max(1.0);
+        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
+        let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 64.0 * d, pal.weight(Role::RowDesc));
+        r.text(gl, batch, msg, left + (cw - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
+        r.text(gl, batch, sub, left + (cw - sw.min(cw - 64.0 * d)) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 64.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        return;
+    }
+    st.max_scroll = st.downloads_max_scroll();
+    let view = st.downloads_view();
+    let top = hb - st.scroll_y;
+    let (card_x, card_w) = (left + gp::SIDE_DP * d, (cw - 2.0 * gp::SIDE_DP * d).max(1.0));
+    // The cards behind each run of rows.
+    let mut open: Option<(f32, f32)> = None;
+    for at in view.rows.iter() {
+        if matches!(at.row, DlRow::Job(_)) {
+            open = Some((open.map_or(at.y, |(a, _)| a), at.y + at.h));
+        } else if let Some((a, b)) = open.take() {
+            if top + b >= hb && top + a <= st.height {
+                card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+            }
+        }
+    }
+    if let Some((a, b)) = open {
+        if top + b >= hb && top + a <= st.height {
+            card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
+        }
+    }
+    let mut desc = std::mem::take(&mut st.note_buf);
+    let mut prev_job = false;
+    for at in view.rows.iter() {
+        let y = top + at.y;
+        let on_screen = y + at.h >= hb && y <= st.height;
+        let is_job = matches!(at.row, DlRow::Job(_));
+        let after_job = std::mem::replace(&mut prev_job, is_job);
+        if !on_screen {
+            continue;
+        }
+        match &at.row {
+            DlRow::Note => glass::draw_note(gl, r, batch, pal, d, left, y, cw, &view.note, None),
+            DlRow::Header(label) => {
+                glass::draw_label(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label);
+                if *label == "Didn't finish" {
+                    // Clear unfinished and Retry all, right-aligned on the label's line.
+                    let em = pal.px(Role::SectionLabel, d);
+                    let (clear, retry) = ("Clear unfinished", "Retry all");
+                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::SectionLabel)));
+                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::SectionLabel)));
+                    st.set_dl_action_widths(cwid, rwid);
+                    if let Some((c, rt)) = st.downloads_header_actions() {
+                        let base = label_baseline(y, gp::LABEL_H_DP * d, em);
+                        let (rx, cx) = (rt.x + rt.w - 8.0 * d - rwid, c.x + c.w - 8.0 * d - cwid);
+                        r.text(gl, batch, clear, cx, base, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+                        r.text(gl, batch, retry, rx, base, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+                    }
+                }
+            }
+            DlRow::Job(i) => {
+                let i = *i;
+                let Some(p) = st.download_job_parts(i) else { continue };
+                if after_job {
+                    rule(batch, pal, d, p.row, p.row.y);
+                }
+                let (thumb_key, sid, url) = {
+                    let j = &st.download_jobs[i];
+                    (j.manga.cover_key(), j.manga.source_id, j.manga.thumbnail_url.clone())
+                };
+                let rad = 8.0 * d;
+                batch.rect(p.thumb, Rgba::hex(pal.placeholder), rad);
+                if let Some(uv) = r.icon_uv(&thumb_key) {
+                    batch.image(p.thumb, uv, rad, 1.0);
+                } else {
+                    crate::parts::draw_book_mark(batch, pal, p.thumb);
+                    st.request_cover_if_needed(sid, &thumb_key, &url);
+                }
+                let two = st.download_job_two_line(i);
+                let progress = st.download_job_progress(i);
+                st.download_job_desc_into(i, &mut desc);
+                let j = &st.download_jobs[i];
+                let (lines, bar_shift) = (if two { 2 } else { 1 }, if progress.is_some() { 5.0 } else { 0.0 });
+                let (tb, db) = gp::row_baselines_dp(p.row.h / d, lines);
+                let (te, de) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+                r.text(gl, batch, &j.manga.title, p.text_x, p.row.y + (tb - bar_shift) * d, te, p.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                r.text(gl, batch, &desc, p.text_x, p.row.y + (db - bar_shift) * d, de, p.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                if two {
+                    r.text(gl, batch, "Tap to try again", p.text_x, p.row.y + (db + gp::ROW_DESC_LINE_DP) * d, de, p.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                }
+                if let Some(share) = progress {
+                    // The bar sits 6 under the grey line: 4 high.
+                    let bar = Rect::new(p.text_x, p.row.y + 60.5 * d, p.text_w, 4.0 * d);
+                    batch.rect(bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), 2.0 * d);
+                    batch.rect(Rect::new(bar.x, bar.y, bar.w * share.max(0.02), bar.h), Rgba::hex(pal.switch_on), 2.0 * d);
+                }
+                let (ex, ey) = (p.end.x + p.end.w * 0.5, p.end.y + p.end.h * 0.5);
+                if matches!(j.state, DlState::Failed(_)) {
+                    glass::draw_line_icon(batch, LineIcon::Retry, ex, ey, 20.0 * d, Rgba::hex(pal.red));
+                } else {
+                    glass::draw_cross(batch, ex, ey, d * 0.9, Rgba::hex(pal.sub));
+                }
+            }
+        }
+    }
+    st.note_buf = desc;
+}

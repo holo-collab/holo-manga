@@ -8,9 +8,12 @@ pub(crate) mod parts;
 pub(crate) mod library_draw;
 pub(crate) mod pages_draw;
 pub(crate) mod title_draw;
+pub(crate) mod settings_draw;
 #[cfg(all(test, feature = "wgpu"))]
 mod library_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pages_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod title_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod settings_screen_tests;

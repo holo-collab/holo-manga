@@ -281,7 +281,7 @@ fn modern_more_rows_stand_on_the_row_grid_and_the_grid_is_what_the_text_width_co
     st.screen = Screen::Main(MainTab::More);
     let d = st.density;
     let rows = st.more_infos();
-    assert!(rows.len() >= 9);
+    assert_eq!(rows.len(), 8, "the board's rows");
     for info in rows.iter() {
         let g = st.more_row_grid(info);
         let card = st.more_card_rect(info);
@@ -344,10 +344,11 @@ fn a_settings_page_row_puts_its_switch_16_from_the_card_and_its_words_before_it(
         assert!(near(e.w, want_w * d));
         assert!(g.text_x + g.text_w <= e.x);
     }
-    // The Frosted glass row is one line high and its switch has its own end box.
+    // The Frosted glass row is marked two-line on a phone (its words say why it may be turned
+    // off) and its switch has its own end box.
     st.screen = Screen::SettingsSub(SettingsSection::Appearance);
     let f = st.frosted_row_rect();
-    assert!(near(f.h, 60.0 * d), "a name and one grey line is a 60 dp row");
+    assert!(near(f.h, gp::row_min_dp(2) * d), "a name and two grey lines");
 }
 
 #[test]
@@ -357,9 +358,10 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     let d = st.density;
     // Whatever the text and the room, no More row grows past 60 dp, and none is measured.
     for info in st.more_infos().iter() {
-        assert_eq!(info.lines, 1, "{}", info.title);
+        let want = if info.desc.is_empty() { 52.0 } else { 60.0 };
+        assert_eq!(info.lines, usize::from(!info.desc.is_empty()), "{}", info.title);
         assert_eq!(info.split, 0);
-        assert!(near(info.h, 60.0 * d), "{}: {} px", info.title, info.h);
+        assert!(near(info.h, want * d), "{}: {} px", info.title, info.h);
     }
     assert!(st.more_measured(), "no measuring is needed for one-line rows");
     let hub = st.hub_info();
@@ -373,6 +375,6 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     // Classic still wraps to two lines and grows.
     let mut cl = phone(Look::Classic);
     cl.screen = Screen::Main(MainTab::More);
-    cl.set_desc_measured("Show only titles with downloaded chapters", cl.more_desc_width_px(MoreRow::DownloadedOnly), 2, 20);
+    cl.set_desc_measured("Hide titles with no downloads", cl.more_desc_width_px(MoreRow::DownloadedOnly), 2, 20);
     assert!(cl.more_infos().iter().any(|i| i.lines == 2), "Classic keeps its two-line rows");
 }

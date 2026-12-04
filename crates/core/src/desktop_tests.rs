@@ -125,14 +125,15 @@ fn modern_cards_and_grids_start_at_the_shared_margin_at_every_phone_width() {
     assert_eq!(ui_parts::card_inset_dp(false), 0.0, "Classic rows run edge to edge");
 }
 
-fn tap_more_row(desktop: bool, rows_down: f32) -> Screen {
+fn tap_more_row(desktop: bool, row: MoreRow) -> Screen {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library(desktop, 1280.0);
     st.screen = Screen::Main(MainTab::More);
     st.settings.new_look_note_seen = true; // this test is about the rows, not the note
     let d = st.density;
-    // Header, two toggles, gap, private library, gap, then the rest at 58 points each.
-    let y = st.header_bottom() + 92.0 * d + 58.0 * d * 3.0 + 24.0 * d + 58.0 * d * rows_down + 20.0 * d;
+    let _ = d;
+    let (top, h) = st.more_row_y(row);
+    let y = top + h * 0.5;
     st.on_touch(0, 600.0, y, 0, &db);
     st.on_touch(2, 600.0, y, 40, &db);
     st.screen.clone()
@@ -141,8 +142,8 @@ fn tap_more_row(desktop: bool, rows_down: f32) -> Screen {
 #[test]
 fn the_more_page_has_its_downloads_and_translations_rows_on_both() {
     for desktop in [false, true] {
-        assert!(matches!(tap_more_row(desktop, 2.0), Screen::Downloads), "{:?}", tap_more_row(desktop, 2.0));
-        assert!(matches!(tap_more_row(desktop, 3.0), Screen::Translations), "{:?}", tap_more_row(desktop, 3.0));
+        assert!(matches!(tap_more_row(desktop, MoreRow::Downloads), Screen::Downloads), "{:?}", tap_more_row(desktop, MoreRow::Downloads));
+        assert!(matches!(tap_more_row(desktop, MoreRow::Translations), Screen::Translations), "{:?}", tap_more_row(desktop, MoreRow::Translations));
     }
 }
 
@@ -756,7 +757,8 @@ fn a_tab_in_the_column_still_answers_the_sidebar_and_its_own_rows() {
     // A More row, at the middle of the column.
     let mut st = column_page(1920.0, Screen::Main(MainTab::More), Look::Modern);
     st.settings.new_look_note_seen = true;
-    let y = st.header_bottom() + 92.0 * d + 58.0 * d * 3.0 + 24.0 * d + 58.0 * d * 2.0 + 20.0 * d;
+    let (top, h) = st.more_row_y(MoreRow::Downloads);
+    let y = top + h * 0.5;
     let x = st.frame_shift() + st.width * 0.5;
     st.on_touch(0, x, y, 100, &db);
     st.on_touch(2, x, y, 140, &db);

@@ -31,10 +31,12 @@ fn browse_has_two_tabs() {
 }
 
 #[test]
-fn more_opens_the_move_list() {
+fn data_and_storage_opens_the_move_list() {
     let (db, mut st) = library();
-    let (y, h) = st.more_row_y(MoreRow::MoveLibrary);
-    tap(&mut st, &db, 300.0, y + h * 0.5);
+    // It moved from More into Settings > Data and storage.
+    st.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
+    let r = st.settings_row_rect(SettingsSection::DataStorage, st.data_move_row());
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5);
     assert_eq!(st.screen, Screen::MigrateList);
 }
 

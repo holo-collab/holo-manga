@@ -11,24 +11,20 @@ pub enum MoreRow {
     Incognito,
     PrivateLibrary,
     Categories,
-    DataStorage,
     Downloads,
     Translations,
-    MoveLibrary,
     Settings,
     About,
 }
 
 impl MoreRow {
-    pub const ALL: [MoreRow; 10] = [
+    pub const ALL: [MoreRow; 8] = [
         MoreRow::DownloadedOnly,
         MoreRow::Incognito,
         MoreRow::PrivateLibrary,
         MoreRow::Categories,
-        MoreRow::DataStorage,
         MoreRow::Downloads,
         MoreRow::Translations,
-        MoreRow::MoveLibrary,
         MoreRow::Settings,
         MoreRow::About,
     ];
@@ -202,17 +198,10 @@ impl AppState {
     fn more_key(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let (mut running, mut failed) = (0usize, 0usize);
-        for j in &self.download_jobs {
-            match j.state {
-                DlState::Running => running += 1,
-                DlState::Failed(_) => failed += 1,
-                _ => {}
-            }
-        }
+        let (now, waiting, failed) = self.downloads_counts();
         (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get()).hash(&mut h);
         (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
-        (self.categories.len(), self.translating.len(), running, failed).hash(&mut h);
+        (self.categories.len(), self.translating.len(), now, waiting, failed).hash(&mut h);
         h.finish()
     }
 
@@ -229,13 +218,12 @@ impl AppState {
             }
         }
         let d = self.density;
-        let groups: [&[MoreRow]; 4] = [
-            &[DownloadedOnly, Incognito],
-            &[PrivateLibrary],
-            &[Categories, DataStorage, Downloads, Translations, MoveLibrary],
-            &[Settings, About],
-        ];
-        let mut out = Vec::with_capacity(10);
+        // The board's three cards. Classic keeps the old thin groups: Private library alone.
+        let modern = self.modern();
+        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, Downloads, Translations], &[Settings, About]];
+        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, Downloads, Translations], &[Settings, About]];
+        let groups: &[&[MoreRow]] = if modern { &modern_groups } else { &all_groups };
+        let mut out = Vec::with_capacity(8);
         let mut complete = true;
         let mut y = self.more_top();
         for (gi, g) in groups.iter().enumerate() {
@@ -247,7 +235,7 @@ impl AppState {
                 // Modern: one line cut with an ellipsis, unless the row is marked two (then
                 // measured). A one-line row needs no measuring at all.
                 let ((lines, split), done) = if self.modern() && !self.more_row_two(*row) {
-                    ((1, 0), true)
+                    ((usize::from(!desc.is_empty()), 0), true)
                 } else {
                     self.desc_result(&desc, self.more_desc_width_px(*row))
                 };
@@ -299,7 +287,7 @@ impl AppState {
         }
         let mut info = HubInfo::default();
         let mut complete = true;
-        let mut y = 0.0;
+        let mut y = if self.modern() { super::glass_parts::PAGE_TOP_DP * self.density } else { 0.0 };
         for (i, sec) in SettingsSection::HUB.iter().enumerate() {
             let ((lines, split), done) = if self.modern() {
                 ((1, 0), true)
@@ -325,34 +313,40 @@ impl AppState {
         self.row_cache.borrow().hub_complete
     }
 
-    /// A row's name and the grey line under it.
+    /// A row's name and the grey line under it: the state of the thing it opens, in plain
+    /// words. Settings and About have no second line on the glass look.
     pub fn more_row_text(&self, row: MoreRow) -> (&'static str, Cow<'static, str>) {
         use MoreRow::*;
+        let modern = self.modern();
         match row {
-            DownloadedOnly => ("Downloaded only", "Show only titles with downloaded chapters".into()),
-            Incognito => ("Incognito mode", "Reading isn't added to your history".into()),
+            DownloadedOnly => ("Downloaded only", "Hide titles with no downloads".into()),
+            Incognito => ("Incognito mode", "Reading isn't added to history".into()),
             PrivateLibrary => (
-                "Private Library",
+                "Private library",
                 if !self.private_vault_exists {
-                    if self.desktop { "Set up a password lock" } else { "Set up password & fingerprint lock" }.into()
+                    "Not set up"
                 } else if self.private_unlocked {
-                    format!("Unlocked · {} private manga", self.private_library.len()).into()
-                } else if self.private_has_bio {
-                    "Locked · Fingerprint & Password".into()
+                    "Unlocked"
                 } else {
-                    "Locked · Password protected".into()
+                    "Locked"
+                }
+                .into(),
+            ),
+            Categories => (
+                "Categories",
+                match self.categories.len() {
+                    0 => "No categories yet".into(),
+                    1 => "1 category".into(),
+                    n => format!("{n} categories").into(),
                 },
             ),
-            Categories => ("Categories", format!("{} custom categories", self.categories.len()).into()),
-            DataStorage => ("Data and storage", "Save or restore a backup, free up space".into()),
             Downloads => ("Downloads", self.downloads_summary().into()),
             Translations => {
                 let running = self.translating.len();
-                ("Translations", if running > 0 { format!("{running} running · see progress and details").into() } else { "Progress, results, and why one failed".into() })
+                ("Translation queue", if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
             }
-            MoveLibrary => ("Move library to another source", "When a site closes or another has better copies".into()),
-            Settings => ("Settings", "Appearance, Library, Reader, Player, Browse".into()),
-            About => ("About", "Version 0.6.1".into()),
+            Settings => ("Settings", if modern { "" } else { "Appearance, Library, Reader, Player, Browse" }.into()),
+            About => ("About", if modern { "" } else { "Version 0.6.1" }.into()),
         }
     }
 
@@ -386,8 +380,23 @@ impl AppState {
     /// Where the first row starts, before scrolling: under the header, and under the
     /// new-look note while it shows.
     pub fn more_top(&self) -> f32 {
+        if self.modern() {
+            // The app row (60), then 12 to the first card.
+            return (super::glass_parts::PAGE_TOP_DP + 60.0 + GAP) * self.density;
+        }
         let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
         (HEADER_H + note) * self.density
+    }
+
+    /// Modern: the app row at the top of More (the icon tile, the name, the library count),
+    /// on screen. Classic has its centred name instead.
+    pub fn more_app_rect(&self) -> Option<Rect> {
+        if !self.modern() {
+            return None;
+        }
+        let d = self.density;
+        let m = ui_parts::MARGIN_DP * d;
+        Some(Rect::new(self.content_left() + m, self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d - self.scroll_y, (self.content_width() - 2.0 * m).max(1.0), 60.0 * d))
     }
 
     /// Old libraries stay on Classic; they get one note on More about the new look. It goes
@@ -457,16 +466,14 @@ impl AppState {
                 self.categories = db.list_categories().unwrap_or_default();
                 self.push_screen(Screen::Categories);
             }
-            MoreRow::DataStorage => self.push_screen(Screen::SettingsSub(SettingsSection::DataStorage)),
             MoreRow::Downloads => self.open_downloads(),
             MoreRow::Translations => self.open_translations(db),
-            MoreRow::MoveLibrary => self.open_migrate_list(),
             MoreRow::Settings => self.push_screen(Screen::Settings),
             MoreRow::About => self.push_screen(Screen::SettingsSub(SettingsSection::About)),
         }
     }
 
-    /// More > "Move library to another source": the sources your library uses.
+    /// Settings > Data and storage > "Move library to another source": the sources your library uses.
     pub fn open_migrate_list(&mut self) {
         self.migrate_sources_selected.clear();
         self.push_screen(Screen::MigrateList);

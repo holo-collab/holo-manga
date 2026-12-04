@@ -23,6 +23,11 @@ impl AppState {
             Screen::Main(MainTab::History) => {
                 row_of(self.history_layout().into_iter().map(|(ry, h, r)| (ry, h, matches!(r, HistoryRow::Item(_)))).collect())
             }
+            // The glass page's rows are inside their cards.
+            Screen::Downloads if self.modern() => self.downloads_layout().into_iter().find_map(|(ry, h, r)| match r {
+                DlRow::Job(i) if y >= ry && y < ry + h => self.download_job_parts(i).map(|p| p.row),
+                _ => None,
+            }),
             Screen::Downloads => row_of(self.downloads_layout().into_iter().map(|(ry, h, r)| (ry, h, matches!(r, DlRow::Job(_)))).collect()),
             Screen::Main(MainTab::Library) if self.library_is_list() => {
                 let i = self.library_cover_at(x, y).filter(|_| self.cover_menu.is_none())?;

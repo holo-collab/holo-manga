@@ -222,8 +222,13 @@ pub fn draw_app(
             draw_sub_header(gl, r, batch, st, "Translations", &[]);
         }
         Screen::Downloads => {
-            draw_downloads(gl, r, batch, st);
+            if palette(st).round {
+                crate::settings_draw::draw_downloads_glass(gl, r, batch, st);
+            } else {
+                draw_downloads(gl, r, batch, st);
+            }
             draw_sub_header(gl, r, batch, st, "Downloads", &[]);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::TranslateModels => {
             draw_model_picker(gl, r, batch, st);
@@ -279,10 +284,16 @@ pub fn draw_app(
         Screen::Settings => {
             draw_settings_hub(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Settings", &[]);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::SettingsSub(sec) => {
-            draw_settings_sub(gl, r, batch, st, sec);
+            if palette(st).round && sec == SettingsSection::Appearance {
+                crate::settings_draw::draw_appearance_glass(gl, r, batch, st);
+            } else {
+                draw_settings_sub(gl, r, batch, st, sec);
+            }
             draw_sub_header(gl, r, batch, st, sec.title(), &[]);
+            draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Reader | Screen::Player => {}
     }
@@ -2496,14 +2507,19 @@ fn draw_main_content(
             st.max_scroll = (total_h - view_h).max(0.0);
 
             let y = hb - st.scroll_y;
-            // Clean centered emblem header
-            let title = "Holo Manga";
-            let tw = r.measure(title, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-            r.text(gl, batch, title, cx + (cw - tw) * 0.5, y + 44.0 * d, pal.px(Role::Heading, d), cw, Rgba::hex(pal.accent), pal.weight(Role::Heading));
-            let sub = st.library_summary();
-            let sw = r.measure(&sub, pal.px(Role::RowDesc, d), cw - 32.0 * d, pal.weight(Role::RowDesc));
-            r.text(gl, batch, &sub, cx + (cw - sw) * 0.5, y + 68.0 * d, pal.px(Role::RowDesc, d), cw - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             let modern = pal.round;
+            if modern {
+                // The glass look: the app row, a card with an icon tile, the name and the count.
+                crate::settings_draw::draw_more_app_row(gl, r, batch, st, pal);
+            } else {
+                // Clean centered emblem header
+                let title = "Holo Manga";
+                let tw = r.measure(title, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
+                r.text(gl, batch, title, cx + (cw - tw) * 0.5, y + 44.0 * d, pal.px(Role::Heading, d), cw, Rgba::hex(pal.accent), pal.weight(Role::Heading));
+                let sub = st.library_summary_words();
+                let sw = r.measure(&sub, pal.px(Role::RowDesc, d), cw - 32.0 * d, pal.weight(Role::RowDesc));
+                r.text(gl, batch, &sub, cx + (cw - sw) * 0.5, y + 68.0 * d, pal.px(Role::RowDesc, d), cw - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+            }
             if !modern {
                 batch.rect(Rect::new(cx, y + header_h - d, cw, d), Rgba::hex(pal.div), 0.0);
             }
@@ -2544,7 +2560,8 @@ fn draw_main_content(
                 prev_end = ry + rh;
                 let y = page_top + ry;
                 if modern && !new_group && ry > top + 0.5 {
-                    draw_row_divider_at(batch, pal, d, cx, cw, 52.0, y, PAGE_INSET);
+                    let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
+                    crate::settings_draw::rule(batch, pal, d, card, y);
                 }
                 let (title, sub, lines, split) = (info.title, info.desc.as_str(), info.lines, info.split);
                 let toggle = match row {
@@ -2557,18 +2574,27 @@ fn draw_main_content(
                     MoreRow::Incognito => MenuIcon::Incognito,
                     MoreRow::PrivateLibrary => MenuIcon::Lock,
                     MoreRow::Categories => MenuIcon::Categories,
-                    MoreRow::DataStorage => MenuIcon::Storage,
                     MoreRow::Translations => MenuIcon::Translate,
-                    MoreRow::MoveLibrary => MenuIcon::Browse,
                     MoreRow::Settings => MenuIcon::Settings,
                     MoreRow::About => MenuIcon::About,
+                };
+                // The glass look draws the board's outline icons; Downloaded only has its own.
+                let line = match row {
+                    MoreRow::DownloadedOnly => LineIcon::PhoneDown,
+                    MoreRow::Incognito => LineIcon::EyeOff,
+                    MoreRow::PrivateLibrary => LineIcon::Lock,
+                    MoreRow::Categories => LineIcon::Tag,
+                    MoreRow::Downloads => LineIcon::Down,
+                    MoreRow::Translations => LineIcon::Translate,
+                    MoreRow::Settings => LineIcon::Gear,
+                    MoreRow::About => LineIcon::Info,
                 };
                 let sh = if modern { INSET_SHIFT * d } else { 0.0 };
                 let grid = modern.then(|| {
                     let g = st.more_row_grid(info);
                     gp::RowGrid { lead: g.lead.map(|l| shifted(l, page_top)), end: g.end.map(|e| shifted(e, page_top)), ..g }
                 });
-                draw_more_row(gl, r, batch, pal, cx + sh, cw - 2.0 * sh, y, rh, d, icon, title, sub, (lines, split), toggle, grid);
+                draw_more_row(gl, r, batch, pal, cx + sh, cw - 2.0 * sh, y, rh, d, (icon, line), title, sub, (lines, split), toggle, grid);
             }
         }
     }
@@ -2814,9 +2840,9 @@ fn shifted(r: Rect, dy: f32) -> Rect {
 /// Draws the parts of a Modern row that the grid places: the icon in its 24 dp box, then,
 /// in the end part, a switch (`switch` is its state) or a chevron. The words are the
 /// caller's (they start at `g.text_x` and are `g.text_w` wide). Taps use the same grid.
-fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::RowGrid, icon: Option<MenuIcon>, switch: Option<bool>) {
+fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::RowGrid, icon: Option<LineIcon>, switch: Option<bool>) {
     if let (Some(l), Some(icon)) = (g.lead, icon) {
-        draw_menu_icon(batch, pal, l.x + l.w * 0.5, l.y + l.h * 0.5, d, icon, Rgba::hex(pal.text));
+        glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, Rgba::hex(pal.text));
     }
     let Some(e) = g.end else { return };
     match switch {
@@ -2838,7 +2864,7 @@ fn draw_more_row(
     y: f32,
     h: f32,
     d: f32,
-    icon: MenuIcon,
+    (icon, line): (MenuIcon, LineIcon),
     title: &str,
     sub: &str,
     lines: (usize, usize),
@@ -2847,7 +2873,7 @@ fn draw_more_row(
 ) {
     if let Some(g) = grid {
         // Modern: the row grid places the icon, the words and the end part.
-        draw_grid_ends(batch, pal, d, &g, Some(icon), toggle);
+        draw_grid_ends(batch, pal, d, &g, Some(line), toggle);
         crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, title, sub, lines.0, lines.1);
         return;
     }
@@ -4666,70 +4692,64 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
 }
 
+/// The Downloads page in Classic: Now, Didn't finish (with Clear unfinished and Retry all)
+/// and Waiting. (The glass look has its own, in `settings_draw`.)
 fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
     let (cx, cw) = (st.content_left(), st.content_width());
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
-    let layout = st.downloads_layout();
-    if layout.is_empty() {
+    if st.downloads_empty() {
         st.max_scroll = 0.0;
-        let msg = "Nothing downloading";
-        let sub = "Downloads you start from a title's page show up here, with any that didn't finish";
+        let (msg, sub) = st.downloads_empty_words();
         let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
         r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
         draw_wrapped_text(gl, r, batch, sub, cx + 32.0 * d, hb + view_h * 0.42 + 28.0 * d, pal.px(Role::RowDesc, d), 18.0 * d, cw - 64.0 * d, 3, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         return;
     }
-    if let Some(&(ly, lh, _)) = layout.last() {
-        st.max_scroll = (ly + lh + st.scroll_y - hb - view_h + 24.0 * d).max(0.0);
-    }
+    st.max_scroll = st.downloads_max_scroll();
+    let layout = st.downloads_layout();
     let rw = st.history_row_w();
     let jobs = st.download_jobs.clone();
-    let modern = pal.round;
-    if modern {
-        let rows = layout.iter().map(|(y, h, row)| (*y, *h, matches!(row, DlRow::Job(_))));
-        draw_row_cards(batch, pal, d, cx, rw, (hb, st.height), rows);
-    }
-    let mut prev_job = false;
     for (y, row_h, row) in layout {
-        let after_job = prev_job;
-        prev_job = matches!(row, DlRow::Job(_));
         if y + row_h < hb || y > st.height {
             continue;
         }
         let i = match row {
+            DlRow::Note => continue,
             DlRow::Header(label) => {
-                draw_section_label(gl, r, batch, pal, d, &label, cx + 16.0 * d, y + 25.0 * d, rw - 32.0 * d);
+                draw_section_label(gl, r, batch, pal, d, label, cx + 16.0 * d, y + 25.0 * d, rw - 32.0 * d);
+                if label == "Didn't finish" {
+                    // Clear unfinished and Retry all, as words on the heading's right.
+                    let em = pal.px(Role::SectionLabel, d);
+                    let (clear, retry) = ("Clear unfinished", "Retry all");
+                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::SectionLabel)));
+                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::SectionLabel)));
+                    st.set_dl_action_widths(cwid, rwid);
+                    if let Some((c, rt)) = st.downloads_header_actions() {
+                        let (rx, clx) = (rt.x + rt.w - 8.0 * d - rwid, c.x + c.w - 8.0 * d - cwid);
+                        r.text(gl, batch, clear, clx, y + 25.0 * d, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+                        r.text(gl, batch, retry, rx, y + 25.0 * d, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+                    }
+                }
                 continue;
             }
             DlRow::Job(i) => i,
         };
         let j = &jobs[i];
-        if modern {
-            if after_job {
-                draw_row_divider(batch, pal, d, cx, rw, 56.0, y);
-            }
-        } else {
-            batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(pal.card), 0.0);
-        }
-        let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-        let thumb = Rect::new(cx + 14.0 * d + sh, y + 8.0 * d, 36.0 * d, 52.0 * d);
-        let thumb_r = thumb_r(pal, d, thumb.w);
-        batch.rect(thumb, Rgba::hex(pal.placeholder), thumb_r);
-        if pal.round {
-            crate::parts::draw_book_mark(batch, pal, thumb);
-        }
+        batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(pal.card), 0.0);
+        let thumb = Rect::new(cx + 14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
+        batch.rect(thumb, Rgba::hex(pal.placeholder), 0.0);
         let key = j.manga.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(thumb, uv, thumb_r, 1.0);
+            batch.image(thumb, uv, 0.0, 1.0);
         } else {
             st.request_cover_if_needed(j.manga.source_id, &key, &j.manga.thumbnail_url);
         }
         let buttons = st.download_job_buttons(i);
-        let text_right = buttons.iter().map(|(b, _)| b.x).fold(cx + rw - 12.0 * d - sh, f32::min);
-        let tx = cx + 62.0 * d + sh;
+        let text_right = buttons.iter().map(|(b, _)| b.x).fold(cx + rw - 12.0 * d, f32::min);
+        let tx = cx + 62.0 * d;
         let tw = (text_right - tx - 8.0 * d).max(60.0);
         let line1 = format!("{} · {}", j.manga.title, j.chapter.name);
         r.text(gl, batch, &line1, tx, y + 27.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -4918,24 +4938,36 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         }
     }
     let hub = st.hub_info();
-    st.max_scroll = (hub.tops[SettingsSection::HUB.len()] - (st.height - st.bot_ins - hb)).max(0.0);
+    st.max_scroll = (hub.tops[SettingsSection::HUB.len()] + if pal.round { 16.0 * d } else { 0.0 } - (st.page_bottom() - hb)).max(0.0);
 
     let modern = pal.round;
     if modern {
         let inset = PAGE_INSET * d;
-        batch.rect(Rect::new(inset, hb - st.scroll_y, st.width - 2.0 * inset, hub.tops[SettingsSection::HUB.len()] - d), Rgba::hex(pal.card), pal.r_card * d);
+        let (a, b) = (hub.tops[0], hub.tops[SettingsSection::HUB.len()]);
+        batch.rect(Rect::new(inset, hb - st.scroll_y + a, st.width - 2.0 * inset, b - a), Rgba::hex(pal.card), pal.r_card * d);
     }
     for (i, sec) in SettingsSection::HUB.iter().enumerate() {
         let (row_h, y) = (hub.tops[i + 1] - hub.tops[i], hb + hub.tops[i] - st.scroll_y);
         if modern {
             if i > 0 {
-                draw_row_divider_at(batch, pal, d, 0.0, st.width, 52.0, y, PAGE_INSET);
+                let card = Rect::new(PAGE_INSET * d, y, st.width - 2.0 * PAGE_INSET * d, row_h);
+                crate::settings_draw::rule(batch, pal, d, card, y);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
             batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
         }
         let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+        let line = match sec {
+            SettingsSection::Appearance => LineIcon::Palette,
+            SettingsSection::Library => LineIcon::Book,
+            SettingsSection::Reader => LineIcon::Reader,
+            SettingsSection::Player => LineIcon::Player,
+            SettingsSection::Browse => LineIcon::Compass,
+            SettingsSection::DataStorage => LineIcon::Data,
+            SettingsSection::Translation | SettingsSection::AiService => LineIcon::Translate,
+            SettingsSection::About => LineIcon::Info,
+        };
         let icon = match sec {
             SettingsSection::Appearance => MenuIcon::Appearance,
             SettingsSection::Library => MenuIcon::Library,
@@ -4951,7 +4983,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let g = st.hub_row_grid(i);
             let dy = hb - st.scroll_y;
             let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, dy)), end: g.end.map(|e| shifted(e, dy)), ..g };
-            draw_grid_ends(batch, pal, d, &g, Some(icon), None);
+            draw_grid_ends(batch, pal, d, &g, Some(line), None);
             crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
             continue;
         }
@@ -4970,7 +5002,8 @@ fn draw_settings_sub(
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let row_h = 68.0 * d;
+    // The glass look's rows are 60 high (a name and a grey line) in one card; Classic's 68.
+    let row_h = if pal.round { 60.0 } else { 68.0 } * d;
 
     enum RowKind {
         Value(String),
@@ -5019,12 +5052,12 @@ fn draw_settings_sub(
         SettingsSection::Library => {
             let mut rows = vec![
             ("Categories", format!("{} custom categories", st.categories.len()), RowKind::Action("")),
-            ("Default sort", st.settings.library_sort.label().into(), RowKind::Value(st.settings.library_sort.label().into())),
-            ("Sort direction", "Which way the library is sorted".into(), RowKind::Value(if st.settings.library_sort_asc { "Ascending" } else { "Descending" }.into())),
+            ("Default sort", "How the library is ordered".into(), RowKind::Value(st.settings.library_sort.label().into())),
+            ("Sort direction", "Which way it is sorted".into(), RowKind::Value(if st.settings.library_sort_asc { "Ascending" } else { "Descending" }.into())),
             ("Show category tabs", "Tab bar at top of Library".into(), RowKind::Toggle(st.settings.show_category_tabs)),
-            ("Update: skip completed manga", "Leave out manga marked Completed when checking for new chapters".into(), RowKind::Toggle(st.settings.update_skip_completed)),
-            ("Update: skip manga not started", "Leave out manga you haven't read a chapter of yet".into(), RowKind::Toggle(st.settings.update_skip_not_started)),
-            ("Update: skip manga with unread", "Leave out manga that still have unread chapters".into(), RowKind::Toggle(st.settings.update_skip_unread)),
+            ("Update: skip completed manga", "Skip titles marked Completed".into(), RowKind::Toggle(st.settings.update_skip_completed)),
+            ("Update: skip manga not started", "Skip titles not yet started".into(), RowKind::Toggle(st.settings.update_skip_not_started)),
+            ("Update: skip manga with unread", "Skip titles you're behind on".into(), RowKind::Toggle(st.settings.update_skip_unread)),
             (
                 "Check for updates automatically",
                 if st.settings.auto_update_hours == 0 {
@@ -5037,7 +5070,7 @@ fn draw_settings_sub(
                 RowKind::Value(manga_core::ui::auto_update_label(st.settings.auto_update_hours).into()),
             ),
             ("Automatic updates: Wi-Fi only", "Never uses mobile data".into(), RowKind::Toggle(st.settings.auto_update_wifi_only)),
-            ("Automatic updates: charging only", "Waits until the phone is plugged in".into(), RowKind::Toggle(st.settings.auto_update_charging)),
+            ("Automatic updates: charging only", "Waits for the charger".into(), RowKind::Toggle(st.settings.auto_update_charging)),
             ];
             if st.desktop {
                 rows.truncate(8);
@@ -5047,20 +5080,20 @@ fn draw_settings_sub(
         SettingsSection::Reader => vec![
             ("Default reading mode", st.settings.default_reader_mode.label().into(), RowKind::Value(st.settings.default_reader_mode.label().into())),
             if st.desktop {
-                ("Two pages side by side", "In a wide window, like an open book".into(), RowKind::Toggle(st.settings.auto_dual_page))
+                ("Two pages side by side", "Side by side in a wide window".into(), RowKind::Toggle(st.settings.auto_dual_page))
             } else {
-                ("Two pages when unfolded", "Side by side, like an open book, on a wide screen".into(), RowKind::Toggle(st.settings.auto_dual_page))
+                ("Two pages when unfolded", "Side by side on a wide screen".into(), RowKind::Toggle(st.settings.auto_dual_page))
             },
             ("Keep screen on", "Prevent sleep while reading".into(), RowKind::Toggle(st.settings.keep_screen_on)),
-            ("Sharpen pages", "Clearer pages while you read, a little slower".into(), RowKind::Toggle(st.settings.npu_upscale)),
+            ("Sharpen pages", "Clearer pages, a little slower".into(), RowKind::Toggle(st.settings.npu_upscale)),
             (
                 "Sharpening model",
                 if st.sharpen_with_rtx() {
-                    "NVIDIA RTX Video Super Resolution on the graphics card (fastest)".into()
+                    "Fastest, on the graphics card".into()
                 } else if st.settings.npu_model_realesrgan {
-                    "Real-ESRGAN General x4v3 (sharper manga ink & text)".into()
+                    "Sharper ink and text".into()
                 } else {
-                    "XLSR w8a8 (lightweight fast 4x)".into()
+                    "Light and fast".into()
                 },
                 RowKind::Value(st.page_upscaler_name().into()),
             ),
@@ -5084,12 +5117,12 @@ fn draw_settings_sub(
             },
             (
                 "Detect webtoons automatically",
-                "Manhwa and long-strip comics open in webtoon mode, unless you picked a mode for them".into(),
+                "Long strips open as webtoons".into(),
                 RowKind::Toggle(st.settings.auto_webtoon),
             ),
             (
                 "Sharpen downloaded chapters",
-                "Sharpens each page once after it downloads and saves it at 2x (uses more space)".into(),
+                "Saved at 2x, uses more space".into(),
                 RowKind::Toggle(st.settings.download_sharpen),
             ),
         ],
@@ -5097,16 +5130,16 @@ fn draw_settings_sub(
             let mut rows = vec![
             (
                 "Preferred quality",
-                "Starts at this quality when a server has it".into(),
+                "Used when a server has it".into(),
                 RowKind::Value(if st.settings.player_quality.is_empty() { "Best".into() } else { st.settings.player_quality.clone() }),
             ),
             if st.desktop {
-                ("Arrow-key skip", "How far the left and right arrow keys jump".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
+                ("Arrow-key skip", "How far the arrow keys jump".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
             } else {
-                ("Double-tap skip", "How far a double tap on either side jumps".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
+                ("Double-tap skip", "How far a double tap jumps".into(), RowKind::Value(format!("{} s", st.settings.player_skip_s)))
             },
-            ("Mark watched at", "An episode counts as watched past this point".into(), RowKind::Value(format!("{} %", st.settings.player_watched_pct))),
-            ("Subtitles by default", "Turn on the English (or first) subtitle track when a video has them".into(), RowKind::Toggle(st.settings.player_subs_on)),
+            ("Mark watched at", "Watched once you pass this".into(), RowKind::Value(format!("{} %", st.settings.player_watched_pct))),
+            ("Subtitles by default", "On when a video has them".into(), RowKind::Toggle(st.settings.player_subs_on)),
             (
                 "Video upscaler",
                 if st.desktop && st.rtx_video && st.rtx_frames && st.rtx_files_needed {
@@ -5116,7 +5149,7 @@ fn draw_settings_sub(
                 } else if st.desktop {
                     "Sharpens and enlarges low-resolution video on the graphics card".into()
                 } else {
-                    "Sharpens and enlarges low-resolution video on the graphics chip; uses more battery".into()
+                    "Sharper video, uses battery".into()
                 },
                 RowKind::Value(manga_core::model::player_upscaler_name(&st.settings.player_upscaler).into()),
             ),
@@ -5125,7 +5158,7 @@ fn draw_settings_sub(
                 if st.rtx_frames && st.settings.player_upscaler == "rtx" {
                     "NVIDIA RTX makes the frames between: 24 a second become 48 at 2x, 120 at 5x".into()
                 } else {
-                    "24 frames a second become 48 at 2x, 120 at 5x".into()
+                    "Makes motion smoother".into()
                 },
                 RowKind::Value(match st.settings.player_smooth {
                     0 => "Off".into(),
@@ -5139,71 +5172,71 @@ fn draw_settings_sub(
             rows
         }
         SettingsSection::Browse => vec![
-            ("Extension repositories", format!("{} repos · see, add or remove them", st.repos.len()), RowKind::Action("")),
-            ("Show 18+ / NSFW sources", "Include NSFW extensions and sources".into(), RowKind::Toggle(st.settings.show_nsfw_sources)),
-            ("Languages", "Which languages of sources and extensions to show".into(), RowKind::Value(st.lang_label())),
-            ("Reload extensions", format!("{} sources currently loaded", st.sources.len()), RowKind::Action("Reload")),
+            ("Extension repositories", format!("{} repos", st.repos.len()), RowKind::Action("")),
+            ("Show 18+ / NSFW sources", "Include 18+ sources".into(), RowKind::Toggle(st.settings.show_nsfw_sources)),
+            ("Languages", "Which languages to show".into(), RowKind::Value(st.lang_label())),
+            ("Reload extensions", format!("{} sources loaded", st.sources.len()), RowKind::Action("Reload")),
         ],
         SettingsSection::DataStorage => vec![
-            ("Create backup", "Save your library, reading progress, history and repos to a file".into(), RowKind::Action("Save")),
-            ("Create private backup", "Save the private library to a file of its own".into(), RowKind::Action("Save")),
-            (
-                "Restore backup",
-                if st.desktop { "Bring titles back from a backup file. Private ones go behind the lock" } else { "Bring titles back from a backup file, into your library or the private one" }.into(),
-                RowKind::Action("Restore"),
-            ),
-            (
-                "Automatic backups",
-                if st.desktop { "Saves a backup on its own while the app is open" } else { "Saves a backup on its own, even with the app closed" }.into(),
-                RowKind::Value(manga_core::ui::auto_backup_label(st.settings.auto_backup_hours).into()),
-            ),
+            ("Create backup", "Save your library to a file".into(), RowKind::Action("Save")),
+            ("Create private backup", "Save the private library on its own".into(), RowKind::Action("Save")),
+            ("Restore backup", "Bring titles back from a backup".into(), RowKind::Action("Restore")),
+            ("Automatic backups", "Saves a backup on its own".into(), RowKind::Value(manga_core::ui::auto_backup_label(st.settings.auto_backup_hours).into())),
             ("Backup folder", manga_core::ui::backup_folder_label(&st.settings.auto_backup_folder), RowKind::Action("Choose")),
-            (
-                "Backups to keep",
-                "Older automatic backups are deleted. Backups you save yourself stay".into(),
-                RowKind::Value(st.settings.auto_backup_keep.to_string()),
-            ),
+            ("Backups to keep", "Older automatic ones are deleted".into(), RowKind::Value(st.settings.auto_backup_keep.to_string())),
             (
                 "Local manga folder",
-                if st.settings.local_dir.is_empty() { says(st, "Tap to choose the folder with your own manga files") } else { st.settings.local_dir.clone() },
+                if st.settings.local_dir.is_empty() { "Folder with your own manga".to_string() } else { st.settings.local_dir.clone() },
                 RowKind::Action("Choose"),
             ),
-            ("Clear cover cache", "Free the space used by saved cover pictures".into(), RowKind::Action("Clear")),
-            ("Clear all history", "Every manga and anime history entry".into(), RowKind::Action("Clear")),
+            {
+                let (t, s) = st.data_storage_row_text(st.data_move_row());
+                (t, s.to_string(), RowKind::Action(""))
+            },
+            ("Clear cover cache", "Free the space covers use".into(), RowKind::Action("Clear")),
+            ("Clear all history", "All your reading history".into(), RowKind::Action("Clear")),
             ("Clear downloaded chapters", format!("{} manga with offline downloads", st.downloaded_manga_ids.len()), RowKind::Action("Clear")),
             (
                 "Clear private library",
-                format!("{} in the private library. Your library isn't touched", manga_core::ui::titles_label(st.private_count)),
+                format!("{} in private. Your library stays", manga_core::ui::titles_label(st.private_count)),
                 RowKind::Action("Clear"),
             ),
         ],
         SettingsSection::About => vec![
             ("Holo Manga", "Version 0.6.1".into(), RowKind::Action("")),
-            ("Renderer", "OpenGL ES 3.0 · Single-call instanced batch + 16-slot LRU PagePass".into(), RowKind::Action("")),
-            ("Library stats", format!("{} library manga · {} installed sources", st.library.len(), st.sources.len()), RowKind::Action("")),
-            ("Open-source licenses", "The open-source software this app is built with".into(), RowKind::Action("View")),
-            ("Run setup again", "Go through the first-start guide once more".into(), RowKind::Action("Start")),
+            ("Renderer", "OpenGL ES 3.0".into(), RowKind::Action("")),
+            ("Library stats", format!("{} titles · {} sources", st.library.len(), st.sources.len()), RowKind::Action("")),
+            ("Open-source licenses", "Software this app uses".into(), RowKind::Action("View")),
+            ("Run setup again", "The first-start guide again".into(), RowKind::Action("Start")),
         ],
     };
 
     // Appearance starts with the look cards (and under Modern, the Theme and Frosted glass rows).
-    let head = if sec == SettingsSection::Appearance { st.appearance_head_h() } else { 0.0 };
-    // Modern's card ends with a little room under it.
+    let modern = pal.round;
+    let head = if modern {
+        gp::PAGE_TOP_DP * d
+    } else if sec == SettingsSection::Appearance {
+        st.appearance_head_h()
+    } else {
+        0.0
+    };
+    // Modern's card ends with a little room under it, above the bar.
     let tail = if pal.round { 16.0 * d } else { 0.0 };
-    st.max_scroll = (head + rows.len() as f32 * row_h + tail - (st.height - st.bot_ins - hb)).max(0.0);
-    if sec == SettingsSection::Appearance {
+    st.max_scroll = (head + rows.len() as f32 * row_h + tail - (st.page_bottom() - hb)).max(0.0);
+    if sec == SettingsSection::Appearance && !modern {
         draw_appearance_head(gl, r, batch, st, pal);
     }
-    let modern = pal.round;
     if modern {
-        draw_list_card_at(batch, pal, d, st.width, hb + head - st.scroll_y, rows.len(), row_h, PAGE_INSET);
+        let inset = PAGE_INSET * d;
+        batch.rect(Rect::new(inset, hb + head - st.scroll_y, st.width - 2.0 * inset, rows.len() as f32 * row_h), Rgba::hex(pal.card), pal.r_card * d);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let y = hb + head + i as f32 * row_h - st.scroll_y;
         if modern {
             if i > 0 {
-                draw_row_divider_at(batch, pal, d, 0.0, st.width, 12.0, y, PAGE_INSET);
+                let card = Rect::new(PAGE_INSET * d, y, st.width - 2.0 * PAGE_INSET * d, row_h);
+                crate::settings_draw::rule(batch, pal, d, card, y);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);

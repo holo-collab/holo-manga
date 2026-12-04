@@ -147,22 +147,19 @@ impl SettingsSection {
     }
 
     /// The subtitle as a computer shows it: no phone-only settings mentioned.
-    pub fn subtitle_for(self, desktop: bool) -> &'static str {
-        match self {
-            SettingsSection::Appearance if desktop => "Display mode, badges, interface size",
-            _ => self.subtitle(),
-        }
+    pub fn subtitle_for(self, _desktop: bool) -> &'static str {
+        self.subtitle()
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            SettingsSection::Appearance => "Display mode, columns, badges, size",
-            SettingsSection::Library => "Categories, sorting, tabs, what updates check",
+            SettingsSection::Appearance => "Look, theme, glass, library layout",
+            SettingsSection::Library => "Sorting, update checks, categories",
             SettingsSection::Reader => "Reading mode, keep screen on",
             SettingsSection::Player => "Video quality, skipping, subtitles",
-            SettingsSection::Browse => "Extension repos, 18+ sources, language",
-            SettingsSection::DataStorage => "Save or restore a backup, your own files, free up space",
-            SettingsSection::Translation => "Translate downloaded chapters with your own service",
+            SettingsSection::Browse => "Extension lists, 18+ sites, language",
+            SettingsSection::DataStorage => "Back up, restore, free up space",
+            SettingsSection::Translation => "Your own translation service",
             SettingsSection::AiService => "Service, address, key and model, set up together",
             SettingsSection::About => "Version and the software it's built with",
         }
@@ -1205,6 +1202,12 @@ pub struct AppState {
     pub header_text: std::cell::Cell<(u64, f32)>,
     pub measure_gen: std::cell::Cell<u32>,
     pub row_cache: std::cell::RefCell<ui_more::RowCache>,
+    /// The Downloads page's lines, kept until the downloads or the window change.
+    pub dl_cache: std::cell::RefCell<Option<std::rc::Rc<ui_downloads::DlView>>>,
+    /// More's app row line, made again only when the counts change.
+    pub more_summary: std::cell::RefCell<Option<(usize, usize, i32, std::rc::Rc<str>)>>,
+    /// How wide the Downloads heading's two actions are (pixels), as the drawing side measured them.
+    pub dl_action_w: std::cell::Cell<(f32, f32)>,
     pub last_secure_screen: bool,
 
     // Toast
@@ -1483,6 +1486,9 @@ impl AppState {
             header_text: Default::default(),
             measure_gen: Default::default(),
             row_cache: Default::default(),
+            dl_cache: Default::default(),
+            more_summary: Default::default(),
+            dl_action_w: Default::default(),
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -3259,6 +3265,8 @@ impl AppState {
             Screen::Main(t) => Some(*t),
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() => Some(MainTab::More),
+            // Settings (and every page in it) and Downloads: More stays lit.
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads if self.glass_page() => Some(MainTab::More),
             // The tab the title was opened from stays lit.
             Screen::MangaDetail if self.glass_page() => Some(self.home_tab()),
             _ => None,
@@ -4038,6 +4046,19 @@ impl AppState {
             (0, a) => format!("{a} anime in your library"),
             (m, a) => format!("{m} manga and {a} anime in your library"),
         }
+    }
+
+    /// [AppState::library_summary], kept until the counts change (More draws it every frame).
+    pub fn library_summary_words(&self) -> std::rc::Rc<str> {
+        let key = (self.library.len(), self.other_side_count, self.kind());
+        if let Some((a, b, c, s)) = self.more_summary.borrow().as_ref() {
+            if (*a, *b, *c) == key {
+                return s.clone();
+            }
+        }
+        let s: std::rc::Rc<str> = self.library_summary().into();
+        *self.more_summary.borrow_mut() = Some((key.0, key.1, key.2, s.clone()));
+        s
     }
 
     /// On an empty side, the button that switches to the side with titles.
@@ -6133,7 +6154,8 @@ impl AppState {
                 }
             }
             Screen::SettingsSub(sec) => {
-                let row_h = 68.0 * d;
+                let modern = self.modern();
+                let row_h = if modern { 60.0 } else { 68.0 } * d;
                 let mut rel_y = y - hb + self.scroll_y;
                 if rel_y < 0.0 {
                     return;
@@ -6142,9 +6164,24 @@ impl AppState {
                     if self.appearance_head_tap(x, y, db) {
                         return;
                     }
-                    rel_y -= self.appearance_head_h();
+                    if !modern {
+                        rel_y -= self.appearance_head_h();
+                    }
                 }
-                let idx = (rel_y / row_h) as usize;
+                let idx = if modern && sec == SettingsSection::Appearance {
+                    // The glass page's rows are not all one height: find the one tapped.
+                    let g = self.appearance_geom();
+                    let Some(i) = g.rows[..g.n_rows].iter().position(|&(top, h)| rel_y >= top && rel_y < top + h) else { return };
+                    i
+                } else if modern {
+                    let r = rel_y - glass_parts::PAGE_TOP_DP * d;
+                    if r < 0.0 {
+                        return;
+                    }
+                    (r / row_h) as usize
+                } else {
+                    (rel_y / row_h) as usize
+                };
                 if self.settings_row_choice(sec, idx) {
                     return;
                 }
@@ -6302,14 +6339,16 @@ impl AppState {
                         4 => self.cmds.push(AppCmd::PickAutoBackupFolder),
                         5 => self.cycle_auto_backup_keep(db),
                         6 => self.cmds.push(AppCmd::PickLocalFolder),
-                        7 => {
+                        // The sources your library uses, to move titles to another source.
+                        7 => self.open_migrate_list(),
+                        8 => {
                             self.requested_covers.clear();
                             self.cmds.push(AppCmd::ClearCoverCache);
                             self.toast("Cover cache cleared");
                         }
-                        8 => self.clear_history_asked(db, true),
-                        9 => self.clear_downloads_asked(db),
-                        10 => {
+                        9 => self.clear_history_asked(db, true),
+                        10 => self.clear_downloads_asked(db),
+                        11 => {
                             if self.private_count == 0 {
                                 self.clear_private_armed = false;
                                 self.toast("Private Library is already empty");
@@ -7766,7 +7805,7 @@ mod ui_history;
 pub use ui_history::{HistoryDialog, HistoryRow};
 #[path = "ui_downloads.rs"]
 mod ui_downloads;
-pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
+pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
 pub use ui_choices::Choice;
@@ -7815,6 +7854,9 @@ mod title_page_tests;
 #[cfg(test)]
 #[path = "title_glass_tests.rs"]
 mod title_glass_tests;
+#[cfg(test)]
+#[path = "settings_glass_tests.rs"]
+mod settings_glass_tests;
 #[cfg(test)]
 #[path = "continue_tests.rs"]
 mod continue_tests;

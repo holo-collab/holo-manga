@@ -1,7 +1,9 @@
-//! More > Downloads: every chapter or episode download started this session, under
-//! "Downloading", "Didn't finish" (with the reason, Retry and Dismiss) and "Finished".
+//! More > Downloads: every chapter or episode download started this session, in sections:
+//! "Now" (with how far), "Didn't finish" (the reason, Retry, and Clear unfinished and Retry
+//! all above them) and "Waiting". A finished download is no longer queued, so it is not listed.
 
 use super::*;
+use super::glass_parts as gp;
 
 /// Where one download is.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,20 +21,64 @@ pub struct DownloadJob {
     pub state: DlState,
 }
 
-/// A line of the Downloads page: a section heading, or a download (its index in `download_jobs`).
+/// A line of the Downloads page: the note line on the glass page, a section heading, or a
+/// download (its index in `download_jobs`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum DlRow {
-    Header(String),
+    Note,
+    Header(&'static str),
     Job(usize),
 }
 
-/// The buttons at the end of a download's row.
+/// The buttons at the end of a download's row. Dismiss is Classic's: the glass page clears
+/// all that did not finish at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DlButton {
     Cancel,
     Retry,
     Dismiss,
 }
+
+/// One line of the page as laid out: its top from the top of the page (before scrolling).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DlRowAt {
+    pub y: f32,
+    pub h: f32,
+    pub row: DlRow,
+}
+
+/// The page's lines, worked out once and kept until what they depend on changes (the
+/// downloads and which section each is in, the window, the look). Pages of a download
+/// moving along do not change it.
+#[derive(Debug, Default)]
+pub struct DlView {
+    key: u64,
+    pub rows: Vec<DlRowAt>,
+    /// Where the last row ends.
+    pub total_h: f32,
+    /// "2 downloading · 5 waiting" (glass look); empty when there is no note.
+    pub note: String,
+    /// How many are downloading now, waiting, and did not finish.
+    pub counts: (usize, usize, usize),
+}
+
+/// The parts of one glass download row, where the page is now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DlJobParts {
+    pub row: Rect,
+    pub thumb: Rect,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub end: Rect,
+}
+
+/// A rough width (dp) of the two header actions' words before the drawing side has measured them.
+const CLEAR_W_DP: f32 = 103.0;
+const RETRY_ALL_W_DP: f32 = 51.0;
+const ACTION_GAP_DP: f32 = 16.0;
+const ACTION_PAD_DP: f32 = 8.0;
+const CLASSIC_HDR_H: f32 = 36.0;
+const CLASSIC_ROW_H: f32 = 68.0;
 
 impl AppState {
     /// A download was just started for `ch` of `m`: list it (replacing an older line for it).
@@ -60,42 +106,142 @@ impl AppState {
         self.push_screen(Screen::Downloads);
     }
 
-    /// The More row's second line.
-    pub fn downloads_summary(&self) -> String {
-        let running = self.download_jobs.iter().filter(|j| j.state == DlState::Running).count();
-        let failed = self.download_jobs.iter().filter(|j| matches!(j.state, DlState::Failed(_))).count();
-        match (running, failed) {
-            (0, 0) => "What's downloading, and any that didn't finish".into(),
-            (r, 0) => format!("{r} downloading"),
-            (0, f) => format!("{f} didn't finish"),
-            (r, f) => format!("{r} downloading · {f} didn't finish"),
+    /// True when the download has really begun (pages or an episode's bytes are coming in);
+    /// a running one that has not is waiting its turn.
+    pub fn download_is_now(&self, j: &DownloadJob) -> bool {
+        j.state == DlState::Running
+            && self.downloading_chapters.get(&j.chapter.id).is_some_and(|&(done, total)| if j.manga.kind == 1 { (done, total) != (0, 0) } else { total > 0 })
+    }
+
+    /// How many downloads are going now, are waiting, and did not finish.
+    pub fn downloads_counts(&self) -> (usize, usize, usize) {
+        let (mut now, mut waiting, mut failed) = (0, 0, 0);
+        for j in &self.download_jobs {
+            match j.state {
+                DlState::Running if self.download_is_now(j) => now += 1,
+                DlState::Running => waiting += 1,
+                DlState::Failed(_) => failed += 1,
+                DlState::Finished => {}
+            }
         }
+        (now, waiting, failed)
+    }
+
+    /// The More row's second line: what is going on, the two most useful parts.
+    pub fn downloads_summary(&self) -> String {
+        let (now, waiting, failed) = self.downloads_counts();
+        let mut parts: Vec<String> = Vec::with_capacity(3);
+        if now > 0 {
+            parts.push(format!("{now} downloading"));
+        }
+        if failed > 0 {
+            parts.push(format!("{failed} didn't finish"));
+        }
+        if waiting > 0 {
+            parts.push(format!("{waiting} waiting"));
+        }
+        parts.truncate(2);
+        if parts.is_empty() { "Nothing downloading".into() } else { parts.join(" · ") }
+    }
+
+    /// Nothing is downloading, waiting or unfinished: the page shows its empty words.
+    pub fn downloads_empty(&self) -> bool {
+        self.downloads_counts() == (0, 0, 0)
+    }
+
+    pub fn downloads_empty_words(&self) -> (&'static str, &'static str) {
+        ("Nothing downloading", "Chapters you download show up here")
+    }
+
+    fn downloads_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.download_jobs.len()).hash(&mut h);
+        for j in &self.download_jobs {
+            let code = match j.state {
+                DlState::Running if self.download_is_now(j) => 1u8,
+                DlState::Running => 2,
+                DlState::Failed(_) => 3,
+                DlState::Finished => 0,
+            };
+            (j.chapter.id, code).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// The page's lines, worked out again only when something they depend on changes.
+    pub fn downloads_view(&self) -> std::rc::Rc<DlView> {
+        let key = self.downloads_key();
+        if let Some(v) = self.dl_cache.borrow().as_ref().filter(|v| v.key == key) {
+            return v.clone();
+        }
+        let d = self.density;
+        let modern = self.modern();
+        let mut view = DlView { key, ..Default::default() };
+        let mut sections: [(&'static str, Vec<usize>); 3] = [("Now", Vec::new()), ("Didn't finish", Vec::new()), ("Waiting", Vec::new())];
+        for (i, j) in self.download_jobs.iter().enumerate() {
+            match j.state {
+                DlState::Running if self.download_is_now(j) => sections[0].1.push(i),
+                DlState::Running => sections[2].1.push(i),
+                DlState::Failed(_) => sections[1].1.push(i),
+                DlState::Finished => {}
+            }
+        }
+        view.counts = (sections[0].1.len(), sections[2].1.len(), sections[1].1.len());
+        if view.counts != (0, 0, 0) {
+            let mut y = 0.0;
+            let (hdr_h, row_h) = if modern { ((gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d, gp::THUMB_ROW_DP * d) } else { (CLASSIC_HDR_H * d, CLASSIC_ROW_H * d) };
+            if modern {
+                // The note line: 12 under the header's controls, 18 high; the first label 16 under it.
+                let (now, waiting, _) = view.counts;
+                view.note = match (now, waiting) {
+                    (0, 0) => "Nothing downloading".to_string(),
+                    (n, 0) => format!("{n} downloading"),
+                    (0, w) => format!("{w} waiting"),
+                    (n, w) => format!("{n} downloading · {w} waiting"),
+                };
+                let top = (gp::PAGE_TOP_DP - 4.0) * d;
+                view.rows.push(DlRowAt { y: top, h: gp::NOTE_H_DP * d, row: DlRow::Note });
+                y = top + gp::NOTE_H_DP * d + 16.0 * d;
+            }
+            let mut first = true;
+            for (title, jobs) in sections {
+                if jobs.is_empty() {
+                    continue;
+                }
+                if modern && !first {
+                    y += gp::LABEL_TOP_DP * d;
+                }
+                first = false;
+                view.rows.push(DlRowAt { y, h: hdr_h, row: DlRow::Header(title) });
+                y += hdr_h;
+                for i in jobs {
+                    view.rows.push(DlRowAt { y, h: row_h, row: DlRow::Job(i) });
+                    y += row_h;
+                }
+            }
+            view.total_h = y;
+        }
+        let rc = std::rc::Rc::new(view);
+        *self.dl_cache.borrow_mut() = Some(rc.clone());
+        rc
+    }
+
+    /// The glass page's note line: "2 downloading · 5 waiting".
+    pub fn downloads_note(&self) -> String {
+        self.downloads_view().note.clone()
     }
 
     /// The page as drawn, in screen positions: `(y, height, row)`.
     pub fn downloads_layout(&self) -> Vec<(f32, f32, DlRow)> {
-        let d = self.density;
-        let (hdr_h, row_h) = (36.0 * d, 68.0 * d);
-        let mut y = self.header_bottom() - self.scroll_y;
-        let mut out = Vec::new();
-        let finished: Vec<usize> = (0..self.download_jobs.len()).rev().filter(|&i| self.download_jobs[i].state == DlState::Finished).take(50).collect();
-        let sections: [(&str, Vec<usize>); 3] = [
-            ("Downloading", (0..self.download_jobs.len()).filter(|&i| self.download_jobs[i].state == DlState::Running).collect()),
-            ("Didn't finish", (0..self.download_jobs.len()).filter(|&i| matches!(self.download_jobs[i].state, DlState::Failed(_))).collect()),
-            ("Finished", finished),
-        ];
-        for (title, jobs) in sections {
-            if jobs.is_empty() {
-                continue;
-            }
-            out.push((y, hdr_h, DlRow::Header(title.to_string())));
-            y += hdr_h;
-            for i in jobs {
-                out.push((y, row_h, DlRow::Job(i)));
-                y += row_h;
-            }
-        }
-        out
+        let top = self.header_bottom() - self.scroll_y;
+        self.downloads_view().rows.iter().map(|r| (top + r.y, r.h, r.row.clone())).collect()
+    }
+
+    /// How far the page can scroll: its last row ends above the bar with room (16 dp; Classic 24).
+    pub fn downloads_max_scroll(&self) -> f32 {
+        let room = if self.modern() { 16.0 } else { 24.0 } * self.density;
+        (self.downloads_view().total_h + room - (self.page_bottom() - self.header_bottom())).max(0.0)
     }
 
     /// The second line of download `i`: how far, why it stopped, or that it's done.
@@ -112,10 +258,109 @@ impl AppState {
         }
     }
 
-    /// The buttons at the end of download `i`'s row, right to left.
+    /// Under the name on the glass page: "Chapter 106 · 14 of 22 pages", or the reason it
+    /// did not finish.
+    pub fn download_job_desc(&self, i: usize) -> String {
+        let mut s = String::new();
+        self.download_job_desc_into(i, &mut s);
+        s
+    }
+
+    /// As [AppState::download_job_desc], written into `out` (kept between frames, so drawing
+    /// a row does not allocate once the buffer is as long as its words).
+    pub fn download_job_desc_into(&self, i: usize, out: &mut String) {
+        use std::fmt::Write;
+        out.clear();
+        let Some(j) = self.download_jobs.get(i) else { return };
+        let _ = write!(out, "{} · ", j.chapter.name);
+        match &j.state {
+            DlState::Running => match self.downloading_chapters.get(&j.chapter.id) {
+                Some(&(done, total)) if j.manga.kind == 1 && (done, total) != (0, 0) => out.push_str(&Self::episode_download_text(done, total).1),
+                Some(&(done, total)) if total > 0 => {
+                    let _ = write!(out, "{done} of {total} pages");
+                }
+                _ => out.push_str("Waiting"),
+            },
+            DlState::Failed(e) => out.push_str(e.trim_end_matches('.')),
+            DlState::Finished => out.push_str("Downloaded"),
+        }
+    }
+
+    /// A row that did not finish says so on two lines: the reason, then how to try again.
+    pub fn download_job_two_line(&self, i: usize) -> bool {
+        matches!(self.download_jobs.get(i).map(|j| &j.state), Some(DlState::Failed(_)))
+    }
+
+    /// How far a downloading chapter is, 0 to 1 (none until its page count is known).
+    pub fn download_job_progress(&self, i: usize) -> Option<f32> {
+        let j = self.download_jobs.get(i)?;
+        if j.state != DlState::Running {
+            return None;
+        }
+        let &(done, total) = self.downloading_chapters.get(&j.chapter.id)?;
+        (total > 0).then(|| (done as f32 / total as f32).clamp(0.0, 1.0))
+    }
+
+    fn download_row_at(&self, i: usize) -> Option<DlRowAt> {
+        self.downloads_view().rows.iter().find(|r| r.row == DlRow::Job(i)).cloned()
+    }
+
+    /// Glass: where the parts of download `i`'s row are, on screen.
+    pub fn download_job_parts(&self, i: usize) -> Option<DlJobParts> {
+        if !self.modern() {
+            return None;
+        }
+        let at = self.download_row_at(i)?;
+        let d = self.density;
+        let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
+        let row = Rect::new(x, self.header_bottom() - self.scroll_y + at.y, w, at.h);
+        let g = gp::row_grid(row, gp::RowLead::Slot, gp::RowEnd::Glyph, d);
+        let lead = g.lead.unwrap_or_default();
+        let (tw, th) = (44.0 * d, 66.0 * d);
+        let thumb = Rect::new(lead.x, row.y + (row.h - th) * 0.5, tw, th);
+        Some(DlJobParts { row, thumb, text_x: g.text_x, text_w: g.text_w, end: g.end.unwrap_or_default() })
+    }
+
+    /// The drawing side tells how wide the two header actions' words are (pixels).
+    pub fn set_dl_action_widths(&self, clear: f32, retry_all: f32) {
+        self.dl_action_w.set((clear, retry_all));
+    }
+
+    /// "Clear unfinished" and "Retry all" at the end of the Didn't finish heading, as touch
+    /// rectangles (44 high, 8 dp roomier than the words), when anything did not finish.
+    pub fn downloads_header_actions(&self) -> Option<(Rect, Rect)> {
+        let (y, h, _) = self.downloads_layout().into_iter().find(|(_, _, r)| *r == DlRow::Header("Didn't finish"))?;
+        let d = self.density;
+        let (cw, rw) = match self.dl_action_w.get() {
+            (c, r) if c > 0.0 && r > 0.0 => (c, r),
+            _ => (CLEAR_W_DP * d, RETRY_ALL_W_DP * d),
+        };
+        let (right, cy) = if self.modern() {
+            (self.content_left() + self.content_width() - gp::LABEL_X_DP * d, y + gp::LABEL_H_DP * d * 0.5)
+        } else {
+            (self.content_left() + self.history_row_w() - 16.0 * d, y + h * 0.5)
+        };
+        let (pad, gap, hh) = (ACTION_PAD_DP * d, ACTION_GAP_DP * d, 44.0 * d);
+        let retry = Rect::new(right - rw - pad, cy - hh * 0.5, rw + 2.0 * pad, hh);
+        let clear = Rect::new(right - rw - gap - cw - pad, cy - hh * 0.5, cw + 2.0 * pad, hh);
+        Some((clear, retry))
+    }
+
+    /// The buttons at the end of download `i`'s row. Glass: the 44 box at the end is Cancel,
+    /// or the red Retry glyph of a row that did not finish. Classic: a cross, and a Retry
+    /// pill with a cross for Dismiss.
     pub fn download_job_buttons(&self, i: usize) -> Vec<(Rect, DlButton)> {
         let Some(j) = self.download_jobs.get(i) else { return Vec::new() };
-        let Some((y, h, _)) = self.downloads_layout().into_iter().find(|(_, _, r)| *r == DlRow::Job(i)) else { return Vec::new() };
+        if let Some(p) = self.download_job_parts(i) {
+            return match j.state {
+                DlState::Running => vec![(p.end, DlButton::Cancel)],
+                DlState::Failed(_) => vec![(p.end, DlButton::Retry)],
+                DlState::Finished => Vec::new(),
+            };
+        }
+        let Some(at) = self.download_row_at(i) else { return Vec::new() };
+        let y = self.header_bottom() - self.scroll_y + at.y;
+        let h = at.h;
         let d = self.density;
         let right = self.content_left() + self.history_row_w() - self.card_shift_px();
         let cross = Rect::new(right - 56.0 * d, y + (h - 48.0 * d) * 0.5, 48.0 * d, 48.0 * d);
@@ -127,6 +372,17 @@ impl AppState {
     }
 
     pub(crate) fn downloads_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if let Some((clear, retry_all)) = self.downloads_header_actions() {
+            if clear.contains(x, y) {
+                self.clear_unfinished_downloads();
+                return;
+            }
+            if retry_all.contains(x, y) {
+                self.retry_all_downloads();
+                return;
+            }
+        }
+        let modern = self.modern();
         let Some(i) = self.downloads_layout().into_iter().find_map(|(ry, h, r)| match r {
             DlRow::Job(i) if y >= ry && y < ry + h => Some(i),
             _ => None,
@@ -145,12 +401,32 @@ impl AppState {
             }
             return;
         }
-        if x > self.content_left() + self.history_row_w() {
+        if modern && self.download_job_two_line(i) {
+            // "Tap to try again": the words of a row that did not finish send it off again.
+            let j = self.download_jobs[i].clone();
+            self.restart_download(&j.manga, &j.chapter);
+            return;
+        }
+        if !modern && x > self.content_left() + self.history_row_w() {
             return;
         }
         let m = self.download_jobs[i].manga.clone();
         let m = db.get_manga_by_id(m.id).ok().flatten().unwrap_or(m);
         self.open_manga_detail(m, db);
+    }
+
+    /// Clear unfinished: the ones that did not finish come off the page. Nothing is sent,
+    /// cancelled or deleted.
+    pub fn clear_unfinished_downloads(&mut self) {
+        self.download_jobs.retain(|j| !matches!(j.state, DlState::Failed(_)));
+    }
+
+    /// Retry all: every download that did not finish is sent off again.
+    pub fn retry_all_downloads(&mut self) {
+        let failed: Vec<DownloadJob> = self.download_jobs.iter().filter(|j| matches!(j.state, DlState::Failed(_))).cloned().collect();
+        for j in failed {
+            self.restart_download(&j.manga, &j.chapter);
+        }
     }
 
     /// Sends a download off again (Retry).

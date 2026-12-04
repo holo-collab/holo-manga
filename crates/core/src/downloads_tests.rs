@@ -28,7 +28,8 @@ fn rows(st: &AppState) -> Vec<String> {
     st.downloads_layout()
         .into_iter()
         .map(|(_, _, r)| match r {
-            DlRow::Header(h) => h,
+            DlRow::Note => "note".to_string(),
+            DlRow::Header(h) => h.to_string(),
             DlRow::Job(i) => format!("{} · {}", st.download_jobs[i].chapter.name, st.download_job_status(i)),
         })
         .collect()
@@ -51,7 +52,7 @@ fn what_is_downloading_and_how_far() {
     st.on_chapter_download_progress(id(&st, "Ch 1"), 3, 10);
     st.open_downloads();
     assert_eq!(st.screen, Screen::Downloads);
-    assert_eq!(rows(&st), ["Downloading", "Ch 1 · 3 of 10 pages", "Ch 2 · Waiting"]);
+    assert_eq!(rows(&st), ["Now", "Ch 1 · 3 of 10 pages", "Waiting", "Ch 2 · Waiting"]);
     let _ = db;
 }
 
@@ -62,17 +63,17 @@ fn a_failed_download_stays_with_its_reason_until_retried_or_dismissed() {
     st.on_chapter_download_done(id(&st, "Ch 1"), String::new(), Some("HTTP 503".into()), &db);
     st.on_chapter_download_done(id(&st, "Ch 2"), "/dl/c2".into(), None, &db);
     st.open_downloads();
-    assert_eq!(rows(&st), ["Didn't finish", "Ch 1 · HTTP 503", "Finished", "Ch 2 · Downloaded"]);
+    assert_eq!(rows(&st), ["Didn't finish", "Ch 1 · HTTP 503"], "a finished download is no longer queued");
     st.cmds.clear();
     let retry = button(&st, 0, DlButton::Retry);
     tap(&mut st, &db, retry, 1000);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { chapter_url, .. } if chapter_url == "/c1")));
-    assert_eq!(rows(&st)[..2], ["Downloading".to_string(), "Ch 1 · Waiting".to_string()]);
+    assert_eq!(rows(&st)[..2], ["Waiting".to_string(), "Ch 1 · Waiting".to_string()]);
     st.on_chapter_download_done(id(&st, "Ch 1"), String::new(), Some("HTTP 503".into()), &db);
     let i = st.download_jobs.iter().position(|j| j.chapter.name == "Ch 1").unwrap();
     let dismiss = button(&st, i, DlButton::Dismiss);
     tap(&mut st, &db, dismiss, 2000);
-    assert_eq!(rows(&st), ["Finished", "Ch 2 · Downloaded"]);
+    assert!(rows(&st).is_empty());
 }
 
 #[test]
@@ -105,8 +106,10 @@ fn a_row_opens_its_title() {
 #[test]
 fn more_says_what_is_going_on() {
     let (db, mut st) = title();
-    assert_eq!(st.downloads_summary(), "What's downloading, and any that didn't finish");
+    assert_eq!(st.downloads_summary(), "Nothing downloading");
     st.queue_batch_download_unread(2);
+    st.on_chapter_download_progress(id(&st, "Ch 2"), 1, 10);
+    assert_eq!(st.downloads_summary(), "1 downloading · 1 waiting");
     st.on_chapter_download_done(id(&st, "Ch 1"), String::new(), Some("HTTP 503".into()), &db);
     assert_eq!(st.downloads_summary(), "1 downloading · 1 didn't finish");
 }

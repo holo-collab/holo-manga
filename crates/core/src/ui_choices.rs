@@ -27,21 +27,113 @@ const COLUMNS: [u32; 3] = [2, 3, 4];
 const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage];
 const LIST_ROW: f32 = 48.0;
 
+/// Appearance on the glass look, from the top of the page, in dp: the label, the look
+/// cards, the Theme label and its track, the Frosted glass card, then the Library and Size
+/// labels with their cards.
+const LOOK_LABEL_Y: f32 = glass_parts::PAGE_TOP_DP;
+const LOOK_CARDS_Y: f32 = LOOK_LABEL_Y + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
+const THEME_LABEL_Y: f32 = LOOK_CARDS_Y + glass_parts::LOOK_CARD_H_DP + glass_parts::LABEL_TOP_DP;
+const THEME_Y: f32 = THEME_LABEL_Y + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
+const FROSTED_Y: f32 = THEME_Y + glass_parts::SEG_H_DP + 12.0;
+
+/// Where the glass Appearance page's labels and cards are (pixels from the top of the page).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppearanceGeom {
+    pub look_label_y: f32,
+    pub theme_label_y: f32,
+    pub library_label_y: f32,
+    pub library_card_y: f32,
+    pub size_label_y: f32,
+    pub size_card_y: f32,
+    /// The rows of the two cards, tops and heights, in the order of the page's list rows.
+    pub rows: [(f32, f32); 4],
+    pub n_rows: usize,
+    pub total_h: f32,
+}
+
 impl AppState {
-    /// Height of the two look cards at the top of Appearance.
+    /// Height of the two look cards at the top of Classic's Appearance.
     pub fn look_cards_h(&self) -> f32 {
         176.0 * self.density
     }
 
     const THEME_ROW_H: f32 = 100.0;
-    /// A name and one grey line, as every other Modern row.
-    const GLASS_ROW_H: f32 = glass_parts::ROW_MIN_TWO_DP;
 
-    /// Everything above today's Appearance rows: the look cards, and under Modern the Theme and
-    /// Frosted glass rows.
+    /// Frosted glass says what it does in one line on a computer, and on a phone two: the
+    /// older phones that can turn it off if it feels slow.
+    pub fn glass_text(&self) -> &'static str {
+        if self.desktop {
+            "Blurs the page behind the top bar; the side panel stays tinted"
+        } else {
+            "Bars blur what scrolls under them. Turn off if an older phone is slow."
+        }
+    }
+
+    /// The Frosted glass row has a second line to read in full, so it is marked two-line.
+    pub fn frosted_row_two(&self) -> bool {
+        !self.desktop
+    }
+
+    fn frosted_row_h(&self) -> f32 {
+        glass_parts::row_min_dp(if self.frosted_row_two() { 2 } else { 1 })
+    }
+
+    /// The glass Appearance page's layout: a label and the look cards, a label and the
+    /// Theme track, the Frosted glass card, then Library (Display, Columns, Unread badges) and
+    /// Size (Interface size) in cards of their own. A computer has no Columns row.
+    pub fn appearance_geom(&self) -> AppearanceGeom {
+        let d = self.density;
+        let library_label = FROSTED_Y + self.frosted_row_h() + glass_parts::LABEL_TOP_DP;
+        let library_card = library_label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
+        // Display and Columns have a second line (the value); Unread badges has none.
+        let mut heights: Vec<f32> = vec![glass_parts::row_min_dp(1)];
+        if !self.desktop {
+            heights.push(glass_parts::row_min_dp(1));
+        }
+        heights.push(glass_parts::row_min_dp(0));
+        let mut rows = [(0.0, 0.0); 4];
+        let mut y = library_card;
+        for (i, h) in heights.iter().enumerate() {
+            rows[i] = (y * d, h * d);
+            y += h;
+        }
+        let size_label = y + glass_parts::LABEL_TOP_DP;
+        let size_card = size_label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
+        let n = heights.len();
+        rows[n] = (size_card * d, glass_parts::row_min_dp(1) * d);
+        AppearanceGeom {
+            look_label_y: LOOK_LABEL_Y * d,
+            theme_label_y: THEME_LABEL_Y * d,
+            library_label_y: library_label * d,
+            library_card_y: library_card * d,
+            size_label_y: size_label * d,
+            size_card_y: size_card * d,
+            rows,
+            n_rows: n + 1,
+            total_h: (size_card + glass_parts::row_min_dp(1)) * d,
+        }
+    }
+
+    /// The name and the value line of the glass Appearance page's list row `idx` (the value
+    /// line is empty for a row with none).
+    pub fn appearance_row_words(&self, idx: usize) -> (&'static str, String) {
+        // Logical rows: display, columns, badges, size; a computer skips columns.
+        let logical = if self.desktop && idx >= 1 { idx + 1 } else { idx };
+        match logical {
+            0 => ("Display", self.settings.library_display.label().to_string()),
+            1 => ("Columns", self.settings.library_columns.to_string()),
+            2 => ("Unread badges", String::new()),
+            _ => ("Interface size", ui_scale_label(self.settings.ui_scale).to_string()),
+        }
+    }
+
+    /// Everything above today's Appearance rows on Classic: the look cards. (The glass page
+    /// lays itself out with [AppState::appearance_geom].)
     pub fn appearance_head_h(&self) -> f32 {
-        let extra = if self.settings.look == Look::Modern { Self::THEME_ROW_H + Self::GLASS_ROW_H } else { 0.0 };
-        self.look_cards_h() + extra * self.density
+        if self.modern() {
+            return self.appearance_geom().library_card_y;
+        }
+        self.look_cards_h()
     }
 
     /// Top of Appearance's first row, in screen positions.
@@ -52,6 +144,13 @@ impl AppState {
     /// The Classic and Modern cards, in that order.
     pub fn look_card_rects(&self) -> [Rect; 2] {
         let d = self.density;
+        if self.modern() {
+            let m = glass_parts::SIDE_DP * d;
+            let w = (self.width - 2.0 * m - 12.0 * d) * 0.5;
+            let y = self.appearance_top() + LOOK_CARDS_Y * d;
+            let h = glass_parts::LOOK_CARD_H_DP * d;
+            return [Rect::new(m, y, w, h), Rect::new(m + w + 12.0 * d, y, w, h)];
+        }
         // Never wider than the board's 200 dp, so the small preview inside keeps its shape on
         // a wide page (a phone's cards are narrower than that already).
         let w = ((self.width - 48.0 * d) * 0.5).min(200.0 * d);
@@ -63,21 +162,28 @@ impl AppState {
     /// The row with Dark / Light / Follow system (Modern only).
     pub fn theme_row_rect(&self) -> Rect {
         let d = self.density;
+        if self.modern() {
+            return Rect::new(0.0, self.appearance_top() + THEME_LABEL_Y * d, self.width, (glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP + glass_parts::SEG_H_DP) * d);
+        }
         Rect::new(0.0, self.appearance_top() + self.look_cards_h(), self.width, Self::THEME_ROW_H * d)
     }
 
-    /// The Dark, Light and Follow system choices, in that order.
+    /// The Dark, Light and System choices, in that order.
     pub fn theme_option_rects(&self) -> [Rect; 3] {
         let d = self.density;
         let row = self.theme_row_rect();
         // One connected track: the three options touch (see [glass_parts::segmented]).
-        glass_parts::segmented(16.0 * d, row.y + 48.0 * d, self.width - 32.0 * d, 3, d).taps
+        let y = if self.modern() { self.appearance_top() + THEME_Y * d } else { row.y + 48.0 * d };
+        glass_parts::segmented(16.0 * d, y, self.width - 32.0 * d, 3, d).taps
     }
 
     /// The Frosted glass row (Modern only).
     pub fn frosted_row_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(0.0, self.appearance_top() + self.look_cards_h() + Self::THEME_ROW_H * d, self.width, Self::GLASS_ROW_H * d)
+        if self.modern() {
+            return self.card_row_rect(Rect::new(0.0, self.appearance_top() + FROSTED_Y * d, self.width, self.frosted_row_h() * d));
+        }
+        Rect::new(0.0, self.appearance_top() + self.look_cards_h() + Self::THEME_ROW_H * d, self.width, glass_parts::ROW_MIN_TWO_DP * d)
     }
 
     pub fn set_look(&mut self, look: Look, db: &MangaDb) {
@@ -264,12 +370,38 @@ impl AppState {
         true
     }
 
-    /// Where row `idx` of a settings page is on screen (full width, 68 dp high).
+    /// Where row `idx` of a settings page is on screen: Classic's rows run full width, 68 dp
+    /// high; the glass look's are 60 high inside a card (Appearance's by its own layout).
     pub fn settings_row_rect(&self, sec: SettingsSection, idx: usize) -> Rect {
         let d = self.density;
+        if self.modern() {
+            let hb = self.header_bottom() - self.scroll_y;
+            let (y, h) = if sec == SettingsSection::Appearance {
+                let (y, h) = self.appearance_geom().rows[idx.min(3)];
+                (hb + y, h)
+            } else {
+                (hb + (glass_parts::PAGE_TOP_DP + idx as f32 * 60.0) * d, 60.0 * d)
+            };
+            return Rect::new(self.content_left(), y, self.content_width(), h);
+        }
         let head = if sec == SettingsSection::Appearance { self.appearance_head_h() } else { 0.0 };
         let y = self.header_bottom() + head + idx as f32 * 68.0 * d - self.scroll_y;
         Rect::new(self.content_left(), y, self.content_width(), 68.0 * d)
+    }
+
+    /// The row in Data and storage that opens the sources to move titles between.
+    pub fn data_move_row(&self) -> usize {
+        7
+    }
+
+    /// The name and grey line of Data and storage's row `idx` where it is not built from
+    /// the page's state.
+    pub fn data_storage_row_text(&self, idx: usize) -> (&'static str, &'static str) {
+        if idx == self.data_move_row() {
+            ("Move library to another source", "Switch titles to another site")
+        } else {
+            ("", "")
+        }
     }
 
     fn apply_choice(&mut self, c: Choice, i: usize, db: &MangaDb) {

@@ -58,7 +58,8 @@ const MENU_ROW: f32 = 48.0;
 pub fn shown_scanlator(s: &str) -> &str {
     let t = s.trim();
     let looks_like_code = t.ends_with(')') && t.find('(').is_some_and(|i| i > 0 && !t[..i].contains(' ') && t[..i].contains('.'));
-    if looks_like_code { "" } else { t }
+    // A site that has no group name says "Unknown": nothing worth showing.
+    if looks_like_code || t.eq_ignore_ascii_case("unknown") { "" } else { t }
 }
 
 impl AppState {

@@ -174,6 +174,14 @@ pub const SEG_PAD_DP: f32 = 3.0;
 /// Most parts a segmented control has.
 pub const SEG_MAX: usize = 3;
 
+/// The first block under an opened or tab header starts 16 below the header's controls: 11
+/// below the header row, whose controls end 5 above its bottom.
+pub const PAGE_TOP_DP: f32 = 11.0;
+/// The two look cards on Appearance.
+pub const LOOK_CARD_H_DP: f32 = 172.0;
+/// A list row with a thumbnail (Downloads): the 66 high cover and 8 above and below.
+pub const THUMB_ROW_DP: f32 = 82.0;
+
 /// A segmented control on a plain track. `thumbs` are where the chosen thumb sits for each
 /// part (30 high, inside the padding); `taps` are the full-height columns taps land in.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]

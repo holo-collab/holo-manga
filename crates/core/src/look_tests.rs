@@ -592,7 +592,7 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         // grow; Classic's 12 dp fits this one on one line too (the estimate at this width).
         assert_eq!(h_dl, min * d, "{look:?}: 'Show only titles with downloaded chapters'");
         assert_eq!(h_inc, min * d, "{look:?}: a short line keeps the usual height");
-        assert_eq!(h_about, min * d);
+        assert_eq!(h_about, if look == Look::Modern { 52.0 } else { min } * d, "Modern has no second line on About");
         // Rows follow each other with no gap or overlap inside a group, and a tap in the
         // taller row's lower half still opens that row.
         let (y_dl, _, _) = find(MoreRow::DownloadedOnly);
@@ -603,15 +603,16 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         assert!(st.settings.downloaded_only, "{look:?}: the lower part of the two-line row toggles it");
         assert!(!st.settings.incognito_mode);
 
-        // Settings hub: "Save or restore a backup, your own files, free up space" is long.
+        // Settings hub: a description that does not fit takes a second line in Classic.
         st.screen = Screen::Settings;
+        st.set_desc_measured(SettingsSection::DataStorage.subtitle_for(false), st.hub_desc_width_px(), 2, 10);
         let i = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::DataStorage).unwrap();
         assert_eq!(st.hub_row_lines(i), if look == Look::Modern { 1 } else { 2 });
         assert_eq!(st.hub_row_h(i) > hub_min * d, look == Look::Classic);
         let short = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::Reader).unwrap();
         assert_eq!(st.hub_row_h(short), hub_min * d);
         // Rows add up; each tap lands in its own row, top and bottom edge.
-        let mut y = 0.0;
+        let mut y = if look == Look::Modern { 11.0 * d } else { 0.0 };
         for k in 0..SettingsSection::HUB.len() {
             assert!((st.hub_row_top(k) - y).abs() < 0.01);
             assert_eq!(st.hub_row_at(y + 1.0), Some(k));
