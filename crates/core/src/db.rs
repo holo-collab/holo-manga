@@ -101,6 +101,14 @@ impl MangaDb {
                 name TEXT NOT NULL DEFAULT ''
             );
 
+            CREATE TABLE IF NOT EXISTS repo_meta (
+                base TEXT PRIMARY KEY,
+                name TEXT NOT NULL DEFAULT '',
+                short_name TEXT NOT NULL DEFAULT '',
+                website TEXT NOT NULL DEFAULT '',
+                signing_key TEXT NOT NULL DEFAULT ''
+            );
+
             CREATE TABLE IF NOT EXISTS backup_sources (
                 source_id INTEGER PRIMARY KEY,
                 name TEXT NOT NULL
@@ -1059,6 +1067,28 @@ impl MangaDb {
             params![clean, name.trim()],
         )?;
         Ok(())
+    }
+
+    /// Keeps what a list's `repo.json` says, by the list's folder.
+    pub fn set_repo_meta(&self, url: &str, m: &crate::model::RepoMeta) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO repo_meta (base, name, short_name, website, signing_key) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![crate::model::repo_base(url), m.name, m.short_name, m.website, m.signing_key],
+        )?;
+        Ok(())
+    }
+
+    /// Every list's details, by folder.
+    pub fn repo_metas(&self) -> HashMap<String, crate::model::RepoMeta> {
+        let mut out = HashMap::new();
+        if let Ok(mut stmt) = self.conn.prepare("SELECT base, name, short_name, website, signing_key FROM repo_meta") {
+            if let Ok(rows) = stmt.query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, crate::model::RepoMeta { name: r.get(1)?, short_name: r.get(2)?, website: r.get(3)?, signing_key: r.get(4)? }))
+            }) {
+                out.extend(rows.flatten());
+            }
+        }
+        out
     }
 
     pub fn remove_repo(&self, id: i64) -> rusqlite::Result<()> {

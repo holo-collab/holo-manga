@@ -219,6 +219,11 @@ fn download(url: &str, limit: Duration) -> Result<Vec<u8>, String> {
     resp.body_mut().with_config().limit(64 << 20).read_to_vec().map_err(|e| format!("{url}: {e}"))
 }
 
+/// A list's `repo.json` (its name, website and signing key), as text.
+pub fn fetch_meta(meta_url: &str) -> Result<String, String> {
+    String::from_utf8(download(meta_url, Duration::from_secs(20))?).map_err(|e| e.to_string())
+}
+
 /// Downloads and reads a repo's extension list. Falls back from `index.pb` to
 /// `index.min.json`, and from Keiyoushi's "Outdated App" stub to `index.pb`.
 pub fn fetch(repo_url: &str) -> Result<Vec<RepoEntry>, String> {

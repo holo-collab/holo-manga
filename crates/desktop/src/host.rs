@@ -62,6 +62,8 @@ pub enum Msg {
     /// A cover's pixels; 0 x 0 when it couldn't be had.
     Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
     Repo(Result<Vec<RepoExtension>, String>),
+    /// A list's repo.json: (list address, its text).
+    RepoMeta(String, String),
     Installed { pkg: String, ok: bool, msg: String },
     Filters { source_id: i64, json: String },
     Videos { json: String, err: String },
@@ -361,6 +363,10 @@ impl Shared {
             entries.iter().map(|e| convert::repo_extension(e, &installed)).collect()
         });
         self.send(Msg::Repo(list));
+        // Its details, kept for backups that Mihon and Aniyomi can restore.
+        if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
+            self.send(Msg::RepoMeta(url.to_string(), text));
+        }
     }
 
     /// A feed page: its titles (notes kept) and whether there are more.

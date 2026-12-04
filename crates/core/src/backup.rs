@@ -60,6 +60,9 @@ const HOLO_ANIME: u32 = 1000;
 /// Top-level mark on a backup of the private library, so a computer restoring it through
 /// the plain "Restore backup" sends it behind the lock instead of into the open library.
 const HOLO_PRIVATE: u32 = 1001;
+/// Every extension list, as Holo keeps it (address and name). Field 106 only carries lists
+/// whose website and signing key are known, because Mihon rejects the file otherwise.
+const HOLO_REPOS: u32 = 1002;
 /// Episode fields inside an anime entry's chapter message.
 const EP_POSITION: u32 = 1000;
 const EP_DURATION: u32 = 1001;
@@ -71,11 +74,13 @@ struct PbCategory {
     anime: bool,
 }
 
-/// Aniyomi's backup: anime in field 3 (older backups: 501), anime categories in 4 (502) and
-/// anime source names in 103 (503). Its episodes keep the spot and length in seconds.
-const ANIYOMI_ANIME: [u32; 2] = [3, 501];
-const ANIYOMI_ANIME_CATEGORIES: [u32; 2] = [4, 502];
-const ANIYOMI_ANIME_SOURCES: [u32; 2] = [103, 503];
+/// Aniyomi's backup comes in two layouts: anime in field 501, anime categories in 502 and
+/// anime sources in 503 (what released Aniyomi 0.18 writes and reads), or 3 / 4 / 103 (its
+/// newer code). Released Aniyomi takes the 501 layout when field 103 lists anime sources.
+/// Episodes keep the spot and length in milliseconds, in fields named "seconds".
+const ANIYOMI_ANIME: [u32; 2] = [501, 3];
+const ANIYOMI_ANIME_CATEGORIES: [u32; 2] = [502, 4];
+const ANIYOMI_ANIME_SOURCES: [u32; 2] = [503, 103];
 
 struct PbSource {
     source_id: i64,
@@ -85,6 +90,8 @@ struct PbSource {
 struct PbRepo {
     url: String,
     name: String,
+    /// From field 106: what Mihon keeps about the list.
+    meta: Option<crate::model::RepoMeta>,
 }
 
 // --- Protobuf wire reader ---
@@ -192,8 +199,9 @@ fn parse_chapter(buf: &[u8], aniyomi_episode: bool) -> PbChapter {
         (2, 2) => ch.name = as_str(b),
         (3, 2) => ch.scanlator = as_str(b),
         (4, 0) => ch.read = v != 0,
-        (6, 0) if aniyomi_episode => ch.position_ms = v as i64 * 1000,
-        (16, 0) if aniyomi_episode => ch.duration_ms = v as i64 * 1000,
+        // Aniyomi's "lastSecondSeen" / "totalSeconds" hold milliseconds.
+        (6, 0) if aniyomi_episode => ch.position_ms = v as i64,
+        (16, 0) if aniyomi_episode => ch.duration_ms = v as i64,
         (6, 0) => ch.last_page_read = v as i32,
         (7, 0) => ch.date_fetch = v as i64,
         (8, 0) => ch.date_upload = v as i64,
@@ -320,16 +328,23 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                 sources.push(PbSource { source_id, name });
             }
         }
-        (106, 2) => {
-            let mut url = String::new();
-            let mut name = String::new();
+        (n, 2) if n == 106 || n == HOLO_REPOS => {
+            let (mut url, mut name) = (String::new(), String::new());
+            let mut meta = crate::model::RepoMeta::default();
             for_each_field(b, |rfn, rwt, _, rb| match (rfn, rwt) {
                 (1, 2) => url = as_str(rb),
                 (2, 2) => name = as_str(rb),
+                (3, 2) => meta.short_name = as_str(rb),
+                (4, 2) => meta.website = as_str(rb),
+                (5, 2) => meta.signing_key = as_str(rb),
                 _ => {}
             });
             if !url.is_empty() {
-                repos.push(PbRepo { url, name });
+                if n == 106 && !meta.signing_key.is_empty() {
+                    meta.name = name.clone();
+                }
+                let meta = (!meta.signing_key.is_empty()).then_some(meta);
+                repos.push(PbRepo { url, name, meta });
             }
         }
         _ => {}
@@ -375,14 +390,29 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
         );
     }
 
-    // 3. Extension repos
-    for repo in &repos {
+    // 3. Extension repos: one per folder, whichever field and spelling it came in (Holo's own
+    //    copy of the address first), and never a second copy of a list already added.
+    let mut bases: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(mut stmt) = tx.prepare("SELECT url FROM repos") {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            bases.extend(rows.flatten().map(|u| crate::model::repo_base(&u).to_string()));
+        }
+    }
+    let mut ordered: Vec<&PbRepo> = repos.iter().filter(|r| r.meta.is_none()).collect();
+    ordered.extend(repos.iter().filter(|r| r.meta.is_some()));
+    for repo in ordered {
         let clean = repo.url.trim().trim_end_matches('/');
-        let _ = tx.execute(
-            "INSERT OR REPLACE INTO repos (url, name) VALUES (?1, ?2)",
-            params![clean, repo.name],
-        );
-        stats.repo_count += 1;
+        let base = crate::model::repo_base(clean).to_string();
+        if bases.insert(base.clone()) {
+            let _ = tx.execute("INSERT OR REPLACE INTO repos (url, name) VALUES (?1, ?2)", params![clean, repo.name]);
+            stats.repo_count += 1;
+        }
+        if let Some(m) = &repo.meta {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO repo_meta (base, name, short_name, website, signing_key) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![base, m.name, m.short_name, m.website, m.signing_key],
+            );
+        }
     }
 
     // 4. Manga + Chapters + History
@@ -592,6 +622,13 @@ fn write_str(out: &mut Vec<u8>, fn_num: u32, s: &str) {
     }
 }
 
+/// Like write_str, but an empty string is still written: for fields Mihon requires.
+fn write_str_always(out: &mut Vec<u8>, fn_num: u32, s: &str) {
+    write_tag(out, fn_num, 2);
+    write_varint(out, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
+}
+
 fn write_bytes(out: &mut Vec<u8>, fn_num: u32, b: &[u8]) {
     write_tag(out, fn_num, 2);
     write_varint(out, b.len() as u64);
@@ -707,8 +744,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             if ch.read {
                 write_i64(&mut chb, 4, 1);
             }
-            // An episode's field 6 is where it was stopped, in seconds (Aniyomi's layout).
-            write_i64(&mut chb, 6, if anime { ch.position_ms / 1000 } else { ch.last_page_read as i64 });
+            // An episode's field 6 is where it was stopped, in milliseconds (Aniyomi's layout).
+            write_i64(&mut chb, 6, if anime { ch.position_ms } else { ch.last_page_read as i64 });
             write_i64(&mut chb, 8, ch.date_upload);
             if ch.chapter_number >= 0.0 {
                 write_tag(&mut chb, 9, 5);
@@ -716,7 +753,7 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             }
             write_i64(&mut chb, 10, ci as i64);
             if anime {
-                write_i64(&mut chb, 16, ch.duration_ms / 1000);
+                write_i64(&mut chb, 16, ch.duration_ms);
                 // Holo's own to-the-millisecond copy; Aniyomi skips it.
                 write_i64(&mut chb, EP_POSITION, ch.position_ms);
                 write_i64(&mut chb, EP_DURATION, ch.duration_ms);
@@ -745,19 +782,44 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
         }
     }
 
-    let anime_sources: std::collections::HashSet<i64> = library.iter().filter(|m| m.kind == 1).map(|m| m.source_id).collect();
-    for (sid, name) in db.list_source_names() {
+    let names = db.list_source_names();
+    let anime_sources: std::collections::BTreeSet<i64> = library.iter().filter(|m| m.kind == 1).map(|m| m.source_id).collect();
+    for (sid, name) in &names {
+        if !anime_sources.contains(sid) {
+            let mut sb = Vec::new();
+            write_str(&mut sb, 1, name);
+            write_i64(&mut sb, 2, *sid);
+            write_bytes(&mut pb, 101, &sb);
+        }
+    }
+    // Every anime title's site, named or not: Aniyomi reads the 503 list, and a non-empty
+    // 103 list is how it recognises this layout. Mihon skips both.
+    for sid in &anime_sources {
         let mut sb = Vec::new();
-        write_str(&mut sb, 1, &name);
-        write_i64(&mut sb, 2, sid);
-        write_bytes(&mut pb, if anime_sources.contains(&sid) { ANIYOMI_ANIME_SOURCES[0] } else { 101 }, &sb);
+        write_str(&mut sb, 1, names.get(sid).map(String::as_str).unwrap_or(""));
+        write_i64(&mut sb, 2, *sid);
+        for field in [ANIYOMI_ANIME_SOURCES[0], 103] {
+            write_bytes(&mut pb, field, &sb);
+        }
     }
 
+    let metas = db.repo_metas();
     for repo in db.list_repos().unwrap_or_default() {
         let mut rb = Vec::new();
         write_str(&mut rb, 1, &repo.url);
         write_str(&mut rb, 2, &repo.name);
-        write_bytes(&mut pb, 106, &rb);
+        write_bytes(&mut pb, HOLO_REPOS, &rb);
+        let base = crate::model::repo_base(&repo.url);
+        if let Some(m) = metas.get(base) {
+            // Mihon's list record; its name, website and signing key must all be there.
+            let mut mb = Vec::new();
+            write_str(&mut mb, 1, base);
+            write_str_always(&mut mb, 2, if m.name.is_empty() { &repo.name } else { &m.name });
+            write_str(&mut mb, 3, &m.short_name);
+            write_str_always(&mut mb, 4, &m.website);
+            write_str_always(&mut mb, 5, &m.signing_key);
+            write_bytes(&mut pb, 106, &mb);
+        }
         stats.repo_count += 1;
     }
 
@@ -945,8 +1007,9 @@ mod tests {
         assert_eq!(priv_lib[0].title, "Fav Private Entry");
     }
 
-    /// An Aniyomi backup keeps manga in field 1 and anime in field 3 (older ones: 501), with
-    /// separate anime categories (4) and anime source names (103); an episode's spot is in seconds.
+    /// An Aniyomi backup keeps manga in field 1 and anime in field 3 or 501 (which one depends on
+    /// the version), with separate anime categories (4 / 502) and anime source names (103 / 503).
+    /// An episode's "lastSecondSeen" and "totalSeconds" are in fact milliseconds.
     #[test]
     fn aniyomi_backup_brings_its_anime_to_the_anime_side() {
         let cat = |name: &str| {
@@ -984,8 +1047,8 @@ mod tests {
         write_i64(&mut anime, 1, 77);
         write_str(&mut anime, 2, "/a/1");
         write_str(&mut anime, 3, "Frieren");
-        write_bytes(&mut anime, 16, &ep("/e/1", 1.0, true, 0, 1440));
-        write_bytes(&mut anime, 16, &ep("/e/2", 2.0, false, 754, 1440));
+        write_bytes(&mut anime, 16, &ep("/e/1", 1.0, true, 0, 1_440_000));
+        write_bytes(&mut anime, 16, &ep("/e/2", 2.0, false, 754_000, 1_440_000));
         write_tag(&mut anime, 17, 0);
         write_varint(&mut anime, 0);
         let mut h = Vec::new();
@@ -1017,7 +1080,7 @@ mod tests {
         assert_eq!(fr.category_id, id_of("Watching"), "anime categories are Aniyomi's own list");
         let eps = db.list_chapters(fr.id).unwrap();
         let e2 = eps.iter().find(|e| e.url == "/e/2").unwrap();
-        assert_eq!((e2.position_ms, e2.duration_ms, e2.last_page_read), (754_000, 1_440_000, 0), "seconds become milliseconds");
+        assert_eq!((e2.position_ms, e2.duration_ms, e2.last_page_read), (754_000, 1_440_000, 0), "Aniyomi keeps milliseconds, despite the field names");
         assert!(eps.iter().find(|e| e.url == "/e/1").unwrap().read);
         assert_eq!(db.list_history(10, 1).unwrap().len(), 1);
         assert_eq!(db.list_source_names().get(&77).map(String::as_str), Some("AniZone"));
@@ -1101,8 +1164,10 @@ mod tests {
         assert_eq!(titles, vec!["Berserk".to_string()], "Mihon reading this file sees manga only");
     }
 
-    /// Aniyomi reads anime from field 3 with the spot and length in seconds (6, 16), its
-    /// anime categories from 4 and anime source names from 103; it skips Holo's own fields.
+    /// Released Aniyomi (0.18) reads anime from 501, anime categories from 502 and anime sources
+    /// from 503, and takes that layout when field 103 lists anime sources; an episode's spot and
+    /// length go in 6 and 16, in milliseconds. Mihon skips all of it. Checked on a phone with
+    /// Aniyomi 0.18.2.1 and Mihon 0.21.3.
     #[test]
     fn our_backup_is_laid_out_the_way_aniyomi_reads_anime() {
         let db1 = two_kinds(false);
@@ -1116,18 +1181,20 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         let mut pb = Vec::new();
         GzDecoder::new(&gz[..]).read_to_end(&mut pb).unwrap();
-        let (mut anime, mut anime_cats, mut anime_sources, mut holo_field) = (Vec::new(), Vec::new(), Vec::new(), false);
+        let (mut anime, mut anime_cats, mut sources_503, mut sources_103, mut elsewhere) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), false);
+        let ids = |b: &[u8], out: &mut Vec<i64>| for_each_field(b, |sf, swt, sv, _| if (sf, swt) == (2, 0) { out.push(sv as i64) });
         for_each_field(&pb, |f, wt, _, b| match (f, wt) {
-            (3, 2) => anime.push(b.to_vec()),
-            (4, 2) => for_each_field(b, |cf, cwt, _, cb| if (cf, cwt) == (1, 2) { anime_cats.push(as_str(cb)) }),
-            (103, 2) => for_each_field(b, |sf, swt, sv, _| if (sf, swt) == (2, 0) { anime_sources.push(sv as i64) }),
-            (HOLO_ANIME, _) => holo_field = true,
+            (501, 2) => anime.push(b.to_vec()),
+            (502, 2) => for_each_field(b, |cf, cwt, _, cb| if (cf, cwt) == (1, 2) { anime_cats.push(as_str(cb)) }),
+            (503, 2) => ids(b, &mut sources_503),
+            (103, 2) => ids(b, &mut sources_103),
+            (3 | 4 | HOLO_ANIME, _) => elsewhere = true,
             _ => {}
         });
-        assert!(!holo_field, "anime lives where Aniyomi looks");
+        assert!(!elsewhere, "anime only where released Aniyomi looks");
         assert_eq!(anime.len(), 1);
         assert_eq!(anime_cats, vec!["Watching".to_string()]);
-        assert_eq!(anime_sources, vec![9]);
+        assert_eq!((sources_503, sources_103), (vec![9], vec![9]), "103 tells Aniyomi which layout this is");
         let mut seconds = Vec::new();
         let mut cats = Vec::new();
         for_each_field(&anime[0], |f, wt, v, b| match (f, wt) {
@@ -1145,7 +1212,7 @@ mod tests {
             _ => {}
         });
         seconds.sort();
-        assert_eq!(seconds, vec![("/e/1".to_string(), 0, 0), ("/e/2".to_string(), 418, 1471)]);
+        assert_eq!(seconds, vec![("/e/1".to_string(), 0, 0), ("/e/2".to_string(), 418_000, 1_471_000)], "milliseconds");
         assert_eq!(cats, vec![0], "first of Aniyomi's anime categories");
     }
 
@@ -1189,6 +1256,52 @@ mod tests {
         assert_eq!(db2.list_library(None, "", 0).unwrap()[0].category_id, 0, "the manga stays uncategorised");
         let e2 = db2.list_chapters(a.id).unwrap().into_iter().find(|e| e.url == "/e/2").unwrap();
         assert_eq!((e2.position_ms, e2.duration_ms), (418_000, 1_471_000), "to the millisecond, not rounded to seconds");
+    }
+
+    const KEIYOUSHI_META: &str = r#"{"index_v2":"https://github.com/keiyoushi/extensions/raw/repo/index.pb","meta":{"name":"Keiyoushi","website":"https://keiyoushi.github.io","signingKeyFingerprint":"9add655a"}}"#;
+
+    #[test]
+    fn a_lists_details_are_read_from_its_repo_json() {
+        let m = crate::model::parse_repo_meta(KEIYOUSHI_META).unwrap();
+        assert_eq!((m.name.as_str(), m.short_name.as_str(), m.website.as_str(), m.signing_key.as_str()), ("Keiyoushi", "", "https://keiyoushi.github.io", "9add655a"));
+        assert!(crate::model::parse_repo_meta(r#"{"meta":{"name":"x"}}"#).is_none(), "no signing key: not usable by Mihon");
+        assert!(crate::model::parse_repo_meta("<html>").is_none());
+    }
+
+    /// Mihon and Aniyomi reject the whole file ("Backup file is corrupted") when a list in field
+    /// 106 lacks its website (4) or signing key (5). Lists whose details Holo knows go there in
+    /// full; every list also goes into Holo's own field, so Holo restores all of them.
+    #[test]
+    fn only_lists_with_full_details_go_where_mihon_reads_them() {
+        let db1 = MangaDb::open_in_memory().unwrap();
+        db1.add_repo("https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json", "keiyoushi/extensions").unwrap();
+        db1.add_repo("https://example.org/repo/index.min.json", "example/repo").unwrap();
+        db1.set_repo_meta("https://raw.githubusercontent.com/keiyoushi/extensions/repo", &crate::model::parse_repo_meta(KEIYOUSHI_META).unwrap()).unwrap();
+        let tmp = std::env::temp_dir().join("holo_repo_meta.tachibk");
+        create_tachibk_file(&db1, &tmp).unwrap();
+        let mut pb = Vec::new();
+        GzDecoder::new(&std::fs::read(&tmp).unwrap()[..]).read_to_end(&mut pb).unwrap();
+        let (mut mihon, mut holo) = (Vec::new(), Vec::new());
+        for_each_field(&pb, |f, wt, _, b| {
+            let mut entry = Vec::new();
+            for_each_field(b, |ef, ewt, _, eb| if ewt == 2 { entry.push((ef, as_str(eb))) });
+            match (f, wt) {
+                (106, 2) => mihon.push(entry),
+                (HOLO_REPOS, 2) => holo.push(entry),
+                _ => {}
+            }
+        });
+        assert_eq!(
+            mihon,
+            vec![vec![(1, "https://raw.githubusercontent.com/keiyoushi/extensions/repo".to_string()), (2, "Keiyoushi".into()), (4, "https://keiyoushi.github.io".into()), (5, "9add655a".into())]]
+        );
+        assert_eq!(holo.len(), 2, "Holo keeps both lists");
+
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file(&mut db2, &tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(db2.list_repos().unwrap().len(), 2, "no list twice although Keiyoushi is in both fields");
+        assert_eq!(db2.repo_metas().get("https://raw.githubusercontent.com/keiyoushi/extensions/repo").map(|m| m.website.as_str()), Some("https://keiyoushi.github.io"));
     }
 
     #[test]

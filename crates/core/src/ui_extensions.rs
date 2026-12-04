@@ -153,6 +153,13 @@ impl AppState {
         Rect::new(self.width - 122.0 * d, y + 12.0 * d, 100.0 * d, 32.0 * d)
     }
 
+    /// A list's `repo.json` arrived (fetched beside its index): keep its details for backups.
+    pub fn on_repo_meta(&mut self, repo_url: &str, json: &str, db: &MangaDb) {
+        if let Some(meta) = crate::model::parse_repo_meta(json) {
+            let _ = db.set_repo_meta(repo_url, &meta);
+        }
+    }
+
     pub(crate) fn open_extension_repos(&mut self) {
         self.push_screen(Screen::Extensions);
         for repo in self.repos.clone() {
@@ -163,3 +170,8 @@ impl AppState {
 
 /// Height of one extension row.
 pub const EXT_ROW_H: f32 = 64.0;
+
+/// Where a list's `repo.json` is: beside its index.
+pub fn repo_meta_url(repo_url: &str) -> String {
+    format!("{}/repo.json", crate::model::repo_base(repo_url))
+}

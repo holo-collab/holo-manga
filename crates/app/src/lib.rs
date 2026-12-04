@@ -117,6 +117,10 @@ enum Msg {
         json: String,
         error: String,
     },
+    RepoMetaLoaded {
+        url: String,
+        json: String,
+    },
     PromptResult { kind: i32, text: String },
     InlineSearchChanged(String),
     InlineSearchSubmit(String),
@@ -729,6 +733,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     state.on_cover_result(&cover_key, ok);
                     dirty = true;
+                }
+                Msg::RepoMetaLoaded { url, json } => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_repo_meta(&url, &json, d);
+                    }
                 }
                 Msg::RepoIndexLoaded { json, error } => {
                     if !error.is_empty() {
@@ -2104,6 +2113,19 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCoverLoaded(
             h: h.max(0) as u32,
             rgba: bytes,
         });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeRepoMetaLoaded(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    url: JString<'_>,
+    json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::RepoMetaLoaded { url: jstr(env, &url), json: jstr(env, &json) });
         Ok(())
     });
 }

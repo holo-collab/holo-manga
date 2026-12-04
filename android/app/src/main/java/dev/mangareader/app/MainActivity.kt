@@ -685,6 +685,9 @@ class MainActivity : Activity() {
         ioPool.execute {
             val (json, err) = extHost.fetchRepoIndex(repoUrl)
             nativeRepoIndexLoaded(json, err)
+            // The list's own details (name, website, signing key), kept so backups restore in
+            // Mihon and Aniyomi.
+            extHost.fetchText(repoMetaUrl(repoUrl))?.let { nativeRepoMetaLoaded(repoUrl, it) }
         }
     }
 
@@ -1880,6 +1883,7 @@ class MainActivity : Activity() {
     private external fun nativePageProgress(pageKey: String, pageIndex: Int, percent: Int)
     private external fun nativePageFailed(pageKey: String, pageIndex: Int, error: String)
     private external fun nativeRepoIndexLoaded(json: String, error: String)
+    private external fun nativeRepoMetaLoaded(repoUrl: String, json: String)
     private external fun nativePromptResult(kind: Int, text: String)
     private external fun nativeInlineSearchChanged(text: String)
     private external fun nativeInlineSearchSubmit(text: String)
@@ -1890,4 +1894,12 @@ class MainActivity : Activity() {
     private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
     private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)
     private external fun nativeToast(msg: String)
+}
+
+/** Where a list's `repo.json` is: beside its index (same rule as the engine's repo_base). */
+internal fun repoMetaUrl(repoUrl: String): String {
+    val clean = repoUrl.trim().trimEnd('/')
+    val last = clean.substringAfterLast('/')
+    val base = if (last.endsWith(".pb") || last.endsWith(".json")) clean.substringBeforeLast('/') else clean
+    return "$base/repo.json"
 }

@@ -821,6 +821,17 @@ class ExtensionHost(private val context: Context) {
     }
 
     /**
+     * A small text file, or null when it can't be had (used for a list's `repo.json`).
+     */
+    fun fetchText(url: String): String? = try {
+        network.client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
+            if (resp.isSuccessful) resp.body.string() else null
+        }
+    } catch (e: Throwable) {
+        null
+    }
+
+    /**
      * Fetches a Mihon / Keiyoushi extension repository (`index.pb` gzip-protobuf or legacy `index.min.json`).
      * If `index.min.json` only returns the Keiyoushi "Outdated App" stub, automatically falls back to `index.pb`.
      */

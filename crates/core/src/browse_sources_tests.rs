@@ -318,3 +318,14 @@ fn the_empty_list_reason_is_not_covered_by_the_repositories_row() {
     let d = st.density;
     assert!(st.ext_manage_row_y(0) >= st.ext_list_start() + 56.0 * d, "room for the sentence");
 }
+
+#[test]
+fn a_lists_repo_json_is_kept_for_backups() {
+    let (db, mut st) = browse();
+    let url = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json";
+    st.on_repo_meta(url, r#"{"meta":{"name":"Keiyoushi","website":"https://keiyoushi.github.io","signingKeyFingerprint":"9add"}}"#, &db);
+    assert_eq!(db.repo_metas().get("https://raw.githubusercontent.com/keiyoushi/extensions/repo").map(|m| m.signing_key.as_str()), Some("9add"));
+    st.on_repo_meta(url, "404: Not Found", &db);
+    assert_eq!(db.repo_metas().len(), 1, "a failed fetch keeps what was known");
+    assert_eq!(repo_meta_url(url), "https://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json");
+}

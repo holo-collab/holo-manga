@@ -566,7 +566,7 @@ mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
 #[path = "ui_extensions.rs"]
 mod ui_extensions;
-pub use ui_extensions::{ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H};
+pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H};
 #[path = "ui_hover.rs"]
 mod ui_hover;
 pub use ui_hover::HoverSpot;
@@ -6718,13 +6718,7 @@ pub fn repo_label(url: &str) -> String {
 }
 
 /// The folder a repo's index lives in, so ".../repo" and ".../repo/index.pb" match.
-fn repo_base(url: &str) -> &str {
-    let u = url.trim().trim_end_matches('/');
-    match u.rsplit_once('/') {
-        Some((base, last)) if last.ends_with(".pb") || last.ends_with(".json") => base,
-        _ => u,
-    }
-}
+use crate::model::repo_base;
 
 pub(crate) fn chapter_dedup_key(ch: &ChapterItem) -> Option<i64> {
     if ch.chapter_number >= 0.0 && ch.chapter_number.is_finite() {

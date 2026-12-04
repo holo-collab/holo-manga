@@ -233,6 +233,34 @@ pub struct UpdateEntry {
     pub read: bool,
 }
 
+/// What an extension list says about itself in the `repo.json` beside it. Mihon and Aniyomi
+/// need the website and signing key of every list in a backup.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RepoMeta {
+    pub name: String,
+    pub short_name: String,
+    pub website: String,
+    pub signing_key: String,
+}
+
+/// Reads a `repo.json`; None unless it names a signing key.
+pub fn parse_repo_meta(json: &str) -> Option<RepoMeta> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let m = v.get("meta")?;
+    let s = |k: &str| m.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let meta = RepoMeta { name: s("name"), short_name: s("shortName"), website: s("website"), signing_key: s("signingKeyFingerprint") };
+    (!meta.signing_key.is_empty()).then_some(meta)
+}
+
+/// The folder a list lives in: its address without `index.min.json` / `index.pb`.
+pub fn repo_base(url: &str) -> &str {
+    let u = url.trim().trim_end_matches('/');
+    match u.rsplit_once('/') {
+        Some((base, last)) if last.ends_with(".pb") || last.ends_with(".json") => base,
+        _ => u,
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ExtensionRepo {
     pub id: i64,

@@ -1116,6 +1116,7 @@ impl App {
                 st.save_settings_if_changed(db);
             }
             Msg::Repo(Err(e)) => st.toast(format!("Repo error: {e}")),
+            Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
