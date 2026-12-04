@@ -1,4 +1,4 @@
-# Holo Manga (`manga-reader-rs`)
+# Holo Manga (`holo-manga`)
 
 Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/Tachiyomi and Aniyomi extension compatibility host, offline CBZ/downloaded chapter and episode support, manga translation into 14 languages, and on-device Qualcomm Snapdragon NPU 4x AI super-resolution.
 
@@ -31,13 +31,6 @@ Pure Rust OpenGL ES 3.0 manga reader and anime player for Android with a Mihon/T
 
 ## Samples
 
-### Manga page sharpening (4x)
-The same spots on one page, enlarged 4x: the page's own pixels, a plain enlarge with no AI, and the two models the reader offers. XLSR keeps screentone and shading; Real-ESRGAN gives the cleanest ink lines and text but smooths shading away. Both run the same on the graphics chip and the optional AI chip.
-
-![Eye and glasses](.github/readme/upscale-face.png)
-![Speech bubble text](.github/readme/upscale-text.png)
-![Hair lines](.github/readme/upscale-hair.png)
-
 ### Translation: local, budget cloud and cloud models
 Six pages each from one Japanese, one Korean and one Chinese chapter translated into English, and from one English chapter translated into Indonesian. Each was translated three times by the app with the same settings: by a local model (Qwen3.8 Flash Next, abliterated, IQ3_S, thinking off), by a budget cloud model (GPT 6 Luna, low reasoning) and by a cloud model (Claude Sonnet 5.5). The last column is the published translation of the same chapter, done by people, for reference.
 
@@ -54,19 +47,7 @@ Six pages each from one Japanese, one Korean and one Chinese chapter translated 
 - Into Indonesian, all three wrote natural, casual Indonesian. The cloud models were closest to the published wording: for "You're being too careless!" Sonnet wrote "Kamu terlalu ceroboh!", word for word what the human translator wrote, and Luna "Kau terlalu ceroboh!".
 - All three are only as good as what the phone reads, since they are sent the same words. Two columns set so close that they touch (别擅自 / 上我留级啊, "Don't go making me repeat a year!"), two-line captions set close together (どこに行っても / コーヒーの匂いがする！) now read correctly, and English comic lettering in capitals reads well. Lettering drawn into the artwork (그렇 겠죠, "Yeah, I know.") is still not picked up, and white captions on a dark background can still be misread.
 
-### Anime4K in the player
-A 360p stream on a 1080p screen, paused on the same shot, without and with Anime4K.
-
-![Bookshelves](.github/readme/anime4k-shelves.png)
-![Character and picture frame](.github/readme/anime4k-character.png)
-
-### All four video upscalers
-A 1080p frame shrunk to 360p and compressed like a low-quality stream, then enlarged back to 1080p by each upscaler on a Snapdragon 845 phone. The first tile is the original 1080p frame, kept only to check against; the second is the small frame every upscaler was given. Anime4K draws the boldest lines; GSR and FSR stay closest to the original; NIS enlarges at most 2x and leaves the rest to a plain stretch.
-
-![Eyes](.github/readme/video-upscalers-eyes.png)
-![Shop corner](.github/readme/video-upscalers-shop.png)
-
-### On the desktop, with NVIDIA RTX
+### Upscalers and smooth motion
 Measured on the desktop app with an RTX 4090 laptop graphics card. Each test shrinks real pictures, lets every method enlarge or rebuild them, and compares the result with the original. In every picture below, the first tile is that original (no method ever sees it) and the second is the shrunk version every method was given. Apple MetalFX ran in the Mac app on a Mac mini M2. Three scores: PSNR and SSIM say how close the pixels are (higher is better); LPIPS says how different the result looks, judged by a network trained on what people notice (lower is better). "Best" counts the pictures where a method had the lowest LPIPS.
 
 #### Manga page sharpening (4x)
@@ -143,7 +124,7 @@ The same shot as a real HDR picture (HDR10, tagged for browsers). On an HDR scre
 
 ![RTX HDR sample](.github/readme/rtx-hdr-sample.png)
 
-<sub>Sample crops from *You Are a Four-Leaf Clover* (Koushi), *Frieren: Beyond Journey's End* (Madhouse) and *Hotel Inhumans* season 2, shown only to compare the upscalers. Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. Desktop samples from *MAXED OUT!*, *From Far Away* and *Hotel Inhumans* season 2, shown only to compare the methods. All rights belong to their owners. *Big Buck Bunny* © Blender Foundation, [peach.blender.org](https://peach.blender.org), used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
+<sub>Translation samples from *RE: united*, *Futari no Kyori no Hakari kata* (Korean edition) and *Wolf-chan wa Sumashitai* (Chinese edition) with their English editions, and *To Aru Myouto no Nichijou* in English with its Indonesian edition, as found on MangaDex, shown only to compare the translations. Desktop samples from *MAXED OUT!*, *From Far Away* and *Hotel Inhumans* season 2, shown only to compare the methods. All rights belong to their owners. *Big Buck Bunny* © Blender Foundation, [peach.blender.org](https://peach.blender.org), used under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).</sub>
 
 ## Building
 
