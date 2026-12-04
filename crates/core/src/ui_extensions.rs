@@ -70,11 +70,11 @@ impl AppState {
 
     /// A row's second line: what it is needed for, its language in words, its version.
     pub fn ext_row_subtitle(ext: &RepoExtension, need: usize) -> String {
-        let base = format!("{} · v{}", language_name(&ext.lang), ext.version);
+        // Short enough to read whole on a phone: what it is needed for replaces the language and version.
         if need > 0 {
-            format!("Needed for {need} of your title{} · {base}", if need == 1 { "" } else { "s" })
+            format!("Needed for {need} title{}", if need == 1 { "" } else { "s" })
         } else {
-            base
+            format!("{} · v{}", language_name(&ext.lang), ext.version)
         }
     }
 

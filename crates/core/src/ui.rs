@@ -2284,8 +2284,9 @@ impl AppState {
             hint: hint.to_string(),
             top_px: (self.top_ins + 4.0 * d).round() as i32,
             height_px: (46.0 * d).round() as i32,
-            left_px: (self.content_left() + 48.0 * d).round() as i32,
-            right_px: (48.0 * d + self.col_inset()).round() as i32,
+            // Modern: between Back's round button and the cross (each 44 dp, 16 from the edge).
+            left_px: (self.content_left() + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
+            right_px: (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
         });
     }
 

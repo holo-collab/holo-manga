@@ -107,7 +107,7 @@ fn a_row_says_the_language_in_words_with_its_version() {
     assert_eq!(AppState::ext_row_subtitle(&ext("Bato", "all", 0, 3), 0), "Multiple languages · v1.4.3");
     assert_eq!(
         AppState::ext_row_subtitle(&ext("Asura", "en", 0, 206), 3),
-        "Needed for 3 of your titles · English · v1.4.206"
+        "Needed for 3 titles"
     );
 }
 

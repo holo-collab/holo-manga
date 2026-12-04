@@ -890,7 +890,10 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             }
         }
         MainTab::Updates => {
-            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+            // A phone has no refresh button: pulling the page down checks. A computer keeps it.
+            if st.desktop {
+                draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+            }
         }
         MainTab::History => {
             header_button(gl, r, batch, st, pal, "Clear", 64.0, ButtonKind::Quiet, true);
@@ -901,7 +904,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
                 let q = if ext { &st.ext_query } else { &st.source_query };
                 let scol = if q.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
                 // Sources: search and the Extensions button. The Extensions page: search and Languages.
-                draw_search_icon(batch, st.width - if ext { 112.0 } else { 140.0 } * d, icy, d, scol);
+                draw_search_icon(batch, st.width - if ext { 112.0 } else { 124.0 } * d, icy, d, scol);
                 let label = if ext { "Languages".to_string() } else { st.browse_tab_label(BrowseSubTab::Extensions) };
                 header_button(gl, r, batch, st, pal, &label, if ext { 72.0 } else { 92.0 }, ButtonKind::Tinted, false);
             }
@@ -4118,7 +4121,7 @@ fn draw_extensions_body(
                 let (title, sub, label) = if n_up > 0 {
                     let t = format!("{n_up} update{} ready", if n_up == 1 { "" } else { "s" });
                     let s2 = if n_need > 0 {
-                        format!("{n_need} site{} your library needs {} installed", if n_need == 1 { "" } else { "s" }, if n_need == 1 { "isn't" } else { "aren't" })
+                        format!("{n_need} site{} your library needs", if n_need == 1 { "" } else { "s" })
                     } else {
                         updates.iter().take(3).map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ")
                     };
@@ -4127,7 +4130,7 @@ fn draw_extensions_body(
                     let total: usize = missing.iter().map(|(_, c)| *c).sum();
                     (
                         format!("{n_need} site{} to install", if n_need == 1 { "" } else { "s" }),
-                        format!("{} can't open until {} installed", manga_core::ui::titles_label(total), if n_need == 1 { "it is" } else { "they are" }),
+                        format!("{} can't open yet", manga_core::ui::titles_label(total)),
                         "Install all",
                     )
                 };
@@ -4167,8 +4170,8 @@ fn draw_extensions_body(
                     batch.rect(Rect::new(bx, y, 4.0 * d, rh), Rgba::hex(pal.orange), 0.0);
                 }
                 let n = missing.len();
-                let title = format!("{n} site{} your library needs {} not installed", if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" });
-                let sub = format!("{} can't open until {} installed", manga_core::ui::titles_label(total_manga), if n == 1 { "it is" } else { "they are" });
+                let title = format!("{n} site{} to install", if n == 1 { "" } else { "s" });
+                let sub = format!("{} can't open yet", manga_core::ui::titles_label(total_manga));
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.orange), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);

@@ -390,3 +390,21 @@ fn the_four_private_actions_are_chips_under_the_control_and_the_note_follows() {
     assert_eq!(c.private_note_h(), 0.0);
     assert_eq!(c.private_strip_rect().h, 40.0 * 3.0);
 }
+
+// ---- the typing box ----
+
+#[test]
+fn the_typing_box_sits_between_modern_backs_round_button_and_its_cross() {
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, mut st) = browse(look);
+        st.open_inline_search(String::new(), "Search...");
+        let Some(AppCmd::ShowInlineSearch { left_px, right_px, .. }) = st.cmds.iter().rev().find(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).cloned() else { panic!("no box") };
+        if look == Look::Modern {
+            // Back is 44 dp at 16 dp, the cross the same at the right edge: 12 dp of air beside each.
+            assert_eq!(left_px, ((16.0 + 44.0 + 12.0) * 3.0f32).round() as i32, "clear of Back");
+            assert_eq!(right_px, ((16.0 + 44.0 + 12.0) * 3.0f32).round() as i32, "clear of the cross");
+        } else {
+            assert_eq!(left_px, (48.0 * 3.0f32).round() as i32, "Classic keeps its box");
+        }
+    }
+}

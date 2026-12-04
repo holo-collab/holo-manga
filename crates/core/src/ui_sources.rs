@@ -134,14 +134,18 @@ impl AppState {
             out.push((Rect::new(x - 68.0 * d, y + 13.0 * d, 68.0 * d, 36.0 * d), SourceButton::Latest));
             x -= 76.0 * d;
         }
+        // Modern: the pin is the last thing on the row (as on the board) and the cog sits before it.
+        let pin = !main.is_local;
+        if self.modern() && pin {
+            out.push((Rect::new(x - 44.0 * d, y + 10.0 * d, 44.0 * d, 44.0 * d), SourceButton::Pin));
+            x -= 44.0 * d;
+        }
         if main.configurable {
             out.push((Rect::new(x - 40.0 * d, y + 12.0 * d, 40.0 * d, 40.0 * d), SourceButton::Settings));
             x -= 44.0 * d;
         }
-        if !main.is_local {
-            // A finger-sized box on every row; Modern's sits so its glyph is 16 dp in from the card.
-            let (w, top) = if self.modern() { (44.0, 10.0) } else { (40.0, 12.0) };
-            out.push((Rect::new(x - w * d, y + top * d, w * d, w * d), SourceButton::Pin));
+        if !self.modern() && pin {
+            out.push((Rect::new(x - 40.0 * d, y + 12.0 * d, 40.0 * d, 40.0 * d), SourceButton::Pin));
         }
         out
     }
