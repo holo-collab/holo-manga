@@ -27,6 +27,102 @@ const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::We
 const LIST_ROW: f32 = 48.0;
 
 impl AppState {
+    /// Height of the two look cards at the top of Appearance.
+    pub fn look_cards_h(&self) -> f32 {
+        176.0 * self.density
+    }
+
+    const THEME_ROW_H: f32 = 100.0;
+    const GLASS_ROW_H: f32 = 84.0;
+
+    /// Everything above today's Appearance rows: the look cards, and under Modern the Theme and
+    /// Frosted glass rows.
+    pub fn appearance_head_h(&self) -> f32 {
+        let extra = if self.settings.look == Look::Modern { Self::THEME_ROW_H + Self::GLASS_ROW_H } else { 0.0 };
+        self.look_cards_h() + extra * self.density
+    }
+
+    /// Top of Appearance's first row, in screen positions.
+    fn appearance_top(&self) -> f32 {
+        self.header_bottom() - self.scroll_y
+    }
+
+    /// The Classic and Modern cards, in that order.
+    pub fn look_card_rects(&self) -> [Rect; 2] {
+        let d = self.density;
+        let w = (self.width - 48.0 * d) * 0.5;
+        let y = self.appearance_top() + 12.0 * d;
+        let h = self.look_cards_h() - 24.0 * d;
+        [Rect::new(16.0 * d, y, w, h), Rect::new(32.0 * d + w, y, w, h)]
+    }
+
+    /// The row with Dark / Light / Follow system (Modern only).
+    pub fn theme_row_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(0.0, self.appearance_top() + self.look_cards_h(), self.width, Self::THEME_ROW_H * d)
+    }
+
+    /// The Dark, Light and Follow system choices, in that order.
+    pub fn theme_option_rects(&self) -> [Rect; 3] {
+        let d = self.density;
+        let row = self.theme_row_rect();
+        let w = (self.width - 32.0 * d - 16.0 * d) / 3.0;
+        let y = row.y + 46.0 * d;
+        std::array::from_fn(|i| Rect::new(16.0 * d + i as f32 * (w + 8.0 * d), y, w, 40.0 * d))
+    }
+
+    /// The Frosted glass row (Modern only).
+    pub fn frosted_row_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(0.0, self.appearance_top() + self.look_cards_h() + Self::THEME_ROW_H * d, self.width, Self::GLASS_ROW_H * d)
+    }
+
+    pub fn set_look(&mut self, look: Look, db: &MangaDb) {
+        if self.settings.look != look {
+            self.settings.look = look;
+            let _ = db.save_settings(&self.settings);
+        }
+    }
+
+    pub fn set_theme_mode(&mut self, mode: ThemeMode, db: &MangaDb) {
+        if self.settings.theme_mode != mode {
+            self.settings.theme_mode = mode;
+            let _ = db.save_settings(&self.settings);
+        }
+    }
+
+    pub fn toggle_frosted_glass(&mut self, db: &MangaDb) {
+        self.settings.frosted_glass = !self.settings.frosted_glass;
+        let _ = db.save_settings(&self.settings);
+    }
+
+    /// A tap in the part of Appearance above today's rows. True when it landed there.
+    pub(crate) fn appearance_head_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
+        let [classic, modern] = self.look_card_rects();
+        if classic.contains(x, y) {
+            self.set_look(Look::Classic, db);
+            return true;
+        }
+        if modern.contains(x, y) {
+            self.set_look(Look::Modern, db);
+            return true;
+        }
+        if self.settings.look == Look::Modern {
+            let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+            for (r, m) in self.theme_option_rects().into_iter().zip(modes) {
+                if r.contains(x, y) {
+                    self.set_theme_mode(m, db);
+                    return true;
+                }
+            }
+            if self.frosted_row_rect().contains(x, y) {
+                self.toggle_frosted_glass(db);
+                return true;
+            }
+        }
+        y - self.appearance_top() < self.appearance_head_h()
+    }
+
     /// The list behind settings row `idx` of `sec`, if it has one.
     pub fn setting_choice_at(&self, sec: SettingsSection, idx: usize) -> Option<Choice> {
         match sec {
@@ -160,7 +256,8 @@ impl AppState {
     pub(crate) fn settings_row_choice(&mut self, sec: SettingsSection, idx: usize) -> bool {
         let Some(c) = self.setting_choice_at(sec, idx) else { return false };
         let d = self.density;
-        let y = self.header_bottom() + idx as f32 * 68.0 * d - self.scroll_y;
+        let head = if sec == SettingsSection::Appearance { self.appearance_head_h() } else { 0.0 };
+        let y = self.header_bottom() + head + idx as f32 * 68.0 * d - self.scroll_y;
         let row = Rect::new(self.content_left(), y, self.content_width(), 68.0 * d);
         self.open_choice(c, row);
         true

@@ -5363,9 +5363,15 @@ impl AppState {
             }
             Screen::SettingsSub(sec) => {
                 let row_h = 68.0 * d;
-                let rel_y = y - hb + self.scroll_y;
+                let mut rel_y = y - hb + self.scroll_y;
                 if rel_y < 0.0 {
                     return;
+                }
+                if sec == SettingsSection::Appearance {
+                    if self.appearance_head_tap(x, y, db) {
+                        return;
+                    }
+                    rel_y -= self.appearance_head_h();
                 }
                 let idx = (rel_y / row_h) as usize;
                 if self.settings_row_choice(sec, idx) {

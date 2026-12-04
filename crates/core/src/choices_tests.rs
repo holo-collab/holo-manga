@@ -20,7 +20,9 @@ fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32, now: u64) {
 
 fn tap_row(st: &mut AppState, db: &MangaDb, idx: usize, now: u64) {
     let d = st.density;
-    let y = st.header_bottom() + idx as f32 * 68.0 * d + 34.0 * d;
+    // Appearance has its look cards (and under Modern, two more rows) above today's rows.
+    let head = if st.screen == Screen::SettingsSub(SettingsSection::Appearance) { st.appearance_head_h() } else { 0.0 };
+    let y = st.header_bottom() + head + idx as f32 * 68.0 * d + 34.0 * d;
     tap(st, db, 300.0, y, now);
 }
 

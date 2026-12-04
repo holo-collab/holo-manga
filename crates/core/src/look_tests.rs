@@ -139,3 +139,66 @@ fn the_right_arrow_steps_to_the_next_tab_when_they_overflow() {
     tap(&mut st, &db, 5.0, y);
     assert_eq!(st.cat_first, 0);
 }
+
+fn appearance(look: Look) -> AppState {
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.look = look;
+    st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+    st
+}
+
+#[test]
+fn picking_modern_shows_its_theme_and_glass_rows() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = appearance(Look::Classic);
+    let classic_head = st.appearance_head_h();
+    let [classic_card, modern_card] = st.look_card_rects();
+    tap(&mut st, &db, modern_card.x + modern_card.w * 0.5, modern_card.y + modern_card.h * 0.5);
+    assert_eq!(st.settings.look, Look::Modern);
+    assert!(st.appearance_head_h() > classic_head, "Theme and Frosted glass rows appear");
+    // The Theme row's three choices.
+    let [dark, light, system] = st.theme_option_rects();
+    tap(&mut st, &db, light.x + light.w * 0.5, light.y + light.h * 0.5);
+    assert_eq!(st.settings.theme_mode, ThemeMode::Light);
+    tap(&mut st, &db, dark.x + dark.w * 0.5, dark.y + dark.h * 0.5);
+    assert_eq!(st.settings.theme_mode, ThemeMode::Dark);
+    tap(&mut st, &db, system.x + system.w * 0.5, system.y + system.h * 0.5);
+    assert_eq!(st.settings.theme_mode, ThemeMode::System);
+    // The Frosted glass row flips on a tap.
+    let g = st.frosted_row_rect();
+    tap(&mut st, &db, g.x + g.w * 0.5, g.y + g.h * 0.5);
+    assert!(st.settings.frosted_glass);
+    // And back to Classic.
+    tap(&mut st, &db, classic_card.x + classic_card.w * 0.5, classic_card.y + classic_card.h * 0.5);
+    assert_eq!(st.settings.look, Look::Classic);
+}
+
+#[test]
+fn classic_hides_the_modern_only_rows() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = appearance(Look::Classic);
+    assert_eq!(st.appearance_head_h(), st.look_cards_h());
+    // Tapping where the Theme row would be is the first of today's rows (display mode list or flip).
+    let before = (st.settings.theme_mode, st.settings.frosted_glass);
+    let y = st.header_bottom() + st.look_cards_h() + 20.0;
+    tap(&mut st, &db, 300.0, y);
+    assert_eq!((st.settings.theme_mode, st.settings.frosted_glass), before);
+    assert!(st.choice_menu.is_some(), "the first of today's rows sits right under the cards");
+    st.settings.look = Look::Modern;
+    assert!(st.appearance_head_h() > st.look_cards_h());
+}
+
+#[test]
+fn appearance_choices_are_saved() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = appearance(Look::Classic);
+    st.set_look(Look::Modern, &db);
+    st.set_theme_mode(ThemeMode::Light, &db);
+    st.toggle_frosted_glass(&db);
+    let s = db.load_settings();
+    assert_eq!(s.look, Look::Modern);
+    assert_eq!(s.theme_mode, ThemeMode::Light);
+    assert!(s.frosted_glass);
+}

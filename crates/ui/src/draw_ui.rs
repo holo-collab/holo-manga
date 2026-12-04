@@ -1,7 +1,7 @@
 //! 1:1 Mihon Layout in Authentic Dark Holo Style — 1-Draw-Call OpenGL ES 3.0 UI & 120Hz GPU Reader.
 
 
-use manga_core::model::{Look, LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
+use manga_core::model::{Look, ThemeMode, LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
 use manga_core::ui::{LANG_CHIP_EM, LANG_CHIP_RIGHT, LANG_RESULTS_CHIP_EM, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
@@ -3847,9 +3847,14 @@ fn draw_settings_sub(
         ],
     };
 
-    st.max_scroll = (rows.len() as f32 * row_h - (st.height - st.bot_ins - hb)).max(0.0);
+    // Appearance starts with the look cards (and under Modern, the Theme and Frosted glass rows).
+    let head = if sec == SettingsSection::Appearance { st.appearance_head_h() } else { 0.0 };
+    st.max_scroll = (head + rows.len() as f32 * row_h - (st.height - st.bot_ins - hb)).max(0.0);
+    if sec == SettingsSection::Appearance {
+        draw_appearance_head(gl, r, batch, st, pal);
+    }
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
-        let y = hb + i as f32 * row_h - st.scroll_y;
+        let y = hb + head + i as f32 * row_h - st.scroll_y;
         batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
         batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
         // The text on the left stops short of a long value on the right.
@@ -3872,6 +3877,88 @@ fn draw_settings_sub(
             _ => {}
         }
     }
+}
+
+/// A small picture of one look inside `c`, drawn with that look's own colours.
+fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32) {
+    let pv = Rect::new(c.x, c.y, c.w, c.h - 34.0 * d);
+    let rad = p.r_card * 0.5 * d;
+    batch.rect(pv, Rgba::hex(p.bg), rad);
+    let pad = 10.0 * d;
+    // Top tabs.
+    let (tw, th) = ((pv.w - pad * 2.0 - 12.0 * d) / 3.0, 12.0 * d);
+    let tab_r = if p.round { th * 0.5 } else { 0.0 };
+    if !p.round {
+        batch.rect(Rect::new(pv.x, pv.y, pv.w, th + pad), Rgba::hex(p.bar), 0.0);
+    }
+    for i in 0..3 {
+        let col = if i == 0 { p.accent } else { p.div };
+        batch.rect(Rect::new(pv.x + pad + i as f32 * (tw + 6.0 * d), pv.y + pad * 0.5 + if p.round { pad * 0.5 } else { 0.0 }, tw, th), Rgba::hex(col), tab_r);
+    }
+    // A 3 by 2 grid of tiles.
+    let gy = pv.y + pad + th + pad * 1.3;
+    let bar_h = 14.0 * d;
+    let gh = pv.y + pv.h - bar_h - pad * 1.6 - gy;
+    let (gw, gap) = ((pv.w - pad * 2.0 - 12.0 * d) / 3.0, 6.0 * d);
+    let tile_h = ((gh - gap) * 0.5).max(1.0);
+    let tile_r = if p.round { p.r_cover * 0.35 * d } else { 0.0 };
+    for row in 0..2 {
+        for col in 0..3 {
+            batch.rect(Rect::new(pv.x + pad + col as f32 * (gw + gap), gy + row as f32 * (tile_h + gap), gw, tile_h), Rgba::hex(p.placeholder), tile_r);
+        }
+    }
+    // Bottom bar: full width in Classic, a floating pill in Modern.
+    if p.round {
+        batch.rect(Rect::new(pv.x + pad * 1.5, pv.y + pv.h - bar_h - pad * 0.8, pv.w - pad * 3.0, bar_h), Rgba::hex(p.raised), bar_h * 0.5);
+    } else {
+        batch.rect(Rect::new(pv.x, pv.y + pv.h - bar_h, pv.w, bar_h), Rgba::hex(p.bar), 0.0);
+    }
+}
+
+/// The look cards and, under Modern, the Theme and Frosted glass rows at the top of Appearance.
+fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette) {
+    use crate::palette::{MODERN_DARK, MODERN_LIGHT};
+    let d = st.density;
+    let top = st.header_bottom() - st.scroll_y;
+    batch.rect(Rect::new(0.0, top, st.width, st.appearance_head_h()), Rgba::hex(bg(st)), 0.0);
+    let modern = st.settings.look == Look::Modern;
+    let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
+    let cards = st.look_card_rects();
+    let looks = [("Classic", &CLASSIC, Look::Classic), ("Modern", modern_pal, Look::Modern)];
+    for (c, (name, p, look)) in cards.iter().zip(looks) {
+        let on = st.settings.look == look;
+        let rad = pal.r_card.max(6.0) * d;
+        batch.rect(*c, Rgba::hex(pal.card), rad);
+        let inner = Rect::new(c.x + 8.0 * d, c.y + 8.0 * d, c.w - 16.0 * d, c.h - 16.0 * d);
+        draw_look_preview(batch, p, inner, d);
+        r.text(gl, batch, name, c.x + 14.0 * d, c.y + c.h - 14.0 * d, 14.0 * d, c.w - 56.0 * d, Rgba::hex(pal.text), Weight::Bold);
+        if on {
+            batch.outline(*c, Rgba::hex(pal.accent), rad, 2.0 * d);
+            draw_check_circle_icon(batch, c.x + c.w - 22.0 * d, c.y + c.h - 21.0 * d, d, Rgba::hex(pal.accent));
+        } else {
+            batch.outline(*c, Rgba::hex(pal.div), rad, 1.0 * d);
+        }
+    }
+    if !modern {
+        return;
+    }
+    let row = st.theme_row_rect();
+    batch.rect(Rect::new(16.0 * d, row.y + row.h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+    r.text(gl, batch, "Theme", 18.0 * d, row.y + 28.0 * d, 15.0 * d, st.width - 110.0 * d, Rgba::hex(pal.text), Weight::Bold);
+    let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("Follow system", ThemeMode::System)];
+    for (o, (label, mode)) in st.theme_option_rects().iter().zip(modes) {
+        let on = st.settings.theme_mode == mode;
+        let rad = pal.r_button.min(o.h * 0.5);
+        batch.rect(*o, Rgba::hex(if on { pal.accent } else { pal.raised }), rad);
+        let tw = r.measure(label, 13.0 * d, o.w - 8.0 * d, Weight::Bold);
+        r.text(gl, batch, label, o.x + (o.w - tw) * 0.5, o.y + o.h * 0.5 + 5.0 * d, 13.0 * d, o.w - 8.0 * d, Rgba::hex(if on { pal.on_accent } else { pal.text }), Weight::Bold);
+    }
+    let g = st.frosted_row_rect();
+    batch.rect(Rect::new(16.0 * d, g.y + g.h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
+    r.text(gl, batch, "Frosted glass", 18.0 * d, g.y + 28.0 * d, 15.0 * d, st.width - 110.0 * d, Rgba::hex(pal.text), Weight::Bold);
+    r.text(gl, batch, "Blurs the page behind the top and bottom bars.", 18.0 * d, g.y + 49.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
+    r.text(gl, batch, "Scrolling may be less smooth on older phones.", 18.0 * d, g.y + 66.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
+    draw_holo_switch(batch, pal, st.width - 62.0 * d, g.y + (g.h - 22.0 * d) * 0.5, d, st.settings.frosted_glass);
 }
 
 // --- 120Hz Full-Resolution GPU Manga Reader ---

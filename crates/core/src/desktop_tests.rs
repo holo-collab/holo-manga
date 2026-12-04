@@ -424,7 +424,7 @@ fn computer_appearance_settings_leave_out_the_phone_grid_columns() {
     let d = st.density;
     let (cols, badges) = (st.settings.library_columns, st.settings.show_unread_badges);
     // The second row is the badges switch on a computer.
-    let y = st.header_bottom() + 68.0 * d * 1.5;
+    let y = st.header_bottom() + st.appearance_head_h() + 68.0 * d * 1.5;
     st.on_touch(0, st.width * 0.6, y, 1000, &db);
     st.on_touch(2, st.width * 0.6, y, 1040, &db);
     assert_eq!(st.settings.library_columns, cols);
