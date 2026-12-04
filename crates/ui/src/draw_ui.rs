@@ -853,7 +853,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let cw = st.content_width();
     batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
     batch.rect(Rect::new(cx, hb - d, cw, d), Rgba::hex(pal.div), 0.0);
-    let title = main_tab_title(tab);
+    let title = if st.ext_page_open() { "Extensions" } else { main_tab_title(tab) };
     let ty = st.top_ins + 34.0 * d;
     let title_max = if st.shows_media_switch() { st.main_title_slot() - 20.0 * d } else { (cw - 180.0 * d).max(60.0) };
     if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
@@ -897,10 +897,13 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         }
         MainTab::Browse => match st.browse_subtab {
             BrowseSubTab::Sources | BrowseSubTab::Extensions => {
-                let (q, _) = if st.browse_subtab == BrowseSubTab::Sources { (&st.source_query, 0) } else { (&st.ext_query, 0) };
+                let ext = st.ext_page_open();
+                let q = if ext { &st.ext_query } else { &st.source_query };
                 let scol = if q.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
-                draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
-                header_button(gl, r, batch, st, pal, "Languages", 72.0, ButtonKind::Tinted, false);
+                // Sources: search and the Extensions button. The Extensions page: search and Languages.
+                draw_search_icon(batch, st.width - if ext { 112.0 } else { 140.0 } * d, icy, d, scol);
+                let label = if ext { "Languages".to_string() } else { st.browse_tab_label(BrowseSubTab::Extensions) };
+                header_button(gl, r, batch, st, pal, &label, if ext { 72.0 } else { 92.0 }, ButtonKind::Tinted, false);
             }
             BrowseSubTab::Migrate => {}
         },
@@ -925,6 +928,20 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let d = st.density;
     let (cx, cw, hb) = (st.content_left(), st.content_width(), st.header_bottom());
     let (mut fill, under) = (control_glass(st), bg(st));
+    if st.ext_has_back() {
+        // The Extensions page: an opened page (Back, title) with search and Languages.
+        let h = draw_opened_chrome(gl, r, batch, st, "Extensions", "");
+        if st.shows_media_switch() {
+            draw_media_switch(gl, r, batch, st);
+        }
+        let ink = glass::glass_ink(pal, !st.ext_query.is_empty());
+        let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
+        let (x, y) = mid(h.boxes[0]);
+        draw_search_icon(batch, x, y, d, ink);
+        let (x, y) = mid(h.boxes[1]);
+        glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, glass::glass_ink(pal, false));
+        return;
+    }
     // The phone Library is one column under a one-row header: nothing is drawn behind the
     // header until the page scrolls under it, and then its edge washes and blurs the covers.
     let flow = st.library_flow();
@@ -949,7 +966,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         st.set_header_words_w(w);
     }
     let h = st.header_rects();
-    let title = main_tab_title(tab);
+    let title = if st.ext_page_open() { "Extensions" } else { main_tab_title(tab) };
     // One measure at the big size decides which size fits beside the switch.
     let (em, room) = if st.shows_media_switch() {
         let key = crate::palette::title_width_key("main", title, cw, d, pal.round, pal.ty.size(Role::PageTitle));
@@ -1012,11 +1029,24 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         }
         MainTab::Browse => {
             if st.browse_subtab != BrowseSubTab::Migrate {
-                let q = if st.browse_subtab == BrowseSubTab::Sources { &st.source_query } else { &st.ext_query };
-                glass::draw_capsule(batch, pal, d, h.boxes[0], fill, under);
+                let ext = st.ext_page_open();
+                let q = if ext { &st.ext_query } else { &st.source_query };
+                if let Some(t) = h.trailing {
+                    glass::draw_capsule(batch, pal, d, t, fill, under);
+                }
                 let (x, y) = mid(h.boxes[0]);
                 draw_search_icon(batch, x, y, d, ink(!q.is_empty()));
-                glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[1], "Languages", fill, under, ink(false));
+                let (x, y) = mid(h.boxes[1]);
+                if ext {
+                    glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, ink(false));
+                } else {
+                    glass::draw_line_icon(batch, LineIcon::Puzzle, x, y, 20.0 * d, ink(false));
+                    if st.extensions_dot() {
+                        // Updates are waiting: a dot at the corner of the button.
+                        let b = h.boxes[1];
+                        batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.switch_on));
+                    }
+                }
             }
         }
         MainTab::More => {}
@@ -1379,6 +1409,20 @@ fn draw_sub_header_with_search(
     }
     let d = st.density;
     if pal.round {
+        if show_web && st.glass_page() {
+            // A source on the glass phone: search, filter and the site's own page, in one capsule.
+            let h = draw_opened_chrome(gl, r, batch, st, title, "");
+            let ink = glass::glass_ink(pal, false);
+            let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
+            let (x, y) = mid(h.boxes[0]);
+            draw_search_icon(batch, x, y, d, glass::glass_ink(pal, st.browse_feed == BrowseFeed::Search && !st.browse_query.is_empty()));
+            let filtering = st.browse_feed == BrowseFeed::Search && st.filters_changed();
+            let (x, y) = mid(h.boxes[1]);
+            draw_filter_icon(batch, x, y, d, glass::glass_ink(pal, filtering));
+            let (x, y) = mid(h.boxes[2]);
+            glass::draw_line_icon(batch, LineIcon::Globe, x, y, 20.0 * d, ink);
+            return;
+        }
         // A source: Website then search; Languages and Model: search alone.
         let words = if show_web { "Website" } else { "" };
         let h = draw_opened_chrome(gl, r, batch, st, title, words);
@@ -1426,6 +1470,24 @@ fn draw_search_header_with_lang(
     let d = st.density;
     // The chip fits its words ("Language: EN +2"); the title gives way.
     let lbl = st.lang_chip_text();
+    if let (true, Some(field), Some(cross)) = (st.glass_page(), st.search_field_rect(), st.search_clear_rect()) {
+        // The glass phone: Back, then the field with the words searched and a cross.
+        let (fill, under) = (control_glass(st), bg(st));
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.header_bottom()), Rgba::hex(under), 0.0);
+        let h = st.header_rects();
+        let back = h.lead.unwrap_or_default();
+        glass::draw_capsule(batch, pal, d, back, fill, under);
+        glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false));
+        glass::draw_capsule(batch, pal, d, field, fill, under);
+        let ink = glass::glass_ink(pal, false);
+        draw_search_icon(batch, field.x + 26.0 * d, field.y + field.h * 0.5, d, ink);
+        let em = pal.px(Role::Body, d);
+        let room = (cross.x - field.x - 50.0 * d).max(20.0 * d);
+        let base = manga_core::ui::ui_parts::label_baseline(field.y, field.h, em);
+        r.text(gl, batch, &st.global_query, field.x + 50.0 * d, base, em, room, Rgba::hex(pal.text), pal.weight(Role::Body));
+        glass::draw_cross(batch, cross.x + cross.w * 0.5 - 4.0 * d, cross.y + cross.h * 0.5, d, ink);
+        return;
+    }
     if pal.round {
         let em = pal.px(Role::Button, d);
         let w = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Button));
@@ -2063,7 +2125,7 @@ fn draw_main_content(
             }
             if st.updates.is_empty() && st.lib_sync.is_none() {
                 let msg = "No recent updates";
-                let sub = &says(st, "Tap the refresh icon above to check library manga for new chapters");
+                let sub = &says(st, if st.desktop { "Tap the refresh icon above to check library manga for new chapters" } else { "Pull the page down to check library manga for new chapters" });
                 let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
                 let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 36.0 * d, pal.weight(Role::RowDesc));
                 r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
@@ -2223,8 +2285,8 @@ fn draw_main_content(
             }
         }
         MainTab::Browse => {
-            let sub_h = 42.0 * d;
-            let content_top = hb + sub_h;
+            // Sources only: no strip above the list (the Extensions page opens from the header).
+            let content_top = hb;
             let sub_view_h = (st.bottom_bar_top() - content_top).max(1.0);
 
             match st.browse_subtab {
@@ -2253,7 +2315,7 @@ fn draw_main_content(
                             batch.rect(Rect::new(cx + 14.0 * d, y1, 4.0 * d, card_h), Rgba::hex(pal.accent), 0.0);
                         }
                         r.text(gl, batch, if st.kind() == 1 { "Add anime sites" } else { "Add manga sites" }, cx + 30.0 * d, y1 + 31.0 * d, pal.px(Role::RowTitle, d), cw - 72.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                        r.text(gl, batch, "Open the Extensions tab to install the sites you read from", cx + 30.0 * d, y1 + 54.0 * d, pal.px(Role::RowDesc, d), cw - 60.0 * d, Rgba::hex(if pal.round { pal.sub } else { pal.accent }), pal.weight(Role::RowDesc));
+                        r.text(gl, batch, "Open Extensions, at the top, to add the sites you read from", cx + 30.0 * d, y1 + 54.0 * d, pal.px(Role::RowDesc, d), cw - 60.0 * d, Rgba::hex(if pal.round { pal.sub } else { pal.accent }), pal.weight(Role::RowDesc));
 
                         let y2 = y1 + card_h + 12.0 * d;
                         batch.rect(Rect::new(cx + 14.0 * d, y2, cw - 28.0 * d, card_h), Rgba::hex(pal.card), pal.r_card * d);
@@ -2306,11 +2368,12 @@ fn draw_main_content(
                                     // First letter of the site in a square (Modern: a rounded one).
                                     let pill_col = if src.is_local { pal.green } else { pal.accent };
                                     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-                                    let av = Rect::new(cx + 14.0 * d + sh, y + 13.0 * d, 38.0 * d, 38.0 * d);
+                                    let tile = if modern { 44.0 } else { 38.0 };
+                                    let av = Rect::new(cx + 14.0 * d + sh, y + (rh - tile * d) * 0.5, tile * d, tile * d);
                                     batch.rect(av, Rgba::hex(pill_col).with_alpha(0.18), if modern { 12.0 * d } else { 0.0 });
                                     let letter: String = src.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
                                     let lw = r.measure(&letter, pal.px(Role::Heading, d), av.w, pal.weight(Role::Heading));
-                                    r.text(gl, batch, &letter, av.x + (av.w - lw) * 0.5, av.y + 26.0 * d, pal.px(Role::Heading, d), av.w, Rgba::hex(pill_col), pal.weight(Role::Heading));
+                                    r.text(gl, batch, &letter, av.x + (av.w - lw) * 0.5, av.y + av.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), av.w, Rgba::hex(pill_col), pal.weight(Role::Heading));
 
                                     let buttons = st.source_buttons(i);
                                     let right = buttons.iter().map(|(b, _)| b.x).fold(cx + cw - 10.0 * d - sh, f32::min);
@@ -2326,7 +2389,10 @@ fn draw_main_content(
                                         r.text(gl, batch, &lang, c.x + (c.w - lw) * 0.5, c.y + 14.5 * d, pal.px(Role::Badge, d), c.w, Rgba::hex(pal.accent), pal.weight(Role::Badge));
                                         mx = c.x + c.w + 8.0 * d;
                                     }
-                                    let meta = if !src.base_url.is_empty() {
+                                    let meta = if modern && ids.len() < 2 {
+                                        // Modern: the language first, in words, then the address.
+                                        st.source_second_line(main_id)
+                                    } else if !src.base_url.is_empty() {
                                         src.base_url.trim_start_matches("https://").trim_start_matches("http://").to_string()
                                     } else if src.is_local {
                                         says(st, "Read comic files from a folder")
@@ -2346,8 +2412,15 @@ fn draw_main_content(
                                             }
                                             SourceButton::Settings => draw_cog(batch, bx, by, d, Rgba::hex(pal.sub)),
                                             SourceButton::Pin => {
-                                                let col = if st.site_pinned(&ids) { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub).with_alpha(0.6) };
-                                                draw_pin(batch, bx, by, d, col);
+                                                let pinned = st.site_pinned(&ids);
+                                                if modern {
+                                                    // Filled while pinned; the outline is quiet grey.
+                                                    let (icon, col) = if pinned { (LineIcon::PinFilled, glass::glass_ink(pal, false)) } else { (LineIcon::Pin, Rgba::hex(pal.sub)) };
+                                                    glass::draw_line_icon(batch, icon, bx, by, 20.0 * d, col);
+                                                } else {
+                                                    let col = if pinned { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub).with_alpha(0.6) };
+                                                    draw_pin(batch, bx, by, d, col);
+                                                }
                                             }
                                         }
                                     }
@@ -2360,30 +2433,6 @@ fn draw_main_content(
                     draw_extensions_body(gl, r, batch, st, content_top, sub_view_h);
                 }
                 BrowseSubTab::Migrate => {}
-            }
-
-            // Pinned tab strip: Sources | Extensions
-            batch.rect(Rect::new(cx, hb, cw, sub_h), Rgba::hex(bar_fill(st, pal)), 0.0);
-            if !pal.round {
-                batch.rect(Rect::new(cx, hb + sub_h - d, cw, d), Rgba::hex(pal.div), 0.0);
-            }
-            let third = cw / BrowseSubTab::ALL.len() as f32;
-            for (si, subtab) in BrowseSubTab::ALL.iter().enumerate() {
-                let x0 = cx + si as f32 * third;
-                let act = st.browse_subtab == *subtab;
-                if pal.round {
-                    // Modern: each tab a pill, the open one filled.
-                    let last = si + 1 == BrowseSubTab::ALL.len();
-                    let (lm, rm) = (if si == 0 { 16.0 } else { 4.0 }, if last { 16.0 } else { 4.0 });
-                    let chip = Rect::new(x0 + lm * d, hb + 5.0 * d, third - (lm + rm) * d, sub_h - 10.0 * d);
-                    batch.rect(chip, if act { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, chip.h * 0.5);
-                } else if act {
-                    batch.rect(Rect::new(x0 + 10.0 * d, hb + sub_h - 3.0 * d, third - 20.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
-                }
-                let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-                let lbl = st.browse_tab_label(*subtab);
-                let lw = r.measure(&lbl, pal.px(Role::TabLabel, d), third - 8.0 * d, pal.weight(Role::TabLabel));
-                r.text(gl, batch, &lbl, x0 + (third - lw) * 0.5, hb + 27.0 * d, pal.px(Role::TabLabel, d), third - 8.0 * d, col, pal.weight(Role::TabLabel));
             }
         }
         MainTab::More => {
@@ -2548,8 +2597,8 @@ fn draw_private_library(
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let strip_h = 40.0 * d;
-    let mut content_top = hb + strip_h;
+    let strip_h = st.private_strip_rect().h;
+    let mut content_top = st.private_content_top();
     let visible = st.visible_private_library_shared();
     let show_banner = st.has_library_banner() && !st.private_library.is_empty();
     let banner_y = content_top;
@@ -2591,24 +2640,36 @@ fn draw_private_library(
     }
 
     // 4-action security & backup bar pinned directly beneath header
-    batch.rect(Rect::new(0.0, hb, st.width, strip_h), Rgba::hex(if pal.round { bg(st) } else { pal.surface_lo }), 0.0);
+    batch.rect(Rect::new(0.0, hb, st.width, strip_h + st.private_note_h()), Rgba::hex(if pal.round { bg(st) } else { pal.surface_lo }), 0.0);
     if !pal.round {
         batch.rect(Rect::new(0.0, hb + strip_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
     }
     let q_w = st.width / 4.0;
-    let bio_lbl = if st.private_has_bio { "Fingerprint on" } else { "Fingerprint" };
+    let bio_lbl = if st.private_has_bio && !pal.round { "Fingerprint on" } else { "Fingerprint" };
     let labels = [
         ("Back up", pal.accent),
         ("Restore", pal.accent),
         (bio_lbl, if st.private_has_bio { pal.green } else { pal.sub }),
         ("Password", pal.sub),
     ];
-    for (i, (lbl, col)) in labels.iter().enumerate() {
-        let bx = i as f32 * q_w + 6.0 * d;
-        let bw = q_w - 12.0 * d;
-        batch.rect(Rect::new(bx, hb + 6.0 * d, bw, 28.0 * d), Rgba::hex(*col).with_alpha(0.15), pill(pal, 28.0 * d));
-        let lw = r.measure(lbl, pal.px(Role::NavLabel, d), bw - 8.0 * d, pal.weight(Role::NavLabel));
-        r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, hb + 24.0 * d, pal.px(Role::NavLabel, d), bw - 8.0 * d, Rgba::hex(*col), pal.weight(Role::NavLabel));
+    if pal.round {
+        // The glass phone: four buttons in a row (the one in use is tinted), then the note.
+        let chips = st.private_chip_rects();
+        for (i, (lbl, _)) in labels.iter().enumerate() {
+            let b = chips[i];
+            let kind = if i == 2 && st.private_has_bio { ButtonKind::Tinted } else { ButtonKind::Quiet };
+            draw_button(gl, r, batch, pal, d, b, lbl, kind, false);
+        }
+        let lock = |batch: &mut Batch, b: Rect, col: Rgba| glass::draw_lock(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d * 0.7, col);
+        glass::draw_note(gl, r, batch, pal, d, 0.0, hb + strip_h + 4.0 * d, st.width, "Unlocked until you leave the app", Some(&lock));
+    } else {
+        for (i, (lbl, col)) in labels.iter().enumerate() {
+            let bx = i as f32 * q_w + 6.0 * d;
+            let bw = q_w - 12.0 * d;
+            batch.rect(Rect::new(bx, hb + 6.0 * d, bw, 28.0 * d), Rgba::hex(*col).with_alpha(0.15), pill(pal, 28.0 * d));
+            let lw = r.measure(lbl, pal.px(Role::NavLabel, d), bw - 8.0 * d, pal.weight(Role::NavLabel));
+            r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, hb + 24.0 * d, pal.px(Role::NavLabel, d), bw - 8.0 * d, Rgba::hex(*col), pal.weight(Role::NavLabel));
+        }
     }
 
     // Top bar header (drawn last so it covers scrolling cards cleanly)
@@ -2650,6 +2711,9 @@ fn draw_private_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let pal = palette(st);
     let d = st.density;
     let h = draw_opened_chrome(gl, r, batch, st, "Private", "");
+    if st.shows_media_switch() {
+        draw_media_switch(gl, r, batch, st);
+    }
     let ink = |on: bool| glass::glass_ink(pal, on);
     let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
     let (x, y) = mid(h.boxes[0]);
@@ -3071,7 +3135,7 @@ fn draw_source_browse(
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let bar_h = 42.0 * d;
+    let bar_h = st.browse_bar_h();
 
     let grid_top = hb + bar_h;
     let view_h = (st.height - st.bot_ins - grid_top).max(1.0);
@@ -3117,6 +3181,14 @@ fn draw_source_browse(
     }
 
     // Pinned Popular / Latest / Search sub-bar
+    if st.glass_page() {
+        // One segmented control under the header; the filter is a button in the header.
+        batch.rect(Rect::new(0.0, hb, st.width, bar_h), Rgba::hex(bg(st)), 0.0);
+        let (popular, latest, _) = st.browse_bar_parts();
+        let seg = gp::segmented(popular.x, popular.y, latest.x + latest.w - popular.x, 2, d);
+        glass::draw_segmented(gl, r, batch, pal, d, &seg, &["Popular", "Latest"], if st.browse_feed == BrowseFeed::Latest { 1 } else { 0 });
+        return;
+    }
     batch.rect(Rect::new(0.0, hb, st.width, bar_h), Rgba::hex(bar_fill(st, pal)), 0.0);
     if !pal.round {
         batch.rect(Rect::new(0.0, hb + bar_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
@@ -3480,7 +3552,7 @@ fn draw_grouped_search(
     is_migrate: bool,
 ) {
     let pal = palette(st);
-    use manga_core::ui::{SearchRow, SEARCH_CARD_W, SEARCH_COVER_H};
+    use manga_core::ui::SearchRow;
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
@@ -3523,11 +3595,11 @@ fn draw_grouped_search(
                 let off = st.search_row_offset(g.source_id);
                 for (k, item) in g.items.iter().enumerate() {
                     let x = st.search_card_x(k) - off;
-                    let w = SEARCH_CARD_W * d;
+                    let w = st.search_card_w();
                     if x + w < 0.0 || x > st.width {
                         continue;
                     }
-                    let cov = Rect::new(x, y + 4.0 * d, w, SEARCH_COVER_H * d);
+                    let cov = Rect::new(x, y + 4.0 * d, w, st.search_cover_h());
                     let cov_r = thumb_r(pal, d, cov.w);
                     batch.rect(cov, Rgba::hex(pal.card), cov_r);
                     let key = item.cover_key();
@@ -4039,6 +4111,36 @@ fn draw_extensions_body(
                     r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 22.5 * d, pal.px(Role::Chip, d), chip_w - 6.0 * d, col, pal.weight(Role::Chip));
                 }
             }
+            ExtRow::Updates | ExtRow::Missing if st.glass_page() => {
+                // One summary row: a puzzle, two lines, and the one action.
+                let n_up = updates.len();
+                let n_need = missing.len();
+                let (title, sub, label) = if n_up > 0 {
+                    let t = format!("{n_up} update{} ready", if n_up == 1 { "" } else { "s" });
+                    let s2 = if n_need > 0 {
+                        format!("{n_need} site{} your library needs {} installed", if n_need == 1 { "" } else { "s" }, if n_need == 1 { "isn't" } else { "aren't" })
+                    } else {
+                        updates.iter().take(3).map(|e| e.name.as_str()).collect::<Vec<_>>().join(", ")
+                    };
+                    (t, s2, "Update all")
+                } else {
+                    let total: usize = missing.iter().map(|(_, c)| *c).sum();
+                    (
+                        format!("{n_need} site{} to install", if n_need == 1 { "" } else { "s" }),
+                        format!("{} can't open until {} installed", manga_core::ui::titles_label(total), if n_need == 1 { "it is" } else { "they are" }),
+                        "Install all",
+                    )
+                };
+                let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
+                batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+                glass::draw_line_icon(batch, LineIcon::Puzzle, card.x + 30.0 * d, y + rh * 0.5, 22.0 * d, glass::glass_ink(pal, false));
+                let b = st.ext_banner_button(y);
+                let tx = card.x + 58.0 * d;
+                let tw = b.x - tx - 10.0 * d;
+                r.text(gl, batch, &title, tx, y + 29.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+                r.text(gl, batch, &sub, tx, y + 49.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+                draw_button(gl, r, batch, pal, d, b, label, ButtonKind::Tinted, false);
+            }
             ExtRow::Updates => {
                 let bx = cx + 14.0 * d;
                 let bw = cw - 28.0 * d;
@@ -4131,13 +4233,22 @@ fn draw_extensions_body(
                 }
             }
             row_no += 1;
-            let lang = ext.lang.to_ascii_uppercase();
             let lcol = if need_cnt > 0 { pal.orange } else { pal.accent };
-            batch.rect(Rect::new(cx + 14.0 * d + sh, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), pill(pal, 26.0 * d));
-            r.text(gl, batch, &lang, cx + 19.0 * d + sh, y + 36.0 * d, pal.px(Role::Badge, d), 34.0 * d, Rgba::hex(lcol), pal.weight(Role::Badge));
+            if modern {
+                // The first letter of the site on a rounded tile, as on the Sources page.
+                let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
+                batch.rect(tile, Rgba::hex(lcol).with_alpha(0.18), 12.0 * d);
+                let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
+                r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(lcol), pal.weight(Role::Heading));
+            } else {
+                let lang = ext.lang.to_ascii_uppercase();
+                batch.rect(Rect::new(cx + 14.0 * d + sh, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), pill(pal, 26.0 * d));
+                r.text(gl, batch, &lang, cx + 19.0 * d + sh, y + 36.0 * d, pal.px(Role::Badge, d), 34.0 * d, Rgba::hex(lcol), pal.weight(Role::Badge));
+            }
 
             let name_max = cw - 168.0 * d - 2.0 * sh - if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
-            r.text(gl, batch, &ext.name, cx + 66.0 * d + sh, y + 27.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            r.text(gl, batch, &ext.name, cx + (if modern { 70.0 } else { 66.0 }) * d + sh, y + 27.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if ext.nsfw != 0 {
                 // A quiet grey tag: it says what the site is without shouting.
                 let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), name_max, pal.weight(Role::RowTitle));
@@ -4147,7 +4258,7 @@ fn draw_extensions_body(
             }
             let sub = AppState::ext_row_subtitle(ext, need_cnt);
             let sub_col = if need_cnt > 0 { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
-            r.text(gl, batch, &sub, cx + 66.0 * d + sh, y + 48.0 * d, pal.px(Role::Meta, d), cw - 168.0 * d - 2.0 * sh, sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
+            r.text(gl, batch, &sub, cx + (if modern { 70.0 } else { 66.0 }) * d + sh, y + 48.0 * d, pal.px(Role::Meta, d), cw - 168.0 * d - 2.0 * sh, sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
 
             let (lbl, col) = if st.ext_installing.contains(&ext.pkg) {
                 ("Installing", pal.sub)
@@ -4158,13 +4269,16 @@ fn draw_extensions_body(
             } else {
                 ("Install", pal.accent)
             };
-            // Modern: "Install" is the one thing to press, so it is solid.
-            let solid = pal.round && lbl == "Install";
-            let fill = if solid { Rgba::hex(pal.main) } else { Rgba::hex(col).with_alpha(0.20) };
-            batch.rect(Rect::new(st.width - 94.0 * d - sh, y + 17.0 * d, 80.0 * d, 30.0 * d), fill, pill(pal, 30.0 * d));
-            let lw = r.measure(lbl, pal.px(Role::Chip, d), 76.0 * d, pal.weight(Role::Chip));
-            let tcol = if solid { Rgba::hex(pal.on_main) } else { Rgba::hex(col) };
-            r.text(gl, batch, lbl, st.width - 94.0 * d - sh + (80.0 * d - lw) * 0.5, y + 36.0 * d, pal.px(Role::Chip, d), 76.0 * d, tcol, pal.weight(Role::Chip));
+            if modern {
+                // Grey buttons: Update, Install and Open all read the same, as on the board.
+                let b = Rect::new(st.width - 94.0 * d - sh, y + (row_h - 36.0 * d) * 0.5, 80.0 * d, 36.0 * d);
+                draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Quiet, false);
+            } else {
+                let fill = Rgba::hex(col).with_alpha(0.20);
+                batch.rect(Rect::new(st.width - 94.0 * d - sh, y + 17.0 * d, 80.0 * d, 30.0 * d), fill, pill(pal, 30.0 * d));
+                let lw = r.measure(lbl, pal.px(Role::Chip, d), 76.0 * d, pal.weight(Role::Chip));
+                r.text(gl, batch, lbl, st.width - 94.0 * d - sh + (80.0 * d - lw) * 0.5, y + 36.0 * d, pal.px(Role::Chip, d), 76.0 * d, Rgba::hex(col), pal.weight(Role::Chip));
+            }
         }
         y += row_h;
     }
@@ -4176,7 +4290,7 @@ fn draw_extensions_body(
         batch.rect(Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh), Rgba::hex(pal.card), pal.r_card * d);
         r.text(gl, batch, "Extension repositories", cx + mm + 14.0 * d, manage_y + 24.0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         let n = st.repos.len();
-        let sub = format!("{n} list{} · add or remove where extensions come from", if n == 1 { "" } else { "s" });
+        let sub = format!("{n} list{} · add or remove", if n == 1 { "" } else { "s" });
         r.text(gl, batch, &sub, cx + mm + 14.0 * d, manage_y + 43.0 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         r.text(gl, batch, "›", cx + cw - mm - 20.0 * d, manage_y + 34.0 * d, pal.px(Role::Heading, d), 20.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Heading));
     }

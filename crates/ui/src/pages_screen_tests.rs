@@ -5,7 +5,7 @@
 //! side-by-side look against its board.
 
 use manga_core::db::MangaDb;
-use manga_core::model::{HistoryEntry, Look, SourceInfo, ThemeMode, UpdateEntry};
+use manga_core::model::{ExtensionRepo, HistoryEntry, Look, RepoExtension, SourceInfo, ThemeMode, UpdateEntry};
 use manga_core::ui::{AppState, MainTab, Screen};
 use manga_draw::batch::Batch;
 use manga_platform::gpu::Gl;
@@ -44,6 +44,30 @@ fn cover_pixels(i: usize) -> Vec<u8> {
 }
 
 /// A tile like the boards' source tiles: the first letter on the band colour.
+fn browse_state(dark: bool, look: Look, ext: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = base(dark, look);
+    let src = |id: i64, n: &str, lang: &str, host: &str| SourceInfo { id, name: n.into(), lang: lang.into(), base_url: format!("https://{host}"), ..Default::default() };
+    st.sources = vec![src(1, "MangaDex", "en", "mangadex.org"), src(2, "Weeb Central", "en", "weebcentral.com"), src(3, "Asura Scans", "en", "asuracomic.net"), src(4, "Comick", "all", "comick.io"), src(5, "Bato.to", "all", "bato.to"), src(6, "MangaPark", "en", "mangapark.net")];
+    st.settings.pinned_sources = vec![1, 2];
+    st.repos = vec![ExtensionRepo { url: "https://r.example/index.min.json".into(), ..Default::default() }];
+    let e = |n: &str, lang: &str, inst: i64, code: i64| RepoExtension { name: n.into(), pkg: format!("p.{n}"), lang: lang.into(), code, version: format!("1.4.{code}"), installed_code: inst, repo_base_url: "https://r.example".into(), ..Default::default() };
+    st.repo_extensions = vec![e("MangaDex", "en", 200, 212), e("Weeb Central", "en", 8, 9), e("Asura Scans", "en", 30, 40), e("Comick", "all", 88, 88), e("Bato.to", "all", 0, 31), e("MangaPark", "en", 0, 19)];
+    st.ext_lang_filter = "ALL".into();
+    st.screen = Screen::Main(MainTab::Browse);
+    st.browse_subtab = if ext { manga_core::ui::BrowseSubTab::Extensions } else { manga_core::ui::BrowseSubTab::Sources };
+    (db, st)
+}
+
+fn items(from: usize, n: usize) -> Vec<manga_core::model::MangaItem> {
+    (from..from + n).map(|i| manga_core::model::MangaItem { source_id: 1, url: format!("/t{i}"), title: NAMES[i % NAMES.len()].into(), ..Default::default() }).collect()
+}
+
+fn paint_items(gl: &Gl, r: &mut Renderer, list: &[manga_core::model::MangaItem], from: usize) {
+    for (k, it) in list.iter().enumerate() {
+        r.icon(gl, &it.cover_key(), &cover_pixels(from + k), 256, 256);
+    }
+}
+
 fn tile_pixels(i: usize, letter: char) -> Vec<u8> {
     let (_, band, _) = COLS[i % COLS.len()];
     let mut px = vec![0u8; 64 * 64 * 4];
@@ -193,6 +217,46 @@ fn the_glass_pages_in_each_of_the_boards_states() {
         h.history.remove(1);
         save(&format!("message-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut h));
     }
+    for dark in [true, false] {
+        let suffix = if dark { "dark" } else { "light" };
+        let (_db, mut b) = browse_state(dark, Look::Modern, false);
+        save(&format!("browse-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut b));
+        let (_db, mut e) = browse_state(dark, Look::Modern, true);
+        save(&format!("extensions-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut e));
+    }
+    for dark in [true, false] {
+        let suffix = if dark { "dark" } else { "light" };
+        let (_db, mut src) = browse_state(dark, Look::Modern, false);
+        src.sources[0].supports_latest = true;
+        let s0 = src.sources[0].clone();
+        src.open_source_with_feed(s0, manga_core::ui::BrowseFeed::Popular);
+        src.browse_items = items(0, 12);
+        src.browse_loading = false;
+        paint_items(&gl, &mut r, &src.browse_items.clone(), 0);
+        save(&format!("source-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut src));
+        let (_db, mut se) = browse_state(dark, Look::Modern, false);
+        se.screen = Screen::GlobalSearch;
+        se.global_query = "frieren".into();
+        let g1 = items(4, 5);
+        let g2 = items(8, 2);
+        paint_items(&gl, &mut r, &g1, 4);
+        paint_items(&gl, &mut r, &g2, 8);
+        se.global_results = vec![
+            manga_core::ui::SearchGroup { source_id: 1, name: "MangaDex".into(), loading: false, items: g1, error: None },
+            manga_core::ui::SearchGroup { source_id: 2, name: "Weeb Central".into(), loading: false, items: g2, error: None },
+        ];
+        save(&format!("search-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut se));
+        let (_db, mut pv) = browse_state(dark, Look::Modern, false);
+        pv.screen = Screen::PrivateLibrary;
+        pv.private_unlocked = true;
+        pv.private_library = items(16, 9);
+        paint_items(&gl, &mut r, &pv.private_library.clone(), 16);
+        save(&format!("private-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut pv));
+    }
+    let (_db, mut bc) = browse_state(true, Look::Classic, false);
+    save("browse-classic", &shot(&gl, &mut r, &mut pages, &mut bc));
+    let (_db, mut ec) = browse_state(true, Look::Classic, true);
+    save("extensions-classic", &shot(&gl, &mut r, &mut pages, &mut ec));
     // Classic: Updates with the pill and no refresh button, History's dialog.
     let (_db, mut c) = updates_state(true, Look::Classic);
     paint(&gl, &mut r, &c);

@@ -386,8 +386,6 @@ pub(crate) enum LineIcon {
     /// A pin, outlined; and a filled one for a pinned source.
     Pin,
     PinFilled,
-    /// A chevron pointing right.
-    ChevronRight,
 }
 
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
@@ -504,7 +502,6 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &outline);
             line(batch, &[(12.0, 14.0), (12.0, 21.0)]);
         }
-        LineIcon::ChevronRight => line(batch, &[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
         LineIcon::Arc => {
             // From the top, clockwise, round to the left of the top: 289 degrees.
             let n = 26;

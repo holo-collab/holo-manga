@@ -9,8 +9,8 @@ impl AppState {
     /// The kind of header and its right-hand controls for the screen, in Modern. `None` for
     /// screens that have no header of this kind (the reader, the player, the setup pages).
     /// The controls' order is the order of the boxes in [AppState::header_rects]:
-    /// Library: search, filter (a computer also has refresh) · Updates: nothing on a phone, refresh on a computer · History: Clear · Browse: search,
-    /// Languages · Private library: search, filter, Lock · a source: Website, search ·
+    /// Browse: search, Extensions (Languages on the Extensions page) · Library: search, filter (a computer also has refresh) · Updates: nothing on a phone, refresh on a computer · History: Clear ·
+    /// Private library: search, filter, Lock · a source: Website, search ·
     /// Languages and Model: search · a search page: language, search · a title: refresh
     /// (or, while picking, Select all) · repositories: Add repo · categories: Add.
     pub fn header_spec(&self) -> Option<(HeaderKind, Trailing)> {
@@ -27,9 +27,16 @@ impl AppState {
             // The glass page's one action is a trash button (it asks before it clears).
             Screen::Main(MainTab::History) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(1)),
             Screen::Main(MainTab::History) => (HeaderKind::Tab, Trailing::Text(text())),
-            Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::IconText(text())),
+            // The sources page: search and the Extensions button. The Extensions page is an
+            // opened page on the glass phone: Back, search and Languages.
+            Screen::Main(MainTab::Browse) if self.ext_has_back() => (HeaderKind::Opened, Trailing::Icons(2)),
+            Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
             Screen::PrivateLibrary => (HeaderKind::Opened, Trailing::Icons(3)),
+            // A source on the glass phone: search, filter and the site's own page.
+            Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(3)),
+            // The glass phone's search page: Back and a field (drawn and tapped as one piece).
+            Screen::GlobalSearch if self.glass_page() => (HeaderKind::Opened, Trailing::None),
             Screen::SourceBrowse | Screen::GlobalSearch | Screen::MigrateSearch => (HeaderKind::Opened, Trailing::TextIcon(text())),
             Screen::Languages | Screen::TranslateModels => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::MangaDetail if self.selecting_chapters() => (HeaderKind::Opened, Trailing::Text(text())),
@@ -45,8 +52,7 @@ impl AppState {
         match &self.screen {
             Screen::Main(MainTab::Library) if self.library_flow() && self.selecting_titles() => "Select all",
             Screen::Main(MainTab::History) if !self.glass_page() => "Clear",
-            Screen::Main(MainTab::Browse) => "Languages",
-            Screen::SourceBrowse => "Website",
+            Screen::SourceBrowse if !self.glass_page() => "Website",
             Screen::MangaDetail => "Select all",
             Screen::Extensions => "Add repo",
             Screen::Categories => "Add",

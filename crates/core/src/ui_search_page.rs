@@ -63,6 +63,45 @@ impl AppState {
         if migrate { &self.migrate_results } else { &self.global_results }
     }
 
+    /// A cover card's width in a source's row (pixels). The glass phone shows three across,
+    /// 16 dp from each edge and 10 dp apart; the others keep the 100 dp card.
+    pub fn search_card_w(&self) -> f32 {
+        let d = self.density;
+        if self.glass_page() {
+            ((self.width - 2.0 * ROW_PAD * d - 2.0 * CARD_GAP * d) / 3.0).max(40.0 * d)
+        } else {
+            CARD_W * d
+        }
+    }
+
+    /// The cover's height: 2:3 on the glass phone.
+    pub fn search_cover_h(&self) -> f32 {
+        if self.glass_page() { self.search_card_w() * 1.5 } else { COVER_H * self.density }
+    }
+
+    /// A source's row of covers: the cover, then room for two lines of title.
+    fn search_carousel_h(&self) -> f32 {
+        if self.glass_page() { self.search_cover_h() + 58.0 * self.density } else { CAROUSEL_H * self.density }
+    }
+
+    /// The glass phone's search field in the header (None elsewhere): between Back and the edge.
+    pub fn search_field_rect(&self) -> Option<Rect> {
+        if !(self.glass_page() && self.screen == Screen::GlobalSearch) {
+            return None;
+        }
+        let d = self.density;
+        let lead = self.header_rects().lead?;
+        let x0 = lead.x + lead.w + 12.0 * d;
+        let x1 = self.content_left() + self.content_width() - super::glass_parts::SIDE_DP * d;
+        Some(Rect::new(x0, super::glass_parts::header_cy(self.top_ins, d) - 22.0 * d, (x1 - x0).max(1.0), 44.0 * d))
+    }
+
+    /// The cross at the field's right end.
+    pub fn search_clear_rect(&self) -> Option<Rect> {
+        let f = self.search_field_rect()?;
+        Some(Rect::new(f.x + f.w - 44.0 * self.density, f.y, 44.0 * self.density, f.h))
+    }
+
     /// The page as drawn: `(y, height, row)` from just under the top bar.
     pub fn search_page_layout(&self, migrate: bool) -> Vec<(f32, f32, SearchRow)> {
         let d = self.density;
@@ -75,8 +114,8 @@ impl AppState {
             } else {
                 out.push((y, HEADER_H * d, SearchRow::Header(i)));
                 y += HEADER_H * d;
-                out.push((y, CAROUSEL_H * d, SearchRow::Carousel(i)));
-                y += CAROUSEL_H * d;
+                out.push((y, self.search_carousel_h(), SearchRow::Carousel(i)));
+                y += self.search_carousel_h();
             }
         }
         out
@@ -84,7 +123,7 @@ impl AppState {
 
     /// Left edge of card `idx` in a row that has not been swiped.
     pub fn search_card_x(&self, idx: usize) -> f32 {
-        (ROW_PAD + idx as f32 * (CARD_W + CARD_GAP)) * self.density
+        ROW_PAD * self.density + idx as f32 * (self.search_card_w() + CARD_GAP * self.density)
     }
 
     /// How far a source's row has been swiped to the left.
@@ -181,8 +220,9 @@ impl AppState {
                 if pos < 0.0 {
                     return;
                 }
-                let idx = (pos / ((CARD_W + CARD_GAP) * d)) as usize;
-                let in_card = pos - idx as f32 * (CARD_W + CARD_GAP) * d <= CARD_W * d;
+                let (cw, step) = (self.search_card_w(), self.search_card_w() + CARD_GAP * d);
+                let idx = (pos / step) as usize;
+                let in_card = pos - idx as f32 * step <= cw;
                 let Some(m) = g.items.get(idx).cloned().filter(|_| in_card) else { return };
                 if migrate && self.bulk_take_pick(m.clone(), g.name.clone()) {
                     return;

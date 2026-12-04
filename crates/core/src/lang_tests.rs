@@ -167,6 +167,8 @@ fn narrow_with_three_languages() -> (MangaDb, AppState) {
 #[test]
 fn the_whole_of_a_longer_header_chip_opens_the_languages() {
     let (db, mut st) = narrow_with_three_languages();
+    // The glass phone has no chip in the header (its chip row is under the field, below).
+    st.settings.look = Look::Classic;
     st.start_global_search("solo".into());
     st.close_inline_search();
     let d = st.density;

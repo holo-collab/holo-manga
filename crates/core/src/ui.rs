@@ -3339,6 +3339,10 @@ impl AppState {
             self.tab_scroll.retain(|(k, _)| *k != key);
             self.tab_scroll.push((key, y));
         }
+        // The Extensions page is a page of Browse: the tab itself brings the sources back.
+        if tab == MainTab::Browse && self.browse_subtab == BrowseSubTab::Extensions {
+            self.browse_subtab = BrowseSubTab::Sources;
+        }
         self.back_stack.clear();
         self.screen = Screen::Main(tab);
         self.bar_mini = false;
@@ -3799,7 +3803,7 @@ impl AppState {
         matches!(
             self.screen,
             Screen::Main(MainTab::Library) | Screen::Main(MainTab::Updates) | Screen::Main(MainTab::History) | Screen::Main(MainTab::Browse)
-        )
+        ) || (self.screen == Screen::PrivateLibrary && self.glass_page())
     }
 
     /// "episodes" on an anime's page, "chapters" on a manga's.
@@ -4933,6 +4937,10 @@ impl AppState {
             self.lib_sheet_open = false;
             return;
         }
+        if self.ext_page_open() {
+            self.close_extensions_page();
+            return;
+        }
         if self.migrate_confirm.is_some() {
             self.migrate_confirm = None;
             return;
@@ -5515,7 +5523,6 @@ impl AppState {
         }
 
         let cx = self.content_left();
-        let cw = self.content_width();
 
         // Header interactions (including inline search back/clear!)
         if y < hb {
@@ -5531,7 +5538,7 @@ impl AppState {
                 }
                 return;
             }
-            if !matches!(self.screen, Screen::Main(_)) && x < self.back_zone_right() {
+            if (!matches!(self.screen, Screen::Main(_)) || self.ext_has_back()) && x < self.back_zone_right() {
                 self.handle_back(db);
                 return;
             }
@@ -5581,10 +5588,10 @@ impl AppState {
                 }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
                     BrowseSubTab::Sources => {
-                        if self.header_box_hit(1, x, y, x > self.width - 84.0 * d) {
-                            self.open_language_picker();
-                            self.scroll_y = 0.0;
-                        } else if self.header_box_hit(0, x, y, x > self.width - 140.0 * d) {
+                        if self.header_box_hit(1, x, y, x > self.width - 110.0 * d) {
+                            // The Extensions button opens the page of extensions.
+                            self.open_extensions_tab();
+                        } else if self.header_box_hit(0, x, y, x > self.width - 170.0 * d) {
                             // As in Mihon: the magnifier searches every source.
                             self.source_query.clear();
                             self.global_query.clear();
@@ -5603,6 +5610,21 @@ impl AppState {
                     }
                     BrowseSubTab::Migrate => {}
                 },
+                Screen::SourceBrowse if self.glass_page() => {
+                    let h = self.header_rects();
+                    if h.boxes[0].contains(x, y) {
+                        let cur = self.browse_query.clone();
+                        self.open_inline_search(cur, "Search source...");
+                    } else if h.boxes[1].contains(x, y) {
+                        self.open_source_filters();
+                    } else if h.boxes[2].contains(x, y) {
+                        if let Some(src) = self.active_source.as_ref() {
+                            if !src.base_url.is_empty() {
+                                self.cmds.push(AppCmd::OpenWebView { url: src.base_url.clone(), title: src.name.clone() });
+                            }
+                        }
+                    }
+                }
                 Screen::SourceBrowse => {
                     if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.browse_query.clone();
@@ -5628,6 +5650,15 @@ impl AppState {
                     if self.header_box_hit(0, x, y, x > self.width - 60.0 * d) {
                         let cur = self.translate_model_query.clone();
                         self.open_inline_search(cur, "Find a model...");
+                    }
+                }
+                Screen::GlobalSearch if self.glass_page() => {
+                    if self.search_clear_rect().is_some_and(|c| c.contains(x, y)) {
+                        // The cross: a new, empty search.
+                        self.open_inline_search(String::new(), "Global search...");
+                    } else if self.search_field_rect().is_some_and(|f| f.contains(x, y)) {
+                        let cur = self.global_query.clone();
+                        self.open_inline_search(cur, "Global search...");
                     }
                 }
                 Screen::GlobalSearch => {
@@ -5810,10 +5841,14 @@ impl AppState {
                     self.lock_private_library(db);
                     return;
                 }
-                let strip_h = 40.0 * d;
+                let strip_h = self.private_strip_rect().h;
                 if y < hb + strip_h {
-                    let q_w = self.width / 4.0;
-                    let col = ((x / q_w).floor() as usize).min(3);
+                    let chips = self.private_chip_rects();
+                    // A tap between two chips counts for the nearer one.
+                    let col = (0..4).min_by(|a, b| {
+                        let dist = |r: &Rect| if x < r.x { r.x - x } else if x > r.x + r.w { x - r.x - r.w } else { 0.0 };
+                        dist(&chips[*a]).total_cmp(&dist(&chips[*b]))
+                    }).unwrap_or(0);
                     match col {
                         0 => self.ask_to_create_private_backup(db),
                         1 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true }),
@@ -5837,7 +5872,7 @@ impl AppState {
                     return;
                 }
 
-                let mut content_top = hb + strip_h;
+                let mut content_top = self.private_content_top();
                 if self.has_library_banner() && !self.private_library.is_empty() {
                     let bh = 32.0 * d;
                     if y < content_top + bh {
@@ -5893,26 +5928,8 @@ impl AppState {
             }
             Screen::Main(MainTab::History) => self.history_tap(x, y, db),
             Screen::Main(MainTab::Browse) => {
-                // Two tabs: Sources | Extensions
-                let sub_h = 42.0 * d;
-                if y < hb + sub_h {
-                    let n = BrowseSubTab::ALL.len();
-                    let part = cw / n as f32;
-                    let idx = (((x - cx).max(0.0) / part).floor() as usize).min(n - 1);
-                    let next = BrowseSubTab::ALL[idx];
-                    if self.browse_subtab != next {
-                        self.browse_subtab = next;
-                        self.sync_inline_search();
-                        self.scroll_y = 0.0;
-                        self.fling_vel = 0.0;
-                        if next == BrowseSubTab::Extensions && self.repo_extensions.is_empty() {
-                            for repo in self.repos.clone() {
-                                self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                            }
-                        }
-                    }
-                    return;
-                }
+                // Sources only: the Extensions page is reached from the header.
+                let sub_h = 0.0;
                 let content_top = hb + sub_h;
                 match self.browse_subtab {
                     BrowseSubTab::Sources => {
@@ -6229,7 +6246,7 @@ impl AppState {
             Screen::MigrateSearch => self.search_page_tap(x, y, true, db),
             Screen::GlobalSearch => self.search_page_tap(x, y, false, db),
             Screen::SourceBrowse => {
-                let bar_h = 42.0 * d;
+                let bar_h = self.browse_bar_h();
                 if y < hb + bar_h {
                     let (popular, latest, filter) = self.browse_bar_parts();
                     if popular.contains(x, y) {
@@ -6554,6 +6571,11 @@ impl AppState {
                 ExtRow::Updates => {
                     if self.ext_banner_button(ry).contains(x, ry + rh * 0.5) || x > self.width - 134.0 * d {
                         self.update_all_extensions();
+                    } else if self.glass_page() && self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
+                        // The one summary row also speaks for the sites the library needs:
+                        // a second tap on its words shows those.
+                        self.ext_lang_filter = "NEED".into();
+                        self.scroll_y = 0.0;
                     } else {
                         // The updates sort to the top of the plain list.
                         self.ext_lang_filter = "INST".into();
@@ -7564,6 +7586,9 @@ mod library_tests;
 #[cfg(test)]
 #[path = "history_glass_tests.rs"]
 mod history_glass_tests;
+#[cfg(test)]
+#[path = "browse_glass_tests.rs"]
+mod browse_glass_tests;
 #[path = "ui_history.rs"]
 mod ui_history;
 pub use ui_history::{HistoryDialog, HistoryRow};

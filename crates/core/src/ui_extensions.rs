@@ -8,6 +8,8 @@ use super::*;
 pub const EXT_CHIPS: [&str; 3] = ["LANG", "ALL", "INST"];
 /// Height of the "Updates ready" strip and the "needed" banner.
 pub const EXT_BANNER_H: f32 = 56.0;
+/// Height of the glass page's one summary row.
+pub const EXT_SUMMARY_H: f32 = 71.0;
 /// Height of the "Extension repositories" row after the list.
 pub const EXT_MANAGE_H: f32 = 56.0;
 
@@ -90,23 +92,28 @@ impl AppState {
         y += 8.0 * d;
         out.push((y, EXT_CHIP_ROW_H * d, ExtRow::Chips));
         y += EXT_CHIP_ROW_H * d;
-        if !self.extension_updates().is_empty() {
+        // The glass page has one summary row (updates first, else what the library needs); the
+        // older layouts keep a strip for each.
+        let one = self.glass_page();
+        let h = if one { EXT_SUMMARY_H } else { EXT_BANNER_H };
+        let has_updates = !self.extension_updates().is_empty();
+        if has_updates {
             y += 8.0 * d;
-            out.push((y, EXT_BANNER_H * d, ExtRow::Updates));
-            y += EXT_BANNER_H * d;
+            out.push((y, h * d, ExtRow::Updates));
+            y += h * d;
         }
-        if !self.missing_extensions().is_empty() {
+        if !self.missing_extensions().is_empty() && !(one && has_updates) {
             y += 8.0 * d;
-            out.push((y, EXT_BANNER_H * d, ExtRow::Missing));
-            y += EXT_BANNER_H * d;
+            out.push((y, h * d, ExtRow::Missing));
+            y += h * d;
         }
         out.push((y, 32.0 * d, ExtRow::Header));
         out
     }
 
-    /// Top of the tab's body on screen, below the Sources | Extensions bar.
+    /// Top of the page's body on screen: right under the header (there is no strip above it).
     pub fn ext_body_top(&self) -> f32 {
-        self.header_bottom() + self.browse_bar_h()
+        self.header_bottom()
     }
 
     /// Where the first extension row starts.
@@ -150,6 +157,11 @@ impl AppState {
     /// The button at the right of the updates strip and the needed banner.
     pub fn ext_banner_button(&self, y: f32) -> Rect {
         let d = self.density;
+        if self.glass_page() {
+            // Centred in the 71 dp summary row, 16 dp inside the card.
+            let (w, h) = (104.0, 36.0);
+            return Rect::new(self.width - (32.0 + w) * d, y + (EXT_SUMMARY_H - h) * 0.5 * d, w * d, h * d);
+        }
         Rect::new(self.width - 122.0 * d, y + 12.0 * d, 100.0 * d, 32.0 * d)
     }
 

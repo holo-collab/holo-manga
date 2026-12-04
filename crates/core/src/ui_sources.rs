@@ -75,6 +75,10 @@ impl AppState {
             if sites.is_empty() {
                 return;
             }
+            // Modern: a later group starts a little lower, as the label sits between cards.
+            if self.modern() && y > 0.0 {
+                y += 12.0 * d;
+            }
             out.push((y, SEC_H * d, SourceRow::Header(title)));
             y += SEC_H * d;
             for ids in sites {
@@ -105,7 +109,7 @@ impl AppState {
     pub fn sources_list_top(&self) -> f32 {
         let d = self.density;
         let search = if self.source_query.trim().is_empty() { 0.0 } else { 48.0 * d };
-        self.header_bottom() + 42.0 * d + search - self.scroll_y
+        self.header_bottom() + search - self.scroll_y
     }
 
     fn source_row_at(&self, i: usize) -> Option<(f32, Vec<i64>)> {
@@ -135,7 +139,9 @@ impl AppState {
             x -= 44.0 * d;
         }
         if !main.is_local {
-            out.push((Rect::new(x - 40.0 * d, y + 12.0 * d, 40.0 * d, 40.0 * d), SourceButton::Pin));
+            // A finger-sized box on every row; Modern's sits so its glyph is 16 dp in from the card.
+            let (w, top) = if self.modern() { (44.0, 10.0) } else { (40.0, 12.0) };
+            out.push((Rect::new(x - w * d, y + top * d, w * d, w * d), SourceButton::Pin));
         }
         out
     }
@@ -151,6 +157,10 @@ impl AppState {
     /// The chips of a site whose row starts at `y`, and how many lines past the first they take.
     fn site_chip_layout(&self, ids: &[i64], y: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
         let d = self.density;
+        // Modern says a one-language site's language in words on the second line instead.
+        if self.modern() && ids.len() < 2 {
+            return (Vec::new(), 0);
+        }
         let left = self.content_left() + 70.0 * d + self.card_shift_px();
         let right = self.site_buttons(ids, y).iter().map(|(r, _)| r.x).fold(self.content_left() + self.content_width() - 10.0 * d - self.card_shift_px(), f32::min) - 6.0 * d;
         let langs: Vec<(String, i64)> = ids
@@ -251,7 +261,15 @@ impl AppState {
         let _ = db.save_settings(&self.settings);
     }
 
-    /// Switches Browse to the Extensions tab, loading the lists if needed.
+    /// Leaves the Extensions page for the sources.
+    pub(crate) fn close_extensions_page(&mut self) {
+        self.browse_subtab = BrowseSubTab::Sources;
+        self.sync_inline_search();
+        self.scroll_y = 0.0;
+        self.fling_vel = 0.0;
+    }
+
+    /// Switches Browse to the Extensions page, loading the lists if needed.
     pub(crate) fn open_extensions_tab(&mut self) {
         self.browse_subtab = BrowseSubTab::Extensions;
         self.sync_inline_search();
@@ -264,6 +282,78 @@ impl AppState {
         }
     }
 
+    /// A Modern one-language row's second line: the language in words, then the site's address.
+    pub fn source_second_line(&self, id: i64) -> String {
+        let Some(src) = self.source_by_id(id) else { return String::new() };
+        let lang = if src.lang.eq_ignore_ascii_case("all") { "All languages".to_string() } else { language_name(&src.lang) };
+        let meta = if !src.base_url.is_empty() {
+            src.base_url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string()
+        } else if src.is_local {
+            return "On this device".into();
+        } else {
+            src.pkg_name.clone()
+        };
+        if meta.is_empty() { lang } else { format!("{lang} · {meta}") }
+    }
+
+    /// True while an installed extension on this side has a newer version waiting: the dot on
+    /// the Extensions button.
+    pub fn extensions_dot(&self) -> bool {
+        let kind = self.kind();
+        self.repo_extensions.iter().any(|e| e.kind == kind && e.installed_code > 0 && e.code > e.installed_code)
+    }
+
+    /// The private library's four actions (Back up, Restore, Fingerprint, Password), a strip
+    /// right under the header: 40 dp in Classic, a row of chips (48 dp) on the glass phone.
+    pub fn private_strip_rect(&self) -> Rect {
+        let d = self.density;
+        let h = if self.glass_page() { 48.0 } else { 40.0 };
+        Rect::new(0.0, self.header_bottom(), self.width, h * d)
+    }
+
+    /// The four actions' buttons, left to right. Classic: four equal parts of the strip. The
+    /// glass phone: 16 dp margins and 6 dp gaps, each as wide as its words need.
+    pub fn private_chip_rects(&self) -> [Rect; 4] {
+        let strip = self.private_strip_rect();
+        let d = self.density;
+        if !self.glass_page() {
+            let q = strip.w / 4.0;
+            return std::array::from_fn(|i| Rect::new(i as f32 * q, strip.y, q, strip.h));
+        }
+        let weights = [0.95f32, 0.95, 1.35, 1.1];
+        let (gap, side) = (6.0 * d, 16.0 * d);
+        let room = strip.w - 2.0 * side - 3.0 * gap;
+        let unit = room / weights.iter().sum::<f32>();
+        let mut x = side;
+        std::array::from_fn(|i| {
+            let r = Rect::new(x, strip.y + 6.0 * d, weights[i] * unit, 36.0 * d);
+            x += r.w + gap;
+            r
+        })
+    }
+
+    /// The glass phone's note under the chips: "Unlocked until you leave the app".
+    pub fn private_note_h(&self) -> f32 {
+        if self.glass_page() { 26.0 * self.density } else { 0.0 }
+    }
+
+    /// Where the covers (or the empty page) start, under the strip and the note.
+    pub fn private_content_top(&self) -> f32 {
+        let s = self.private_strip_rect();
+        s.y + s.h + self.private_note_h()
+    }
+
+    /// The Extensions page: an opened page of Browse.
+    pub fn ext_page_open(&self) -> bool {
+        self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions
+    }
+
+    /// Where the Extensions page has a Back button in its header: the glass phone. Elsewhere the
+    /// system Back, Esc and the Browse tab itself return to the sources.
+    pub fn ext_has_back(&self) -> bool {
+        self.ext_page_open() && self.glass_page()
+    }
+
     /// Site results use the Library's layout: titles under the covers unless it's "Compact".
     pub fn browse_comfortable(&self) -> bool {
         self.settings.library_display != LibraryDisplay::CompactGrid
@@ -271,13 +361,20 @@ impl AppState {
 
     /// The Popular / Latest bar over site results.
     pub fn browse_bar_h(&self) -> f32 {
-        42.0 * self.density
+        // The glass phone's segmented control: 36 dp, 7 under the header and 6 above the grid.
+        if self.glass_page() { 49.0 * self.density } else { 42.0 * self.density }
     }
 
     /// The bar over site results: the Popular and Latest tabs, then the Filter button apart.
     pub fn browse_bar_parts(&self) -> (Rect, Rect, Rect) {
         let d = self.density;
         let (y, h) = (self.header_bottom(), self.browse_bar_h());
+        if self.glass_page() {
+            // One segmented control: Popular | Latest. The filter is a button in the header.
+            let d = self.density;
+            let seg = super::glass_parts::segmented(self.content_left() + super::glass_parts::SIDE_DP * d, y + 7.0 * d, (self.content_width() - 2.0 * super::glass_parts::SIDE_DP * d).max(1.0), 2, d);
+            return (seg.taps[0], seg.taps[1], Rect::new(0.0, 0.0, 0.0, 0.0));
+        }
         let fw = 104.0 * d;
         let filter = Rect::new(self.width - fw - 8.0 * d, y + 5.0 * d, fw, h - 10.0 * d);
         let tab_w = ((filter.x - 8.0 * d) / 2.0).min(200.0 * d);

@@ -106,7 +106,7 @@ fn back_is_the_round_button_on_an_opened_page() {
 }
 
 #[test]
-fn history_clear_is_one_round_trash_button_and_browse_has_a_round_search_and_a_text_capsule() {
+fn history_clear_is_one_round_trash_button_and_browse_has_two_round_buttons() {
     let mut st = phone(Look::Modern);
     st.screen = Screen::Main(MainTab::History);
     let h = st.header_rects();
@@ -119,13 +119,8 @@ fn history_clear_is_one_round_trash_button_and_browse_has_a_round_search_and_a_t
     let h = st.header_rects();
     assert_eq!(h.n_boxes, 2);
     assert_eq!(h.boxes[0].w, 44.0 * st.density, "a round search button");
-    assert!(h.boxes[1].w > 44.0 * st.density, "then the words");
-    assert_eq!(st.header_words(), "Languages");
-    // The measured width of the words wins over the first guess.
-    let guess = h.boxes[1].w;
-    st.set_header_words_w(90.0 * st.density);
-    assert_eq!(st.header_rects().boxes[1].w, 90.0 * st.density + 32.0 * st.density);
-    assert_ne!(guess, st.header_rects().boxes[1].w);
+    assert_eq!(h.boxes[1].w, 44.0 * st.density, "and a round Extensions button");
+    assert_eq!(st.header_words(), "");
 }
 
 #[test]
