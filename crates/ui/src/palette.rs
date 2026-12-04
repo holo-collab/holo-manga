@@ -3,6 +3,7 @@
 
 use manga_core::model::Look;
 use manga_core::ui::AppState;
+use manga_platform::fonts::Weight;
 
 /// Colours are 0xRRGGBB. Radii are in dp (multiply by the screen density).
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +59,141 @@ pub struct Palette {
     pub round: bool,
     /// Tint laid over blurred pictures when frosted glass is on (r, g, b, alpha).
     pub glass_tint: [f32; 4],
+    /// The size and weight of every kind of text in this look.
+    pub ty: &'static TypeScale,
 }
+
+/// The kinds of text the screens draw. Every call asks for a role, never a raw size or
+/// weight, so one kind of text looks the same on every screen. (The reader and the video
+/// player keep their own sizes.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// A main tab's title (Library, More, Browse).
+    PageTitle,
+    /// A sub-page's title (Appearance, a series' sources).
+    SubTitle,
+    /// The big line of an empty state, a dialog or a card.
+    Heading,
+    /// The app name over the side list.
+    Wordmark,
+    /// The small label that opens a group of rows.
+    SectionLabel,
+    /// The name on a list row or card.
+    RowTitle,
+    /// The grey line under a row name.
+    RowDesc,
+    /// A value shown at the right of a row ("3x", "Off").
+    RowValue,
+    /// A plain sentence in the middle of a page.
+    Body,
+    /// A series name under (or over) its cover on a phone.
+    CoverTitle,
+    /// The same on a computer, where covers are bigger.
+    CoverTitleWide,
+    /// Words on a chip, a pill or a segmented switch.
+    Chip,
+    /// Words on a button or a text action.
+    Button,
+    /// Words on the big button of a setup page.
+    PrimaryButton,
+    /// Words on a tab or a switch of a header.
+    TabLabel,
+    /// Words under a bottom-bar or side-rail icon.
+    NavLabel,
+    /// A row of the side list.
+    SideItem,
+    /// The row of the side list that is open now.
+    SideItemOn,
+    /// The little count or tag drawn on a cover or beside a name.
+    Badge,
+    /// Small grey facts: times, sites, notes.
+    Meta,
+}
+
+pub const ROLE_COUNT: usize = 20;
+
+/// One role's size (in dp, multiply by the density) and weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub size: f32,
+    pub weight: Weight,
+}
+
+const fn ts(size: f32, weight: Weight) -> TextStyle {
+    TextStyle { size, weight }
+}
+
+/// A look's text styles, one per [Role], in the order of the enum.
+#[derive(Clone, Copy, Debug)]
+pub struct TypeScale {
+    styles: [TextStyle; ROLE_COUNT],
+}
+
+impl TypeScale {
+    pub fn get(&self, role: Role) -> TextStyle {
+        self.styles[role as usize]
+    }
+    /// The size in dp.
+    pub fn size(&self, role: Role) -> f32 {
+        self.styles[role as usize].size
+    }
+    pub fn weight(&self, role: Role) -> Weight {
+        self.styles[role as usize].weight
+    }
+}
+
+/// Modern, from the mockup boards: bold only for page titles and badges, medium for
+/// names, chips, buttons and labels, regular for the grey lines.
+pub const MODERN_TYPE: TypeScale = TypeScale {
+    styles: [
+        ts(28.0, Weight::Bold),    // PageTitle
+        ts(22.0, Weight::Bold),    // SubTitle
+        ts(17.0, Weight::Medium),  // Heading
+        ts(17.0, Weight::Medium),  // Wordmark
+        ts(12.0, Weight::Medium),  // SectionLabel
+        ts(15.0, Weight::Medium),  // RowTitle
+        ts(13.0, Weight::Regular), // RowDesc
+        ts(13.0, Weight::Medium),  // RowValue
+        ts(15.0, Weight::Regular), // Body
+        ts(12.5, Weight::Medium),  // CoverTitle
+        ts(13.0, Weight::Medium),  // CoverTitleWide
+        ts(13.0, Weight::Medium),  // Chip
+        ts(13.0, Weight::Medium),  // Button
+        ts(16.0, Weight::Medium),  // PrimaryButton
+        ts(13.0, Weight::Medium),  // TabLabel
+        ts(10.5, Weight::Medium),  // NavLabel
+        ts(15.0, Weight::Medium),  // SideItem
+        ts(15.0, Weight::Medium),  // SideItemOn
+        ts(11.0, Weight::Bold),    // Badge
+        ts(12.0, Weight::Regular), // Meta
+    ],
+};
+
+/// Classic keeps its sizes. Bold stays on titles and on the words of bars and tabs.
+pub const CLASSIC_TYPE: TypeScale = TypeScale {
+    styles: [
+        ts(18.0, Weight::Bold),    // PageTitle
+        ts(17.0, Weight::Bold),    // SubTitle
+        ts(17.0, Weight::Bold),    // Heading
+        ts(18.0, Weight::Regular), // Wordmark
+        ts(12.0, Weight::Medium),  // SectionLabel
+        ts(15.0, Weight::Medium),  // RowTitle
+        ts(12.0, Weight::Regular), // RowDesc
+        ts(13.0, Weight::Medium),  // RowValue
+        ts(15.0, Weight::Regular), // Body
+        ts(12.0, Weight::Medium),  // CoverTitle
+        ts(13.0, Weight::Medium),  // CoverTitleWide
+        ts(12.0, Weight::Medium),  // Chip
+        ts(13.0, Weight::Medium),  // Button
+        ts(16.0, Weight::Medium),  // PrimaryButton
+        ts(13.0, Weight::Bold),    // TabLabel
+        ts(11.0, Weight::Bold),    // NavLabel
+        ts(15.0, Weight::Regular), // SideItem
+        ts(15.0, Weight::Bold),    // SideItemOn
+        ts(11.0, Weight::Bold),    // Badge
+        ts(11.0, Weight::Regular), // Meta
+    ],
+};
 
 pub const CLASSIC: Palette = Palette {
     bg: 0x0C0C0C,
@@ -96,6 +231,7 @@ pub const CLASSIC: Palette = Palette {
     r_sheet: 0.0,
     round: false,
     glass_tint: [18.0 / 255.0, 22.0 / 255.0, 29.0 / 255.0, 0.52],
+    ty: &CLASSIC_TYPE,
 };
 
 pub const MODERN_DARK: Palette = Palette {
@@ -134,6 +270,7 @@ pub const MODERN_DARK: Palette = Palette {
     r_sheet: 24.0,
     round: true,
     glass_tint: [18.0 / 255.0, 22.0 / 255.0, 29.0 / 255.0, 0.52],
+    ty: &MODERN_TYPE,
 };
 
 pub const MODERN_LIGHT: Palette = Palette {
@@ -172,6 +309,7 @@ pub const MODERN_LIGHT: Palette = Palette {
     r_sheet: 24.0,
     round: true,
     glass_tint: [248.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0, 0.60],
+    ty: &MODERN_TYPE,
 };
 
 /// The palette the screens draw with right now.
@@ -183,6 +321,21 @@ pub fn palette(st: &AppState) -> &'static Palette {
     } else {
         &MODERN_LIGHT
     }
+}
+
+impl Palette {
+    /// A role's size in pixels at this density.
+    pub fn px(&self, role: Role, d: f32) -> f32 {
+        self.ty.size(role) * d
+    }
+    pub fn weight(&self, role: Role) -> Weight {
+        self.ty.weight(role)
+    }
+}
+
+/// The text styles the screens draw with right now.
+pub fn type_scale(st: &AppState) -> &'static TypeScale {
+    palette(st).ty
 }
 
 fn linear(c: u32, shift: u32) -> f32 {
@@ -203,6 +356,70 @@ pub fn contrast(a: u32, b: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use Role::*;
+    const R: Weight = Weight::Regular;
+    const M: Weight = Weight::Medium;
+    const B: Weight = Weight::Bold;
+
+    fn all_roles() -> [Role; ROLE_COUNT] {
+        [PageTitle, SubTitle, Heading, Wordmark, SectionLabel, RowTitle, RowDesc, RowValue, Body, CoverTitle, CoverTitleWide, Chip, Button, PrimaryButton, TabLabel, NavLabel, SideItem, SideItemOn, Badge, Meta]
+    }
+
+    #[test]
+    fn every_role_has_its_own_slot() {
+        for (i, role) in all_roles().into_iter().enumerate() {
+            assert_eq!(role as usize, i);
+        }
+    }
+
+    #[test]
+    fn modern_type_follows_the_boards() {
+        // Sizes and weights from Main, Light, Appearance and Desk-Modern (the boards'
+        // 600 is drawn as medium: the fonts have no semi-bold).
+        for (name, p) in [("dark", &MODERN_DARK), ("light", &MODERN_LIGHT)] {
+            let want = [
+                (PageTitle, 28.0, B), (SubTitle, 22.0, B), (Heading, 17.0, M), (Wordmark, 17.0, M),
+                (SectionLabel, 12.0, M), (RowTitle, 15.0, M), (RowDesc, 13.0, R), (RowValue, 13.0, M),
+                (Body, 15.0, R), (CoverTitle, 12.5, M), (CoverTitleWide, 13.0, M), (Chip, 13.0, M),
+                (Button, 13.0, M), (PrimaryButton, 16.0, M), (TabLabel, 13.0, M), (NavLabel, 10.5, M),
+                (SideItem, 15.0, M), (SideItemOn, 15.0, M), (Badge, 11.0, B), (Meta, 12.0, R),
+            ];
+            for (role, size, weight) in want {
+                assert_eq!(p.ty.get(role), TextStyle { size, weight }, "{name} {role:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn modern_is_bold_only_for_titles_and_badges() {
+        for role in all_roles() {
+            let bold = MODERN_DARK.ty.weight(role) == B;
+            assert_eq!(bold, matches!(role, PageTitle | SubTitle | Badge), "{role:?}");
+        }
+    }
+
+    #[test]
+    fn classic_type_keeps_its_sizes_and_bold_words() {
+        let want = [
+            (PageTitle, 18.0, B), (SubTitle, 17.0, B), (Heading, 17.0, B), (Wordmark, 18.0, R),
+            (SectionLabel, 12.0, M), (RowTitle, 15.0, M), (RowDesc, 12.0, R), (RowValue, 13.0, M),
+            (Body, 15.0, R), (CoverTitle, 12.0, M), (CoverTitleWide, 13.0, M), (Chip, 12.0, M),
+            (Button, 13.0, M), (PrimaryButton, 16.0, M), (TabLabel, 13.0, B), (NavLabel, 11.0, B),
+            (SideItem, 15.0, R), (SideItemOn, 15.0, B), (Badge, 11.0, B), (Meta, 11.0, R),
+        ];
+        for (role, size, weight) in want {
+            assert_eq!(CLASSIC.ty.get(role), TextStyle { size, weight }, "classic {role:?}");
+        }
+    }
+
+    #[test]
+    fn the_palette_hands_out_the_scale_of_its_look() {
+        assert_eq!(CLASSIC.px(PageTitle, 2.0), 36.0);
+        assert_eq!(MODERN_LIGHT.px(PageTitle, 2.0), 56.0);
+        assert_eq!(MODERN_DARK.weight(RowTitle), M);
+        assert!(std::ptr::eq(MODERN_DARK.ty, MODERN_LIGHT.ty));
+    }
 
     #[test]
     fn classic_keeps_todays_colours() {
