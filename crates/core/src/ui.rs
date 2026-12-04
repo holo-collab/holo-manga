@@ -604,6 +604,12 @@ pub const DETAIL_CHIP_W: [f32; 3] = [86.0, 70.0, 86.0];
 pub const EXT_CHIP_ROW_H: f32 = 40.0;
 /// A repository's card on the Extension repositories page.
 pub const REPO_CARD_H: f32 = 124.0;
+/// Modern's repositories page (dp): a list's row, its buttons, the field above them and the
+/// label over the card.
+pub const REPO_ROW_H: f32 = 120.0;
+pub const REPO_BUTTON_H: f32 = 36.0;
+pub const REPO_PASTE_H: f32 = 52.0;
+pub const REPO_LABEL_H: f32 = 30.0;
 
 /// One running library update.
 #[derive(Clone, Debug, Default)]
@@ -2986,7 +2992,7 @@ impl AppState {
     /// switch and buttons do not fit on the one row, the switch drops to a row of its own
     /// under it (never over the title).
     pub fn desk_switch_wraps(&self) -> bool {
-        if !(self.desk_modern_page() && self.shows_media_switch()) || self.ext_has_back() {
+        if !(self.desk_modern_page() && self.shows_media_switch()) || self.ext_has_back() || self.narrow_desk() {
             return false;
         }
         let d = self.density;
@@ -3006,7 +3012,7 @@ impl AppState {
     /// of its own under the title row (the boards' tab header). On a computer, and in
     /// Classic, it stays in the title row.
     pub fn media_switch_below(&self) -> bool {
-        self.modern() && !self.desktop && !self.use_nav_rail() && self.shows_media_switch()
+        self.modern() && self.phone_layout() && !self.use_nav_rail() && self.shows_media_switch()
     }
 
     pub fn tab_bar_height(&self) -> f32 {
@@ -3019,7 +3025,7 @@ impl AppState {
 
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
-        matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide()
+        matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide() && !self.narrow_desk()
     }
 
     pub fn nav_rail_width(&self) -> f32 {
@@ -3167,8 +3173,15 @@ impl AppState {
 
     /// The desktop window was resized to `w` pixels across.
     pub fn set_window_width(&mut self, w: f32) {
+        let was_narrow = self.narrow_desk();
         self.window_width = w;
         self.fit_frame();
+        if self.narrow_desk() != was_narrow {
+            // The page changed layout under the reader: it keeps its place, held inside the
+            // old range until the next frame measures the new one and clamps it exactly.
+            self.scroll_y = self.scroll_y.min(self.max_scroll.max(0.0));
+            self.fling_vel = 0.0;
+        }
     }
 
     /// The window's whole width, sidebar included.
@@ -3206,6 +3219,18 @@ impl AppState {
 
     /// Modern in a computer's window, on a page that keeps the window's chrome (not the reader,
     /// the player or setup).
+    /// Modern in a computer's window narrower than 900 dp, where the side panel has gone: the
+    /// pages are the phone's, with its header and floating tab bar, as in a phone-sized
+    /// window. The reader, the player and setup keep their own layouts.
+    pub fn narrow_desk(&self) -> bool {
+        self.desk_modern_page() && self.window_width / self.density.max(0.01) < 900.0
+    }
+
+    /// The phone's layouts: on a phone, and in a narrow Modern window on a computer.
+    pub fn phone_layout(&self) -> bool {
+        !self.desktop || self.narrow_desk()
+    }
+
     pub fn desk_modern_page(&self) -> bool {
         self.desktop && self.modern() && self.window_width > 0.0 && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
     }
@@ -3302,14 +3327,15 @@ impl AppState {
     }
 
     /// The glass pages: Modern on a phone, where Updates, History, Browse, Extensions and the
-    /// rest of this group are laid out as the boards' rows and cards. A computer and a wide
-    /// tablet keep the older layout of these pages, and so does Classic.
+    /// rest of this group are laid out as the boards' rows and cards; on a computer, beside the
+    /// side panel for the pages in `desk_glass_screen`, and in every page of a window too narrow
+    /// for the panel. A wide tablet keeps the older layout of these pages, and so does Classic.
     pub fn glass_page(&self) -> bool {
         if !self.modern() {
             return false;
         }
         if self.desktop {
-            return self.desk_glass_screen();
+            return self.narrow_desk() || self.desk_glass_screen();
         }
         !self.use_nav_rail()
     }
@@ -3368,12 +3394,12 @@ impl AppState {
     pub fn bar_tab(&self) -> Option<MainTab> {
         match &self.screen {
             Screen::Main(t) => Some(*t),
-            Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && !self.desktop => Some(MainTab::Browse),
-            Screen::PrivateLibrary if self.glass_page() && !self.desktop => Some(MainTab::More),
+            Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
+            Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Settings (and every page in it) and Downloads: More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads if self.glass_page() && !self.desktop => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The tab the title was opened from stays lit.
-            Screen::MangaDetail if self.glass_page() && !self.desktop => Some(self.home_tab()),
+            Screen::MangaDetail if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             _ => None,
         }
     }
@@ -7042,9 +7068,62 @@ impl AppState {
         self.repo_extensions.iter().filter(|e| repo_base(&e.repo_base_url) == base).count()
     }
 
-    /// One repo's card on the Extension repositories page.
+    /// Modern's repositories page: the board's rows, sections and grey buttons (Classic keeps
+    /// its cards).
+    pub fn repos_glass(&self) -> bool {
+        self.modern()
+    }
+
+    /// Where the repositories page's content starts: under the header, less the scroll.
+    fn repos_top(&self) -> f32 {
+        self.header_bottom() - self.scroll_y
+    }
+
+    /// The field row at the top of the glass page: tap it and paste a list's address.
+    pub fn repo_paste_rect(&self) -> Option<Rect> {
+        if !self.repos_glass() {
+            return None;
+        }
+        let d = self.density;
+        Some(Rect::new(self.content_left() + 16.0 * d, self.repos_top() + 8.0 * d, self.content_width() - 32.0 * d, REPO_PASTE_H * d))
+    }
+
+    /// Top of the label above the glass page's card of lists.
+    pub fn repo_label_y(&self) -> f32 {
+        let d = self.density;
+        self.repo_paste_rect().map_or(0.0, |p| p.y + p.h + 12.0 * d)
+    }
+
+    /// The glass page's card holding the rows (with no list, the one sentence's height).
+    pub fn repo_list_rect(&self) -> Rect {
+        let d = self.density;
+        let top = self.repo_label_y() + REPO_LABEL_H * d;
+        let h = if self.repos.is_empty() { 56.0 * d } else { self.repo_rows_total_h() * self.density };
+        Rect::new(self.content_left() + 16.0 * d, top, self.content_width() - 32.0 * d, h)
+    }
+
+    /// The height of the glass page's rows together, in dp (0 with no list).
+    pub fn repo_rows_total_h(&self) -> f32 {
+        self.repos.len() as f32 * REPO_ROW_H
+    }
+
+    /// How far the page's content reaches below the header when unscrolled (pixels).
+    pub fn repos_content_h(&self) -> f32 {
+        let d = self.density;
+        if self.repos_glass() {
+            let l = self.repo_list_rect();
+            return l.y + l.h + self.scroll_y - self.header_bottom() + 16.0 * d;
+        }
+        8.0 * d + self.repos.len() as f32 * (REPO_CARD_H + 8.0) * d + 16.0 * d
+    }
+
+    /// One repo's card on the Extension repositories page (Modern: its row in the one card).
     pub fn repo_card_rect(&self, i: usize) -> Rect {
         let d = self.density;
+        if self.repos_glass() {
+            let l = self.repo_list_rect();
+            return Rect::new(l.x, l.y + i as f32 * REPO_ROW_H * d, l.w, REPO_ROW_H * d);
+        }
         // Name, address and the status line each have their own line; the two buttons sit
         // on a row of their own under them.
         let h = REPO_CARD_H * d;
@@ -7055,12 +7134,18 @@ impl AppState {
     pub fn repo_remove_rect(&self, i: usize) -> Rect {
         let d = self.density;
         let c = self.repo_card_rect(i);
+        if self.repos_glass() {
+            return Rect::new(c.x + c.w - (16.0 + 88.0) * d, c.y + c.h - (12.0 + REPO_BUTTON_H) * d, 88.0 * d, REPO_BUTTON_H * d);
+        }
         Rect::new(c.x + c.w - 100.0 * d, c.y + c.h - (8.0 + ui_parts::BUTTON_H_DP) * d, 92.0 * d, ui_parts::BUTTON_H_DP * d)
     }
 
     pub fn repo_refresh_rect(&self, i: usize) -> Rect {
         let d = self.density;
         let r = self.repo_remove_rect(i);
+        if self.repos_glass() {
+            return Rect::new(r.x - 96.0 * d, r.y, 88.0 * d, r.h);
+        }
         Rect::new(r.x - 96.0 * d, r.y, 92.0 * d, r.h)
     }
 
@@ -7070,6 +7155,15 @@ impl AppState {
     }
 
     fn handle_repos_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if self.repo_paste_rect().is_some_and(|p| p.contains(x, y)) {
+            self.cmds.push(AppCmd::ShowTextPrompt {
+                kind: PROMPT_ADD_REPO,
+                title: "Add Extension Repo".into(),
+                hint: "https://.../index.pb or index.min.json".into(),
+                initial: String::new(),
+            });
+            return;
+        }
         for i in 0..self.repos.len() {
             let repo = self.repos[i].clone();
             if self.repo_remove_rect(i).contains(x, y) {

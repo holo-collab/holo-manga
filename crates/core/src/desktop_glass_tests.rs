@@ -101,14 +101,14 @@ fn the_librarys_title_switch_and_capsule_are_on_one_line_at_1280_and_900() {
 }
 
 #[test]
-fn a_window_too_cramped_for_one_line_puts_the_switch_on_a_second_row_never_over_anything() {
-    // Under 900 dp the panel gives way to the narrow rail, and the room for the row shrinks.
+fn a_window_too_narrow_for_the_panel_puts_the_switch_on_the_phones_row_under_the_title() {
+    // Under 900 dp the panel is gone and the page is the phone's: the switch is the full-width
+    // control on a row of its own, never over the title or the buttons.
     let st = desk(585.0, 800.0, Screen::Main(MainTab::Library));
-    assert!(st.desk_switch_wraps());
+    assert!(st.media_switch_below() && !st.desk_switch_wraps());
     let (sw, h) = (st.media_switch_rect(), st.header_rects());
     assert!(sw.y >= h.cy + 22.0, "the switch is under the controls");
-    assert_eq!(st.header_bottom(), 23.0 + 54.0 + 7.0 + 36.0, "the header grows by the switch's row");
-    assert!(sw.x >= st.content_left() + 16.0);
+    assert!(sw.x >= st.content_left() + 16.0 && sw.x + sw.w <= st.content_left() + st.content_width() - 16.0 + 0.01);
     assert!(st.main_title_slot() >= h.title_room, "the title has the whole row");
     // A tap on the switch still lands on it.
     let db = MangaDb::open_in_memory().unwrap();

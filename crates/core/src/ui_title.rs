@@ -1003,7 +1003,7 @@ impl AppState {
 
     /// The sheet's rectangles. Only on a phone, only while the Download list is open.
     pub fn dl_sheet(&self) -> Option<DlSheet> {
-        if (self.desktop && !self.desk_title()) || self.title_menu != Some(TitleMenu::Download) {
+        if (!self.phone_layout() && !self.desk_title()) || self.title_menu != Some(TitleMenu::Download) {
             return None;
         }
         let d = self.density;

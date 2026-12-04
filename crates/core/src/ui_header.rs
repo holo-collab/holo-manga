@@ -47,6 +47,8 @@ impl AppState {
             // A computer's Modern title page: Refresh and More (a phone pulls the page down).
             Screen::MangaDetail if self.desk_title() => (HeaderKind::Opened, Trailing::Icons(2)),
             Screen::MangaDetail => (HeaderKind::Opened, Trailing::Icons(1)),
+            // Modern's repositories page adds a list from its field row, not from the header.
+            Screen::Extensions if self.repos_glass() => (HeaderKind::Opened, Trailing::None),
             Screen::Extensions | Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
             _ => (HeaderKind::Opened, Trailing::None),

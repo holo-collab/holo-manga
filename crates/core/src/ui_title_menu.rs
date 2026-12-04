@@ -110,7 +110,7 @@ impl AppState {
     pub fn open_title_menu(&mut self, menu: TitleMenu) {
         self.title_menu = Some(menu);
         // The sheet's lines are worked out once, as they are when it opens.
-        self.dl_snapshot = (menu == TitleMenu::Download && (!self.desktop || self.desk_title())).then(|| std::sync::Arc::new(self.dl_choices()));
+        self.dl_snapshot = (menu == TitleMenu::Download && (self.phone_layout() || self.desk_title())).then(|| std::sync::Arc::new(self.dl_choices()));
     }
 
     /// The lines of the open list.
@@ -216,7 +216,7 @@ impl AppState {
 
     /// A tap while a list is open: a line does its thing; anywhere else just closes it.
     pub(crate) fn title_menu_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        if self.title_menu == Some(TitleMenu::Download) && (!self.desktop || self.desk_title()) {
+        if self.title_menu == Some(TitleMenu::Download) && (self.phone_layout() || self.desk_title()) {
             self.dl_sheet_tap(x, y, db);
             return;
         }

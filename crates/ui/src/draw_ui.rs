@@ -4103,9 +4103,62 @@ fn draw_manga_detail(
     }
 }
 
+/// Modern's repositories page: a field row to paste an address into, then one card with a row
+/// per list (its name, its address, what it holds) and grey Refresh and Remove buttons.
+fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, view_h: f32) {
+    let pal = palette(st);
+    let d = st.density;
+    let (cx, cw) = (st.content_left(), st.content_width());
+    if let Some(p) = st.repo_paste_rect() {
+        batch.rect(p, glass::ctl_fill(pal), pal.r_card * d);
+        r.text(gl, batch, &says(st, "Tap here and paste the address of a list"), p.x + 16.0 * d, p.y + p.h * 0.5 + 5.5 * d, pal.px(Role::RowDesc, d), p.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    }
+    let list = st.repo_list_rect();
+    let label_y = st.repo_label_y();
+    if st.repos.is_empty() {
+        batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
+        r.text(gl, batch, "No lists yet. Paste an address above to add one.", list.x + 16.0 * d, list.y + list.h * 0.5 + 5.5 * d, pal.px(Role::RowDesc, d), list.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    } else {
+        draw_section_label(gl, r, batch, pal, d, "Your lists", cx + 16.0 * d, label_y + 21.0 * d, cw - 32.0 * d);
+        batch.rect(list, Rgba::hex(pal.card), pal.r_card * d);
+    }
+    for i in 0..st.repos.len() {
+        let c = st.repo_card_rect(i);
+        if c.y + c.h < top || c.y > top + view_h {
+            continue;
+        }
+        let repo = st.repos[i].clone();
+        if i > 0 {
+            draw_row_divider(batch, pal, d, cx, cw, 16.0, c.y);
+        }
+        let tw = c.w - 32.0 * d;
+        r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 16.0 * d, c.y + 28.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &repo.url, c.x + 16.0 * d, c.y + 48.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        let count = st.repo_extension_count(&repo);
+        let kind = st.repo_kind_label(&repo);
+        let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}  ·  {count} extensions") };
+        r.text(gl, batch, &info, c.x + 16.0 * d, c.y + 68.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
+        let pending = st.repo_remove_pending(repo.id);
+        let again = says(st, "Tap again");
+        draw_button(gl, r, batch, pal, d, rf, "Refresh", ButtonKind::Quiet, false);
+        draw_button(gl, r, batch, pal, d, rm, if pending { again.as_str() } else { "Remove" }, ButtonKind::Quiet, true);
+        if pending {
+            batch.outline(rm, Rgba::hex(pal.error_text), pill(pal, rm.h), 1.5 * d);
+        }
+    }
+    st.max_scroll = (st.repos_content_h() - view_h).max(0.0);
+    if st.repo_remove_armed.is_some_and(|(id, _)| st.repo_remove_pending(id)) {
+        st.spinner_drawn = true; // keep redrawing so "Tap again" times out on screen
+    }
+}
+
 /// Settings > Browse > Extension repositories: one card per repo with its address,
 /// how many extensions it lists, and Refresh / Remove (Remove needs a second tap).
 fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, view_h: f32) {
+    if st.repos_glass() {
+        return draw_repos_glass(gl, r, batch, st, top, view_h);
+    }
     let pal = palette(st);
     let d = st.density;
     if st.repos.is_empty() {

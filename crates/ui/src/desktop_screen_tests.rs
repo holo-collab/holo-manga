@@ -209,3 +209,59 @@ fn the_list_pages_in_a_computers_window() {
         }
     }
 }
+
+/// A computer's window narrower than 900 dp: the phone's glass pages with its header and its
+/// floating tab bar. `DESK_SHOTS=/path/prefix` saves each as `prefix-narrow-<name>.rgba`.
+#[test]
+fn the_pages_in_a_narrow_computer_window() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (w, h) = (800.0, 800.0);
+    let (_db, mut st) = pg::updates_state(true, Look::Modern);
+    pg::paint(&gl, &mut r, &st);
+    desk(&mut st, w, h);
+    assert!(st.glass_page() && st.floating_bar(), "the phone's page and bar");
+    save("narrow-updates", &shot(&gl, &mut r, &mut pages, &mut st));
+    let (_db, mut st) = pg::history_state(true, Look::Modern);
+    pg::paint(&gl, &mut r, &st);
+    desk(&mut st, w, h);
+    save("narrow-history", &shot(&gl, &mut r, &mut pages, &mut st));
+    let (_db, mut st) = pg::browse_state(true, Look::Modern, false);
+    desk(&mut st, w, h);
+    save("narrow-browse", &shot(&gl, &mut r, &mut pages, &mut st));
+    let (db, mut st) = state(21, true, Look::Modern);
+    paint_covers(&gl, &mut r, &st);
+    reload(&mut st, &db, true);
+    st.settings.look = Look::Modern;
+    desk(&mut st, w, h);
+    save("narrow-library", &shot(&gl, &mut r, &mut pages, &mut st));
+}
+
+/// The Settings repositories page in Modern, on a phone and in a computer's window, dark and
+/// light. `DESK_SHOTS=/path/prefix` saves each as `prefix-repos-<name>.rgba`.
+#[test]
+fn the_repositories_page_in_modern() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let sfx = if dark { "dark" } else { "light" };
+        for (name, wide) in [("phone", None), ("desk", Some(1280.0f32))] {
+            let (db, mut st) = base(dark, Look::Modern);
+            db.add_repo("https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json", "Keiyoushi").unwrap();
+            db.add_repo("https://repo.example.org/anime/index.min.json", "Anime list").unwrap();
+            st.repos = db.list_repos().unwrap();
+            st.screen = Screen::Extensions;
+            st.back_stack.push((Screen::Settings, 0.0));
+            if let Some(w) = wide {
+                desk(&mut st, w, 800.0);
+            } else {
+                st.fit_frame();
+            }
+            save(&format!("repos-{name}-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+        }
+    }
+}

@@ -288,3 +288,186 @@ fn downloads_on_a_computer_is_one_layout_in_the_column_and_taps_use_its_rects() 
         assert!(!st.cmds.is_empty() || matches!(st.download_jobs[1].state, DlState::Running), "retry acted at {w}");
     }
 }
+
+// ---- a computer's window narrower than 900 dp: the phone's glass pages ----
+
+#[test]
+fn a_narrow_modern_window_uses_the_phones_glass_pages_and_floating_bar() {
+    for w in [800.0f32, 600.0] {
+        for screen in [
+            Screen::Main(MainTab::Updates),
+            Screen::Main(MainTab::History),
+            Screen::Main(MainTab::Browse),
+            Screen::Main(MainTab::Library),
+            Screen::Main(MainTab::More),
+            Screen::SourceBrowse,
+            Screen::GlobalSearch,
+            Screen::PrivateLibrary,
+            Screen::Downloads,
+            Screen::Settings,
+        ] {
+            let (_db, mut st) = desk(w, 800.0, screen.clone());
+            st.fit_frame();
+            assert_eq!(st.side_frame(), 0.0, "no side panel at {w}");
+            assert!(st.glass_page(), "{screen:?} at {w} is a glass page");
+            assert!(!st.use_nav_rail(), "{screen:?} at {w}: the phone's bar, not the rail");
+            assert_eq!(st.content_left(), 0.0);
+            assert_eq!(st.content_width(), w);
+            assert!(st.floating_bar(), "{screen:?} at {w} has the floating bar");
+        }
+        let (_db, mut st) = desk(w, 800.0, Screen::Main(MainTab::Library));
+        assert!(st.library_flow(), "the Library flows under a one-row header at {w}");
+        assert!(st.media_switch_below(), "the Manga | Anime switch sits under the title at {w}");
+        st.settings.look = Look::Classic;
+        st.fit_frame();
+        assert!(!st.glass_page(), "Classic keeps its own look at {w}");
+        // The reader keeps the whole window and no glass page.
+        st.settings.look = Look::Modern;
+        st.screen = Screen::Reader;
+        assert!(!st.glass_page());
+    }
+    // At 900 dp the side panel is back.
+    let (_db, st) = desk(900.0, 800.0, Screen::Main(MainTab::Updates));
+    assert!(st.side_frame() > 0.0 && st.glass_page() && !st.floating_bar());
+}
+
+#[test]
+fn a_narrow_window_taps_land_on_the_rects_that_are_drawn() {
+    let (db, mut st) = desk(800.0, 800.0, Screen::Main(MainTab::Updates));
+    let UpdatesRow::Item(first) = st.updates_layout(0.0).into_iter().find(|(_, _, r)| matches!(r, UpdatesRow::Item(_))).unwrap().2 else { unreachable!() };
+    let parts = st.updates_row_parts(first).unwrap();
+    assert!(parts.row.x >= 16.0 && parts.row.x + parts.row.w <= 800.0 - 15.99, "the row fills the narrow window");
+    tap_page(&mut st, &db, parts.thumb);
+    assert!(matches!(st.screen, Screen::MangaDetail), "the cover opens its title");
+    // The floating bar's History tab switches the page.
+    st.screen = Screen::Main(MainTab::Updates);
+    st.fit_frame();
+    let bar = st.full_bar_rect();
+    let item = gp::bar_item(bar, 2, 5, 1.0);
+    tap(&mut st, &db, item.x + item.w * 0.5, item.y + item.h * 0.5);
+    assert_eq!(st.screen, Screen::Main(MainTab::History));
+}
+
+#[test]
+fn resizing_across_900_dp_keeps_the_page_the_scroll_and_the_open_menu_and_taps_use_the_new_rects() {
+    let (db, mut st) = desk_history(1280.0);
+    st.scroll_y = 120.0;
+    st.max_scroll = 300.0;
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
+    for (w, narrow) in [(800.0f32, true), (1280.0, false), (700.0, true), (1920.0, false)] {
+        st.set_window_width(w);
+        assert_eq!(st.screen, Screen::Main(MainTab::History), "the page stays at {w}");
+        assert!(st.history_dialog.is_some(), "the open dialog stays at {w}");
+        assert_eq!(st.scroll_y, 120.0, "the scroll position stays at {w}");
+        assert_eq!(st.side_frame() == 0.0, narrow);
+        assert_eq!(st.floating_bar(), narrow, "bar at {w}");
+        assert_eq!(st.frame_shift() == 0.0, narrow, "shift at {w}");
+        // The row's rects are the new layout's: its end box is inside the page's column.
+        let first = st.history_layout().into_iter().find_map(|(_, _, r)| if let HistoryRow::Item(i) = r { Some(i) } else { None }).unwrap();
+        let p = st.history_row_parts(first).unwrap();
+        assert!(p.row.x + p.row.w <= st.width + 0.01, "row inside the column at {w}");
+        assert_eq!(st.width, if narrow { w } else { 752.0 }, "width at {w}");
+    }
+    // A scroll longer than the new page is clamped to what it measured.
+    st.set_window_width(800.0);
+    st.max_scroll = 40.0;
+    st.set_window_width(1280.0);
+    assert!(st.scroll_y <= 40.0, "clamped, not left past the end: {}", st.scroll_y);
+    // And a tap after a resize hits what is drawn now: take the dialog away, then the row's end.
+    st.history_dialog = None;
+    st.scroll_y = 0.0;
+    st.set_window_width(800.0);
+    let first = st.history_layout().into_iter().find_map(|(_, _, r)| if let HistoryRow::Item(i) = r { Some(i) } else { None }).unwrap();
+    let p = st.history_row_parts(first).unwrap();
+    tap_page(&mut st, &db, p.end);
+    assert_eq!(st.history.len(), 2, "the end box removed that row after a resize");
+}
+
+// ---- the Settings repositories page in Modern ----
+
+fn repo(id: i64, name: &str) -> ExtensionRepo {
+    ExtensionRepo { id, url: format!("https://{name}.example/index.min.json"), name: name.into() }
+}
+
+/// The repositories page on a phone (`w` None) or a computer window `w` wide.
+fn repos_page(w: Option<f32>, look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = match w {
+        Some(w) => desk(w, 800.0, Screen::Extensions),
+        None => {
+            let db = MangaDb::open_in_memory().unwrap();
+            let mut st = AppState::new(1.0);
+            st.width = 360.0;
+            st.height = 800.0;
+            st.top_ins = 24.0;
+            st.bot_ins = 16.0;
+            st.settings.setup_done = true;
+            st.settings.reader_hint_seen = true;
+            st.screen = Screen::Extensions;
+            (db, st)
+        }
+    };
+    st.settings.look = look;
+    db.add_repo("https://one.example/index.min.json", "one").unwrap();
+    db.add_repo("https://two.example/index.min.json", "two").unwrap();
+    st.repos = db.list_repos().unwrap();
+    st.fit_frame();
+    st.cmds.clear();
+    (db, st)
+}
+
+#[test]
+fn the_repositories_page_in_modern_is_rows_in_one_card_with_a_paste_field_and_grey_buttons() {
+    for w in [None, Some(1280.0f32), Some(800.0)] {
+        let (db, mut st) = repos_page(w, Look::Modern);
+        let fx = st.frame_shift();
+        let paste = st.repo_paste_rect().expect("a field row to paste into");
+        assert!(paste.h >= 48.0 && paste.x >= st.content_left() + 16.0 - 0.01 && paste.x + paste.w <= st.content_left() + st.content_width() - 16.0 + 0.01, "{w:?}: field {paste:?}");
+        assert_eq!(st.header_rects().n_boxes, 0, "{w:?}: adding is the field's job, the header has no button");
+        // Rows are stacked under the field and its label, inside the column, and do not overlap.
+        let (r0, r1) = (st.repo_card_rect(0), st.repo_card_rect(1));
+        assert!(r0.y > paste.y + paste.h && r1.y >= r0.y + r0.h - 0.01, "{w:?}");
+        for (i, r) in [r0, r1].into_iter().enumerate() {
+            let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
+            assert!(rf.h >= 36.0 && rm.h >= 36.0, "{w:?}: touch height");
+            assert!(rf.x + rf.w <= rm.x && rm.x + rm.w <= r.x + r.w && rf.y >= r.y && rm.y + rm.h <= r.y + r.h, "{w:?}: buttons inside row {i}: {rf:?} {rm:?} {r:?}");
+        }
+        // A tap on the field asks for the address.
+        st.on_touch(0, fx + paste.x + 20.0, paste.y + paste.h * 0.5, 1000, &db);
+        st.on_touch(2, fx + paste.x + 20.0, paste.y + paste.h * 0.5, 1030, &db);
+        assert!(matches!(st.cmds.last(), Some(AppCmd::ShowTextPrompt { kind: PROMPT_ADD_REPO, .. })), "{w:?}: {:?}", st.cmds);
+        st.cmds.clear();
+        // Refresh asks the list again.
+        let rf = st.repo_refresh_rect(1);
+        st.on_touch(0, fx + rf.x + rf.w * 0.5, rf.y + rf.h * 0.5, 2000, &db);
+        st.on_touch(2, fx + rf.x + rf.w * 0.5, rf.y + rf.h * 0.5, 2030, &db);
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url.contains("two"))), "{w:?}");
+        // Remove takes two taps; the second takes that list out.
+        let rm = st.repo_remove_rect(0);
+        for t in [3000, 3500] {
+            st.clock_ms = t;
+            st.on_touch(0, fx + rm.x + rm.w * 0.5, rm.y + rm.h * 0.5, t, &db);
+            st.on_touch(2, fx + rm.x + rm.w * 0.5, rm.y + rm.h * 0.5, t + 30, &db);
+        }
+        assert_eq!(st.repos.len(), 1, "{w:?}: removed after the second tap");
+        assert!(st.repos[0].url.contains("two"));
+    }
+}
+
+#[test]
+fn the_repositories_page_in_classic_keeps_its_cards_and_its_header_button() {
+    let (_db, st) = repos_page(None, Look::Classic);
+    assert!(st.repo_paste_rect().is_none());
+    assert_eq!(st.repo_card_rect(0).h, REPO_CARD_H);
+    assert_eq!(st.header_words(), "Add repo");
+}
+
+#[test]
+fn the_repositories_page_with_no_lists_still_has_the_field() {
+    let (db, mut st) = repos_page(None, Look::Modern);
+    for r in st.repos.clone() {
+        db.remove_repo(r.id).unwrap();
+    }
+    st.repos.clear();
+    assert!(st.repo_paste_rect().is_some());
+    assert_eq!(st.repo_rows_total_h(), 0.0, "no rows, just the field and a sentence");
+}
