@@ -61,7 +61,7 @@ pub enum Msg {
     PageFailed { key: String, index: i32, err: String },
     /// A cover's pixels; 0 x 0 when it couldn't be had.
     Cover { key: String, w: u32, h: u32, rgba: Vec<u8> },
-    Repo(Result<Vec<RepoExtension>, String>),
+    Repo(String, Result<Vec<RepoExtension>, String>),
     /// A list's repo.json: (list address, its text).
     RepoMeta(String, String),
     Installed { pkg: String, ok: bool, msg: String },
@@ -362,7 +362,7 @@ impl Shared {
             let installed = self.installed.lock().unwrap().clone();
             entries.iter().map(|e| convert::repo_extension(e, &installed)).collect()
         });
-        self.send(Msg::Repo(list));
+        self.send(Msg::Repo(url.to_string(), list));
         // Its details, kept for backups that Mihon and Aniyomi can restore.
         if let Ok(text) = repo::fetch_meta(&manga_core::ui::repo_meta_url(url)) {
             self.send(Msg::RepoMeta(url.to_string(), text));

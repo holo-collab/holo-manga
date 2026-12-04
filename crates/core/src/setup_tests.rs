@@ -248,7 +248,7 @@ fn a_pasted_list_shows_loading_then_loaded() {
     assert_eq!(st.setup_list_status(MediaKind::Anime), ListStatus::Empty);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == "https://example.org/manga/index.min.json")));
     assert_eq!(db.list_repos().unwrap().len(), 1);
-    st.on_setup_repo_loaded(None);
+    st.on_setup_repo_loaded("https://example.org/manga/index.min.json", None);
     assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loaded);
 }
 
@@ -257,7 +257,7 @@ fn a_list_that_fails_to_load_says_so_and_can_be_skipped() {
     let (mut st, db) = fresh();
     into_the_guide_at(&mut st, &db, SetupPage::Lists);
     st.on_prompt_result(PROMPT_SETUP_ANIME_LIST, "https://example.org/anime/index.min.json".into(), &db);
-    st.on_setup_repo_loaded(Some("timed out".into()));
+    st.on_setup_repo_loaded("https://example.org/anime/index.min.json", Some("timed out".into()));
     match st.setup_list_status(MediaKind::Anime) {
         ListStatus::Failed(why) => assert!(why.contains("timed out"), "{why}"),
         other => panic!("{other:?}"),
@@ -427,4 +427,56 @@ fn the_guide_has_no_sidebar_and_every_page_fits_a_phone() {
             }
         }
     }
+}
+
+#[test]
+fn replacing_an_address_keeps_a_list_added_before_the_guide() {
+    let (mut st, db) = fresh();
+    db.add_repo("https://mine.example/index.min.json", "Mine").unwrap();
+    st.repos = db.list_repos().unwrap();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    // The same address pasted (with a trailing slash), then replaced by another one.
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "https://mine.example/index.min.json/".into(), &db);
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "https://other.example/index.min.json".into(), &db);
+    let urls: Vec<String> = db.list_repos().unwrap().into_iter().map(|r| r.url).collect();
+    assert!(urls.contains(&"https://mine.example/index.min.json".to_string()), "{urls:?}");
+}
+
+#[test]
+fn replacing_an_address_drops_the_list_the_guide_itself_added() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "https://first.example/index.min.json/".into(), &db);
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "https://second.example/index.min.json".into(), &db);
+    let urls: Vec<String> = db.list_repos().unwrap().into_iter().map(|r| r.url).collect();
+    assert_eq!(urls, ["https://second.example/index.min.json"]);
+}
+
+#[test]
+fn a_list_result_goes_to_the_box_with_that_address() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "https://m.example/index.min.json".into(), &db);
+    st.on_prompt_result(PROMPT_SETUP_ANIME_LIST, "https://a.example/index.min.json".into(), &db);
+    st.on_setup_repo_loaded("https://a.example/index.min.json", Some("HTTP 404".into()));
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loading);
+    assert!(matches!(st.setup_list_status(MediaKind::Anime), ListStatus::Failed(_)));
+    st.on_setup_repo_loaded("https://unrelated.example/index.min.json", None);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loading, "another list's answer is ignored");
+    st.on_setup_repo_loaded("https://m.example/index.min.json/", None);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loaded);
+}
+
+#[test]
+fn a_rerun_starts_with_empty_boxes() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "https://m.example/index.min.json".into(), &db);
+    st.on_setup_repo_loaded("https://m.example/index.min.json", None);
+    st.on_prompt_result(PROMPT_SETUP_LANG_SEARCH, "fre".into(), &db);
+    st.setup_finish(&db);
+    st.rerun_setup(&db);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Empty);
+    assert_eq!(st.setup_list_url(MediaKind::Manga), "");
+    assert_eq!(st.setup_lang_query, "");
 }

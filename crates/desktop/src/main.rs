@@ -1122,14 +1122,14 @@ impl App {
                 }
                 st.on_cover_result(&key, ok);
             }
-            Msg::Repo(Ok(list)) => {
+            Msg::Repo(url, Ok(list)) => {
                 st.merge_repo_extensions(list);
                 st.remember_repo_sides(db);
                 st.save_settings_if_changed(db);
-                st.on_setup_repo_loaded(None);
+                st.on_setup_repo_loaded(&url, None);
             }
-            Msg::Repo(Err(e)) => {
-                st.on_setup_repo_loaded(Some(e.to_string()));
+            Msg::Repo(url, Err(e)) => {
+                st.on_setup_repo_loaded(&url, Some(e.to_string()));
                 st.toast(format!("Repo error: {e}"));
             }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),

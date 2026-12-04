@@ -844,6 +844,8 @@ pub struct AppState {
     pub setup_lists: Vec<(MediaKind, String, ListStatus)>,
     /// Lines the guide's title, paragraph and notes take at their real width (set by drawing).
     pub setup_lines: [u8; 4],
+    /// Lists the guide itself added in this run (addresses as the list keeps them).
+    pub setup_added: Vec<String>,
     /// What the guide's language search looks for.
     pub setup_lang_query: String,
     /// Something outside a touch changed what is drawn; the shell clears this after redrawing.
@@ -1151,6 +1153,7 @@ impl AppState {
             system_lang: "en".into(),
             setup_lists: Vec::new(),
             setup_lines: [2, 3, 2, 1],
+            setup_added: Vec::new(),
             setup_lang_query: String::new(),
             needs_redraw: false,
             bars_dark: None,

@@ -115,6 +115,7 @@ enum Msg {
         rgba: Vec<u8>,
     },
     RepoIndexLoaded {
+        repo_url: String,
         json: String,
         error: String,
     },
@@ -747,9 +748,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         state.on_repo_meta(&url, &json, d);
                     }
                 }
-                Msg::RepoIndexLoaded { json, error } => {
+                Msg::RepoIndexLoaded { repo_url, json, error } => {
                     if !error.is_empty() {
-                        state.on_setup_repo_loaded(Some(error.clone()));
+                        state.on_setup_repo_loaded(&repo_url, Some(error.clone()));
                         state.toast(format!("Repo error: {error}"));
                     } else {
                         let list: Vec<RepoExtension> = serde_json::from_str(&json).unwrap_or_default();
@@ -758,7 +759,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             state.remember_repo_sides(d);
                             state.save_settings_if_changed(d);
                         }
-                        state.on_setup_repo_loaded(None);
+                        state.on_setup_repo_loaded(&repo_url, None);
                     }
                     dirty = true;
                 }
@@ -2162,11 +2163,13 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeRepoMetaLoade
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeRepoIndexLoaded(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
+    repo_url: JString<'_>,
     json: JString<'_>,
     error: JString<'_>,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::RepoIndexLoaded {
+            repo_url: jstr(env, &repo_url),
             json: jstr(env, &json),
             error: jstr(env, &error),
         });

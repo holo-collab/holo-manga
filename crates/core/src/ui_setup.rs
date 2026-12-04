@@ -54,6 +54,11 @@ const MORE_LANGS: [&str; 22] = [
     "ko", "zh-hans", "zh-hant", "it", "ru", "uk", "pl", "tr", "ar", "th", "vi", "ms", "fil", "hi", "nl", "sv", "pt", "es-419", "cs", "hu", "ro", "el",
 ];
 
+/// An address as `add_repo` keeps it: no spaces around, no closing slash.
+fn norm_repo_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_string()
+}
+
 /// A phone's tree address (`.../tree/primary%3AManga`) as the path it stands for. Only the
 /// main storage has a fixed path; an SD card's tree, a plain path or nonsense gives None.
 pub fn tree_uri_to_path(uri: &str) -> Option<String> {
@@ -226,6 +231,9 @@ impl AppState {
 
     /// Settings > About > Run setup again.
     pub fn rerun_setup(&mut self, db: &MangaDb) {
+        self.setup_lists.clear();
+        self.setup_added.clear();
+        self.setup_lang_query.clear();
         self.open_setup(SetupPage::Welcome);
         self.settings.setup_page = 0;
         let _ = db.save_settings(&self.settings);
@@ -336,12 +344,18 @@ impl AppState {
     /// box shows how the loading goes.
     pub(super) fn setup_add_list(&mut self, kind: MediaKind, text: String, db: &MangaDb) {
         let url = text.trim().to_string();
-        // A box holds one address; changing it drops the earlier one.
+        let norm = norm_repo_url(&url);
+        // A box holds one address; changing it drops the earlier one, but only a list this
+        // guide added itself: one the person already had is never touched.
         if let Some(old) = self.setup_lists.iter().position(|(k, _, _)| *k == kind) {
             let (_, old_url, _) = self.setup_lists.remove(old);
-            if old_url != url && let Some(r) = self.repos.iter().find(|r| r.url == old_url.trim_end_matches('/')) {
-                let _ = db.remove_repo(r.id);
-                self.repos = db.list_repos().unwrap_or_default();
+            let old_norm = norm_repo_url(&old_url);
+            if old_norm != norm && let Some(i) = self.setup_added.iter().position(|a| *a == old_norm) {
+                self.setup_added.remove(i);
+                if let Some(r) = self.repos.iter().find(|r| norm_repo_url(&r.url) == old_norm) {
+                    let _ = db.remove_repo(r.id);
+                    self.repos = db.list_repos().unwrap_or_default();
+                }
             }
         }
         let looks_ok = (url.starts_with("https://") || url.starts_with("http://")) && !url.contains(char::is_whitespace);
@@ -350,14 +364,18 @@ impl AppState {
             self.setup_lists.push((kind, url, ListStatus::Failed(why)));
             return;
         }
+        if !self.repos.iter().any(|r| norm_repo_url(&r.url) == norm) && !self.setup_added.contains(&norm) {
+            self.setup_added.push(norm);
+        }
         self.on_prompt_result(PROMPT_ADD_REPO, url.clone(), db);
         self.setup_lists.push((kind, url, ListStatus::Loading));
     }
 
-    /// A list's index arrived (`None`) or could not be fetched (`Some(reason)`): the oldest box still
-    /// waiting takes the answer.
-    pub fn on_setup_repo_loaded(&mut self, err: Option<String>) {
-        let Some(entry) = self.setup_lists.iter_mut().find(|(_, _, s)| *s == ListStatus::Loading) else { return };
+    /// The list at `url` arrived (`None`) or could not be fetched (`Some(reason)`): the box
+    /// holding that address takes the answer; other addresses are none of the guide's business.
+    pub fn on_setup_repo_loaded(&mut self, url: &str, err: Option<String>) {
+        let norm = norm_repo_url(url);
+        let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && norm_repo_url(u) == norm) else { return };
         entry.2 = match err {
             None => ListStatus::Loaded,
             Some(e) => {
