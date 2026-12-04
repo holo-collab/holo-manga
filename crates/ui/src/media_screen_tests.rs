@@ -56,7 +56,7 @@ fn page_pixels(light: bool) -> (u32, u32, Vec<u8>) {
     (w, h, px)
 }
 
-fn reader_state(look: Look, light: bool, glass: bool, gl: &Gl, pages: &mut PagePass) -> AppState {
+pub(crate) fn reader_state(look: Look, light: bool, glass: bool, gl: &Gl, pages: &mut PagePass) -> AppState {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(D);
     st.width = 780.0;

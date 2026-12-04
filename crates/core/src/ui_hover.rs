@@ -38,7 +38,7 @@ impl AppState {
                     return None;
                 }
                 let p = self.sidebar_rect();
-                Rect::new(p.x + 10.0 * d, start + i * item + 2.0 * d, p.w - 20.0 * d, item - 4.0 * d)
+                Rect::new(p.x + 12.0 * d, start + i * item, p.w - 24.0 * d, 44.0 * d)
             } else {
                 Rect::new(8.0 * d, start + i * item, side - 16.0 * d, item)
             };
@@ -160,7 +160,7 @@ impl AppState {
                         let rect = if self.modern() && self.wide_sidebar() {
                             // Modern's rows sit inside the inset panel.
                             let p = self.sidebar_rect();
-                            Rect::new(p.x + 10.0 * d, start + i as f32 * item + 2.0 * d, p.w - 20.0 * d, item - 4.0 * d)
+                            Rect::new(p.x + 12.0 * d, start + i as f32 * item, p.w - 24.0 * d, 44.0 * d)
                         } else {
                             Rect::new(4.0 * d, start + i as f32 * item, rail - 8.0 * d, item)
                         };
@@ -170,9 +170,17 @@ impl AppState {
                 match tab {
                     MainTab::Library => {
                         out.extend(self.continue_cards().into_iter().map(|rect| HoverSpot { rect, tip: "" }));
-                        out.push(icon(132.0, find_tip!("Search library")));
-                        out.push(icon(80.0, "Filter, sort and display"));
-                        out.push(icon(28.0, check_new));
+                        if self.modern() {
+                            // Modern's capsule: its three boxes are where they are drawn.
+                            let h = self.header_rects();
+                            for (b, tip) in h.boxes[..h.n_boxes].iter().zip([find_tip!("Search library"), "Filter, sort and display", check_new]) {
+                                out.push(HoverSpot { rect: *b, tip });
+                            }
+                        } else {
+                            out.push(icon(132.0, find_tip!("Search library")));
+                            out.push(icon(80.0, "Filter, sort and display"));
+                            out.push(icon(28.0, check_new));
+                        }
                     }
                     MainTab::Updates => {
                         out.push(icon(28.0, check_new));

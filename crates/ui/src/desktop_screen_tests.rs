@@ -13,6 +13,9 @@ use manga_platform::render::{Renderer, RendererConfig};
 
 use crate::draw_ui::draw_app;
 use crate::library_screen_tests::{paint_covers, reload, state};
+use crate::media_screen_tests::reader_state;
+use crate::setup_screen_tests::guide;
+use manga_core::ui::SetupPage;
 use crate::settings_screen_tests::base;
 use crate::title_screen_tests::{paint, title_state};
 
@@ -83,6 +86,20 @@ fn the_desktop_in_each_of_the_boards_states() {
             s.back_stack.push((Screen::Main(MainTab::More), 0.0));
             desk(&mut s, w, h);
             save(&format!("settings-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut s));
+        }
+    }
+    // The pages that keep the whole window: the reader (always dark bars) and the first-start
+    // guide, in a computer's window.
+    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+        let mut st = reader_state(Look::Modern, false, true, &gl, &mut pages);
+        desk(&mut st, w, h);
+        assert_eq!((st.side_frame(), st.top_ins), (0.0, 0.0), "the reader has the whole window");
+        save(&format!("reader-{wname}"), &shot(&gl, &mut r, &mut pages, &mut st));
+        for (name, look, dark) in [("dark", Look::Modern, true), ("light", Look::Modern, false), ("classic", Look::Classic, true)] {
+            let (_db, mut g) = guide(dark, look, SetupPage::Welcome);
+            desk(&mut g, w, h);
+            assert_eq!((g.side_frame(), g.top_ins), (0.0, 0.0), "the guide has the whole window");
+            save(&format!("setup-{wname}-{name}"), &shot(&gl, &mut r, &mut pages, &mut g));
         }
     }
     let _ = ThemeMode::Dark;

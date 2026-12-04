@@ -361,3 +361,22 @@ fn every_modern_page_has_the_boards_top_and_a_32_margin_at_the_right() {
     let r = desk(1280.0, 800.0, Screen::Reader);
     assert_eq!((r.top_ins, r.side_frame(), r.desk_right_gap()), (0.0, 0.0, 0.0));
 }
+
+#[test]
+fn hovering_the_librarys_capsule_and_the_panel_rows_finds_them_where_they_are_drawn() {
+    let mut st = desk(1280.0, 800.0, Screen::Main(MainTab::Library));
+    let h = st.header_rects();
+    let sh = st.frame_shift();
+    for i in 0..3 {
+        let b = h.boxes[i];
+        let spot = st.hover_spot_at(sh + b.x + b.w * 0.5, b.y + b.h * 0.5).expect("a hover spot");
+        assert_eq!(spot.rect, Rect::new(sh + b.x, b.y, b.w, b.h), "box {i}");
+    }
+    assert!(st.on_pointer_hover(sh + h.boxes[2].x + 20.0, h.cy, 1));
+    assert_eq!(st.hover_tip(1000).map(|t| t.0), Some("Check for new chapters (F5)"));
+    // A panel row is hovered as the pill drawn.
+    let (start, item) = st.sidebar_layout();
+    let spot = st.hover_spot_at(100.0, start + item + 20.0).expect("a panel row");
+    assert_eq!(spot.rect, Rect::new(28.0, start + item, 208.0, 44.0));
+    assert!(st.hover_spot_at(6.0, start + item + 20.0).is_none(), "the margin is not a button");
+}

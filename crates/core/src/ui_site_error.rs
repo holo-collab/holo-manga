@@ -49,7 +49,8 @@ impl AppState {
             return Vec::new();
         }
         let d = self.density;
-        let (x, w) = (16.0 * d, self.width - 32.0 * d);
+        // A computer's window is wide: the buttons stay a button's width, not the whole page.
+        let (x, w) = (16.0 * d, (self.width - 32.0 * d).min(if self.desktop { 360.0 * d } else { f32::MAX }));
         let mut y = self.header_bottom() + self.browse_bar_h() + 128.0 * d;
         let mut out = vec![(Rect::new(x, y, w, 44.0 * d), ErrButton::TryAgain)];
         y += 54.0 * d;

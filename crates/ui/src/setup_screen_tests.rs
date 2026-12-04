@@ -19,7 +19,7 @@ const D: f32 = 2.0;
 const W: u32 = 780;
 const H: u32 = 1688;
 
-fn guide(dark: bool, look: Look, page: SetupPage) -> (MangaDb, AppState) {
+pub(crate) fn guide(dark: bool, look: Look, page: SetupPage) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(D);
     st.width = W as f32;
