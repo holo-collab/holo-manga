@@ -162,15 +162,18 @@ void main() {
     gl_Position = vec4(c * 2.0 - 1.0, 0.0, 1.0);
 }"#;
 
-/// One direction of the frosted glass blur: nine taps, never reaching past the region.
+/// One direction of the frosted glass blur: nine smooth taps, never reaching past the region.
 const BLUR_FS: &str = r#"#version 300 es
 precision highp float;
 uniform sampler2D u_src;
 uniform vec2 u_step;     // texels between taps, along one axis
 uniform vec4 u_region;   // x0, y0, x1, y1 in texels
+uniform vec2 u_target;   // size of the picture drawn to, in texels
 out vec4 o;
 void main() {
-    vec2 texel = 1.0 / vec2(textureSize(u_src, 0));
+    // Texels of the picture drawn to. The one read from may be twice as fine: each tap then
+    // averages the four of its own that it covers.
+    vec2 texel = 1.0 / u_target;
     vec2 lo = u_region.xy * texel + 0.5 * texel;
     vec2 hi = max(lo, u_region.zw * texel - 0.5 * texel);
     vec2 uv = gl_FragCoord.xy * texel;
@@ -189,9 +192,10 @@ struct Target {
     fbo: glow::Framebuffer,
 }
 
-/// The pictures the frosted glass is made in: a copy of the strips behind the glass, a
-/// half-blurred one and the blurred one. Made once, replaced only when the screen changes size.
+/// The pictures the frosted glass is made in: a half-size copy of the strips behind the glass,
+/// then a half-blurred and the blurred quarter-size one. Made once, replaced only when the screen changes size.
 struct Frost {
+    /// The quarter-size pictures' size; the copy is twice that.
     size: (i32, i32),
     grab: Target,
     tmp: Target,
@@ -208,6 +212,7 @@ pub struct UiPass {
     u_src: Option<glow::UniformLocation>,
     u_step: Option<glow::UniformLocation>,
     u_region: Option<glow::UniformLocation>,
+    u_target: Option<glow::UniformLocation>,
     blur_vao: glow::VertexArray,
     frost: Option<Frost>,
 }
@@ -250,6 +255,7 @@ impl UiPass {
                 u_src: gl.get_uniform_location(blur, "u_src"),
                 u_step: gl.get_uniform_location(blur, "u_step"),
                 u_region: gl.get_uniform_location(blur, "u_region"),
+                u_target: gl.get_uniform_location(blur, "u_target"),
                 blur_vao: gl.create_vertex_array().expect("blur vao"),
                 blur,
                 frost: None,
@@ -287,35 +293,41 @@ impl UiPass {
                     }
                 }
             }
-            self.frost = Some(Frost { size, grab: Self::target(gl, size), tmp: Self::target(gl, size), out: Self::target(gl, size) });
+            self.frost = Some(Frost { size, grab: Self::target(gl, (size.0 * 2, size.1 * 2)), tmp: Self::target(gl, size), out: Self::target(gl, size) });
         }
         let Some(f) = self.frost.as_ref() else { return };
         // Two passes of nine taps: a tap every `step` texels of the quarter-size copy.
-        let step = (blur_px * 0.0442).max(0.25);
+        let step = (blur_px * 0.032).max(0.25);
         let pad = blur_px * 1.4;
-        // In quarter-size texels, rows from the bottom (how the picture is stored).
-        let texels: Vec<[i32; 4]> = regions
-            .iter()
-            .filter_map(|r| {
-                let (x0, x1) = ((r.x - pad).max(0.0), (r.x + r.w + pad).min(sw as f32));
-                let (y0, y1) = ((sh as f32 - (r.y + r.h) - pad).max(0.0), (sh as f32 - r.y + pad).min(sh as f32));
-                let q = [(x0 / 4.0).floor() as i32, (y0 / 4.0).floor() as i32, ((x1 / 4.0).ceil() as i32).min(size.0), ((y1 / 4.0).ceil() as i32).min(size.1)];
-                (q[2] > q[0] && q[3] > q[1]).then_some(q)
-            })
-            .collect();
+        // In quarter-size texels, rows from the bottom (how the picture is stored); two
+        // strips at most.
+        let mut texels = [[0i32; 4]; 2];
+        let mut n = 0;
+        for r in regions.iter().take(2) {
+            let (x0, x1) = ((r.x - pad).max(0.0), (r.x + r.w + pad).min(sw as f32));
+            let (y0, y1) = ((sh as f32 - (r.y + r.h) - pad).max(0.0), (sh as f32 - r.y + pad).min(sh as f32));
+            let q = [(x0 / 4.0).floor() as i32, (y0 / 4.0).floor() as i32, ((x1 / 4.0).ceil() as i32).min(size.0), ((y1 / 4.0).ceil() as i32).min(size.1)];
+            if q[2] > q[0] && q[3] > q[1] {
+                texels[n] = q;
+                n += 1;
+            }
+        }
+        let texels = &texels[..n];
         unsafe {
             gl.disable(glow::BLEND);
             gl.disable(glow::SCISSOR_TEST);
             // The strips of the screen, shrunk to a quarter.
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
             gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(f.grab.fbo));
-            for q in &texels {
-                gl.blit_framebuffer(q[0] * 4, q[1] * 4, q[2] * 4, q[3] * 4, q[0], q[1], q[2], q[3], glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            // Shrunk to half here (each new pixel averages four); the blur's taps average four more.
+            for q in texels {
+                gl.blit_framebuffer(q[0] * 4, q[1] * 4, q[2] * 4, q[3] * 4, q[0] * 2, q[1] * 2, q[2] * 2, q[3] * 2, glow::COLOR_BUFFER_BIT, glow::LINEAR);
             }
             // Blur across, then down, inside the same strips.
             gl.use_program(Some(self.blur));
             gl.bind_vertex_array(Some(self.blur_vao));
             gl.uniform_1_i32(self.u_src.as_ref(), 0);
+            gl.uniform_2_f32(self.u_target.as_ref(), size.0 as f32, size.1 as f32);
             gl.active_texture(glow::TEXTURE0);
             gl.enable(glow::SCISSOR_TEST);
             gl.viewport(0, 0, size.0, size.1);
@@ -323,7 +335,7 @@ impl UiPass {
                 gl.bind_framebuffer(glow::FRAMEBUFFER, Some(to.fbo));
                 gl.bind_texture(glow::TEXTURE_2D, Some(from.tex));
                 gl.uniform_2_f32(self.u_step.as_ref(), dx, dy);
-                for q in &texels {
+                for q in texels {
                     gl.scissor(q[0], q[1], q[2] - q[0], q[3] - q[1]);
                     gl.uniform_4_f32(self.u_region.as_ref(), q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32);
                     gl.draw_arrays(glow::TRIANGLES, 0, 3);

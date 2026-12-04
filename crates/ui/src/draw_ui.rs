@@ -32,13 +32,32 @@ fn glass_tint(pal: &Palette) -> Rgba {
     Rgba([r, g, b, a])
 }
 
-/// The strips of the screen the glass bars cover: the header (unless it is the search box),
-/// and the floating bottom bar on the phone or the inset sidebar on the desktop.
+/// The glass header: the title row and, in the library, the category row below it, with
+/// the page scrolling up under it. Not where something solid sits right under the title row
+/// (Browse's tab strip) or where the title row is a search box.
+fn glass_header(st: &AppState) -> bool {
+    glass_on(st) && !st.search_active && !matches!(st.screen, Screen::Main(MainTab::Browse))
+}
+
+/// Where the glass header ends: under the category row when there is one.
+fn glass_header_bottom(st: &AppState) -> f32 {
+    let hb = st.header_bottom();
+    if matches!(st.screen, Screen::Main(MainTab::Library)) && st.has_category_tabs() { hb + st.cat_strip_h() } else { hb }
+}
+
+/// Where a list or grid stops drawing its rows at the top: normally where its area starts
+/// (`normal`); under a glass header, the top of the screen, so rows pass under the glass.
+fn content_cull_top(st: &AppState, normal: f32) -> f32 {
+    if glass_header(st) { 0.0 } else { normal }
+}
+
+/// The strips of the screen the glass bars cover: the header (unless it is solid), and the
+/// floating bottom bar on the phone or the inset sidebar on the desktop.
 fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
     let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
     let mut n = 0;
-    if !st.search_active {
-        out[n] = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
+    if glass_header(st) {
+        out[n] = Rect::new(st.content_left(), 0.0, st.content_width(), glass_header_bottom(st));
         n += 1;
     }
     if st.floating_bar() {
@@ -114,6 +133,9 @@ pub fn draw_app(
                 r.capture_backdrop(gl, batch, screen, &regions[..n]);
             }
             draw_main_header(gl, r, batch, st, tab);
+            if tab == MainTab::Library && glass_header(st) && st.has_category_tabs() {
+                draw_category_strip(gl, r, batch, st);
+            }
             if tab == MainTab::Library {
                 if let Some(sync) = st.lib_sync.as_ref() {
                     // Library update progress along the bottom edge of the header.
@@ -761,8 +783,8 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let hb = st.header_bottom();
     let cx = st.content_left();
     let cw = st.content_width();
-    if glass_on(st) {
-        batch.frost(Rect::new(cx, 0.0, cw, hb), 0.0, glass_tint(pal));
+    if glass_header(st) {
+        batch.frost(Rect::new(cx, 0.0, cw, glass_header_bottom(st)), 0.0, glass_tint(pal));
     } else {
         batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
     }
@@ -1512,6 +1534,128 @@ fn wrap_lines(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, max_lines: u
     lines
 }
 
+/// The library's pinned category row, in the header's second strip.
+fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let cx = st.content_left();
+    let cw = st.content_width();
+    let cat_h = st.cat_strip_h();
+    let classic = st.settings.look == Look::Classic;
+    if classic {
+        batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
+        batch.rect(Rect::new(cx, hb + cat_h - d, cw, d), Rgba::hex(pal.div), 0.0);
+    } else if !glass_header(st) {
+        batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bg(st)), 0.0);
+    }
+    let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into()), (Some(0), "Default".into())];
+    for c in &st.categories {
+        tabs.push((Some(c.id), c.name.clone()));
+    }
+    let strip = st.category_strip();
+    let arrow_w = 36.0 * d;
+    let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, 12.0 * d) } else { (28.0 * d, 8.0 * d, 16.0 * d, 13.0 * d) };
+    let mut label = String::new();
+    let upper = |dst: &mut String, src: &str| {
+        dst.clear();
+        if classic {
+            dst.extend(src.chars().flat_map(char::to_uppercase));
+        } else {
+            dst.push_str(src);
+        }
+    };
+    // Each label's width is measured once, and again only when the names, the
+    // width, the density or the look change.
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for (_, n) in &tabs {
+            n.hash(&mut h);
+        }
+        (cw.to_bits(), d.to_bits(), classic).hash(&mut h);
+        h.finish()
+    };
+    if st.cat_label_widths.0 != key || st.cat_label_widths.1.len() != tabs.len() {
+        let mut widths = Vec::with_capacity(tabs.len());
+        for (_, name) in tabs.iter() {
+            upper(&mut label, name);
+            widths.push(r.measure(&label, em, cw, Weight::Bold));
+        }
+        st.cat_label_widths = (key, widths);
+    }
+    let widths = std::mem::take(&mut st.cat_label_widths.1);
+    // Classic tabs are as wide as their words; arrows only when they don't all fit.
+    let total: f32 = widths.iter().map(|w| w + pad).sum::<f32>() + gap * (tabs.len() - 1) as f32 + margin * 2.0;
+    let overflow = total > cw + 0.5;
+    let mut first = st.cat_first.min(tabs.len() - 1);
+    if overflow {
+        // Never scroll past the point where the last tab is fully shown.
+        let avail = cw - 2.0 * arrow_w;
+        let mut used = 0.0;
+        let mut max_first = tabs.len() - 1;
+        for ti in (0..tabs.len()).rev() {
+            used += widths[ti] + pad + if ti < tabs.len() - 1 { gap } else { 0.0 };
+            if used > avail + 0.5 && ti < tabs.len() - 1 {
+                break;
+            }
+            max_first = ti;
+        }
+        first = first.min(max_first);
+    } else {
+        first = 0;
+    }
+    st.cat_first = first;
+    let mut hits = std::mem::take(&mut st.cat_tab_hits);
+    hits.clear();
+    hits.resize(tabs.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
+    st.cat_strip_overflow = overflow;
+    {
+        // Classic: capitals, each tab as wide as its word, with a 2 dp accent
+        // line under the active one. Modern: pill chips, 8 dp apart.
+        let limit = if overflow { strip.right - arrow_w } else { strip.right - margin };
+        let mut x = if overflow { cx + arrow_w } else { cx + margin };
+        for (ti, (cid, name)) in tabs.iter().enumerate().skip(first) {
+            upper(&mut label, name);
+            let lw = widths[ti].min((limit - x).max(8.0));
+            let w = lw + pad;
+            if ti > first && x + w > limit + 0.5 {
+                break;
+            }
+            let act = st.active_category == *cid;
+            if classic {
+                if act {
+                    batch.rect(Rect::new(x, hb + cat_h - 2.0 * d, w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+                }
+                let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
+                r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, em, (limit - x - 14.0 * d).max(8.0), col, Weight::Bold);
+            } else {
+                let chip = Rect::new(x, hb + (cat_h - 32.0 * d) * 0.5, w, 32.0 * d);
+                let (fill, col) = if act { (pal.accent, pal.on_accent) } else { (pal.raised, pal.sub) };
+                batch.rect(chip, Rgba::hex(fill), if pal.round { chip.h * 0.5 } else { 0.0 });
+                r.text(gl, batch, &label, x + pad * 0.5, chip.y + chip.h * 0.5 + 4.5 * d, em, (limit - x - pad * 0.5).max(8.0), Rgba::hex(col), Weight::Bold);
+            }
+            hits[ti] = Rect::new(x, hb, w, cat_h);
+            x += w + gap;
+        }
+    }
+    if overflow {
+        // ‹ and › scroll the tabs; dimmed at either end.
+        let mid = hb + cat_h / 2.0;
+        let at_start = first == 0;
+        let at_end = hits.last().is_some_and(|h| h.w > 0.0);
+        let right_x = strip.right - arrow_w / 2.0;
+        for (ax, dir, dim) in [(cx + arrow_w / 2.0, -1.0f32, at_start), (right_x, 1.0, at_end)] {
+            let col = Rgba::hex(if dim { pal.div } else { pal.accent });
+            let (w, h) = (5.0 * d, 8.0 * d);
+            batch.stroke(ax - dir * w / 2.0, mid - h, ax + dir * w / 2.0, mid, 2.0 * d, col);
+            batch.stroke(ax + dir * w / 2.0, mid, ax - dir * w / 2.0, mid + h, 2.0 * d, col);
+        }
+    }
+    st.cat_label_widths.1 = widths;
+    st.cat_tab_hits = hits;
+}
+
 // --- Main 5 Mihon Tabs ---
 
 fn draw_main_content(
@@ -1597,121 +1741,10 @@ fn draw_main_content(
                 draw_library_filter_banner(gl, r, batch, st, cx, cw, banner_y, items.len(), st.library.len());
             }
 
-            // Draw pinned Category tabs strip on top of scrolled grid
-            if show_cats {
-                let cat_h = st.cat_strip_h();
-                let classic = st.settings.look == Look::Classic;
-                if classic {
-                    batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
-                    batch.rect(Rect::new(cx, hb + cat_h - d, cw, d), Rgba::hex(pal.div), 0.0);
-                } else {
-                    batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bg(st)), 0.0);
-                }
-                let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into()), (Some(0), "Default".into())];
-                for c in &st.categories {
-                    tabs.push((Some(c.id), c.name.clone()));
-                }
-                let strip = st.category_strip();
-                let arrow_w = 36.0 * d;
-                let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, 12.0 * d) } else { (28.0 * d, 8.0 * d, 16.0 * d, 13.0 * d) };
-                let mut label = String::new();
-                let upper = |dst: &mut String, src: &str| {
-                    dst.clear();
-                    if classic {
-                        dst.extend(src.chars().flat_map(char::to_uppercase));
-                    } else {
-                        dst.push_str(src);
-                    }
-                };
-                // Each label's width is measured once, and again only when the names, the
-                // width, the density or the look change.
-                let key = {
-                    use std::hash::{Hash, Hasher};
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    for (_, n) in &tabs {
-                        n.hash(&mut h);
-                    }
-                    (cw.to_bits(), d.to_bits(), classic).hash(&mut h);
-                    h.finish()
-                };
-                if st.cat_label_widths.0 != key || st.cat_label_widths.1.len() != tabs.len() {
-                    let mut widths = Vec::with_capacity(tabs.len());
-                    for (_, name) in tabs.iter() {
-                        upper(&mut label, name);
-                        widths.push(r.measure(&label, em, cw, Weight::Bold));
-                    }
-                    st.cat_label_widths = (key, widths);
-                }
-                let widths = std::mem::take(&mut st.cat_label_widths.1);
-                // Classic tabs are as wide as their words; arrows only when they don't all fit.
-                let total: f32 = widths.iter().map(|w| w + pad).sum::<f32>() + gap * (tabs.len() - 1) as f32 + margin * 2.0;
-                let overflow = total > cw + 0.5;
-                let mut first = st.cat_first.min(tabs.len() - 1);
-                if overflow {
-                    // Never scroll past the point where the last tab is fully shown.
-                    let avail = cw - 2.0 * arrow_w;
-                    let mut used = 0.0;
-                    let mut max_first = tabs.len() - 1;
-                    for ti in (0..tabs.len()).rev() {
-                        used += widths[ti] + pad + if ti < tabs.len() - 1 { gap } else { 0.0 };
-                        if used > avail + 0.5 && ti < tabs.len() - 1 {
-                            break;
-                        }
-                        max_first = ti;
-                    }
-                    first = first.min(max_first);
-                } else {
-                    first = 0;
-                }
-                st.cat_first = first;
-                let mut hits = std::mem::take(&mut st.cat_tab_hits);
-                hits.clear();
-                hits.resize(tabs.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
-                st.cat_strip_overflow = overflow;
-                {
-                    // Classic: capitals, each tab as wide as its word, with a 2 dp accent
-                    // line under the active one. Modern: pill chips, 8 dp apart.
-                    let limit = if overflow { strip.right - arrow_w } else { strip.right - margin };
-                    let mut x = if overflow { cx + arrow_w } else { cx + margin };
-                    for (ti, (cid, name)) in tabs.iter().enumerate().skip(first) {
-                        upper(&mut label, name);
-                        let lw = widths[ti].min((limit - x).max(8.0));
-                        let w = lw + pad;
-                        if ti > first && x + w > limit + 0.5 {
-                            break;
-                        }
-                        let act = st.active_category == *cid;
-                        if classic {
-                            if act {
-                                batch.rect(Rect::new(x, hb + cat_h - 2.0 * d, w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-                            }
-                            let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-                            r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, em, (limit - x - 14.0 * d).max(8.0), col, Weight::Bold);
-                        } else {
-                            let chip = Rect::new(x, hb + (cat_h - 32.0 * d) * 0.5, w, 32.0 * d);
-                            let (fill, col) = if act { (pal.accent, pal.on_accent) } else { (pal.raised, pal.sub) };
-                            batch.rect(chip, Rgba::hex(fill), if pal.round { chip.h * 0.5 } else { 0.0 });
-                            r.text(gl, batch, &label, x + pad * 0.5, chip.y + chip.h * 0.5 + 4.5 * d, em, (limit - x - pad * 0.5).max(8.0), Rgba::hex(col), Weight::Bold);
-                        }
-                        hits[ti] = Rect::new(x, hb, w, cat_h);
-                        x += w + gap;
-                    }
-                }
-                if overflow {
-                    // ‹ and › scroll the tabs; dimmed at either end.
-                    let mid = hb + cat_h / 2.0;
-                    let at_start = first == 0;
-                    let at_end = hits.last().is_some_and(|h| h.w > 0.0);
-                    let right_x = strip.right - arrow_w / 2.0;
-                    for (ax, dir, dim) in [(cx + arrow_w / 2.0, -1.0f32, at_start), (right_x, 1.0, at_end)] {
-                        let col = Rgba::hex(if dim { pal.div } else { pal.accent });
-                        let (w, h) = (5.0 * d, 8.0 * d);
-                        batch.stroke(ax - dir * w / 2.0, mid - h, ax + dir * w / 2.0, mid, 2.0 * d, col);
-                        batch.stroke(ax + dir * w / 2.0, mid, ax - dir * w / 2.0, mid + h, 2.0 * d, col);
-                    }
-                }
-                st.cat_label_widths.1 = widths;
-                st.cat_tab_hits = hits;
+            // Draw pinned Category tabs strip on top of scrolled grid. Under the glass header
+            // it is drawn after the glass instead (see draw_app).
+            if show_cats && !glass_header(st) {
+                draw_category_strip(gl, r, batch, st);
             }
         }
         MainTab::Updates => {
@@ -1748,7 +1781,7 @@ fn draw_main_content(
                 let y = list_top + ry - st.scroll_y;
                 let after_item = prev_item;
                 prev_item = matches!(row, UpdatesRow::Item(_));
-                if y + rh < list_top || y > st.content_bottom() {
+                if y + rh < content_cull_top(st, list_top) || y > st.content_bottom() {
                     continue;
                 }
                 match row {
@@ -1839,7 +1872,7 @@ fn draw_main_content(
             for (y, row_h, row) in layout {
                 let after_item = prev_item;
                 prev_item = matches!(row, HistoryRow::Item(_));
-                if y + row_h < hb || y > st.content_bottom() {
+                if y + row_h < content_cull_top(st, hb) || y > st.content_bottom() {
                     continue;
                 }
                 let i = match row {
@@ -2365,7 +2398,7 @@ fn draw_manga_grid(
 
     for (i, item) in items.iter().enumerate() {
         let rect = st.grid_card_rect(i, grid_top, comfortable);
-        if rect.y + cell_h < grid_top || rect.y > clip_bot {
+        if rect.y + cell_h < content_cull_top(st, grid_top) || rect.y > clip_bot {
             continue;
         }
         let cov_r = pal.r_cover * d;
@@ -2480,7 +2513,7 @@ fn draw_manga_list(
     }
     for (i, item) in items.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
-        if y + row_h < top || y > st.content_bottom() {
+        if y + row_h < content_cull_top(st, top) || y > st.content_bottom() {
             continue;
         }
         if modern {
@@ -5341,6 +5374,56 @@ mod glass_tests {
         st.search_active = true;
         let (regions, n) = glass_regions(&st);
         assert_eq!((n, regions[0]), (1, st.nav_bar_rect()));
+    }
+
+    fn library_with_chips(look: Look, glass: bool) -> AppState {
+        let mut st = main_screen(look, glass);
+        st.settings.show_category_tabs = true;
+        st.categories.push(manga_core::model::Category { id: 7, name: "Faves".into(), ..Default::default() });
+        assert!(st.has_category_tabs());
+        st
+    }
+
+    #[test]
+    fn the_glass_header_covers_the_category_row_too() {
+        let st = library_with_chips(Look::Modern, true);
+        let bottom = st.header_bottom() + st.cat_strip_h();
+        assert_eq!(glass_header_bottom(&st), bottom);
+        let (regions, _) = glass_regions(&st);
+        assert_eq!(regions[0], Rect::new(0.0, 0.0, st.width, bottom), "the strip that is blurred is the same one");
+        // No chips: just the title row, as before.
+        let plain = main_screen(Look::Modern, true);
+        assert_eq!(glass_header_bottom(&plain), plain.header_bottom());
+    }
+
+    #[test]
+    fn with_glass_the_grid_reaches_under_the_header() {
+        let st = library_with_chips(Look::Modern, true);
+        let grid_top = 400.0;
+        assert_eq!(content_cull_top(&st, grid_top), 0.0, "rows are drawn from the top of the screen");
+    }
+
+    #[test]
+    fn without_glass_the_grid_is_clipped_where_it_was() {
+        for (look, glass) in [(Look::Modern, false), (Look::Classic, true), (Look::Classic, false)] {
+            let st = library_with_chips(look, glass);
+            assert_eq!(content_cull_top(&st, 400.0), 400.0, "{look:?} glass {glass}");
+            assert!(!glass_header(&st) || (look == Look::Modern && glass));
+        }
+    }
+
+    #[test]
+    fn the_header_is_solid_where_nothing_can_pass_under_it() {
+        let mut st = main_screen(Look::Modern, true);
+        assert!(glass_header(&st));
+        st.screen = Screen::Main(MainTab::Browse);
+        assert!(!glass_header(&st), "Browse has its own tab strip under the title row");
+        let (regions, n) = glass_regions(&st);
+        assert_eq!((n, regions[0]), (1, st.nav_bar_rect()), "the bottom bar is still glass");
+        st.screen = Screen::Main(MainTab::Library);
+        st.search_active = true;
+        assert!(!glass_header(&st));
+        assert_eq!(content_cull_top(&st, 400.0), 400.0, "a solid header keeps the clip");
     }
 
     #[test]

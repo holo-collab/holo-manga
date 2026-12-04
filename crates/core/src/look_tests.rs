@@ -487,3 +487,21 @@ fn a_new_window_is_told_the_bar_colour_again() {
     st.note_bars();
     assert_eq!(bars(&st), 2, "a new window gets the same colour again");
 }
+
+#[test]
+fn taps_above_the_grid_never_open_a_cover() {
+    // With glass, covers are drawn up under the header and chips; a tap there is the header's.
+    let mut st = phone(Look::Modern);
+    st.screen = Screen::Main(MainTab::Library);
+    st.scroll_y = 400.0;
+    let grid_top = st.library_grid_top();
+    let idx = (0..60)
+        .find(|&i| {
+            let r = st.grid_card_rect(i, grid_top, false);
+            r.y < grid_top - 8.0 && r.y + r.h > grid_top + 8.0
+        })
+        .expect("a card straddles the top of the grid");
+    let r = st.grid_card_rect(idx, grid_top, false);
+    assert_eq!(st.hit_manga_grid(r.x + 5.0, grid_top - 4.0, grid_top, 60, false), None);
+    assert_eq!(st.hit_manga_grid(r.x + 5.0, grid_top + 4.0, grid_top, 60, false), Some(idx));
+}
