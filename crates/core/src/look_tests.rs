@@ -65,3 +65,23 @@ fn follow_system_uses_the_systems_choice() {
     st.settings.theme_mode = ThemeMode::Light;
     assert!(st.dark());
 }
+
+#[test]
+fn a_tap_lands_on_the_drawn_category_tab() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.show_category_tabs = true;
+    st.categories = vec![Category { id: 11, name: "Reading".into(), sort_order: 1 }, Category { id: 12, name: "Later".into(), sort_order: 2 }];
+    let y = st.header_bottom() + 10.0;
+    st.cat_tab_hits = vec![Rect::new(20.0, y - 20.0, 100.0, 60.0), Rect::new(120.0, y - 20.0, 300.0, 60.0), Rect::new(420.0, y - 20.0, 150.0, 60.0)];
+    st.active_category = None;
+    st.on_touch(0, 500.0, y, 0, &db);
+    st.on_touch(2, 500.0, y, 30, &db);
+    assert_eq!(st.active_category, Some(11));
+    // A tap past the last drawn tab changes nothing.
+    st.on_touch(0, 900.0, y, 100, &db);
+    st.on_touch(2, 900.0, y, 130, &db);
+    assert_eq!(st.active_category, Some(11));
+}

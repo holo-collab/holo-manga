@@ -1061,6 +1061,10 @@ pub struct AppState {
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
     pub cat_first: usize,
+    /// Where the category tabs were drawn last frame (All, Default, then each category;
+    /// a tab scrolled out of view is an empty rect). Empty until drawn: then the
+    /// equal-width [AppState::category_strip] is used.
+    pub cat_tab_hits: Vec<Rect>,
     pub last_secure_screen: bool,
 
     // Toast
@@ -1253,6 +1257,7 @@ impl AppState {
             pressed: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
+            cat_tab_hits: Vec::new(),
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -5101,10 +5106,18 @@ impl AppState {
                             self.cat_first = strip.first + 1;
                             return;
                         }
-                        let idx = strip.first + ((x - strip.left).max(0.0) / strip.tab_w).floor() as usize;
-                        if idx >= strip.first + strip.shown {
-                            return;
-                        }
+                        let idx = if self.cat_tab_hits.is_empty() {
+                            let idx = strip.first + ((x - strip.left).max(0.0) / strip.tab_w).floor() as usize;
+                            if idx >= strip.first + strip.shown {
+                                return;
+                            }
+                            idx
+                        } else {
+                            match self.cat_tab_hits.iter().position(|r| r.contains(x, y)) {
+                                Some(i) => i,
+                                None => return,
+                            }
+                        };
                         if idx == 0 {
                             self.active_category = None;
                         } else if idx == 1 {
