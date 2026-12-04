@@ -961,6 +961,7 @@ impl App {
                 AppCmd::PickBackupToCreate { is_private } => pickers::save_backup(self.send.clone(), is_private, pickers::backup_name(is_private, local_time())),
                 AppCmd::PickBackupToRestore { preset_private } => pickers::open_backup(self.send.clone(), preset_private),
                 AppCmd::PickLocalFolder => pickers::choose_folder(self.send.clone()),
+                AppCmd::PickAutoBackupFolder => pickers::choose_backup_folder(self.send.clone()),
                 #[cfg(video)]
                 AppCmd::StopPlayer => {
                     self.stop_video();
@@ -1158,6 +1159,7 @@ impl App {
             }
             Msg::BackupPicked { path, create, private } => st.on_backup_picked(&mut self.db, Path::new(&path), create, private),
             Msg::FolderPicked(path) => st.set_local_dir(path, db),
+            Msg::BackupFolderPicked(path) => st.on_auto_backup_folder(path, db),
             Msg::Settings { source, json, err } => match self.settings.as_mut() {
                 Some(p) if p.source == source => p.refresh(&json, err),
                 _ => {
@@ -1693,6 +1695,10 @@ impl ApplicationHandler<Msg> for App {
         // The automatic library check, when its interval has passed.
         let checking = self.state.lib_sync.is_some();
         self.state.tick_auto_update((now / 1000) as i64, &self.db);
+        // And the automatic backup.
+        let toasts = self.state.active_toast().is_some();
+        self.state.tick_auto_backup((now / 1000) as i64, local_time(), &self.db);
+        self.dirty |= toasts != self.state.active_toast().is_some();
         self.dirty |= checking != self.state.lib_sync.is_some();
         let player_ticking = self.state.player_wants_tick();
         if player_ticking {
@@ -1731,8 +1737,8 @@ impl ApplicationHandler<Msg> for App {
         let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
         el.set_control_flow(if waiting_on_time {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
-        } else if self.state.settings.auto_update_hours > 0 {
-            // Idle, but the automatic check needs the clock looked at now and then.
+        } else if self.state.settings.auto_update_hours > 0 || self.state.settings.auto_backup_hours > 0 {
+            // Idle, but the automatic check and backup need the clock looked at now and then.
             ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(60))
         } else {
             ControlFlow::Wait

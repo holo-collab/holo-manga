@@ -159,6 +159,7 @@ enum Msg {
     },
     LockPrivateLibrary,
     LocalDirPicked(String),
+    AutoBackupFolderPicked(String),
     ChapterDownloadProgress {
         chapter_id: i64,
         done: i32,
@@ -469,6 +470,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         translate::start(&data_dir, &state);
                         // Android forgets nothing between starts, but a reinstall drops the job.
                         state.announce_auto_update();
+                        state.announce_auto_backup();
                     }
                     dirty = true;
                 }
@@ -817,6 +819,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::LocalDirPicked(path) => {
                     if let Some(d) = db.as_ref() {
                         state.set_local_dir(path, d);
+                        dirty = true;
+                    }
+                }
+                Msg::AutoBackupFolderPicked(folder) => {
+                    if let Some(d) = db.as_ref() {
+                        state.on_auto_backup_folder(folder, d);
                         dirty = true;
                     }
                 }
@@ -1671,6 +1679,18 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Int(hours as i32), JValue::Bool(wifi_only), JValue::Bool(charging)],
                 )?;
             }
+            AppCmd::ScheduleAutoBackup { hours, folder, keep } => {
+                let jf = env.new_string(folder)?;
+                env.call_method(
+                    obj,
+                    jni_str!("onScheduleAutoBackup"),
+                    jni_sig!("(ILjava/lang/String;I)V"),
+                    &[JValue::Int(hours as i32), JValue::Object(&jf), JValue::Int(keep as i32)],
+                )?;
+            }
+            AppCmd::PickAutoBackupFolder => {
+                env.call_method(obj, jni_str!("onPickAutoBackupFolder"), jni_sig!("()V"), &[])?;
+            }
             AppCmd::AutoUpdateFinished => {
                 env.call_method(obj, jni_str!("onAutoUpdateFinished"), jni_sig!("()V"), &[])?;
             }
@@ -2127,6 +2147,40 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeLocalDirPicke
         send(Msg::LocalDirPicked(jstr(env, &path)));
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAutoBackupFolderPicked(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    folder: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::AutoBackupFolderPicked(jstr(env, &folder)));
+        Ok(())
+    });
+}
+
+/// Android's backup job: writes a backup of the library (not the private one) from
+/// the database file to `out`, without the engine, so it works with the app closed.
+/// Returns how many titles went in, or -1 if it failed.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_AutoBackup_nativeWriteBackup(
+    mut env: EnvUnowned<'_>,
+    _this: JObject<'_>,
+    db_path: JString<'_>,
+    out: JString<'_>,
+) -> jint {
+    let mut written = -1;
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        let (db_path, out) = (jstr(env, &db_path), jstr(env, &out));
+        match MangaDb::open(Path::new(&db_path)).map_err(|e| e.to_string()).and_then(|db| manga_core::backup::create_tachibk_file_filtered(&db, Path::new(&out), false)) {
+            Ok(stats) => written = (stats.manga_count + stats.anime_count) as jint,
+            Err(e) => log::warn!("automatic backup failed: {e}"),
+        }
+        Ok(())
+    });
+    written
 }
 
 #[unsafe(no_mangle)]

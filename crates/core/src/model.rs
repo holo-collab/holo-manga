@@ -432,6 +432,14 @@ pub struct AppSettings {
     pub auto_update_charging: bool,
     /// When the last automatic check started, in seconds since 1970.
     pub last_auto_update: i64,
+    /// Save a backup on its own every this many hours; 0 = never.
+    pub auto_backup_hours: u32,
+    /// How many automatic backups stay in the folder; older ones are deleted.
+    pub auto_backup_keep: u32,
+    /// Where automatic backups go: a folder path, or on a phone the folder Android granted.
+    pub auto_backup_folder: String,
+    /// When the last automatic backup was made, in seconds since 1970.
+    pub last_auto_backup: i64,
     pub npu_upscale: bool,
     pub npu_model_realesrgan: bool,
     /// Desktop: pages are sharpened by NVIDIA's RTX Video Super Resolution instead.
@@ -533,6 +541,10 @@ impl Default for AppSettings {
             auto_update_wifi_only: true,
             auto_update_charging: false,
             last_auto_update: 0,
+            auto_backup_hours: 0,
+            auto_backup_keep: 5,
+            auto_backup_folder: String::new(),
+            last_auto_backup: 0,
             media_kind: MediaKind::Manga,
             player_quality: String::new(),
             player_skip_s: 10,

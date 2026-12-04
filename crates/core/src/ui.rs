@@ -429,6 +429,15 @@ pub enum AppCmd {
     PickBackupToRestore {
         preset_private: bool,
     },
+    /// Phone: keep Android's backup schedule in step (at start and after each change).
+    /// Carries everything the job needs, as it runs without the engine.
+    ScheduleAutoBackup {
+        hours: u32,
+        folder: String,
+        keep: u32,
+    },
+    /// Ask where automatic backups go.
+    PickAutoBackupFolder,
     PickBackupToCreate {
         is_private: bool,
     },
@@ -5440,15 +5449,18 @@ impl AppState {
                         0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
                         1 => self.ask_to_create_private_backup(db),
                         2 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false }),
-                        3 => self.cmds.push(AppCmd::PickLocalFolder),
-                        4 => {
+                        3 => self.cycle_auto_backup(db),
+                        4 => self.cmds.push(AppCmd::PickAutoBackupFolder),
+                        5 => self.cycle_auto_backup_keep(db),
+                        6 => self.cmds.push(AppCmd::PickLocalFolder),
+                        7 => {
                             self.requested_covers.clear();
                             self.cmds.push(AppCmd::ClearCoverCache);
                             self.toast("Cover cache cleared");
                         }
-                        5 => self.clear_history_asked(db, true),
-                        6 => self.clear_downloads_asked(db),
-                        7 => {
+                        8 => self.clear_history_asked(db, true),
+                        9 => self.clear_downloads_asked(db),
+                        10 => {
                             if self.private_count == 0 {
                                 self.clear_private_armed = false;
                                 self.toast("Private Library is already empty");
@@ -6768,6 +6780,9 @@ mod player_tests;
 mod ui_player;
 #[path = "ui_auto_update.rs"]
 mod ui_auto_update;
+#[path = "ui_auto_backup.rs"]
+mod ui_auto_backup;
+pub use ui_auto_backup::{auto_backup_label, auto_backup_name, backup_folder_label, old_auto_backups, AUTO_BACKUP_HOURS, AUTO_BACKUP_KEEP};
 pub use ui_auto_update::{auto_update_label, AUTO_UPDATE_HOURS};
 #[path = "ui_player_panel.rs"]
 mod ui_player_panel;
@@ -6900,3 +6915,6 @@ mod ui_scale_tests;
 #[cfg(test)]
 #[path = "auto_update_tests.rs"]
 mod auto_update_tests;
+#[cfg(test)]
+#[path = "auto_backup_tests.rs"]
+mod auto_backup_tests;

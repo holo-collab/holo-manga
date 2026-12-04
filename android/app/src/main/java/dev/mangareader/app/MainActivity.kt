@@ -80,6 +80,7 @@ class MainActivity : Activity() {
         private const val REQ_PICK_FOLDER = 301
         private const val REQ_RESTORE_BACKUP = 302
         private const val REQ_CREATE_BACKUP = 303
+        private const val REQ_AUTO_BACKUP_FOLDER = 304
         private const val VAULT_BIO_ALIAS = "holo_manga_private_bio_key_v1"
         private const val VAULT_BIO_FILE = "private_bio.bin"
     }
@@ -508,6 +509,13 @@ class MainActivity : Activity() {
                     nativeLocalDirPicked(path)
                 }
             }
+            REQ_AUTO_BACKUP_FOLDER -> {
+                // Kept across restarts, so the scheduled job can still write there.
+                val kept = runCatching {
+                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                }.isSuccess
+                if (kept) nativeAutoBackupFolderPicked(uri.toString()) else nativeToast("Android didn't allow saving to that folder")
+            }
             REQ_RESTORE_BACKUP -> {
                 val toPrivate = presetRestorePrivate
                 ioPool.execute {
@@ -645,6 +653,26 @@ class MainActivity : Activity() {
 
     fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
         main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles, anime) }
+    }
+
+    fun onScheduleAutoBackup(hours: Int, folder: String, keep: Int) {
+        AutoBackup.schedule(applicationContext, hours, folder, keep)
+    }
+
+    fun onPickAutoBackupFolder() {
+        main.post {
+            try {
+                pickingDocument = true
+                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                }
+                @Suppress("DEPRECATION")
+                startActivityForResult(intent, REQ_AUTO_BACKUP_FOLDER)
+            } catch (_: Throwable) {
+                pickingDocument = false
+                nativeToast("Cannot open folder picker")
+            }
+        }
     }
 
     fun onScheduleAutoUpdate(hours: Int, wifiOnly: Boolean, charging: Boolean) {
@@ -1858,6 +1886,7 @@ class MainActivity : Activity() {
     private external fun nativeRestoreBackup(path: String, toPrivate: Boolean)
     private external fun nativeCreateBackup(path: String, isPrivate: Boolean)
     private external fun nativeLocalDirPicked(path: String)
+    private external fun nativeAutoBackupFolderPicked(folder: String)
     private external fun nativeChapterDownloadProgress(chapterId: Long, done: Int, total: Int)
     private external fun nativeChapterDownloadDone(chapterId: Long, localDir: String, error: String)
     private external fun nativeToast(msg: String)

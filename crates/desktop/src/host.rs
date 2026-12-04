@@ -53,6 +53,8 @@ pub enum Msg {
     /// A backup file the person chose: to write (`create`) or to restore.
     BackupPicked { path: String, create: bool, private: bool },
     FolderPicked(String),
+    /// Where automatic backups go.
+    BackupFolderPicked(String),
     /// The chapter's folder, or an empty one and why it failed.
     DownloadDone { chapter_id: i64, dir: String, err: Option<String> },
     Page { key: String, index: i32, w: u32, h: u32, rgba: Vec<u8> },

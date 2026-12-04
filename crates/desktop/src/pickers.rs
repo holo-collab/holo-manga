@@ -43,6 +43,19 @@ pub fn choose_folder(send: Sender) {
     });
 }
 
+/// HOLO_PICK_BACKUP_FOLDER answers without a dialog, for test scripts.
+pub fn choose_backup_folder(send: Sender) {
+    if let Some(path) = std::env::var_os("HOLO_PICK_BACKUP_FOLDER") {
+        send(Msg::BackupFolderPicked(PathBuf::from(path).display().to_string()));
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Some(path) = rfd::FileDialog::new().set_title("Folder for automatic backups").pick_folder() {
+            send(Msg::BackupFolderPicked(path.display().to_string()));
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

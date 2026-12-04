@@ -3691,6 +3691,17 @@ fn draw_settings_sub(
                 RowKind::Action("Restore"),
             ),
             (
+                "Automatic backups",
+                if st.desktop { "Saves a backup on its own while the app is open" } else { "Saves a backup on its own, even with the app closed" }.into(),
+                RowKind::Value(manga_core::ui::auto_backup_label(st.settings.auto_backup_hours).into()),
+            ),
+            ("Backup folder", manga_core::ui::backup_folder_label(&st.settings.auto_backup_folder), RowKind::Action("Choose")),
+            (
+                "Backups to keep",
+                "Older automatic backups are deleted. Backups you save yourself stay".into(),
+                RowKind::Value(st.settings.auto_backup_keep.to_string()),
+            ),
+            (
                 "Local manga folder",
                 if st.settings.local_dir.is_empty() { says(st, "Tap to choose the folder with your own manga files") } else { st.settings.local_dir.clone() },
                 RowKind::Action("Choose"),
