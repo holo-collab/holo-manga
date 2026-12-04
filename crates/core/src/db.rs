@@ -651,6 +651,17 @@ impl MangaDb {
     /// which would otherwise list each episode twice. A dropped entry that is downloaded
     /// stays, and an empty list (a failed fetch) changes nothing. Returns how many entries
     /// are new to the person, not counting ones that only replaced an old address.
+    /// When each title's chapter list was last fetched (ms; 0 if never), by title id.
+    pub fn last_checked(&self) -> HashMap<i64, i64> {
+        let mut map = HashMap::new();
+        if let Ok(mut stmt) = self.conn.prepare("SELECT id, last_updated FROM manga WHERE in_library = 1") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))) {
+                map.extend(rows.flatten());
+            }
+        }
+        map
+    }
+
     pub fn refresh_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
         if chapters.is_empty() {
             return Ok(0);

@@ -3,6 +3,7 @@
 //! app keeps its own clock while it is open.
 use super::{AppCmd, AppState};
 use crate::db::MangaDb;
+use crate::model::MangaItem;
 
 /// The intervals offered, in hours; 0 is off.
 pub const AUTO_UPDATE_HOURS: [u32; 6] = [0, 12, 24, 48, 72, 168];
@@ -36,7 +37,7 @@ impl AppState {
         }
         self.settings.last_auto_update = now_s;
         let _ = db.save_settings(&self.settings);
-        let manga = db.list_library(None, "", 0).unwrap_or_default();
+        let manga = oldest_checked_first(db.list_library(None, "", 0).unwrap_or_default(), db);
         let n = self.queue_sync_of(manga, false);
         if n > 0 {
             self.auto_update = Some(true);
@@ -47,7 +48,7 @@ impl AppState {
     }
 
     fn start_auto_anime(&mut self, db: &MangaDb) -> usize {
-        let anime = db.list_library(None, "", 1).unwrap_or_default();
+        let anime = oldest_checked_first(db.list_library(None, "", 1).unwrap_or_default(), db);
         let n = self.queue_sync_of(anime, true);
         if n == 0 {
             self.auto_update = None;
@@ -110,4 +111,13 @@ impl AppCmd {
                 | AppCmd::ScheduleAutoUpdate { .. }
         )
     }
+}
+
+/// Android stops background work after about ten minutes, so a big library may not
+/// finish in one run. Checking the titles checked longest ago first means each run,
+/// even a cut-short one, reaches the ones the last run missed.
+fn oldest_checked_first(mut items: Vec<MangaItem>, db: &MangaDb) -> Vec<MangaItem> {
+    let when = db.last_checked();
+    items.sort_by_key(|m| when.get(&m.id).copied().unwrap_or(0));
+    items
 }

@@ -217,3 +217,21 @@ fn without_a_window_only_the_update_work_goes_out() {
     let drop = [AppCmd::ReloadExtensions, AppCmd::FetchRepoIndex { repo_url: "x".into() }, AppCmd::ClearCoverCache];
     assert!(drop.iter().all(|c| !c.needed_in_background()), "nothing on screen to answer them");
 }
+
+#[test]
+fn the_titles_checked_longest_ago_go_first() {
+    // Android stops background work after about ten minutes. Starting with the oldest
+    // checks means a run that is cut short still moves the whole library along.
+    let (db, mut st) = state();
+    for url in ["/a", "/b", "/c"] {
+        db.upsert_manga(&MangaItem { source_id: 5, url: url.into(), title: url.into(), in_library: true, ..Default::default() }).unwrap();
+    }
+    let id = |u: &str| db.get_manga_by_source_url(5, u).unwrap().unwrap().id;
+    let one = |u: &str| vec![ChapterItem { url: format!("{u}/1"), name: "Ch 1".into(), ..Default::default() }];
+    db.refresh_chapters(id("/a"), &one("/a"), 3_000).unwrap();
+    db.refresh_chapters(id("/m"), &one("/m"), 2_000).unwrap();
+    db.refresh_chapters(id("/c"), &one("/c"), 1_000).unwrap();
+    st.cmds.clear();
+    st.start_auto_update(DAY, &db);
+    assert_eq!(queued(&st), vec!["/b", "/c", "/m", "/a"], "never checked, then oldest first");
+}
