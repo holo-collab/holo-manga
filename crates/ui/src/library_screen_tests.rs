@@ -201,3 +201,41 @@ fn the_phone_library_in_each_of_the_boards_states() {
     c.lib_sync = Some(LibrarySync { total: 386, done: 120, ..Default::default() });
     save("classic-refresh", &shot(&gl, &mut r, &mut pages, &mut c));
 }
+
+/// The chips must be on screen where the page's layout has them, which is also where a tap on
+/// one lands. A chip's fill differs from the page colour, so a pixel just inside the top of the
+/// pill (clear of its words) must not be the page colour, and a pixel in the gap beside the
+/// first chip must be.
+fn chips_show_where_the_page_has_them(px: &[u8], st: &AppState, what: &str) {
+    let want = st.library_flow_layout().unwrap().chips.unwrap();
+    let hit = st.cat_tab_hits.iter().find(|h| h.w > 0.0).copied().unwrap();
+    let at = |x: f32, y: f32| {
+        let i = (y as usize * W as usize + x as usize) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    let gap = at(hit.x - 4.0 * D, want.y + want.h * 0.5);
+    let pill = at(hit.x + hit.w * 0.5, want.y + 3.0 * D);
+    assert_ne!(pill, gap, "{what}: no chip is drawn at y {} where the page has them", want.y);
+    // And none in the status bar, where the bug drew them.
+    let top = at(hit.x + hit.w * 0.5, 3.0 * D);
+    assert_eq!(top, at(hit.x - 4.0 * D, 3.0 * D), "{what}: a chip is drawn at the top of the screen");
+}
+
+#[test]
+fn the_chips_are_drawn_where_the_page_has_them_and_where_a_tap_lands() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let (_db, mut st) = state(21, dark, Look::Modern);
+        paint_covers(&gl, &mut r, &st);
+        st.max_scroll = 9000.0;
+        // The steps a person takes: open it, scroll a little, come back, scroll right back.
+        for scroll in [0.0, 8.0 * D, 0.0, 14.0 * D, 0.0] {
+            st.scroll_y = scroll;
+            let px = shot(&gl, &mut r, &mut pages, &mut st);
+            chips_show_where_the_page_has_them(&px, &st, &format!("scroll {scroll}, dark {dark}"));
+        }
+    }
+}

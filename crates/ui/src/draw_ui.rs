@@ -1930,7 +1930,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let strip = st.category_strip();
     // The chips sit in the middle of the row under the header (the row is the Continue card's
     // height when the card is on it).
-    let chip_y = if flow { 0.0 } else { hb + st.strip_top_pad() + (st.strip_row_h() - gp::SEG_H_DP * d) * 0.5 };
+    let chip_y = if flow { hb + (cat_h - gp::SEG_H_DP * d) * 0.5 } else { hb + st.strip_top_pad() + (st.strip_row_h() - gp::SEG_H_DP * d) * 0.5 };
     let chip_y = if classic { hb + (cat_h - gp::SEG_H_DP * d) * 0.5 } else { chip_y };
     let arrow_w = 36.0 * d;
     let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, pal.px(Role::TabLabel, d)) } else { (28.0 * d, 8.0 * d, 16.0 * d, pal.px(Role::Chip, d)) };
