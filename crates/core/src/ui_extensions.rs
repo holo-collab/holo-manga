@@ -160,6 +160,17 @@ impl AppState {
         }
     }
 
+    /// Saves which sides each loaded list serves, so a backup can put manga lists where Mihon
+    /// keeps them and anime lists where Aniyomi does. Lists not loaded yet are left alone.
+    pub fn remember_repo_sides(&self, db: &MangaDb) {
+        for repo in &self.repos {
+            let label = self.repo_kind_label(repo);
+            if !label.is_empty() {
+                let _ = db.set_repo_sides(&repo.url, label != "Anime", label != "Manga");
+            }
+        }
+    }
+
     pub(crate) fn open_extension_repos(&mut self) {
         self.push_screen(Screen::Extensions);
         for repo in self.repos.clone() {

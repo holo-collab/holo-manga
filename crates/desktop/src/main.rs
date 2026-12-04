@@ -1113,6 +1113,7 @@ impl App {
             }
             Msg::Repo(Ok(list)) => {
                 st.merge_repo_extensions(list);
+                st.remember_repo_sides(db);
                 st.save_settings_if_changed(db);
             }
             Msg::Repo(Err(e)) => st.toast(format!("Repo error: {e}")),

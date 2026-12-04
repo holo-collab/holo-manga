@@ -74,13 +74,21 @@ struct PbCategory {
     anime: bool,
 }
 
-/// Aniyomi's backup comes in two layouts: anime in field 501, anime categories in 502 and
-/// anime sources in 503 (what released Aniyomi 0.18 writes and reads), or 3 / 4 / 103 (its
-/// newer code). Released Aniyomi takes the 501 layout when field 103 lists anime sources.
+/// Aniyomi's backup comes in two layouts. The new one (what released Aniyomi writes) has its
+/// "old layout" mark (500) set to false, anime in 501, anime categories in 502, anime sources
+/// in 503, manga lists in 106 and anime lists in 505. The old one has anime in 3, anime
+/// categories in 4, anime sources in 103, installed extensions in 106, anime lists in 107 and
+/// manga lists in 108. Aniyomi takes the old one when the mark is missing or true and a 103
+/// list is there, so Holo writes the mark and no 103 list.
 /// Episodes keep the spot and length in milliseconds, in fields named "seconds".
 const ANIYOMI_ANIME: [u32; 2] = [501, 3];
 const ANIYOMI_ANIME_CATEGORIES: [u32; 2] = [502, 4];
 const ANIYOMI_ANIME_SOURCES: [u32; 2] = [503, 103];
+const ANIYOMI_OLD_LAYOUT: u32 = 500;
+/// Where Aniyomi keeps anime lists: new layout, old layout.
+const ANIYOMI_ANIME_LISTS: [u32; 2] = [505, 107];
+/// Where the old Aniyomi layout keeps manga lists (the new one uses Mihon's 106).
+const ANIYOMI_OLD_MANGA_LISTS: u32 = 108;
 
 struct PbSource {
     source_id: i64,
@@ -92,6 +100,8 @@ struct PbRepo {
     name: String,
     /// From field 106: what Mihon keeps about the list.
     meta: Option<crate::model::RepoMeta>,
+    /// Which sides the list serves, as `MangaDb::set_repo_sides` stores them; 0 not known.
+    sides: i64,
 }
 
 // --- Protobuf wire reader ---
@@ -293,6 +303,22 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
     let mut repos = Vec::new();
     let mut marked_private = false;
 
+    // Released Aniyomi's own test for its old layout; Holo's own files carry HOLO_REPOS and
+    // are never the old layout.
+    let (mut old_mark, mut has_103, mut holo_file) = (true, false, false);
+    for_each_field(&pb, |fn_num, wt, v, _| match (fn_num, wt) {
+        (ANIYOMI_OLD_LAYOUT, 0) => old_mark = v != 0,
+        (103, 2) => has_103 = true,
+        (HOLO_REPOS, 2) => holo_file = true,
+        _ => {}
+    });
+    let old_aniyomi = old_mark && has_103 && !holo_file;
+    let (manga_lists, anime_lists) = if old_aniyomi {
+        (ANIYOMI_OLD_MANGA_LISTS, ANIYOMI_ANIME_LISTS[1])
+    } else {
+        (106, ANIYOMI_ANIME_LISTS[0])
+    };
+
     for_each_field(&pb, |fn_num, wt, v, b| match (fn_num, wt) {
         (HOLO_PRIVATE, 0) => marked_private = v == 1,
         (n, 2) if n == 1 || n == HOLO_ANIME || ANIYOMI_ANIME.contains(&n) => {
@@ -328,23 +354,30 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                 sources.push(PbSource { source_id, name });
             }
         }
-        (n, 2) if n == 106 || n == HOLO_REPOS => {
+        (n, 2) if n == manga_lists || n == anime_lists || n == HOLO_REPOS => {
             let (mut url, mut name) = (String::new(), String::new());
             let mut meta = crate::model::RepoMeta::default();
-            for_each_field(b, |rfn, rwt, _, rb| match (rfn, rwt) {
+            let mut sides = 0i64;
+            for_each_field(b, |rfn, rwt, rv, rb| match (rfn, rwt) {
                 (1, 2) => url = as_str(rb),
                 (2, 2) => name = as_str(rb),
                 (3, 2) => meta.short_name = as_str(rb),
+                (3, 0) if n == HOLO_REPOS => sides = rv as i64,
                 (4, 2) => meta.website = as_str(rb),
                 (5, 2) => meta.signing_key = as_str(rb),
                 _ => {}
             });
+            if n != HOLO_REPOS {
+                // Mihon writes the list's folder; Aniyomi's anime lists name its repo.json.
+                url = crate::model::repo_base(&url).to_string();
+                sides = if n == anime_lists { 2 } else { 1 };
+            }
             if !url.is_empty() {
-                if n == 106 && !meta.signing_key.is_empty() {
+                if n != HOLO_REPOS && !meta.signing_key.is_empty() {
                     meta.name = name.clone();
                 }
                 let meta = (!meta.signing_key.is_empty()).then_some(meta);
-                repos.push(PbRepo { url, name, meta });
+                repos.push(PbRepo { url, name, meta, sides });
             }
         }
         _ => {}
@@ -404,8 +437,10 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
         let clean = repo.url.trim().trim_end_matches('/');
         let base = crate::model::repo_base(clean).to_string();
         if bases.insert(base.clone()) {
-            let _ = tx.execute("INSERT OR REPLACE INTO repos (url, name) VALUES (?1, ?2)", params![clean, repo.name]);
+            let _ = tx.execute("INSERT OR REPLACE INTO repos (url, name, sides) VALUES (?1, ?2, ?3)", params![clean, repo.name, repo.sides]);
             stats.repo_count += 1;
+        } else if repo.sides != 0 {
+            let _ = tx.execute("UPDATE repos SET sides = sides | ?1 WHERE url = ?2 AND sides = 0", params![repo.sides, clean]);
         }
         if let Some(m) = &repo.meta {
             let _ = tx.execute(
@@ -792,35 +827,56 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             write_bytes(&mut pb, 101, &sb);
         }
     }
-    // Every anime title's site, named or not: Aniyomi reads the 503 list, and a non-empty
-    // 103 list is how it recognises this layout. Mihon skips both.
+    // Every anime title's site, named or not, where Aniyomi reads it. Mihon skips it.
     for sid in &anime_sources {
         let mut sb = Vec::new();
         write_str(&mut sb, 1, names.get(sid).map(String::as_str).unwrap_or(""));
         write_i64(&mut sb, 2, *sid);
-        for field in [ANIYOMI_ANIME_SOURCES[0], 103] {
-            write_bytes(&mut pb, field, &sb);
-        }
+        write_bytes(&mut pb, ANIYOMI_ANIME_SOURCES[0], &sb);
     }
 
     let metas = db.repo_metas();
+    let sides = db.repo_sides();
     for repo in db.list_repos().unwrap_or_default() {
+        let side = sides.get(&repo.url).copied().unwrap_or(0);
         let mut rb = Vec::new();
         write_str(&mut rb, 1, &repo.url);
         write_str(&mut rb, 2, &repo.name);
+        write_i64(&mut rb, 3, side);
         write_bytes(&mut pb, HOLO_REPOS, &rb);
         let base = crate::model::repo_base(&repo.url);
         if let Some(m) = metas.get(base) {
-            // Mihon's list record; its name, website and signing key must all be there.
-            let mut mb = Vec::new();
-            write_str(&mut mb, 1, base);
-            write_str_always(&mut mb, 2, if m.name.is_empty() { &repo.name } else { &m.name });
-            write_str(&mut mb, 3, &m.short_name);
-            write_str_always(&mut mb, 4, &m.website);
-            write_str_always(&mut mb, 5, &m.signing_key);
-            write_bytes(&mut pb, 106, &mb);
+            let name = if m.name.is_empty() { &repo.name } else { &m.name };
+            if side == 0 || side & 1 != 0 {
+                // Mihon's list record; its name, website and signing key must all be there.
+                let mut mb = Vec::new();
+                write_str(&mut mb, 1, base);
+                write_str_always(&mut mb, 2, name);
+                write_str(&mut mb, 3, &m.short_name);
+                write_str_always(&mut mb, 4, &m.website);
+                write_str_always(&mut mb, 5, &m.signing_key);
+                write_bytes(&mut pb, 106, &mb);
+            }
+            if side & 2 != 0 {
+                // Aniyomi's anime list record, addressed by the list's repo.json.
+                let mut ab = Vec::new();
+                write_str(&mut ab, 1, &format!("{base}/repo.json"));
+                write_str_always(&mut ab, 2, name);
+                write_str(&mut ab, 3, &m.short_name);
+                write_str_always(&mut ab, 5, &m.signing_key);
+                write_str_always(&mut ab, 4, &m.website);
+                write_i64(&mut ab, 7, 1);
+                write_bytes(&mut pb, ANIYOMI_ANIME_LISTS[0], &ab);
+            }
         }
         stats.repo_count += 1;
+    }
+
+    // Aniyomi's "old layout" mark, written out as false the way Aniyomi itself writes it. An
+    // empty backup stays empty, so restoring it says so.
+    if !pb.is_empty() {
+        write_tag(&mut pb, ANIYOMI_OLD_LAYOUT, 0);
+        write_varint(&mut pb, 0);
     }
 
     if is_private {
@@ -1194,7 +1250,9 @@ mod tests {
         assert!(!elsewhere, "anime only where released Aniyomi looks");
         assert_eq!(anime.len(), 1);
         assert_eq!(anime_cats, vec!["Watching".to_string()]);
-        assert_eq!((sources_503, sources_103), (vec![9], vec![9]), "103 tells Aniyomi which layout this is");
+        assert_eq!(sources_503, vec![9]);
+        assert!(sources_103.is_empty(), "a 103 list makes released Aniyomi read the file the old way");
+        assert!(!aniyomi_reads_it_the_old_way(&pb));
         let mut seconds = Vec::new();
         let mut cats = Vec::new();
         for_each_field(&anime[0], |f, wt, v, b| match (f, wt) {
@@ -1258,6 +1316,7 @@ mod tests {
         assert_eq!((e2.position_ms, e2.duration_ms), (418_000, 1_471_000), "to the millisecond, not rounded to seconds");
     }
 
+    const YUZONO_META: &str = r#"{"meta":{"name":"Yūzōnō","shortName":"YZN","website":"https://yuzono.github.io","signingKeyFingerprint":"0ab1"}}"#;
     const KEIYOUSHI_META: &str = r#"{"index_v2":"https://github.com/keiyoushi/extensions/raw/repo/index.pb","meta":{"name":"Keiyoushi","website":"https://keiyoushi.github.io","signingKeyFingerprint":"9add655a"}}"#;
 
     #[test]
@@ -1302,6 +1361,136 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(db2.list_repos().unwrap().len(), 2, "no list twice although Keiyoushi is in both fields");
         assert_eq!(db2.repo_metas().get("https://raw.githubusercontent.com/keiyoushi/extensions/repo").map(|m| m.website.as_str()), Some("https://keiyoushi.github.io"));
+    }
+
+    /// Released Aniyomi's own check (BackupDetector): the old layout when the "old" mark (500)
+    /// is missing or true and a 103 list is there. The old layout reads anime from 3, anime
+    /// categories from 4, and lists from 107 / 108, so ours would lose all of them.
+    fn aniyomi_reads_it_the_old_way(pb: &[u8]) -> bool {
+        let (mut legacy, mut sources) = (true, false);
+        for_each_field(pb, |f, wt, v, _| match (f, wt) {
+            (500, 0) => legacy = v != 0,
+            (103, 2) => sources = true,
+            _ => {}
+        });
+        legacy && sources
+    }
+
+    fn repo_fields(pb: &[u8], field: u32) -> Vec<Vec<(u32, String)>> {
+        let mut out = Vec::new();
+        for_each_field(pb, |f, wt, _, b| {
+            if (f, wt) == (field, 2) {
+                let mut entry = Vec::new();
+                for_each_field(b, |ef, ewt, ev, eb| match ewt {
+                    2 => entry.push((ef, as_str(eb))),
+                    0 => entry.push((ef, ev.to_string())),
+                    _ => {}
+                });
+                out.push(entry);
+            }
+        });
+        out
+    }
+
+    #[test]
+    fn our_backup_says_it_is_the_new_aniyomi_layout() {
+        let db1 = two_kinds(false);
+        let tmp = std::env::temp_dir().join("holo_anime_new_mark.tachibk");
+        create_tachibk_file(&db1, &tmp).unwrap();
+        let mut pb = Vec::new();
+        GzDecoder::new(&std::fs::read(&tmp).unwrap()[..]).read_to_end(&mut pb).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        let mut mark = None;
+        for_each_field(&pb, |f, wt, v, _| if (f, wt) == (500, 0) { mark = Some(v) });
+        assert_eq!(mark, Some(0), "written out, as Aniyomi itself does");
+    }
+
+    /// Mihon keeps manga lists in 106; released Aniyomi keeps anime lists in 505, addressed by
+    /// their repo.json. A list nobody has loaded yet (side unknown) goes to 106 as before.
+    #[test]
+    fn anime_lists_go_where_aniyomi_keeps_them() {
+        let db1 = MangaDb::open_in_memory().unwrap();
+        let manga = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json";
+        let anime = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json";
+        db1.add_repo(manga, "keiyoushi").unwrap();
+        db1.add_repo(anime, "yuzono").unwrap();
+        db1.set_repo_meta(manga, &crate::model::parse_repo_meta(KEIYOUSHI_META).unwrap()).unwrap();
+        db1.set_repo_meta(anime, &crate::model::parse_repo_meta(YUZONO_META).unwrap()).unwrap();
+        db1.set_repo_sides(manga, true, false).unwrap();
+        db1.set_repo_sides(anime, false, true).unwrap();
+        let tmp = std::env::temp_dir().join("holo_repo_sides.tachibk");
+        create_tachibk_file(&db1, &tmp).unwrap();
+        let mut pb = Vec::new();
+        GzDecoder::new(&std::fs::read(&tmp).unwrap()[..]).read_to_end(&mut pb).unwrap();
+        let mihon = repo_fields(&pb, 106);
+        assert_eq!(mihon.len(), 1);
+        assert_eq!(mihon[0][0], (1, "https://raw.githubusercontent.com/keiyoushi/extensions/repo".to_string()));
+        assert_eq!(
+            repo_fields(&pb, 505),
+            vec![vec![
+                (1, "https://raw.githubusercontent.com/yuzono/anime-repo/repo/repo.json".to_string()),
+                (2, "Yūzōnō".into()),
+                (3, "YZN".into()),
+                (5, "0ab1".into()),
+                (4, "https://yuzono.github.io".into()),
+                (7, "1".into()),
+            ]]
+        );
+
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file(&mut db2, &tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(db2.list_repos().unwrap().len(), 2);
+        assert_eq!(db2.repo_metas().get("https://raw.githubusercontent.com/yuzono/anime-repo/repo").map(|m| m.signing_key.as_str()), Some("0ab1"));
+    }
+
+    #[test]
+    fn an_aniyomi_anime_list_restores_as_a_list_holo_can_load() {
+        let mut store = Vec::new();
+        write_str(&mut store, 1, "https://raw.githubusercontent.com/yuzono/anime-repo/repo/repo.json");
+        write_str(&mut store, 2, "Yūzōnō");
+        write_str(&mut store, 5, "0ab1");
+        write_str(&mut store, 4, "https://yuzono.github.io");
+        let mut pb = Vec::new();
+        write_i64(&mut pb, 500, 0);
+        write_bytes(&mut pb, 505, &store);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &pb).unwrap();
+        let urls: Vec<String> = db.list_repos().unwrap().into_iter().map(|r| r.url).collect();
+        assert_eq!(urls, vec!["https://raw.githubusercontent.com/yuzono/anime-repo/repo".to_string()], "the folder, not repo.json");
+        assert_eq!(db.repo_metas().get("https://raw.githubusercontent.com/yuzono/anime-repo/repo").map(|m| m.name.as_str()), Some("Yūzōnō"));
+    }
+
+    /// An old-layout Aniyomi file uses 106 for installed extensions (package name and the app
+    /// itself), 107 for anime lists and 108 for manga lists.
+    #[test]
+    fn an_old_aniyomi_backup_brings_its_lists_not_its_extensions() {
+        let mut src = Vec::new();
+        write_str(&mut src, 1, "AniZone");
+        write_i64(&mut src, 2, 9);
+        let mut ext = Vec::new();
+        write_str(&mut ext, 1, "eu.kanade.tachiyomi.animeextension.en.anizone");
+        write_bytes(&mut ext, 2, b"PK-apk");
+        let mut anime_store = Vec::new();
+        write_str(&mut anime_store, 1, "https://example.org/anime/repo.json");
+        write_str(&mut anime_store, 2, "Anime list");
+        write_str(&mut anime_store, 5, "aa");
+        write_str(&mut anime_store, 4, "https://example.org");
+        let mut manga_repo = Vec::new();
+        write_str(&mut manga_repo, 1, "https://example.org/manga");
+        write_str(&mut manga_repo, 2, "Manga list");
+        write_str(&mut manga_repo, 4, "https://example.org");
+        write_str(&mut manga_repo, 5, "bb");
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 103, &src);
+        write_bytes(&mut pb, 106, &ext);
+        write_bytes(&mut pb, 107, &anime_store);
+        write_bytes(&mut pb, 108, &manga_repo);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_bytes(&mut db, &pb).unwrap();
+        let mut urls: Vec<String> = db.list_repos().unwrap().into_iter().map(|r| r.url).collect();
+        urls.sort();
+        assert_eq!(urls, vec!["https://example.org/anime".to_string(), "https://example.org/manga".to_string()]);
     }
 
     #[test]

@@ -329,3 +329,22 @@ fn a_lists_repo_json_is_kept_for_backups() {
     assert_eq!(db.repo_metas().len(), 1, "a failed fetch keeps what was known");
     assert_eq!(repo_meta_url(url), "https://raw.githubusercontent.com/keiyoushi/extensions/repo/repo.json");
 }
+
+/// A backup puts manga lists where Mihon keeps them and anime lists where Aniyomi does, so the
+/// side a list serves is saved once its extensions are known.
+#[test]
+fn a_loaded_list_remembers_which_side_it_serves() {
+    let (db, mut st) = browse();
+    let manga = "https://raw.githubusercontent.com/keiyoushi/extensions/repo/index.min.json";
+    let anime = "https://raw.githubusercontent.com/yuzono/anime-repo/repo/index.min.json";
+    let waiting = "https://example.org/repo/index.min.json";
+    for url in [manga, anime, waiting] {
+        db.add_repo(url, "").unwrap();
+    }
+    st.repos = db.list_repos().unwrap();
+    let ext = |pkg: &str, url: &str, kind: i32| RepoExtension { pkg: pkg.into(), repo_base_url: repo_base(url).into(), kind, ..Default::default() };
+    st.merge_repo_extensions(vec![ext("a", manga, 0), ext("b", anime, 1)]);
+    st.remember_repo_sides(&db);
+    let sides = db.repo_sides();
+    assert_eq!((sides[manga], sides[anime], sides[waiting]), (1, 2, 0), "a list not loaded yet stays unknown");
+}

@@ -131,6 +131,8 @@ impl MangaDb {
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN is_private INTEGER NOT NULL DEFAULT 0", []);
         // Anime support: 0 manga, 1 anime. Old rows are manga.
         let _ = self.conn.execute("ALTER TABLE manga ADD COLUMN kind INTEGER NOT NULL DEFAULT 0", []);
+        // Which sides a list serves, learnt when it loads: 1 manga, 2 anime, 0 not known yet.
+        let _ = self.conn.execute("ALTER TABLE repos ADD COLUMN sides INTEGER NOT NULL DEFAULT 0", []);
         // Where an episode was left off, and its length (milliseconds).
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN position_ms INTEGER NOT NULL DEFAULT 0", []);
         let _ = self.conn.execute("ALTER TABLE chapters ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0", []);
@@ -1076,6 +1078,25 @@ impl MangaDb {
             params![crate::model::repo_base(url), m.name, m.short_name, m.website, m.signing_key],
         )?;
         Ok(())
+    }
+
+    /// Records which sides a list gives extensions for, so a backup can put it where Mihon
+    /// (manga) or Aniyomi (anime) keeps such lists.
+    pub fn set_repo_sides(&self, url: &str, manga: bool, anime: bool) -> rusqlite::Result<()> {
+        let sides = manga as i64 | (anime as i64) << 1;
+        self.conn.execute("UPDATE repos SET sides = ?1 WHERE url = ?2", params![sides, url.trim()])?;
+        Ok(())
+    }
+
+    /// Each list's sides (see `set_repo_sides`), by address.
+    pub fn repo_sides(&self) -> HashMap<String, i64> {
+        let mut out = HashMap::new();
+        if let Ok(mut stmt) = self.conn.prepare("SELECT url, sides FROM repos") {
+            if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                out.extend(rows.flatten());
+            }
+        }
+        out
     }
 
     /// Every list's details, by folder.

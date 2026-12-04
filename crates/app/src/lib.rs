@@ -746,6 +746,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         let list: Vec<RepoExtension> = serde_json::from_str(&json).unwrap_or_default();
                         state.merge_repo_extensions(list);
                         if let Some(d) = db.as_ref() {
+                            state.remember_repo_sides(d);
                             state.save_settings_if_changed(d);
                         }
                     }
