@@ -840,6 +840,10 @@ pub struct AppState {
     pub height: f32,
     pub density: f32,
     pub top_ins: f32,
+    /// The top inset the host set, kept apart from what `fit_frame` wrote over it, and the
+    /// value `fit_frame` last wrote, so a changed `top_ins` is known to come from the host.
+    host_top_ins: f32,
+    fit_top_ins: f32,
     pub bot_ins: f32,
 
     pub screen: Screen,
@@ -1296,6 +1300,8 @@ impl AppState {
             height: 2160.0,
             density: density.max(1.0),
             top_ins: 0.0,
+            host_top_ins: 0.0,
+            fit_top_ins: 0.0,
             bot_ins: 0.0,
             screen: Screen::Main(MainTab::Library),
             back_stack: Vec::new(),
@@ -3254,7 +3260,13 @@ impl AppState {
         if self.window_width > 0.0 {
             self.width = (self.frame_room() - 2.0 * self.col_inset()).max(1.0);
             if self.desktop {
-                self.top_ins = self.desk_top_pad();
+                // A value the host set is never lost: the page uses the larger of it and the
+                // Modern desktop's own top pad.
+                if self.top_ins != self.fit_top_ins {
+                    self.host_top_ins = self.top_ins;
+                }
+                self.top_ins = self.host_top_ins.max(self.desk_top_pad());
+                self.fit_top_ins = self.top_ins;
             }
         }
     }

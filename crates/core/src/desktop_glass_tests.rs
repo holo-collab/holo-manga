@@ -380,3 +380,25 @@ fn hovering_the_librarys_capsule_and_the_panel_rows_finds_them_where_they_are_dr
     assert_eq!(spot.rect, Rect::new(28.0, start + item, 208.0, 44.0));
     assert!(st.hover_spot_at(6.0, start + item + 20.0).is_none(), "the margin is not a button");
 }
+
+#[test]
+fn a_host_top_inset_is_never_lost_to_the_desktop_pad() {
+    let mut st = desk(1280.0, 800.0, Screen::Main(MainTab::Updates));
+    let pad = st.desk_top_pad();
+    assert!(pad > 0.0);
+    assert_eq!(st.top_ins, pad, "no host value: the Modern pad");
+    st.top_ins = pad + 20.0;
+    st.set_window_width(1300.0);
+    assert_eq!(st.top_ins, pad + 20.0, "a larger host value stays");
+    st.screen = Screen::Reader;
+    st.fit_frame();
+    assert_eq!(st.top_ins, pad + 20.0, "and is still there on a page with no pad");
+    st.screen = Screen::Main(MainTab::Updates);
+    st.top_ins = 2.0;
+    st.fit_frame();
+    assert_eq!(st.top_ins, pad, "a smaller host value gives way to the pad");
+    st.top_ins = pad + 7.0;
+    st.fit_frame();
+    st.fit_frame();
+    assert_eq!(st.top_ins, pad + 7.0, "fit_frame run twice keeps it");
+}
