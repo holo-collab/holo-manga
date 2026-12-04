@@ -474,3 +474,16 @@ fn the_bars_are_told_when_the_drawn_look_turns_light() {
     assert_eq!(bars(&st), 3);
     assert!(matches!(st.cmds.last(), Some(AppCmd::SystemBars { dark: true })));
 }
+
+#[test]
+fn a_new_window_is_told_the_bar_colour_again() {
+    let bars = |st: &AppState| st.cmds.iter().filter(|c| matches!(c, AppCmd::SystemBars { dark: true })).count();
+    let mut st = AppState::new(3.0);
+    st.note_bars();
+    assert_eq!(bars(&st), 1);
+    st.note_bars();
+    assert_eq!(bars(&st), 1);
+    st.forget_bars();
+    st.note_bars();
+    assert_eq!(bars(&st), 2, "a new window gets the same colour again");
+}

@@ -461,6 +461,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.base_density = density.max(1.0);
                     state.set_system_text_scale(text_scale);
                     activity = Some(act);
+                    // The new window has not been told the bar icon colour yet.
+                    state.forget_bars();
                     let opened = MangaDb::open(&data_dir.join("manga.db"))
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);

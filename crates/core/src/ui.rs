@@ -1326,6 +1326,11 @@ impl AppState {
         }
     }
 
+    /// A new window took over, so the next `note_bars` tells it the bar colour again.
+    pub fn forget_bars(&mut self) {
+        self.bars_dark = None;
+    }
+
     pub fn load_from_db(&mut self, db: &MangaDb) {
         self.settings = db.load_settings();
         self.apply_ui_scale();
