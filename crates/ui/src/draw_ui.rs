@@ -36,7 +36,18 @@ fn glass_tint(pal: &Palette) -> Rgba {
 /// the page scrolling up under it. Not where something solid sits right under the title row
 /// (Browse's tab strip) or where the title row is a search box.
 fn glass_header(st: &AppState) -> bool {
-    glass_on(st) && !st.search_active && !matches!(st.screen, Screen::Main(MainTab::Browse))
+    glass_on(st) && !st.search_active && !matches!(st.screen, Screen::Main(MainTab::Browse)) && !solid_strip_under_header(st)
+}
+
+/// A solid strip sits right under the header: the library's filter banner or continue row,
+/// the updates page's red or progress strip. Rows must not pass under the glass above it
+/// (they would vanish behind the strip and come out below), so the header stays solid then.
+fn solid_strip_under_header(st: &AppState) -> bool {
+    match st.screen {
+        Screen::Main(MainTab::Library) => (st.has_library_banner() && !st.library.is_empty()) || st.shows_continue_row(),
+        Screen::Main(MainTab::Updates) => st.updates_banner_h() > 0.0,
+        _ => false,
+    }
 }
 
 /// Where the glass header ends: under the category row when there is one.
@@ -1774,7 +1785,7 @@ fn draw_main_content(
             if modern {
                 let shift = list_top - st.scroll_y;
                 let rows = layout.iter().map(|(ry, rh, row)| (shift + ry, *rh, matches!(row, UpdatesRow::Item(_))));
-                draw_row_cards(batch, pal, d, cx, cw, (list_top, st.content_bottom()), rows);
+                draw_row_cards(batch, pal, d, cx, cw, (content_cull_top(st, list_top), st.content_bottom()), rows);
             }
             let mut prev_item = false;
             for (ry, rh, row) in layout {
@@ -1866,7 +1877,7 @@ fn draw_main_content(
             let modern = pal.round;
             if modern {
                 let rows = layout.iter().map(|(y, h, row)| (*y, *h, matches!(row, HistoryRow::Item(_))));
-                draw_row_cards(batch, pal, d, cx, rw, (hb, st.content_bottom()), rows);
+                draw_row_cards(batch, pal, d, cx, rw, (content_cull_top(st, hb), st.content_bottom()), rows);
             }
             let mut prev_item = false;
             for (y, row_h, row) in layout {
@@ -1962,7 +1973,7 @@ fn draw_main_content(
                         let modern = pal.round;
                         if modern {
                             let it = rows.iter().map(|(ry, rh, row)| (top + ry, *rh, matches!(row, SourceRow::Site(_))));
-                            draw_row_cards(batch, pal, d, cx, cw, (content_top, st.content_bottom()), it);
+                            draw_row_cards(batch, pal, d, cx, cw, (content_cull_top(st, content_top), st.content_bottom()), it);
                         }
                         let mut prev_site = false;
                         for (i, (ry, rh, row)) in rows.into_iter().enumerate() {
@@ -2104,7 +2115,7 @@ fn draw_main_content(
                     end = ry + rh;
                     [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, *rh, true))]
                 });
-                draw_row_cards(batch, pal, d, cx, cw, (hb, st.content_bottom()), rows.flatten());
+                draw_row_cards(batch, pal, d, cx, cw, (content_cull_top(st, hb), st.content_bottom()), rows.flatten());
             }
             let mut prev_end = header_h;
             for (ry, rh, row) in more {
@@ -5410,6 +5421,59 @@ mod glass_tests {
             assert_eq!(content_cull_top(&st, 400.0), 400.0, "{look:?} glass {glass}");
             assert!(!glass_header(&st) || (look == Look::Modern && glass));
         }
+    }
+
+    #[test]
+    fn with_a_banner_rows_stop_below_it() {
+        let mut st = main_screen(Look::Modern, true);
+        st.screen = Screen::Main(MainTab::Updates);
+        assert!(glass_header(&st));
+        st.update_errors.push(manga_core::ui::UpdateError { manga_id: 1, title: "T".into(), source: "S".into(), reason: "R".into() });
+        assert!(st.updates_banner_h() > 0.0);
+        assert!(!glass_header(&st), "the red strip is solid, so the header above it is too");
+        assert_eq!(content_cull_top(&st, 300.0), 300.0, "rows are cut at the strip, as before");
+        // Library: the filter banner is a solid strip as well.
+        let mut lib = library_with_chips(Look::Modern, true);
+        lib.library.push(manga_core::model::MangaItem::default());
+        assert!(glass_header(&lib));
+        lib.settings.downloaded_only = true;
+        assert!(!glass_header(&lib));
+        assert_eq!(content_cull_top(&lib, 400.0), 400.0);
+        // The bottom bar stays glass.
+        assert_eq!(glass_regions(&lib).1, 1);
+    }
+
+    #[test]
+    fn with_the_continue_row_the_grid_stops_below_it() {
+        let mut st = library_with_chips(Look::Modern, true);
+        st.width = 2400.0; // wide enough for the row
+        assert!(glass_header(&st));
+        st.continue_items.push(manga_core::ui::ContinueItem {
+            manga: manga_core::model::MangaItem::default(),
+            title: "T".into(),
+            label: "L".into(),
+            progress: 0.5,
+            chapter_id: 1,
+        });
+        assert!(st.shows_continue_row());
+        assert!(!glass_header(&st), "the solid row sits right under the header");
+        assert_eq!(content_cull_top(&st, 500.0), 500.0);
+    }
+
+    #[test]
+    fn row_cards_are_drawn_wherever_rows_are() {
+        // A run of rows partly above the old top: with glass the cull is the top of the screen,
+        // and the card behind them is drawn on the same terms.
+        let st = library_with_chips(Look::Modern, true);
+        let pal = palette(&st);
+        let top = content_cull_top(&st, 300.0);
+        let mut b = Batch::new();
+        draw_row_cards(&mut b, pal, 3.0, 0.0, 1080.0, (top, 2000.0), [(100.0, 150.0, true)].into_iter());
+        assert_eq!(b.len(), 1, "rows between the screen top and the old top get their card");
+        let solid = main_screen(Look::Modern, false);
+        let mut b = Batch::new();
+        draw_row_cards(&mut b, pal, 3.0, 0.0, 1080.0, (content_cull_top(&solid, 300.0), 2000.0), [(100.0, 150.0, true)].into_iter());
+        assert_eq!(b.len(), 0, "without glass rows above the top are still skipped");
     }
 
     #[test]
