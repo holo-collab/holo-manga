@@ -426,15 +426,8 @@ impl AppState {
         }
         let f = self.library_flow_layout()?;
         let d = self.density;
-        let (cl, cw) = (self.content_left(), self.content_width());
-        let icon_s = 64.0 * d;
-        let icon = Rect::new(cl + (cw - icon_s) * 0.5, f.grid_top + 96.0 * d, icon_s, icon_s);
-        let title = Rect::new(cl + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + 16.0 * d, cw - 4.0 * gp::SIDE_DP * d, 21.0 * d);
         let lines = self.empty_lines();
-        let text = Rect::new(title.x, title.y + title.h + 6.0 * d, title.w, lines as f32 * 21.0 * d);
-        let open = Rect::new(title.x, text.y + text.h + 24.0 * d, title.w, gp::BTN_MAIN_DP * d);
-        let second = Rect::new(title.x, open.y + open.h + 12.0 * d, title.w, gp::BTN_STAND_DP * d);
-        Some(EmptyLayout { icon, title, text, lines, open, second })
+        Some(EmptyLayout::build(self.content_left(), self.content_width(), f.grid_top + 96.0 * d, d, lines, gp::BTN_MAIN_DP, gp::BTN_STAND_DP))
     }
 
     // ---- pull to refresh and the pill ----

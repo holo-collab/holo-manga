@@ -254,8 +254,8 @@ fn a_modern_button_is_36_44_or_48_and_classic_keeps_its_sizes() {
 }
 
 #[test]
-fn the_setup_page_buttons_follow_the_main_button_height_per_look() {
-    for (look, want) in [(Look::Modern, 48.0), (Look::Classic, 54.0)] {
+fn the_setup_page_buttons_follow_the_shared_button_heights_per_look() {
+    for (look, want, want2) in [(Look::Modern, 48.0, 44.0), (Look::Classic, 54.0, 40.0)] {
         for page in [SetupPage::Welcome, SetupPage::Done, SetupPage::Storage] {
             let mut st = phone(look);
             st.settings.setup_done = false;
@@ -264,11 +264,8 @@ fn the_setup_page_buttons_follow_the_main_button_height_per_look() {
             let l = st.setup_layout();
             assert!(near(l.primary.h, want * d), "{look:?} {page:?}: primary {} vs {}", l.primary.h, want * d);
             if let Some(s) = l.secondary {
-                assert!(near(s.h, want * d), "{look:?} {page:?}: secondary");
+                assert!(near(s.h, want2 * d), "{look:?} {page:?}: secondary");
                 assert!(s.y >= l.primary.y + l.primary.h, "the secondary is under the primary");
-            }
-            if let Some(b) = l.back {
-                assert!(near(b.h, want * d) && near(b.w, want * d), "the back button is a square of the same height");
             }
             assert!(l.view_bottom <= l.primary.y, "the page ends above the buttons");
         }

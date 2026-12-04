@@ -182,13 +182,8 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     st.updates_note_cache.2 = note;
     st.key_buf = key;
     st.note_buf = line;
-    if st.updates.is_empty() && st.lib_sync.is_none() {
-        let msg = "No recent updates";
-        let sub = if st.kind() == 1 { "Pull down to check for new episodes" } else { "Pull down to check for new chapters" };
-        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 36.0 * d, pal.weight(Role::RowDesc));
-        r.text(gl, batch, msg, left + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, sub, left + (cw - sw) * 0.5, hb + view_h * 0.42 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    if let Some(p) = st.updates_empty_page() {
+        crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
     }
 }
 
@@ -212,16 +207,10 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let hb = st.page_top();
     let cull = if st.top_scrolls() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
-    let (left, cw) = (st.content_left(), st.content_width());
-    let none_match = !st.history.is_empty() && !st.history_query.trim().is_empty() && st.history_view().rows.is_empty();
-    if st.history.is_empty() || none_match {
+    let left = st.content_left();
+    if let Some(p) = st.history_empty_page() {
         st.max_scroll = 0.0;
-        let msg = if none_match { "Nothing matches" } else if st.kind() == 1 { "No watch history yet" } else { "No reading history yet" };
-        let sub = if none_match { "Try another word" } else if st.kind() == 1 { "Episodes you play will appear here for quick resume" } else { "Chapters you open will appear here for quick resume" };
-        let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-        let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 36.0 * d, pal.weight(Role::RowDesc));
-        r.text(gl, batch, msg, left + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, sub, left + (cw - sw) * 0.5, hb + view_h * 0.42 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
         return;
     }
     let view = st.history_view();

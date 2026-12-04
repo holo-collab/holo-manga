@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{Look, ThemeMode, LibraryDisplay, LibrarySort, MangaItem, MediaKind, ReaderMode};
-use manga_core::ui::{SetupPage, ListStatus, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, LANG_CHIP_RIGHT, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, DataRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{DoneMark, SetupPage, ListStatus, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, LANG_CHIP_RIGHT, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, DataRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -2201,13 +2201,8 @@ fn draw_main_content(
                 let lbl = format!("{n} failed to update · see why");
                 r.text(gl, batch, &lbl, cx + 16.0 * d, hb + 27.0 * d, pal.px(Role::SectionLabel, d), cw - 48.0 * d, Rgba::hex(pal.text), pal.weight(Role::SectionLabel));
             }
-            if st.updates.is_empty() && st.lib_sync.is_none() {
-                let msg = "No recent updates";
-                let sub = &says(st, if st.desktop { "Tap the refresh icon above to check library manga for new chapters" } else { "Pull the page down to check library manga for new chapters" });
-                let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-                let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 36.0 * d, pal.weight(Role::RowDesc));
-                r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-                r.text(gl, batch, sub, cx + (cw - sw) * 0.5, hb + view_h * 0.42 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+            if let Some(p) = st.updates_empty_page() {
+                crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
                 return;
             }
             let updates = st.updates.clone();
@@ -2294,14 +2289,9 @@ fn draw_main_content(
             }
         }
         MainTab::History => {
-            if st.history.is_empty() {
+            if let Some(p) = st.history_empty_page() {
                 st.max_scroll = 0.0;
-                let msg = if st.kind() == 1 { "No watch history yet" } else { "No reading history yet" };
-                let sub = if st.kind() == 1 { "Episodes you play will appear here for quick resume" } else { "Chapters you open will appear here for quick resume" };
-                let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-                let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 36.0 * d, pal.weight(Role::RowDesc));
-                r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-                r.text(gl, batch, sub, cx + (cw - sw) * 0.5, hb + view_h * 0.42 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
                 return;
             }
             let layout = st.history_layout();
@@ -2385,24 +2375,9 @@ fn draw_main_content(
                     let visible = st.filtered_sources();
                     if visible.is_empty() {
                         st.max_scroll = 0.0;
-                        let card_h = 74.0 * d;
-                        let y1 = content_top + y_off + 16.0 * d;
-                        batch.rect(Rect::new(cx + 14.0 * d, y1, cw - 28.0 * d, card_h), Rgba::hex(pal.card), pal.r_card * d);
-                        // No coloured stripe in Modern.
-                        if !pal.round {
-                            batch.rect(Rect::new(cx + 14.0 * d, y1, 4.0 * d, card_h), Rgba::hex(pal.accent), 0.0);
+                        if let Some(p) = st.browse_empty_page() {
+                            crate::library_draw::draw_empty_view(gl, r, batch, st, pal, &p);
                         }
-                        r.text(gl, batch, if st.kind() == 1 { "Add anime sites" } else { "Add manga sites" }, cx + 30.0 * d, y1 + 31.0 * d, pal.px(Role::RowTitle, d), cw - 72.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                        r.text(gl, batch, "Open Extensions, at the top, to add the sites you read from", cx + 30.0 * d, y1 + 54.0 * d, pal.px(Role::RowDesc, d), cw - 60.0 * d, Rgba::hex(if pal.round { pal.sub } else { pal.accent }), pal.weight(Role::RowDesc));
-
-                        let y2 = y1 + card_h + 12.0 * d;
-                        batch.rect(Rect::new(cx + 14.0 * d, y2, cw - 28.0 * d, card_h), Rgba::hex(pal.card), pal.r_card * d);
-                        // No coloured stripe in Modern.
-                        if !pal.round {
-                            batch.rect(Rect::new(cx + 14.0 * d, y2, 4.0 * d, card_h), Rgba::hex(pal.green), 0.0);
-                        }
-                        r.text(gl, batch, "Your own manga files", cx + 30.0 * d, y2 + 31.0 * d, pal.px(Role::RowTitle, d), cw - 72.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                        r.text(gl, batch, &says(st, "Tap to select a local manga folder on this device"), cx + 30.0 * d, y2 + 54.0 * d, pal.px(Role::RowDesc, d), cw - 60.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                     } else {
                         let rows = st.source_rows();
                         let list_h = rows.last().map_or(0.0, |(y, h, _)| y + h);
@@ -6358,6 +6333,15 @@ fn setup_paragraph(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     }
 }
 
+/// Lines each centred in the column `x`..`x + w`.
+#[allow(clippy::too_many_arguments)]
+fn setup_paragraph_centered(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, lines: &[String], x: f32, top: f32, lh: f32, em: f32, w: f32, col: Rgba, weight: Weight) {
+    for (i, line) in lines.iter().enumerate() {
+        let lw = r.measure(line, em, w, weight).min(w);
+        setup_line(gl, r, batch, line, x + (w - lw) * 0.5, top + i as f32 * lh, lh, em, w, col, weight);
+    }
+}
+
 fn setup_centered(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, text: &str, b: Rect, em: f32, col: Rgba, weight: Weight) {
     let tw = r.measure(text, em, b.w, weight);
     r.text(gl, batch, text, b.x + (b.w - tw) * 0.5, b.y + b.h * 0.5 + em * 0.36, em, b.w, col, weight);
@@ -6374,22 +6358,33 @@ fn setup_box(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, fill: Rgba, radi
 }
 
 fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
-    use crate::palette::{MODERN_DARK, MODERN_LIGHT};
     let Screen::Setup(page) = st.screen else { return };
     let pal = palette(st);
     let d = st.density;
     let (_, w) = st.setup_column();
-    let big = matches!(page, SetupPage::Welcome | SetupPage::Done);
+    let centred = page == SetupPage::Welcome;
+    let band = matches!(page, SetupPage::Storage | SetupPage::Lists | SetupPage::Languages);
     let (text_c, sub_c, accent, on_accent) = (Rgba::hex(pal.text), Rgba::hex(pal.sub), Rgba::hex(pal.accent), Rgba::hex(pal.on_accent));
     let ok_c = Rgba::hex(if pal.round && st.dark() { 0x6FD39A } else { pal.green });
 
     // Every paragraph is split once; its line count decides where the next thing sits.
-    let title_em = if big { 30.0 } else { 28.0 } * d;
+    let title_em = 28.0 * d;
     let title_lines = wrap_lines(r, AppState::setup_title(page), title_em, w, 3, pal.weight(Role::PageTitle));
-    let body_lines = wrap_lines(r, &st.setup_body(page), pal.px(Role::Body, d), w, 6, pal.weight(Role::Body));
+    let body_text = st.setup_body(page);
+    let body_lines = match body_text.split_once(" · ").filter(|_| page == SetupPage::Restored) {
+        // What came back, then (on its own line) what needs installing.
+        Some((came_back, needs)) => {
+            let mut v = wrap_lines(r, came_back, pal.px(Role::Body, d), w, 3, pal.weight(Role::Body));
+            v.extend(wrap_lines(r, needs, pal.px(Role::Body, d), w, 2, pal.weight(Role::Body)));
+            v
+        }
+        None => wrap_lines(r, &body_text, pal.px(Role::Body, d), w, 6, pal.weight(Role::Body)),
+    };
+    let done_note = if page == SetupPage::Done { st.setup_done_note() } else { None };
     let note1 = match page {
         SetupPage::Storage => wrap_lines(r, SETUP_FOLDER_NOTE, pal.px(Role::RowDesc, d), w - 32.0 * d, 3, pal.weight(Role::RowDesc)),
         SetupPage::Lists => wrap_lines(r, SETUP_LISTS_INFO, pal.px(Role::RowDesc, d), w - 58.0 * d, 4, pal.weight(Role::RowDesc)),
+        SetupPage::Done => done_note.as_deref().map(|t| wrap_lines(r, t, pal.px(Role::RowDesc, d), w - 32.0 * d, 3, pal.weight(Role::RowDesc))).unwrap_or_default(),
         _ => Vec::new(),
     };
     let mut notes: [Vec<String>; 2] = [Vec::new(), Vec::new()];
@@ -6411,46 +6406,50 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
 
     // The page's content.
     let title = up(l.title);
-    let title_lh = if big { 36.0 } else { 34.0 } * d;
-    if big {
-        let logo = up(l.logo);
-        setup_box(batch, pal, d, logo, accent.with_alpha(0.14), 20.0);
-        let (cx, cy) = (logo.x + logo.w * 0.5, logo.y + logo.h * 0.5);
-        if page == SetupPage::Welcome {
-            let book = Rect::new(cx - 9.0 * d, cy - 11.0 * d, 19.0 * d, 22.0 * d);
-            batch.outline(book, accent, 2.5 * d, 2.0 * d);
-            batch.stroke(cx - 4.0 * d, cy - 5.5 * d, cx + 3.0 * d, cy - 5.5 * d, 2.0 * d, accent);
-            batch.stroke(cx - 9.0 * d, cy + 7.0 * d, cx + 10.0 * d, cy + 7.0 * d, 2.0 * d, accent);
-        } else {
-            setup_tick(batch, cx, cy, 36.0 * d, 3.4 * d, accent);
-        }
-    }
-    setup_paragraph(gl, r, batch, &title_lines, title.x, title.y, title_lh, title_em, w, text_c, pal.weight(Role::PageTitle));
+    let title_lh = 34.0 * d;
     let body = up(l.body);
-    setup_paragraph(gl, r, batch, &body_lines, body.x, body.y, 22.0 * d, pal.px(Role::Body, d), w, sub_c, pal.weight(Role::Body));
+    let (body_em, body_lh) = (pal.px(Role::Body, d), 22.0 * d);
+    if page == SetupPage::Welcome {
+        let logo = up(l.logo);
+        setup_box(batch, pal, d, logo, glass::on_fill(pal), 24.0);
+        glass::draw_line_icon(batch, LineIcon::Book, logo.x + logo.w * 0.5, logo.y + logo.h * 0.5, 44.0 * d, accent);
+    }
+    if centred {
+        setup_paragraph_centered(gl, r, batch, &title_lines, title.x, title.y, title_lh, title_em, w, text_c, pal.weight(Role::PageTitle));
+        setup_paragraph_centered(gl, r, batch, &body_lines, body.x, body.y, body_lh, body_em, w, sub_c, pal.weight(Role::Body));
+    } else {
+        setup_paragraph(gl, r, batch, &title_lines, title.x, title.y, title_lh, title_em, w, text_c, pal.weight(Role::PageTitle));
+        setup_paragraph(gl, r, batch, &body_lines, body.x, body.y, body_lh, body_em, w, sub_c, pal.weight(Role::Body));
+    }
 
     match page {
-        SetupPage::Welcome => {
-            let lab = up(l.pick_label);
-            r.text_spaced(gl, batch, "PICK A LOOK", lab.x + 2.0 * d, lab.y + lab.h * 0.5 + 4.3 * d, pal.px(Role::SectionLabel, d), 0.7 * d, w, sub_c, pal.weight(Role::SectionLabel));
-            let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
-            for (c, (name, p, look)) in l.looks.iter().zip([("Classic", &CLASSIC, Look::Classic), ("Modern", modern_pal, Look::Modern)]) {
-                let c = up(*c);
-                let on = st.settings.look == look;
-                batch.rect(c, Rgba::hex(pal.card), card_r);
-                draw_look_preview(batch, p, Rect::new(c.x + 10.0 * d, c.y + 10.0 * d, c.w - 20.0 * d, 130.0 * d), d);
-                setup_line(gl, r, batch, name, c.x + 12.0 * d, c.y + 116.0 * d, 17.0 * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, text_c, pal.weight(Role::RowTitle));
-                if on {
-                    batch.outline(c, accent, card_r, 2.0 * d);
-                    let (bx, by) = (c.x + c.w - 25.0 * d, c.y + 25.0 * d);
-                    batch.circle(bx, by, 11.0 * d, accent);
-                    setup_tick(batch, bx, by, 14.0 * d, 2.2 * d, on_accent);
-                } else {
-                    batch.outline(c, Rgba::hex(pal.div), card_r, 1.0 * d);
+        SetupPage::Welcome | SetupPage::Restored => {}
+        SetupPage::Done => {
+            let card = up(l.done_card);
+            batch.rect(card, Rgba::hex(pal.card), card_r);
+            let icons = [LineIcon::Globe, LineIcon::Puzzle, LineIcon::Data];
+            for (i, (row, info)) in l.done_rows.iter().zip(st.setup_done_rows()).enumerate() {
+                let row = up(*row);
+                if i > 0 {
+                    batch.rect(Rect::new(row.x, row.y - d, row.w, d), Rgba::hex(pal.div), 0.0);
+                }
+                let cy = row.y + row.h * 0.5;
+                glass::draw_line_icon(batch, icons[i], row.x + 16.0 * d + 11.0 * d, cy, 22.0 * d, text_c);
+                let tw = row.w - 52.0 * d - 56.0 * d;
+                setup_line(gl, r, batch, info.title, row.x + 52.0 * d, row.y + 9.0 * d, 22.0 * d, pal.px(Role::RowTitle, d), tw, text_c, pal.weight(Role::RowTitle));
+                setup_line(gl, r, batch, &info.desc, row.x + 52.0 * d, row.y + 31.0 * d, 20.0 * d, pal.px(Role::RowDesc, d), tw, sub_c, pal.weight(Role::RowDesc));
+                let (mx, my) = (row.x + row.w - 16.0 * d - 10.0 * d, cy);
+                match info.mark {
+                    DoneMark::Check => {
+                        batch.outline(Rect::new(mx - 10.0 * d, my - 10.0 * d, 20.0 * d, 20.0 * d), sub_c, 10.0 * d, 1.8 * d);
+                        setup_tick(batch, mx, my, 14.0 * d, 1.8 * d, sub_c);
+                    }
+                    DoneMark::Spinner => draw_spinner(batch, pal, &mut st.spinner_drawn, mx, my, 8.0 * d),
+                    DoneMark::Empty => batch.outline(Rect::new(mx - 10.0 * d, my - 10.0 * d, 20.0 * d, 20.0 * d), sub_c.with_alpha(0.5), 10.0 * d, 1.8 * d),
                 }
             }
-            let n = up(l.look_note);
-            setup_line(gl, r, batch, "You can change this any time in Settings, Appearance.", n.x + 2.0 * d, n.y, n.h, pal.px(Role::RowDesc, d), w, sub_c, pal.weight(Role::RowDesc));
+            let n = up(l.done_note);
+            setup_paragraph(gl, r, batch, &note1, n.x, n.y, 16.0 * d, pal.px(Role::RowDesc, d), n.w, sub_c, pal.weight(Role::RowDesc));
         }
         SetupPage::Storage => {
             let card = up(l.folder_card);
@@ -6625,42 +6624,32 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                 }
             }
         }
-        SetupPage::Done => {}
     }
 
     // The top band and the buttons stay put while the content scrolls under them.
     let page_bg = Rgba::hex(bg(st));
     batch.rect(Rect::new(0.0, 0.0, st.width, l.view_top), page_bg, 0.0);
     batch.rect(Rect::new(0.0, l.view_bottom, st.width, st.height - l.view_bottom), page_bg, 0.0);
-    let gap = 6.0 * d;
-    let dot_w = (l.dots.w - 4.0 * gap) / 5.0;
-    for i in 0..5u8 {
-        let col = if i <= page.index() { accent } else { Rgba::hex(pal.div) };
-        batch.rect(Rect::new(l.dots.x + i as f32 * (dot_w + gap), l.dots.y, dot_w, l.dots.h), col, 2.0 * d);
+    // "Step N of 5" over the dots: the active dot is the long one. On Welcome and the last
+    // page they sit under the words and scroll with them.
+    if let Some(step) = page.step() {
+        let (counter, dots) = if band { (l.counter, l.dots) } else { (up(l.counter), up(l.dots)) };
+        let label = format!("Step {step} of {}", manga_core::ui::SETUP_STEPS);
+        setup_centered(gl, r, batch, &label, counter, pal.px(Role::RowDesc, d), sub_c, pal.weight(Role::RowDesc));
+        let mut dx = dots.x;
+        for i in 0..manga_core::ui::SETUP_STEPS {
+            let on = i + 1 == step;
+            let dw = if on { 18.0 * d } else { 6.0 * d };
+            batch.rect(Rect::new(dx, dots.y, dw, dots.h), if on { accent } else { sub_c.with_alpha(0.45) }, 3.0 * d);
+            dx += dw + 6.0 * d;
+        }
     }
     if let Some(sk) = l.skip {
         let tw = r.measure("Skip", pal.px(Role::Button, d), sk.w, pal.weight(Role::Button));
         setup_line(gl, r, batch, "Skip", sk.x + sk.w - 4.0 * d - tw, sk.y, sk.h, pal.px(Role::Button, d), sk.w, sub_c, pal.weight(Role::Button));
     }
-    if let Some(b) = l.back {
-        batch.rect(b, Rgba::hex(pal.card), pill(pal, b.h));
-        batch.outline(b, Rgba::hex(pal.div), pill(pal, b.h), d);
-        let (cx, cy) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
-        batch.stroke(cx + 3.0 * d, cy - 6.0 * d, cx - 3.0 * d, cy, 2.0 * d, text_c);
-        batch.stroke(cx - 3.0 * d, cy, cx + 3.0 * d, cy + 6.0 * d, 2.0 * d, text_c);
-    }
-    batch.rect(l.primary, accent, pill(pal, l.primary.h));
-    let label = match page {
-        SetupPage::Welcome => "Set up",
-        SetupPage::Done => "Start reading",
-        _ => "Next",
-    };
-    setup_centered(gl, r, batch, label, l.primary, pal.px(Role::PrimaryButton, d), on_accent, pal.weight(Role::PrimaryButton));
-    if let Some(b) = l.secondary {
-        batch.rect(b, Rgba::hex(pal.card), pill(pal, b.h));
-        batch.outline(b, Rgba::hex(pal.div), pill(pal, b.h), d);
-        setup_centered(gl, r, batch, "Restore a backup", b, pal.px(Role::PrimaryButton, d), text_c, pal.weight(Role::PrimaryButton));
-        let cap = Rect::new(l.x, l.caption_y, l.w, 15.0 * d);
-        setup_centered(gl, r, batch, "From Holo Manga, Mihon, Aniyomi or Tachiyomi", cap, pal.px(Role::RowDesc, d), sub_c, pal.weight(Role::RowDesc));
+    crate::parts::draw_button(gl, r, batch, pal, d, l.primary, &st.setup_primary_label(page), ButtonKind::Primary, false);
+    if let (Some(b), Some(label)) = (l.secondary, st.setup_secondary_label(page)) {
+        crate::parts::draw_button(gl, r, batch, pal, d, b, &label, ButtonKind::Quiet, false);
     }
 }

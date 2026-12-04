@@ -1,0 +1,164 @@
+//! The empty pages: one tile, one 17 line, one grey 15 line and at most one 44 grey button,
+//! the same part on Library, Updates, History and Browse, drawn and tapped on the same
+//! rectangles.
+
+use super::*;
+use glass_parts as gp;
+
+const W: f32 = 1080.0;
+const H: f32 = 2532.0;
+
+fn phone(look: Look, tab: MainTab) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = W;
+    st.height = H;
+    st.top_ins = 72.0;
+    st.bot_ins = 48.0;
+    st.load_from_db(&db);
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.screen = Screen::Main(tab);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn tap_rect(st: &mut AppState, db: &MangaDb, r: Rect) {
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, 1000, db);
+    st.on_touch(2, x, y, 1030, db);
+}
+
+#[test]
+fn updates_with_nothing_new_says_so_and_offers_a_check() {
+    let (_db, st) = phone(Look::Modern, MainTab::Updates);
+    let p = st.updates_empty_page().expect("no updates: the empty page");
+    assert_eq!(p.title, "No new chapters");
+    assert!(!p.text.is_empty());
+    assert_eq!(p.button.as_deref(), Some("Check now"));
+}
+
+#[test]
+fn the_anime_side_of_updates_talks_about_episodes() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Updates);
+    st.set_media_kind(MediaKind::Anime, &db);
+    let p = st.updates_empty_page().unwrap();
+    assert_eq!(p.title, "No new episodes");
+}
+
+#[test]
+fn updates_with_rows_has_no_empty_page() {
+    let (_db, mut st) = phone(Look::Modern, MainTab::Updates);
+    st.updates = vec![UpdateEntry { manga_title: "A".into(), chapter_name: "Chapter 1".into(), ..Default::default() }];
+    assert!(st.updates_empty_page().is_none());
+}
+
+#[test]
+fn history_with_nothing_read_says_so() {
+    let (_db, mut st) = phone(Look::Modern, MainTab::History);
+    let p = st.history_empty_page().expect("no history: the empty page");
+    assert_eq!(p.title, "Nothing read yet");
+    assert_eq!(p.button.as_deref(), Some("Open Library"));
+}
+
+#[test]
+fn history_on_the_anime_side_says_watched() {
+    let (db, mut st) = phone(Look::Modern, MainTab::History);
+    st.set_media_kind(MediaKind::Anime, &db);
+    assert_eq!(st.history_empty_page().unwrap().title, "Nothing watched yet");
+}
+
+#[test]
+fn browse_with_no_sources_says_so_and_has_the_extensions_button() {
+    let (_db, st) = phone(Look::Modern, MainTab::Browse);
+    let p = st.browse_empty_page().expect("no sources: the empty page");
+    assert_eq!(p.title, "No sources yet");
+    assert_eq!(p.button.as_deref(), Some("Extensions"));
+}
+
+#[test]
+fn browse_with_a_source_has_no_empty_page() {
+    let (_db, mut st) = phone(Look::Modern, MainTab::Browse);
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.settings.source_langs = vec!["en".into()];
+    assert!(st.browse_empty_page().is_none());
+}
+
+#[test]
+fn a_search_that_finds_no_source_is_not_called_no_sources_yet() {
+    let (_db, mut st) = phone(Look::Modern, MainTab::Browse);
+    st.sources = vec![SourceInfo { id: 5, name: "Alpha".into(), lang: "en".into(), ..Default::default() }];
+    st.settings.source_langs = vec!["en".into()];
+    st.source_query = "zzz".into();
+    let p = st.browse_empty_page().expect("nothing matches");
+    assert_eq!(p.title, "Nothing matches");
+    assert_eq!(p.button, None);
+}
+
+#[test]
+fn every_empty_page_is_laid_out_by_the_same_part() {
+    for look in [Look::Modern, Look::Classic] {
+        let (_d1, up) = phone(look, MainTab::Updates);
+        let (_d2, hi) = phone(look, MainTab::History);
+        let (_d3, br) = phone(look, MainTab::Browse);
+        let (_d4, li) = phone(look, MainTab::Library);
+        let d = 3.0;
+        let a = up.updates_empty_page().unwrap().layout;
+        let b = hi.history_empty_page().unwrap().layout;
+        let c = br.browse_empty_page().unwrap().layout;
+        for e in [a, b, c] {
+            assert!((e.icon.w - 64.0 * d).abs() < 0.01 && (e.icon.h - 64.0 * d).abs() < 0.01, "{look:?}: a 64 tile");
+            assert!((e.title.h - 21.0 * d).abs() < 0.01, "{look:?}: the 17 line sits in 21");
+            assert!(e.icon.x + e.icon.w * 0.5 - (up.content_left() + up.content_width() * 0.5) < 0.01, "{look:?}: centred");
+            let want = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, look == Look::Modern) * d;
+            assert!((e.open.h - want).abs() < 0.01, "{look:?}: the one button is the second size, {} vs {}", e.open.h, want);
+            assert_eq!(e.second.h, 0.0, "{look:?}: no second button");
+            assert!((e.open.y - (e.text.y + e.text.h + 24.0 * d)).abs() < 0.01, "{look:?}: 24 under the words");
+        }
+        if look == Look::Modern {
+            // The Library's page is the same part with its two buttons (main, then second).
+            let l = li.empty_library_layout().expect("an empty library");
+            assert!((l.icon.w - 64.0 * d).abs() < 0.01 && (l.title.h - 21.0 * d).abs() < 0.01);
+            assert!((l.open.h - gp::BTN_MAIN_DP * d).abs() < 0.01 && (l.second.h - gp::BTN_STAND_DP * d).abs() < 0.01);
+            assert!((l.second.y - (l.open.y + l.open.h + 12.0 * d)).abs() < 0.01);
+        }
+    }
+}
+
+#[test]
+fn the_button_taps_on_the_rectangle_it_is_drawn_in() {
+    // Browse: Extensions opens the extensions page.
+    let (db, mut st) = phone(Look::Modern, MainTab::Browse);
+    let r = st.browse_empty_page().unwrap().layout.open;
+    tap_rect(&mut st, &db, Rect::new(r.x, r.y - 20.0, r.w, 10.0));
+    assert_ne!(st.browse_subtab, BrowseSubTab::Extensions, "above the button does nothing");
+    tap_rect(&mut st, &db, r);
+    assert_eq!(st.browse_subtab, BrowseSubTab::Extensions);
+
+    // History: Open Library goes to the Library.
+    let (db, mut st) = phone(Look::Modern, MainTab::History);
+    let r = st.history_empty_page().unwrap().layout.open;
+    tap_rect(&mut st, &db, r);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+
+    // Updates: Check now with nothing in the library says there is nothing to check.
+    let (db, mut st) = phone(Look::Modern, MainTab::Updates);
+    let r = st.updates_empty_page().unwrap().layout.open;
+    tap_rect(&mut st, &db, r);
+    assert_eq!(st.screen, Screen::Main(MainTab::Updates));
+    assert_eq!(st.active_toast(), Some("Nothing to check yet. Add titles to your library first."));
+}
+
+#[test]
+fn check_now_starts_the_same_check_as_pulling_down() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Updates);
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
+    let _ = m;
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.load_from_db(&db);
+    st.settings.setup_done = true;
+    st.cmds.clear();
+    let r = st.updates_empty_page().unwrap().layout.open;
+    tap_rect(&mut st, &db, r);
+    assert!(st.lib_sync.is_some(), "the check started");
+}

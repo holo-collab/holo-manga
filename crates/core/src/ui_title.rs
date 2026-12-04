@@ -719,18 +719,11 @@ impl AppState {
             return None;
         }
         let d = self.density;
-        let (cl, cw) = (self.content_left(), self.content_width());
-        let icon_s = 64.0 * d;
         let top = self.header_bottom() - HEADER_REST_DP * d;
-        let icon = Rect::new(cl + (cw - icon_s) * 0.5, top + 96.0 * d, icon_s, icon_s);
-        let title = Rect::new(cl + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + 16.0 * d, cw - 4.0 * gp::SIDE_DP * d, 21.0 * d);
         let chars = self.title_error_words().map_or(0, |(_, t)| t.chars().count());
-        let per_line = ((title.w / d) / 7.0).max(10.0);
+        let per_line = ((self.content_width() - 4.0 * gp::SIDE_DP * d) / d / 7.0).max(10.0);
         let lines = ((chars as f32 / per_line).ceil() as usize).clamp(1, 3);
-        let text = Rect::new(title.x, title.y + title.h + 6.0 * d, title.w, lines as f32 * 21.0 * d);
-        let open = Rect::new(title.x, text.y + text.h + 24.0 * d, title.w, gp::BTN_MAIN_DP * d);
-        let second = Rect::new(title.x, open.y + open.h + 12.0 * d, title.w, gp::BTN_STAND_DP * d);
-        Some(EmptyLayout { icon, title, text, lines, open, second })
+        Some(EmptyLayout::build(self.content_left(), self.content_width(), top + 96.0 * d, d, lines, gp::BTN_MAIN_DP, gp::BTN_STAND_DP))
     }
 
     /// A tap on the failed page: Try again asks the site again; Open in browser opens the

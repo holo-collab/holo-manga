@@ -86,7 +86,7 @@ fn the_guide_resumes_where_it_was_left() {
 }
 
 #[test]
-fn a_restore_from_welcome_jumps_to_languages() {
+fn a_restore_from_welcome_shows_the_result_then_goes_to_languages() {
     let dir = std::env::temp_dir().join(format!("holo-setup-restore-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("b.tachibk");
@@ -96,8 +96,10 @@ fn a_restore_from_welcome_jumps_to_languages() {
     st.setup_restore();
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToRestore { preset_private: false })));
     st.restore_backup(&mut db, &file, false);
-    assert_eq!(page(&st), SetupPage::Languages);
+    assert_eq!(page(&st), SetupPage::Restored, "the result of the restore comes first");
     assert_eq!(db.load_settings().setup_page, 3);
+    st.setup_next(&db);
+    assert_eq!(page(&st), SetupPage::Languages);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -327,6 +329,8 @@ fn a_restore_does_not_tick_anything_on_top_of_the_restored_languages() {
     st.settings.source_langs = vec!["ja".into()];
     assert!(st.create_backup(&db, &file, false));
     st.restore_backup(&mut db, &file, false);
+    assert_eq!(page(&st), SetupPage::Restored);
+    st.setup_next(&db);
     assert_eq!(page(&st), SetupPage::Languages);
     assert!(!st.settings.source_langs.contains(&"id".to_string()), "{:?}", st.settings.source_langs);
     let _ = std::fs::remove_dir_all(&dir);
@@ -339,20 +343,6 @@ fn ticking_a_language_on_the_page_saves_it() {
     let i = st.setup_language_options().iter().position(|o| o.code == "fr").unwrap();
     tap_hit(&mut st, &db, SetupHit::Language(i));
     assert!(db.load_settings().source_langs.contains(&"fr".to_string()));
-}
-
-#[test]
-fn picking_a_look_on_welcome_changes_it_at_once() {
-    let (mut st, db) = fresh();
-    st.width = 1080.0;
-    st.height = 2400.0;
-    assert_eq!(st.settings.look, Look::Modern);
-    tap_hit(&mut st, &db, SetupHit::Look(Look::Classic));
-    assert_eq!(st.settings.look, Look::Classic);
-    assert_eq!(db.load_settings().look, Look::Classic);
-    tap_hit(&mut st, &db, SetupHit::Look(Look::Modern));
-    assert_eq!(st.settings.look, Look::Modern);
-    assert_eq!(page(&st), SetupPage::Welcome);
 }
 
 #[test]
@@ -421,7 +411,11 @@ fn the_guide_has_no_sidebar_and_every_page_fits_a_phone() {
                 st.setup_next(&db);
             }
             let lay = st.setup_layout();
-            assert!(lay.content_bottom <= lay.view_bottom + 1.0, "{w}x{h} {p:?} runs {} past the buttons", lay.content_bottom - lay.view_bottom);
+            // The buttons are two stacked ones now (main 48, second 44), so the two longest pages,
+            // Storage and the language list, scroll on the smallest phone; every other page fits.
+            let scrolls = matches!(p, SetupPage::Storage | SetupPage::Languages) && h < 700.0;
+            assert!(scrolls || lay.content_bottom <= lay.view_bottom + 1.0, "{w}x{h} {p:?} runs {} past the buttons", lay.content_bottom - lay.view_bottom);
+            assert!(lay.view_bottom <= lay.primary.y, "{w}x{h} {p:?}: the buttons stay clear of the page");
             for (r, _) in st.setup_hits() {
                 assert!(r.x >= 0.0 && r.x + r.w <= st.width + 0.5, "{p:?}: {r:?} leaves the screen");
             }

@@ -18,10 +18,16 @@ pub enum ListStatus {
 pub enum SetupHit {
     Skip,
     Back,
-    /// The main button: Set up, Next, or on the last page Start reading.
+    /// The main button: Get started, Next, or on the last page Open Browse (Add a list).
     Next,
+    /// "I have a backup" on Welcome.
     Restore,
-    Look(Look),
+    /// The last page's second button: finish in the Library.
+    GoLibrary,
+    /// The restore result's second button: on to the languages.
+    Continue,
+    /// The restore result's main button: install the sites the backup needs.
+    InstallRestored,
     PickFolder,
     ToggleBackups,
     Every(u32),
@@ -42,10 +48,78 @@ pub struct SetupLang {
     pub hint: bool,
 }
 
+/// How many pages the step line counts: Welcome, Storage, Lists, Languages and Done.
+pub const SETUP_STEPS: u8 = 5;
+
+/// The mark at the end of a row on the last page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoneMark {
+    /// Set up: a ring with a check.
+    Check,
+    /// Something is still loading: a spinner.
+    Spinner,
+    /// Nothing set up here: an empty ring.
+    Empty,
+}
+
+/// One row of the last page: what was set up, said honestly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupDoneRow {
+    pub title: &'static str,
+    pub desc: String,
+    pub mark: DoneMark,
+}
+
+/// What a restored backup brought back (the restore's own counts), and how many sites the
+/// restored titles need that are not installed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SetupRestored {
+    pub manga: usize,
+    pub anime: usize,
+    pub categories: usize,
+    pub sites: usize,
+}
+
+/// How many extension lists are added, still loading, or failed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ListCounts {
+    pub added: usize,
+    pub loading: usize,
+    pub failed: usize,
+}
+
+/// Free space as the phone's own settings say it: "48 GB", or "900 MB" under a gigabyte.
+pub fn free_text(bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!("{} GB", (bytes as f64 / 1e9).round() as u64)
+    } else {
+        format!("{} MB", (bytes as f64 / 1e6).round() as u64)
+    }
+}
+
+/// Bytes free on the disk `path` is on; None where that cannot be asked.
+pub fn disk_free_bytes(path: &str) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let c = std::ffi::CString::new(path).ok()?;
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `c` is a valid C string and `st` a zeroed statvfs the call fills in.
+        if unsafe { libc::statvfs(c.as_ptr(), &mut st) } != 0 {
+            return None;
+        }
+        Some(st.f_bavail as u64 * st.f_frsize as u64)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
 /// Hours the three chips on the Storage page set.
 pub const SETUP_EVERY: [u32; 3] = [12, 24, 168];
 pub const SETUP_FOLDER_NOTE: &str = "Backups go straight into it, your own manga in its local folder.";
-pub const SETUP_LISTS_INFO: &str = "Holo Manga doesn't come with any lists. You can add or remove lists later in Browse, Extensions.";
+pub const SETUP_LISTS_INFO: &str = "You can add or remove lists later in Browse, then Extensions.";
 
 /// The most common languages, in the order the page lists them.
 const COMMON_LANGS: [&str; 7] = ["en", "id", "ja", "es", "pt-br", "fr", "de"];
@@ -82,18 +156,21 @@ pub struct SetupLayout {
     pub view_bottom: f32,
     /// Where the content ends (unscrolled).
     pub content_bottom: f32,
+    /// "Step N of 5", centred over the dots.
+    pub counter: Rect,
     pub dots: Rect,
     pub skip: Option<Rect>,
-    pub back: Option<Rect>,
+    /// The main button (48; Classic 54).
     pub primary: Rect,
+    /// The second button (44; Classic 40): I have a backup, Back, Go to Library, Continue.
     pub secondary: Option<Rect>,
-    pub caption_y: f32,
     pub logo: Rect,
     pub title: Rect,
     pub body: Rect,
-    pub pick_label: Rect,
-    pub looks: [Rect; 2],
-    pub look_note: Rect,
+    /// The last page's card of three rows, each row, and the note under it.
+    pub done_card: Rect,
+    pub done_rows: [Rect; 3],
+    pub done_note: Rect,
     pub folder_card: Rect,
     pub folder_row: Rect,
     pub folder_note: Rect,
@@ -114,12 +191,6 @@ pub struct SetupLayout {
     pub lang_rows: Vec<Rect>,
 }
 
-impl SetupLayout {
-    fn zero() -> Rect {
-        Rect::new(0.0, 0.0, 0.0, 0.0)
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetupPage {
     Welcome,
@@ -127,16 +198,28 @@ pub enum SetupPage {
     Lists,
     Languages,
     Done,
+    /// After a backup is restored from Welcome: what came back. Not one of the steps.
+    Restored,
 }
 
 impl SetupPage {
+    /// The page's number as it is saved: leaving the app on the restore result resumes on
+    /// Languages, the page after it.
     pub fn index(self) -> u8 {
         match self {
             SetupPage::Welcome => 0,
             SetupPage::Storage => 1,
             SetupPage::Lists => 2,
-            SetupPage::Languages => 3,
+            SetupPage::Languages | SetupPage::Restored => 3,
             SetupPage::Done => 4,
+        }
+    }
+
+    /// The step the line "Step N of 5" names (None on the restore result).
+    pub fn step(self) -> Option<u8> {
+        match self {
+            SetupPage::Restored => None,
+            p => Some(p.index() + 1),
         }
     }
 
@@ -175,6 +258,10 @@ impl AppState {
         if page == SetupPage::Languages {
             self.setup_seed_languages();
         }
+        if page == SetupPage::Done {
+            // Asked once, as the last page opens, never while it is drawn.
+            self.setup_free_bytes = self.setup_storage_path().and_then(|p| disk_free_bytes(&p));
+        }
         self.screen = Screen::Setup(page);
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;
@@ -195,6 +282,7 @@ impl AppState {
             Some(SetupPage::Storage) => self.setup_go(SetupPage::Lists, db),
             Some(SetupPage::Lists) => self.setup_go(SetupPage::Languages, db),
             Some(SetupPage::Languages) => self.setup_go(SetupPage::Done, db),
+            Some(SetupPage::Restored) => self.setup_go(SetupPage::Languages, db),
             _ => {}
         }
     }
@@ -206,6 +294,7 @@ impl AppState {
             Some(SetupPage::Lists) => self.setup_go(SetupPage::Storage, db),
             Some(SetupPage::Languages) => self.setup_go(SetupPage::Lists, db),
             Some(SetupPage::Done) => self.setup_go(SetupPage::Languages, db),
+            Some(SetupPage::Restored) => self.setup_go(SetupPage::Welcome, db),
             _ => {}
         }
     }
@@ -217,11 +306,26 @@ impl AppState {
         }
     }
 
-    pub fn setup_finish(&mut self, db: &MangaDb) {
+    /// The guide is over: it never shows again, and the app opens on `tab`.
+    pub fn setup_finish_in(&mut self, tab: MainTab, db: &MangaDb) {
         self.settings.setup_done = true;
         self.settings.setup_page = 0;
+        self.setup_restored = None;
         let _ = db.save_settings(&self.settings);
-        self.switch_main_tab(MainTab::Browse, db);
+        self.switch_main_tab(tab, db);
+    }
+
+    pub fn setup_finish(&mut self, db: &MangaDb) {
+        self.setup_finish_in(MainTab::Browse, db);
+    }
+
+    /// The last page's main button: Browse, or with no list added the page where one is added.
+    fn setup_open_browse(&mut self, db: &MangaDb) {
+        let none = self.setup_no_source();
+        self.setup_finish(db);
+        if none {
+            self.open_extensions_tab();
+        }
     }
 
     /// "I already have a backup" on Welcome.
@@ -255,25 +359,75 @@ impl AppState {
         true
     }
 
-    /// A finished restore while on Welcome moves the guide on to Languages.
-    pub(super) fn setup_after_restore(&mut self, db: &MangaDb) {
+    /// A finished restore while on Welcome shows what came back, then moves on to Languages.
+    pub(super) fn setup_after_restore(&mut self, stats: &crate::model::BackupStats, db: &MangaDb) {
         if self.screen == Screen::Setup(SetupPage::Welcome) {
             // The restored languages are the person's own; nothing is ticked on top of them.
             self.settings.setup_langs_seeded = true;
-            self.setup_go(SetupPage::Languages, db);
+            self.setup_restored = Some(SetupRestored {
+                manga: stats.manga_count,
+                anime: stats.anime_count,
+                categories: stats.category_count,
+                sites: self.restored_sites_missing(db),
+            });
+            self.setup_go(SetupPage::Restored, db);
         }
+    }
+
+    /// How many different sites the library's titles (both sides) come from that are not installed.
+    fn restored_sites_missing(&self, db: &MangaDb) -> usize {
+        let installed: std::collections::HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let mut needed = std::collections::HashSet::new();
+        for kind in [0, 1] {
+            for m in db.list_library(None, "", kind).unwrap_or_default() {
+                if !installed.contains(&m.source_id) {
+                    needed.insert(m.source_id);
+                }
+            }
+        }
+        needed.len()
+    }
+
+    /// "Install both" on the restore result: asks for the sites the titles need, once the
+    /// restored lists have said what they hold.
+    fn setup_install_restored(&mut self) {
+        if self.repo_extensions.is_empty() {
+            self.toast("The lists are still loading. Try again in a moment.");
+            return;
+        }
+        self.install_all_missing_extensions();
+    }
+
+    /// The disk the Done page asks about: the chosen folder's, else the phone's main storage
+    /// or the computer's home folder.
+    fn setup_storage_path(&self) -> Option<String> {
+        let folder = self.settings.auto_backup_folder.as_str();
+        if !folder.is_empty() {
+            let path = if folder.starts_with("content://") { tree_uri_to_path(folder) } else { Some(folder.to_string()) };
+            if let Some(p) = path.filter(|p| std::path::Path::new(p).exists()) {
+                return Some(p);
+            }
+        }
+        if self.desktop {
+            return std::env::var("HOME").ok().or_else(|| Some("/".into()));
+        }
+        Some("/storage/emulated/0".to_string()).filter(|p| std::path::Path::new(p).exists()).or_else(|| Some("/data".into()))
     }
 }
 
 const LINE_TITLE: f32 = 34.0;
-const LINE_TITLE_BIG: f32 = 36.0;
 const LINE_BODY: f32 = 22.0;
+/// The edge the pages keep on both sides (dp), as on the boards.
+const SETUP_SIDE_DP: f32 = 24.0;
+/// One row of the last page's card, and the gap between the two buttons.
+const DONE_ROW_DP: f32 = 60.0;
+const FOOT_GAP_DP: f32 = 12.0;
 
 impl AppState {
-    /// The column the pages are laid in: full width on a phone, a centred strip on a computer.
+    /// The column the pages are laid in: 24 in from each edge on a phone, a centred strip on a computer.
     pub fn setup_column(&self) -> (f32, f32) {
         let d = self.density;
-        let w = (self.width - 40.0 * d).clamp(1.0, 440.0 * d);
+        let w = (self.width - 2.0 * SETUP_SIDE_DP * d).clamp(1.0, 440.0 * d);
         ((self.width - w) * 0.5, w)
     }
 
@@ -283,42 +437,158 @@ impl AppState {
             SetupPage::Storage => "Backups and your own files",
             SetupPage::Lists => "Add your sources",
             SetupPage::Languages => "Which languages do you read?",
-            SetupPage::Done => "You're all set",
+            SetupPage::Done => "Here's what you set up",
+            SetupPage::Restored => "Backup restored",
         }
     }
 
     pub fn setup_body(&self, page: SetupPage) -> String {
         match page {
-            SetupPage::Welcome => "Read manga and watch anime from the sites you choose. A few quick steps and you're ready.".into(),
+            SetupPage::Welcome => "Read manga and watch anime from the sites you choose. Three quick steps: storage, lists, languages.".into(),
             SetupPage::Storage => "Pick a folder. Holo Manga saves backups there, and reads manga files you put in it yourself. Downloads stay inside the app.".into(),
-            SetupPage::Lists => "Holo Manga gets manga and anime through extensions. Extensions come from lists that other people publish. Paste the address of a list you trust.".into(),
+            SetupPage::Lists => "A list is a web address that tells Holo Manga which sites you can read from. Holo Manga doesn't come with any, so paste the address of a list you trust.".into(),
             SetupPage::Languages => "Sites and chapters show only these. You can change this later in Settings, Browse.".into(),
-            SetupPage::Done => self.setup_summary(),
+            SetupPage::Done => "You can change any of this later in Settings.".into(),
+            SetupPage::Restored => self.setup_restored_line(),
         }
     }
 
-    /// One line on what the guide set up.
-    pub fn setup_summary(&self) -> String {
+    /// "Step 2 of 5" over the dots; none on the restore result.
+    pub fn setup_step_label(&self) -> Option<String> {
+        let page = self.setup_page()?;
+        page.step().map(|n| format!("Step {n} of {SETUP_STEPS}"))
+    }
+
+    /// The words on the main button.
+    pub fn setup_primary_label(&self, page: SetupPage) -> String {
+        match page {
+            SetupPage::Welcome => "Get started".into(),
+            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => "Next".into(),
+            SetupPage::Done => if self.setup_no_source() { "Add a list" } else { "Open Browse" }.into(),
+            SetupPage::Restored => match self.setup_restored.as_ref().map_or(0, |r| r.sites) {
+                0 => "Continue".into(),
+                1 => "Install it".into(),
+                2 => "Install both".into(),
+                _ => "Install all".into(),
+            },
+        }
+    }
+
+    /// The words on the second button; None when the page has only the main one.
+    pub fn setup_secondary_label(&self, page: SetupPage) -> Option<String> {
+        match page {
+            SetupPage::Welcome => Some("I have a backup".into()),
+            SetupPage::Storage | SetupPage::Lists | SetupPage::Languages => Some("Back".into()),
+            SetupPage::Done => Some("Go to Library".into()),
+            SetupPage::Restored => (self.setup_restored.as_ref().map_or(0, |r| r.sites) > 0).then(|| "Continue".into()),
+        }
+    }
+
+    /// What the restore result says: the counts it had, then how many sites need installing.
+    pub fn setup_restored_line(&self) -> String {
+        let r = self.setup_restored.clone().unwrap_or_default();
         let mut parts: Vec<String> = Vec::new();
-        if !self.settings.auto_backup_folder.is_empty() {
-            parts.push(format!("Backups go to {}", backup_folder_label(&self.settings.auto_backup_folder)));
+        if r.manga > 0 {
+            parts.push(format!("{} manga", r.manga));
         }
-        let lists = self.setup_lists.iter().filter(|(_, _, s)| matches!(s, ListStatus::Loaded | ListStatus::Loading)).count();
-        match lists {
-            0 => {}
-            1 => parts.push("1 extension list added".into()),
-            n => parts.push(format!("{n} extension lists added")),
+        if r.anime > 0 {
+            parts.push(format!("{} anime", r.anime));
         }
-        let names: Vec<String> = self.settings.source_langs.iter().filter(|l| *l != "all").map(|l| language_name(l)).collect();
-        match names.len() {
-            0 => {}
-            1..=3 => parts.push(format!("Reading in {}", names.join(", "))),
-            n => parts.push(format!("Reading in {}, {} and {} more", names[0], names[1], n - 2)),
+        if r.categories > 0 {
+            parts.push(format!("{} categor{}", r.categories, if r.categories == 1 { "y" } else { "ies" }));
         }
         if parts.is_empty() {
-            return "Nothing needed setting up. You can change anything later in Settings.".into();
+            return "Nothing came back from that backup.".into();
         }
-        format!("{}. You can change any of it later in Settings.", parts.join(". "))
+        let mut line = format!("{} restored", parts.join(", "));
+        if r.sites > 0 {
+            line.push_str(&format!(" · {} site{} installing", r.sites, if r.sites == 1 { " needs" } else { "s need" }));
+        }
+        line
+    }
+
+    /// The extension lists: added (loaded, or already there before the guide), still loading, failed.
+    pub fn setup_list_counts(&self) -> ListCounts {
+        let mut c = ListCounts::default();
+        for (_, _, status) in &self.setup_lists {
+            match status {
+                ListStatus::Loaded => c.added += 1,
+                ListStatus::Loading => c.loading += 1,
+                ListStatus::Failed(_) => c.failed += 1,
+                ListStatus::Empty => {}
+            }
+        }
+        let mine: Vec<String> = self.setup_lists.iter().map(|(_, u, _)| norm_repo_url(u)).collect();
+        c.added += self.repos.iter().filter(|r| !mine.contains(&norm_repo_url(&r.url))).count();
+        c
+    }
+
+    /// No list is added and none is on its way.
+    pub fn setup_no_source(&self) -> bool {
+        let c = self.setup_list_counts();
+        c.added == 0 && c.loading == 0
+    }
+
+    /// The last page is on screen and a list is still loading: the spinner turns, so the
+    /// host keeps drawing. Otherwise nothing here animates.
+    pub fn setup_spinning(&self) -> bool {
+        self.screen == Screen::Setup(SetupPage::Done) && self.setup_list_counts().loading > 0
+    }
+
+    /// The last page's three rows: what was chosen, said as it is.
+    pub fn setup_done_rows(&self) -> [SetupDoneRow; 3] {
+        let names: Vec<String> = self.settings.source_langs.iter().filter(|l| *l != "all").map(|l| language_name(l)).collect();
+        let langs = match names.len() {
+            0 => "None chosen".to_string(),
+            1..=3 => names.join(", "),
+            n => format!("{}, {} and {} more", names[0], names[1], n - 2),
+        };
+        let c = self.setup_list_counts();
+        let mut parts: Vec<String> = Vec::new();
+        if c.added > 0 {
+            parts.push(format!("{} added", c.added));
+        }
+        if c.loading > 0 {
+            parts.push(format!("{} still loading", c.loading));
+        }
+        if parts.is_empty() {
+            parts.push("None yet".into());
+        }
+        if c.failed > 0 {
+            parts.push(format!("{} couldn't load", c.failed));
+        }
+        let folder = &self.settings.auto_backup_folder;
+        let place = if !folder.is_empty() {
+            backup_folder_label(folder)
+        } else if self.desktop {
+            "On this computer".to_string()
+        } else {
+            "On this phone".to_string()
+        };
+        let storage = match self.setup_free_bytes {
+            Some(b) => format!("{place} · {} free", free_text(b)),
+            None => place,
+        };
+        [
+            SetupDoneRow { title: "Languages", desc: langs, mark: if names.is_empty() { DoneMark::Empty } else { DoneMark::Check } },
+            SetupDoneRow {
+                title: "Extension lists",
+                desc: parts.join(" · "),
+                mark: if c.loading > 0 { DoneMark::Spinner } else if c.added > 0 { DoneMark::Check } else { DoneMark::Empty },
+            },
+            SetupDoneRow { title: "Storage", desc: storage, mark: DoneMark::Check },
+        ]
+    }
+
+    /// The line under the rows: shown only while a list is loading, or when there is no list.
+    pub fn setup_done_note(&self) -> Option<String> {
+        let c = self.setup_list_counts();
+        match c.loading {
+            0 if c.added == 0 => Some("No sources yet. Add a list to see manga and anime in Browse.".into()),
+            0 => None,
+            1 => Some("The list that's still loading finishes on its own. Its sites show up in Browse when it's done.".into()),
+            _ => Some("The lists that are still loading finish on their own. Their sites show up in Browse when they're done.".into()),
+        }
     }
 
     /// The word under a list box once something has been pasted: text, then whether it is good news.
@@ -473,67 +743,89 @@ impl AppState {
         let page = self.setup_page().unwrap_or(SetupPage::Welcome);
         let d = self.density;
         let (x, w) = self.setup_column();
-        let z = SetupLayout::zero();
         let mut l = SetupLayout { x, w, ..Default::default() };
         let lines = |i: usize| self.setup_lines[i].max(1) as f32;
-        let has_skip = matches!(page, SetupPage::Storage | SetupPage::Lists | SetupPage::Languages);
-        let top = self.top_ins + 20.0 * d;
-        let row_h = if has_skip { 34.0 * d } else { 4.0 * d };
-        let skip_w = 64.0 * d;
-        if has_skip {
-            l.dots = Rect::new(x, top + 15.0 * d, w - skip_w - 12.0 * d, 4.0 * d);
-            l.skip = Some(Rect::new(x + w - skip_w, top, skip_w, row_h));
-        } else {
-            l.dots = Rect::new(x, top, w, 4.0 * d);
-        }
-        l.view_top = top + row_h;
+        let modern = self.modern();
+        let band = matches!(page, SetupPage::Storage | SetupPage::Lists | SetupPage::Languages);
 
-        // The buttons along the bottom.
-        let bottom = self.height - self.bot_ins - 24.0 * d;
-        // The main button's height follows the look (Modern 48, Classic 54); the gaps do not.
-        let bh = ui_parts::button_h_dp(ui_parts::ButtonSize::Main, self.modern()) * d;
-        let foot_h = if page == SetupPage::Welcome { 2.0 * bh + 35.0 * d } else { bh };
-        let foot = bottom - foot_h;
+        // The buttons along the bottom: the main one (48; Classic 54), the second under it (44; Classic 40).
+        let bh = ui_parts::button_h_dp(ui_parts::ButtonSize::Main, modern) * d;
+        let bh2 = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, modern) * d;
+        let has_second = self.setup_secondary_label(page).is_some();
+        let bottom = self.height - (self.bot_ins + 16.0 * d).max(40.0 * d);
+        let foot = bottom - if has_second { bh + FOOT_GAP_DP * d + bh2 } else { bh };
+        l.primary = Rect::new(x, foot, w, bh);
+        l.secondary = has_second.then(|| Rect::new(x, foot + bh + FOOT_GAP_DP * d, w, bh2));
         l.view_bottom = foot - 8.0 * d;
-        match page {
-            SetupPage::Welcome => {
-                l.primary = Rect::new(x, foot, w, bh);
-                l.secondary = Some(Rect::new(x, foot + bh + 10.0 * d, w, bh));
-                l.caption_y = foot + 2.0 * bh + 20.0 * d;
-            }
-            SetupPage::Done => l.primary = Rect::new(x, foot, w, bh),
-            _ => {
-                l.back = Some(Rect::new(x, foot, bh, bh));
-                l.primary = Rect::new(x + bh + 10.0 * d, foot, w - bh - 10.0 * d, bh);
-            }
+
+        // The dots and the step line: over the page's content on the three middle pages (with
+        // Skip at the right), under the words on Welcome and the last page.
+        let (dots_w, centre) = (66.0 * d, x + w * 0.5);
+        let top = self.top_ins;
+        l.view_top = top;
+        if band {
+            let ty = top + 12.0 * d;
+            l.counter = Rect::new(x, ty + 9.0 * d, w, 16.0 * d);
+            l.skip = Some(Rect::new(x + w - 64.0 * d, ty, 64.0 * d, 34.0 * d));
+            l.dots = Rect::new(centre - dots_w * 0.5, ty + 36.0 * d, dots_w, 6.0 * d);
+            l.view_top = l.dots.y + l.dots.h + 16.0 * d;
         }
 
         // Content, from the top.
-        let big = matches!(page, SetupPage::Welcome | SetupPage::Done);
         let mut y = l.view_top;
-        if big {
-            y += g(44.0) * d;
-            l.logo = Rect::new(x, y, 64.0 * d, 64.0 * d);
-            y += 64.0 * d + g(20.0) * d;
-        } else {
-            y += g(36.0) * d;
-        }
-        let title_lh = if big { LINE_TITLE_BIG } else { LINE_TITLE } * d;
-        l.title = Rect::new(x, y, w, lines(0) * title_lh);
-        y += l.title.h + 10.0 * d;
-        l.body = Rect::new(x, y, w, lines(1) * LINE_BODY * d);
-        y = l.body.y + l.body.h;
+        let title_h = lines(0) * LINE_TITLE * d;
+        let body_h = lines(1) * LINE_BODY * d;
         match page {
             SetupPage::Welcome => {
-                y += g(28.0) * d;
-                l.pick_label = Rect::new(x, y, w, 15.0 * d);
-                y += 15.0 * d + 10.0 * d;
-                let cw = (w - 12.0 * d) * 0.5;
-                l.looks = [Rect::new(x, y, cw, 145.0 * d), Rect::new(x + cw + 12.0 * d, y, cw, 145.0 * d)];
-                y += 145.0 * d + 10.0 * d;
-                l.look_note = Rect::new(x, y, w, 16.0 * d);
-                y += 16.0 * d;
+                y += g(100.0) * d;
+                l.logo = Rect::new(centre - 44.0 * d, y, 88.0 * d, 88.0 * d);
+                y += l.logo.h + g(28.0) * d;
+                l.title = Rect::new(x, y, w, title_h);
+                y += title_h + 12.0 * d;
+                l.body = Rect::new(x, y, w, body_h);
+                y += body_h + g(24.0) * d;
+                l.counter = Rect::new(x, y, w, 16.0 * d);
+                l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
+                y = l.dots.y + l.dots.h;
             }
+            SetupPage::Done => {
+                y += g(40.0) * d;
+                l.title = Rect::new(x, y, w, title_h);
+                y += title_h + 8.0 * d;
+                l.body = Rect::new(x, y, w, body_h);
+                y += body_h + g(24.0) * d;
+                l.done_card = Rect::new(x, y, w, 3.0 * DONE_ROW_DP * d + 2.0 * d);
+                for (i, row) in l.done_rows.iter_mut().enumerate() {
+                    *row = Rect::new(x, y + i as f32 * (DONE_ROW_DP + 1.0) * d, w, DONE_ROW_DP * d);
+                }
+                y += l.done_card.h;
+                if self.setup_done_note().is_some() {
+                    y += 12.0 * d;
+                    l.done_note = Rect::new(x + 16.0 * d, y, w - 32.0 * d, lines(2) * 16.0 * d);
+                    y += l.done_note.h;
+                }
+                y += g(24.0) * d;
+                l.counter = Rect::new(x, y, w, 16.0 * d);
+                l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
+                y = l.dots.y + l.dots.h;
+            }
+            SetupPage::Restored => {
+                y += g(40.0) * d;
+                l.title = Rect::new(x, y, w, title_h);
+                y += title_h + 8.0 * d;
+                l.body = Rect::new(x, y, w, body_h);
+                y += body_h;
+            }
+            _ => {
+                y += g(24.0) * d;
+                l.title = Rect::new(x, y, w, title_h);
+                y += title_h + 10.0 * d;
+                l.body = Rect::new(x, y, w, body_h);
+                y += body_h;
+            }
+        }
+        match page {
+            SetupPage::Welcome | SetupPage::Done | SetupPage::Restored => {}
             SetupPage::Storage => {
                 y += g(24.0) * d;
                 l.folder_row = Rect::new(x, y, w, 68.0 * d);
@@ -591,9 +883,7 @@ impl AppState {
                 y += rows as f32 * 45.0 * d - d;
                 l.lang_card = Rect::new(x, c0, w, y - c0);
             }
-            SetupPage::Done => {}
         }
-        let _ = z;
         l.content_bottom = y + if tight { 0.0 } else { 8.0 * d };
         l
     }
@@ -607,13 +897,17 @@ impl AppState {
         if let Some(r) = l.skip {
             out.push((r, SetupHit::Skip));
         }
-        if let Some(r) = l.back {
-            out.push((r, SetupHit::Back));
-        }
+        let installs = page == SetupPage::Restored && self.setup_restored.as_ref().is_some_and(|r| r.sites > 0);
+        out.push((l.primary, if installs { SetupHit::InstallRestored } else { SetupHit::Next }));
         if let Some(r) = l.secondary {
-            out.push((r, SetupHit::Restore));
+            let hit = match page {
+                SetupPage::Welcome => SetupHit::Restore,
+                SetupPage::Done => SetupHit::GoLibrary,
+                SetupPage::Restored => SetupHit::Continue,
+                _ => SetupHit::Back,
+            };
+            out.push((r, hit));
         }
-        out.push((l.primary, SetupHit::Next));
         let dy = -self.scroll_y;
         let mut put = |r: Rect, h: SetupHit| {
             let (y0, y1) = ((r.y + dy).max(l.view_top), (r.y + dy + r.h).min(l.view_bottom));
@@ -622,10 +916,7 @@ impl AppState {
             }
         };
         match page {
-            SetupPage::Welcome => {
-                put(l.looks[0], SetupHit::Look(Look::Classic));
-                put(l.looks[1], SetupHit::Look(Look::Modern));
-            }
+            SetupPage::Welcome | SetupPage::Done | SetupPage::Restored => {}
             SetupPage::Storage => {
                 put(l.folder_row, SetupHit::PickFolder);
                 put(l.toggle, SetupHit::ToggleBackups);
@@ -647,7 +938,6 @@ impl AppState {
                     }
                 }
             }
-            SetupPage::Done => {}
         }
         out
     }
@@ -663,13 +953,15 @@ impl AppState {
             SetupHit::Back => self.setup_back(db),
             SetupHit::Next => {
                 if self.setup_page() == Some(SetupPage::Done) {
-                    self.setup_finish(db);
+                    self.setup_open_browse(db);
                 } else {
                     self.setup_next(db);
                 }
             }
             SetupHit::Restore => self.setup_restore(),
-            SetupHit::Look(look) => self.set_look(look, db),
+            SetupHit::GoLibrary => self.setup_finish_in(MainTab::Library, db),
+            SetupHit::Continue => self.setup_next(db),
+            SetupHit::InstallRestored => self.setup_install_restored(),
             SetupHit::PickFolder => self.cmds.push(AppCmd::PickAutoBackupFolder),
             SetupHit::ToggleBackups => {
                 let hours = if self.settings.auto_backup_hours == 0 { 24 } else { 0 };

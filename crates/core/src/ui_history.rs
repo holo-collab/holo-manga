@@ -189,6 +189,9 @@ impl AppState {
     /// A tap on the list: the cross removes the entry, the cover opens the title's page,
     /// the rest of the row carries on reading.
     pub(crate) fn history_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if self.empty_page_tap(x, y, db) {
+            return;
+        }
         let Some(i) = self.history_layout().into_iter().find_map(|(ry, h, r)| match r {
             HistoryRow::Item(i) if y >= ry && y < ry + h => Some(i),
             _ => None,

@@ -569,9 +569,12 @@ pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;
+#[path = "ui_empty.rs"]
+mod ui_empty;
+pub use ui_empty::{empty_text_lines, EmptyIcon, EmptyPage};
 #[path = "ui_setup.rs"]
 mod ui_setup;
-pub use ui_setup::{tree_uri_to_path, ListStatus, SetupHit, SetupLang, SetupLayout, SetupPage, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO};
+pub use ui_setup::{disk_free_bytes, free_text, tree_uri_to_path, DoneMark, ListCounts, ListStatus, SetupDoneRow, SetupHit, SetupLang, SetupLayout, SetupPage, SetupRestored, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, SETUP_STEPS};
 #[path = "ui_scale.rs"]
 mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
@@ -851,6 +854,10 @@ pub struct AppState {
     pub setup_lists: Vec<(MediaKind, String, ListStatus)>,
     /// Lines the guide's title, paragraph and notes take at their real width (set by drawing).
     pub setup_lines: [u8; 4],
+    /// Bytes free where the guide's last page says storage is; asked once as that page opens.
+    pub setup_free_bytes: Option<u64>,
+    /// What a backup restored from Welcome brought back; shown on the guide's result page.
+    pub setup_restored: Option<SetupRestored>,
     /// Lists the guide itself added in this run (addresses as the list keeps them).
     pub setup_added: Vec<String>,
     /// What the guide's language search looks for.
@@ -1295,6 +1302,8 @@ impl AppState {
             system_lang: "en".into(),
             setup_lists: Vec::new(),
             setup_lines: [2, 3, 2, 1],
+            setup_free_bytes: None,
+            setup_restored: None,
             setup_added: Vec::new(),
             setup_lang_query: String::new(),
             needs_redraw: false,
@@ -6143,7 +6152,6 @@ impl AppState {
                 match self.browse_subtab {
                     BrowseSubTab::Sources => {
                         let rel_y = y - content_top + self.scroll_y;
-                        let mut offset = 0.0f32;
                         if !self.source_query.trim().is_empty() {
                             let g_h = 48.0 * d;
                             if rel_y >= 0.0 && rel_y < g_h {
@@ -6151,23 +6159,10 @@ impl AppState {
                                 self.start_global_search(q);
                                 return;
                             }
-                            offset += g_h;
                         }
                         let visible_sources = self.filtered_sources();
                         if visible_sources.is_empty() {
-                            let card_top = offset + 16.0 * d;
-                            let card_h = 74.0 * d;
-                            if rel_y >= card_top && rel_y < card_top + card_h {
-                                self.browse_subtab = BrowseSubTab::Extensions;
-                                self.scroll_y = 0.0;
-                                for repo in self.repos.clone() {
-                                    self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
-                                }
-                            } else if rel_y >= card_top + card_h + 12.0 * d
-                                && rel_y < card_top + card_h * 2.0 + 12.0 * d
-                            {
-                                self.cmds.push(AppCmd::PickLocalFolder);
-                            }
+                            self.empty_page_tap(x, y, db);
                             return;
                         }
                         self.sources_tap(x, y, db);
@@ -7964,3 +7959,9 @@ mod look_tests;
 #[cfg(test)]
 #[path = "setup_tests.rs"]
 mod setup_tests;
+#[cfg(test)]
+#[path = "empty_page_tests.rs"]
+mod empty_page_tests;
+#[cfg(test)]
+#[path = "setup_glass_tests.rs"]
+mod setup_glass_tests;

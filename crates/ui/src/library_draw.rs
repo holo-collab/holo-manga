@@ -9,7 +9,7 @@ use std::fmt::Write;
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
 use manga_core::ui::{
-    badge_str, AppState, CoverAct, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TEXT, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP,
+    badge_str, AppState, CoverAct, EmptyIcon, EmptyLayout, EmptyPage, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TEXT, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -197,35 +197,65 @@ fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     glass::draw_play_button(batch, pal, d, play);
 }
 
-/// The empty library: an icon tile, a title, two lines of help, and the two buttons.
+/// The empty library: the shared empty page with its two buttons.
 fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
-    let d = st.density;
     let Some(e) = st.empty_library_layout() else { return };
-    batch.rect(e.icon, glass::ctl_fill(pal), 20.0 * d);
-    glass::draw_line_icon(batch, LineIcon::Book, e.icon.x + e.icon.w * 0.5, e.icon.y + e.icon.h * 0.5, 28.0 * d, Rgba::hex(pal.sub));
+    let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };
+    draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, EMPTY_TEXT, [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
+}
+
+/// An empty page of Updates, History or Browse, from its words and rectangles.
+pub(crate) fn draw_empty_view(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, p: &EmptyPage) {
+    let icon = match p.icon {
+        EmptyIcon::Book => LineIcon::Book,
+        EmptyIcon::Retry => LineIcon::Retry,
+        EmptyIcon::Clock => LineIcon::Clock,
+        EmptyIcon::Compass => LineIcon::Compass,
+    };
+    let button = p.button.as_deref().map(|b| (b, ButtonKind::Quiet));
+    draw_empty_parts(gl, r, batch, st, pal, &p.layout, icon, &p.title, &p.text, [button, None]);
+}
+
+/// The one part every empty page is drawn with: a tile with a line icon, the 17 line, the
+/// grey line (at most two lines, centred) and up to two buttons, each in the rectangle
+/// `EmptyLayout` gave it. Round in Modern, square in Classic.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_empty_parts(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    batch: &mut Batch,
+    st: &mut AppState,
+    pal: &Palette,
+    e: &EmptyLayout,
+    icon: LineIcon,
+    title: &str,
+    text: &str,
+    buttons: [Option<(&str, ButtonKind)>; 2],
+) {
+    let d = st.density;
+    batch.rect(e.icon, glass::ctl_fill(pal), if pal.round { 20.0 * d } else { 0.0 });
+    glass::draw_line_icon(batch, icon, e.icon.x + e.icon.w * 0.5, e.icon.y + e.icon.h * 0.5, 28.0 * d, Rgba::hex(pal.sub));
     let cx = e.title.x + e.title.w * 0.5;
     let (tem, bem) = (pal.px(Role::SubTitle, d), pal.px(Role::Body, d));
-    let tw = st.cached_text_w(EMPTY_TITLE, tem, || r.measure(EMPTY_TITLE, tem, e.title.w, pal.weight(Role::SubTitle)));
-    r.text(gl, batch, EMPTY_TITLE, cx - tw * 0.5, label_baseline(e.title.y, e.title.h, tem), tem, e.title.w, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    let tw = st.cached_text_w(title, tem, || r.measure(title, tem, e.title.w, pal.weight(Role::SubTitle)));
+    r.text(gl, batch, title, cx - tw * 0.5, label_baseline(e.title.y, e.title.h, tem), tem, e.title.w, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     // The help text, centred, at most two lines of 21 (the count the layout was made from).
     let w = e.text.w;
-    let lines = st.cover_name_lines(EMPTY_TEXT, w, || wrap_two(r, EMPTY_TEXT, bem, w, pal.weight(Role::Body)));
-    let (first, second) = if lines.n >= 2 && (lines.split as usize) < EMPTY_TEXT.len() {
-        let (a, b) = EMPTY_TEXT.split_at(lines.split as usize);
+    let lines = st.cover_name_lines(text, w, || wrap_two(r, text, bem, w, pal.weight(Role::Body)));
+    let (first, second) = if lines.n >= 2 && (lines.split as usize) < text.len() {
+        let (a, b) = text.split_at(lines.split as usize);
         (a.trim_end(), Some(b))
     } else {
-        (EMPTY_TEXT, None)
+        (text, None)
     };
     for (i, line) in [Some(first), second].into_iter().flatten().enumerate() {
         let lw = st.cached_text_w(line, bem, || r.measure(line, bem, w, pal.weight(Role::Body)));
         r.text(gl, batch, line, cx - lw * 0.5, label_baseline(e.text.y + i as f32 * 21.0 * d, 21.0 * d, bem), bem, w, Rgba::hex(pal.sub), pal.weight(Role::Body));
     }
-    crate::parts::draw_button(gl, r, batch, pal, d, e.open, "Open Browse", ButtonKind::Primary, false);
-    if st.other_side_count > 0 {
-        let label = st.empty_second_label();
-        crate::parts::draw_button(gl, r, batch, pal, d, e.second, &label, ButtonKind::Quiet, false);
-    } else {
-        crate::parts::draw_button(gl, r, batch, pal, d, e.second, "Restore a backup", ButtonKind::Quiet, false);
+    for (rect, button) in [e.open, e.second].into_iter().zip(buttons) {
+        if let Some((label, kind)) = button {
+            crate::parts::draw_button(gl, r, batch, pal, d, rect, label, kind, false);
+        }
     }
 }
 

@@ -384,6 +384,9 @@ impl AppState {
 
     /// A tap on the Updates list at screen `(x, y)`.
     pub(crate) fn updates_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if self.empty_page_tap(x, y, db) {
+            return;
+        }
         let rel_y = y - self.page_top() + self.scroll_y - self.updates_banner_h();
         let layout = self.updates_layout(0.0);
         if self.glass_page() {

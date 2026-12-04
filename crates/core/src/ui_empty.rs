@@ -1,0 +1,142 @@
+//! The empty pages: a tile with a line icon, one 17 line, a grey line or two under it, and
+//! at most one grey 44 button. Library, Updates, History and Browse all use this one part;
+//! its rectangles come from `EmptyLayout::build`, which the drawing and the taps share.
+
+use super::glass_parts as gp;
+use super::ui_parts::{button_h_dp, ButtonSize};
+use super::*;
+
+/// The icon in an empty page's tile (the drawing side maps these to its line icons).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EmptyIcon {
+    Book,
+    Retry,
+    Clock,
+    Compass,
+}
+
+/// What an empty page says, and where its parts are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EmptyPage {
+    pub icon: EmptyIcon,
+    pub title: String,
+    pub text: String,
+    /// The one grey button's words; None when the page has no button.
+    pub button: Option<String>,
+    pub layout: EmptyLayout,
+}
+
+/// How many lines a grey line of `text` takes in `avail` px of room: counted from its length
+/// (about 7.8 dp a letter), so the drawing and the button under it agree without measuring.
+pub fn empty_text_lines(text: &str, avail: f32, d: f32) -> usize {
+    ((text.chars().count() as f32 * 7.8 / (avail / d.max(0.01))).ceil() as usize).clamp(1, 4)
+}
+
+impl EmptyLayout {
+    /// The parts of an empty page in a column `left`/`width` wide, the tile `top` from the
+    /// top: a 64 tile, the 17 line 16 under it, the grey line 6 under that and, 24 under
+    /// the words, a button of `first_h_dp` and, 12 under it, one of `second_h_dp`. A button
+    /// of height 0 is not there.
+    pub fn build(left: f32, width: f32, top: f32, d: f32, lines: usize, first_h_dp: f32, second_h_dp: f32) -> EmptyLayout {
+        let icon_s = 64.0 * d;
+        let icon = Rect::new(left + (width - icon_s) * 0.5, top, icon_s, icon_s);
+        let title = Rect::new(left + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + 16.0 * d, width - 4.0 * gp::SIDE_DP * d, 21.0 * d);
+        let text = Rect::new(title.x, title.y + title.h + 6.0 * d, title.w, lines as f32 * 21.0 * d);
+        let open = Rect::new(title.x, text.y + text.h + 24.0 * d, title.w, first_h_dp * d);
+        let second = Rect::new(title.x, open.y + open.h + if first_h_dp > 0.0 { 12.0 * d } else { 0.0 }, title.w, second_h_dp * d);
+        EmptyLayout { icon, title, text, lines, open, second }
+    }
+}
+
+impl AppState {
+    /// A page with one grey button under its words.
+    fn one_button_page(&self, icon: EmptyIcon, title: &str, text: &str, button: Option<&str>) -> EmptyPage {
+        let d = self.density;
+        let (left, width) = (self.content_left(), self.content_width());
+        let lines = empty_text_lines(text, width - 4.0 * gp::SIDE_DP * d, d);
+        let btn_h = if button.is_some() { button_h_dp(ButtonSize::Standard, self.modern()) } else { 0.0 };
+        let layout = EmptyLayout::build(left, width, self.page_top() + 96.0 * d, d, lines, btn_h, 0.0);
+        EmptyPage { icon, title: title.into(), text: text.into(), button: button.map(str::to_string), layout }
+    }
+
+    /// Updates with nothing in it (and no check running): "No new chapters".
+    pub fn updates_empty_page(&self) -> Option<EmptyPage> {
+        if !self.updates.is_empty() || self.lib_sync.is_some() {
+            return None;
+        }
+        let anime = self.kind() == 1;
+        let title = if anime { "No new episodes" } else { "No new chapters" };
+        let text = if self.desktop {
+            if anime { "Click Check now to look for new episodes." } else { "Click Check now to look for new chapters." }
+        } else if anime {
+            "Pull down to check for new episodes."
+        } else {
+            "Pull down to check for new chapters."
+        };
+        Some(self.one_button_page(EmptyIcon::Retry, title, text, Some("Check now")))
+    }
+
+    /// History with nothing in it: "Nothing read yet". A search that finds no row is "Nothing matches".
+    pub fn history_empty_page(&self) -> Option<EmptyPage> {
+        let anime = self.kind() == 1;
+        if self.history.is_empty() {
+            let (title, text) = if anime {
+                ("Nothing watched yet", "Episodes you play show up here, so you can pick up where you left off.")
+            } else {
+                ("Nothing read yet", "Chapters you open show up here, so you can pick up where you left off.")
+            };
+            return Some(self.one_button_page(EmptyIcon::Clock, title, text, Some("Open Library")));
+        }
+        let none_match = !self.history_query.trim().is_empty() && !self.history_layout().iter().any(|(_, _, r)| matches!(r, HistoryRow::Item(_)));
+        none_match.then(|| self.one_button_page(EmptyIcon::Clock, "Nothing matches", "Try another word.", None))
+    }
+
+    /// Browse with no sources to show: "No sources yet", with the Extensions button.
+    pub fn browse_empty_page(&self) -> Option<EmptyPage> {
+        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Sources || !self.filtered_sources().is_empty() {
+            return None;
+        }
+        if !self.source_query.trim().is_empty() {
+            return Some(self.one_button_page(EmptyIcon::Compass, "Nothing matches", "Try another word.", None));
+        }
+        let text = if self.kind() == 1 { "Add a list of extensions to get anime sites to watch from." } else { "Add a list of extensions to get manga sites to read from." };
+        Some(self.one_button_page(EmptyIcon::Compass, "No sources yet", text, Some("Extensions")))
+    }
+
+    /// A tap on an empty page's button: true when the page had it and the tap was on it.
+    pub(crate) fn empty_page_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
+        let tab = match self.screen {
+            Screen::Main(t) => t,
+            _ => return false,
+        };
+        match tab {
+            MainTab::Updates => {
+                let Some(p) = self.updates_empty_page() else { return false };
+                if p.button.is_none() || !p.layout.open.contains(x, y) {
+                    return false;
+                }
+                if self.queue_library_sync() == 0 && self.lib_sync.is_none() {
+                    self.toast("Nothing to check yet. Add titles to your library first.");
+                }
+                true
+            }
+            MainTab::History => {
+                let Some(p) = self.history_empty_page() else { return false };
+                if p.button.is_none() || !p.layout.open.contains(x, y) {
+                    return false;
+                }
+                self.switch_main_tab(MainTab::Library, db);
+                true
+            }
+            MainTab::Browse => {
+                let Some(p) = self.browse_empty_page() else { return false };
+                if p.button.is_none() || !p.layout.open.contains(x, y) {
+                    return false;
+                }
+                self.open_extensions_tab();
+                true
+            }
+            MainTab::Library | MainTab::More => false,
+        }
+    }
+}
