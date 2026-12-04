@@ -973,6 +973,12 @@ pub struct AppState {
     pub update_errors: Vec<UpdateError>,
     /// Set while drawing when something animated (a spinner) is on screen.
     pub spinner_drawn: bool,
+    /// Where the desktop's cover wash sits in the picture atlas, set while drawing; `None`
+    /// when no wash is drawn this frame.
+    pub wash_uv: Option<[f32; 4]>,
+    /// The wash's atlas key and which title it was made for (title id, cover address),
+    /// kept so the key is built once per title and not per frame.
+    pub(crate) wash_key: (i64, String),
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
     /// it a double tap (zoom). `(x, y, time ms)`.
     pub pending_center_tap: Option<(f32, f32, u64)>,
@@ -1261,6 +1267,8 @@ impl AppState {
             lib_sync: None,
             update_errors: Vec::new(),
             spinner_drawn: false,
+            wash_uv: None,
+            wash_key: (-1, String::new()),
             pending_center_tap: None,
             pull_dist: 0.0,
             scrubbing: false,
@@ -7201,7 +7209,7 @@ mod ui_title_menu;
 pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
 #[path = "ui_continue.rs"]
 mod ui_continue;
-pub use ui_continue::ContinueItem;
+pub use ui_continue::{ContinueItem, COVER_WASH_PREFIX};
 #[path = "ui_history.rs"]
 mod ui_history;
 pub use ui_history::HistoryRow;

@@ -109,3 +109,58 @@ fn not_on_a_narrow_phone_or_while_searching() {
     st.library_query = "zz".into();
     assert!(!st.shows_continue_row());
 }
+
+#[test]
+fn the_cover_wash_is_only_drawn_with_desktop_glass() {
+    let (db, mut st, ms) = library(true);
+    read(&db, &ms[0], "Ch 2", 4, false, 10);
+    st.reload_library(&db);
+    st.settings.look = Look::Modern;
+    st.settings.frosted_glass = true;
+    assert!(st.cover_wash_wanted(), "desktop, Modern, glass on");
+    assert_eq!(st.cover_wash_key(), Some("wash:cov:5:/A"), "taken from the newest Continue title");
+
+    st.settings.frosted_glass = false;
+    assert!(!st.cover_wash_wanted(), "glass off");
+    assert_eq!(st.cover_wash_key(), None);
+    st.settings.frosted_glass = true;
+    st.settings.look = Look::Classic;
+    assert!(!st.cover_wash_wanted(), "Classic");
+    st.settings.look = Look::Modern;
+    st.screen = Screen::Reader;
+    assert!(!st.cover_wash_wanted(), "only on the main screens");
+    st.screen = Screen::Main(MainTab::Library);
+
+    st.continue_items.clear();
+    assert!(!st.cover_wash_wanted(), "no Continue cover: nothing extra");
+    st.reload_library(&db);
+
+    st.continue_items[0].manga.is_private = true;
+    assert!(!st.cover_wash_wanted(), "a private title never washes the window");
+    st.reload_library(&db);
+
+    let (db, mut phone, ms) = library(false);
+    read(&db, &ms[0], "Ch 2", 4, false, 10);
+    phone.reload_library(&db);
+    phone.settings.look = Look::Modern;
+    phone.settings.frosted_glass = true;
+    assert!(!phone.cover_wash_wanted(), "never on the phone");
+}
+
+#[test]
+fn the_wash_asks_for_the_cover_once_and_follows_the_title() {
+    let (db, mut st, ms) = library(true);
+    read(&db, &ms[0], "Ch 2", 4, false, 10);
+    st.reload_library(&db);
+    st.settings.look = Look::Modern;
+    st.settings.frosted_glass = true;
+    st.continue_items[0].manga.thumbnail_url = "https://c/a.png".into();
+    st.cmds.clear();
+    st.request_cover_wash();
+    st.request_cover_wash();
+    let asked: Vec<_> = st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchCoverImage { cover_key, .. } if cover_key == "wash:cov:5:/A")).collect();
+    assert_eq!(asked.len(), 1, "asked once while the answer is on its way");
+    read(&db, &ms[1], "Ch 1", 3, false, 50);
+    st.reload_library(&db);
+    assert_eq!(st.cover_wash_key(), Some("wash:cov:5:/B"), "a new Continue title gets its own wash");
+}

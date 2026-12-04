@@ -1118,7 +1118,14 @@ impl App {
             Msg::Cover { key, w, h, rgba } => {
                 let ok = w > 0 && h > 0;
                 if ok && let Some(g) = self.gfx.as_mut() {
-                    g.renderer.icon(&g.gl, &key, &rgba, w, h);
+                    if key.starts_with(manga_core::ui::COVER_WASH_PREFIX) {
+                        // The cover behind the glass: its colours only, made once, in a slot of its own.
+                        let small = manga_draw::shape::wash(&rgba, w, h);
+                        let slot = manga_draw::shape::wash_to_square(&small, w);
+                        g.renderer.icon(&g.gl, &key, &slot, w, h);
+                    } else {
+                        g.renderer.icon(&g.gl, &key, &rgba, w, h);
+                    }
                 }
                 st.on_cover_result(&key, ok);
             }

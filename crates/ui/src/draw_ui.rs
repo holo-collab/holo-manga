@@ -26,6 +26,20 @@ fn glass_on(st: &AppState) -> bool {
     st.settings.frosted_glass && st.settings.look == Look::Modern && matches!(st.screen, Screen::Main(_))
 }
 
+/// How strongly the cover wash tints the window background.
+const WASH_OPACITY: f32 = 0.55;
+
+/// Draws the part of the cover wash that lies under `rect` (the wash stretches over the
+/// whole window). Drawn on top of a solid strip, it puts back what the strip hid. Nothing
+/// when no wash is drawn this frame.
+fn wash_over(batch: &mut Batch, st: &AppState, rect: Rect) {
+    let Some([u0, v0, u1, v1]) = st.wash_uv else { return };
+    let (ww, wh) = (st.window_w().max(1.0), st.height.max(1.0));
+    let at = |t: f32, a: f32, b: f32| a + (b - a) * t.clamp(0.0, 1.0);
+    let uv = [at(rect.x / ww, u0, u1), at(rect.y / wh, v0, v1), at((rect.x + rect.w) / ww, u0, u1), at((rect.y + rect.h) / wh, v0, v1)];
+    batch.image(rect, uv, 0.0, WASH_OPACITY);
+}
+
 /// The glass tint of the current palette.
 fn glass_tint(pal: &Palette) -> Rgba {
     let [r, g, b, a] = pal.glass_tint;
@@ -125,6 +139,17 @@ pub fn draw_app(
     }
 
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
+    // The desktop's cover wash goes first, so the glass blurs it along with the page. The
+    // little picture is made once per cover; each frame only draws one stretched square.
+    st.wash_uv = None;
+    if st.cover_wash_wanted() {
+        let uv = st.cover_wash_key().and_then(|k| r.icon_uv(k));
+        if uv.is_none() {
+            st.request_cover_wash();
+        }
+        st.wash_uv = uv;
+        wash_over(batch, st, Rect::new(0.0, 0.0, st.window_w(), st.height));
+    }
 
     match st.screen.clone() {
         Screen::Main(tab) => {
@@ -135,6 +160,7 @@ pub fn draw_app(
                 st.scroll_y = st.max_scroll.max(0.0);
                 batch.clear();
                 batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
+                wash_over(batch, st, Rect::new(0.0, 0.0, st.window_w(), st.height));
                 draw_main_content(gl, r, batch, st, tab);
             }
             if glass_on(st) {
@@ -798,6 +824,10 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         batch.frost(Rect::new(cx, 0.0, cw, glass_header_bottom(st)), 0.0, glass_tint(pal));
     } else {
         batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
+        if pal.round {
+            // Modern's solid header is the page's own colour, so the wash runs through it.
+            wash_over(batch, st, Rect::new(cx, 0.0, cw, hb));
+        }
     }
     let modern = st.settings.look != Look::Classic;
     if !modern {
@@ -936,7 +966,9 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, bottom: f32) {
     let pal = palette(st);
     let d = st.density;
-    batch.rect(Rect::new(st.content_left(), top, st.content_width(), bottom - top), Rgba::hex(bg(st)), 0.0);
+    let strip = Rect::new(st.content_left(), top, st.content_width(), bottom - top);
+    batch.rect(strip, Rgba::hex(bg(st)), 0.0);
+    wash_over(batch, st, strip);
     let classic = st.settings.look == Look::Classic;
     if classic {
         batch.rect(Rect::new(st.content_left() + 16.0 * d, bottom - d, st.content_width() - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
@@ -1346,6 +1378,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // The strip round the panel: a page drawn beside the sidebar is shifted right, and
         // this strip would otherwise show the empty window behind it (black, in light).
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
+        wash_over(batch, st, Rect::new(0.0, 0.0, w, st.height));
         if glass_on(st) {
             batch.frost(panel, pal.r_card.max(20.0) * d, glass_tint(pal));
         } else {
@@ -1559,6 +1592,7 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(Rect::new(cx, hb + cat_h - d, cw, d), Rgba::hex(pal.div), 0.0);
     } else if !glass_header(st) {
         batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bg(st)), 0.0);
+        wash_over(batch, st, Rect::new(cx, hb, cw, cat_h));
     }
     let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into()), (Some(0), "Default".into())];
     for c in &st.categories {
@@ -5502,6 +5536,22 @@ mod glass_tests {
         assert_eq!(n, 2);
         assert_eq!(regions[1], st.sidebar_rect());
         assert_eq!(regions[0].x, st.content_left());
+    }
+
+    #[test]
+    fn the_wash_is_one_stretched_square_and_strips_take_their_own_slice() {
+        let mut st = main_screen(Look::Modern, true);
+        st.desktop = true;
+        st.window_width = 1000.0;
+        st.height = 500.0;
+        let mut batch = Batch::default();
+        wash_over(&mut batch, &st, Rect::new(0.0, 0.0, 1000.0, 500.0));
+        assert_eq!(batch.len(), 0, "no wash, nothing drawn");
+        st.wash_uv = Some([0.0, 0.0, 0.5, 0.5]);
+        wash_over(&mut batch, &st, Rect::new(0.0, 0.0, 1000.0, 500.0));
+        assert_eq!(batch.len(), 1, "one quad for the whole window");
+        wash_over(&mut batch, &st, Rect::new(500.0, 0.0, 500.0, 250.0));
+        assert_eq!(batch.len(), 2);
     }
 }
 

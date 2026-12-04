@@ -15,6 +15,9 @@ pub struct ContinueItem {
     pub chapter_id: i64,
 }
 
+/// Atlas keys of cover washes start with this; the host turns such an answer into a wash.
+pub const COVER_WASH_PREFIX: &str = "wash:";
+
 const ROW_H: f32 = 100.0;
 const CARD_H: f32 = 80.0;
 
@@ -51,6 +54,38 @@ impl AppState {
             let title = m.title.clone();
             self.continue_items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target });
         }
+    }
+
+    /// The desktop's cover wash is wanted: Modern, frosted glass on, a main screen, and a
+    /// title to take the colours from (the newest in Continue reading). Never for a private
+    /// title: the private library keeps its covers out of the shared window.
+    pub fn cover_wash_wanted(&self) -> bool {
+        self.desktop
+            && self.settings.look == Look::Modern
+            && self.settings.frosted_glass
+            && matches!(self.screen, Screen::Main(_))
+            && self.continue_items.first().is_some_and(|c| !c.manga.is_private)
+    }
+
+    /// The atlas key the wash of the current Continue cover lives under, when one is wanted.
+    /// Built again only when the title changes.
+    pub fn cover_wash_key(&mut self) -> Option<&str> {
+        if !self.cover_wash_wanted() {
+            return None;
+        }
+        let m = &self.continue_items.first()?.manga;
+        if self.wash_key.0 != m.id || self.wash_key.1.is_empty() {
+            self.wash_key = (m.id, format!("{COVER_WASH_PREFIX}{}", m.cover_key()));
+        }
+        Some(&self.wash_key.1)
+    }
+
+    /// Ask for the current cover's pixels so a wash can be made from them (the host answers
+    /// under the wash key, from its copy on disk when it has one).
+    pub fn request_cover_wash(&mut self) {
+        let Some(key) = self.cover_wash_key().map(str::to_owned) else { return };
+        let Some(m) = self.continue_items.first().map(|c| c.manga.clone()) else { return };
+        self.request_cover_if_needed(m.source_id, &key, &m.thumbnail_url);
     }
 
     /// Wide enough for a row of cards: computers and an unfolded Fold.
