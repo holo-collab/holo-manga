@@ -515,7 +515,40 @@ struct State {
     h: u32,
 }
 
+/// Video formats this computer's player library can't decode, from mpv's "decoder-list".
+/// OpenH264 alone doesn't count: it can't play the H.264 that streams use. Fedora's own
+/// library ships without H.264 and HEVC, and lists only OpenH264.
+pub fn unplayable_formats(decoder_list: &str) -> Vec<&'static str> {
+    if decoder_list.trim().is_empty() {
+        return Vec::new();
+    }
+    ["h264", "hevc"]
+        .into_iter()
+        .filter(|codec| {
+            let tag = format!("\"codec\":\"{codec}\",\"driver\":\"");
+            !decoder_list.match_indices(&tag).any(|(i, _)| !decoder_list[i + tag.len()..].starts_with("libopenh264\""))
+        })
+        .collect()
+}
+
+/// What to tell someone whose episode is in a format their computer can't decode.
+pub fn format_advice(codec: &str, missing: &[&str]) -> Option<String> {
+    let name = match codec {
+        "h264" => "H.264",
+        "hevc" => "HEVC",
+        _ => return None,
+    };
+    missing.contains(&codec).then(|| {
+        format!(
+            "This episode is {name} video, and this computer's video library can't play {name}. On Fedora, \
+             swap in the full library from RPM Fusion: sudo dnf swap ffmpeg-free ffmpeg --allowerasing"
+        )
+    })
+}
+
 struct Player<'a> {
+    /// Formats the player library can't decode (see unplayable_formats).
+    missing: Vec<&'static str>,
     /// Smooth motion: how often the screen refreshes, and when the last picture went out.
     pace: Option<Duration>,
     last_swap: Option<Instant>,
@@ -629,6 +662,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         ("container-fps", Kind::Double),
         ("estimated-vf-fps", Kind::Double),
         ("speed", Kind::Double),
+        ("current-tracks/video/codec", Kind::Str),
     ] {
         mpv.observe(name, kind);
     }
@@ -642,7 +676,12 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
     })?;
     mpv.command(&["loadfile", &opts.url])?;
     let live_frames = opts.frames;
+    let missing = unplayable_formats(&mpv.get_string("decoder-list").unwrap_or_default());
+    if !missing.is_empty() {
+        note(Note::Said(format!("the player library can't decode {missing:?}")));
+    }
     let mut p = Player {
+        missing,
         gl,
         mpv,
         rtx,
@@ -731,6 +770,12 @@ impl Player<'_> {
                     return Ok(true);
                 }
                 Event::Property(name, v) => match (name.as_str(), v) {
+                    ("current-tracks/video/codec", Value::Str(codec)) => {
+                        if let Some(why) = format_advice(&codec, &self.missing) {
+                            (self.note)(Note::Failed(why));
+                            return Ok(true);
+                        }
+                    }
                     ("dwidth", Value::Int(w)) => self.video.0 = w as u32,
                     ("dheight", Value::Int(h)) => self.video.1 = h as u32,
                     ("dwidth" | "dheight", Value::None) => self.video = (0, 0),
@@ -1039,6 +1084,27 @@ fn wait_until(t: Instant) {
 
 #[cfg(test)]
 mod tests {
+    const FEDORA: &str = r#"[{"codec":"vp9","driver":"vp9","description":"Google VP9"},{"codec":"av1","driver":"libdav1d","description":"dav1d"},{"codec":"h264","driver":"libopenh264","description":"OpenH264"}]"#;
+    const FULL: &str = r#"[{"codec":"h264","driver":"h264","description":"H.264"},{"codec":"hevc","driver":"hevc","description":"HEVC"},{"codec":"h264","driver":"libopenh264","description":"OpenH264"}]"#;
+
+    #[test]
+    fn a_library_without_h264_and_hevc_is_noticed() {
+        use super::unplayable_formats;
+        assert_eq!(unplayable_formats(FEDORA), vec!["h264", "hevc"], "OpenH264 can't play what streams use");
+        assert!(unplayable_formats(FULL).is_empty());
+        assert!(unplayable_formats("").is_empty(), "no list: don't guess");
+    }
+
+    #[test]
+    fn an_episode_in_a_missing_format_gets_the_fix_in_plain_words() {
+        use super::{format_advice, unplayable_formats};
+        let missing = unplayable_formats(FEDORA);
+        let why = format_advice("h264", &missing).unwrap();
+        assert!(why.contains("H.264") && why.contains("sudo dnf swap ffmpeg-free ffmpeg --allowerasing"), "{why}");
+        assert_eq!(format_advice("vp9", &missing), None, "formats it can play are left alone");
+        assert_eq!(format_advice("h264", &unplayable_formats(FULL)), None);
+    }
+
     #[test]
     fn hdr_aims_at_the_screens_peak_within_what_nvidia_allows() {
         use super::hdr_peak;
