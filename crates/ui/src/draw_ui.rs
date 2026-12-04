@@ -579,7 +579,11 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let cx = st.content_left();
     let cw = st.content_width();
     batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(pal.bar), 0.0);
-    batch.rect(Rect::new(cx, hb - 2.0 * d, cw, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+    if st.settings.look == Look::Classic {
+        batch.rect(Rect::new(cx, hb - d, cw, d), Rgba::hex(pal.div), 0.0);
+    } else {
+        batch.rect(Rect::new(cx, hb - 2.0 * d, cw, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+    }
 
     let title = match tab {
         MainTab::Library => "Library",
@@ -1270,32 +1274,57 @@ fn draw_main_content(
                 }
                 let strip = st.category_strip();
                 let tab_w = strip.tab_w;
-                if strip.arrows {
-                    // ‹ and › scroll the tabs; dimmed at either end.
-                    let mid = hb + cat_h / 2.0;
-                    let at_start = strip.first == 0;
-                    let at_end = strip.first + strip.shown >= tabs.len();
-                    for (ax, dir, dim) in [(cx + strip.arrow_w / 2.0, -1.0f32, at_start), (strip.right - strip.arrow_w / 2.0, 1.0, at_end)] {
-                        let col = Rgba::hex(if dim { pal.div } else { pal.accent });
-                        let (w, h) = (5.0 * d, 8.0 * d);
-                        batch.line(ax - dir * w / 2.0, mid - h, ax + dir * w / 2.0, mid, 2.0 * d, col);
-                        batch.line(ax + dir * w / 2.0, mid, ax - dir * w / 2.0, mid + h, 2.0 * d, col);
-                    }
-                }
                 let classic = st.settings.look == Look::Classic;
+                let arrow_w = 36.0 * d;
+                let mut label = String::new();
+                let upper = |dst: &mut String, src: &str| {
+                    dst.clear();
+                    dst.extend(src.chars().flat_map(char::to_uppercase));
+                };
+                // Classic tabs are as wide as their words; arrows only when they don't all fit.
+                let mut overflow = strip.arrows;
+                let mut first = strip.first;
+                if classic {
+                    let mut total = 0.0;
+                    for (_, name) in tabs.iter() {
+                        upper(&mut label, name);
+                        total += r.measure(&label, 12.0 * d, cw, Weight::Bold) + 28.0 * d;
+                    }
+                    overflow = total > cw + 0.5;
+                    first = st.cat_first.min(tabs.len() - 1);
+                    if overflow {
+                        // Never scroll past the point where the last tab is fully shown.
+                        let avail = cw - 2.0 * arrow_w;
+                        let mut used = 0.0;
+                        let mut max_first = tabs.len() - 1;
+                        for (ti, (_, name)) in tabs.iter().enumerate().rev() {
+                            upper(&mut label, name);
+                            used += r.measure(&label, 12.0 * d, cw, Weight::Bold) + 28.0 * d;
+                            if used > avail + 0.5 && ti < tabs.len() - 1 {
+                                break;
+                            }
+                            max_first = ti;
+                        }
+                        first = first.min(max_first);
+                    } else {
+                        first = 0;
+                    }
+                    st.cat_first = first;
+                }
                 let mut hits = std::mem::take(&mut st.cat_tab_hits);
                 hits.clear();
                 hits.resize(tabs.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
+                st.cat_strip_overflow = overflow;
                 if classic {
                     // Capitals, each tab as wide as its word, from the left; a 2 dp accent
                     // line under the active one.
-                    let limit = if strip.arrows { strip.right - strip.arrow_w } else { strip.right };
-                    let mut x = strip.left;
-                    for (ti, (cid, name)) in tabs.iter().enumerate().skip(strip.first) {
-                        let label = name.to_uppercase();
+                    let limit = if overflow { strip.right - arrow_w } else { strip.right };
+                    let mut x = if overflow { cx + arrow_w } else { cx };
+                    for (ti, (cid, name)) in tabs.iter().enumerate().skip(first) {
+                        upper(&mut label, name);
                         let lw = r.measure(&label, 12.0 * d, limit - x, Weight::Bold);
                         let w = lw + 28.0 * d;
-                        if ti > strip.first && x + w > limit + 0.5 {
+                        if ti > first && x + w > limit + 0.5 {
                             break;
                         }
                         let act = st.active_category == *cid;
@@ -1318,6 +1347,19 @@ fn draw_main_content(
                         let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
                         let lw = r.measure(name, 12.0 * d, tab_w - 8.0 * d, Weight::Bold);
                         r.text(gl, batch, name, tx0 + (tab_w - lw).max(4.0 * d) * 0.5, hb + 24.0 * d, 12.0 * d, tab_w - 8.0 * d, col, Weight::Bold);
+                    }
+                }
+                if overflow {
+                    // ‹ and › scroll the tabs; dimmed at either end.
+                    let mid = hb + cat_h / 2.0;
+                    let at_start = first == 0;
+                    let at_end = if classic { hits.last().is_some_and(|h| h.w > 0.0) } else { strip.first + strip.shown >= tabs.len() };
+                    let right_x = strip.right - arrow_w / 2.0;
+                    for (ax, dir, dim) in [(cx + arrow_w / 2.0, -1.0f32, at_start), (right_x, 1.0, at_end)] {
+                        let col = Rgba::hex(if dim { pal.div } else { pal.accent });
+                        let (w, h) = (5.0 * d, 8.0 * d);
+                        batch.line(ax - dir * w / 2.0, mid - h, ax + dir * w / 2.0, mid, 2.0 * d, col);
+                        batch.line(ax + dir * w / 2.0, mid, ax - dir * w / 2.0, mid + h, 2.0 * d, col);
                     }
                 }
                 st.cat_tab_hits = hits;

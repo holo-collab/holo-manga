@@ -1065,6 +1065,8 @@ pub struct AppState {
     /// a tab scrolled out of view is an empty rect). Empty until drawn: then the
     /// equal-width [AppState::category_strip] is used.
     pub cat_tab_hits: Vec<Rect>,
+    /// True when the drawn category tabs don't fit and arrows scroll them (set by the drawing).
+    pub cat_strip_overflow: bool,
     pub last_secure_screen: bool,
 
     // Toast
@@ -1258,6 +1260,7 @@ impl AppState {
             reader_wheel_acc: 0.0,
             cat_first: 0,
             cat_tab_hits: Vec::new(),
+            cat_strip_overflow: false,
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -5098,12 +5101,22 @@ impl AppState {
                     let cat_h = 38.0 * d;
                     if y < content_top + cat_h {
                         let strip = self.category_strip();
-                        if strip.arrows && x < strip.left {
-                            self.cat_first = strip.first.saturating_sub(1);
+                        let drawn = !self.cat_tab_hits.is_empty();
+                        let arrows = if drawn { self.cat_strip_overflow } else { strip.arrows };
+                        let arrow_w = 36.0 * d;
+                        if arrows && x < self.content_left() + arrow_w {
+                            self.cat_first = if drawn { self.cat_first.saturating_sub(1) } else { strip.first.saturating_sub(1) };
                             return;
                         }
-                        if strip.arrows && x >= strip.right - strip.arrow_w {
-                            self.cat_first = strip.first + 1;
+                        if arrows && x >= strip.right - arrow_w {
+                            if drawn {
+                                // Step one tab at a time, until the last one is fully shown.
+                                if self.cat_tab_hits.last().is_some_and(|r| r.w <= 0.0) {
+                                    self.cat_first += 1;
+                                }
+                            } else {
+                                self.cat_first = strip.first + 1;
+                            }
                             return;
                         }
                         let idx = if self.cat_tab_hits.is_empty() {

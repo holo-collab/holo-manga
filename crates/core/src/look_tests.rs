@@ -85,3 +85,57 @@ fn a_tap_lands_on_the_drawn_category_tab() {
     st.on_touch(2, 900.0, y, 130, &db);
     assert_eq!(st.active_category, Some(11));
 }
+
+fn strip_state(overflow: bool) -> (AppState, f32) {
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.settings.show_category_tabs = true;
+    st.categories = vec![Category { id: 11, name: "Reading".into(), sort_order: 1 }, Category { id: 12, name: "Later".into(), sort_order: 2 }];
+    let y = st.header_bottom() + 10.0;
+    let none = Rect::new(0.0, 0.0, 0.0, 0.0);
+    st.cat_strip_overflow = overflow;
+    st.cat_tab_hits = if overflow {
+        vec![Rect::new(110.0, y - 20.0, 300.0, 60.0), Rect::new(410.0, y - 20.0, 300.0, 60.0), Rect::new(710.0, y - 20.0, 250.0, 60.0), none]
+    } else {
+        vec![Rect::new(0.0, y - 20.0, 200.0, 60.0), Rect::new(200.0, y - 20.0, 300.0, 60.0), Rect::new(500.0, y - 20.0, 200.0, 60.0), Rect::new(700.0, y - 20.0, 200.0, 60.0)]
+    };
+    (st, y)
+}
+
+fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
+    st.on_touch(0, x, y, 0, db);
+    st.on_touch(2, x, y, 30, db);
+}
+
+#[test]
+fn arrows_only_show_when_the_tabs_overflow() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, y) = strip_state(false);
+    st.cat_first = 0;
+    // Far left selects the tab drawn there; far right (past the last tab) does nothing.
+    tap(&mut st, &db, 5.0, y);
+    assert_eq!(st.active_category, None);
+    st.active_category = Some(12);
+    tap(&mut st, &db, 1075.0, y);
+    assert_eq!(st.active_category, Some(12));
+    assert_eq!(st.cat_first, 0);
+    tap(&mut st, &db, 5.0, y);
+    assert_eq!(st.cat_first, 0);
+    assert_eq!(st.active_category, None);
+}
+
+#[test]
+fn the_right_arrow_steps_to_the_next_tab_when_they_overflow() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, y) = strip_state(true);
+    st.cat_first = 0;
+    tap(&mut st, &db, 1075.0, y);
+    assert_eq!(st.cat_first, 1);
+    // Once the last tab is fully drawn, the arrow stops stepping.
+    st.cat_tab_hits[3] = Rect::new(710.0, y - 20.0, 250.0, 60.0);
+    tap(&mut st, &db, 1075.0, y);
+    assert_eq!(st.cat_first, 1);
+    tap(&mut st, &db, 5.0, y);
+    assert_eq!(st.cat_first, 0);
+}
