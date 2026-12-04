@@ -71,7 +71,7 @@ impl AppState {
         let d = self.density;
         let mut top = self.header_bottom();
         if self.has_category_tabs() {
-            top += 38.0 * d;
+            top += self.cat_strip_h();
         }
         if self.has_library_banner() && !self.library.is_empty() {
             top += 32.0 * d;

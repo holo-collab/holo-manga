@@ -579,11 +579,11 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let cx = st.content_left();
     let cw = st.content_width();
     batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(pal.bar), 0.0);
-    if st.settings.look == Look::Classic {
+    let modern = st.settings.look != Look::Classic;
+    if !modern {
         batch.rect(Rect::new(cx, hb - d, cw, d), Rgba::hex(pal.div), 0.0);
-    } else {
-        batch.rect(Rect::new(cx, hb - 2.0 * d, cw, 2.0 * d), Rgba::hex(pal.accent), 0.0);
     }
+    let rad = |h: f32| if pal.round { h * 0.5 } else { 0.0 };
 
     let title = match tab {
         MainTab::Library => "Library",
@@ -595,12 +595,22 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let ty = st.top_ins + 34.0 * d;
     let title_max = if st.shows_media_switch() { st.main_title_slot() - 20.0 * d } else { (cw - 180.0 * d).max(60.0) };
     if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
-        r.text(gl, batch, title, cx + 16.0 * d, ty, 18.0 * d, title_max, Rgba::hex(pal.text), Weight::Bold);
+        if modern {
+            r.text(gl, batch, title, cx + 16.0 * d, st.top_ins + 37.0 * d, 28.0 * d, (title_max + 12.0 * d).max(60.0), Rgba::hex(pal.text), Weight::Bold);
+        } else {
+            r.text(gl, batch, title, cx + 16.0 * d, ty, 18.0 * d, title_max, Rgba::hex(pal.text), Weight::Bold);
+        }
     }
     if st.shows_media_switch() {
         draw_media_switch(gl, r, batch, st);
     }
     let icy = st.top_ins + 27.0 * d;
+    // Modern: each icon button sits on a round 40 dp raised disc.
+    let disc = |batch: &mut Batch, x: f32| {
+        if modern {
+            batch.circle(x, icy, 20.0 * d, Rgba::hex(pal.raised));
+        }
+    };
 
     match tab {
         MainTab::Library => {
@@ -609,39 +619,45 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             let sw = st.media_switch_rect();
             let cnt = manga_core::ui::titles_label(cnt_val);
             let cw_pill = (r.measure(&cnt, 11.0 * d, 100.0 * d, Weight::Bold) + 14.0 * d).max(24.0 * d);
-            if (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
+            if !modern && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
                 let px = sw.x + sw.w + 8.0 * d;
                 batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
                 r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, 11.0 * d, cw_pill, Rgba::hex(pal.accent), Weight::Bold);
             }
             let search_col = if st.library_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
+            disc(batch, st.width - 132.0 * d);
             draw_search_icon(batch, st.width - 132.0 * d, icy, d, search_col);
             let filt_col = if st.library_filter.any_active() { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
+            disc(batch, st.width - 80.0 * d);
             draw_filter_icon(batch, st.width - 80.0 * d, icy, d, filt_col);
-            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+            disc(batch, st.width - 28.0 * d);
+            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(if modern { pal.raised } else { pal.bar }));
         }
         MainTab::Updates => {
-            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+            disc(batch, st.width - 28.0 * d);
+            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(if modern { pal.raised } else { pal.bar }));
         }
         MainTab::History => {
-            batch.rect(Rect::new(st.width - 76.0 * d, st.top_ins + 9.0 * d, 64.0 * d, 36.0 * d), Rgba::hex(pal.orange).with_alpha(0.12), 0.0);
+            batch.rect(Rect::new(st.width - 76.0 * d, st.top_ins + 9.0 * d, 64.0 * d, 36.0 * d), Rgba::hex(pal.orange).with_alpha(0.12), rad(36.0 * d));
             let lw = r.measure("Clear", 13.5 * d, 58.0 * d, Weight::Bold);
             r.text(gl, batch, "Clear", st.width - 44.0 * d - lw * 0.5, ty, 13.5 * d, 58.0 * d, Rgba::hex(pal.orange), Weight::Bold);
         }
         MainTab::Browse => match st.browse_subtab {
             BrowseSubTab::Sources => {
                 let scol = if st.source_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
+                disc(batch, st.width - 112.0 * d);
                 draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
                 let lbl = "Languages";
-                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), 0.0);
+                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), rad(36.0 * d));
                 let lw = r.measure(lbl, 12.0 * d, 68.0 * d, Weight::Bold);
                 r.text(gl, batch, lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, ty, 12.0 * d, 68.0 * d, Rgba::hex(pal.accent), Weight::Bold);
             }
             BrowseSubTab::Extensions => {
                 let scol = if st.ext_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
+                disc(batch, st.width - 112.0 * d);
                 draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
                 let lbl = "Languages";
-                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), 0.0);
+                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), rad(36.0 * d));
                 let lw = r.measure(lbl, 12.0 * d, 68.0 * d, Weight::Bold);
                 r.text(gl, batch, lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, ty, 12.0 * d, 68.0 * d, Rgba::hex(pal.accent), Weight::Bold);
             }
@@ -657,13 +673,18 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let d = st.density;
     let p = st.media_switch_rect();
     let classic = st.settings.look == Look::Classic;
-    if !classic {
-        batch.rect(p, Rgba::hex(pal.accent).with_alpha(0.14), 0.0);
-    }
     let half = p.w * 0.5;
     let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
-    let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
-    batch.rect(on, Rgba::hex(pal.accent), 0.0);
+    if !classic {
+        // Modern: a raised pill, the side showing an accent pill inside it.
+        batch.rect(p, Rgba::hex(pal.raised), p.h * 0.5);
+        let inset = 3.0 * d;
+        let on = Rect::new(if anime { p.x + half } else { p.x + inset }, p.y + inset, half - inset, p.h - 2.0 * inset);
+        batch.rect(on, Rgba::hex(pal.accent), on.h * 0.5);
+    } else {
+        let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
+        batch.rect(on, Rgba::hex(pal.accent), 0.0);
+    }
     if classic {
         batch.outline(p, Rgba::hex(pal.accent), 0.0, 1.0 * d);
     }
@@ -681,40 +702,62 @@ fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let pal = palette(st);
     let d = st.density;
     batch.rect(Rect::new(st.content_left(), top, st.content_width(), bottom - top), Rgba::hex(bg(st)), 0.0);
-    batch.rect(Rect::new(st.content_left() + 16.0 * d, bottom - d, st.content_width() - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
     let classic = st.settings.look == Look::Classic;
+    if classic {
+        batch.rect(Rect::new(st.content_left() + 16.0 * d, bottom - d, st.content_width() - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
+    }
     let cards = st.continue_cards();
     let items = st.continue_items.clone();
     for (card, item) in cards.into_iter().zip(items.iter()) {
         let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.side_frame(), card.y, card.w, card.h));
-        batch.rect(card, Rgba::hex(pal.card), 0.0);
+        let card_r = pal.r_card * d;
+        let cov_r = if classic { 0.0 } else { 10.0 * d };
+        batch.rect(card, Rgba::hex(pal.card), card_r);
         if hovered {
-            batch.outline(card, Rgba::hex(pal.accent).with_alpha(0.6), 0.0, 1.0 * d);
+            batch.outline(card, Rgba::hex(pal.accent).with_alpha(0.6), card_r, 1.0 * d);
         }
         let cov = Rect::new(card.x + 6.0 * d, card.y + 6.0 * d, 46.0 * d, card.h - 12.0 * d);
-        batch.rect(cov, Rgba::hex(pal.placeholder), 0.0);
+        batch.rect(cov, Rgba::hex(pal.placeholder), cov_r);
         let key = item.manga.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(cov, uv, 0.0, 1.0);
+            batch.image(cov, uv, cov_r, 1.0);
         } else {
             st.request_cover_if_needed(item.manga.source_id, &key, &item.manga.thumbnail_url);
         }
         let tx = cov.x + cov.w + 12.0 * d;
-        let tw = (card.x + card.w - tx - 12.0 * d).max(40.0);
+        let play = if classic { 0.0 } else { 56.0 * d };
+        let tw = (card.x + card.w - tx - 12.0 * d - play).max(40.0);
         if classic {
             // "CONTINUE" in accent, then the title and where it carries on.
             r.text(gl, batch, "CONTINUE", tx, card.y + 20.0 * d, 10.5 * d, tw, Rgba::hex(pal.accent), Weight::Bold);
             r.text(gl, batch, &item.title, tx, card.y + 38.0 * d, 14.0 * d, tw, Rgba::hex(pal.text), Weight::Bold);
             r.text(gl, batch, &item.label, tx, card.y + 56.0 * d, 12.0 * d, tw, Rgba::hex(pal.sub), Weight::Regular);
         } else {
-            r.text(gl, batch, &item.title, tx, card.y + 26.0 * d, 14.0 * d, tw, Rgba::hex(pal.text), Weight::Bold);
-            r.text(gl, batch, &item.label, tx, card.y + 46.0 * d, 12.5 * d, tw, Rgba::hex(pal.accent), Weight::Bold);
+            r.text(gl, batch, "CONTINUE READING", tx, card.y + 20.0 * d, 9.5 * d, tw, Rgba::hex(pal.accent), Weight::Bold);
+            r.text(gl, batch, &item.title, tx, card.y + 38.0 * d, 14.0 * d, tw, Rgba::hex(pal.text), Weight::Bold);
+            r.text(gl, batch, &item.label, tx, card.y + 55.0 * d, 12.0 * d, tw, Rgba::hex(pal.sub), Weight::Regular);
+            // The round play button: a triangle on the accent colour.
+            let (px, py) = (card.x + card.w - 12.0 * d - 22.0 * d, card.y + card.h * 0.5);
+            batch.circle(px, py, 22.0 * d, Rgba::hex(pal.accent));
+            draw_play_triangle(batch, px, py, d, Rgba::hex(pal.on_accent));
         }
-        let bar = Rect::new(tx, card.y + card.h - 18.0 * d, tw, 4.0 * d);
+        let bar = Rect::new(tx, card.y + card.h - if classic { 18.0 } else { 12.0 } * d, tw, 4.0 * d);
         batch.rect(bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), 2.0 * d);
         if item.progress > 0.0 {
             batch.rect(Rect::new(bar.x, bar.y, (bar.w * item.progress).max(4.0 * d), bar.h), Rgba::hex(pal.accent), 2.0 * d);
         }
+    }
+}
+
+/// A right-pointing triangle centred on (cx, cy), drawn as thin vertical slices.
+fn draw_play_triangle(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    let (w, h) = (11.0 * d, 14.0 * d);
+    let x0 = cx - w * 0.4;
+    let steps = 11;
+    for i in 0..steps {
+        let t = (i as f32 + 0.5) / steps as f32;
+        let hh = h * (1.0 - t);
+        batch.rect(Rect::new(x0 + w * i as f32 / steps as f32, cy - hh * 0.5, w / steps as f32 + 0.5, hh), col, 0.0);
     }
 }
 
@@ -1037,34 +1080,56 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, w: f32) {
     let pal = palette(st);
     let d = st.density;
-    batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
-    batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(pal.div), 0.0);
-    // The mark: an open page and a filled one.
-    let (lx, ly) = (20.0 * d, 22.0 * d);
-    batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
-    batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
-    r.text(gl, batch, "Holo Manga", lx + 40.0 * d, ly + 20.0 * d, 18.0 * d, w - 72.0 * d, Rgba::hex(pal.text), Weight::Regular);
+    let modern = st.settings.look != Look::Classic;
+    let panel = st.sidebar_rect();
+    if modern {
+        batch.rect(panel, Rgba::hex(pal.card), pal.r_card.max(20.0) * d);
+        batch.outline(panel, Rgba::hex(pal.text).with_alpha(0.06), pal.r_card.max(20.0) * d, d);
+    } else {
+        batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
+        batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(pal.div), 0.0);
+    }
+    // The mark: an open page and a filled one (Modern: on an accent-tinted rounded square).
+    let (lx, ly) = if modern { (panel.x + 14.0 * d, panel.y + 18.0 * d) } else { (20.0 * d, 22.0 * d) };
+    if modern {
+        batch.rect(Rect::new(lx, ly, 36.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 11.0 * d);
+        let (mx, my) = (lx + 5.0 * d, ly + 4.0 * d);
+        batch.outline(Rect::new(mx + 3.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
+        batch.rect(Rect::new(mx + 15.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
+        r.text(gl, batch, "Holo Manga", lx + 48.0 * d, ly + 25.0 * d, 17.0 * d, panel.w - 80.0 * d, Rgba::hex(pal.text), Weight::Bold);
+    } else {
+        batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
+        batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
+        r.text(gl, batch, "Holo Manga", lx + 40.0 * d, ly + 20.0 * d, 18.0 * d, w - 72.0 * d, Rgba::hex(pal.text), Weight::Regular);
+    }
     let (start, item_h) = st.sidebar_layout();
     for (i, t) in MainTab::ALL.iter().enumerate() {
         let y0 = start + i as f32 * item_h;
         let on = *t == active;
         if on {
-            batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
+            if modern {
+                batch.rect(Rect::new(panel.x + 10.0 * d, y0 + 2.0 * d, panel.w - 20.0 * d, item_h - 4.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 12.0 * d);
+            } else {
+                batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
+            }
         }
         let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
-        draw_tab_icon(batch, *t, 30.0 * d, y0 + (item_h - 16.0 * d) * 0.5, d, col);
-        r.text(gl, batch, t.label(), 54.0 * d, y0 + item_h * 0.5 + 5.0 * d, 15.0 * d, w - 70.0 * d, col, if on { Weight::Bold } else { Weight::Regular });
+        let ix = if modern { panel.x + 30.0 * d } else { 30.0 * d };
+        draw_tab_icon(batch, *t, ix, y0 + (item_h - 16.0 * d) * 0.5, d, col);
+        r.text(gl, batch, t.label(), ix + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, 15.0 * d, w - 70.0 * d, col, if on || modern { Weight::Bold } else { Weight::Regular });
     }
     // What's installed, along the bottom.
     let extensions = st.sources.iter().map(|s| s.pkg_name.as_str()).filter(|p| !p.is_empty()).collect::<std::collections::HashSet<_>>().len();
-    let foot = st.height - 56.0 * d;
-    batch.rect(Rect::new(0.0, foot, w - d, d), Rgba::hex(pal.div), 0.0);
+    let foot = panel.y + panel.h - 56.0 * d;
+    if !modern {
+        batch.rect(Rect::new(0.0, foot, w - d, d), Rgba::hex(pal.div), 0.0);
+    }
     let note = match extensions {
         0 => "No extensions installed".to_string(),
         1 => "1 extension installed".to_string(),
         n => format!("{n} extensions installed"),
     };
-    r.text(gl, batch, &note, 20.0 * d, foot + 32.0 * d, 12.0 * d, w - 40.0 * d, Rgba::hex(pal.sub), Weight::Regular);
+    r.text(gl, batch, &note, panel.x + 20.0 * d, foot + 32.0 * d, 12.0 * d, w - 40.0 * d, Rgba::hex(pal.sub), Weight::Regular);
 }
 
 fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
@@ -1099,6 +1164,10 @@ fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
 fn draw_bottom_tabs(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     let pal = palette(st);
     let d = st.density;
+    if st.floating_bar() {
+        draw_floating_bar(gl, r, batch, st, active);
+        return;
+    }
     let top = st.bottom_bar_top();
     let h = st.height - top;
     batch.rect(Rect::new(0.0, top, st.width, h), Rgba::hex(pal.bar), 0.0);
@@ -1110,19 +1179,42 @@ fn draw_bottom_tabs(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         let cx = x0 + tab_w * 0.5;
         let is_act = *t == active;
         if is_act {
-            if st.settings.look == Look::Classic {
-                // Flat: a 2 dp accent line across the top of the active tab, no bubble.
-                batch.rect(Rect::new(x0, top, tab_w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-            } else {
-                batch.rect(Rect::new(x0 + 6.0 * d, top, tab_w - 12.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
-                batch.rect(Rect::new(cx - 24.0 * d, top + 8.0 * d, 48.0 * d, 24.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 0.0);
-            }
+            // Flat: a 2 dp accent line across the top of the active tab, no bubble.
+            batch.rect(Rect::new(x0, top, tab_w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
         }
         let col = if is_act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
         draw_tab_icon(batch, *t, cx, top + 12.0 * d, d, col);
         let lbl = t.label();
         let tw = r.measure(lbl, 11.0 * d, tab_w - 4.0 * d, Weight::Bold);
         r.text(gl, batch, lbl, x0 + (tab_w - tw) * 0.5, top + 47.0 * d, 11.0 * d, tab_w - 4.0 * d, col, Weight::Bold);
+    }
+}
+
+/// Modern, phone: a rounded pill floating over the page, a faint outline and soft shadow,
+/// the active tab on an accent-tinted pill.
+fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    let pal = palette(st);
+    let d = st.density;
+    let bar = st.nav_bar_rect();
+    let rad = bar.h * 0.5;
+    let dark = st.dark();
+    batch.glow(Rect::new(bar.x, bar.y + 6.0 * d, bar.w, bar.h), Rgba::hex(0x000000).with_alpha(if dark { 0.35 } else { 0.12 }), rad, 14.0 * d);
+    batch.rect(bar, Rgba::hex(pal.raised), rad);
+    batch.outline(bar, Rgba::hex(pal.text).with_alpha(0.08), rad, 1.0 * d);
+    let tab_w = bar.w / MainTab::ALL.len() as f32;
+    for (i, t) in MainTab::ALL.iter().enumerate() {
+        let x0 = bar.x + i as f32 * tab_w;
+        let cx = x0 + tab_w * 0.5;
+        let is_act = *t == active;
+        if is_act {
+            let pill = Rect::new(x0 + 3.0 * d, bar.y + 7.0 * d, tab_w - 6.0 * d, bar.h - 14.0 * d);
+            batch.rect(pill, Rgba::hex(pal.accent).with_alpha(0.16), pill.h * 0.5);
+        }
+        let col = if is_act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
+        draw_tab_icon(batch, *t, cx, bar.y + 12.0 * d, d, col);
+        let lbl = t.label();
+        let tw = r.measure(lbl, 10.5 * d, tab_w - 4.0 * d, Weight::Bold);
+        r.text(gl, batch, lbl, x0 + (tab_w - tw) * 0.5, bar.y + 51.0 * d, 10.5 * d, tab_w - 4.0 * d, col, Weight::Bold);
     }
 }
 
@@ -1204,8 +1296,8 @@ fn draw_main_content(
             let mut content_h = view_h;
             let show_cats = st.has_category_tabs();
             if show_cats {
-                content_top += 38.0 * d;
-                content_h = (view_h - 38.0 * d).max(1.0);
+                content_top += st.cat_strip_h();
+                content_h = (view_h - st.cat_strip_h()).max(1.0);
             }
             let items = st.visible_library();
             let show_banner = st.has_library_banner() && !st.library.is_empty();
@@ -1232,8 +1324,10 @@ fn draw_main_content(
                 r.text(gl, batch, msg, cx + (cw - mw) * 0.5, cy, 18.0 * d, cw, Rgba::hex(pal.text), Weight::Bold);
                 r.text(gl, batch, sub, cx + (cw - sw) * 0.5, cy + 28.0 * d, 13.0 * d, cw - 40.0 * d, Rgba::hex(pal.sub), Weight::Regular);
 
-                batch.rect(b1r, Rgba::hex(pal.accent).with_alpha(0.18), 0.0);
-                batch.rect(Rect::new(b1r.x, b1r.y + 42.0 * d, b1r.w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+                batch.rect(b1r, Rgba::hex(pal.accent).with_alpha(0.18), if pal.round { b1r.h * 0.5 } else { 0.0 });
+                if !pal.round {
+                    batch.rect(Rect::new(b1r.x, b1r.y + 42.0 * d, b1r.w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+                }
                 let b1 = "Browse sources";
                 let b1w = r.measure(b1, 12.5 * d, b1r.w, Weight::Bold);
                 r.text(gl, batch, b1, b1r.x + (b1r.w - b1w) * 0.5, b1r.y + 27.0 * d, 12.5 * d, b1r.w, Rgba::hex(pal.accent), Weight::Bold);
@@ -1241,8 +1335,10 @@ fn draw_main_content(
                 // The other side when it has titles (so an empty side never looks like lost
                 // data), otherwise Restore backup.
                 let b2 = st.other_side_label().unwrap_or_else(|| "Restore backup".to_string());
-                batch.rect(b2r, Rgba::hex(pal.card), 0.0);
-                batch.rect(Rect::new(b2r.x, b2r.y + 42.0 * d, b2r.w, 2.0 * d), Rgba::hex(pal.div), 0.0);
+                batch.rect(b2r, Rgba::hex(pal.card), if pal.round { b2r.h * 0.5 } else { 0.0 });
+                if !pal.round {
+                    batch.rect(Rect::new(b2r.x, b2r.y + 42.0 * d, b2r.w, 2.0 * d), Rgba::hex(pal.div), 0.0);
+                }
                 let b2w = r.measure(&b2, 12.5 * d, b2r.w - 8.0 * d, Weight::Bold);
                 r.text(gl, batch, &b2, b2r.x + ((b2r.w - b2w) * 0.5).max(4.0 * d), b2r.y + 27.0 * d, 12.5 * d, b2r.w - 8.0 * d, Rgba::hex(pal.text), Weight::Bold);
             } else if items.is_empty() {
@@ -1265,103 +1361,118 @@ fn draw_main_content(
 
             // Draw pinned Category tabs strip on top of scrolled grid
             if show_cats {
-                let cat_h = 38.0 * d;
-                batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(pal.bar), 0.0);
-                batch.rect(Rect::new(cx, hb + cat_h - d, cw, d), Rgba::hex(pal.div), 0.0);
+                let cat_h = st.cat_strip_h();
+                let classic = st.settings.look == Look::Classic;
+                if classic {
+                    batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(pal.bar), 0.0);
+                    batch.rect(Rect::new(cx, hb + cat_h - d, cw, d), Rgba::hex(pal.div), 0.0);
+                } else {
+                    batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bg(st)), 0.0);
+                }
                 let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into()), (Some(0), "Default".into())];
                 for c in &st.categories {
                     tabs.push((Some(c.id), c.name.clone()));
                 }
                 let strip = st.category_strip();
-                let tab_w = strip.tab_w;
-                let classic = st.settings.look == Look::Classic;
                 let arrow_w = 36.0 * d;
+                let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, 12.0 * d) } else { (28.0 * d, 8.0 * d, 16.0 * d, 13.0 * d) };
                 let mut label = String::new();
                 let upper = |dst: &mut String, src: &str| {
                     dst.clear();
-                    dst.extend(src.chars().flat_map(char::to_uppercase));
+                    if classic {
+                        dst.extend(src.chars().flat_map(char::to_uppercase));
+                    } else {
+                        dst.push_str(src);
+                    }
                 };
-                // Classic tabs are as wide as their words; arrows only when they don't all fit.
-                let mut overflow = strip.arrows;
-                let mut first = strip.first;
-                if classic {
-                    let mut total = 0.0;
+                // Each label's width is measured once, and again only when the names, the
+                // width, the density or the look change.
+                let key = {
+                    use std::hash::{Hash, Hasher};
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    for (_, n) in &tabs {
+                        n.hash(&mut h);
+                    }
+                    (cw.to_bits(), d.to_bits(), classic).hash(&mut h);
+                    h.finish()
+                };
+                if st.cat_label_widths.0 != key || st.cat_label_widths.1.len() != tabs.len() {
+                    let mut widths = Vec::with_capacity(tabs.len());
                     for (_, name) in tabs.iter() {
                         upper(&mut label, name);
-                        total += r.measure(&label, 12.0 * d, cw, Weight::Bold) + 28.0 * d;
+                        widths.push(r.measure(&label, em, cw, Weight::Bold));
                     }
-                    overflow = total > cw + 0.5;
-                    first = st.cat_first.min(tabs.len() - 1);
-                    if overflow {
-                        // Never scroll past the point where the last tab is fully shown.
-                        let avail = cw - 2.0 * arrow_w;
-                        let mut used = 0.0;
-                        let mut max_first = tabs.len() - 1;
-                        for (ti, (_, name)) in tabs.iter().enumerate().rev() {
-                            upper(&mut label, name);
-                            used += r.measure(&label, 12.0 * d, cw, Weight::Bold) + 28.0 * d;
-                            if used > avail + 0.5 && ti < tabs.len() - 1 {
-                                break;
-                            }
-                            max_first = ti;
-                        }
-                        first = first.min(max_first);
-                    } else {
-                        first = 0;
-                    }
-                    st.cat_first = first;
+                    st.cat_label_widths = (key, widths);
                 }
+                let widths = std::mem::take(&mut st.cat_label_widths.1);
+                // Classic tabs are as wide as their words; arrows only when they don't all fit.
+                let total: f32 = widths.iter().map(|w| w + pad).sum::<f32>() + gap * (tabs.len() - 1) as f32 + margin * 2.0;
+                let overflow = total > cw + 0.5;
+                let mut first = st.cat_first.min(tabs.len() - 1);
+                if overflow {
+                    // Never scroll past the point where the last tab is fully shown.
+                    let avail = cw - 2.0 * arrow_w;
+                    let mut used = 0.0;
+                    let mut max_first = tabs.len() - 1;
+                    for ti in (0..tabs.len()).rev() {
+                        used += widths[ti] + pad + if ti < tabs.len() - 1 { gap } else { 0.0 };
+                        if used > avail + 0.5 && ti < tabs.len() - 1 {
+                            break;
+                        }
+                        max_first = ti;
+                    }
+                    first = first.min(max_first);
+                } else {
+                    first = 0;
+                }
+                st.cat_first = first;
                 let mut hits = std::mem::take(&mut st.cat_tab_hits);
                 hits.clear();
                 hits.resize(tabs.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
                 st.cat_strip_overflow = overflow;
-                if classic {
-                    // Capitals, each tab as wide as its word, from the left; a 2 dp accent
-                    // line under the active one.
-                    let limit = if overflow { strip.right - arrow_w } else { strip.right };
-                    let mut x = if overflow { cx + arrow_w } else { cx };
+                {
+                    // Classic: capitals, each tab as wide as its word, with a 2 dp accent
+                    // line under the active one. Modern: pill chips, 8 dp apart.
+                    let limit = if overflow { strip.right - arrow_w } else { strip.right - margin };
+                    let mut x = if overflow { cx + arrow_w } else { cx + margin };
                     for (ti, (cid, name)) in tabs.iter().enumerate().skip(first) {
                         upper(&mut label, name);
-                        let lw = r.measure(&label, 12.0 * d, limit - x, Weight::Bold);
-                        let w = lw + 28.0 * d;
+                        let lw = widths[ti].min((limit - x).max(8.0));
+                        let w = lw + pad;
                         if ti > first && x + w > limit + 0.5 {
                             break;
                         }
                         let act = st.active_category == *cid;
-                        if act {
-                            batch.rect(Rect::new(x, hb + cat_h - 2.0 * d, w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+                        if classic {
+                            if act {
+                                batch.rect(Rect::new(x, hb + cat_h - 2.0 * d, w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+                            }
+                            let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
+                            r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, em, (limit - x - 14.0 * d).max(8.0), col, Weight::Bold);
+                        } else {
+                            let chip = Rect::new(x, hb + (cat_h - 32.0 * d) * 0.5, w, 32.0 * d);
+                            let (fill, col) = if act { (pal.accent, pal.on_accent) } else { (pal.raised, pal.sub) };
+                            batch.rect(chip, Rgba::hex(fill), if pal.round { chip.h * 0.5 } else { 0.0 });
+                            r.text(gl, batch, &label, x + pad * 0.5, chip.y + chip.h * 0.5 + 4.5 * d, em, (limit - x - pad * 0.5).max(8.0), Rgba::hex(col), Weight::Bold);
                         }
-                        let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-                        r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, 12.0 * d, (limit - x - 14.0 * d).max(8.0), col, Weight::Bold);
                         hits[ti] = Rect::new(x, hb, w, cat_h);
-                        x += w;
-                    }
-                } else {
-                    for (ti, (cid, name)) in tabs.iter().enumerate().skip(strip.first).take(strip.shown) {
-                        let tx0 = strip.tab_x(ti);
-                        hits[ti] = Rect::new(tx0, hb, tab_w, cat_h);
-                        let act = st.active_category == *cid;
-                        if act {
-                            batch.rect(Rect::new(tx0 + 8.0 * d, hb + cat_h - 3.0 * d, tab_w - 16.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
-                        }
-                        let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-                        let lw = r.measure(name, 12.0 * d, tab_w - 8.0 * d, Weight::Bold);
-                        r.text(gl, batch, name, tx0 + (tab_w - lw).max(4.0 * d) * 0.5, hb + 24.0 * d, 12.0 * d, tab_w - 8.0 * d, col, Weight::Bold);
+                        x += w + gap;
                     }
                 }
                 if overflow {
                     // ‹ and › scroll the tabs; dimmed at either end.
                     let mid = hb + cat_h / 2.0;
                     let at_start = first == 0;
-                    let at_end = if classic { hits.last().is_some_and(|h| h.w > 0.0) } else { strip.first + strip.shown >= tabs.len() };
+                    let at_end = hits.last().is_some_and(|h| h.w > 0.0);
                     let right_x = strip.right - arrow_w / 2.0;
                     for (ax, dir, dim) in [(cx + arrow_w / 2.0, -1.0f32, at_start), (right_x, 1.0, at_end)] {
                         let col = Rgba::hex(if dim { pal.div } else { pal.accent });
                         let (w, h) = (5.0 * d, 8.0 * d);
-                        batch.line(ax - dir * w / 2.0, mid - h, ax + dir * w / 2.0, mid, 2.0 * d, col);
-                        batch.line(ax + dir * w / 2.0, mid, ax - dir * w / 2.0, mid + h, 2.0 * d, col);
+                        batch.stroke(ax - dir * w / 2.0, mid - h, ax + dir * w / 2.0, mid, 2.0 * d, col);
+                        batch.stroke(ax + dir * w / 2.0, mid, ax - dir * w / 2.0, mid + h, 2.0 * d, col);
                     }
                 }
+                st.cat_label_widths.1 = widths;
                 st.cat_tab_hits = hits;
             }
         }
@@ -1390,7 +1501,7 @@ fn draw_main_content(
             let updates = st.updates.clone();
             for (ry, rh, row) in layout {
                 let y = list_top + ry - st.scroll_y;
-                if y + rh < list_top || y > st.bottom_bar_top() {
+                if y + rh < list_top || y > st.content_bottom() {
                     continue;
                 }
                 match row {
@@ -1464,7 +1575,7 @@ fn draw_main_content(
             let rw = st.history_row_w();
             let hist = st.history.clone();
             for (y, row_h, row) in layout {
-                if y + row_h < hb || y > st.bottom_bar_top() {
+                if y + row_h < hb || y > st.content_bottom() {
                     continue;
                 }
                 let i = match row {
@@ -1534,7 +1645,7 @@ fn draw_main_content(
                         let top = st.sources_list_top();
                         for (i, (ry, rh, row)) in rows.into_iter().enumerate() {
                             let y = top + ry;
-                            if y + rh < content_top || y > st.bottom_bar_top() {
+                            if y + rh < content_top || y > st.content_bottom() {
                                 continue;
                             }
                             match row {
@@ -1915,24 +2026,25 @@ fn draw_manga_grid(
         st.maybe_load_more_browse(view_h);
     }
 
-    let clip_bot = if matches!(st.screen, Screen::Main(_)) { st.bottom_bar_top() } else { st.height };
+    let clip_bot = if matches!(st.screen, Screen::Main(_)) { st.content_bottom() } else { st.height };
 
     for (i, item) in items.iter().enumerate() {
         let rect = st.grid_card_rect(i, grid_top, comfortable);
         if rect.y + cell_h < grid_top || rect.y > clip_bot {
             continue;
         }
-        batch.rect(rect, Rgba::hex(pal.card), 0.0);
+        let cov_r = pal.r_cover * d;
+        batch.rect(rect, Rgba::hex(pal.card), cov_r);
 
         let key = item.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(rect, uv, 0.0, 1.0);
+            batch.image(rect, uv, cov_r, 1.0);
         } else {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
 
         if show_in_lib_badge && item.in_library {
-            batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.45), 0.0);
+            batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.45), cov_r);
         }
 
         if st.desktop {
@@ -1943,7 +2055,7 @@ fn draw_manga_grid(
                     r.text(gl, batch, &src.name, rect.x, rect.y + rect.h + 62.0 * d, 12.0 * d, rect.w, Rgba::hex(pal.sub), Weight::Regular);
                 }
             }
-        } else if comfortable {
+        } else if comfortable || st.settings.look != Look::Classic {
             // Mihon Comfortable Grid: clean cover with 2-line title below!
             draw_wrapped_text(
                 gl,
@@ -1987,12 +2099,12 @@ fn draw_manga_grid(
             let badge = item.unread_count.to_string();
             let bw = (r.measure(&badge, 11.0 * d, 48.0 * d, Weight::Bold) + 12.0 * d).max(22.0 * d);
             // Classic: flush in the cover's top-left corner.
-            let inset = if st.settings.look == Look::Classic { 0.0 } else { 6.0 * d };
-            batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.accent), 0.0);
+            let inset = if st.settings.look == Look::Classic { 0.0 } else { 7.0 * d };
+            batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.accent), if pal.round { 10.0 * d } else { 0.0 });
             r.text(gl, batch, &badge, rect.x + inset + 6.0 * d, rect.y + inset + 14.0 * d, 11.0 * d, bw, Rgba::hex(pal.on_accent), Weight::Bold);
         } else if show_in_lib_badge && item.in_library {
-            let inset = if st.settings.look == Look::Classic { 0.0 } else { 6.0 * d };
-            batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
+            let inset = if st.settings.look == Look::Classic { 0.0 } else { 7.0 * d };
+            batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.accent), if pal.round { 10.0 * d } else { 0.0 });
             r.text(gl, batch, "In library", rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, 9.5 * d, 64.0 * d, Rgba::hex(pal.on_accent), Weight::Bold);
         }
     }
@@ -2027,7 +2139,7 @@ fn draw_manga_list(
     st.max_scroll = (items.len() as f32 * row_h - view_h).max(0.0);
     for (i, item) in items.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
-        if y + row_h < top || y > st.bottom_bar_top() {
+        if y + row_h < top || y > st.content_bottom() {
             continue;
         }
         batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(pal.card), 0.0);

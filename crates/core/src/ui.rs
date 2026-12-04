@@ -1067,6 +1067,9 @@ pub struct AppState {
     pub cat_tab_hits: Vec<Rect>,
     /// True when the drawn category tabs don't fit and arrows scroll them (set by the drawing).
     pub cat_strip_overflow: bool,
+    /// Measured widths of the category labels, kept while the names, width, density and look
+    /// stay the same (the key), so the strip doesn't re-measure every frame.
+    pub cat_label_widths: (u64, Vec<f32>),
     pub last_secure_screen: bool,
 
     // Toast
@@ -1261,6 +1264,7 @@ impl AppState {
             cat_first: 0,
             cat_tab_hits: Vec::new(),
             cat_strip_overflow: false,
+            cat_label_widths: (0, Vec::new()),
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -2743,7 +2747,27 @@ impl AppState {
 
     /// Where the labelled sidebar's tabs start and how tall each is.
     pub fn sidebar_layout(&self) -> (f32, f32) {
+        if self.modern() {
+            // Inside the inset panel: below the app mark.
+            return (88.0 * self.density, 48.0 * self.density);
+        }
         (72.0 * self.density, 48.0 * self.density)
+    }
+
+    fn modern(&self) -> bool {
+        self.settings.look == Look::Modern
+    }
+
+    /// The desktop sidebar's panel: Modern sets it 12 dp in from the window's edges with
+    /// rounded corners; Classic fills the strip at the left.
+    pub fn sidebar_rect(&self) -> Rect {
+        let d = self.density;
+        let w = self.nav_rail_width().max(self.side_frame());
+        if self.modern() {
+            Rect::new(12.0 * d, 12.0 * d, 216.0 * d, self.height - 24.0 * d)
+        } else {
+            Rect::new(0.0, 0.0, w, self.height)
+        }
     }
 
     pub fn wide_sidebar(&self) -> bool {
@@ -2771,12 +2795,43 @@ impl AppState {
         (self.width - self.nav_rail_width()).max(1.0)
     }
 
+    /// Modern on the phone: the tab bar floats as a rounded pill over the page.
+    pub fn floating_bar(&self) -> bool {
+        self.modern() && matches!(self.screen, Screen::Main(_)) && !self.use_nav_rail()
+    }
+
+    /// The bar with the main tabs: the floating pill (Modern, phone), else the full-width
+    /// strip along the bottom (or, with a side rail, an empty strip).
+    pub fn nav_bar_rect(&self) -> Rect {
+        let d = self.density;
+        if self.floating_bar() {
+            let h = 64.0 * d;
+            return Rect::new(14.0 * d, self.height - self.bot_ins - 16.0 * d - h, (self.width - 28.0 * d).max(1.0), h);
+        }
+        let top = self.bottom_bar_top();
+        Rect::new(0.0, top, self.width, (self.height - top).max(0.0))
+    }
+
+    /// Where the page's scroll range ends: the bar's top.
     pub fn bottom_bar_top(&self) -> f32 {
-        if self.use_nav_rail() {
+        if self.floating_bar() {
+            self.nav_bar_rect().y
+        } else if self.use_nav_rail() {
             self.height - self.bot_ins
         } else {
             self.height - self.bot_ins - self.tab_bar_height()
         }
+    }
+
+    /// How far down the page's rows are drawn: under the floating pill, to the screen's
+    /// bottom; otherwise the bar's top.
+    pub fn content_bottom(&self) -> f32 {
+        if self.floating_bar() { self.height } else { self.bottom_bar_top() }
+    }
+
+    /// Height of the category chips strip.
+    pub fn cat_strip_h(&self) -> f32 {
+        if self.modern() { 48.0 * self.density } else { 38.0 * self.density }
     }
 
     /// True when the reader should display a 2-page spread:
@@ -3268,6 +3323,11 @@ impl AppState {
     /// Room for a main tab's name ("Library", "History"...) at the left of its header.
     pub fn main_title_slot(&self) -> f32 {
         let d = self.density;
+        if self.modern() {
+            // The big title only when the switch, set against the buttons, leaves it room.
+            let room = self.media_switch_rect().x - self.content_left();
+            return if room >= 108.0 * d { room } else { 0.0 };
+        }
         // Too narrow for name, switch and icons (a small phone at a large interface
         // size): the name goes, since the bottom tabs already show which page this is.
         if self.content_width() < 358.0 * d {
@@ -3277,9 +3337,28 @@ impl AppState {
         }
     }
 
-    /// The Manga | Anime switch, just right of the screen's name.
+    /// Width of the buttons at the right of a main header (Modern puts the switch just
+    /// left of them).
+    fn header_right_w(&self) -> f32 {
+        let d = self.density;
+        match self.screen {
+            Screen::Main(MainTab::Library) => 158.0 * d,
+            Screen::Main(MainTab::Updates) => 56.0 * d,
+            Screen::Main(MainTab::History) => 86.0 * d,
+            Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => 140.0 * d,
+            _ => 12.0 * d,
+        }
+    }
+
+    /// The Manga | Anime switch, just right of the screen's name (Modern: just left of the
+    /// round buttons).
     pub fn media_switch_rect(&self) -> Rect {
         let d = self.density;
+        if self.modern() {
+            let (w, h) = (96.0 * d, 32.0 * d);
+            let x = (self.content_left() + self.content_width() - self.header_right_w() - 4.0 * d - w).max(self.content_left() + 12.0 * d);
+            return Rect::new(x, self.top_ins + (54.0 * d - h) * 0.5, w, h);
+        }
         let x = self.main_title_slot().max(12.0 * d);
         Rect::new(self.content_left() + x, self.top_ins + 12.0 * d, 108.0 * d, 30.0 * d)
     }
@@ -4921,11 +5000,15 @@ impl AppState {
             }
             return;
         }
-        if matches!(self.screen, Screen::Main(_)) && !self.use_nav_rail() && y >= self.bottom_bar_top() {
-            let tab_w = self.width / MainTab::ALL.len() as f32;
-            let idx = ((x / tab_w).floor() as usize).min(MainTab::ALL.len() - 1);
-            self.switch_main_tab(MainTab::ALL[idx], db);
-            return;
+        if matches!(self.screen, Screen::Main(_)) && !self.use_nav_rail() {
+            let bar = self.nav_bar_rect();
+            let hit = if self.floating_bar() { bar.contains(x, y) } else { y >= bar.y };
+            if hit {
+                let tab_w = bar.w / MainTab::ALL.len() as f32;
+                let idx = (((x - bar.x) / tab_w).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1);
+                self.switch_main_tab(MainTab::ALL[idx], db);
+                return;
+            }
         }
 
         let cx = self.content_left();
@@ -5098,7 +5181,7 @@ impl AppState {
                 let mut content_top = hb;
                 // Category tabs strip if categories exist
                 if self.has_category_tabs() {
-                    let cat_h = 38.0 * d;
+                    let cat_h = self.cat_strip_h();
                     if y < content_top + cat_h {
                         let strip = self.category_strip();
                         let drawn = !self.cat_tab_hits.is_empty();
@@ -6294,7 +6377,7 @@ impl AppState {
         let (pad, pad_top, gap_x, gap_y, below) = if self.desktop {
             (32.0 * d, 24.0 * d, 20.0 * d, 28.0 * d, 66.0 * d)
         } else {
-            (10.0 * d, 10.0 * d, 10.0 * d, 10.0 * d, if comfortable { 36.0 * d } else { 0.0 })
+            (10.0 * d, 10.0 * d, 10.0 * d, 10.0 * d, if comfortable || self.modern() { 36.0 * d } else { 0.0 })
         };
         let card_w = ((self.content_width() - pad * 2.0 - gap_x * (cols - 1.0)) / cols).max(40.0);
         GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * 1.48, below }

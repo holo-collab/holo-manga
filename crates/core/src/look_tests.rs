@@ -202,3 +202,93 @@ fn appearance_choices_are_saved() {
     assert_eq!(s.theme_mode, ThemeMode::Light);
     assert!(s.frosted_glass);
 }
+
+fn phone(look: Look) -> AppState {
+    let mut st = AppState::new(3.0);
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.bot_ins = 48.0;
+    st.top_ins = 72.0;
+    st.settings.look = look;
+    st
+}
+
+#[test]
+fn a_tap_on_the_floating_bar_picks_the_tab_under_it() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = phone(Look::Modern);
+    let bar = st.nav_bar_rect();
+    let d = st.density;
+    assert!((bar.x - 14.0 * d).abs() < 0.5 && (bar.w - (st.width - 28.0 * d)).abs() < 0.5);
+    assert!((bar.h - 64.0 * d).abs() < 0.5);
+    assert!((bar.y + bar.h - (st.height - st.bot_ins - 16.0 * d)).abs() < 0.5);
+    let tab_w = bar.w / MainTab::ALL.len() as f32;
+    for (i, tab) in MainTab::ALL.iter().enumerate() {
+        st.screen = Screen::Main(MainTab::Library);
+        tap(&mut st, &db, bar.x + tab_w * (i as f32 + 0.5), bar.y + bar.h * 0.5);
+        assert_eq!(st.screen, Screen::Main(*tab), "tab {i}");
+    }
+}
+
+#[test]
+fn a_tap_beside_the_floating_bar_reaches_the_page() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = phone(Look::Modern);
+    st.screen = Screen::Main(MainTab::Library);
+    let bar = st.nav_bar_rect();
+    // In the margin left of the pill, at the pill's height: no tab change.
+    tap(&mut st, &db, 4.0, bar.y + bar.h * 0.5);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    // Under the pill, in the gap to the screen bottom.
+    tap(&mut st, &db, bar.x + bar.w * 0.9, bar.y + bar.h + 6.0);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    // Classic keeps its full-width bar: the same spot there is a tab.
+    let mut c = phone(Look::Classic);
+    c.screen = Screen::Main(MainTab::Library);
+    let cb = c.nav_bar_rect();
+    assert_eq!(cb.x, 0.0);
+    assert_eq!(cb.w, c.width);
+    let cw = c.width;
+    tap(&mut c, &db, cw * 0.9, cb.y + 10.0);
+    assert_eq!(c.screen, Screen::Main(MainTab::More));
+}
+
+#[test]
+fn the_last_row_scrolls_clear_of_the_floating_bar() {
+    let d = 3.0;
+    let m = phone(Look::Modern);
+    let bar = m.nav_bar_rect();
+    // The content runs to the bottom of the screen, but its scroll range ends at the pill.
+    assert_eq!(m.content_bottom(), m.height);
+    assert!(m.bottom_bar_top() <= bar.y);
+    assert!(m.height - m.bottom_bar_top() >= (64.0 + 16.0) * d + m.bot_ins);
+    // Classic and the wide layouts are unchanged.
+    let c = phone(Look::Classic);
+    assert_eq!(c.bottom_bar_top(), c.height - c.bot_ins - 56.0 * d);
+    assert_eq!(c.content_bottom(), c.bottom_bar_top());
+    let mut wide = phone(Look::Modern);
+    wide.width = 1800.0;
+    wide.screen = Screen::Main(MainTab::Library);
+    assert_eq!(wide.bottom_bar_top(), wide.height - wide.bot_ins);
+}
+
+#[test]
+fn the_desktop_sidebar_is_an_inset_panel_in_modern() {
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    st.width = 1400.0;
+    st.window_width = 1400.0;
+    st.height = 900.0;
+    st.screen = Screen::Main(MainTab::Library);
+    st.settings.look = Look::Modern;
+    assert!(st.wide_sidebar());
+    let p = st.sidebar_rect();
+    assert_eq!((p.x, p.y, p.w), (12.0, 12.0, 216.0));
+    assert_eq!(p.h, st.height - 24.0);
+    // Its rows sit inside the panel.
+    let (start, item_h) = st.sidebar_layout();
+    assert!(start > p.y && start + item_h * 5.0 < p.y + p.h);
+    st.settings.look = Look::Classic;
+    let c = st.sidebar_rect();
+    assert_eq!((c.x, c.y, c.w, c.h), (0.0, 0.0, 232.0, 900.0));
+}
