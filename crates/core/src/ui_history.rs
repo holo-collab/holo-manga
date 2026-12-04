@@ -26,7 +26,39 @@ const GLASS_ROW_H: f32 = 82.0;
 /// The most a History row is wide on a tablet or a wide window (dp).
 const ROW_MAX_DP: f32 = 820.0;
 
+/// The History list made ready to draw: rows by position from the list top (before scrolling,
+/// and before the header), with the day labels made once.
+pub struct HistoryView {
+    pub rows: Vec<(f32, f32, HistoryRow)>,
+}
+
 impl AppState {
+    /// The view for drawing, built again only when the entries, the day, the density or the
+    /// look change. Scrolling does not touch it: add `header_bottom() - scroll_y` to each y.
+    pub fn history_view(&mut self) -> std::sync::Arc<HistoryView> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
+        (self.tz_offset_ms, self.density.to_bits(), self.glass_page()).hash(&mut h);
+        self.history_query.hash(&mut h);
+        self.history.len().hash(&mut h);
+        for e in &self.history {
+            (e.chapter_id, e.last_read_ms).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((k, v)) = &self.history_view_cache {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let shift = self.header_bottom() - self.scroll_y;
+        let rows = self.history_layout().into_iter().map(|(y, hh, r)| (y - shift, hh, r)).collect();
+        let v = std::sync::Arc::new(HistoryView { rows });
+        self.history_view_cache = Some((key, v.clone()));
+        self.history_view_builds += 1;
+        v
+    }
+
     /// How wide History's rows are: the page's width, but never past 820 dp. On a computer
     /// the page is the one list column (see `ui_parts::list_column`), narrower than that.
     pub fn history_row_w(&self) -> f32 {
@@ -45,6 +77,9 @@ impl AppState {
         let mut last = String::new();
         let mut in_card = false;
         for (i, h) in self.history.iter().enumerate() {
+            if !self.history_matches(h) {
+                continue;
+            }
             let label = day_label(h.last_read_ms, now, self.tz_offset_ms);
             if label != last {
                 if glass && !out.is_empty() {
@@ -65,6 +100,12 @@ impl AppState {
             in_card = true;
         }
         out
+    }
+
+    /// True when the typed search (if any) is in the entry's title or chapter name.
+    pub(crate) fn history_matches(&self, e: &HistoryEntry) -> bool {
+        let q = self.history_query.trim();
+        q.is_empty() || super::ui_updates::contains_ci(&e.manga_title, q) || super::ui_updates::contains_ci(&e.chapter_name, q)
     }
 
     /// The day cards on the glass page: one rounded rectangle round each run of rows.

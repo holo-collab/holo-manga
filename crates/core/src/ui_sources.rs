@@ -57,21 +57,10 @@ impl AppState {
     pub fn source_rows(&self) -> Vec<(f32, f32, SourceRow)> {
         let d = self.density;
         let sites = self.source_sites();
-        // This side's most recently opened site.
-        let last_used = self.settings.recent_sources.iter().find_map(|id| sites.iter().position(|ids| ids.contains(id)));
-        let (mut last, mut pinned, mut rest) = (Vec::new(), Vec::new(), Vec::new());
-        for (n, ids) in sites.into_iter().enumerate() {
-            if Some(n) == last_used {
-                last.push(ids);
-            } else if self.site_pinned(&ids) {
-                pinned.push(ids);
-            } else {
-                rest.push(ids);
-            }
-        }
         let mut out = Vec::new();
         let mut y = 0.0;
-        let mut section = |out: &mut Vec<(f32, f32, SourceRow)>, title: String, sites: Vec<Vec<i64>>| {
+        let mut section = |out: &mut Vec<(f32, f32, SourceRow)>, title: String, sites: Vec<Vec<i64>>, count: bool| {
+            let _ = count;
             if sites.is_empty() {
                 return;
             }
@@ -87,12 +76,73 @@ impl AppState {
                 y += h;
             }
         };
-        section(&mut out, "Last used".into(), last);
-        section(&mut out, "Pinned".into(), pinned);
+        if self.modern() {
+            // The board: "Pinned" (only when something is), then one label per language.
+            let (pinned, rest): (Vec<_>, Vec<_>) = sites.into_iter().partition(|ids| self.site_pinned(ids));
+            section(&mut out, "Pinned".into(), pinned, false);
+            let mut groups: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
+            for ids in rest {
+                let lang = self.site_lang_label(&ids);
+                match groups.iter_mut().find(|(l, _)| *l == lang) {
+                    Some((_, v)) => v.push(ids),
+                    None => groups.push((lang, vec![ids])),
+                }
+            }
+            for (lang, v) in groups {
+                section(&mut out, lang, v, false);
+            }
+            return out;
+        }
+        // This side's most recently opened site.
+        let last_used = self.settings.recent_sources.iter().find_map(|id| sites.iter().position(|ids| ids.contains(id)));
+        let (mut last, mut pinned, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+        for (n, ids) in sites.into_iter().enumerate() {
+            if Some(n) == last_used {
+                last.push(ids);
+            } else if self.site_pinned(&ids) {
+                pinned.push(ids);
+            } else {
+                rest.push(ids);
+            }
+        }
+        section(&mut out, "Last used".into(), last, false);
+        section(&mut out, "Pinned".into(), pinned, false);
         let n = rest.len();
-        section(&mut out, format!("{} ({n})", self.sources_heading()), rest);
+        section(&mut out, format!("{} ({n})", self.sources_heading()), rest, true);
         out.push((y, ADD_H * d, SourceRow::AddMore));
         out
+    }
+
+    /// The language of a site's row, in words, for its group label.
+    fn site_lang_label(&self, ids: &[i64]) -> String {
+        match self.source_by_id(self.site_main(ids)) {
+            Some(s) => Self::lang_words(&s.lang),
+            None => String::new(),
+        }
+    }
+
+    fn lang_words(code: &str) -> String {
+        if code.eq_ignore_ascii_case("all") { "All languages".to_string() } else { language_name(code) }
+    }
+
+    /// A Modern row's second line: every language the site has, in words, then its address.
+    pub fn site_second_line(&self, ids: &[i64]) -> String {
+        let mut langs: Vec<String> = Vec::new();
+        for id in ids {
+            if let Some(s) = self.source_by_id(*id).filter(|s| !s.is_local) {
+                let w = Self::lang_words(&s.lang);
+                if !langs.contains(&w) {
+                    langs.push(w);
+                }
+            }
+        }
+        let first = self.source_second_line(self.site_main(ids));
+        if langs.len() < 2 {
+            return first;
+        }
+        let host = first.split_once(" · ").map(|(_, h)| h.to_string()).unwrap_or_default();
+        let shown = if langs.len() > 2 { format!("{}, {} +{}", langs[0], langs[1], langs.len() - 2) } else { langs.join(", ") };
+        if host.is_empty() { shown } else { format!("{shown} · {host}") }
     }
 
     /// The heading over the other sites: the language shown, by name.
@@ -140,7 +190,7 @@ impl AppState {
             out.push((Rect::new(x - 44.0 * d, y + 10.0 * d, 44.0 * d, 44.0 * d), SourceButton::Pin));
             x -= 44.0 * d;
         }
-        if main.configurable {
+        if main.configurable && !self.modern() {
             out.push((Rect::new(x - 40.0 * d, y + 12.0 * d, 40.0 * d, 40.0 * d), SourceButton::Settings));
             x -= 44.0 * d;
         }
@@ -162,7 +212,7 @@ impl AppState {
     fn site_chip_layout(&self, ids: &[i64], y: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
         let d = self.density;
         // Modern says a one-language site's language in words on the second line instead.
-        if self.modern() && ids.len() < 2 {
+        if self.modern() {
             return (Vec::new(), 0);
         }
         let left = self.content_left() + 70.0 * d + self.card_shift_px();
@@ -312,7 +362,53 @@ impl AppState {
     pub fn private_strip_rect(&self) -> Rect {
         let d = self.density;
         let h = if self.glass_page() { 48.0 } else { 40.0 };
-        Rect::new(0.0, self.header_bottom(), self.width, h * d)
+        Rect::new(0.0, self.header_bottom() + self.private_chips_h(), self.width, h * d)
+    }
+
+    /// Private's chips: All, then Default (titles with no category) and each category that
+    /// has a private title. They are shown only when some title has a category.
+    pub fn private_tabs(&self) -> Vec<(Option<i64>, String)> {
+        (*self.private_tabs_shared()).clone()
+    }
+
+    /// The same, kept between frames: made again only when the titles or the categories change.
+    pub fn private_tabs_shared(&self) -> std::sync::Arc<Vec<(Option<i64>, String)>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.list_generation, self.private_library.len(), self.private_library.as_ptr() as usize).hash(&mut h);
+        for c in &self.categories {
+            (c.id, &c.name).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((k, v)) = &*self.private_tabs_cache.borrow() {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let v = std::sync::Arc::new(self.build_private_tabs());
+        *self.private_tabs_cache.borrow_mut() = Some((key, v.clone()));
+        v
+    }
+
+    fn build_private_tabs(&self) -> Vec<(Option<i64>, String)> {
+        let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into())];
+        if self.private_library.iter().any(|m| m.category_id == 0) {
+            tabs.push((Some(0), "Default".into()));
+        }
+        for c in &self.categories {
+            if self.private_library.iter().any(|m| m.category_id == c.id) {
+                tabs.push((Some(c.id), c.name.clone()));
+            }
+        }
+        tabs
+    }
+
+    /// The height of the chips row (the glass phone, unlocked, some title in a category).
+    pub fn private_chips_h(&self) -> f32 {
+        if !self.glass_page() || !self.private_unlocked {
+            return 0.0;
+        }
+        if self.private_tabs_shared().iter().any(|(c, _)| c.is_some_and(|c| c != 0)) { 48.0 * self.density } else { 0.0 }
     }
 
     /// The four actions' buttons, left to right. Classic: four equal parts of the strip. The
@@ -345,6 +441,41 @@ impl AppState {
     pub fn private_content_top(&self) -> f32 {
         let s = self.private_strip_rect();
         s.y + s.h + self.private_note_h()
+    }
+
+    /// A finger resting on a Modern source row whose site has settings.
+    pub(crate) fn source_hold_pending(&self) -> bool {
+        self.touch.active && !self.touch.moved && !self.touch.long_fired && self.glass_page() && self.source_hold_target(self.touch.start_x, self.touch.start_y).is_some()
+    }
+
+    /// The source id of the settings-bearing row at (x, y) on the sources page.
+    fn source_hold_target(&self, x: f32, y: f32) -> Option<i64> {
+        if self.screen != Screen::Main(MainTab::Browse) || self.browse_subtab != BrowseSubTab::Sources || x < 0.0 {
+            return None;
+        }
+        let top = self.sources_list_top();
+        self.source_rows().into_iter().find_map(|(ry, rh, row)| match row {
+            SourceRow::Site(ids) if y >= top + ry && y < top + ry + rh => {
+                let main = self.site_main(&ids);
+                self.source_by_id(main).filter(|s| s.configurable).map(|s| s.id)
+            }
+            _ => None,
+        })
+    }
+
+    /// A hold on a row opens that site's settings.
+    pub(crate) fn source_hold(&mut self, x: f32, y: f32) {
+        if let Some(source_id) = self.source_hold_target(x, y) {
+            self.cmds.push(AppCmd::OpenSourceSettings { source_id });
+            if !self.desktop {
+                self.cmds.push(AppCmd::Haptic);
+            }
+        }
+    }
+
+    /// The open source has its own settings screen (a gear in its page header).
+    pub fn source_has_settings(&self) -> bool {
+        self.active_source.as_ref().is_some_and(|s| s.configurable)
     }
 
     /// The Extensions page: an opened page of Browse.

@@ -22,16 +22,20 @@ impl AppState {
             Screen::Main(MainTab::Library) if !self.desktop => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(MainTab::Library) => (HeaderKind::Tab, Trailing::Icons(3)),
             // A phone has no refresh button: pulling the page down checks. A computer keeps it.
+            // The glass phone: search and mark all read, in one capsule.
+            Screen::Main(MainTab::Updates) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(MainTab::Updates) if !self.desktop => (HeaderKind::Tab, Trailing::None),
             Screen::Main(MainTab::Updates) => (HeaderKind::Tab, Trailing::Icons(1)),
-            // The glass page's one action is a trash button (it asks before it clears).
-            Screen::Main(MainTab::History) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(1)),
+            // The glass page has search and a trash button (it asks before it clears), in one capsule.
+            Screen::Main(MainTab::History) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(MainTab::History) => (HeaderKind::Tab, Trailing::Text(text())),
             // The sources page: search and the Extensions button. The Extensions page is an
             // opened page on the glass phone: Back, search and Languages.
             Screen::Main(MainTab::Browse) if self.ext_has_back() => (HeaderKind::Opened, Trailing::Icons(2)),
             Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
+            // The glass page is the Library's header less its filter: search and lock.
+            Screen::PrivateLibrary if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(2)),
             Screen::PrivateLibrary => (HeaderKind::Opened, Trailing::Icons(3)),
             // A source on the glass phone: search, filter and the site's own page.
             Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(3)),

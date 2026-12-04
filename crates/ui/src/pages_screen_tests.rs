@@ -250,6 +250,11 @@ fn the_glass_pages_in_each_of_the_boards_states() {
         pv.screen = Screen::PrivateLibrary;
         pv.private_unlocked = true;
         pv.private_library = items(16, 9);
+        // Two categories in use, as the board's Reading and Finished chips.
+        pv.categories = vec![manga_core::model::Category { id: 11, name: "Reading".into(), sort_order: 1 }, manga_core::model::Category { id: 12, name: "Finished".into(), sort_order: 2 }];
+        for (i, m) in pv.private_library.iter_mut().enumerate() {
+            m.category_id = if i % 3 == 0 { 12 } else { 11 };
+        }
         paint_items(&gl, &mut r, &pv.private_library.clone(), 16);
         save(&format!("private-{suffix}"), &shot(&gl, &mut r, &mut pages, &mut pv));
     }

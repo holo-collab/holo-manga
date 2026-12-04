@@ -144,11 +144,12 @@ fn a_row_says_the_chapter_the_page_and_the_time_in_the_boards_words() {
 // ---- clear asks first ----
 
 #[test]
-fn the_phone_header_has_one_trash_button_and_no_words() {
+fn the_phone_header_has_search_and_trash_in_one_capsule_and_no_words() {
     let (_db, st) = phone(Look::Modern);
     let h = st.header_rects();
-    assert_eq!(h.n_boxes, 1);
-    assert_eq!((h.boxes[0].w, h.boxes[0].h), (44.0 * st.density, 44.0 * st.density), "one action is the same 44 circle as Back");
+    assert_eq!(h.n_boxes, 2, "search, then trash");
+    assert_eq!((h.boxes[1].w, h.boxes[1].h), (44.0 * st.density, 44.0 * st.density), "the same 44 circle as Back");
+    assert!(h.boxes[0].x < h.boxes[1].x);
     assert_eq!(st.header_words(), "");
 }
 
@@ -159,7 +160,7 @@ fn the_trash_asks_before_anything_goes_and_cancel_keeps_it_all() {
         let d = st.density;
         assert!(st.history_dialog.is_none());
         // Modern's button, Classic's old spot at the right end.
-        let (x, y) = if look == Look::Modern { let b = st.header_rects().boxes[0]; (b.x + b.w * 0.5, b.y + b.h * 0.5) } else { (st.width - 30.0 * d, st.top_ins + 27.0 * d) };
+        let (x, y) = if look == Look::Modern { let b = st.header_rects().boxes[1]; (b.x + b.w * 0.5, b.y + b.h * 0.5) } else { (st.width - 30.0 * d, st.top_ins + 27.0 * d) };
         tap(&mut st, &db, x, y, 1000);
         let dlg = st.history_dialog.clone().unwrap_or_else(|| panic!("{look:?}: the question is asked"));
         assert_eq!(dlg.count, 3, "{look:?}");
@@ -176,7 +177,7 @@ fn the_trash_asks_before_anything_goes_and_cancel_keeps_it_all() {
 #[test]
 fn clear_in_the_box_clears_this_sides_history_and_says_how_many() {
     let (db, mut st) = phone(Look::Modern);
-    let b = st.header_rects().boxes[0];
+    let b = st.header_rects().boxes[1];
     tap_rect(&mut st, &db, b, 1000);
     let dlg = st.history_dialog.clone().unwrap();
     assert_eq!(dlg.title, "Clear manga history?");
@@ -196,7 +197,7 @@ fn the_box_says_anime_on_the_anime_side_and_one_entry_in_the_singular() {
     db.remove_history(st.history[0].chapter_id).unwrap();
     db.remove_history(db.list_history(120, 0).unwrap()[0].chapter_id).unwrap();
     assert_eq!(db.count_history(Some(0)).unwrap(), 1);
-    let b = st.header_rects().boxes[0];
+    let b = st.header_rects().boxes[1];
     tap_rect(&mut st, &db, b, 1000);
     assert_eq!(st.history_dialog.as_ref().unwrap().text, "This removes 1 entry. Your library and downloads stay as they are.");
     st.handle_back(&db);
@@ -209,7 +210,7 @@ fn the_box_says_anime_on_the_anime_side_and_one_entry_in_the_singular() {
 #[test]
 fn back_and_a_tap_outside_the_box_both_cancel_and_the_page_behind_does_not_act() {
     let (db, mut st) = phone(Look::Modern);
-    let b = st.header_rects().boxes[0];
+    let b = st.header_rects().boxes[1];
     tap_rect(&mut st, &db, b, 1000);
     assert!(st.history_dialog.is_some());
     st.handle_back(&db);
@@ -235,7 +236,7 @@ fn back_and_a_tap_outside_the_box_both_cancel_and_the_page_behind_does_not_act()
 fn the_box_is_the_confirm_boards_dialog() {
     let (db, mut st) = phone(Look::Modern);
     let d = st.density;
-    let hb = st.header_rects().boxes[0];
+    let hb = st.header_rects().boxes[1];
     tap_rect(&mut st, &db, hb, 1000);
     let (b, [l, r]) = gp::dialog(st.width, st.height, 2, d);
     assert_eq!(st.history_dialog_rects(), Some((b, [l, r])));
@@ -321,4 +322,47 @@ fn a_row_still_carries_on_reading_and_its_cover_opens_the_title() {
     let p = st.history_row_parts(0).unwrap();
     tap_rect(&mut st, &db, p.thumb, 3000);
     assert_eq!(st.screen, Screen::MangaDetail);
+}
+
+// ---- the page's view is kept between frames ----
+
+#[test]
+fn the_history_view_is_built_again_only_when_something_it_shows_changes() {
+    let (_db, mut st) = phone(Look::Modern);
+    let first = st.history_view();
+    let built = st.history_view_builds;
+    for _ in 0..5 {
+        assert!(std::sync::Arc::ptr_eq(&first, &st.history_view()), "same data: the same view");
+    }
+    assert_eq!(st.history_view_builds, built, "frames build nothing");
+    // Scrolling only moves the page; the rows stay where they are relative to it.
+    st.scroll_y = 120.0;
+    st.history_view();
+    assert_eq!(st.history_view_builds, built, "scrolling does not rebuild");
+    st.history.remove(0);
+    st.history_view();
+    assert_eq!(st.history_view_builds, built + 1, "a removed row: one build");
+    st.clock_ms += 2 * DAY as u64;
+    st.history_view();
+    assert_eq!(st.history_view_builds, built + 2, "a new day relabels the headings");
+}
+
+// ---- search in the header ----
+
+#[test]
+fn the_magnifier_opens_the_search_box_and_typing_filters_the_rows() {
+    let (db, mut st) = phone(Look::Modern);
+    let b = st.header_rects().boxes[0];
+    tap_rect(&mut st, &db, b, 1000);
+    assert!(st.search_active, "the box is up");
+    assert!(st.history_dialog.is_none(), "the magnifier is not the trash");
+    let items = |st: &mut AppState| st.history_view().rows.iter().filter(|(_, _, r)| matches!(r, HistoryRow::Item(_))).count();
+    assert_eq!(items(&mut st), 3);
+    st.on_inline_search_changed("zzz".into());
+    assert_eq!(items(&mut st), 0, "nothing called that");
+    st.on_inline_search_changed("clov".into());
+    assert_eq!(items(&mut st), 3, "a part of the title, any case");
+    st.on_inline_search_changed("Chapter 2".into());
+    assert_eq!(items(&mut st), 1, "the chapter's name counts too");
+    assert_eq!(st.history.len(), 3, "the entries themselves stay");
 }

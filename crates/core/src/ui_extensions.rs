@@ -5,6 +5,11 @@ use super::*;
 
 /// The three filter chips, left to right. "NEED" still exists as a filter, reached
 /// from the "your library needs" banner.
+/// The glass page's groups, in order.
+pub const EXT_GROUPS: [&str; 3] = ["Installed", "Needed by your library", "Available"];
+const EXT_LABEL_H: f32 = 30.0;
+const EXT_GROUP_GAP: f32 = 12.0;
+
 pub const EXT_CHIPS: [&str; 3] = ["LANG", "ALL", "INST"];
 /// Height of the "Updates ready" strip and the "needed" banner.
 pub const EXT_BANNER_H: f32 = 56.0;
@@ -89,9 +94,12 @@ impl AppState {
             out.push((y, 42.0 * d, ExtRow::RepoCard));
             y += 48.0 * d;
         }
-        y += 8.0 * d;
-        out.push((y, EXT_CHIP_ROW_H * d, ExtRow::Chips));
-        y += EXT_CHIP_ROW_H * d;
+        // The glass page has no chip row: the Languages button in the header is the filter.
+        if !self.glass_page() {
+            y += 8.0 * d;
+            out.push((y, EXT_CHIP_ROW_H * d, ExtRow::Chips));
+            y += EXT_CHIP_ROW_H * d;
+        }
         // The glass page has one summary row (updates first, else what the library needs); the
         // older layouts keep a strip for each.
         let one = self.glass_page();
@@ -107,7 +115,9 @@ impl AppState {
             out.push((y, h * d, ExtRow::Missing));
             y += h * d;
         }
-        out.push((y, 32.0 * d, ExtRow::Header));
+        // The glass page's section labels stand in for the "Extensions (x of y)" line.
+        let header_h = if self.glass_page() && self.ext_query.is_empty() { 4.0 } else { 32.0 };
+        out.push((y, header_h * d, ExtRow::Header));
         out
     }
 
@@ -125,6 +135,10 @@ impl AppState {
     pub fn ext_manage_row_y(&self, n: usize) -> f32 {
         // An empty list shows a sentence saying why: leave it room above this row.
         let reason = if n == 0 && !self.repo_extensions.is_empty() { 56.0 } else { 0.0 };
+        if self.glass_page() {
+            let counts = Self::ext_group_counts(&self.filtered_repo_extensions_counted());
+            return self.ext_list_start() + self.ext_list_h(n, counts) + (12.0 + reason) * self.density;
+        }
         self.ext_list_start() + n as f32 * EXT_ROW_H * self.density + (12.0 + reason) * self.density
     }
 
@@ -152,6 +166,66 @@ impl AppState {
             }
             .to_string(),
         )
+    }
+
+    /// Which group a row falls in on the glass page: installed, needed by the library, the rest.
+    pub fn ext_group_of(e: &RepoExtension, need: usize) -> usize {
+        if e.installed_code > 0 {
+            0
+        } else if need > 0 {
+            1
+        } else {
+            2
+        }
+    }
+
+    /// How many rows are installed and how many are needed (the rest are available); the
+    /// list is already in that order.
+    pub fn ext_group_counts(list: &[(RepoExtension, usize)]) -> (usize, usize) {
+        let inst = list.iter().filter(|(e, n)| Self::ext_group_of(e, *n) == 0).count();
+        let need = list.iter().filter(|(e, n)| Self::ext_group_of(e, *n) == 1).count();
+        (inst, need)
+    }
+
+    /// Top of group `g`'s label, from the list's start (None when the group is empty).
+    pub fn ext_label_y(&self, g: usize, counts: (usize, usize), n: usize) -> Option<f32> {
+        let d = self.density;
+        let sizes = [counts.0, counts.1, n.saturating_sub(counts.0 + counts.1)];
+        if sizes[g] == 0 {
+            return None;
+        }
+        let mut y = 0.0;
+        for (k, size) in sizes.iter().enumerate().take(g) {
+            if *size > 0 {
+                y += if y > 0.0 { EXT_GROUP_GAP * d } else { 0.0 };
+                y += EXT_LABEL_H * d + *size as f32 * EXT_ROW_H * d;
+            }
+            let _ = k;
+        }
+        if y > 0.0 {
+            y += EXT_GROUP_GAP * d;
+        }
+        Some(y)
+    }
+
+    /// Top of row `i` from the list's start, under its group's label.
+    pub fn ext_item_y(&self, i: usize, counts: (usize, usize)) -> f32 {
+        let d = self.density;
+        let (g, first) = if i < counts.0 { (0, 0) } else if i < counts.0 + counts.1 { (1, counts.0) } else { (2, counts.0 + counts.1) };
+        self.ext_label_y(g, counts, usize::MAX / 2).unwrap_or(0.0) + EXT_LABEL_H * d + (i - first) as f32 * EXT_ROW_H * d
+    }
+
+    /// Height of the whole grouped list.
+    pub fn ext_list_h(&self, n: usize, counts: (usize, usize)) -> f32 {
+        if n == 0 { 0.0 } else { self.ext_item_y(n - 1, counts) + EXT_ROW_H * self.density }
+    }
+
+    /// The row under `rel` (from the list's start) in the grouped list.
+    pub fn ext_item_at(&self, rel: f32, n: usize, counts: (usize, usize)) -> Option<usize> {
+        (0..n).find(|i| {
+            let y = self.ext_item_y(*i, counts);
+            rel >= y && rel < y + EXT_ROW_H * self.density
+        })
     }
 
     /// The button at the right of the updates strip and the needed banner.

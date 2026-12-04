@@ -142,13 +142,27 @@ fn a_finished_check_remembers_its_time_for_each_side() {
     let (db, mut st) = phone(Look::Modern);
     assert_eq!(st.settings.last_checked_manga, 0);
     st.queue_library_sync();
-    let done = st.lib_sync.take().unwrap();
+    let mut done = st.lib_sync.take().unwrap();
+    done.pending.clear();
     st.finish_library_sync(done, &db);
     assert!(st.settings.last_checked_manga > 0, "Checked just now");
     assert_eq!(st.settings.last_checked_anime, 0, "the other side is untouched");
     assert_eq!(st.updates_checked_ms, st.settings.last_checked_manga);
     // It is kept for the next start.
     assert_eq!(db.load_settings().last_checked_manga, st.settings.last_checked_manga);
+}
+
+#[test]
+fn a_stopped_check_leaves_the_previous_time() {
+    let (db, mut st) = phone(Look::Modern);
+    st.settings.last_checked_manga = 1234;
+    st.refresh_checked_ms(&db);
+    st.queue_library_sync();
+    assert!(!st.lib_sync.as_ref().unwrap().pending.is_empty(), "titles still waiting");
+    st.stop_library_check(&db);
+    assert_eq!(st.settings.last_checked_manga, 1234, "stopping is not checking");
+    assert_eq!(st.updates_checked_ms, 1234);
+    assert_eq!(db.load_settings().last_checked_manga, 0.max(db.load_settings().last_checked_manga));
 }
 
 #[test]
@@ -164,11 +178,11 @@ fn without_a_remembered_check_the_time_of_the_last_fetch_stands_in() {
 // ---- the header: no refresh button on the phone ----
 
 #[test]
-fn the_phone_updates_header_has_no_refresh_button() {
+fn the_phone_updates_header_has_search_and_mark_all_read_but_no_refresh_button() {
     let (_db, st) = phone(Look::Modern);
     let h = st.header_rects();
-    assert_eq!(h.n_boxes, 0, "pulling the page down is the refresh");
-    assert!(h.trailing.is_none());
+    assert_eq!(h.n_boxes, 2, "search, then mark all read: pulling the page down is the refresh");
+    assert!(h.trailing.is_some());
     // A computer keeps its refresh button until its own task.
     let (_db2, mut desk) = phone(Look::Modern);
     desk.desktop = true;
@@ -443,4 +457,80 @@ fn switching_sides_on_updates_reloads_the_note_for_that_side() {
     assert_eq!(st.updates_checked_ms, NOW - 2 * HOUR);
     st.set_media_kind(MediaKind::Anime, &db);
     assert_eq!(st.updates_checked_ms, NOW - 3 * DAY);
+}
+
+// ---- the page's view is kept between frames ----
+
+#[test]
+fn the_updates_view_is_built_again_only_when_something_it_shows_changes() {
+    let (_db, mut st) = phone(Look::Modern);
+    let first = st.updates_view();
+    let built = st.updates_view_builds;
+    for _ in 0..5 {
+        let again = st.updates_view();
+        assert!(std::sync::Arc::ptr_eq(&first, &again), "same frame data: the same view");
+    }
+    assert_eq!(st.updates_view_builds, built, "frames inside the same minute build nothing");
+    assert!(!first.layout.is_empty());
+    // A chapter marked read changes what is drawn.
+    st.updates[0].read = !st.updates[0].read;
+    st.updates_view();
+    assert_eq!(st.updates_view_builds, built + 1, "new data: one build");
+    // A different width moves every row.
+    st.width = 1440.0;
+    st.updates_view();
+    assert_eq!(st.updates_view_builds, built + 2, "new width: one build");
+    st.updates_view();
+    assert_eq!(st.updates_view_builds, built + 2);
+}
+
+// ---- the header's two buttons ----
+
+fn unread_count(st: &AppState) -> usize {
+    st.updates.iter().filter(|u| !u.read).count()
+}
+
+#[test]
+fn the_magnifier_opens_the_search_box_and_typing_filters_the_rows() {
+    let (db, mut st) = phone(Look::Modern);
+    let b = st.header_rects().boxes[0];
+    tap(&mut st, &db, b.x + b.w * 0.5, b.y + b.h * 0.5);
+    assert!(st.search_active, "the box is up");
+    let titles = |st: &mut AppState| st.updates_view().layout.iter().filter(|(_, _, r)| matches!(r, UpdatesRow::Item(_))).count();
+    assert_eq!(titles(&mut st), 4, "four series");
+    st.on_inline_search_changed("frie".into());
+    assert_eq!(titles(&mut st), 1, "one series, any case");
+    st.on_inline_search_changed("zzz".into());
+    assert_eq!(titles(&mut st), 0);
+    st.on_inline_search_changed(String::new());
+    assert_eq!(titles(&mut st), 4);
+}
+
+#[test]
+fn mark_all_read_marks_what_is_shown_says_so_and_undo_puts_it_back() {
+    let (db, mut st) = phone(Look::Modern);
+    assert_eq!(unread_count(&st), 6);
+    // With a search typed, only the rows shown are marked.
+    st.on_inline_search_changed("clover".into());
+    let b = st.header_rects().boxes[1];
+    tap(&mut st, &db, b.x + b.w * 0.5, b.y + b.h * 0.5);
+    assert_eq!(unread_count(&st), 3, "Clover's three chapters only");
+    assert_eq!(st.toast_msg, "Marked 3 chapters as read");
+    assert_eq!(st.toast_action(), Some(ToastAction::UndoMarkRead));
+    let id = st.updates.iter().find(|u| u.manga_title == "Clover").unwrap().chapter_id;
+    assert!(db.list_updates(120, 0).unwrap().iter().any(|u| u.chapter_id == id && u.read), "saved");
+    // Undo.
+    let (_, action) = st.toast_action_rects().unwrap();
+    tap(&mut st, &db, action.x + action.w * 0.5, action.y + action.h * 0.5);
+    assert_eq!(unread_count(&st), 6, "back as they were");
+    assert!(db.list_updates(120, 0).unwrap().iter().any(|u| u.chapter_id == id && !u.read));
+    // Nothing unread: it only says so.
+    st.on_inline_search_changed(String::new());
+    for u in st.updates.iter_mut() {
+        u.read = true;
+    }
+    let b = st.header_rects().boxes[1];
+    tap(&mut st, &db, b.x + b.w * 0.5, b.y + b.h * 0.5);
+    assert_eq!(st.toast_msg, "Everything here is already read");
+    assert_eq!(st.toast_action(), None);
 }

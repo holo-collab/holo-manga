@@ -65,8 +65,8 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let d = st.density;
     let hb = st.header_bottom();
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
-    let groups = st.updates_groups();
-    let layout = st.updates_layout_of(0.0, &groups);
+    let view = st.updates_view();
+    let (groups, layout) = (&view.groups, &view.layout);
     let content_h = layout.last().map_or(0.0, |(y, h, _)| y + h);
     st.max_scroll = (content_h + 16.0 * d - view_h).max(0.0);
     let (top, bottom) = (hb - st.scroll_y, st.content_bottom());
@@ -75,7 +75,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let draw_clock: &dyn Fn(&mut Batch, Rect, Rgba) = &|b, rect, col| glass::draw_line_icon(b, LineIcon::Clock, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, rect.w, col);
     // The day cards behind their rows.
     let mut open: Option<(f32, f32)> = None;
-    for (ry, rh, row) in &layout {
+    for (ry, rh, row) in layout.iter() {
         if matches!(row, UpdatesRow::Item(_)) {
             open = Some((open.map_or(*ry, |(a, _)| a), ry + rh));
         } else if let Some((a, b)) = open.take() {
@@ -97,7 +97,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let see_why_w = st.cached_text_w(see_why, aem, || r.measure(see_why, aem, 200.0 * d, pal.weight(Role::SectionLabel)));
     let mut next_group = groups.iter().flat_map(|(_, g)| g.iter());
     let mut first_in_day = true;
-    for (ry, rh, row) in &layout {
+    for (ry, rh, row) in layout.iter() {
         let y = top + ry;
         let on_screen = y + rh >= hb && y <= bottom;
         match row {
@@ -156,13 +156,18 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 glass::draw_line_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, cx, cy, 20.0 * d, Rgba::hex(pal.sub));
                 // A card of several chapters has its two buttons under the words.
                 if grouped {
-                    for (b, kind) in st.updates_buttons_at(*ry, *rh) {
-                        let label = match kind {
-                            UpdButton::Read if st.kind() == 1 => "Watch".to_string(),
-                            UpdButton::Read => "Read".to_string(),
-                            UpdButton::Download => format!("Download all {}", g.len()),
+                    for (b, kind) in st.updates_buttons_pair(*ry, *rh).into_iter().flatten() {
+                        let label: &str = match kind {
+                            UpdButton::Read if st.kind() == 1 => "Watch",
+                            UpdButton::Read => "Read",
+                            UpdButton::Download => {
+                                // The words are made in the reused line, not in a new String.
+                                line.clear();
+                                let _ = write!(line, "Download all {}", g.len());
+                                &line
+                            }
                         };
-                        glass::draw_button(gl, r, batch, pal, d, b, &label, manga_core::ui::ui_parts::ButtonKind::Quiet, false);
+                        glass::draw_button(gl, r, batch, pal, d, b, label, manga_core::ui::ui_parts::ButtonKind::Quiet, false);
                     }
                 }
                 if let Some((sid, url)) = ask {
@@ -202,25 +207,29 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let hb = st.header_bottom();
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let (left, cw) = (st.content_left(), st.content_width());
-    if st.history.is_empty() {
+    let none_match = !st.history.is_empty() && !st.history_query.trim().is_empty() && st.history_view().rows.is_empty();
+    if st.history.is_empty() || none_match {
         st.max_scroll = 0.0;
-        let msg = if st.kind() == 1 { "No watch history yet" } else { "No reading history yet" };
-        let sub = if st.kind() == 1 { "Episodes you play will appear here for quick resume" } else { "Chapters you open will appear here for quick resume" };
+        let msg = if none_match { "Nothing matches" } else if st.kind() == 1 { "No watch history yet" } else { "No reading history yet" };
+        let sub = if none_match { "Try another word" } else if st.kind() == 1 { "Episodes you play will appear here for quick resume" } else { "Chapters you open will appear here for quick resume" };
         let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
         let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 36.0 * d, pal.weight(Role::RowDesc));
         r.text(gl, batch, msg, left + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
         r.text(gl, batch, sub, left + (cw - sw) * 0.5, hb + view_h * 0.42 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         return;
     }
-    let layout = st.history_layout();
+    let view = st.history_view();
+    let layout = &view.rows;
     if let Some(&(ly, lh, _)) = layout.last() {
-        st.max_scroll = (ly + lh + st.scroll_y - hb + 16.0 * d - view_h).max(0.0);
+        st.max_scroll = (ly + lh + 16.0 * d - view_h).max(0.0);
     }
+    let base = hb - st.scroll_y;
     let bottom = st.content_bottom();
     let rw = st.history_row_w();
     let (card_x, card_w) = (left + gp::SIDE_DP * d, (rw - 2.0 * gp::SIDE_DP * d).max(1.0));
     let mut open: Option<(f32, f32)> = None;
-    for (y, h, row) in &layout {
+    for (ry, h, row) in layout.iter() {
+        let y = &(base + ry);
         if matches!(row, HistoryRow::Item(_)) {
             open = Some((open.map_or(*y, |(a, _)| a), y + h));
         } else if let Some((a, b)) = open.take() {
@@ -237,7 +246,8 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
     let mut first_in_day = true;
     let col = Rgba::hex(pal.sub);
-    for (y, h, row) in &layout {
+    for (ry, h, row) in layout.iter() {
+        let y = &(base + ry);
         let on_screen = y + h >= hb && *y <= bottom;
         match row {
             HistoryRow::Header(label) => {
@@ -311,7 +321,7 @@ pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, bat
 /// A message with a button on the glass page: a pill, centred, 12 above the bar. True when
 /// this drew it (else the caller draws the older card).
 pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) -> bool {
-    if !st.glass_page() || st.toast_action() != Some(ToastAction::UndoHistory) {
+    if !st.glass_page() || !matches!(st.toast_action(), Some(ToastAction::UndoHistory | ToastAction::UndoMarkRead)) {
         return false;
     }
     let (Some(msg), Some(act)) = (st.active_toast(), st.toast_action()) else { return false };

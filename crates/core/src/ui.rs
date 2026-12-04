@@ -93,6 +93,8 @@ pub enum ToastAction {
     TranslateSettings,
     /// Puts back the History entry just removed.
     UndoHistory,
+    /// Marks the chapters just marked read as unread again.
+    UndoMarkRead,
 }
 
 impl ToastAction {
@@ -100,7 +102,7 @@ impl ToastAction {
     pub fn label(self) -> &'static str {
         match self {
             ToastAction::TranslateSettings => "Settings",
-            ToastAction::UndoHistory => "Undo",
+            ToastAction::UndoHistory | ToastAction::UndoMarkRead => "Undo",
         }
     }
 }
@@ -578,7 +580,7 @@ mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
 #[path = "ui_extensions.rs"]
 mod ui_extensions;
-pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H};
+pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS};
 #[path = "ui_hover.rs"]
 mod ui_hover;
 pub use ui_hover::HoverSpot;
@@ -1010,6 +1012,13 @@ pub struct AppState {
     /// How many times the note's words were built (for tests: a frame inside the same minute
     /// builds nothing).
     pub updates_note_builds: u32,
+    /// The Updates list as drawn (groups and layout), kept until the data or the width changes.
+    pub updates_view_cache: Option<(u64, std::sync::Arc<ui_updates::UpdatesView>)>,
+    /// How many times it was built (for tests).
+    pub updates_view_builds: u32,
+    /// The History list as drawn, kept the same way.
+    pub history_view_cache: Option<(u64, std::sync::Arc<ui_history::HistoryView>)>,
+    pub history_view_builds: u32,
     /// The hold menu (or the category list), while open.
     pub cover_menu: Option<ui_library::CoverMenu>,
     /// The titles a Remove question was asked about.
@@ -1096,6 +1105,12 @@ pub struct AppState {
     pub private_count: usize,
     pub private_library: Vec<MangaItem>,
     pub private_query: String,
+    /// The category chip picked on the Private page (None is All).
+    pub private_category: Option<i64>,
+    /// Where the drawing put each of Private's chips, for taps.
+    pub private_tab_hits: Vec<Rect>,
+    /// The chips' words, kept until the titles or categories change.
+    pub private_tabs_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<(Option<i64>, String)>>)>>,
     pub private_master_key: Option<VaultKey>,
     pub pending_private_action: Option<PendingPrivateAction>,
     pub clear_private_armed: bool,
@@ -1125,6 +1140,11 @@ pub struct AppState {
     pub continue_items: Vec<ContinueItem>,
     /// The History entry the last Remove took out, for Undo.
     pub history_undo: Option<HistoryEntry>,
+    /// The chapters the last Mark all read changed, for Undo.
+    pub read_undo: Vec<i64>,
+    /// What the Updates and History searches typed in the header say (rows are filtered by it).
+    pub updates_query: String,
+    pub history_query: String,
     /// Downloads started this session, for the Downloads page.
     pub download_jobs: Vec<DownloadJob>,
     /// A settings row's open list of values, and the row it hangs from.
@@ -1341,6 +1361,10 @@ impl AppState {
             updates_checked_ms: 0,
             updates_note_cache: (i64::MIN, 0, String::new()),
             updates_note_builds: 0,
+            updates_view_cache: None,
+            updates_view_builds: 0,
+            history_view_cache: None,
+            history_view_builds: 0,
             cover_menu: None,
             remove_armed: None,
             pill_text: Default::default(),
@@ -1390,6 +1414,9 @@ impl AppState {
             private_count: 0,
             private_library: Vec::new(),
             private_query: String::new(),
+            private_category: None,
+            private_tab_hits: Vec::new(),
+            private_tabs_cache: std::cell::RefCell::new(None),
             private_master_key: None,
             pending_private_action: None,
             clear_private_armed: false,
@@ -1406,6 +1433,9 @@ impl AppState {
             title_menu: None,
             continue_items: Vec::new(),
             history_undo: None,
+            read_undo: Vec::new(),
+            updates_query: String::new(),
+            history_query: String::new(),
             download_jobs: Vec::new(),
             choice_menu: None,
             pressed: None,
@@ -1583,7 +1613,9 @@ impl AppState {
     }
 
     pub fn visible_private_library_shared(&self) -> std::sync::Arc<Vec<MangaItem>> {
-        self.cached_list(&self.private_library, None, &self.private_query, false, !self.private_unlocked)
+        // A chip whose category has no private title left shows everything again.
+        let category = self.private_category.filter(|c| self.private_library.iter().any(|m| m.category_id == *c));
+        self.cached_list(&self.private_library, category, &self.private_query, false, !self.private_unlocked)
     }
 
     /// How many times a visible list has been worked out from scratch.
@@ -1938,6 +1970,7 @@ impl AppState {
         self.private_unlocked = false;
         self.private_library.clear();
         self.private_query.clear();
+        self.private_category = None;
         self.pending_private_action = None;
         self.clear_private_armed = false;
         self.private_count = db.count_private_library(self.kind());
@@ -2172,7 +2205,7 @@ impl AppState {
     pub fn extensions_view(&mut self) -> std::sync::Arc<Vec<(RepoExtension, usize)>> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind()).hash(&mut h);
+        (&self.ext_query, &self.ext_lang_filter, &self.settings.source_langs, self.settings.show_nsfw_sources, self.kind(), self.glass_page()).hash(&mut h);
         for e in &self.repo_extensions {
             (&e.pkg, e.code, e.installed_code).hash(&mut h);
         }
@@ -2195,7 +2228,8 @@ impl AppState {
 
     fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
         let q = self.ext_query.trim().to_ascii_lowercase();
-        let lang = self.ext_lang_filter.as_str();
+        // The glass page has no chips: it shows what the language choice and the library call for.
+        let lang = if self.glass_page() { "LANG" } else { self.ext_lang_filter.as_str() };
         let idx = self.need_index();
         let mut out: Vec<(RepoExtension, usize)> = self
             .repo_extensions
@@ -2228,6 +2262,10 @@ impl AppState {
                 .then_with(|| (b.installed_code > 0).cmp(&(a.installed_code > 0)))
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
         });
+        if self.glass_page() {
+            // Installed, then needed by the library, then the rest (each keeps the order above).
+            out.sort_by_key(|(e, n)| Self::ext_group_of(e, *n));
+        }
         out
     }
 
@@ -2296,6 +2334,8 @@ impl AppState {
         match self.screen {
             Screen::Main(MainTab::Library) => Some((self.library_query.clone(), "Search library...")),
             Screen::PrivateLibrary => Some((self.private_query.clone(), "Search private library...")),
+            Screen::Main(MainTab::Updates) if self.glass_page() => Some((self.updates_query.clone(), "Search updates...")),
+            Screen::Main(MainTab::History) if self.glass_page() => Some((self.history_query.clone(), "Search history...")),
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
                 Some((self.ext_query.clone(), "Search extensions..."))
             }
@@ -2378,6 +2418,14 @@ impl AppState {
             }
             Screen::PrivateLibrary => {
                 self.private_query = text;
+                self.scroll_y = 0.0;
+            }
+            Screen::Main(MainTab::Updates) if self.glass_page() => {
+                self.updates_query = text;
+                self.scroll_y = 0.0;
+            }
+            Screen::Main(MainTab::History) if self.glass_page() => {
+                self.history_query = text;
                 self.scroll_y = 0.0;
             }
             Screen::Main(MainTab::Browse) => match self.browse_subtab {
@@ -2644,13 +2692,16 @@ impl AppState {
         self.update_errors = done.errors.clone();
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
         // The side that was checked remembers when, for the note on Updates.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
-        if done.anime {
-            self.settings.last_checked_anime = now;
-        } else {
-            self.settings.last_checked_manga = now;
+        // Only a check that got to the end counts: a stopped one leaves the earlier time.
+        if done.pending.is_empty() {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+            if done.anime {
+                self.settings.last_checked_anime = now;
+            } else {
+                self.settings.last_checked_manga = now;
+            }
+            let _ = db.save_settings(&self.settings);
         }
-        let _ = db.save_settings(&self.settings);
         self.refresh_checked_ms(db);
         self.reload_library(db);
         if self.private_unlocked {
@@ -2780,7 +2831,7 @@ impl AppState {
     pub fn toast_action_rects(&self) -> Option<(Rect, Rect)> {
         self.toast_action()?;
         let d = self.density;
-        if self.glass_page() && self.toast_action() == Some(ToastAction::UndoHistory) {
+        if self.glass_page() && matches!(self.toast_action(), Some(ToastAction::UndoHistory | ToastAction::UndoMarkRead)) {
             // The Message board's pill: centred, 12 above the bar, its word in a 32 high button.
             let (t, a) = self.message_words_w();
             let (pill, action) = glass_parts::message_pill(self.width, self.bottom_bar_top(), t, a, d);
@@ -2841,6 +2892,7 @@ impl AppState {
                     }
                 }
                 Some(ToastAction::UndoHistory) => self.undo_history_removal(db),
+                Some(ToastAction::UndoMarkRead) => self.undo_mark_read(db),
                 None => {}
             }
         }
@@ -3171,7 +3223,28 @@ impl AppState {
 
     /// Modern on the phone: the tab bar floats as a rounded pill over the page.
     pub fn floating_bar(&self) -> bool {
-        self.modern() && matches!(self.screen, Screen::Main(_)) && !self.use_nav_rail()
+        self.modern() && self.bar_tab().is_some() && !self.use_nav_rail()
+    }
+
+    /// The tab the bar lights on this page: a main tab's own, Browse on a source's page and the
+    /// search page, More on the private library (the glass phone shows the bar there too).
+    pub fn bar_tab(&self) -> Option<MainTab> {
+        match &self.screen {
+            Screen::Main(t) => Some(*t),
+            Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() => Some(MainTab::Browse),
+            Screen::PrivateLibrary if self.glass_page() => Some(MainTab::More),
+            _ => None,
+        }
+    }
+
+    /// True on the pages that borrow the bar (not a main tab).
+    pub fn subpage_bar(&self) -> bool {
+        !matches!(self.screen, Screen::Main(_)) && self.bar_tab().is_some()
+    }
+
+    /// Where a page's rows must end: above the bar on the pages that show one.
+    pub fn page_bottom(&self) -> f32 {
+        if self.subpage_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins }
     }
 
     /// The bar with the main tabs: the floating pill (Modern, phone), else the full-width
@@ -5503,7 +5576,7 @@ impl AppState {
         if self.library_flow() && self.selecting_titles() && y >= self.header_bottom() && self.title_selection_tap(x, y, db) {
             return;
         }
-        if matches!(self.screen, Screen::Main(_)) && !self.use_nav_rail() {
+        if (matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) && !self.use_nav_rail() {
             let bar = self.nav_bar_rect();
             let hit = if self.floating_bar() { bar.contains(x, y) } else { y >= bar.y };
             if hit && self.bar_is_mini() {
@@ -5574,12 +5647,28 @@ impl AppState {
                         self.open_inline_search(cur, "Search library...");
                     }
                 }
+                Screen::Main(MainTab::Updates) if self.glass_page() => {
+                    if self.header_box_hit(1, x, y, false) {
+                        self.mark_updates_read(db);
+                    } else if self.header_box_hit(0, x, y, false) {
+                        let cur = self.updates_query.clone();
+                        self.open_inline_search(cur, "Search updates...");
+                    }
+                }
                 Screen::Main(MainTab::Updates) => {
                     // Only a computer has the button; a phone pulls the page down instead.
                     if self.desktop && self.header_box_hit(0, x, y, x > self.width - 56.0 * d) {
                         let n = self.queue_library_sync();
                         let msg = self.library_sync_message(n);
                         self.toast(msg);
+                    }
+                }
+                Screen::Main(MainTab::History) if self.glass_page() => {
+                    if self.header_box_hit(1, x, y, false) {
+                        self.request_clear_history(db);
+                    } else if self.header_box_hit(0, x, y, false) {
+                        let cur = self.history_query.clone();
+                        self.open_inline_search(cur, "Search history...");
                     }
                 }
                 Screen::Main(MainTab::History) => {
@@ -5676,6 +5765,15 @@ impl AppState {
                         self.open_inline_search(cur, "Search migration target...");
                     } else if self.header_box_hit(0, x, y, x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d) {
                         self.open_language_picker();
+                    }
+                }
+                Screen::PrivateLibrary if self.glass_page() => {
+                    if self.header_box_hit(1, x, y, false) {
+                        self.lock_private_library(db);
+                        self.toast("Private Library locked");
+                    } else if self.header_box_hit(0, x, y, false) {
+                        let cur = self.private_query.clone();
+                        self.open_inline_search(cur, "Search private library...");
                     }
                 }
                 Screen::PrivateLibrary => {
@@ -5842,7 +5940,18 @@ impl AppState {
                     self.lock_private_library(db);
                     return;
                 }
-                let strip_h = self.private_strip_rect().h;
+                let chips_h = self.private_chips_h();
+                if y >= hb && y < hb + chips_h {
+                    // A chip: what the drawing left as each one's place.
+                    if let Some(i) = self.private_tab_hits.iter().position(|r| r.w > 0.0 && x >= r.x && x < r.x + r.w) {
+                        if let Some((cid, _)) = self.private_tabs().into_iter().nth(i) {
+                            self.private_category = cid;
+                            self.scroll_y = 0.0;
+                        }
+                    }
+                    return;
+                }
+                let strip_h = chips_h + self.private_strip_rect().h;
                 if y < hb + strip_h {
                     let chips = self.private_chip_rects();
                     // A tap between two chips counts for the nearer one.
@@ -6612,7 +6721,15 @@ impl AppState {
             }
             return;
         }
-        let idx = ((rel_y - list_start) / (EXT_ROW_H * d)) as usize;
+        let idx = if self.glass_page() {
+            let counts = Self::ext_group_counts(&self.filtered_repo_extensions_counted());
+            match self.ext_item_at(rel_y - list_start, filtered.len(), counts) {
+                Some(i) => i,
+                None => return,
+            }
+        } else {
+            ((rel_y - list_start) / (EXT_ROW_H * d)) as usize
+        };
         if let Some(ext) = filtered.get(idx).cloned() {
             self.tap_repo_extension(ext);
         }

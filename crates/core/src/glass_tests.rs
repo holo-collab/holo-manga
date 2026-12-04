@@ -106,13 +106,13 @@ fn back_is_the_round_button_on_an_opened_page() {
 }
 
 #[test]
-fn history_clear_is_one_round_trash_button_and_browse_has_two_round_buttons() {
+fn history_has_search_and_a_round_trash_button_and_browse_has_two_round_buttons() {
     let mut st = phone(Look::Modern);
     st.screen = Screen::Main(MainTab::History);
     let h = st.header_rects();
-    assert_eq!(h.n_boxes, 1);
+    assert_eq!(h.n_boxes, 2);
     assert_eq!(h.trailing.unwrap().h, 44.0 * st.density);
-    assert_eq!(h.trailing.unwrap().w, 44.0 * st.density, "one action is the same 44 circle as Back");
+    assert_eq!(h.boxes[1].w, 44.0 * st.density, "the trash is the same 44 circle as Back");
     assert_eq!(st.header_words(), "");
     st.screen = Screen::Main(MainTab::Browse);
     st.browse_subtab = BrowseSubTab::Sources;

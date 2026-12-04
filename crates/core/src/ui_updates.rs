@@ -5,6 +5,11 @@
 use super::glass_parts as gp;
 use super::*;
 
+/// True when `hay` has `needle` in it, whatever the case.
+pub(crate) fn contains_ci(hay: &str, needle: &str) -> bool {
+    hay.to_lowercase().contains(&needle.to_lowercase())
+}
+
 /// A button on a card that holds several chapters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdButton {
@@ -69,13 +74,50 @@ pub fn ago_words(ms: i64) -> String {
     }
 }
 
+/// The Updates list made ready to draw: the days with their series groups, and the row
+/// positions from the list top (before scrolling).
+pub struct UpdatesView {
+    pub groups: Vec<(String, Vec<Vec<usize>>)>,
+    pub layout: Vec<(f32, f32, UpdatesRow)>,
+}
+
 impl AppState {
+    /// The view for drawing. Built again only when what it shows changes (an update, its read
+    /// or saved marks, the width, the density, the minute or the errors line), so a frame
+    /// costs a hash and a clone of one pointer.
+    pub fn updates_view(&mut self) -> std::sync::Arc<UpdatesView> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
+        (self.tz_offset_ms, self.density.to_bits(), self.width.to_bits(), self.glass_page(), self.shows_update_errors_strip()).hash(&mut h);
+        self.updates_query.hash(&mut h);
+        self.updates.len().hash(&mut h);
+        for u in &self.updates {
+            (u.manga_id, u.chapter_id, u.date_fetch_ms, u.read, u.downloaded).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((k, v)) = &self.updates_view_cache {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let groups = self.updates_groups();
+        let layout = self.updates_layout_of(0.0, &groups);
+        let v = std::sync::Arc::new(UpdatesView { groups, layout });
+        self.updates_view_cache = Some((key, v.clone()));
+        self.updates_view_builds += 1;
+        v
+    }
+
     /// The updates as drawn, in list order: each day's label with its series groups
     /// (indexes into `updates`, newest chapter first).
     pub fn updates_groups(&self) -> Vec<(String, Vec<Vec<usize>>)> {
         let now = self.clock_ms as i64;
         let mut days: Vec<(String, Vec<Vec<usize>>)> = Vec::new();
         for (i, u) in self.updates.iter().enumerate() {
+            if !self.update_matches(u) {
+                continue;
+            }
             let label = day_label(u.date_fetch_ms, now, self.tz_offset_ms);
             if days.last().map_or(true, |(l, _)| *l != label) {
                 days.push((label, Vec::new()));
@@ -202,6 +244,42 @@ impl AppState {
         self.updates_group(i).iter().all(|&j| self.updates.get(j).is_some_and(|u| u.read))
     }
 
+    /// Mark all read: every unread chapter in the rows shown (the search, if one is typed),
+    /// saved at once, with a message that has Undo.
+    pub(crate) fn mark_updates_read(&mut self, db: &MangaDb) {
+        let ids: Vec<i64> = self.updates.iter().filter(|u| !u.read && self.update_matches(u)).map(|u| u.chapter_id).collect();
+        if ids.is_empty() {
+            self.toast("Everything here is already read");
+            return;
+        }
+        if db.set_chapters_read(&ids, true).is_err() {
+            return;
+        }
+        for u in self.updates.iter_mut().filter(|u| ids.contains(&u.chapter_id)) {
+            u.read = true;
+        }
+        let msg = if ids.len() == 1 { "Marked 1 chapter as read".to_string() } else { format!("Marked {} chapters as read", ids.len()) };
+        self.toast_with(msg, ToastAction::UndoMarkRead);
+        self.read_undo = ids;
+    }
+
+    /// Undo on that message: only the read mark goes back; the page reached stays as it was.
+    pub(crate) fn undo_mark_read(&mut self, db: &MangaDb) {
+        let ids = std::mem::take(&mut self.read_undo);
+        for id in &ids {
+            let _ = db.set_chapter_read(*id, false);
+        }
+        for u in self.updates.iter_mut().filter(|u| ids.contains(&u.chapter_id)) {
+            u.read = false;
+        }
+    }
+
+    /// True when the typed search (if any) is in the update's title or chapter name.
+    pub(crate) fn update_matches(&self, u: &UpdateEntry) -> bool {
+        let q = self.updates_query.trim();
+        q.is_empty() || contains_ci(&u.manga_title, q) || contains_ci(&u.chapter_name, q)
+    }
+
     /// The Updates page's note line. Built again only when the minute changes (or the time
     /// of the check does), so a frame costs a comparison.
     pub fn updates_note(&mut self) -> &str {
@@ -268,26 +346,31 @@ impl AppState {
 
     /// The buttons of the row at list position `ry` with height `rh` (none on a plain row).
     pub fn updates_buttons_at(&self, ry: f32, rh: f32) -> Vec<(Rect, UpdButton)> {
+        self.updates_buttons_pair(ry, rh).map_or_else(Vec::new, |p| p.to_vec())
+    }
+
+    /// The same two buttons without a Vec (drawing asks for them every frame).
+    pub fn updates_buttons_pair(&self, ry: f32, rh: f32) -> Option<[(Rect, UpdButton); 2]> {
         let d = self.density;
         if self.glass_page() {
             if rh < GLASS_GROUP_H * d {
-                return Vec::new();
+                return None;
             }
             // Under the cover, on the words' line: 36 high, 8 apart.
             let x = self.content_left() + (gp::SIDE_DP + gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
             let y = self.header_bottom() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
             let read_w = 96.0 * d;
-            return vec![(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, 140.0 * d, 36.0 * d), UpdButton::Download)];
+            return Some([(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, 140.0 * d, 36.0 * d), UpdButton::Download)]);
         }
         if rh < CARD_H * d {
-            return Vec::new();
+            return None;
         }
         let y = self.header_bottom() + self.updates_banner_h() + ry - self.scroll_y + 66.0 * d;
         let x = self.content_left() + 62.0 * d + self.card_shift_px();
-        vec![
+        Some([
             (Rect::new(x, y, 104.0 * d, 36.0 * d), UpdButton::Read),
             (Rect::new(x + 112.0 * d, y, 132.0 * d, 36.0 * d), UpdButton::Download),
-        ]
+        ])
     }
 
     /// What a card's button says.

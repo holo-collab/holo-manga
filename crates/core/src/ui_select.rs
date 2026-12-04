@@ -87,15 +87,18 @@ impl AppState {
         self.touch.active
             && !self.touch.moved
             && !self.touch.long_fired
-            && ((self.screen == Screen::MangaDetail && self.detail_row_at(self.touch.start_x, self.touch.start_y).is_some()) || self.library_hold_pending())
+            && ((self.screen == Screen::MangaDetail && self.detail_row_at(self.touch.start_x, self.touch.start_y).is_some()) || self.library_hold_pending() || self.source_hold_pending())
     }
 
     /// Called from [AppState::tick_taps]: a hold long enough picks the row under it.
     pub(crate) fn check_long_press(&mut self, now_ms: u64) {
         if self.long_press_pending() && now_ms.saturating_sub(self.touch.down_ms) >= LONG_PRESS_MS {
+            let on_source = self.source_hold_pending();
             self.touch.long_fired = true;
             if self.screen == Screen::MangaDetail {
                 self.select_chapter_at(self.touch.start_x, self.touch.start_y);
+            } else if on_source {
+                self.source_hold(self.touch.start_x, self.touch.start_y);
             } else {
                 self.library_hold();
             }

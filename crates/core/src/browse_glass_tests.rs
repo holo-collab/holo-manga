@@ -154,13 +154,38 @@ fn every_row_has_a_pin_that_pins_and_unpins() {
 }
 
 #[test]
-fn a_single_language_row_shows_words_and_a_many_language_row_shows_chips() {
+fn modern_rows_have_no_chips_no_gear_and_no_add_more_row() {
     let (_db, mut st) = browse(Look::Modern);
     st.sources.push(src(4, "MangaDex", "all", "mangadex.org"));
-    let one = site_row(&st, "Asura Scans");
-    assert!(st.source_chips(one).is_empty(), "plain words instead of one chip");
+    st.sources[0].configurable = true;
     let many = site_row(&st, "MangaDex");
-    assert_eq!(st.source_chips(many).len(), 2);
+    assert!(st.source_chips(many).is_empty(), "no language chips");
+    let kinds: Vec<SourceButton> = st.source_buttons(many).into_iter().map(|(_, b)| b).collect();
+    assert_eq!(kinds, vec![SourceButton::Pin], "only the pin, even for a site with settings");
+    assert!(!st.source_rows().iter().any(|(_, _, r)| matches!(r, SourceRow::AddMore)), "the Extensions button is the way in");
+    // The second line names every language the site has.
+    let ids = match &st.source_rows()[many].2 { SourceRow::Site(ids) => ids.clone(), _ => unreachable!() };
+    assert_eq!(st.site_second_line(&ids), "English, All languages · mangadex.org");
+    // Classic keeps its chips and its button.
+    let (_db, mut c) = browse(Look::Classic);
+    c.sources.push(src(4, "MangaDex", "all", "mangadex.org"));
+    let many = site_row(&c, "MangaDex");
+    assert_eq!(c.source_chips(many).len(), 2);
+    assert!(c.source_rows().iter().any(|(_, _, r)| matches!(r, SourceRow::AddMore)));
+}
+
+#[test]
+fn modern_labels_are_pinned_then_one_per_language_with_no_counts() {
+    let (db, mut st) = browse(Look::Modern);
+    let labels = |st: &AppState| -> Vec<String> { st.source_rows().into_iter().filter_map(|(_, _, r)| if let SourceRow::Header(h) = r { Some(h) } else { None }).collect() };
+    assert_eq!(labels(&st), ["English", "All languages"], "no Pinned label while nothing is pinned, no counts");
+    let i = site_row(&st, "Asura Scans");
+    let pin = st.source_buttons(i).into_iter().find(|(_, b)| *b == SourceButton::Pin).unwrap().0;
+    tap(&mut st, &db, pin);
+    assert_eq!(labels(&st), ["Pinned", "English", "All languages"]);
+    // A source opened last is not given a label of its own.
+    st.settings.recent_sources = vec![1];
+    assert_eq!(labels(&st), ["Pinned", "English", "All languages"]);
 }
 
 #[test]
@@ -208,7 +233,9 @@ fn rows_are_unchanged_when_tapped_install_update_open() {
     st.ext_lang_filter = "ALL".into();
     st.cmds.clear();
     // The first row is MangaDex (an update waits): a tap on its row updates it.
-    let top = st.ext_body_top() + st.ext_list_start();
+    let view = st.extensions_view();
+    let counts = AppState::ext_group_counts(&view);
+    let top = st.ext_body_top() + st.ext_list_start() + st.ext_item_y(0, counts);
     let (x, y) = (st.width * 0.5, top + 20.0);
     st.on_touch(0, x, y, 1000, &db);
     st.on_touch(2, x, y, 1030, &db);
@@ -407,4 +434,177 @@ fn the_typing_box_sits_between_modern_backs_round_button_and_its_cross() {
             assert_eq!(left_px, (48.0 * 3.0f32).round() as i32, "Classic keeps its box");
         }
     }
+}
+
+#[test]
+fn holding_a_row_with_settings_opens_them_and_a_row_without_does_nothing() {
+    let (db, mut st) = browse(Look::Modern);
+    st.sources[0].configurable = true;
+    let i = site_row(&st, "MangaDex");
+    let (y, h, _) = st.source_rows()[i].clone();
+    let (x, y) = (st.width * 0.5, st.sources_list_top() + y + h * 0.5);
+    st.on_touch(0, x, y, 1000, &db);
+    assert!(st.long_press_pending());
+    st.tick_taps(1000 + 900);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenSourceSettings { source_id: 1 })), "{:?}", st.cmds.len());
+    st.on_touch(2, x, y, 2000, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse), "the hold did not also open the source");
+    // A row whose site has no settings is not a hold.
+    st.cmds.clear();
+    let i = site_row(&st, "Comick");
+    let (y, h, _) = st.source_rows()[i].clone();
+    let y = st.sources_list_top() + y + h * 0.5;
+    st.on_touch(0, x, y, 3000, &db);
+    assert!(!st.long_press_pending());
+}
+
+// ---- the Extensions page's sections ----
+
+fn sectioned() -> (MangaDb, AppState) {
+    let (db, mut st) = browse(Look::Modern);
+    let mut bato = ext("Bato", 0, 4);
+    bato.source_ids = vec![99];
+    st.repo_extensions.push(bato);
+    st.repo_extensions.push(ext("Zeta", 0, 2));
+    st.library = vec![MangaItem { source_id: 99, url: "/x".into(), title: "T".into(), ..Default::default() }];
+    st.open_extensions_tab();
+    st.cmds.clear();
+    (db, st)
+}
+
+#[test]
+fn the_glass_list_is_installed_then_needed_then_available_with_no_chip_row() {
+    let (_db, mut st) = sectioned();
+    assert!(!st.ext_top_rows().iter().any(|(_, _, r)| *r == ExtRow::Chips), "the Languages button is the filter now");
+    let view = st.extensions_view();
+    let names: Vec<&str> = view.iter().map(|(e, _)| e.name.as_str()).collect();
+    assert_eq!(names, ["MangaDex", "Asura", "Bato", "Zeta"]);
+    let counts = AppState::ext_group_counts(&view);
+    assert_eq!(counts, (2, 1));
+    let labels: Vec<&str> = (0..3).filter(|g| st.ext_label_y(*g, counts, view.len()).is_some()).map(|g| EXT_GROUPS[g]).collect();
+    assert_eq!(labels, ["Installed", "Needed by your library", "Available"]);
+    let ys: Vec<f32> = (0..3).map(|g| st.ext_label_y(g, counts, view.len()).unwrap()).collect();
+    assert!(ys[0] < st.ext_item_y(0, counts) && st.ext_item_y(1, counts) < ys[1] && ys[1] < st.ext_item_y(2, counts) && st.ext_item_y(2, counts) < ys[2] && ys[2] < st.ext_item_y(3, counts));
+    assert!(st.ext_list_h(view.len(), counts) > st.ext_item_y(3, counts));
+    // Classic keeps its chips.
+    let (_db, mut c) = browse(Look::Classic);
+    c.open_extensions_tab();
+    assert!(c.ext_top_rows().iter().any(|(_, _, r)| *r == ExtRow::Chips));
+}
+
+#[test]
+fn a_tap_in_the_needed_section_installs_that_row() {
+    let (db, mut st) = sectioned();
+    let view = st.extensions_view();
+    let counts = AppState::ext_group_counts(&view);
+    let y = st.ext_body_top() + st.ext_list_start() + st.ext_item_y(2, counts) + 30.0 - st.scroll_y;
+    st.on_touch(0, st.width * 0.5, y, 1000, &db);
+    st.on_touch(2, st.width * 0.5, y, 1030, &db);
+    assert!(st.ext_installing.contains("pkg.Bato"), "{:?}", st.ext_installing);
+    assert!(!st.ext_installing.contains("pkg.Zeta"));
+}
+
+#[test]
+fn the_repository_row_sits_under_the_last_section() {
+    let (db, mut st) = sectioned();
+    let view = st.extensions_view();
+    let counts = AppState::ext_group_counts(&view);
+    let y = st.ext_body_top() + st.ext_manage_row_y(view.len()) + 10.0;
+    assert!(st.ext_manage_row_y(view.len()) >= st.ext_list_start() + st.ext_list_h(view.len(), counts));
+    st.on_touch(0, st.width * 0.5, y, 1000, &db);
+    st.on_touch(2, st.width * 0.5, y, 1030, &db);
+    assert_eq!(st.screen, Screen::Extensions);
+}
+
+// ---- the tab bar on the pages under Browse and More ----
+
+fn bar_hit(st: &AppState, col: usize) -> Rect {
+    let bar = st.nav_bar_rect();
+    let item = glass_parts::bar_item(bar, col, MainTab::ALL.len(), st.density);
+    Rect::new(item.x, item.y, item.w, item.h)
+}
+
+#[test]
+fn source_search_and_private_show_the_floating_bar_and_its_taps_work() {
+    let (db, mut st) = browse(Look::Modern);
+    open_dex(&mut st);
+    assert!(st.floating_bar());
+    assert_eq!(st.bar_tab(), Some(MainTab::Browse), "Browse stays lit");
+    assert!(st.page_bottom() < st.height - st.bot_ins, "the page ends above the bar");
+    let hit = bar_hit(&st, 2);
+    tap(&mut st, &db, hit);
+    assert_eq!(st.screen, Screen::Main(MainTab::History));
+    // Search
+    let (db, mut st) = searching(Look::Modern);
+    assert_eq!(st.bar_tab(), Some(MainTab::Browse));
+    let hit = bar_hit(&st, 1);
+    tap(&mut st, &db, hit);
+    assert_eq!(st.screen, Screen::Main(MainTab::Updates));
+    // Private lights More.
+    let (db, mut st) = private(Look::Modern);
+    assert_eq!(st.bar_tab(), Some(MainTab::More));
+    let hit = bar_hit(&st, 0);
+    tap(&mut st, &db, hit);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+}
+
+#[test]
+fn classic_and_other_pages_have_no_bar_there() {
+    let (_db, mut st) = browse(Look::Classic);
+    open_dex(&mut st);
+    assert_eq!(st.bar_tab(), None);
+    assert!(!st.floating_bar());
+    let (_db, mut m) = browse(Look::Modern);
+    m.screen = Screen::Settings;
+    assert_eq!(m.bar_tab(), None);
+}
+
+// ---- Private: the Library's header and chips ----
+
+/// Private titles in two categories ("Reading" and "Later") and one with none.
+fn private_with_categories() -> (MangaDb, AppState) {
+    let (db, mut st) = private(Look::Modern);
+    st.categories = vec![Category { id: 11, name: "Reading".into(), sort_order: 1 }, Category { id: 12, name: "Later".into(), sort_order: 2 }, Category { id: 13, name: "Unused".into(), sort_order: 3 }];
+    let mk = |id: i64, title: &str, cat: i64| MangaItem { id, title: title.into(), is_private: true, in_library: true, category_id: cat, ..Default::default() };
+    st.private_library = vec![mk(1, "Aa", 11), mk(2, "Bb", 11), mk(3, "Cc", 12), mk(4, "Dd", 0)];
+    st.list_generation += 1;
+    (db, st)
+}
+
+#[test]
+fn the_glass_private_header_is_search_and_lock_in_one_capsule_with_no_filter_box() {
+    let (db, mut st) = private(Look::Modern);
+    let h = st.header_rects();
+    assert_eq!(h.n_boxes, 2, "search, lock");
+    tap(&mut st, &db, h.boxes[0]);
+    assert!(st.search_active, "the magnifier opens the search box");
+    assert!(!st.lib_sheet_open, "there is no filter button");
+    st.on_inline_search_changed(String::new());
+    st.close_inline_search();
+    tap(&mut st, &db, h.boxes[1]);
+    assert!(!st.private_unlocked, "the lock locks");
+    assert_eq!(st.screen, Screen::Main(MainTab::Library), "and leaves the page");
+}
+
+#[test]
+fn private_chips_are_all_then_the_categories_its_titles_use_and_pick_what_shows() {
+    let (db, mut st) = private_with_categories();
+    let names: Vec<String> = st.private_tabs().into_iter().map(|(_, n)| n).collect();
+    assert_eq!(names, ["All", "Default", "Reading", "Later"], "Unused has no private title, so no chip");
+    assert!(st.private_chips_h() > 0.0);
+    assert_eq!(st.private_strip_rect().y, st.header_bottom() + st.private_chips_h(), "the four actions sit under the chips");
+    assert_eq!(st.visible_private_library().len(), 4);
+    // The drawing leaves where each chip is; a tap on the third picks Reading.
+    let band = Rect::new(0.0, st.header_bottom(), 100.0, st.private_chips_h());
+    st.private_tab_hits = (0..4).map(|i| Rect::new(i as f32 * 100.0, band.y, 100.0, band.h)).collect();
+    tap(&mut st, &db, Rect::new(250.0, band.y + 10.0, 1.0, 1.0));
+    assert_eq!(st.private_category, Some(11));
+    assert_eq!(st.visible_private_library().len(), 2, "Aa and Bb");
+    tap(&mut st, &db, Rect::new(50.0, band.y + 10.0, 1.0, 1.0));
+    assert_eq!(st.private_category, None);
+    assert_eq!(st.visible_private_library().len(), 4);
+    // No categories in use: no row, and the actions start right under the header.
+    let (_db, none) = private(Look::Modern);
+    assert_eq!(none.private_chips_h(), 0.0);
+    assert_eq!(none.private_strip_rect().y, none.header_bottom());
 }
