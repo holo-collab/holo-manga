@@ -292,3 +292,21 @@ fn the_desktop_sidebar_is_an_inset_panel_in_modern() {
     let c = st.sidebar_rect();
     assert_eq!((c.x, c.y, c.w, c.h), (0.0, 0.0, 232.0, 900.0));
 }
+
+#[test]
+fn the_header_title_shrinks_to_fit_a_narrow_phone() {
+    let mut wide = phone(Look::Modern);
+    wide.width = 1260.0; // 420 dp
+    wide.screen = Screen::Main(MainTab::Library);
+    assert_eq!(wide.header_title_dp(88.0 * 3.0), 28.0);
+    let mut narrow = phone(Look::Modern);
+    narrow.width = 990.0; // 330 dp
+    narrow.screen = Screen::Main(MainTab::Library);
+    let sw = narrow.media_switch_rect();
+    assert!(sw.x > narrow.content_left(), "the switch leaves room at the left");
+    assert!(narrow.main_title_slot() > 0.0, "the title is never hidden");
+    let size = narrow.header_title_dp(88.0 * 3.0);
+    assert!(size < 28.0 && size >= 20.0);
+    // A word that is far too long still gets the smallest size, not nothing.
+    assert_eq!(narrow.header_title_dp(900.0), 20.0);
+}

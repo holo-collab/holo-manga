@@ -3325,8 +3325,8 @@ impl AppState {
         let d = self.density;
         if self.modern() {
             // The big title only when the switch, set against the buttons, leaves it room.
-            let room = self.media_switch_rect().x - self.content_left();
-            return if room >= 108.0 * d { room } else { 0.0 };
+            let _ = d;
+            return (self.media_switch_rect().x - self.content_left()).max(1.0);
         }
         // Too narrow for name, switch and icons (a small phone at a large interface
         // size): the name goes, since the bottom tabs already show which page this is.
@@ -3334,6 +3334,20 @@ impl AppState {
             0.0
         } else {
             100.0 * d
+        }
+    }
+
+    /// Modern header title size in dp: 28, else 22, else 20, the largest that fits beside
+    /// the switch. `w28` is the title's width when drawn at 28 dp.
+    pub fn header_title_dp(&self, w28: f32) -> f32 {
+        let d = self.density;
+        let room = (self.main_title_slot() - 20.0 * d).max(0.0);
+        if w28 <= room {
+            28.0
+        } else if w28 * 22.0 / 28.0 <= room {
+            22.0
+        } else {
+            20.0
         }
     }
 

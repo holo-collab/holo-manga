@@ -594,9 +594,16 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     };
     let ty = st.top_ins + 34.0 * d;
     let title_max = if st.shows_media_switch() { st.main_title_slot() - 20.0 * d } else { (cw - 180.0 * d).max(60.0) };
-    if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
+    if modern || !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
         if modern {
-            r.text(gl, batch, title, cx + 16.0 * d, st.top_ins + 37.0 * d, 28.0 * d, (title_max + 12.0 * d).max(60.0), Rgba::hex(pal.text), Weight::Bold);
+            // One measure at the big size decides which size fits beside the controls.
+            let (em, room) = if st.shows_media_switch() {
+                let w28 = r.measure(title, 28.0 * d, cw, Weight::Bold);
+                (st.header_title_dp(w28), (st.main_title_slot() - 20.0 * d).max(20.0 * d))
+            } else {
+                (28.0, (cw - 32.0 * d).max(60.0))
+            };
+            r.text(gl, batch, title, cx + 16.0 * d, st.top_ins + (27.0 + em * 0.36) * d, em * d, room, Rgba::hex(pal.text), Weight::Bold);
         } else {
             r.text(gl, batch, title, cx + 16.0 * d, ty, 18.0 * d, title_max, Rgba::hex(pal.text), Weight::Bold);
         }
