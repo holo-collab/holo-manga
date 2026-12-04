@@ -285,8 +285,8 @@ fn the_desktop_sidebar_is_an_inset_panel_in_modern() {
     st.settings.look = Look::Modern;
     assert!(st.wide_sidebar());
     let p = st.sidebar_rect();
-    assert_eq!((p.x, p.y, p.w), (12.0, 12.0, 216.0));
-    assert_eq!(p.h, st.height - 24.0);
+    assert_eq!((p.x, p.y, p.w), (16.0, 16.0, 232.0));
+    assert_eq!(p.h, st.height - 32.0);
     // Its rows sit inside the panel.
     let (start, item_h) = st.sidebar_layout();
     assert!(start > p.y && start + item_h * 5.0 < p.y + p.h);
@@ -325,10 +325,10 @@ fn taps_in_the_sidebar_margin_do_nothing_in_modern() {
     st.settings.look = Look::Modern;
     let (start, item_h) = st.sidebar_layout();
     let row = start + item_h * 4.5; // the last tab
-    // In the 12 dp margin left of the panel, and in the gap between panel and page.
+    // In the 16 dp margin left of the panel, and in the gap between panel and page.
     tap(&mut st, &db, 4.0, row);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
-    tap(&mut st, &db, 230.0, row);
+    tap(&mut st, &db, 256.0, row);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
     // Inside the panel the same row is a tab.
     tap(&mut st, &db, 100.0, row);

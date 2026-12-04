@@ -569,8 +569,14 @@ impl AppState {
     }
 
     /// The whole bar's place (its scroll range never changes with the shrinking).
-    pub(crate) fn full_bar_rect(&self) -> Rect {
-        glass_parts::tab_bar(self.width, self.height, self.bot_ins, self.density)
+    pub fn full_bar_rect(&self) -> Rect {
+        let bar = glass_parts::tab_bar(self.width, self.height, self.bot_ins, self.density);
+        if self.desktop {
+            // A computer's selection tray is a bar in the middle of the page, not edge to edge.
+            let w = bar.w.min(560.0 * self.density);
+            return Rect::new(bar.x + (bar.w - w) * 0.5, bar.y, w, bar.h);
+        }
+        bar
     }
 
     /// The shrunk bar: 52 high on the bar's bottom edge, as wide as its icon and word.

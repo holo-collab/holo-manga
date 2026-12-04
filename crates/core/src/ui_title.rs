@@ -25,6 +25,16 @@ const TOP_GAP_DP: f32 = 16.0;
 /// The header row is 44 high with 5 above it inside the header's 54.
 const HEADER_REST_DP: f32 = 5.0;
 const GENRE_ROW_DP: f32 = 44.0;
+/// A computer's two columns: the left (cover, name, buttons) is 280 wide with a 200 by 300
+/// cover; the right (description, chapters) starts 32 past it.
+pub const DESK_LEFT_DP: f32 = 280.0;
+const DESK_COLS_GAP_DP: f32 = 32.0;
+pub const DESK_COVER_W_DP: f32 = 200.0;
+pub const DESK_COVER_H_DP: f32 = 300.0;
+/// The description folds at three lines in the wide right column.
+pub const DESK_DESC_FOLDED_LINES: usize = 3;
+/// Room left under the chapters for the tray.
+const DESK_END_ROOM_DP: f32 = 96.0;
 
 /// What sits at the end of a chapter row: one glyph, from the real download state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -245,7 +255,35 @@ fn range_words(first: &str, last: &str) -> String {
 impl AppState {
     /// The glass title page: Modern on a phone.
     pub fn title_flow_on(&self) -> bool {
-        self.screen == Screen::MangaDetail && self.glass_page()
+        self.screen == Screen::MangaDetail && (self.glass_page() || self.desk_title())
+    }
+
+    /// Modern on a computer: the title page in two columns beside the side panel.
+    pub fn desk_title(&self) -> bool {
+        self.desktop && self.modern() && self.side_frame() > 0.0
+    }
+
+    /// How many lines the folded description shows.
+    pub fn title_desc_folded_lines(&self) -> usize {
+        if self.desk_title() { DESK_DESC_FOLDED_LINES } else { TITLE_DESC_FOLDED_LINES }
+    }
+
+    fn title_name_key(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.detail_manga.as_ref().map(|m| m.title.as_str()), self.width.to_bits(), self.density.to_bits()).hash(&mut h);
+        h.finish()
+    }
+
+    /// The drawing side tells how many lines the name takes (the computer's page puts the
+    /// buttons under the name).
+    pub fn set_name_lines_measured(&self, n: usize) {
+        self.name_lines_measured.set((self.title_name_key(), n));
+    }
+
+    /// The lines of the name: what was measured, else two.
+    pub fn title_name_lines(&self) -> usize {
+        let (key, n) = self.name_lines_measured.get();
+        if key == self.title_name_key() { n.clamp(1, TITLE_NAME_MAX_LINES) } else { 2 }
     }
 
     pub fn title_body(&self) -> TitleBody {
@@ -267,7 +305,7 @@ impl AppState {
 
     /// The title in the header, once the big name has scrolled under it.
     pub fn title_header_name(&self) -> Option<&str> {
-        if !self.title_flow_on() || self.selecting_chapters() || self.title_body() != TitleBody::Content {
+        if !self.title_flow_on() || self.desk_title() || self.selecting_chapters() || self.title_body() != TitleBody::Content {
             return None;
         }
         let gone = (TOP_GAP_DP - HEADER_REST_DP + TITLE_NAME_LINE_DP) * self.density;
@@ -516,6 +554,9 @@ impl AppState {
 
     /// The page, laid out for the current scroll.
     pub fn title_flow(&self) -> TitleFlow {
+        if self.desk_title() {
+            return self.desk_title_flow();
+        }
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
         let w = (self.width - 2.0 * x0).max(1.0);
@@ -568,6 +609,64 @@ impl AppState {
         let n = view.rows.len().max(1) as f32;
         let card = Rect::new(x0, y, w, n * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
+        TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, content_h }
+    }
+
+    /// A computer's title page: the left column (cover, name, the buttons) stays put, the right
+    /// (description, "142 chapters", the rows) scrolls. The board's DeskTitle.
+    fn desk_title_flow(&self) -> TitleFlow {
+        let d = self.density;
+        let x0 = gp::SIDE_DP * d;
+        let ytop = self.header_bottom() + gp::PAGE_TOP_DP * d;
+        let lw = DESK_LEFT_DP * d;
+        let cover = Rect::new(x0, ytop, DESK_COVER_W_DP * d, DESK_COVER_H_DP * d);
+        let name = Rect::new(x0, cover.y + cover.h + 16.0 * d, lw, TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
+        let meta_end = name.y + self.title_name_lines() as f32 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d;
+        let mut y = meta_end + 16.0 * d;
+        let (mut main, mut note) = (None, None);
+        let view = self.title_rows_view();
+        if view.up_to_date {
+            note = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
+            y += gp::BTN_MAIN_DP * d + 12.0 * d;
+        } else if view.main.is_some() {
+            main = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
+            y += gp::BTN_MAIN_DP * d + 12.0 * d;
+        }
+        let half = (lw - 12.0 * d) * 0.5;
+        let h = gp::BTN_STAND_DP * d;
+        let library = Rect::new(x0, y, half, h);
+        let download = Rect::new(x0 + half + 12.0 * d, y, half, h);
+        // The right column.
+        let x1 = x0 + lw + DESK_COLS_GAP_DP * d;
+        let w1 = (self.width - x0 - x1).max(1.0);
+        let mut ry = ytop - self.scroll_y;
+        let total = self.title_desc_total_lines();
+        let folded = self.title_desc_folded_lines();
+        let folds = total > folded;
+        let mut desc = None;
+        if total > 0 {
+            let lines = if self.detail_desc_expanded { total.min(TITLE_DESC_MAX_LINES) } else { total.min(folded) };
+            let r = Rect::new(x1, ry, w1, lines as f32 * TITLE_DESC_LINE_DP * d);
+            ry += r.h;
+            desc = Some(r);
+        }
+        let mut genre = None;
+        if self.detail_desc_expanded && self.title_has_genre() {
+            ry += 12.0 * d;
+            let rows = self.title_genre_rows() as f32;
+            let r = Rect::new(x1, ry, w1, rows * GENRE_ROW_DP * d - 8.0 * d);
+            ry += r.h;
+            genre = Some(r);
+        }
+        ry += gp::LABEL_TOP_DP * d;
+        let label = Rect::new(x1 + 16.0 * d, ry, (w1 - 2.0 * 16.0 * d).max(1.0), gp::LABEL_H_DP * d);
+        ry += gp::LABEL_H_DP * d + gp::LABEL_BOTTOM_DP * d;
+        let box_s = gp::END_BOX_DP * d;
+        let filter = Rect::new(x1 + w1 - 26.0 * d - box_s * 0.5, label.y + label.h * 0.5 - box_s * 0.5, box_s, box_s);
+        let row_h = gp::ROW_MIN_TWO_DP * d;
+        let n = view.rows.len().max(1) as f32;
+        let card = Rect::new(x1, ry, w1, n * row_h);
+        let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + DESK_END_ROOM_DP * d;
         TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, content_h }
     }
 
@@ -664,6 +763,9 @@ impl AppState {
     /// the main button, two buttons, two text bars, the card, and two bars in each of four
     /// rows. The first is the cover.
     pub fn title_skeleton(&self) -> [Rect; 19] {
+        if self.desk_title() {
+            return self.desk_title_skeleton();
+        }
         let d = self.density;
         let f = self.title_flow();
         let col = f.name;
@@ -700,6 +802,48 @@ impl AppState {
     }
 
     /// The failed page's headline and what to do, from what went wrong.
+    /// The computer's placeholders: the cover, two name bars, two small lines, the main button
+    /// and the two buttons under it at the left; two text bars and the card with its rows at
+    /// the right. Same order as the phone's.
+    fn desk_title_skeleton(&self) -> [Rect; 19] {
+        let d = self.density;
+        let f = self.title_flow();
+        let (x0, lw) = (f.cover.x, DESK_LEFT_DP * d);
+        let bar = |x: f32, w: f32, y: f32, h: f32| Rect::new(x, y, w, h * d);
+        let ny = f.name.y;
+        let mut y = ny + 2.0 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d + 16.0 * d;
+        let main = Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d);
+        y += main.h + 12.0 * d;
+        let half = (lw - 12.0 * d) * 0.5;
+        let b1 = Rect::new(x0, y, half, gp::BTN_STAND_DP * d);
+        let b2 = Rect::new(x0 + half + 12.0 * d, y, half, gp::BTN_STAND_DP * d);
+        let x1 = x0 + lw + DESK_COLS_GAP_DP * d;
+        let w1 = (self.width - x0 - x1).max(1.0);
+        let top = f.cover.y;
+        let t1 = bar(x1, w1 * 0.95, top, 14.0);
+        let t2 = bar(x1, w1 * 0.70, top + 24.0 * d, 14.0);
+        let card = Rect::new(x1, t2.y + t2.h + 32.0 * d, w1, 4.0 * f.row_h);
+        let mut out = [Rect::default(); 19];
+        out[0] = f.cover;
+        out[1] = bar(x0, lw * 0.90, ny + 4.0 * d, 20.0);
+        out[2] = bar(x0, lw * 0.60, ny + 32.0 * d, 20.0);
+        out[3] = bar(x0, lw * 0.70, ny + 66.0 * d, 13.0);
+        out[4] = bar(x0, lw * 0.45, ny + 87.0 * d, 13.0);
+        out[5] = main;
+        out[6] = b1;
+        out[7] = b2;
+        out[8] = t1;
+        out[9] = t2;
+        out[10] = card;
+        let inner = card.w - 2.0 * gp::ROW_PAD_X_DP * d;
+        for k in 0..4 {
+            let ry = card.y + k as f32 * f.row_h;
+            out[11 + 2 * k] = Rect::new(card.x + gp::ROW_PAD_X_DP * d, ry + (f.row_h - 34.0 * d) * 0.5, inner * 0.40, 14.0 * d);
+            out[12 + 2 * k] = Rect::new(card.x + gp::ROW_PAD_X_DP * d, ry + (f.row_h - 34.0 * d) * 0.5 + 22.0 * d, inner * 0.25, 12.0 * d);
+        }
+        out
+    }
+
     pub fn title_error_words(&self) -> Option<(String, String)> {
         let raw = self.detail_error.as_deref()?;
         let m = self.detail_manga.as_ref();
@@ -859,13 +1003,25 @@ impl AppState {
 
     /// The sheet's rectangles. Only on a phone, only while the Download list is open.
     pub fn dl_sheet(&self) -> Option<DlSheet> {
-        if self.desktop || self.title_menu != Some(TitleMenu::Download) {
+        if (self.desktop && !self.desk_title()) || self.title_menu != Some(TitleMenu::Download) {
             return None;
         }
         let d = self.density;
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let rows_h = 5.0 * row_h;
-        let sheet = gp::sheet(self.width, self.height - self.bot_ins, rows_h, d);
+        let mut sheet = gp::sheet(self.width, self.height - self.bot_ins, rows_h, d);
+        if self.desk_title() {
+            // A computer: the same sheet, hung from the Download button (above it when there
+            // is no room under it) instead of the bottom edge.
+            let b = self.title_flow().download;
+            let w = (380.0 * d).min(self.width - 16.0 * d);
+            let x = b.x.min(self.width - w - 8.0 * d).max(8.0 * d);
+            let mut y = b.y + b.h + 8.0 * d;
+            if y + sheet.h > self.height - 8.0 * d {
+                y = (b.y - sheet.h - 8.0 * d).max(8.0 * d);
+            }
+            sheet = Rect::new(x, y, w, sheet.h);
+        }
         let top = gp::sheet_rows_top(sheet, d);
         let mut rows = [Rect::default(); 5];
         for (i, r) in rows.iter_mut().enumerate() {
@@ -988,7 +1144,9 @@ impl AppState {
         let w = (276.0 * d).min(self.width - 2.0 * gp::SIDE_DP * d);
         match self.title_menu? {
             TitleMenu::More => {
-                let b = self.header_rects().boxes[0];
+                // A computer's capsule is Refresh and More: the list hangs from the last.
+                let hr = self.header_rects();
+                let b = hr.boxes[hr.n_boxes.saturating_sub(1)];
                 Some(gp::menu(self.width - gp::SIDE_DP * d - w, b.y + b.h + 8.0 * d, w, n, rules, d))
             }
             TitleMenu::Filter => {

@@ -217,7 +217,8 @@ fn a_short_desktop_window_has_a_tighter_chip_strip_too() {
         st.bot_ins = 0.0;
         st
     };
-    assert_eq!(desk(900.0).cat_strip_h(), 48.0);
-    assert_eq!(desk(759.0).cat_strip_h(), 40.0, "4 above and below the chips, which stay 36 high");
+    // 11 under the header, the 36 high chips, 4 more.
+    assert_eq!(desk(900.0).cat_strip_h(), 51.0);
+    assert_eq!(desk(759.0).cat_strip_h(), 43.0, "4 above and below the chips, which stay 36 high");
     assert!(desk(759.0).short_screen() && !desk(760.0).short_screen());
 }

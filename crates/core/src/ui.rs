@@ -1153,6 +1153,8 @@ pub struct AppState {
     pub title_row_builds: std::cell::Cell<usize>,
     /// How many lines the description needs at this width, with the key it was measured for.
     pub desc_lines_measured: std::cell::Cell<(u64, usize)>,
+    /// How many lines the title's name takes at the width it was last drawn at.
+    pub name_lines_measured: std::cell::Cell<(u64, usize)>,
     /// The genre chips laid out at this width: (key, rows, chips).
     pub title_genre: std::cell::RefCell<(u64, usize, std::sync::Arc<Vec<GenreChip>>)>,
     /// "N selected", made once per count.
@@ -1473,6 +1475,7 @@ impl AppState {
             title_rows_cache: Default::default(),
             title_row_builds: Default::default(),
             desc_lines_measured: Default::default(),
+            name_lines_measured: Default::default(),
             title_genre: std::cell::RefCell::new((0, 0, Default::default())),
             sel_words: std::cell::RefCell::new((0, std::sync::Arc::from(""))),
             wrap_cache: HashMap::new(),
@@ -2961,7 +2964,27 @@ impl AppState {
     pub fn header_bottom(&self) -> f32 {
         // The glass phone's tab pages have a one-row header: the switch under it scrolls with
         // the page (see `page_top`).
-        self.top_ins + 54.0 * self.density
+        self.top_ins + 54.0 * self.density + self.desk_switch_extra()
+    }
+
+    /// A computer's Modern header puts the Manga | Anime switch beside the title. When title,
+    /// switch and buttons do not fit on the one row, the switch drops to a row of its own
+    /// under it (never over the title).
+    pub fn desk_switch_wraps(&self) -> bool {
+        if !(self.desk_modern_page() && self.shows_media_switch()) || self.ext_has_back() {
+            return false;
+        }
+        let d = self.density;
+        let Screen::Main(tab) = self.screen else { return false };
+        let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x);
+        let title_w = tab.label().chars().count() as f32 * 15.0 * d;
+        let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + DESK_SWITCH_W_DP * d + glass_parts::HEADER_GAP_DP * d;
+        self.content_left() + need > right
+    }
+
+    /// The extra header height while the switch has a row of its own.
+    fn desk_switch_extra(&self) -> f32 {
+        if self.desk_switch_wraps() { (DESK_WRAP_GAP_DP + glass_parts::SEG_H_DP) * self.density } else { 0.0 }
     }
 
     /// Modern on a phone: the Manga | Anime switch is a full-width segmented control on a row
@@ -3147,13 +3170,40 @@ impl AppState {
         if !self.desktop || self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
             return 0.0;
         }
-        if matches!(self.screen, Screen::Main(t) if t == MainTab::Library) {
+        // Classic's Library keeps the sidebar inside its own layout; Modern's is framed like
+        // every other page, beside the panel.
+        if matches!(self.screen, Screen::Main(t) if t == MainTab::Library) && !self.modern() {
             return 0.0;
         }
         if self.window_width / self.density.max(0.01) < 900.0 {
             return 0.0;
         }
-        232.0 * self.density
+        // Modern: the panel (232 wide) sits 16 in from the window's edges, and the page starts
+        // 16 past it, so the page's own 16 margin makes the board's 32.
+        if self.modern() { ui_parts::DESK_SIDE_DP * self.density } else { 232.0 * self.density }
+    }
+
+    /// Modern's computer pages leave the same 16 dp at the right of the window as they do at
+    /// the left of the page, so with the page's own margin the window edge is 32 away.
+    pub fn desk_right_gap(&self) -> f32 {
+        if self.modern() && self.side_frame() > 0.0 { ui_parts::MARGIN_DP * self.density } else { 0.0 }
+    }
+
+    /// Modern in a computer's window, on a page that keeps the window's chrome (not the reader,
+    /// the player or setup).
+    pub fn desk_modern_page(&self) -> bool {
+        self.desktop && self.modern() && self.window_width > 0.0 && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+    }
+
+    /// The room a page and its column share: the window less the panel and the right gap.
+    fn frame_room(&self) -> f32 {
+        self.window_width - self.side_frame() - self.desk_right_gap()
+    }
+
+    /// Modern on a computer's window gives the top of every page 23 dp above its 54 dp header
+    /// row, so the controls sit where the boards have them (28 down, 44 high). Elsewhere 0.
+    pub fn desk_top_pad(&self) -> f32 {
+        if self.desk_modern_page() { ui_parts::DESK_TOP_DP * self.density } else { 0.0 }
     }
 
     /// A tab page beside the desktop's sidebar, drawn in the frame like a sub-page.
@@ -3165,7 +3215,7 @@ impl AppState {
     fn column_screen(&self) -> bool {
         matches!(
             self.screen,
-            Screen::Main(_)
+            Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More)
                 | Screen::Settings
                 | Screen::SettingsSub(_)
                 | Screen::Downloads
@@ -3190,7 +3240,7 @@ impl AppState {
         if side <= 0.0 || !self.column_screen() {
             return 0.0;
         }
-        ui_parts::list_column(self.window_width - side, self.density, self.modern()).0
+        ui_parts::list_column(self.frame_room(), self.density, self.modern()).0
     }
 
     /// Where a page's own left edge is in the window: past the sidebar and the column's gutter.
@@ -3202,7 +3252,10 @@ impl AppState {
     /// Gives the page its width: the window less the sidebar and the column's gutters.
     pub fn fit_frame(&mut self) {
         if self.window_width > 0.0 {
-            self.width = (self.window_width - self.side_frame() - 2.0 * self.col_inset()).max(1.0);
+            self.width = (self.frame_room() - 2.0 * self.col_inset()).max(1.0);
+            if self.desktop {
+                self.top_ins = self.desk_top_pad();
+            }
         }
     }
 
@@ -3217,8 +3270,8 @@ impl AppState {
     /// Where the labelled sidebar's tabs start and how tall each is.
     pub fn sidebar_layout(&self) -> (f32, f32) {
         if self.modern() {
-            // Inside the inset panel: below the app mark.
-            return (88.0 * self.density, 48.0 * self.density);
+            // Inside the inset panel: below the app mark, rows 44 high with 4 between.
+            return (ui_parts::DESK_ROWS_TOP_DP * self.density, 48.0 * self.density);
         }
         (72.0 * self.density, 48.0 * self.density)
     }
@@ -3240,7 +3293,7 @@ impl AppState {
         let d = self.density;
         let w = self.nav_rail_width().max(self.side_frame());
         if self.modern() {
-            Rect::new(12.0 * d, 12.0 * d, 216.0 * d, self.height - 24.0 * d)
+            Rect::new(ui_parts::DESK_INSET_DP * d, ui_parts::DESK_INSET_DP * d, ui_parts::DESK_PANEL_W_DP * d, self.height - 2.0 * ui_parts::DESK_INSET_DP * d)
         } else {
             Rect::new(0.0, 0.0, w, self.height)
         }
@@ -3330,14 +3383,37 @@ impl AppState {
     }
 
     /// Height of the category chips strip.
+    /// The chip under (`x`, `y`), by the places the drawing left. Chips that have slid under the
+    /// Continue card are hidden by the page colour, and take no taps.
+    pub fn chip_at(&self, x: f32, y: f32) -> Option<usize> {
+        let limit = match self.continue_card() {
+            Some(c) if self.continue_on_strip() => c.x - ui_parts::MARGIN_DP * self.density,
+            _ => f32::MAX,
+        };
+        if x >= limit {
+            return None;
+        }
+        self.cat_tab_hits.iter().position(|r| r.contains(x, y))
+    }
+
+    /// Modern's chip row: how far under the header it starts, and how high it is (the Continue
+    /// card's 82 when it is on the row, else a chip's 36).
+    pub fn strip_top_pad(&self) -> f32 {
+        glass_parts::PAGE_TOP_DP * self.density - self.gap_tight()
+    }
+
+    pub fn strip_row_h(&self) -> f32 {
+        if self.continue_on_strip() { ui_library::CONTINUE_H_DP * self.density } else { glass_parts::SEG_H_DP * self.density }
+    }
+
     pub fn cat_strip_h(&self) -> f32 {
         if self.library_flow() {
             48.0 * self.density
-        } else if self.continue_on_strip() {
-            // A short window gives up 4 dp above and below the row.
-            64.0 * self.density - 2.0 * self.gap_tight()
         } else if self.modern() {
-            48.0 * self.density - 2.0 * self.gap_tight()
+            // 11 under the header row, the row (the Continue card, or the chips alone) and 4
+            // more before the covers' own 16 margin. A short window gives up 4 dp above and
+            // below the row.
+            self.strip_top_pad() + self.strip_row_h() + 4.0 * self.density - self.gap_tight()
         } else {
             38.0 * self.density
         }
@@ -3402,11 +3478,11 @@ impl AppState {
     }
 
     /// A computer's grid margin, least gap across, top margin and gap down, in pixels: the
-    /// Modern board's 16 and 14 (18 down), Classic's 8 all round.
+    /// Modern board's 16 across and 20 down, Classic's 8 all round.
     fn desktop_grid_spacing(&self) -> (f32, f32, f32, f32) {
         let d = self.density;
         if self.modern() {
-            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 14.0 * d, 18.0 * d)
+            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 16.0 * d, 20.0 * d)
         } else {
             (8.0 * d, 8.0 * d, 8.0 * d, 8.0 * d)
         }
@@ -3858,7 +3934,7 @@ impl AppState {
     /// Room for a main tab's name ("Library", "History"...) at the left of its header.
     pub fn main_title_slot(&self) -> f32 {
         let d = self.density;
-        if self.media_switch_below() {
+        if self.media_switch_below() || self.desk_switch_wraps() {
             // The switch has its own row: the title has what the controls leave.
             let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width(), |t| t.x);
             return (right - self.content_left()).max(1.0);
@@ -3920,6 +3996,21 @@ impl AppState {
             let h = glass_parts::SEG_H_DP * d;
             return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.header_bottom() + self.switch_gap() - self.scroll_y, (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0), h);
         }
+        if self.desk_modern_page() {
+            // A computer: the switch right after the title (the board's), 220 wide; on a row of
+            // its own under the header when there is no room.
+            let h = glass_parts::SEG_H_DP * d;
+            let w = DESK_SWITCH_W_DP * d;
+            if self.desk_switch_wraps() {
+                return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.top_ins + 54.0 * d + DESK_WRAP_GAP_DP * d, w, h);
+            }
+            let hr = self.header_rects();
+            let title_w = match self.header_title_width.1 {
+                m if m > 0.0 => m,
+                _ => match self.screen { Screen::Main(t) => t.label().chars().count() as f32 * 15.0 * d, _ => 0.0 },
+            };
+            return Rect::new(hr.title_x + title_w + glass_parts::HEADER_GAP_DP * d + 1.0, glass_parts::header_cy(self.top_ins, d) - h * 0.5, w, h);
+        }
         if self.modern() {
             let (w, h) = (MODERN_SWITCH_W_DP * d, glass_parts::SEG_H_DP * d);
             let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x) - glass_parts::HEADER_GAP_DP * d;
@@ -3928,7 +4019,7 @@ impl AppState {
         }
         if self.desktop {
             // The board's Classic computer header: the switch at the right, 6 dp before the buttons.
-            let w = 108.0 * d;
+            let w = 132.0 * d;
             let x = (self.content_left() + self.content_width() - self.header_right_w() - 6.0 * d - w).max(self.content_left() + 12.0 * d);
             return Rect::new(x, self.top_ins + 12.0 * d, w, 30.0 * d);
         }
@@ -5335,7 +5426,9 @@ impl AppState {
                 if kind == 2 {
                     self.side_press = false;
                     let (start, item) = self.sidebar_layout();
-                    if y >= start && let Some(&tab) = MainTab::ALL.get(((y - start) / item) as usize) {
+                    // Modern's panel is inset: its margin and the gap beside it are not tabs.
+                    let on_panel = !self.modern() || self.sidebar_rect().contains(x, y);
+                    if on_panel && y >= start && let Some(&tab) = MainTab::ALL.get(((y - start) / item) as usize) {
                         self.switch_main_tab(tab, db);
                         self.fit_frame();
                     }
@@ -5873,6 +5966,13 @@ impl AppState {
                         self.open_inline_search(cur, "Search private library...");
                     }
                 }
+                Screen::MangaDetail if self.desk_title() => {
+                    if self.header_box_hit(0, x, y, false) {
+                        self.refresh_detail_manga();
+                    } else if self.header_box_hit(1, x, y, false) {
+                        self.open_title_menu(TitleMenu::More);
+                    }
+                }
                 Screen::MangaDetail if self.title_flow_on() => {
                     if self.header_box_hit(0, x, y, false) {
                         self.open_title_menu(TitleMenu::More);
@@ -5960,7 +6060,7 @@ impl AppState {
                             }
                             idx
                         } else {
-                            match self.cat_tab_hits.iter().position(|r| r.contains(x, y)) {
+                            match self.chip_at(x, y) {
                                 Some(i) => i,
                                 None => return,
                             }
@@ -7163,8 +7263,10 @@ impl AppState {
             // name), Classic's on a band over the bottom unless the setting asks for room below.
             let (pad, pad_top, gap, gap_y) = self.desktop_grid_spacing();
             let (_, card_w, gap_x) = ui_parts::desktop_grid(self.content_width(), d, pad, gap);
-            let below = if self.modern() || comfortable { 44.0 * d } else { 0.0 };
-            return GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * 1.48, below };
+            // Modern's covers are the boards' 2:3 with the name 6 under in a box 34 high.
+            let below = if self.modern() { (NAME_GAP_DP + NAME_BOX_DP) * d } else if comfortable { 44.0 * d } else { 0.0 };
+            let ratio = if self.modern() { 1.5 } else { 1.48 };
+            return GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * ratio, below };
         }
         let (pad, pad_top, gap_x, gap_y, below) = if self.modern() {
             // The board: a 16 dp margin on every side, 12 across and 16 down, the name 6 under
@@ -7842,6 +7944,9 @@ pub use ui_choices::{Choice, DataRow};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
 pub use ui_site_error::ErrButton;
+/// A computer's Manga | Anime switch, and the gap above it when it has a row of its own.
+pub const DESK_SWITCH_W_DP: f32 = 220.0;
+const DESK_WRAP_GAP_DP: f32 = 7.0;
 /// Modern's Manga | Anime switch in a header row (two parts and the track's padding).
 pub const MODERN_SWITCH_W_DP: f32 = 110.0;
 #[path = "ui_parts.rs"]
@@ -7955,6 +8060,9 @@ pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
 #[cfg(test)]
 #[path = "look_tests.rs"]
 mod look_tests;
+#[cfg(test)]
+#[path = "desktop_glass_tests.rs"]
+mod desktop_glass_tests;
 
 #[cfg(test)]
 #[path = "setup_tests.rs"]

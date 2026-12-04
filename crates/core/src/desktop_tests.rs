@@ -7,6 +7,10 @@ fn library(desktop: bool, width_pts: f32) -> AppState {
     st.desktop = desktop;
     st.width = width_pts * 1.5;
     st.height = 820.0 * 1.5;
+    if desktop {
+        // The window's width, as the host tells it: Modern frames the page beside the panel.
+        st.set_window_width(width_pts * 1.5);
+    }
     st
 }
 
@@ -16,15 +20,18 @@ fn desktop_covers_are_140_to_160_points_wide_so_a_wider_window_shows_more() {
     let cols = |look: Look, win: f32| {
         let mut st = library(true, win);
         st.settings.look = look;
+        st.fit_frame();
         st.grid_cols()
     };
     assert_eq!(cols(Look::Classic, 1280.0), 7, "the Classic board's seven");
     assert_eq!(cols(Look::Classic, 1920.0), 11);
     assert_eq!(cols(Look::Classic, 500.0), 3, "a narrow window still fits what it can");
-    // ... and Modern (16 point margin, 14 gaps): 4, 6, 10 and 15 across at four sizes.
-    for (win, want) in [(900.0, 4), (1280.0, 6), (1920.0, 10), (2560.0, 15)] {
+    // ... and Modern (beside the 264 point panel, 16 point margins and gaps): 3, 6, 10 and 14
+    // across at four sizes.
+    for (win, want) in [(900.0, 3), (1280.0, 6), (1920.0, 10), (2560.0, 14)] {
         let mut st = library(true, win);
         st.settings.look = Look::Modern;
+        st.fit_frame();
         assert_eq!(st.grid_cols(), want, "{win}");
         let g = st.grid_metrics(false);
         let w = g.card_w / 1.5;
@@ -55,14 +62,18 @@ fn the_sidebar_lists_its_tabs_from_under_the_app_name() {
 fn desktop_covers_sit_on_the_boards_grid_with_room_for_two_title_lines() {
     let mut st = library(true, 1280.0);
     st.settings.look = Look::Modern;
+    st.fit_frame();
     let g = st.grid_metrics(false);
-    // 1048 points less 2 * 16 margin: six covers with 14 points between.
-    assert!((g.card_w - (1016.0 - 5.0 * 14.0) / 6.0 * 1.5).abs() < 0.01, "{}", g.card_w / 1.5);
-    assert_eq!((g.pad, g.gap_y, g.below), (16.0 * 1.5, 18.0 * 1.5, 44.0 * 1.5), "titles go under the cover");
+    // 1000 points beside the panel less 2 * 16 margin: six covers with 16 points between,
+    // 2:3, the name 6 under the cover in a box 34 high, 20 between the rows.
+    assert!((g.card_w - (968.0 - 5.0 * 16.0) / 6.0 * 1.5).abs() < 0.01, "{}", g.card_w / 1.5);
+    assert!((g.cover_h - g.card_w * 1.5).abs() < 0.01);
+    assert_eq!((g.pad, g.gap_y, g.below), (16.0 * 1.5, 20.0 * 1.5, 40.0 * 1.5), "titles go under the cover");
     let r = st.grid_card_rect(7, 100.0, false);
-    let want_x = (232.0 + 16.0) * 1.5 + g.card_w + g.gap_x;
+    // The page is drawn in its own frame, 16 in from the panel's gap.
+    let want_x = 16.0 * 1.5 + g.card_w + g.gap_x;
     assert!((r.x - want_x).abs() < 0.01, "second column");
-    assert!((r.y - (100.0 + 16.0 * 1.5 + g.cover_h + g.below + 18.0 * 1.5)).abs() < 0.01, "second row");
+    assert!((r.y - (100.0 + 16.0 * 1.5 + g.cover_h + g.below + 20.0 * 1.5)).abs() < 0.01, "second row");
     // Classic: names are on a band over the cover, unless the comfortable layout is chosen.
     st.settings.look = Look::Classic;
     assert_eq!(st.grid_metrics(false).below, 0.0);
@@ -696,14 +707,17 @@ fn every_list_page_shares_one_centred_column_at_every_window_size() {
     ];
     for look in [Look::Modern, Look::Classic] {
         for win in [900.0_f32, 1280.0, 2560.0] {
-            let want_w = ui_parts::list_column((win - 232.0) * 1.5, 1.5, look == Look::Modern);
+            // Modern: the panel and its 16 gap, and 16 more at the right; Classic's strip is 232.
+            let room = if look == Look::Modern { win - 280.0 } else { win - 232.0 };
+            let want_w = ui_parts::list_column(room * 1.5, 1.5, look == Look::Modern);
             for page in &pages {
                 let st = column_page(win, page.clone(), look);
                 let tag = format!("{look:?} {win} {page:?}");
-                assert_eq!(st.side_frame(), 232.0 * 1.5, "{tag}");
+                assert_eq!(st.side_frame(), if look == Look::Modern { 264.0 } else { 232.0 } * 1.5, "{tag}");
                 assert_eq!(st.width, want_w.1, "{tag}: the same width on every list page");
                 assert_eq!(st.col_inset(), want_w.0, "{tag}");
-                assert!((st.frame_shift() + st.width + st.col_inset() - win * 1.5).abs() < 0.01, "{tag}: centred in the room");
+                let right_gap = if look == Look::Modern { 16.0 * 1.5 } else { 0.0 };
+                assert!((st.frame_shift() + st.width + st.col_inset() + right_gap - win * 1.5).abs() < 0.01, "{tag}: centred in the room");
                 let cards = st.width - if look == Look::Modern { 2.0 * 16.0 * 1.5 } else { 0.0 };
                 assert!(cards <= 720.0 * 1.5 + 0.01, "{tag}: cards at most 720 wide ({})", cards / 1.5);
                 assert_eq!(st.content_left(), 0.0, "{tag}: the page starts at its own left");
@@ -712,9 +726,13 @@ fn every_list_page_shares_one_centred_column_at_every_window_size() {
     }
     // Not list pages: a title's page and the Library use the room as before.
     let detail = column_page(2560.0, Screen::MangaDetail, Look::Modern);
-    assert_eq!((detail.col_inset(), detail.width), (0.0, (2560.0 - 232.0) * 1.5));
+    assert_eq!((detail.col_inset(), detail.width), (0.0, (2560.0 - 280.0) * 1.5));
+    // Modern's Library is framed like every page, but never in the column; Classic's keeps
+    // the sidebar inside its own layout.
     let lib = column_page(2560.0, Screen::Main(MainTab::Library), Look::Modern);
-    assert_eq!((lib.side_frame(), lib.col_inset(), lib.width), (0.0, 0.0, 2560.0 * 1.5));
+    assert_eq!((lib.side_frame(), lib.col_inset(), lib.width), (264.0 * 1.5, 0.0, (2560.0 - 280.0) * 1.5));
+    let classic = column_page(2560.0, Screen::Main(MainTab::Library), Look::Classic);
+    assert_eq!((classic.side_frame(), classic.col_inset(), classic.width), (0.0, 0.0, 2560.0 * 1.5));
     // And a window under 900 points has no sidebar and so no column.
     assert_eq!(column_page(800.0, Screen::Settings, Look::Modern).col_inset(), 0.0);
 }

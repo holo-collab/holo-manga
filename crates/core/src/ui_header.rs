@@ -44,6 +44,8 @@ impl AppState {
             Screen::SourceBrowse | Screen::GlobalSearch | Screen::MigrateSearch => (HeaderKind::Opened, Trailing::TextIcon(text())),
             Screen::Languages | Screen::TranslateModels => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::MangaDetail if self.selecting_chapters() => (HeaderKind::Opened, Trailing::Text(text())),
+            // A computer's Modern title page: Refresh and More (a phone pulls the page down).
+            Screen::MangaDetail if self.desk_title() => (HeaderKind::Opened, Trailing::Icons(2)),
             Screen::MangaDetail => (HeaderKind::Opened, Trailing::Icons(1)),
             Screen::Extensions | Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,

@@ -131,12 +131,12 @@ fn modern_has_one_small_card_at_the_right_of_the_chip_row() {
         let c = cards[0];
         let right = st.content_left() + st.content_width();
         assert!((right - (c.x + c.w) - 16.0 * d).abs() < 0.01, "16 dp from the page's edge");
-        assert_eq!(c.h, 54.0 * d);
-        assert!(c.w >= 260.0 * d && c.w <= 400.0 * d);
-        // It sits inside the chip row, which is 64 dp high with the card, centred on it.
+        assert_eq!(c.h, 82.0 * d, "the phone's card: a 44 by 66 cover with 8 round it");
+        assert!(c.w >= 260.0 * d && c.w <= 340.0 * d);
+        // It starts 11 dp under the header; the row is 11 + 82 + 4 high (the covers add 16).
         let (row_top, row_h) = (st.header_bottom(), st.cat_strip_h());
-        assert_eq!(row_h, 64.0 * d);
-        assert!((c.y - row_top - (row_h - c.h) * 0.5).abs() < 0.01);
+        assert_eq!(row_h, 97.0 * d);
+        assert!((c.y - row_top - 11.0 * d).abs() < 0.01);
         assert!(st.library_strip(), "the row exists even with no chips");
         // The covers start right under that row: the card takes no row of its own.
         assert_eq!(st.library_grid_top(), row_top + row_h);

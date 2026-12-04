@@ -22,6 +22,15 @@ pub fn card_inset_dp(modern: bool) -> f32 {
     if modern { MARGIN_DP } else { 0.0 }
 }
 
+/// Modern on a computer: the side panel is 232 wide and 16 in from the window's edges; a page
+/// starts 16 past it (264 from the window's left edge). Its rows begin 100 down.
+pub const DESK_PANEL_W_DP: f32 = 232.0;
+pub const DESK_INSET_DP: f32 = 16.0;
+pub const DESK_SIDE_DP: f32 = 264.0;
+pub const DESK_ROWS_TOP_DP: f32 = 100.0;
+/// The room above a header row on a computer (the board's 28 less the row's own 5).
+pub const DESK_TOP_DP: f32 = 23.0;
+
 /// The widest a list or settings page's cards get on a computer.
 pub const LIST_WIDTH_DP: f32 = 720.0;
 

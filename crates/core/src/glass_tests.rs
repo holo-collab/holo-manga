@@ -60,8 +60,10 @@ fn a_modern_main_header_has_the_title_then_the_controls_in_a_capsule() {
     desk.screen = Screen::Main(MainTab::Library);
     assert!(!desk.media_switch_below());
     let (dsw, dt) = (desk.media_switch_rect(), desk.header_rects().trailing.unwrap());
-    assert_eq!(dsw.h, 36.0);
-    assert!((dt.x - (dsw.x + dsw.w) - 12.0).abs() < 0.01);
+    // On a computer the switch (220 wide) follows the title, the board's way, and never
+    // reaches the capsule.
+    assert_eq!((dsw.h, dsw.w), (36.0, 220.0));
+    assert!(dsw.x > desk.header_rects().title_x && dsw.x + dsw.w + 12.0 <= dt.x + 0.01);
     assert_eq!(desk.header_bottom(), desk.top_ins + 54.0);
 }
 

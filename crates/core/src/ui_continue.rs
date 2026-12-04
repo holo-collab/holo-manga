@@ -19,8 +19,6 @@ pub struct ContinueItem {
 
 /// Classic's flat Continue strip, under the category tabs.
 const STRIP_H: f32 = 56.0;
-/// Modern's small Continue card, on the chip row.
-const CARD_H: f32 = 54.0;
 impl AppState {
     /// Rebuilds the row from reading history: the newest library series that still has
     /// something left, skipping any read to the end. (Built whatever the window size: the window can widen later.)
@@ -80,10 +78,10 @@ impl AppState {
         self.has_category_tabs() || self.continue_on_strip()
     }
 
-    /// How wide Modern's Continue card is: 38% of the page, from 260 to 400 dp.
+    /// How wide Modern's Continue card is: 38% of the page, from 260 to 340 dp.
     pub fn continue_card_w(&self) -> f32 {
         let d = self.density;
-        (self.content_width() * 0.38).clamp(260.0 * d, 400.0 * d)
+        (self.content_width() * 0.38).clamp(260.0 * d, 340.0 * d)
     }
 
     /// What the chips give up on their row: the card and the gaps around it.
@@ -126,8 +124,8 @@ impl AppState {
         if self.modern() {
             let w = self.continue_card_w();
             let x = self.content_left() + self.content_width() - ui_parts::MARGIN_DP * d - w;
-            let y = self.header_bottom() + (self.cat_strip_h() - CARD_H * d) * 0.5;
-            return Some(Rect::new(x, y, w, CARD_H * d));
+            let y = self.header_bottom() + self.strip_top_pad();
+            return Some(Rect::new(x, y, w, ui_library::CONTINUE_H_DP * d));
         }
         Some(Rect::new(self.content_left(), self.library_top(), self.content_width(), STRIP_H * d))
     }
