@@ -10,6 +10,12 @@ pub enum PanelAct {
     Subs(Option<usize>),
     Speed(f32),
     Episode(usize),
+    /// Modern settings list: go to the quality, speed or episode panel.
+    Open(PlayerPanel),
+    /// Modern settings list: lock the screen against stray touches.
+    Lock,
+    PrevEpisode,
+    NextEpisode,
 }
 
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -25,7 +31,7 @@ impl AppState {
         let d = self.density;
         let right = if self.player_shows_subs_button() { self.player_subs_rect() } else { self.player_quality_rect() };
         if self.modern() {
-            return Rect::new(right.x - 52.0 * d, right.y, 52.0 * d, right.h);
+            return Rect::new(0.0, 0.0, 0.0, 0.0); // Modern: speed lives in the settings list
         }
         Rect::new(right.x - 64.0 * d, right.y, 56.0 * d, 40.0 * d)
     }
@@ -35,13 +41,14 @@ impl AppState {
         let d = self.density;
         let s = self.player_speed_rect();
         if self.modern() {
-            return Rect::new(s.x - MEDIA_BTN_DP * d, s.y, MEDIA_BTN_DP * d, s.h);
+            return Rect::new(0.0, 0.0, 0.0, 0.0); // Modern: the episode list lives in the settings list
         }
         Rect::new(s.x - 56.0 * d, s.y, 48.0 * d, 40.0 * d)
     }
 
     pub fn player_shows_episodes_button(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.episodes.len() > 1)
+        // Modern has no such button; its list has the row (see `player_panel_items`).
+        !self.modern() && self.player.as_ref().is_some_and(|p| p.episodes.len() > 1)
     }
 
     /// "1x", "1.5x": what the speed button says.
@@ -55,6 +62,23 @@ impl AppState {
         let mut out = Vec::new();
         match p.panel {
             PlayerPanel::Quality => {}
+            PlayerPanel::Menu => {
+                out.push(("Player".to_string(), false, None));
+                out.push(("Quality".to_string(), false, Some(PanelAct::Open(PlayerPanel::Quality))));
+                out.push(("Speed".to_string(), false, Some(PanelAct::Open(PlayerPanel::Speed))));
+                if p.episodes.len() > 1 {
+                    out.push(("Episodes".to_string(), false, Some(PanelAct::Open(PlayerPanel::Episodes))));
+                }
+                if p.has_prev_episode() {
+                    out.push(("Previous episode".to_string(), false, Some(PanelAct::PrevEpisode)));
+                }
+                if p.has_next_episode() {
+                    out.push(("Next episode".to_string(), false, Some(PanelAct::NextEpisode)));
+                }
+                if self.player_shows_lock() {
+                    out.push(("Lock the screen".to_string(), false, Some(PanelAct::Lock)));
+                }
+            }
             PlayerPanel::Subtitles => {
                 out.push(("Subtitles".to_string(), false, None));
                 out.push(("Off".to_string(), p.sub_track.is_none(), Some(PanelAct::Subs(None))));
@@ -89,7 +113,10 @@ impl AppState {
             self.player_panel_items()
                 .into_iter()
                 .enumerate()
-                .find(|(i, _)| self.player_drawer_row_rect(*i).contains(x, y))
+                .find(|(i, _)| {
+                    let r = self.player_drawer_row_rect(*i);
+                    r.contains(x, y) && self.player_drawer_row_shown(r)
+                })
                 .and_then(|(_, (_, _, act))| act)
         } else {
             None
@@ -97,11 +124,35 @@ impl AppState {
         if inside && pick.is_none() {
             return;
         }
+        if let Some(PanelAct::Open(panel)) = pick {
+            // From the settings list: the next panel opens in place of it.
+            let row_h = self.player_drawer_row_h();
+            if let Some(p) = self.player.as_mut() {
+                p.panel = panel;
+                p.drawer_scroll = if panel == PlayerPanel::Episodes {
+                    ((p.episode_idx as f32 + 1.0) * row_h - self.height * 0.5).max(0.0)
+                } else {
+                    0.0
+                };
+                p.osd_until = now + 3_500;
+            }
+            return;
+        }
         if let Some(p) = self.player.as_mut() {
             p.drawer_open = false;
             p.osd_until = now + 3_500;
         }
         match pick {
+            Some(PanelAct::Lock) => {
+                if let Some(p) = self.player.as_mut() {
+                    p.locked = true;
+                    p.osd_visible = false;
+                    p.lock_hint_until = now + 2_000;
+                }
+            }
+            Some(PanelAct::PrevEpisode) => self.player_prev_episode(db),
+            Some(PanelAct::NextEpisode) => self.player_next_episode(db),
+            Some(PanelAct::Open(_)) => {}
             Some(PanelAct::Subs(t)) => self.player_set_subs(t, now),
             Some(PanelAct::Speed(s)) => {
                 if let Some(p) = self.player.as_mut() {

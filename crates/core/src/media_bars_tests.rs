@@ -337,58 +337,153 @@ fn the_player_bars_are_16_from_the_sides_56_high_with_radius_28() {
 }
 
 #[test]
-fn the_top_controls_sit_in_the_top_bar_without_touching_each_other() {
+fn the_top_bar_is_back_title_subtitles_and_settings_as_on_the_board() {
     let (_db, st) = player(Look::Modern);
     let bar = st.player_top_bar();
-    let rects = [
-        ("back", st.player_back_rect()),
-        ("lock", st.player_lock_rect()),
-        ("quality", st.player_quality_rect()),
-        ("subtitles", st.player_subs_rect()),
-        ("speed", st.player_speed_rect()),
-        ("episodes", st.player_episodes_rect()),
-    ];
-    assert!(st.player_shows_subs_button() && st.player_shows_episodes_button() && st.player_shows_lock());
-    for (name, r) in rects {
+    let (back, subs, set) = (st.player_back_rect(), st.player_subs_rect(), st.player_settings_rect());
+    assert!(st.player_shows_subs_button(), "the subtitles icon is always on the bar");
+    for (name, r) in [("back", back), ("subtitles", subs), ("settings", set)] {
         assert_eq!(r.h, 44.0 * D, "{name} is 44 high");
         assert_eq!(r.y + r.h * 0.5, bar.y + bar.h * 0.5, "{name} is centred in the bar");
         assert!(r.x >= bar.x && r.x + r.w <= bar.x + bar.w, "{name} is inside the bar");
     }
-    for (i, (na, a)) in rects.iter().enumerate() {
-        for (nb, b) in &rects[i + 1..] {
-            assert!(a.x + a.w <= b.x + 0.01 || b.x + b.w <= a.x + 0.01, "{na} overlaps {nb}");
-        }
-    }
-    assert_eq!(rects[0].1.x, bar.x + 5.0 * D, "back is first");
+    assert_eq!(back.x, bar.x + 5.0 * D, "back is first");
+    assert_eq!(set.x + set.w, bar.x + bar.w - 5.0 * D, "settings is last");
+    assert_eq!(subs.x + subs.w, set.x, "subtitles sits just before settings");
+    let (tx, room) = st.player_title_room();
+    assert!(tx >= back.x + back.w && tx + room <= subs.x, "the title fits between back and the icons");
 }
 
 #[test]
-fn the_top_controls_open_their_panels_as_before() {
-    for (name, rect_of, panel) in [
-        ("quality", AppState::player_quality_rect as fn(&AppState) -> Rect, PlayerPanel::Quality),
-        ("subtitles", AppState::player_subs_rect, PlayerPanel::Subtitles),
-        ("speed", AppState::player_speed_rect, PlayerPanel::Speed),
-        ("episodes", AppState::player_episodes_rect, PlayerPanel::Episodes),
+fn the_top_bar_opens_the_subtitles_panel_and_the_settings_menu() {
+    let (db, mut st) = player(Look::Modern);
+    let r = st.player_subs_rect();
+    tap(&mut st, &db, r);
+    assert!(pl(&st).drawer_open);
+    assert_eq!(pl(&st).panel, PlayerPanel::Subtitles);
+
+    let (db, mut st) = player(Look::Modern);
+    let r = st.player_settings_rect();
+    tap(&mut st, &db, r);
+    assert!(pl(&st).drawer_open);
+    assert_eq!(pl(&st).panel, PlayerPanel::Menu);
+}
+
+#[test]
+fn the_old_top_pills_are_gone_in_modern_and_still_there_in_classic() {
+    let (db, mut st) = player(Look::Modern);
+    // Where the quality, speed, list and lock pills used to be there is nothing to hit.
+    let bar = st.player_top_bar();
+    for x in [bar.x + bar.w * 0.45, bar.x + bar.w * 0.55] {
+        st.on_touch(0, x, bar.y + bar.h * 0.5, 1000, &db);
+        st.on_touch(2, x, bar.y + bar.h * 0.5, 1030, &db);
+        assert!(!pl(&st).drawer_open && !pl(&st).locked);
+        st.player.as_mut().unwrap().osd_visible = true;
+    }
+    let (_db, st) = player(Look::Classic);
+    assert!(st.player_quality_rect().w > 0.0 && st.player_speed_rect().w > 0.0);
+    assert!(st.player_settings_rect().w == 0.0, "Classic has no settings button");
+}
+
+fn menu_rows(st: &AppState) -> Vec<(String, bool, Option<PanelAct>)> {
+    st.player_panel_items()
+}
+
+fn open_menu(st: &mut AppState, db: &MangaDb) {
+    let r = st.player_settings_rect();
+    tap(st, db, r);
+    assert_eq!(pl(st).panel, PlayerPanel::Menu);
+}
+
+fn tap_row(st: &mut AppState, db: &MangaDb, act: PanelAct) {
+    let i = menu_rows(st).iter().position(|(_, _, a)| *a == Some(act)).unwrap_or_else(|| panic!("no row for {act:?}"));
+    let r = st.player_drawer_row_rect(i);
+    assert!(st.player_drawer_rect().contains(r.x + r.w * 0.5, r.y + r.h * 0.5), "the row is inside the drawer");
+    tap(st, db, r);
+}
+
+#[test]
+fn the_menu_has_a_row_for_every_control_that_left_the_bar() {
+    let (db, mut st) = player(Look::Modern);
+    open_menu(&mut st, &db);
+    let acts: Vec<_> = menu_rows(&st).into_iter().filter_map(|(_, _, a)| a).collect();
+    for want in [PanelAct::Open(PlayerPanel::Quality), PanelAct::Open(PlayerPanel::Speed), PanelAct::Open(PlayerPanel::Episodes), PanelAct::Lock, PanelAct::PrevEpisode, PanelAct::NextEpisode] {
+        assert!(acts.contains(&want), "the menu lacks {want:?}");
+    }
+    assert_eq!(menu_rows(&st)[0].2, None, "a section label comes first");
+    for i in 0..menu_rows(&st).len() {
+        assert!(st.player_drawer_row_shown(st.player_drawer_row_rect(i)), "row {i} fits the panel on a landscape phone");
+    }
+}
+
+#[test]
+fn the_menu_rows_open_quality_speed_and_episodes() {
+    for (act, panel) in [
+        (PanelAct::Open(PlayerPanel::Quality), PlayerPanel::Quality),
+        (PanelAct::Open(PlayerPanel::Speed), PlayerPanel::Speed),
+        (PanelAct::Open(PlayerPanel::Episodes), PlayerPanel::Episodes),
     ] {
         let (db, mut st) = player(Look::Modern);
-        let r = rect_of(&st);
-        tap(&mut st, &db, r);
-        assert!(pl(&st).drawer_open, "{name} opens the side panel");
-        assert_eq!(pl(&st).panel, panel, "{name}");
+        open_menu(&mut st, &db);
+        tap_row(&mut st, &db, act);
+        assert!(pl(&st).drawer_open, "{act:?} keeps the drawer open");
+        assert_eq!(pl(&st).panel, panel);
     }
 }
 
 #[test]
-fn back_and_lock_work_from_the_bar() {
+fn the_menu_lock_and_episode_rows_work() {
     let (db, mut st) = player(Look::Modern);
-    let r = st.player_lock_rect();
-    tap(&mut st, &db, r);
-    assert!(pl(&st).locked);
+    open_menu(&mut st, &db);
+    tap_row(&mut st, &db, PanelAct::Lock);
+    assert!(pl(&st).locked && !pl(&st).drawer_open);
 
+    let (db, mut st) = player(Look::Modern);
+    let now = pl(&st).episode().name.clone();
+    open_menu(&mut st, &db);
+    tap_row(&mut st, &db, PanelAct::NextEpisode);
+    assert_ne!(pl(&st).episode().name, now, "next episode opens another");
+
+    let (db, mut st) = player(Look::Modern);
+    let now = pl(&st).episode().name.clone();
+    open_menu(&mut st, &db);
+    tap_row(&mut st, &db, PanelAct::PrevEpisode);
+    assert_ne!(pl(&st).episode().name, now, "previous episode opens another");
+}
+
+#[test]
+fn a_menu_row_is_left_out_when_it_has_nothing_to_do() {
+    let (db, mut st) = player(Look::Modern);
+    st.desktop = true; // no padlock on a computer
+    open_menu(&mut st, &db);
+    assert!(!menu_rows(&st).iter().any(|(_, _, a)| *a == Some(PanelAct::Lock)));
+}
+
+#[test]
+fn the_modern_drawer_floats_16_in_from_the_edges() {
+    let (_db, st) = player(Look::Modern);
+    let dr = st.player_drawer_rect();
+    assert_eq!(dr.x + dr.w, st.width - 16.0 * D);
+    assert_eq!(dr.y, st.top_ins + 16.0 * D);
+    assert_eq!(dr.y + dr.h, st.height - st.bot_ins - 16.0 * D);
+    let row = st.player_drawer_row_rect(0);
+    assert!(row.x >= dr.x && row.x + row.w <= dr.x + dr.w && row.y >= dr.y, "the first row is inside it");
+    let (_db, st) = player(Look::Classic);
+    assert_eq!(st.player_drawer_rect().x + st.player_drawer_rect().w, st.width, "Classic keeps the full-height drawer");
+}
+
+#[test]
+fn back_closes_the_player_and_a_locked_player_unlocks_on_the_hint() {
     let (db, mut st) = player(Look::Modern);
     let r = st.player_back_rect();
     tap(&mut st, &db, r);
     assert!(st.player.is_none(), "back closes the player");
+
+    let (db, mut st) = player(Look::Modern);
+    st.player.as_mut().unwrap().locked = true;
+    let r = st.player_lock_rect();
+    tap(&mut st, &db, r);
+    assert!(!pl(&st).locked, "the unlock button is where it is drawn");
 }
 
 #[test]
@@ -485,22 +580,6 @@ fn skip_intro_waits_for_the_intro_to_come() {
     assert!(st.player_skip_intro_rect().is_some(), "before the intro the button is there, ready");
     st.player.as_mut().unwrap().position_ms = 190_000;
     assert!(st.player_skip_intro_rect().is_none());
-}
-
-#[test]
-fn the_episode_buttons_stay_and_work() {
-    let (db, mut st) = player(Look::Modern);
-    let (prev, next) = (st.player_prev_rect(), st.player_next_rect());
-    let bar = st.player_bottom_bar();
-    for r in [prev, next] {
-        assert!(r.y + r.h < bar.y, "above the bottom bar");
-        assert_eq!(r.h, 44.0 * D);
-    }
-    assert_eq!(prev.x, bar.x);
-    assert_eq!(next.x + next.w, bar.x + bar.w);
-    let now = pl(&st).episode().name.clone();
-    tap(&mut st, &db, next);
-    assert_ne!(pl(&st).episode().name, now, "next episode opens another");
 }
 
 #[test]

@@ -134,7 +134,18 @@ fn the_player_in_landscape() {
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for (name, look, intro) in [("player", Look::Modern, true), ("player-nointro", Look::Modern, false), ("player-classic", Look::Classic, false)] {
+    use manga_core::player::PlayerPanel;
+    // Name, look, an intro known, the side panel shown, the "can't play" message shown.
+    for (name, look, intro, panel, error) in [
+        ("player", Look::Modern, true, None, false),
+        ("player-nointro", Look::Modern, false, None, false),
+        ("player-classic", Look::Classic, false, None, false),
+        ("player-drawer", Look::Modern, false, Some(PlayerPanel::Menu), false),
+        ("player-drawer-quality", Look::Modern, false, Some(PlayerPanel::Quality), false),
+        ("player-drawer-episodes", Look::Modern, false, Some(PlayerPanel::Episodes), false),
+        ("player-error", Look::Modern, false, None, true),
+        ("player-drawer-classic", Look::Classic, false, Some(PlayerPanel::Menu), false),
+    ] {
         let db = MangaDb::open_in_memory().unwrap();
         let mut st = AppState::new(D);
         st.width = 1688.0;
@@ -163,6 +174,13 @@ fn the_player_in_landscape() {
         p.duration_ms = 1_450_000;
         if intro {
             p.intro_ms = Some((700_000, 790_000));
+        }
+        if let Some(panel) = panel {
+            p.drawer_open = true;
+            p.panel = panel;
+        }
+        if error {
+            p.error = Some("Source not found".into());
         }
         let _: Option<Server> = None;
         assert_eq!(st.screen, Screen::Player);

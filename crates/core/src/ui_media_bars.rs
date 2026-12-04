@@ -259,7 +259,13 @@ impl AppState {
     pub fn player_title_room(&self) -> (f32, f32) {
         let d = self.density;
         let left = self.player_back_rect();
-        let stop = if self.player_shows_episodes_button() { self.player_episodes_rect().x } else { self.player_speed_rect().x };
+        let stop = if self.modern() {
+            self.player_subs_rect().x
+        } else if self.player_shows_episodes_button() {
+            self.player_episodes_rect().x
+        } else {
+            self.player_speed_rect().x
+        };
         let x = left.x + left.w;
         (x, (stop - 8.0 * d - x).max(40.0 * d))
     }

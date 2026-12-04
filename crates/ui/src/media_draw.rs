@@ -162,7 +162,7 @@ fn small_num(buf: &mut [u8; 8], n: i64) -> &str {
 }
 
 /// "1x", "1.5x" without making a `String` for the speeds the list offers.
-fn speed_text(s: f32) -> Cow<'static, str> {
+pub(crate) fn speed_text(s: f32) -> Cow<'static, str> {
     match (s * 100.0).round() as i32 {
         50 => "0.5x".into(),
         75 => "0.75x".into(),
@@ -174,29 +174,16 @@ fn speed_text(s: f32) -> Cow<'static, str> {
     }
 }
 
-/// A label on a chip that sits in a 44 dp box (36 high): the speed and the quality.
-#[allow(clippy::too_many_arguments)]
-fn chip_in_box(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, d: f32, boxr: Rect, label: &str, lit_up: bool) {
-    let pal = &READER;
-    let chip = Rect::new(boxr.x + 4.0 * d, boxr.y + 4.0 * d, boxr.w - 8.0 * d, 36.0 * d);
-    batch.rect(chip, if lit_up { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, 18.0 * d);
-    let em = pal.px(Role::Chip, d);
-    let room = (chip.w - 12.0 * d).max(8.0);
-    let w = r.measure(label, em, room, pal.weight(Role::Chip));
-    let col = if lit_up { Rgba::hex(pal.accent) } else { Rgba::hex(READER_INK_SOFT) };
-    r.text(gl, batch, label, chip.x + ((chip.w - w) * 0.5).max(6.0 * d), label_baseline(chip.y, chip.h, em), em, room, col, pal.weight(Role::Chip));
-}
-
 /// The player's controls while they are shown: top bar, the three round buttons, bottom bar.
 /// `shown_ms` is the time on the slider (the finger's, while it is dragging).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, episode: &str, quality: &str, busy: bool, failed: bool, playing: bool, shown_ms: i64) {
+pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, episode: &str, busy: bool, failed: bool, playing: bool, shown_ms: i64) {
     let Some(p) = st.player.as_ref() else { return };
     let (d, pal, fill) = (st.density, &READER, bar_fill(st, false));
     let (ink, soft) = (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT));
 
-    // Top: Back, the title over the episode, then the controls that were always there:
-    // episodes, speed, subtitles, quality, and the lock on a phone.
+    // Top, as on the board: Back, the title over the episode, subtitles and settings. Quality,
+    // speed, the episode list, the episode steps and the lock are rows of the settings list.
     let tb = st.player_top_bar();
     glass::draw_bar(batch, pal, d, tb, fill, 0);
     let back = st.player_back_rect();
@@ -204,23 +191,18 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     glass::draw_back_chevron(batch, bx, by, d, soft);
     let (tx, room) = st.player_title_room();
     two_lines(gl, r, batch, d, tb, tx, room, title, episode);
-    if st.player_shows_episodes_button() {
-        icon(batch, LineIcon::Rows, st.player_episodes_rect(), d, soft);
+    let c = st.player_subs_rect();
+    let on = p.sub_track.is_some();
+    if on {
+        lit(batch, c, d);
     }
-    let fast = (p.speed - 1.0).abs() > 0.01;
-    chip_in_box(gl, r, batch, d, st.player_speed_rect(), &speed_text(p.speed), fast);
-    if st.player_shows_subs_button() {
-        let c = st.player_subs_rect();
-        let on = p.sub_track.is_some();
-        if on {
-            lit(batch, c, d);
-        }
-        icon(batch, LineIcon::List, c, d, if on { Rgba::hex(pal.accent) } else { soft });
+    icon(batch, LineIcon::List, c, d, if on { Rgba::hex(pal.accent) } else { soft });
+    let sets = st.player_settings_rect();
+    let open = p.drawer_open && p.panel == manga_core::player::PlayerPanel::Menu;
+    if open {
+        lit(batch, sets, d);
     }
-    chip_in_box(gl, r, batch, d, st.player_quality_rect(), quality, false);
-    if st.player_shows_lock() {
-        icon(batch, LineIcon::Lock, st.player_lock_rect(), d, soft);
-    }
+    icon(batch, LineIcon::Sliders, sets, d, if open { Rgba::hex(pal.accent) } else { soft });
 
     // Middle: back some seconds, play or pause, forward. The seconds are written in the
     // two small buttons, under the glyph.
@@ -263,13 +245,6 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
         let w = r.measure("Skip intro", em, b.w, pal.weight(Role::Button));
         r.text(gl, batch, "Skip intro", b.x + (b.w - w) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(0xFFFFFF), pal.weight(Role::Button));
     }
-    // The episode before and after, above the bottom bar, only when there is one.
-    if p.has_prev_episode() {
-        glass::draw_text_capsule(gl, r, batch, pal, d, st.player_prev_rect(), "Previous", fill, 0, ink);
-    }
-    if p.has_next_episode() {
-        glass::draw_text_capsule(gl, r, batch, pal, d, st.player_next_rect(), "Next episode", fill, 0, ink);
-    }
 }
 
 /// The unlock button that shows for a moment when a touch lands on a locked player.
@@ -279,4 +254,107 @@ pub(crate) fn draw_unlock_hint(batch: &mut Batch, st: &AppState) {
     batch.rect(l, Rgba::hex(READER_MAIN), l.h * 0.5);
     let (cx, cy) = mid(l);
     glass::draw_line_icon(batch, LineIcon::Lock, cx, cy, 20.0 * d, Rgba::hex(0xFFFFFF));
+}
+
+/// A small chevron pointing right, `size` tall.
+fn chevron(batch: &mut Batch, cx: f32, cy: f32, size: f32, w: f32, col: Rgba) {
+    let h = size * 0.5;
+    batch.stroke(cx - h * 0.4, cy - h, cx + h * 0.4, cy, w, col);
+    batch.stroke(cx + h * 0.4, cy, cx - h * 0.4, cy + h, w, col);
+}
+
+/// The player's side panel in Modern: a glass panel 16 in from the edges. A line with no action
+/// is a section label; the rest are 44 dp rows with their end glyph (a tick for the current
+/// pick, a value and a chevron for a list that opens, an icon for an action).
+pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, quality: &str) {
+    use manga_core::player::PlayerPanel;
+    use manga_core::ui::PanelAct;
+    let Some(p) = st.player.as_ref() else { return };
+    let (d, pal) = (st.density, &READER);
+    let (ink, soft, accent) = (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT), Rgba::hex(pal.accent));
+    let dr = st.player_drawer_rect();
+    glass::glass_surface(batch, pal, d, dr, 24.0 * d, Fill::Solid, 0, true);
+    let (inset, em, label_em) = (20.0 * d, pal.px(Role::Button, d), pal.px(Role::SectionLabel, d));
+    let end_x = dr.x + dr.w - inset;
+
+    let mut line = |row: Rect, label: &str, on: bool, end: Option<Cow<'static, str>>, glyph: Option<LineIcon>, tick: bool, chev: bool, header: bool| {
+        if header {
+            r.text(gl, batch, label, dr.x + inset, label_baseline(row.y, row.h, label_em), label_em, dr.w - 2.0 * inset, soft, pal.weight(Role::SectionLabel));
+            return;
+        }
+        if on {
+            batch.rect(Rect::new(dr.x + 6.0 * d, row.y + 2.0 * d, dr.w - 12.0 * d, row.h - 4.0 * d), glass::on_fill(pal), 20.0 * d);
+        }
+        let mut right = end_x;
+        if tick {
+            glass::draw_tick(batch, pal, d, right - 12.0 * d, row.y + row.h * 0.5, on);
+            right -= 32.0 * d;
+        }
+        if chev {
+            chevron(batch, right - 4.0 * d, row.y + row.h * 0.5, 14.0 * d, 1.8 * d, soft);
+            right -= 20.0 * d;
+        }
+        if let Some(g) = glyph {
+            glass::draw_line_icon(batch, g, right - 10.0 * d, row.y + row.h * 0.5, 20.0 * d, soft);
+            right -= 32.0 * d;
+        }
+        let mut text_room = right - dr.x - inset;
+        if let Some(v) = end {
+            let vw = r.measure(&v, em, text_room * 0.5, pal.weight(Role::Chip));
+            r.text(gl, batch, &v, right - vw, label_baseline(row.y, row.h, em), em, vw + 2.0, soft, pal.weight(Role::Chip));
+            text_room -= vw + 12.0 * d;
+        }
+        r.text(gl, batch, label, dr.x + inset, label_baseline(row.y, row.h, em), em, text_room.max(20.0 * d), if on { accent } else { ink }, pal.weight(Role::Button));
+    };
+
+    let items = st.player_panel_items();
+    if !items.is_empty() {
+        for (i, (label, on, act)) in items.into_iter().enumerate() {
+            let row = st.player_drawer_row_rect(i);
+            if !st.player_drawer_row_shown(row) {
+                continue;
+            }
+            let Some(act) = act else {
+                line(row, &label, false, None, None, false, false, true);
+                continue;
+            };
+            match act {
+                PanelAct::Open(panel) => {
+                    let v: Cow<'static, str> = match panel {
+                        PlayerPanel::Quality => quality.to_string().into(),
+                        PlayerPanel::Speed => speed_text(p.speed),
+                        _ => format!("{} of {}", p.episode_idx + 1, p.episodes.len()).into(),
+                    };
+                    line(row, &label, false, Some(v), None, false, true, false);
+                }
+                PanelAct::Lock => line(row, &label, false, None, Some(LineIcon::Lock), false, false, false),
+                PanelAct::PrevEpisode => line(row, &label, false, None, Some(LineIcon::SkipPrev), false, false, false),
+                PanelAct::NextEpisode => line(row, &label, false, None, Some(LineIcon::SkipNext), false, false, false),
+                _ => line(row, &label, on, None, None, true, false, false),
+            }
+        }
+        return;
+    }
+    // Quality: a server's name is the label, its videos are the rows.
+    for (i, (si, vi)) in p.drawer_rows().into_iter().enumerate() {
+        let row = st.player_drawer_row_rect(i);
+        if !st.player_drawer_row_shown(row) {
+            continue;
+        }
+        let server = &p.servers[si];
+        match vi {
+            None => {
+                let name = if server.name.is_empty() { "Videos" } else { server.name.as_str() };
+                if server.lazy {
+                    line(row, &format!("{name}   (tap to load)"), false, None, None, false, false, true);
+                } else {
+                    line(row, name, false, None, None, false, false, true);
+                }
+            }
+            Some(v) => {
+                let on = p.current == Some((si, v));
+                line(row, &server.videos[v].title, on, None, None, true, false, false);
+            }
+        }
+    }
 }

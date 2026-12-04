@@ -55,26 +55,36 @@ impl AppState {
         let d = self.density;
         let w = if self.player_narrow_bar() { 84.0 } else { 140.0 } * d;
         if self.modern() {
-            let bar = self.player_top_bar();
-            let lock = if self.player_shows_lock() { MEDIA_BTN_DP * d } else { 0.0 };
-            let w = if self.player_narrow_bar() { 84.0 } else { 128.0 } * d;
-            return self.player_top_box(bar.x + bar.w - MEDIA_PAD_DP * d - lock - w, w);
+            return Rect::new(0.0, 0.0, 0.0, 0.0); // Modern: quality lives in the settings list
         }
         Rect::new(self.width - 70.0 * d - w, self.top_ins + 12.0 * d, w, 40.0 * d)
     }
 
-    /// The CC button left of the quality button; only when the video has subtitle tracks.
+    /// Modern: the settings button, last in the top bar. It opens the list that holds quality,
+    /// speed, the episode list, the episode steps and the lock. Classic has no such button.
+    pub fn player_settings_rect(&self) -> Rect {
+        if !self.modern() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        let (d, bar) = (self.density, self.player_top_bar());
+        self.player_top_box(bar.x + bar.w - MEDIA_PAD_DP * d - MEDIA_BTN_DP * d, MEDIA_BTN_DP * d)
+    }
+
+    /// The CC button left of the quality button (Modern: left of the settings button); in
+    /// Classic only when the video has subtitle tracks.
     pub fn player_subs_rect(&self) -> Rect {
         let d = self.density;
-        let q = self.player_quality_rect();
         if self.modern() {
-            return Rect::new(q.x - MEDIA_BTN_DP * d, q.y, MEDIA_BTN_DP * d, q.h);
+            let s = self.player_settings_rect();
+            return Rect::new(s.x - MEDIA_BTN_DP * d, s.y, MEDIA_BTN_DP * d, s.h);
         }
+        let q = self.player_quality_rect();
         Rect::new(q.x - 56.0 * d, q.y, 48.0 * d, 40.0 * d)
     }
 
     pub fn player_shows_subs_button(&self) -> bool {
-        self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty())
+        // Modern keeps the icon on the bar, as the board does; its list says "Off" alone.
+        self.modern() || self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty())
     }
 
     /// Kotlin's answer to `FetchSubtitle`. Answers for a track no longer chosen are dropped.
@@ -160,29 +170,27 @@ impl AppState {
         Rect::new(24.0 * d, self.height - self.bot_ins - 64.0 * d, self.width - 48.0 * d, 40.0 * d)
     }
 
-    /// Episode buttons sit above the seek bar's time labels.
+    /// Episode buttons sit above the seek bar's time labels (Classic; Modern has them in the
+    /// settings list).
     pub fn player_next_rect(&self) -> Rect {
         let d = self.density;
-        if self.modern() {
-            let bar = self.player_bottom_bar();
-            let w = 148.0 * d;
-            return Rect::new(bar.x + bar.w - w, bar.y - 12.0 * d - MEDIA_BTN_DP * d, w, MEDIA_BTN_DP * d);
-        }
         Rect::new(self.width - 24.0 * d - 128.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
     }
 
     pub fn player_prev_rect(&self) -> Rect {
         let d = self.density;
-        if self.modern() {
-            let bar = self.player_bottom_bar();
-            return Rect::new(bar.x, bar.y - 12.0 * d - MEDIA_BTN_DP * d, 112.0 * d, MEDIA_BTN_DP * d);
-        }
         Rect::new(24.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
     }
 
     pub fn player_drawer_rect(&self) -> Rect {
         let d = self.density;
         let w = (360.0 * d).min(self.width * 0.85);
+        if self.modern() {
+            // A glass panel 16 in from the edges, like the bars.
+            let (right, top) = (16.0 * d, self.top_ins + 16.0 * d);
+            let w = (360.0 * d).min(self.width - 2.0 * right);
+            return Rect::new(self.width - right - w, top, w, (self.height - self.bot_ins - 16.0 * d - top).max(1.0));
+        }
         Rect::new(self.width - w, 0.0, w, self.height)
     }
 
@@ -190,7 +198,26 @@ impl AppState {
         let d = self.density;
         let dr = self.player_drawer_rect();
         let scroll = self.player.as_ref().map(|p| p.drawer_scroll).unwrap_or(0.0);
+        if self.modern() {
+            let h = self.player_drawer_row_h();
+            return Rect::new(dr.x, dr.y + 8.0 * d + i as f32 * h - scroll, dr.w, h);
+        }
         Rect::new(dr.x, self.top_ins + 16.0 * d + i as f32 * 52.0 * d - scroll, dr.w, 52.0 * d)
+    }
+
+    /// A row of the side panel: 52 dp in Classic, 44 in Modern so the whole settings list
+    /// fits a landscape phone.
+    pub fn player_drawer_row_h(&self) -> f32 {
+        self.density * if self.modern() { 44.0 } else { 52.0 }
+    }
+
+    /// Modern: a row that has scrolled out of the glass panel is neither drawn nor tapped.
+    pub fn player_drawer_row_shown(&self, row: Rect) -> bool {
+        if !self.modern() {
+            return true;
+        }
+        let dr = self.player_drawer_rect();
+        row.y >= dr.y && row.y + row.h <= dr.y + dr.h
     }
 
     /// Kotlin's starting screen brightness and media volume, so drags begin from them.
@@ -419,6 +446,7 @@ impl AppState {
         let intro = self.player_skip_intro_rect();
         let drawer = self.player_drawer_rect();
         let error_card = self.player_error_rect();
+        let (modern, settings) = (self.modern(), self.player_settings_rect());
         if self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open) && error_card.contains(x, y) {
             if let Some(p) = self.player.as_mut() {
                 p.error = None;
@@ -439,7 +467,7 @@ impl AppState {
         let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
         let rows: Vec<Rect> = {
             let n = self.player.as_ref().map(|p| p.drawer_rows().len()).unwrap_or(0);
-            (0..n).map(|i| self.player_drawer_row_rect(i)).collect()
+            (0..n).map(|i| self.player_drawer_row_rect(i)).map(|r| if self.player_drawer_row_shown(r) { r } else { Rect::new(0.0, 0.0, 0.0, 0.0) }).collect()
         };
         let (desktop, show_lock) = (self.desktop, self.player_shows_lock());
         let Some(p) = self.player.as_mut() else { return };
@@ -506,7 +534,7 @@ impl AppState {
                 self.close_player(db);
                 return;
             }
-            if show_lock && lock.contains(x, y) {
+            if show_lock && !modern && lock.contains(x, y) {
                 p.locked = true;
                 p.osd_visible = false;
                 p.lock_hint_until = now + 2_000;
@@ -514,6 +542,8 @@ impl AppState {
             }
             let panel = if subs_shown && subs.contains(x, y) {
                 Some(PlayerPanel::Subtitles)
+            } else if modern && settings.contains(x, y) {
+                Some(PlayerPanel::Menu)
             } else if quality.contains(x, y) {
                 Some(PlayerPanel::Quality)
             } else if speed_b.contains(x, y) {
@@ -524,11 +554,12 @@ impl AppState {
                 None
             };
             if let Some(panel) = panel {
+                let row_h = if modern { 44.0 } else { 52.0 } * self.density;
                 p.drawer_open = true;
                 p.panel = panel;
                 // The episode list opens with the playing episode in view.
                 p.drawer_scroll = if panel == PlayerPanel::Episodes {
-                    ((p.episode_idx as f32 + 1.0) * 52.0 * self.density - self.height * 0.5).max(0.0)
+                    ((p.episode_idx as f32 + 1.0) * row_h - self.height * 0.5).max(0.0)
                 } else {
                     0.0
                 };
@@ -558,11 +589,11 @@ impl AppState {
                     return;
                 }
             }
-            if p.has_next_episode() && next.contains(x, y) {
+            if !modern && p.has_next_episode() && next.contains(x, y) {
                 self.player_next_episode(db);
                 return;
             }
-            if p.has_prev_episode() && prev.contains(x, y) {
+            if !modern && p.has_prev_episode() && prev.contains(x, y) {
                 self.player_prev_episode(db);
                 return;
             }

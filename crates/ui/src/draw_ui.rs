@@ -5972,7 +5972,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if osd && modern {
         let shown = drag_target.unwrap_or(pos);
         st.refresh_player_clock(shown);
-        crate::media_draw::draw_player_controls(gl, r, batch, st, &title, &ep, &quality, busy, error.is_some(), playing, shown);
+        crate::media_draw::draw_player_controls(gl, r, batch, st, &title, &ep, busy, error.is_some(), playing, shown);
     } else if osd {
         let top = st.top_ins;
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
@@ -6099,7 +6099,8 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if let Some(err) = error {
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
-        batch.rect(c, Rgba::hex(0x181818).with_alpha(0.92), if modern { 24.0 * d } else { 0.0 });
+        let card = if modern { Rgba::hex(crate::palette::READER.glass).with_alpha(0.92) } else { Rgba::hex(0x181818).with_alpha(0.92) };
+        batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
         r.text(gl, batch, &says(st, "Tap to try again"), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
@@ -6114,6 +6115,14 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
 fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let d = st.density;
     let Some(p) = st.player.as_ref() else { return };
+    if st.settings.look == Look::Modern {
+        let mut q = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
+        if st.player_narrow_bar() {
+            q = q.split_whitespace().next().unwrap_or("Server").to_string();
+        }
+        crate::media_draw::draw_player_drawer(gl, r, batch, st, &q);
+        return;
+    }
     let dr = st.player_drawer_rect();
     batch.rect(dr, Rgba::hex(0x141414).with_alpha(0.97), 0.0);
     batch.rect(Rect::new(dr.x, 0.0, 2.0 * d, dr.h), Rgba::hex(0x33B5E5), 0.0);

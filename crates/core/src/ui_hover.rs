@@ -93,11 +93,17 @@ impl AppState {
         if self.screen == Screen::Player {
             if let Some(p) = self.player.as_ref().filter(|p| p.osd_visible && !p.drawer_open) {
                 out.push(HoverSpot { rect: self.player_back_rect(), tip: "Back (Esc)" });
-                out.push(HoverSpot { rect: self.player_quality_rect(), tip: "" });
+                if self.modern() {
+                    out.push(HoverSpot { rect: self.player_settings_rect(), tip: "Settings" });
+                } else {
+                    out.push(HoverSpot { rect: self.player_quality_rect(), tip: "" });
+                }
                 if self.player_shows_subs_button() {
                     out.push(HoverSpot { rect: self.player_subs_rect(), tip: "Subtitles" });
                 }
-                out.push(HoverSpot { rect: self.player_speed_rect(), tip: "Speed" });
+                if !self.modern() {
+                    out.push(HoverSpot { rect: self.player_speed_rect(), tip: "Speed" });
+                }
                 if self.player_shows_episodes_button() {
                     out.push(HoverSpot { rect: self.player_episodes_rect(), tip: "Episodes" });
                 }
@@ -107,10 +113,10 @@ impl AppState {
                 if let Some(r) = self.player_skip_intro_rect() {
                     out.push(HoverSpot { rect: r, tip: "" });
                 }
-                if p.has_next_episode() {
+                if !self.modern() && p.has_next_episode() {
                     out.push(HoverSpot { rect: self.player_next_rect(), tip: "" });
                 }
-                if p.has_prev_episode() {
+                if !self.modern() && p.has_prev_episode() {
                     out.push(HoverSpot { rect: self.player_prev_rect(), tip: "" });
                 }
             }

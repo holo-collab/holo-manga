@@ -423,8 +423,6 @@ pub(crate) enum LineIcon {
     Play,
     /// A captions box.
     List,
-    /// Three rows with a dot each (the episode list).
-    Rows,
 }
 
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
@@ -669,12 +667,6 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(6.0, 12.0), (11.0, 12.0)]);
             line(batch, &[(13.0, 12.0), (18.0, 12.0)]);
             line(batch, &[(6.0, 15.5), (18.0, 15.5)]);
-        }
-        LineIcon::Rows => {
-            for y in [6.0, 12.0, 18.0] {
-                line(batch, &[(9.0, y), (20.0, y)]);
-                batch.circle(ox + 4.8 * k, oy + y * k, 1.1 * k, col);
-            }
         }
         LineIcon::Compass => {
             batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);

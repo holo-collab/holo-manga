@@ -80,6 +80,8 @@ pub enum PlayerPanel {
     Subtitles,
     Speed,
     Episodes,
+    /// Modern: the settings button's list, which leads to the others.
+    Menu,
 }
 
 #[derive(Clone, Debug)]
