@@ -433,7 +433,7 @@ impl AppState {
             return self.title_static.1.clone();
         }
         let site = self.source_name_or(m.source_id);
-        let v = Arc::new(TitleStatic { cover_key: m.cover_key(), status: format!("{} · {site}", m.status_label()), name: Arc::from(m.title.as_str()) });
+        let v = Arc::new(TitleStatic { cover_key: m.cover_key(), status: m.status_line(&site, " · "), name: Arc::from(m.title.as_str()) });
         self.title_static = (key, v.clone());
         v
     }

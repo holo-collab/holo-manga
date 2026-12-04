@@ -62,6 +62,13 @@ pub fn shown_scanlator(s: &str) -> &str {
     if looks_like_code || t.eq_ignore_ascii_case("unknown") { "" } else { t }
 }
 
+/// An author worth showing under a title. A site that has no author says "Unknown": nothing
+/// worth showing (the line is left out, as for a group name).
+pub fn shown_author(s: &str) -> &str {
+    let t = s.trim();
+    if t.eq_ignore_ascii_case("unknown") { "" } else { t }
+}
+
 impl AppState {
     /// The top of the title's info block on screen (it scrolls with the list on a phone).
     fn title_info_top(&self) -> f32 {

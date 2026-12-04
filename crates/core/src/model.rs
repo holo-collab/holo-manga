@@ -155,6 +155,12 @@ impl MangaItem {
         }
     }
 
+    /// The status and the site as one line ("Ongoing · MangaDex"). A status the site never gave
+    /// says nothing, so the line is just the site.
+    pub fn status_line(&self, site: &str, sep: &str) -> String {
+        if self.status_label() == "Unknown" { site.to_string() } else { format!("{}{sep}{site}", self.status_label()) }
+    }
+
     pub fn cover_key(&self) -> String {
         format!("cov:{}:{}", self.source_id, self.url)
     }

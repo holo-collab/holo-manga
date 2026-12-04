@@ -551,6 +551,26 @@ fn downloads_scroll_stops_above_the_bar_with_room() {
 // ---- carried in from the title page ----
 
 #[test]
+fn an_author_called_unknown_is_not_shown() {
+    use crate::ui::shown_author;
+    assert_eq!(shown_author("Unknown"), "");
+    assert_eq!(shown_author("unknown"), "");
+    assert_eq!(shown_author("  UNKNOWN "), "");
+    assert_eq!(shown_author(""), "");
+    assert_eq!(shown_author(" Kanehito Yamada "), "Kanehito Yamada");
+    assert_eq!(shown_author("Unknown Artist"), "Unknown Artist");
+}
+
+#[test]
+fn a_status_the_site_never_gave_leaves_just_the_site() {
+    let m = MangaItem { status: 0, ..Default::default() };
+    assert_eq!(m.status_line("AniZone", " · "), "AniZone");
+    let m = MangaItem { status: 1, ..Default::default() };
+    assert_eq!(m.status_line("AniZone", " · "), "Ongoing · AniZone");
+    assert_eq!(m.status_line("AniZone", "  ·  "), "Ongoing  ·  AniZone");
+}
+
+#[test]
 fn a_scanlator_called_unknown_is_not_shown() {
     assert_eq!(shown_scanlator("Unknown"), "");
     assert_eq!(shown_scanlator("unknown"), "");

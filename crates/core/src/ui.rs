@@ -2649,11 +2649,12 @@ impl AppState {
         let Some(m) = self.detail_manga.as_ref() else { return };
         let mut body = String::new();
         body.push_str(&m.title);
-        if !m.author.trim().is_empty() {
+        let author = shown_author(&m.author);
+        if !author.is_empty() {
             body.push_str("\n\nAuthor: ");
-            body.push_str(m.author.trim());
+            body.push_str(author);
         }
-        if !m.artist.trim().is_empty() && m.artist.trim() != m.author.trim() {
+        if !m.artist.trim().is_empty() && m.artist.trim() != author {
             body.push_str("\nArtist: ");
             body.push_str(m.artist.trim());
         }
@@ -6764,8 +6765,8 @@ impl AppState {
                         if let Some(m) = self.detail_manga.clone() {
                             if info_y < 86.0 * d {
                                 self.copy_text("title", &m.title);
-                            } else if info_y < 120.0 * d && !m.author.is_empty() {
-                                self.copy_text("author", &m.author);
+                            } else if info_y < 120.0 * d && !shown_author(&m.author).is_empty() {
+                                self.copy_text("author", &shown_author(&m.author).to_string());
                             } else {
                                 self.copy_text("title", &m.title);
                             }
@@ -8110,7 +8111,7 @@ pub use ui_media_bars::*;
 mod media_bars_tests;
 #[path = "ui_title_menu.rs"]
 mod ui_title_menu;
-pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
+pub use ui_title_menu::{shown_author, shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
 #[path = "ui_title.rs"]
 mod ui_title;
 pub(crate) use ui_title::title_pct;

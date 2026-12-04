@@ -119,8 +119,8 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     }
     let (author, status) = AppState::title_meta_in(&f, lines.len(), d);
     let mem = pal.px(Role::RowDesc, d);
-    if let Some(m) = st.detail_manga.as_ref().filter(|m| !m.author.is_empty()) {
-        r.text(gl, batch, &m.author, author.x, label_baseline(author.y, author.h, mem), mem, author.w, sub, pal.weight(Role::RowDesc));
+    if let Some(m) = st.detail_manga.as_ref().filter(|m| !manga_core::ui::shown_author(&m.author).is_empty()) {
+        r.text(gl, batch, manga_core::ui::shown_author(&m.author), author.x, label_baseline(author.y, author.h, mem), mem, author.w, sub, pal.weight(Role::RowDesc));
     }
     r.text(gl, batch, &ts.status, status.x, label_baseline(status.y, status.h, mem), mem, status.w, sub, pal.weight(Role::RowDesc));
 

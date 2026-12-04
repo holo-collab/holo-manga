@@ -3807,13 +3807,14 @@ fn draw_manga_detail(
     let tw = (left_w - tx - 16.0 * d).max(60.0);
     let title_lines = draw_wrapped_text(gl, r, batch, &m.title, tx, info_y0 + 34.0 * d, pal.px(Role::Heading, d), 21.0 * d, tw, 3, Rgba::hex(pal.text), pal.weight(Role::Heading));
     let mut meta_y = info_y0 + 38.0 * d + title_lines as f32 * 21.0 * d;
-    if !m.author.is_empty() {
+    let author = manga_core::ui::shown_author(&m.author);
+    if !author.is_empty() {
         draw_person_icon(batch, tx + 5.0 * d, meta_y - 4.0 * d, d, Rgba::hex(pal.sub));
-        r.text(gl, batch, &m.author, tx + 15.0 * d, meta_y, pal.px(Role::RowDesc, d), (tw - 15.0 * d).max(30.0), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        r.text(gl, batch, author, tx + 15.0 * d, meta_y, pal.px(Role::RowDesc, d), (tw - 15.0 * d).max(30.0), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         meta_y += 20.0 * d;
     }
     let src_name = st.source_display_name(m.source_id);
-    let status = format!("{}  ·  {}", m.status_label(), src_name);
+    let status = m.status_line(&src_name, "  ·  ");
     r.text(gl, batch, &status, tx, meta_y, pal.px(Role::Chip, d), tw, Rgba::hex(pal.accent), pal.weight(Role::Chip));
     let _ = meta_y;
 
