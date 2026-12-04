@@ -426,11 +426,21 @@ impl AppState {
                     self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
                 }
             }
-            let missing = r.needed.len().saturating_sub(covered.len());
+            // A needed site whose extension is installed already is not "missing from the lists":
+            // only a site that no added list provides is.
+            let provided = |id: &i64| self.repo_extensions.iter().any(|e| e.source_ids.contains(id));
+            let already = r.needed.iter().filter(|id| !covered.contains(id) && self.repo_extensions.iter().any(|e| e.installed_code != 0 && e.source_ids.contains(id))).count();
+            let missing = r.needed.iter().filter(|id| !provided(id)).count();
             let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {many}") };
             let mut line = String::new();
             if started > 0 {
                 line = format!("Installing {} for {}.", plural(started, "extension", "extensions"), plural(covered.len(), "site", "sites"));
+            }
+            if already > 0 {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(&if already == 1 { "1 site already has its extension installed.".to_string() } else { format!("{already} sites already have their extension installed.") });
             }
             if missing > 0 {
                 if !line.is_empty() {

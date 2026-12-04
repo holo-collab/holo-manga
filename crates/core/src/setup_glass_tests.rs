@@ -508,6 +508,27 @@ fn a_site_in_no_added_list_is_said_plainly() {
 }
 
 #[test]
+fn a_site_whose_extension_is_installed_is_not_said_to_be_missing_from_the_lists() {
+    let (mut st, db) = restored_page(&[5, 7]);
+    let mut a = ext("a", 0, &[5]);
+    a.installed_code = 3;
+    st.repo_extensions = vec![a, ext("b", 0, &[7])];
+    tap_hit(&mut st, &db, SetupHit::InstallRestored);
+    assert_eq!(installs(&st), ["p.b"], "only the one that is not installed");
+    assert_eq!(st.setup_restored_status().as_deref(), Some("Installing 1 extension for 1 site. 1 site already has its extension installed."));
+
+    // Nothing to install and nothing missing: said as it is.
+    let (mut st, db) = restored_page(&[5]);
+    let mut a = ext("a", 0, &[5]);
+    a.installed_code = 3;
+    st.repo_extensions = vec![a];
+    tap_hit(&mut st, &db, SetupHit::InstallRestored);
+    assert!(installs(&st).is_empty());
+    let line = st.setup_restored_status().unwrap();
+    assert!(!line.contains("isn't in your lists") && !line.contains("aren't in your lists"), "{line}");
+}
+
+#[test]
 fn done_without_a_list_also_offers_read_my_own_files() {
     let (mut st, db) = guide(Look::Modern);
     at(&mut st, &db, SetupPage::Done);
