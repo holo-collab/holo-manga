@@ -81,6 +81,9 @@ pub struct Palette {
     /// What dims the page behind a sheet or a dialog (colour, strength).
     pub scrim: u32,
     pub scrim_alpha: f32,
+    /// How strongly a plate in the scrim's colour sits behind the lifted cover's name in the cover
+    /// menu (0 where the dimmed page is dark enough for white words already).
+    pub name_plate: f32,
     /// The page colour's strength in the fade behind the bars and in the frosted edge under a
     /// scrolled header (the mockup's `--fade`: 60% dark, 65% light). Classic has none.
     pub fade_alpha: f32,
@@ -287,6 +290,7 @@ pub const CLASSIC: Palette = Palette {
     shadow_big: 0.0,
     scrim: 0x000000,
     scrim_alpha: 0.5,
+    name_plate: 0.0,
     fade_alpha: 0.0,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
@@ -350,6 +354,7 @@ pub const MODERN_DARK: Palette = Palette {
     shadow_big: 0.42,
     scrim: 0x000000,
     scrim_alpha: 0.5,
+    name_plate: 0.0,
     fade_alpha: 0.60,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
@@ -413,6 +418,7 @@ pub const MODERN_LIGHT: Palette = Palette {
     shadow_big: 0.14,
     scrim: 0x11151C,
     scrim_alpha: 0.35,
+    name_plate: 0.75,
     fade_alpha: 0.65,
     error_text: 0xC62828,
     warn_text: 0x8F4E00,
@@ -466,6 +472,12 @@ pub fn palette(st: &AppState) -> &'static Palette {
 }
 
 impl Palette {
+    /// The ink of the lifted cover's name in the cover menu: white, on a plate in the scrim's colour
+    /// where the dimmed page is light (see `name_plate`).
+    pub fn cover_menu_name(&self) -> u32 {
+        0xFFFFFF
+    }
+
     /// A role's size in pixels at this density.
     pub fn px(&self, role: Role, d: f32) -> f32 {
         self.ty.size(role) * d
@@ -708,6 +720,16 @@ mod tests {
         assert_eq!(shadow_parts(&MODERN_DARK, false), (4.0, 12.0, 0.32), "dark: 0 4px 12px .32");
         assert_eq!(shadow_parts(&MODERN_LIGHT, false), (3.0, 10.0, 0.12 * 0.55), "light: 3 down, 10 soft, lighter");
         assert_eq!(shadow_parts(&MODERN_LIGHT, true), (10.0, 28.0, 0.14), "bars keep --lift");
+    }
+
+    #[test]
+    fn the_cover_menus_name_reads_on_the_scrim_in_every_theme() {
+        for (name, p) in [("classic", CLASSIC), ("dark", MODERN_DARK), ("light", MODERN_LIGHT)] {
+            let page = over(p.scrim, p.scrim_alpha, p.bg);
+            let page = over(p.scrim, p.name_plate, page);
+            let c = contrast(p.cover_menu_name(), page);
+            assert!(c >= 4.5, "{name}: the cover menu's name is {c:.2}:1 on the dimmed page");
+        }
     }
 
     #[test]

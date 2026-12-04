@@ -457,7 +457,14 @@ pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
             draw_cover_badge(gl, r, batch, st, pal, c, m.unread_count);
         }
         let em = pal.px(Role::RowTitle, d);
-        r.text(gl, batch, &m.title, l.name.x, label_baseline(l.name.y, l.name.h, em), em, l.name.w, Rgba::hex(0xFFFFFF), pal.weight(Role::RowTitle));
+        if pal.name_plate > 0.0 {
+            // On a light page the dimmed page and the cover's shadow are too pale for white words:
+            // a plate in the scrim's colour sits behind them.
+            let tw = r.measure(&m.title, em, l.name.w, pal.weight(Role::RowTitle));
+            let pad = 8.0 * d;
+            batch.rect(Rect::new(l.name.x - pad, l.name.y, tw + 2.0 * pad, l.name.h), Rgba::hex(pal.scrim).with_alpha(pal.name_plate), l.name.h * 0.5);
+        }
+        r.text(gl, batch, &m.title, l.name.x, label_baseline(l.name.y, l.name.h, em), em, l.name.w, Rgba::hex(pal.cover_menu_name()), pal.weight(Role::RowTitle));
     }
     let fill = control_glass(st);
     glass::draw_menu_frame(batch, pal, d, l.menu, fill, bg(st));
