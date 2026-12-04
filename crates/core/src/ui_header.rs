@@ -1,0 +1,111 @@
+//! Modern's header: which controls the current page has, and where they are. The drawing
+//! side builds the same rectangles from the same function, so a tap lands where a button is
+//! drawn. Classic keeps its old header and its own tap areas (see `handle_tap`).
+
+use super::glass_parts::{self as gp, HeaderKind, HeaderRects, Trailing};
+use super::*;
+
+impl AppState {
+    /// The kind of header and its right-hand controls for the screen, in Modern. `None` for
+    /// screens that have no header of this kind (the reader, the player, the setup pages).
+    /// The controls' order is the order of the boxes in [AppState::header_rects]:
+    /// Library: search, filter, refresh · Updates: refresh · History: Clear · Browse: search,
+    /// Languages · Private library: search, filter, Lock · a source: Website, search ·
+    /// Languages and Model: search · a search page: language, search · a title: refresh
+    /// (or, while picking, Select all) · repositories: Add repo · categories: Add.
+    pub fn header_spec(&self) -> Option<(HeaderKind, Trailing)> {
+        let text = || self.header_words_w();
+        Some(match &self.screen {
+            Screen::Main(MainTab::Library) => (HeaderKind::Tab, Trailing::Icons(3)),
+            Screen::Main(MainTab::Updates) => (HeaderKind::Tab, Trailing::Icons(1)),
+            Screen::Main(MainTab::History) => (HeaderKind::Tab, Trailing::Text(text())),
+            Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::IconText(text())),
+            Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
+            Screen::PrivateLibrary => (HeaderKind::Opened, Trailing::Icons(3)),
+            Screen::SourceBrowse | Screen::GlobalSearch | Screen::MigrateSearch => (HeaderKind::Opened, Trailing::TextIcon(text())),
+            Screen::Languages | Screen::TranslateModels => (HeaderKind::Opened, Trailing::Icons(1)),
+            Screen::MangaDetail if self.selecting_chapters() => (HeaderKind::Opened, Trailing::Text(text())),
+            Screen::MangaDetail => (HeaderKind::Opened, Trailing::Icons(1)),
+            Screen::Extensions | Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
+            Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
+            _ => (HeaderKind::Opened, Trailing::None),
+        })
+    }
+
+    /// The words of the header's text capsule, if it has one.
+    pub fn header_words(&self) -> &'static str {
+        match &self.screen {
+            Screen::Main(MainTab::History) => "Clear",
+            Screen::Main(MainTab::Browse) => "Languages",
+            Screen::SourceBrowse => "Website",
+            Screen::MangaDetail => "Select all",
+            Screen::Extensions => "Add repo",
+            Screen::Categories => "Add",
+            _ => "",
+        }
+    }
+
+    /// How wide (pixels) the text capsule's words are: what the drawing side last measured
+    /// for these words, else a guess (it only matters for the first frame).
+    fn header_words_w(&self) -> f32 {
+        let d = self.density;
+        let (key, w) = self.header_text.get();
+        let words = self.header_words();
+        let want = if words.is_empty() { self.lang_chip_key() } else { header_words_key(words, d) };
+        if key == want && w > 0.0 {
+            return w;
+        }
+        let chars = if words.is_empty() { self.lang_chip_text().chars().count() } else { words.chars().count() };
+        chars as f32 * 0.55 * 15.0 * d
+    }
+
+    fn lang_chip_key(&self) -> u64 {
+        header_words_key(&self.lang_chip_text(), self.density)
+    }
+
+    /// The key the drawing side stores the measured width of the capsule's words under.
+    pub fn header_words_key_now(&self) -> u64 {
+        let words = self.header_words();
+        if words.is_empty() { self.lang_chip_key() } else { header_words_key(words, self.density) }
+    }
+
+    /// The drawing side tells how wide the capsule's words really are.
+    pub fn set_header_words_w(&self, w: f32) {
+        self.header_text.set((self.header_words_key_now(), w));
+    }
+
+    /// Modern: where the header's parts are on this screen.
+    pub fn header_rects(&self) -> HeaderRects {
+        let (kind, trailing) = self.header_spec().unwrap_or((HeaderKind::Tab, Trailing::None));
+        let cy = gp::header_cy(self.top_ins, self.density);
+        gp::header(kind, self.content_left(), self.content_width(), cy, self.density, trailing)
+    }
+
+    /// True when a tap at (`x`, `y`) is on the header's control number `i` (Modern), or, in
+    /// Classic, when the old test `classic` holds.
+    pub(crate) fn header_box_hit(&self, i: usize, x: f32, y: f32, classic: bool) -> bool {
+        if !self.modern() {
+            return classic;
+        }
+        let h = self.header_rects();
+        i < h.n_boxes && h.boxes[i].contains(x, y)
+    }
+
+    /// How far right a tap still counts as Back on an opened page: Modern's Back is a 44 dp
+    /// round button; a few dp past it still count. Classic's is the old 54 dp zone.
+    pub(crate) fn back_zone_right(&self) -> f32 {
+        let d = self.density;
+        if !self.modern() {
+            return 54.0 * d;
+        }
+        self.header_rects().lead.map_or(54.0 * d, |l| l.x + l.w + 6.0 * d)
+    }
+}
+
+/// The key a measured width of header words is stored under.
+pub fn header_words_key(words: &str, d: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (words, d.to_bits()).hash(&mut h);
+    h.finish()
+}

@@ -1,0 +1,863 @@
+//! The geometry of Modern's glass parts: header, capsule, round button, text capsule,
+//! segmented control, chip row, row grid, switch and tick, tab bar and tray, message pill,
+//! sheet, dialog and menu. Every number is from the approved mockup (`gen2.py`), in dp
+//! (multiply by the density). Drawing and taps both read these rectangles, so what is drawn
+//! is what can be tapped. Classic does not use this module.
+
+use manga_draw::Rect;
+
+/// A header control: the round button, the capsule and a text capsule are all this high.
+pub const CONTROL_DP: f32 = 44.0;
+/// Between the back button, the title and the controls of a header.
+pub const HEADER_GAP_DP: f32 = 12.0;
+/// The side margin of everything on a page.
+pub const SIDE_DP: f32 = 16.0;
+/// A capsule's padding at each end; each of its buttons is a [CONTROL_DP] box.
+pub const CAPSULE_PAD_DP: f32 = 2.0;
+/// A text capsule's padding at each end of its words.
+pub const TEXT_CAPSULE_PAD_DP: f32 = 16.0;
+/// The headers' row is this high: the controls are centred in it (5 dp above and below).
+pub const HEADER_ROW_DP: f32 = 54.0;
+/// The row the Manga | Anime switch has under a tab header on a phone: 12 under the controls
+/// (their row has 5 spare below), the 36 track, and 6 so the chips under it sit 12 away
+/// (the chip strip has 6 of its own).
+pub const MEDIA_ROW_DP: f32 = 49.0;
+/// The most buttons one capsule holds.
+pub const CAPSULE_MAX: usize = 3;
+
+/// One glass capsule with `n` buttons, or (for one) a round button. `boxes` are the tap
+/// boxes, left to right; only the first `n` are real.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Capsule {
+    pub rect: Rect,
+    pub boxes: [Rect; CAPSULE_MAX],
+    pub n: usize,
+}
+
+impl Capsule {
+    /// The button a point is on, if any.
+    pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        self.boxes[..self.n].iter().position(|b| b.contains(x, y))
+    }
+}
+
+/// A capsule whose right edge is `right`, centred on `cy`. One button is a plain round
+/// 44 button (no padding); two or three share one capsule with 2 dp at each end.
+pub fn capsule(right: f32, cy: f32, n: usize, d: f32) -> Capsule {
+    let n = n.clamp(1, CAPSULE_MAX);
+    let (c, pad) = (CONTROL_DP * d, CAPSULE_PAD_DP * d);
+    if n == 1 {
+        let r = Rect::new(right - c, cy - c * 0.5, c, c);
+        return Capsule { rect: r, boxes: [r, Rect::default(), Rect::default()], n };
+    }
+    let w = n as f32 * c + 2.0 * pad;
+    let rect = Rect::new(right - w, cy - c * 0.5, w, c);
+    let mut boxes = [Rect::default(); CAPSULE_MAX];
+    for (i, b) in boxes.iter_mut().enumerate().take(n) {
+        *b = Rect::new(rect.x + pad + i as f32 * c, rect.y, c, c);
+    }
+    Capsule { rect, boxes, n }
+}
+
+/// A capsule with words in it: 44 high, 16 dp each side of the words.
+pub fn text_capsule(right: f32, cy: f32, text_w: f32, d: f32) -> Rect {
+    let w = text_w + 2.0 * TEXT_CAPSULE_PAD_DP * d;
+    Rect::new(right - w, cy - CONTROL_DP * d * 0.5, w, CONTROL_DP * d)
+}
+
+/// A round button (Back, Close, a single action) with its left edge at `left`.
+pub fn round_button(left: f32, cy: f32, d: f32) -> Rect {
+    let c = CONTROL_DP * d;
+    Rect::new(left, cy - c * 0.5, c, c)
+}
+
+/// Where a header's controls are centred: the middle of its 54 dp row.
+pub fn header_cy(top_ins: f32, d: f32) -> f32 {
+    top_ins + HEADER_ROW_DP * d * 0.5
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderKind {
+    /// A tab page: a 26 dp title at the left, then the controls.
+    Tab,
+    /// An opened page: a round Back (or Close) button, a 17 dp title, then the controls.
+    Opened,
+}
+
+/// What sits at the right end of a header.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trailing {
+    None,
+    /// `n` icon buttons: one is a round button, two or three a capsule.
+    Icons(usize),
+    /// One text capsule with words this wide (pixels).
+    Text(f32),
+    /// A round icon button, then a text capsule (words this wide).
+    IconText(f32),
+    /// A text capsule, then a round icon button at the right end.
+    TextIcon(f32),
+}
+
+/// The parts of one header. `lead` is the Back (or Close) button of an opened page;
+/// `trailing` is the rectangle of the capsule, round button or text capsule; `boxes` are the
+/// buttons inside (for a text capsule, the capsule itself).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct HeaderRects {
+    pub lead: Option<Rect>,
+    pub title_x: f32,
+    pub title_room: f32,
+    pub trailing: Option<Rect>,
+    pub boxes: [Rect; CAPSULE_MAX],
+    pub n_boxes: usize,
+    pub cy: f32,
+}
+
+impl HeaderRects {
+    /// The trailing button a point is on, if any.
+    pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        self.boxes[..self.n_boxes].iter().position(|b| b.contains(x, y))
+    }
+}
+
+/// A header over `left..left + width`, its controls centred on `cy`. The page margin is 16
+/// dp each side and the gap between neighbours 12; the title takes all the room left.
+pub fn header(kind: HeaderKind, left: f32, width: f32, cy: f32, d: f32, trailing: Trailing) -> HeaderRects {
+    let (side, gap) = (SIDE_DP * d, HEADER_GAP_DP * d);
+    let right = left + width - side;
+    let mut out = HeaderRects { cy, ..Default::default() };
+    match trailing {
+        Trailing::None => {}
+        Trailing::Icons(n) => {
+            let c = capsule(right, cy, n, d);
+            out.trailing = Some(c.rect);
+            out.boxes = c.boxes;
+            out.n_boxes = c.n;
+        }
+        Trailing::Text(w) => {
+            let r = text_capsule(right, cy, w, d);
+            out.trailing = Some(r);
+            out.boxes[0] = r;
+            out.n_boxes = 1;
+        }
+        Trailing::IconText(w) => {
+            let t = text_capsule(right, cy, w, d);
+            let c = capsule(t.x - gap, cy, 1, d).rect;
+            out.trailing = Some(Rect::new(c.x, c.y, t.x + t.w - c.x, c.h));
+            out.boxes[..2].copy_from_slice(&[c, t]);
+            out.n_boxes = 2;
+        }
+        Trailing::TextIcon(w) => {
+            let c = capsule(right, cy, 1, d).rect;
+            let t = text_capsule(c.x - gap, cy, w, d);
+            out.trailing = Some(Rect::new(t.x, t.y, c.x + c.w - t.x, t.h));
+            out.boxes[..2].copy_from_slice(&[t, c]);
+            out.n_boxes = 2;
+        }
+    }
+    out.title_x = left + side;
+    if kind == HeaderKind::Opened {
+        let lead = round_button(left + side, cy, d);
+        out.title_x = lead.x + lead.w + gap;
+        out.lead = Some(lead);
+    }
+    let stop = out.trailing.map_or(right, |t| t.x - gap);
+    out.title_room = (stop - out.title_x).max(0.0);
+    out
+}
+
+// ---- Segmented control ----
+
+/// The height of a segmented control's track, and of a chip.
+pub const SEG_H_DP: f32 = 36.0;
+/// The track's padding round the thumb.
+pub const SEG_PAD_DP: f32 = 3.0;
+/// Most parts a segmented control has.
+pub const SEG_MAX: usize = 3;
+
+/// A segmented control on a plain track. `thumbs` are where the chosen thumb sits for each
+/// part (30 high, inside the padding); `taps` are the full-height columns taps land in.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Segmented {
+    pub track: Rect,
+    pub thumbs: [Rect; SEG_MAX],
+    pub taps: [Rect; SEG_MAX],
+    pub n: usize,
+}
+
+impl Segmented {
+    /// The part a point is on, if any.
+    pub fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        self.taps[..self.n].iter().position(|t| t.contains(x, y))
+    }
+}
+
+/// A track `w` wide with its top left at (`x`, `y`) and `n` (2 or 3) equal parts.
+pub fn segmented(x: f32, y: f32, w: f32, n: usize, d: f32) -> Segmented {
+    let n = n.clamp(2, SEG_MAX);
+    let (h, pad) = (SEG_H_DP * d, SEG_PAD_DP * d);
+    let track = Rect::new(x, y, w, h);
+    let (pw, tw) = ((w - 2.0 * pad) / n as f32, w / n as f32);
+    let mut s = Segmented { track, n, ..Default::default() };
+    for i in 0..n {
+        s.thumbs[i] = Rect::new(x + pad + i as f32 * pw, y + pad, pw, h - 2.0 * pad);
+        s.taps[i] = Rect::new(x + i as f32 * tw, y, tw, h);
+    }
+    s
+}
+
+// ---- Chips ----
+
+/// A chip is 36 high with 14 dp each side of its words, 8 dp apart.
+pub const CHIP_PAD_DP: f32 = 14.0;
+pub const CHIP_GAP_DP: f32 = 8.0;
+/// The row of chips fades out over its last 40 dp.
+pub const CHIP_FADE_DP: f32 = 40.0;
+/// The fade is drawn in this many slices.
+pub const FADE_STEPS: usize = 8;
+
+/// A chip whose words are `text_w` wide, left edge `x`, top `y`.
+pub fn chip_rect(x: f32, y: f32, text_w: f32, d: f32) -> Rect {
+    Rect::new(x, y, text_w + 2.0 * CHIP_PAD_DP * d, SEG_H_DP * d)
+}
+
+/// The fade over the end of a chip row that ends at `right`: slices `(x, width, strength)`
+/// where strength is how much of the page colour covers the chips there (0 to 1, growing to
+/// the end).
+pub fn chip_fade(right: f32, d: f32) -> [(f32, f32, f32); FADE_STEPS] {
+    let (total, mut out) = (CHIP_FADE_DP * d, [(0.0, 0.0, 0.0); FADE_STEPS]);
+    let sw = total / FADE_STEPS as f32;
+    for (i, s) in out.iter_mut().enumerate() {
+        *s = (right - total + i as f32 * sw, sw, (i as f32 + 0.5) / FADE_STEPS as f32);
+    }
+    out
+}
+
+// ---- Rows ----
+
+pub const ROW_PAD_X_DP: f32 = 16.0;
+pub const ROW_PAD_Y_DP: f32 = 8.0;
+pub const ROW_GAP_DP: f32 = 12.0;
+pub const ROW_MIN_ONE_DP: f32 = 52.0;
+pub const ROW_MIN_TWO_DP: f32 = 60.0;
+/// A second line (13 dp text on an 18 dp line) after the first.
+pub const ROW_DESC_LINE_DP: f32 = 18.0;
+pub const LEAD_ICON_DP: f32 = 24.0;
+pub const SLOT_DP: f32 = 44.0;
+/// A thumbnail in a picture slot (44 wide); a tile is 44 square.
+pub const THUMB_H_DP: f32 = 62.0;
+pub const END_BOX_DP: f32 = 44.0;
+pub const SWITCH_W_DP: f32 = 51.0;
+pub const SWITCH_H_DP: f32 = 31.0;
+pub const SWITCH_KNOB_DP: f32 = 27.0;
+
+/// The name's line box and the gap under it, in a row with grey lines.
+pub const ROW_NAME_LINE_DP: f32 = 18.0;
+
+/// A row's height: `desc_lines` grey lines under the name. A name alone is 52, a name with
+/// one grey line 60 (their content is shorter than that), and more lines make the row as
+/// tall as its content: 8 above, the name (18), 1, the grey lines (18 each), 8 below.
+pub fn row_min_dp(desc_lines: usize) -> f32 {
+    match desc_lines {
+        0 => ROW_MIN_ONE_DP,
+        1 => ROW_MIN_TWO_DP,
+        n => 2.0 * ROW_PAD_Y_DP + ROW_NAME_LINE_DP + 1.0 + n as f32 * ROW_DESC_LINE_DP,
+    }
+}
+
+/// Where the name's and the first grey line's baselines go in a row `h` high with
+/// `desc_lines` grey lines, measured from the row's top (dp): the text block is centred.
+pub fn row_baselines_dp(h: f32, desc_lines: usize) -> (f32, f32) {
+    let block = ROW_NAME_LINE_DP + if desc_lines > 0 { 1.0 + desc_lines as f32 * ROW_DESC_LINE_DP } else { 0.0 };
+    let off = (h - block) * 0.5;
+    (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowLead {
+    None,
+    /// A 22 dp icon in a 24 dp box.
+    Icon,
+    /// A picture in a 44 dp wide slot (thumbnail or tile).
+    Slot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RowEnd {
+    None,
+    /// A glyph (chevron, tick, download, pin, X) in a 44 box, centred 26 dp from the edge.
+    Glyph,
+    /// A switch, its right edge 16 dp from the card's edge.
+    Switch,
+    /// A 36 dp high button this many pixels wide, its right edge 16 dp from the edge.
+    Button(f32),
+}
+
+/// Where the parts of one row go: `row` is the row's rectangle (the card's width).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct RowGrid {
+    pub lead: Option<Rect>,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub end: Option<Rect>,
+}
+
+pub fn row_grid(row: Rect, lead: RowLead, end: RowEnd, d: f32) -> RowGrid {
+    let (pad, gap) = (ROW_PAD_X_DP * d, ROW_GAP_DP * d);
+    let cy = row.y + row.h * 0.5;
+    let right = row.x + row.w;
+    let mut g = RowGrid { text_x: row.x + pad, ..Default::default() };
+    match lead {
+        RowLead::None => {}
+        RowLead::Icon => {
+            let s = LEAD_ICON_DP * d;
+            g.lead = Some(Rect::new(row.x + pad, cy - s * 0.5, s, s));
+            g.text_x += s + gap;
+        }
+        RowLead::Slot => {
+            let s = SLOT_DP * d;
+            g.lead = Some(Rect::new(row.x + pad, cy - s * 0.5, s, s));
+            g.text_x += s + gap;
+        }
+    }
+    g.end = match end {
+        RowEnd::None => None,
+        RowEnd::Glyph => {
+            // The box is pulled 12 dp into the padding: its centre is 26 dp from the edge.
+            let b = END_BOX_DP * d;
+            Some(Rect::new(right - pad + 12.0 * d - b, cy - b * 0.5, b, b))
+        }
+        RowEnd::Switch => {
+            let (w, h) = (SWITCH_W_DP * d, SWITCH_H_DP * d);
+            Some(Rect::new(right - pad - w, cy - h * 0.5, w, h))
+        }
+        RowEnd::Button(w) => {
+            let h = SEG_H_DP * d;
+            Some(Rect::new(right - pad - w, cy - h * 0.5, w, h))
+        }
+    };
+    let stop = g.end.map_or(right - pad, |e| e.x - gap);
+    g.text_w = (stop - g.text_x).max(0.0);
+    g
+}
+
+/// The knob of a switch `sw` (the 51 by 31 track): `(centre x, centre y, radius)`.
+pub fn switch_knob(sw: Rect, on: bool, d: f32) -> (f32, f32, f32) {
+    let r = SWITCH_KNOB_DP * d * 0.5;
+    let left = if on { 22.0 } else { 2.0 } * d;
+    (sw.x + left + r, sw.y + sw.h * 0.5, r)
+}
+
+/// A tick (selected or empty ring): 24 dp round.
+pub const TICK_DP: f32 = 24.0;
+
+// ---- Labels and notes ----
+
+/// A section label: 13 dp semi-bold, 24 above, 8 below, its words on the card's text line
+/// (16 dp margin plus 16 dp card padding = 32).
+pub const LABEL_TOP_DP: f32 = 24.0;
+pub const LABEL_BOTTOM_DP: f32 = 8.0;
+pub const LABEL_H_DP: f32 = 18.0;
+pub const LABEL_X_DP: f32 = 32.0;
+/// A note line sits 12 above and is 13 dp grey text, with an optional 14 dp icon.
+pub const NOTE_TOP_DP: f32 = 12.0;
+pub const NOTE_ICON_DP: f32 = 14.0;
+
+/// The whole block a label takes: 24 + 18 + 8.
+pub fn label_block_dp() -> f32 {
+    LABEL_TOP_DP + LABEL_H_DP + LABEL_BOTTOM_DP
+}
+
+/// Where a note line's parts go: it sits on the card text line (x = 32), 18 dp high, with
+/// an optional 14 dp icon, 6 dp before the words. `top` is the top of the note's own box (the
+/// 12 dp above it are the caller's).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct NoteLine {
+    pub icon: Option<Rect>,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub h: f32,
+}
+
+pub const NOTE_H_DP: f32 = 18.0;
+
+pub fn note_line(left: f32, top: f32, width: f32, with_icon: bool, d: f32) -> NoteLine {
+    let x = left + LABEL_X_DP * d;
+    let h = NOTE_H_DP * d;
+    let icon = with_icon.then(|| Rect::new(x, top + (h - NOTE_ICON_DP * d) * 0.5, NOTE_ICON_DP * d, NOTE_ICON_DP * d));
+    let text_x = x + if with_icon { (NOTE_ICON_DP + 6.0) * d } else { 0.0 };
+    NoteLine { icon, text_x, text_w: (left + width - LABEL_X_DP * d - text_x).max(0.0), h }
+}
+
+// ---- Buttons ----
+
+/// The three heights of everything pressable: inside a row, standing alone (as high as the
+/// header controls), and the one main button of a page.
+pub const BTN_ROW_DP: f32 = 36.0;
+pub const BTN_STAND_DP: f32 = 44.0;
+pub const BTN_MAIN_DP: f32 = 48.0;
+
+// ---- Tab bar and tray ----
+
+pub const BAR_SIDE_DP: f32 = 16.0;
+pub const BAR_BOTTOM_DP: f32 = 22.0;
+pub const BAR_H_DP: f32 = 64.0;
+pub const BAR_PAD_DP: f32 = 5.0;
+pub const BAR_ITEM_H_DP: f32 = 52.0;
+pub const BAR_ICON_DP: f32 = 22.0;
+pub const BAR_GAP_DP: f32 = 2.0;
+/// The height the word takes under its icon (11 dp text).
+pub const BAR_WORD_H_DP: f32 = 13.0;
+
+/// The floating bar (and the selection tray, which is the same bar). It sits 16 from the
+/// sides and 22 above the bottom edge; a phone whose gesture area is taller lifts it clear.
+pub fn tab_bar(width: f32, height: f32, bot_ins: f32, d: f32) -> Rect {
+    let h = BAR_H_DP * d;
+    let bottom = (BAR_BOTTOM_DP * d).max(bot_ins + 6.0 * d);
+    Rect::new(BAR_SIDE_DP * d, height - bottom - h, (width - 2.0 * BAR_SIDE_DP * d).max(1.0), h)
+}
+
+/// The column of item `i` of `n`: the bar less its 5 dp padding, in equal parts, the full
+/// bar height. This is also the tap rectangle.
+pub fn bar_column(bar: Rect, i: usize, n: usize, d: f32) -> Rect {
+    let pad = BAR_PAD_DP * d;
+    let w = (bar.w - 2.0 * pad) / n.max(1) as f32;
+    Rect::new(bar.x + pad + i as f32 * w, bar.y, w, bar.h)
+}
+
+/// Which column a tap at `x` lands in.
+pub fn bar_column_at(bar: Rect, x: f32, n: usize, d: f32) -> usize {
+    let pad = BAR_PAD_DP * d;
+    let w = (bar.w - 2.0 * pad) / n.max(1) as f32;
+    (((x - bar.x - pad) / w).floor().max(0.0) as usize).min(n.max(1) - 1)
+}
+
+/// The item inside a column: it fills the column, 52 high, centred in the bar. The chosen
+/// one is tinted on this rectangle.
+pub fn bar_item(bar: Rect, i: usize, n: usize, d: f32) -> Rect {
+    let col = bar_column(bar, i, n, d);
+    let h = BAR_ITEM_H_DP * d;
+    Rect::new(col.x, bar.y + (bar.h - h) * 0.5, col.w, h)
+}
+
+/// The icon's centre y and the word's top, inside an item: icon 22, gap 2, word line 13,
+/// centred as a group.
+pub fn bar_item_content(item: Rect, d: f32) -> (f32, f32) {
+    let group = (BAR_ICON_DP + BAR_GAP_DP + BAR_WORD_H_DP) * d;
+    let top = item.y + (item.h - group) * 0.5;
+    (top + BAR_ICON_DP * d * 0.5, top + (BAR_ICON_DP + BAR_GAP_DP) * d)
+}
+
+// ---- Message pill ----
+
+pub const PILL_H_DP: f32 = 44.0;
+pub const PILL_GAP_ABOVE_BAR_DP: f32 = 12.0;
+pub const PILL_ACTION_H_DP: f32 = 32.0;
+
+/// The message pill, centred over the page, 12 above the bar: `(pill, action button)`.
+/// `text_w` and `action_w` are the words' widths in pixels (`action_w` 0 for none).
+pub fn message_pill(width: f32, bar_top: f32, text_w: f32, action_w: f32, d: f32) -> (Rect, Option<Rect>) {
+    let h = PILL_H_DP * d;
+    let (left_pad, gap) = (16.0 * d, 12.0 * d);
+    let (right_pad, btn_pad) = (if action_w > 0.0 { 6.0 } else { 16.0 } * d, 12.0 * d);
+    let btn_w = if action_w > 0.0 { action_w + 2.0 * btn_pad } else { 0.0 };
+    let w = left_pad + text_w + if action_w > 0.0 { gap + btn_w } else { 0.0 } + right_pad;
+    let pill = Rect::new((width - w) * 0.5, bar_top - PILL_GAP_ABOVE_BAR_DP * d - h, w, h);
+    let action = (action_w > 0.0).then(|| {
+        let bh = PILL_ACTION_H_DP * d;
+        Rect::new(pill.x + pill.w - right_pad - btn_w, pill.y + (h - bh) * 0.5, btn_w, bh)
+    });
+    (pill, action)
+}
+
+// ---- Sheet ----
+
+pub const SHEET_SIDE_DP: f32 = 8.0;
+pub const SHEET_BOTTOM_DP: f32 = 8.0;
+pub const SHEET_R_DP: f32 = 32.0;
+pub const GRAB_W_DP: f32 = 36.0;
+pub const GRAB_H_DP: f32 = 5.0;
+/// Top padding 8, grab 5, 8 under it, then the title block (4 + 21 + 8).
+pub const SHEET_HEAD_DP: f32 = 8.0 + GRAB_H_DP + 8.0 + 33.0;
+/// Under the rows: 8, the 44 Cancel button, 16.
+pub const SHEET_FOOT_DP: f32 = 8.0 + CONTROL_DP + 16.0;
+
+/// A bottom sheet holding `rows_h` of rows (pixels): 8 in from the sides and the bottom.
+pub fn sheet(width: f32, height: f32, rows_h: f32, d: f32) -> Rect {
+    let h = (SHEET_HEAD_DP + SHEET_FOOT_DP) * d + rows_h;
+    Rect::new(SHEET_SIDE_DP * d, height - SHEET_BOTTOM_DP * d - h, (width - 2.0 * SHEET_SIDE_DP * d).max(1.0), h)
+}
+
+/// The grab handle at the top of a sheet.
+pub fn sheet_grab(sheet: Rect, d: f32) -> Rect {
+    let (w, h) = (GRAB_W_DP * d, GRAB_H_DP * d);
+    Rect::new(sheet.x + (sheet.w - w) * 0.5, sheet.y + 8.0 * d, w, h)
+}
+
+/// Where the rows start in a sheet, and the Cancel button under them.
+pub fn sheet_rows_top(sheet: Rect, d: f32) -> f32 {
+    sheet.y + SHEET_HEAD_DP * d
+}
+
+pub fn sheet_cancel(sheet: Rect, rows_h: f32, d: f32) -> Rect {
+    let c = CONTROL_DP * d;
+    Rect::new(sheet.x + 16.0 * d, sheet_rows_top(sheet, d) + rows_h + 8.0 * d, sheet.w - 32.0 * d, c)
+}
+
+// ---- Dialog ----
+
+pub const DIALOG_SIDE_DP: f32 = 32.0;
+pub const DIALOG_R_DP: f32 = 28.0;
+
+/// A confirmation box, centred a little above the middle: 32 in from the sides; a 17 dp
+/// title, `desc_lines` lines of 13 dp text (18 each), 18 dp, then two 44 dp buttons 10
+/// apart, with padding 22 above and 16 below. Returns `(box, [left button, right button])`.
+pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rect; 2]) {
+    let h = (22.0 + 21.0 + 6.0 + desc_lines as f32 * ROW_DESC_LINE_DP + 18.0 + CONTROL_DP + 16.0) * d;
+    let w = (width - 2.0 * DIALOG_SIDE_DP * d).max(1.0);
+    let b = Rect::new(DIALOG_SIDE_DP * d, height * 0.45 - h * 0.5, w, h);
+    let bw = (w - 40.0 * d - 10.0 * d) * 0.5;
+    let by = b.y + b.h - 16.0 * d - CONTROL_DP * d;
+    (b, [Rect::new(b.x + 20.0 * d, by, bw, CONTROL_DP * d), Rect::new(b.x + 20.0 * d + bw + 10.0 * d, by, bw, CONTROL_DP * d)])
+}
+
+// ---- Menu ----
+
+pub const MENU_R_DP: f32 = 20.0;
+pub const MENU_PAD_Y_DP: f32 = 6.0;
+pub const MENU_ITEM_H_DP: f32 = 44.0;
+/// A rule between groups: 1 dp with 4 dp above and below.
+pub const MENU_RULE_DP: f32 = 9.0;
+
+/// A menu of `n` items (`rules` rules between them), `w` wide, its top left at (`x`, `y`).
+pub fn menu(x: f32, y: f32, w: f32, n: usize, rules: usize, d: f32) -> Rect {
+    Rect::new(x, y, w, (2.0 * MENU_PAD_Y_DP + n as f32 * MENU_ITEM_H_DP + rules as f32 * MENU_RULE_DP) * d)
+}
+
+/// Item `i` of a menu; `rules_before` is how many rules sit above it.
+pub fn menu_item(menu: Rect, i: usize, rules_before: usize, d: f32) -> Rect {
+    Rect::new(menu.x, menu.y + (MENU_PAD_Y_DP + i as f32 * MENU_ITEM_H_DP + rules_before as f32 * MENU_RULE_DP) * d, menu.w, MENU_ITEM_H_DP * d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DENSITIES: [f32; 3] = [1.0, 2.625, 3.0];
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_capsule_is_44_high_with_44_boxes_and_a_single_button_is_a_round_44() {
+        for d in DENSITIES {
+            let two = capsule(300.0 * d, 50.0 * d, 2, d);
+            assert!(near(two.rect.h, 44.0 * d) && near(two.rect.w, 92.0 * d), "two buttons: 2 + 44 + 44 + 2");
+            assert!(near(two.rect.x + two.rect.w, 300.0 * d));
+            for b in &two.boxes[..2] {
+                assert!(near(b.w, 44.0 * d) && near(b.h, 44.0 * d));
+            }
+            assert!(near(two.boxes[0].x, two.rect.x + 2.0 * d) && near(two.boxes[1].x, two.boxes[0].x + 44.0 * d));
+            let three = capsule(300.0 * d, 50.0 * d, 3, d);
+            assert!(near(three.rect.w, 136.0 * d));
+            let one = capsule(300.0 * d, 50.0 * d, 1, d);
+            assert_eq!((one.rect.w, one.rect.h), (44.0 * d, 44.0 * d), "one action is the same 44 circle as Back");
+            assert_eq!(one.boxes[0], one.rect);
+            assert!(near(one.rect.y + 22.0 * d, 50.0 * d), "centred on cy");
+            // A tap lands on the box it is in, and nowhere in the padding gap's outside.
+            assert_eq!(two.hit(two.boxes[0].x + 1.0, 50.0 * d), Some(0));
+            assert_eq!(two.hit(two.boxes[1].x + 43.0 * d, 50.0 * d), Some(1));
+            assert_eq!(two.hit(two.rect.x - 1.0, 50.0 * d), None);
+        }
+    }
+
+    #[test]
+    fn a_text_capsule_is_44_high_with_16_each_side_of_its_words() {
+        for d in DENSITIES {
+            let t = text_capsule(344.0 * d, 40.0 * d, 70.0 * d, d);
+            assert!(near(t.h, 44.0 * d) && near(t.w, 102.0 * d) && near(t.x + t.w, 344.0 * d));
+        }
+    }
+
+    #[test]
+    fn a_tab_header_has_the_title_at_16_and_the_controls_at_the_right_margin() {
+        for d in DENSITIES {
+            let h = header(HeaderKind::Tab, 0.0, 360.0 * d, 27.0 * d, d, Trailing::Icons(2));
+            assert!(h.lead.is_none());
+            assert!(near(h.title_x, 16.0 * d));
+            let t = h.trailing.unwrap();
+            assert!(near(t.x + t.w, 344.0 * d), "16 from the right edge");
+            assert!(near(h.title_room, t.x - 12.0 * d - 16.0 * d), "12 between the title and the capsule");
+            assert_eq!(h.n_boxes, 2);
+            let bare = header(HeaderKind::Tab, 0.0, 360.0 * d, 27.0 * d, d, Trailing::None);
+            assert!(near(bare.title_room, 328.0 * d));
+        }
+    }
+
+    #[test]
+    fn an_opened_header_has_a_44_back_button_then_the_title_left_aligned() {
+        for d in DENSITIES {
+            let h = header(HeaderKind::Opened, 0.0, 360.0 * d, 27.0 * d, d, Trailing::Icons(2));
+            let back = h.lead.unwrap();
+            assert!(near(back.x, 16.0 * d) && near(back.w, 44.0 * d) && near(back.h, 44.0 * d));
+            assert!(near(h.title_x, 72.0 * d), "16 + 44 + 12");
+            // The title takes all the room: no spacer, whatever the controls.
+            let t = h.trailing.unwrap();
+            assert!(near(h.title_room, t.x - 12.0 * d - 72.0 * d));
+            let one = header(HeaderKind::Opened, 0.0, 360.0 * d, 27.0 * d, d, Trailing::Icons(1));
+            assert!(near(one.title_room, 360.0 * d - 16.0 * d - 44.0 * d - 12.0 * d - 72.0 * d));
+            let both = header(HeaderKind::Tab, 0.0, 360.0 * d, 27.0 * d, d, Trailing::IconText(70.0 * d));
+            assert_eq!(both.n_boxes, 2);
+            let (c, t) = (both.boxes[0], both.boxes[1]);
+            assert!(near(c.w, 44.0 * d) && near(t.w, 102.0 * d) && near(t.x - (c.x + c.w), 12.0 * d) && near(t.x + t.w, 344.0 * d));
+            let rev = header(HeaderKind::Opened, 0.0, 360.0 * d, 27.0 * d, d, Trailing::TextIcon(70.0 * d));
+            assert!(near(rev.boxes[1].x + rev.boxes[1].w, 344.0 * d) && near(rev.boxes[1].x - (rev.boxes[0].x + rev.boxes[0].w), 12.0 * d));
+            assert!(near(rev.title_room, rev.trailing.unwrap().x - 12.0 * d - rev.title_x));
+            let sel = header(HeaderKind::Opened, 0.0, 360.0 * d, 27.0 * d, d, Trailing::Text(70.0 * d));
+            assert_eq!(sel.n_boxes, 1);
+            assert!(near(sel.trailing.unwrap().w, 102.0 * d));
+            // A header beside a sidebar starts at the column's left.
+            let col = header(HeaderKind::Opened, 232.0 * d, 700.0 * d, 27.0 * d, d, Trailing::None);
+            assert!(near(col.lead.unwrap().x, 248.0 * d));
+        }
+    }
+
+    #[test]
+    fn the_segmented_control_is_a_36_track_with_a_30_thumb_inside_a_3_padding() {
+        for d in DENSITIES {
+            let s = segmented(16.0 * d, 100.0 * d, 328.0 * d, 3, d);
+            assert!(near(s.track.h, 36.0 * d) && near(s.track.w, 328.0 * d));
+            let pw = (328.0 - 6.0) / 3.0 * d;
+            for i in 0..3 {
+                let t = s.thumbs[i];
+                assert!(near(t.h, 30.0 * d) && near(t.w, pw) && near(t.y, 103.0 * d), "thumb {i}");
+                assert!(near(t.x, 16.0 * d + 3.0 * d + i as f32 * pw));
+                assert!(near(s.taps[i].h, 36.0 * d));
+            }
+            // The taps cover the whole track, with no gap between neighbours.
+            assert!(near(s.taps[0].x, s.track.x) && near(s.taps[2].x + s.taps[2].w, s.track.x + s.track.w));
+            assert!(near(s.taps[0].x + s.taps[0].w, s.taps[1].x));
+            let two = segmented(0.0, 0.0, 200.0 * d, 2, d);
+            assert_eq!(two.n, 2);
+            assert_eq!(two.hit(150.0 * d, 18.0 * d), Some(1));
+            assert_eq!(two.hit(50.0 * d, 18.0 * d), Some(0));
+        }
+    }
+
+    #[test]
+    fn chips_are_36_high_with_14_each_side_and_fade_over_the_last_40() {
+        for d in DENSITIES {
+            let c = chip_rect(16.0 * d, 100.0 * d, 40.0 * d, d);
+            assert!(near(c.h, 36.0 * d) && near(c.w, 68.0 * d));
+            let fade = chip_fade(360.0 * d, d);
+            assert!(near(fade[0].0, 320.0 * d));
+            assert!(near(fade[FADE_STEPS - 1].0 + fade[FADE_STEPS - 1].1, 360.0 * d));
+            // It grows from nearly clear to nearly solid and covers exactly 40 dp.
+            let covered: f32 = fade.iter().map(|s| s.1).sum();
+            assert!(near(covered, 40.0 * d));
+            assert!(fade[0].2 < 0.1 && fade[FADE_STEPS - 1].2 > 0.9);
+            assert!(fade.windows(2).all(|p| p[1].2 > p[0].2 && near(p[0].0 + p[0].1, p[1].0)));
+        }
+    }
+
+    #[test]
+    fn row_text_starts_on_three_lines_only() {
+        for d in DENSITIES {
+            let card = Rect::new(16.0 * d, 0.0, 328.0 * d, 60.0 * d);
+            let plain = row_grid(card, RowLead::None, RowEnd::None, d);
+            assert!(near(plain.text_x, 32.0 * d), "no picture: 32 from the screen edge");
+            let icon = row_grid(card, RowLead::Icon, RowEnd::None, d);
+            assert!(near(icon.text_x, 68.0 * d), "icon in a 24 box: 68");
+            assert!(near(icon.lead.unwrap().w, 24.0 * d));
+            let slot = row_grid(card, RowLead::Slot, RowEnd::None, d);
+            assert!(near(slot.text_x, 88.0 * d), "picture slot of 44: 88");
+            assert!(near(slot.lead.unwrap().w, 44.0 * d));
+        }
+    }
+
+    #[test]
+    fn the_end_glyph_is_centred_26_from_the_card_edge_in_a_44_box() {
+        for d in DENSITIES {
+            for lead in [RowLead::None, RowLead::Icon, RowLead::Slot] {
+                let card = Rect::new(16.0 * d, 200.0 * d, 328.0 * d, 60.0 * d);
+                let g = row_grid(card, lead, RowEnd::Glyph, d);
+                let e = g.end.unwrap();
+                assert!(near(e.w, 44.0 * d) && near(e.h, 44.0 * d), "the tap box is 44");
+                let card_right = card.x + card.w;
+                assert!(near(e.x + e.w * 0.5, card_right - 26.0 * d), "centre 26 from the card edge");
+                assert!(near(e.y + 22.0 * d, card.y + 30.0 * d));
+                // The words stop 12 before the box.
+                assert!(near(g.text_x + g.text_w, e.x - 12.0 * d));
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_is_51_by_31_with_its_edge_16_from_the_card() {
+        for d in DENSITIES {
+            let card = Rect::new(16.0 * d, 0.0, 328.0 * d, 60.0 * d);
+            let g = row_grid(card, RowLead::Icon, RowEnd::Switch, d);
+            let s = g.end.unwrap();
+            assert!(near(s.w, 51.0 * d) && near(s.h, 31.0 * d));
+            assert!(near(card.x + card.w - (s.x + s.w), 16.0 * d));
+            assert!(near(s.y + s.h * 0.5, 30.0 * d));
+            let (kx, ky, kr) = switch_knob(s, false, d);
+            assert!(near(kr * 2.0, 27.0 * d) && near(kx - kr, s.x + 2.0 * d) && near(ky, s.y + s.h * 0.5));
+            let (kx, _, _) = switch_knob(s, true, d);
+            assert!(near(kx + kr, s.x + s.w - 2.0 * d), "the knob has 2 dp left when on");
+            let b = row_grid(card, RowLead::None, RowEnd::Button(80.0 * d), d).end.unwrap();
+            assert!(near(b.h, 36.0 * d) && near(card.x + card.w - (b.x + b.w), 16.0 * d));
+        }
+    }
+
+    #[test]
+    fn rows_are_52_for_a_name_and_60_for_a_name_with_a_grey_line() {
+        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [52.0, 60.0, 71.0, 89.0]);
+        // The text block is centred: the same place for a name and one line, and a name and two.
+        let (t1, d1) = row_baselines_dp(60.0, 1);
+        assert!((t1 - 25.9).abs() < 0.1 && (d1 - 44.2).abs() < 0.1, "{t1} {d1}");
+        let (t2, d2) = row_baselines_dp(71.0, 2);
+        assert!((t2 - 22.4).abs() < 0.1 && (d2 - 40.7).abs() < 0.1, "{t2} {d2}");
+        let (t0, _) = row_baselines_dp(52.0, 0);
+        assert!((t0 - 31.4).abs() < 0.1, "a name alone sits in the middle (26 plus half a cap): {t0}");
+    }
+
+    #[test]
+    fn a_note_line_sits_on_the_label_line_with_a_14_icon_and_the_buttons_have_three_heights() {
+        for d in DENSITIES {
+            let n = note_line(0.0, 200.0 * d, 360.0 * d, true, d);
+            let i = n.icon.unwrap();
+            assert!(near(i.x, 32.0 * d) && near(i.w, 14.0 * d) && near(i.h, 14.0 * d));
+            assert!(near(n.text_x, 52.0 * d), "32 + 14 + 6");
+            assert!(near(n.text_x + n.text_w, 328.0 * d), "the words stop at the right label line");
+            assert!(near(i.y + i.h * 0.5, 200.0 * d + 9.0 * d), "the icon is centred on the 18 high line");
+            let plain = note_line(16.0 * d, 0.0, 328.0 * d, false, d);
+            assert!(plain.icon.is_none() && near(plain.text_x, 48.0 * d));
+        }
+        assert_eq!([BTN_ROW_DP, BTN_STAND_DP, BTN_MAIN_DP], [36.0, 44.0, 48.0]);
+        assert_eq!(BTN_STAND_DP, CONTROL_DP, "a stand-alone grey button is as high as a header control");
+        assert_eq!(BTN_ROW_DP, SEG_H_DP, "and a row button as high as a chip");
+    }
+
+    #[test]
+    fn a_label_sits_24_below_what_is_above_and_8_above_what_it_names_at_x_32() {
+        assert_eq!((LABEL_TOP_DP, LABEL_BOTTOM_DP, LABEL_X_DP), (24.0, 8.0, 32.0));
+        assert_eq!(label_block_dp(), 50.0);
+    }
+
+    #[test]
+    fn the_tab_bar_floats_16_from_the_sides_and_22_up_with_radius_room_for_32() {
+        for d in DENSITIES {
+            let bar = tab_bar(360.0 * d, 720.0 * d, 16.0 * d, d);
+            assert!(near(bar.x, 16.0 * d) && near(bar.w, 328.0 * d) && near(bar.h, 64.0 * d));
+            assert!(near(bar.y + bar.h, 720.0 * d - 22.0 * d), "22 above the bottom edge");
+            // A tall gesture area lifts it clear of it.
+            let tall = tab_bar(360.0 * d, 720.0 * d, 40.0 * d, d);
+            assert!(near(tall.y + tall.h, 720.0 * d - 46.0 * d));
+        }
+    }
+
+    #[test]
+    fn a_bar_item_fills_its_column_52_high_and_the_chosen_tint_is_one_pill() {
+        for d in DENSITIES {
+            for n in [4usize, 5] {
+                let bar = tab_bar(360.0 * d, 720.0 * d, 16.0 * d, d);
+                let cols: Vec<Rect> = (0..n).map(|i| bar_column(bar, i, n, d)).collect();
+                let items: Vec<Rect> = (0..n).map(|i| bar_item(bar, i, n, d)).collect();
+                assert!(near(cols[0].x, bar.x + 5.0 * d), "5 in from the bar's edge");
+                assert!(near(cols[n - 1].x + cols[n - 1].w, bar.x + bar.w - 5.0 * d));
+                for (c, it) in cols.iter().zip(&items) {
+                    assert!(near(it.x, c.x) && near(it.w, c.w), "the item fills its column");
+                    assert!(near(it.h, 52.0 * d), "52 high");
+                    assert!(near(it.y - bar.y, 6.0 * d), "6 above and below in the 64 bar");
+                }
+                for p in items.windows(2) {
+                    assert!(near(p[0].x + p[0].w, p[1].x), "columns touch: evenly spaced");
+                }
+                // Every item's tint is the same size whatever its word.
+                assert!(items.iter().all(|i| near(i.w, items[0].w)));
+                // Icon centred over the word as a group: 22 + 2 + 13 in 52.
+                let (icy, wtop) = bar_item_content(items[0], d);
+                assert!(near(icy - 11.0 * d - items[0].y, (52.0 - 37.0) * 0.5 * d));
+                assert!(near(wtop - (icy + 11.0 * d), 2.0 * d));
+            }
+        }
+    }
+
+    #[test]
+    fn a_tap_in_the_bar_lands_in_the_column_it_is_in() {
+        for d in DENSITIES {
+            let bar = tab_bar(360.0 * d, 720.0 * d, 16.0 * d, d);
+            for n in [4usize, 5] {
+                for i in 0..n {
+                    let c = bar_column(bar, i, n, d);
+                    assert_eq!(bar_column_at(bar, c.x + 0.5, n, d), i);
+                    assert_eq!(bar_column_at(bar, c.x + c.w * 0.5, n, d), i);
+                    assert_eq!(bar_column_at(bar, c.x + c.w - 0.5, n, d), i);
+                }
+                assert_eq!(bar_column_at(bar, bar.x + 1.0, n, d), 0);
+                assert_eq!(bar_column_at(bar, bar.x + bar.w - 1.0, n, d), n - 1);
+            }
+        }
+    }
+
+    #[test]
+    fn the_message_pill_floats_12_above_the_bar_44_high_and_its_button_is_32() {
+        for d in DENSITIES {
+            let bar = tab_bar(360.0 * d, 720.0 * d, 16.0 * d, d);
+            let (pill, action) = message_pill(360.0 * d, bar.y, 120.0 * d, 30.0 * d, d);
+            assert!(near(pill.h, 44.0 * d));
+            assert!(near(pill.y + pill.h, bar.y - 12.0 * d));
+            assert!(near(pill.x + pill.w * 0.5, 180.0 * d), "centred");
+            assert!(near(pill.w, (16.0 + 120.0 + 12.0 + 54.0 + 6.0) * d));
+            let a = action.unwrap();
+            assert!(near(a.h, 32.0 * d) && near(a.w, 54.0 * d));
+            assert!(near(pill.x + pill.w - (a.x + a.w), 6.0 * d));
+            assert!(near(a.y + a.h * 0.5, pill.y + pill.h * 0.5));
+            let (plain, none) = message_pill(360.0 * d, bar.y, 120.0 * d, 0.0, d);
+            assert!(none.is_none() && near(plain.w, 152.0 * d));
+        }
+    }
+
+    #[test]
+    fn the_sheet_is_8_in_from_the_sides_and_bottom_with_its_cancel_inside() {
+        for d in DENSITIES {
+            let rows_h = 5.0 * 60.0 * d;
+            let s = sheet(360.0 * d, 720.0 * d, rows_h, d);
+            assert!(near(s.x, 8.0 * d) && near(s.w, 344.0 * d));
+            assert!(near(s.y + s.h, 720.0 * d - 8.0 * d));
+            let g = sheet_grab(s, d);
+            assert!(near(g.w, 36.0 * d) && near(g.h, 5.0 * d) && near(g.x + g.w * 0.5, 180.0 * d));
+            let c = sheet_cancel(s, rows_h, d);
+            assert!(near(c.h, 44.0 * d) && near(c.x, s.x + 16.0 * d) && near(c.w, s.w - 32.0 * d));
+            assert!(near(c.y + c.h + 16.0 * d, s.y + s.h), "16 under the button");
+            assert!(near(sheet_rows_top(s, d) + rows_h + 8.0 * d, c.y), "8 between the rows and the button");
+        }
+    }
+
+    #[test]
+    fn the_dialog_is_32_in_with_two_44_buttons_10_apart() {
+        for d in DENSITIES {
+            let (b, [l, r]) = dialog(360.0 * d, 720.0 * d, 2, d);
+            assert!(near(b.x, 32.0 * d) && near(b.w, 296.0 * d));
+            assert!(near(l.h, 44.0 * d) && near(r.h, 44.0 * d) && near(l.w, r.w));
+            assert!(near(r.x - (l.x + l.w), 10.0 * d));
+            assert!(near(l.x - b.x, 20.0 * d) && near(b.x + b.w - (r.x + r.w), 20.0 * d));
+            assert!(near(b.y + b.h - (l.y + l.h), 16.0 * d));
+            assert!(near(b.h, (22.0 + 21.0 + 6.0 + 36.0 + 18.0 + 44.0 + 16.0) * d));
+        }
+    }
+
+    #[test]
+    fn a_menu_has_44_items_6_padding_and_9_dp_rules() {
+        for d in DENSITIES {
+            let m = menu(24.0 * d, 480.0 * d, 250.0 * d, 5, 1, d);
+            assert!(near(m.h, (12.0 + 5.0 * 44.0 + 9.0) * d));
+            let first = menu_item(m, 0, 0, d);
+            assert!(near(first.y, m.y + 6.0 * d) && near(first.h, 44.0 * d) && near(first.w, 250.0 * d));
+            let after_rule = menu_item(m, 4, 1, d);
+            assert!(near(after_rule.y, m.y + (6.0 + 4.0 * 44.0 + 9.0) * d));
+            assert!(near(after_rule.y + after_rule.h + 6.0 * d, m.y + m.h), "the last item ends 6 above the foot");
+        }
+    }
+}

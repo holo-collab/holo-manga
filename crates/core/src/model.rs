@@ -472,6 +472,9 @@ pub struct AppSettings {
     pub look: Look,
     pub theme_mode: ThemeMode,
     pub frosted_glass: bool,
+    /// The glass switch was set by the user. Until it was, glass is on (it is part of
+    /// Modern's look); after it, their choice stands.
+    pub glass_chosen: bool,
     /// The first-start setup guide was finished or skipped.
     pub setup_done: bool,
     /// Which page of the setup guide was last shown.
@@ -602,7 +605,8 @@ impl Default for AppSettings {
         Self {
             look: Look::Classic,
             theme_mode: ThemeMode::System,
-            frosted_glass: false,
+            frosted_glass: true,
+            glass_chosen: false,
             setup_done: true,
             setup_page: 0,
             setup_langs_seeded: true,

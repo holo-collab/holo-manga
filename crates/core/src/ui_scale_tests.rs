@@ -80,6 +80,11 @@ fn at_the_largest_size_on_a_small_phone_the_switch_stays_clear_of_the_icons() {
     st.screen = Screen::Main(MainTab::Library);
     let d = st.density;
     let p = st.media_switch_rect();
-    assert!(p.x + p.w <= st.width - 146.0 * d, "clear of the search, filter and refresh icons");
+    if st.media_switch_below() {
+        assert!(p.y >= st.top_ins + 54.0 * d, "on its own row, under the icons");
+        assert!(p.x + p.w <= st.width);
+    } else {
+        assert!(p.x + p.w <= st.width - 146.0 * d, "clear of the search, filter and refresh icons");
+    }
     assert!(p.x >= st.content_left() + 12.0 * d);
 }

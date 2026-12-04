@@ -118,43 +118,29 @@ pub fn reveal_scroll(scroll: f32, view_w: f32, left: f32, right: f32, margin: f3
     s.clamp(0.0, max.max(0.0))
 }
 
-/// How far in from each end of the floating bar the slots start.
-pub const NAV_SIDE_PAD_DP: f32 = 6.0;
-
-/// The slot of tab `i` of `n` in the floating bar: five equal slots, a 6 dp padding at each
-/// end. The slot is also the tap rectangle.
+/// The slot of tab `i` of `n` in the floating bar: equal columns with a 5 dp padding at each
+/// end (see [super::glass_parts]). The slot is also the tap rectangle.
 pub fn nav_slot(bar: Rect, i: usize, n: usize, d: f32) -> Rect {
-    let pad = NAV_SIDE_PAD_DP * d;
-    let w = (bar.w - 2.0 * pad) / n as f32;
-    Rect::new(bar.x + pad + i as f32 * w, bar.y, w, bar.h)
+    super::glass_parts::bar_column(bar, i, n, d)
 }
 
 /// Which tab a tap at `x` lands on.
 pub fn nav_slot_at(bar: Rect, x: f32, n: usize, d: f32) -> usize {
-    let pad = NAV_SIDE_PAD_DP * d;
-    let w = (bar.w - 2.0 * pad) / n as f32;
-    (((x - bar.x - pad) / w).floor().max(0.0) as usize).min(n - 1)
+    super::glass_parts::bar_column_at(bar, x, n, d)
 }
 
-/// The highlight behind the chosen tab: a pill hugging its content (icon over label, 7 dp
-/// above and below, 10 dp each side), centred in the slot and inside the bar.
-pub fn nav_highlight(slot: Rect, bar: Rect, content_w: f32, d: f32) -> Rect {
-    let w = (content_w + 20.0 * d).min(slot.w);
-    let h = (NAV_ICON_DP + NAV_GAP_DP + NAV_LABEL_LINE_DP + 14.0) * d;
-    let h = h.min(bar.h);
-    Rect::new(slot.x + (slot.w - w) * 0.5, bar.y + (bar.h - h) * 0.5, w, h)
+/// The height of a header control: the round buttons, capsules and the segmented switch of a
+/// Modern header are 44 (a segmented track 36); Classic's buttons stay 40.
+pub fn header_control_dp(modern: bool) -> f32 {
+    if modern { super::glass_parts::CONTROL_DP } else { HEADER_CONTROL_H_DP }
 }
-
-pub const NAV_ICON_DP: f32 = 22.0;
-pub const NAV_GAP_DP: f32 = 3.0;
-pub const NAV_LABEL_LINE_DP: f32 = 13.0;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn bar(width: f32, d: f32) -> Rect {
-        Rect::new(14.0 * d, 700.0, width * d - 28.0 * d, 64.0 * d)
+        super::super::glass_parts::tab_bar(width * d, 800.0 * d, 16.0 * d, d)
     }
 
     #[test]
@@ -200,6 +186,11 @@ mod tests {
     }
 
     #[test]
+    fn header_controls_are_44_in_modern_and_40_in_classic() {
+        assert_eq!([header_control_dp(true), header_control_dp(false)], [44.0, 40.0]);
+    }
+
+    #[test]
     fn nav_slots_are_equal_and_evenly_spaced() {
         for width in [330.0_f32, 360.0, 412.0] {
             for d in [1.0_f32, 2.625] {
@@ -211,29 +202,8 @@ mod tests {
                     assert!((slots[i].x - slots[i - 1].x - step).abs() < 0.01, "{width} {i}");
                 }
                 // The padding at each end is the same, and the slots fill the bar.
-                assert!((slots[0].x - b.x - 6.0 * d).abs() < 0.01);
-                assert!((b.x + b.w - (slots[4].x + slots[4].w) - 6.0 * d).abs() < 0.01);
-            }
-        }
-    }
-
-    #[test]
-    fn the_highlight_is_inside_the_bar_and_centred_on_its_slot() {
-        for width in [330.0_f32, 360.0, 412.0] {
-            for d in [1.0_f32, 2.625] {
-                let b = bar(width, d);
-                for (i, content) in [44.0_f32, 52.0, 40.0, 46.0, 36.0].into_iter().enumerate() {
-                    let s = nav_slot(b, i, 5, d);
-                    let h = nav_highlight(s, b, content * d, d);
-                    assert!(h.x >= b.x && h.x + h.w <= b.x + b.w && h.y >= b.y && h.y + h.h <= b.y + b.h);
-                    assert!(h.x >= s.x - 0.01 && h.x + h.w <= s.x + s.w + 0.01);
-                    assert!((h.x + h.w * 0.5 - (s.x + s.w * 0.5)).abs() < 0.01);
-                    assert!((h.y + h.h * 0.5 - (b.y + b.h * 0.5)).abs() < 0.01);
-                    // It hugs its content, 10 dp each side (less on a narrow phone, where it fills the slot).
-                    assert!((h.w - ((content + 20.0) * d).min(s.w)).abs() < 0.01);
-                    // It is a small pill, not the bar's whole height.
-                    assert!(h.h < b.h * 0.9);
-                }
+                assert!((slots[0].x - b.x - 5.0 * d).abs() < 0.01);
+                assert!((b.x + b.w - (slots[4].x + slots[4].w) - 5.0 * d).abs() < 0.01);
             }
         }
     }

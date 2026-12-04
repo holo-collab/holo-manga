@@ -9,7 +9,7 @@ fn a_fresh_install_starts_modern_with_the_guide() {
     let s = db.load_settings();
     assert_eq!(s.look, Look::Modern);
     assert_eq!(s.theme_mode, ThemeMode::System);
-    assert!(!s.frosted_glass);
+    assert!(s.frosted_glass, "glass is on for new installs");
     assert!(!s.setup_done);
 }
 
@@ -166,10 +166,11 @@ fn picking_modern_shows_its_theme_and_glass_rows() {
     assert_eq!(st.settings.theme_mode, ThemeMode::Dark);
     tap(&mut st, &db, system.x + system.w * 0.5, system.y + system.h * 0.5);
     assert_eq!(st.settings.theme_mode, ThemeMode::System);
-    // The Frosted glass row flips on a tap.
+    // The Frosted glass row flips on a tap (it starts on).
+    assert!(st.settings.frosted_glass);
     let g = st.frosted_row_rect();
     tap(&mut st, &db, g.x + g.w * 0.5, g.y + g.h * 0.5);
-    assert!(st.settings.frosted_glass);
+    assert!(!st.settings.frosted_glass);
     // And back to Classic.
     tap(&mut st, &db, classic_card.x + classic_card.w * 0.5, classic_card.y + classic_card.h * 0.5);
     assert_eq!(st.settings.look, Look::Classic);
@@ -200,7 +201,7 @@ fn appearance_choices_are_saved() {
     let s = db.load_settings();
     assert_eq!(s.look, Look::Modern);
     assert_eq!(s.theme_mode, ThemeMode::Light);
-    assert!(s.frosted_glass);
+    assert!(!s.frosted_glass, "it started on, the tap turned it off, and that choice is kept");
 }
 
 fn phone(look: Look) -> AppState {
@@ -219,9 +220,10 @@ fn a_tap_on_the_floating_bar_picks_the_tab_under_it() {
     let mut st = phone(Look::Modern);
     let bar = st.nav_bar_rect();
     let d = st.density;
-    assert!((bar.x - 14.0 * d).abs() < 0.5 && (bar.w - (st.width - 28.0 * d)).abs() < 0.5);
+    assert!((bar.x - 16.0 * d).abs() < 0.5 && (bar.w - (st.width - 32.0 * d)).abs() < 0.5);
     assert!((bar.h - 64.0 * d).abs() < 0.5);
-    assert!((bar.y + bar.h - (st.height - st.bot_ins - 16.0 * d)).abs() < 0.5);
+    // 22 dp above the bottom edge (the phone's gesture area is lower than that).
+    assert!((bar.y + bar.h - (st.height - 22.0 * d)).abs() < 0.5);
     let tab_w = bar.w / MainTab::ALL.len() as f32;
     for (i, tab) in MainTab::ALL.iter().enumerate() {
         st.screen = Screen::Main(MainTab::Library);
@@ -261,7 +263,7 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
     // The content runs to the bottom of the screen, but its scroll range ends at the pill.
     assert_eq!(m.content_bottom(), m.height);
     assert!(m.bottom_bar_top() <= bar.y);
-    assert!(m.height - m.bottom_bar_top() >= (64.0 + 16.0) * d + m.bot_ins);
+    assert!(m.height - m.bottom_bar_top() >= (64.0 + 22.0) * d);
     // Classic and the wide layouts are unchanged.
     let c = phone(Look::Classic);
     assert_eq!(c.bottom_bar_top(), c.height - c.bot_ins - 56.0 * d);
@@ -298,15 +300,15 @@ fn the_header_title_shrinks_to_fit_a_narrow_phone() {
     let mut wide = phone(Look::Modern);
     wide.width = 1260.0; // 420 dp
     wide.screen = Screen::Main(MainTab::Library);
-    assert_eq!(wide.header_title_dp(88.0 * 3.0), 28.0);
+    assert_eq!(wide.header_title_dp(88.0 * 3.0), 26.0);
     let mut narrow = phone(Look::Modern);
     narrow.width = 990.0; // 330 dp
     narrow.screen = Screen::Main(MainTab::Library);
-    let sw = narrow.media_switch_rect();
-    assert!(sw.x > narrow.content_left(), "the switch leaves room at the left");
     assert!(narrow.main_title_slot() > 0.0, "the title is never hidden");
-    let size = narrow.header_title_dp(88.0 * 3.0);
-    assert!(size < 28.0 && size >= 20.0);
+    // The switch has its own row, so the title only shares its row with the icons: a long
+    // word still steps down on a narrow phone.
+    let size = narrow.header_title_dp(220.0 * 3.0);
+    assert!(size < 26.0 && size >= 20.0);
     // A word that is far too long still gets the smallest size, not nothing.
     assert_eq!(narrow.header_title_dp(900.0), 20.0);
 }
@@ -579,15 +581,17 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         st.settings.look = look;
         st.screen = Screen::Main(MainTab::More);
         let d = st.density;
+        // Classic's rows are 58 dp; Modern's are the glass grid's 60 (a name and a grey line).
+        let (min, hub_min) = if look == Look::Modern { (60.0, 60.0) } else { (58.0, 68.0) };
         let rows = st.more_layout();
         let find = |row| rows.iter().find(|(_, _, r)| *r == row).copied().unwrap();
         let (_, h_dl, _) = find(MoreRow::DownloadedOnly);
         let (_, h_inc, _) = find(MoreRow::Incognito);
         let (_, h_about, _) = find(MoreRow::About);
         // At Modern's 13 dp the long line needs two lines; Classic's 12 dp fits it on one.
-        assert_eq!(h_dl > 58.0 * d, look == Look::Modern, "{look:?}: 'Show only titles with downloaded chapters'");
-        assert_eq!(h_inc, 58.0 * d, "{look:?}: a short line keeps the usual height");
-        assert_eq!(h_about, 58.0 * d);
+        assert_eq!(h_dl > min * d, look == Look::Modern, "{look:?}: 'Show only titles with downloaded chapters'");
+        assert_eq!(h_inc, min * d, "{look:?}: a short line keeps the usual height");
+        assert_eq!(h_about, min * d);
         // Rows follow each other with no gap or overlap inside a group, and a tap in the
         // taller row's lower half still opens that row.
         let (y_dl, _, _) = find(MoreRow::DownloadedOnly);
@@ -602,9 +606,9 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         st.screen = Screen::Settings;
         let i = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::DataStorage).unwrap();
         assert_eq!(st.hub_row_lines(i), 2);
-        assert!(st.hub_row_h(i) > 68.0 * d);
+        assert!(st.hub_row_h(i) > hub_min * d);
         let short = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::Reader).unwrap();
-        assert_eq!(st.hub_row_h(short), 68.0 * d);
+        assert_eq!(st.hub_row_h(short), hub_min * d);
         // Rows add up; each tap lands in its own row, top and bottom edge.
         let mut y = 0.0;
         for k in 0..SettingsSection::HUB.len() {
@@ -639,6 +643,7 @@ fn modern_strip() -> (AppState, f32) {
     let (mut st, y) = strip_state(false);
     st.settings.look = Look::Modern;
     st.screen = Screen::Main(MainTab::Library);
+    let y = st.header_bottom() + 10.0; // Modern's header is taller on a phone (the switch row)
     // Four chips 300 px wide with 24 px gaps and a 48 px margin: 1368 px in a 1080 px view.
     st.cat_total_w = 48.0 * 2.0 + 4.0 * 300.0 + 3.0 * 24.0;
     st.cat_tab_hits = (0..4).map(|i| Rect::new(48.0 + i as f32 * 324.0, y - 40.0, 300.0, 120.0)).collect();
@@ -671,6 +676,7 @@ fn modern_chips_slide_sideways_with_no_arrows_and_clamp_to_their_content() {
     assert_eq!(st.cat_scroll, 0.0);
     // On the desktop, a wheel turn (a vertical drag) slides it too.
     st.desktop = true;
+    let y = st.header_bottom() + 10.0; // no switch row on a computer
     drag(&mut st, &db, (800.0, y), (800.0, y - 150.0));
     assert!((st.cat_scroll - 150.0).abs() < 0.5);
 }
@@ -715,6 +721,7 @@ fn a_strip_slide_never_flings_the_page() {
     for desktop in [false, true] {
         let (mut st, y) = modern_strip();
         st.desktop = desktop;
+        let y = st.header_bottom() + 10.0;
         st.max_scroll = 5000.0;
         st.scroll_y = 1000.0;
         // A fast slide (on the desktop: a wheel turn, a vertical drag) with speed in both axes.

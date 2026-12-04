@@ -1155,6 +1155,7 @@ impl MangaDb {
                         "look" => s.look = Look::from_str(&row.1),
                         "theme_mode" => s.theme_mode = ThemeMode::from_str(&row.1),
                         "frosted_glass" => s.frosted_glass = row.1 == "1",
+                        "glass_chosen" => s.glass_chosen = row.1 == "1",
                         "setup_done" => s.setup_done = row.1 == "1",
                         "setup_page" => s.setup_page = row.1.parse().unwrap_or(0),
                         "setup_langs_seeded" => s.setup_langs_seeded = row.1 == "1",
@@ -1240,6 +1241,10 @@ impl MangaDb {
         if old_anime4k && !saw_upscaler {
             s.player_upscaler = "anime4k".into();
         }
+        // Glass is part of Modern's look: on until the user sets the switch themselves.
+        if !s.glass_chosen {
+            s.frosted_glass = true;
+        }
         s
     }
 
@@ -1248,6 +1253,7 @@ impl MangaDb {
             ("look", s.look.as_str().to_string()),
             ("theme_mode", s.theme_mode.as_str().to_string()),
             ("frosted_glass", if s.frosted_glass { "1" } else { "0" }.to_string()),
+            ("glass_chosen", if s.glass_chosen { "1" } else { "0" }.to_string()),
             ("setup_done", if s.setup_done { "1" } else { "0" }.to_string()),
             ("setup_page", s.setup_page.to_string()),
             ("setup_langs_seeded", if s.setup_langs_seeded { "1" } else { "0" }.to_string()),

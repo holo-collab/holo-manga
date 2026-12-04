@@ -174,6 +174,11 @@ impl AppState {
     /// The cross that ends picking (where the back arrow is) and "Select all".
     pub fn selection_header_rects(&self) -> (Rect, Rect) {
         let d = self.density;
+        if self.modern() {
+            // The same skeleton as every opened page: a round Close, the title, a text capsule.
+            let h = self.header_rects();
+            return (h.lead.unwrap_or_default(), h.boxes[0]);
+        }
         let close = Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d);
         let all = Rect::new(self.width - 116.0 * d, self.top_ins + 6.0 * d, 108.0 * d, 42.0 * d);
         (close, all)

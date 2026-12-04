@@ -192,7 +192,7 @@ fn the_switch_sits_at_the_right_of_both_computer_headers_and_the_phone_is_unchan
         assert!(sw.x > st.content_left() + 200.0 * d, "{look:?}: away from the title at the left");
         assert_eq!(st.main_title_slot(), sw.x - st.content_left());
         if look == Look::Modern {
-            assert_eq!(sw.h, 40.0 * d, "as high as the round buttons");
+            assert_eq!(sw.h, 36.0 * d, "the segmented track is 36 high");
         }
         // A phone keeps what it had: Classic's switch right after the title.
         st.desktop = false;

@@ -1116,6 +1116,12 @@ pub struct AppState {
     pub header_title_width: (u64, f32),
     /// Measured descriptions, and the rows' layout built from them (see ui_more.rs).
     pub desc_measured: std::cell::RefCell<HashMap<u64, (usize, usize)>>,
+    /// What the measured descriptions were measured at (width, density, look): when it
+    /// changes (a resize, a new size setting) the old entries can never be asked for again,
+    /// so they are dropped instead of piling up.
+    pub desc_epoch: std::cell::Cell<u64>,
+    /// The measured width of the header's text-capsule words, with the key of those words.
+    pub header_text: std::cell::Cell<(u64, f32)>,
     pub measure_gen: std::cell::Cell<u32>,
     pub row_cache: std::cell::RefCell<ui_more::RowCache>,
     pub last_secure_screen: bool,
@@ -1355,6 +1361,8 @@ impl AppState {
             continue_head_w: (0.0, 0.0),
             header_title_width: (0, 0.0),
             desc_measured: Default::default(),
+            desc_epoch: Default::default(),
+            header_text: Default::default(),
             measure_gen: Default::default(),
             row_cache: Default::default(),
             last_secure_screen: false,
@@ -2736,7 +2744,15 @@ impl AppState {
     }
 
     pub fn header_bottom(&self) -> f32 {
-        self.top_ins + 54.0 * self.density
+        let below = if self.media_switch_below() { glass_parts::MEDIA_ROW_DP } else { 0.0 };
+        self.top_ins + (54.0 + below) * self.density
+    }
+
+    /// Modern on a phone: the Manga | Anime switch is a full-width segmented control on a row
+    /// of its own under the title row (the boards' tab header). On a computer, and in
+    /// Classic, it stays in the title row.
+    pub fn media_switch_below(&self) -> bool {
+        self.modern() && !self.desktop && !self.use_nav_rail() && self.shows_media_switch()
     }
 
     pub fn tab_bar_height(&self) -> f32 {
@@ -3042,8 +3058,7 @@ impl AppState {
     pub fn nav_bar_rect(&self) -> Rect {
         let d = self.density;
         if self.floating_bar() {
-            let h = 64.0 * d;
-            return Rect::new(14.0 * d, self.height - self.bot_ins - 16.0 * d - h, (self.width - 28.0 * d).max(1.0), h);
+            return glass_parts::tab_bar(self.width, self.height, self.bot_ins, d);
         }
         let top = self.bottom_bar_top();
         Rect::new(0.0, top, self.width, (self.height - top).max(0.0))
@@ -3575,6 +3590,11 @@ impl AppState {
     /// Room for a main tab's name ("Library", "History"...) at the left of its header.
     pub fn main_title_slot(&self) -> f32 {
         let d = self.density;
+        if self.media_switch_below() {
+            // The switch has its own row: the title has what the controls leave.
+            let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width(), |t| t.x);
+            return (right - self.content_left()).max(1.0);
+        }
         if self.modern() || self.desktop {
             // Modern: the big title only when the switch, set against the buttons, leaves it
             // room. Classic on a computer sets it there too, the board's way.
@@ -3590,22 +3610,23 @@ impl AppState {
         }
     }
 
-    /// Modern header title size in dp: 28, else 22, else 20, the largest that fits beside
-    /// the switch. `w28` is the title's width when drawn at 28 dp.
-    pub fn header_title_dp(&self, w28: f32) -> f32 {
+    /// Modern header title size in dp: 26, else 22, else 20, the largest that fits beside
+    /// the switch. `w26` is the title's width when drawn at 26 dp.
+    pub fn header_title_dp(&self, w26: f32) -> f32 {
         let d = self.density;
-        let room = (self.main_title_slot() - 20.0 * d).max(0.0);
-        if w28 <= room {
-            28.0
-        } else if w28 * 22.0 / 28.0 <= room {
+        // From the title's line (16 in) to the switch, less the 12 dp gap.
+        let room = (self.main_title_slot() - 28.0 * d).max(0.0);
+        if w26 <= room {
+            26.0
+        } else if w26 * 22.0 / 26.0 <= room {
             22.0
         } else {
             20.0
         }
     }
 
-    /// Width of the buttons at the right of a main header (Modern puts the switch just
-    /// left of them).
+    /// Width of the buttons at the right of a main header (Classic; Modern's come from
+    /// [AppState::header_rects]).
     fn header_right_w(&self) -> f32 {
         let d = self.density;
         match self.screen {
@@ -3617,14 +3638,20 @@ impl AppState {
         }
     }
 
-    /// The Manga | Anime switch, just right of the screen's name (Modern: just left of the
-    /// round buttons).
+    /// The Manga | Anime switch, just right of the screen's name (Modern: a 36 dp segmented
+    /// control just left of the header's controls, 12 dp from them).
     pub fn media_switch_rect(&self) -> Rect {
         let d = self.density;
+        if self.media_switch_below() {
+            // The segmented control under the title row: 12 under the controls, margins 16.
+            let h = glass_parts::SEG_H_DP * d;
+            return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.top_ins + (glass_parts::HEADER_ROW_DP - 5.0 + 12.0) * d, (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0), h);
+        }
         if self.modern() {
-            let (w, h) = (100.0 * d, ui_parts::HEADER_CONTROL_H_DP * d);
-            let x = (self.content_left() + self.content_width() - self.header_right_w() - 4.0 * d - w).max(self.content_left() + 12.0 * d);
-            return Rect::new(x, self.top_ins + (54.0 * d - h) * 0.5, w, h);
+            let (w, h) = (MODERN_SWITCH_W_DP * d, glass_parts::SEG_H_DP * d);
+            let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x) - glass_parts::HEADER_GAP_DP * d;
+            let x = (right - w).max(self.content_left() + 12.0 * d);
+            return Rect::new(x, glass_parts::header_cy(self.top_ins, d) - h * 0.5, w, h);
         }
         if self.desktop {
             // The board's Classic computer header: the switch at the right, 6 dp before the buttons.
@@ -5302,7 +5329,7 @@ impl AppState {
             let hit = if self.floating_bar() { bar.contains(x, y) } else { y >= bar.y };
             if hit {
                 let idx = if self.floating_bar() {
-                    ui_parts::nav_slot_at(bar, x, MainTab::ALL.len(), d)
+                    glass_parts::bar_column_at(bar, x, MainTab::ALL.len(), d)
                 } else {
                     let tab_w = bar.w / MainTab::ALL.len() as f32;
                     (((x - bar.x) / tab_w).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1)
@@ -5318,16 +5345,18 @@ impl AppState {
         // Header interactions (including inline search back/clear!)
         if y < hb {
             if self.search_active {
-                if x < cx + 48.0 * d {
+                // Modern's Back and Clear are 44 dp round buttons 16 dp in from the edges.
+                let (back_to, clear_from) = if self.modern() { (cx + 66.0 * d, self.width - 66.0 * d) } else { (cx + 48.0 * d, self.width - 48.0 * d) };
+                if x < back_to {
                     self.dismiss_inline_search(db);
-                } else if x > self.width - 48.0 * d {
+                } else if x > clear_from {
                     self.on_inline_search_changed(String::new());
                     let hint = self.screen_search().map_or("Search...", |s| s.1);
                     self.open_inline_search(String::new(), hint);
                 }
                 return;
             }
-            if !matches!(self.screen, Screen::Main(_)) && x < 54.0 * d {
+            if !matches!(self.screen, Screen::Main(_)) && x < self.back_zone_right() {
                 self.handle_back(db);
                 return;
             }
@@ -5343,37 +5372,37 @@ impl AppState {
             }
             match self.screen {
                 Screen::Main(MainTab::Library) => {
-                    if x > self.width - 54.0 * d {
+                    if self.header_box_hit(2, x, y, x > self.width - 54.0 * d) {
                         let n = self.queue_library_sync();
                         let msg = self.library_sync_message(n);
                         self.toast(msg);
-                    } else if x > self.width - 106.0 * d {
+                    } else if self.header_box_hit(1, x, y, x > self.width - 106.0 * d) {
                         // Mihon Filter / Sort / Display sheet
                         self.lib_sheet_open = true;
-                    } else if x > self.width - 158.0 * d {
+                    } else if self.header_box_hit(0, x, y, x > self.width - 158.0 * d) {
                         // Live inline Library search!
                         let cur = self.library_query.clone();
                         self.open_inline_search(cur, "Search library...");
                     }
                 }
                 Screen::Main(MainTab::Updates) => {
-                    if x > self.width - 56.0 * d {
+                    if self.header_box_hit(0, x, y, x > self.width - 56.0 * d) {
                         let n = self.queue_library_sync();
                         let msg = self.library_sync_message(n);
                         self.toast(msg);
                     }
                 }
                 Screen::Main(MainTab::History) => {
-                    if x > self.width - 86.0 * d {
+                    if self.header_box_hit(0, x, y, x > self.width - 86.0 * d) {
                         self.clear_history_asked(db, false);
                     }
                 }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
                     BrowseSubTab::Sources => {
-                        if x > self.width - 84.0 * d {
+                        if self.header_box_hit(1, x, y, x > self.width - 84.0 * d) {
                             self.open_language_picker();
                             self.scroll_y = 0.0;
-                        } else if x > self.width - 140.0 * d {
+                        } else if self.header_box_hit(0, x, y, x > self.width - 140.0 * d) {
                             // As in Mihon: the magnifier searches every source.
                             self.source_query.clear();
                             self.global_query.clear();
@@ -5383,9 +5412,9 @@ impl AppState {
                         }
                     }
                     BrowseSubTab::Extensions => {
-                        if x > self.width - 84.0 * d {
+                        if self.header_box_hit(1, x, y, x > self.width - 84.0 * d) {
                             self.open_language_picker();
-                        } else if x > self.width - 140.0 * d {
+                        } else if self.header_box_hit(0, x, y, x > self.width - 140.0 * d) {
                             let cur = self.ext_query.clone();
                             self.open_inline_search(cur, "Search 1,700+ extensions...");
                         }
@@ -5393,10 +5422,10 @@ impl AppState {
                     BrowseSubTab::Migrate => {}
                 },
                 Screen::SourceBrowse => {
-                    if x > self.width - 60.0 * d {
+                    if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.browse_query.clone();
                         self.open_inline_search(cur, "Search source...");
-                    } else if x > self.width - 128.0 * d {
+                    } else if self.header_box_hit(0, x, y, x > self.width - 128.0 * d) {
                         if let Some(src) = self.active_source.as_ref() {
                             if !src.base_url.is_empty() {
                                 self.cmds.push(AppCmd::OpenWebView {
@@ -5408,51 +5437,51 @@ impl AppState {
                     }
                 }
                 Screen::Languages => {
-                    if x > self.width - 60.0 * d {
+                    if self.header_box_hit(0, x, y, x > self.width - 60.0 * d) {
                         let cur = self.lang_query.clone();
                         self.open_inline_search(cur, "Find a language...");
                     }
                 }
                 Screen::TranslateModels => {
-                    if x > self.width - 60.0 * d {
+                    if self.header_box_hit(0, x, y, x > self.width - 60.0 * d) {
                         let cur = self.translate_model_query.clone();
                         self.open_inline_search(cur, "Find a model...");
                     }
                 }
                 Screen::GlobalSearch => {
-                    if x > self.width - 60.0 * d {
+                    if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.global_query.clone();
                         self.open_inline_search(cur, "Global search...");
-                    } else if x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d {
+                    } else if self.header_box_hit(0, x, y, x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d) {
                         self.open_language_picker();
                     }
                 }
                 Screen::MigrateSearch => {
-                    if x > self.width - 60.0 * d {
+                    if self.header_box_hit(1, x, y, x > self.width - 60.0 * d) {
                         let cur = self.migrate_query.clone();
                         self.open_inline_search(cur, "Search migration target...");
-                    } else if x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d {
+                    } else if self.header_box_hit(0, x, y, x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d) {
                         self.open_language_picker();
                     }
                 }
                 Screen::PrivateLibrary => {
-                    if x > self.width - 84.0 * d {
+                    if self.header_box_hit(2, x, y, x > self.width - 84.0 * d) {
                         self.lock_private_library(db);
                         self.toast("Private Library locked");
-                    } else if x > self.width - 130.0 * d {
+                    } else if self.header_box_hit(1, x, y, x > self.width - 130.0 * d) {
                         self.lib_sheet_open = true;
-                    } else if x > self.width - 178.0 * d {
+                    } else if self.header_box_hit(0, x, y, x > self.width - 178.0 * d) {
                         let cur = self.private_query.clone();
                         self.open_inline_search(cur, "Search private library...");
                     }
                 }
                 Screen::MangaDetail => {
-                    if x > self.width - 60.0 * d {
+                    if self.header_box_hit(0, x, y, x > self.width - 60.0 * d) {
                         self.refresh_detail_manga();
                     }
                 }
                 Screen::Extensions => {
-                    if x > self.width - 78.0 * d {
+                    if self.header_box_hit(0, x, y, x > self.width - 78.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
                             kind: PROMPT_ADD_REPO,
                             title: "Add Extension Repo".into(),
@@ -5462,7 +5491,7 @@ impl AppState {
                     }
                 }
                 Screen::Categories => {
-                    if x > self.width - 80.0 * d {
+                    if self.header_box_hit(0, x, y, x > self.width - 80.0 * d) {
                         self.cmds.push(AppCmd::ShowTextPrompt {
                             kind: PROMPT_ADD_CATEGORY,
                             title: "Add Category".into(),
@@ -7346,8 +7375,18 @@ pub use ui_choices::Choice;
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
 pub use ui_site_error::ErrButton;
+/// Modern's Manga | Anime switch in a header row (two parts and the track's padding).
+pub const MODERN_SWITCH_W_DP: f32 = 110.0;
 #[path = "ui_parts.rs"]
 pub mod ui_parts;
+#[path = "glass_parts.rs"]
+pub mod glass_parts;
+#[cfg(test)]
+#[path = "glass_tests.rs"]
+mod glass_tests;
+#[path = "ui_header.rs"]
+mod ui_header;
+pub use ui_header::header_words_key;
 #[path = "ui_strip.rs"]
 mod ui_strip;
 #[path = "ui_more.rs"]

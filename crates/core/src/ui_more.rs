@@ -24,6 +24,7 @@ const ROW_H: f32 = 58.0;
 pub const DESC_LINE_DP: f32 = 17.0;
 /// The Settings hub's rows are a little taller than More's.
 const HUB_ROW_H: f32 = 68.0;
+
 const GAP: f32 = 12.0;
 /// The new-look note: its card, and the space it takes above the first row.
 const NOTE_H: f32 = 60.0;
@@ -61,6 +62,9 @@ pub struct RowCache {
     hub_complete: bool,
 }
 
+/// The most measured descriptions kept at one window size (a page of settings is about 60).
+pub const DESC_CACHE_MAX: usize = 1024;
+
 /// The key a measured description is remembered under: its words, the room and the text
 /// size, and the look. The drawing side measures with the real font and stores the answer
 /// under this key; layout and drawing then read the same answer.
@@ -85,7 +89,21 @@ impl AppState {
 
     /// Remembers a measurement (called by the drawing side once per new text and room).
     pub fn set_desc_measured(&self, text: &str, w_px: f32, lines: usize, split: usize) {
-        self.desc_measured.borrow_mut().insert(desc_key(text, self.desc_em_px(), w_px, self.modern()), (lines, split));
+        // Entries are keyed by the room they were measured in. When the window, the density
+        // or the look changes, none of the old ones can be asked for again: drop them (a
+        // drag-resize on a computer would otherwise add a whole page of them per step).
+        let epoch = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (self.width.to_bits(), self.density.to_bits(), self.modern()).hash(&mut h);
+            h.finish()
+        };
+        let mut map = self.desc_measured.borrow_mut();
+        if self.desc_epoch.replace(epoch) != epoch || map.len() >= DESC_CACHE_MAX {
+            map.clear();
+        }
+        map.insert(desc_key(text, self.desc_em_px(), w_px, self.modern()), (lines, split));
+        drop(map);
         self.measure_gen.set(self.measure_gen.get() + 1);
     }
 
@@ -162,7 +180,7 @@ impl AppState {
                 let (title, desc) = self.more_row_text(*row);
                 let ((lines, split), done) = self.desc_result(&desc, self.more_desc_width_px(*row));
                 complete &= done;
-                let h = row_height_dp(ROW_H, lines, DESC_LINE_DP) * d;
+                let h = if self.modern() { super::glass_parts::row_min_dp(lines) } else { row_height_dp(ROW_H, lines, DESC_LINE_DP) } * d;
                 out.push(MoreRowInfo { y, h, row: *row, title, desc: desc.into_owned(), lines, split });
                 y += h;
             }
@@ -215,7 +233,7 @@ impl AppState {
             complete &= done;
             info.tops[i] = y;
             info.lines[i] = (lines, split);
-            y += row_height_dp(HUB_ROW_H, lines, DESC_LINE_DP) * self.density;
+            y += if self.modern() { super::glass_parts::row_min_dp(lines) } else { row_height_dp(HUB_ROW_H, lines, DESC_LINE_DP) } * self.density;
         }
         info.tops[SettingsSection::HUB.len()] = y;
         let rc = std::rc::Rc::new(info);

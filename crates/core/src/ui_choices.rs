@@ -2,6 +2,7 @@
 //! ticked. (Rows with two values still flip on a tap.)
 
 use super::*;
+use super::glass_parts;
 
 /// A settings row that opens a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +69,8 @@ impl AppState {
     pub fn theme_option_rects(&self) -> [Rect; 3] {
         let d = self.density;
         let row = self.theme_row_rect();
-        // One connected track: the three options touch.
-        let w = (self.width - 32.0 * d) / 3.0;
-        let y = row.y + 48.0 * d;
-        std::array::from_fn(|i| Rect::new(16.0 * d + i as f32 * w, y, w, ui_parts::CHIP_H_DP * d))
+        // One connected track: the three options touch (see [glass_parts::segmented]).
+        glass_parts::segmented(16.0 * d, row.y + 48.0 * d, self.width - 32.0 * d, 3, d).taps
     }
 
     /// The Frosted glass row (Modern only).
@@ -96,6 +95,7 @@ impl AppState {
 
     pub fn toggle_frosted_glass(&mut self, db: &MangaDb) {
         self.settings.frosted_glass = !self.settings.frosted_glass;
+        self.settings.glass_chosen = true;
         let _ = db.save_settings(&self.settings);
     }
 
