@@ -6,7 +6,8 @@ use super::*;
 use glass_parts as gp;
 
 const W: f32 = 1080.0;
-const H: f32 = 2160.0;
+/// 844 dp tall: not a short screen, so these tests see the boards' gaps (short screens are in top_scroll_tests).
+const H: f32 = 2532.0;
 
 fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
     st.on_touch(0, x, y, 0, db);
@@ -409,17 +410,15 @@ fn each_hiding_mode_has_its_note_and_the_dot_goes_with_the_ones_that_hide_titles
     assert!(st.filter_dot());
     st.settings.downloaded_only = false;
     st.settings.incognito_mode = true;
-    assert_eq!(st.library_notes(), vec![LibNote::Incognito], "reading is not saved: said, though nothing is hidden");
+    assert_eq!(st.library_notes(), vec![], "Incognito hides no titles: no note (More shows the switch)");
     assert!(!st.filter_dot(), "no titles are hidden, so no dot");
     st.settings.downloaded_only = true;
     st.library_filter.unread_only = true;
-    assert_eq!(st.library_notes(), vec![LibNote::Filters, LibNote::DownloadedOnly, LibNote::Incognito], "in the board's order");
+    assert_eq!(st.library_notes(), vec![LibNote::Filters, LibNote::DownloadedOnly], "in the board's order");
     // Words.
     assert_eq!(LibNote::Filters.action(), "Clear");
     assert_eq!(LibNote::DownloadedOnly.action(), "Turn off");
-    assert_eq!(LibNote::Incognito.action(), "Turn off");
     assert_eq!(st.library_note_text(LibNote::DownloadedOnly), "Downloaded only is on");
-    assert_eq!(st.library_note_text(LibNote::Incognito), "Incognito is on: reading isn't saved");
     // Nothing to explain on an empty library.
     let (_d2, empty) = library(Look::Modern, 0);
     let mut empty = empty;
@@ -430,7 +429,9 @@ fn each_hiding_mode_has_its_note_and_the_dot_goes_with_the_ones_that_hide_titles
 
 #[test]
 fn the_note_lines_stack_12_apart_before_the_continue_card_and_the_covers() {
+    // 844 dp tall: not a short screen, so the boards' 12.
     let (db, mut st) = library(Look::Modern, 12);
+    st.height = 844.0 * 3.0;
     let d = st.density;
     st.settings.downloaded_only = true;
     st.library_filter.unread_only = true;
@@ -438,11 +439,11 @@ fn the_note_lines_stack_12_apart_before_the_continue_card_and_the_covers() {
     let f = st.library_flow_layout().unwrap();
     let sw = f.switch.unwrap();
     let rects: Vec<Rect> = f.notes.iter().flatten().map(|(_, r)| *r).collect();
-    assert_eq!(rects.len(), 3);
+    assert_eq!(rects.len(), 2, "Incognito has no note");
     assert!((rects[0].y - (sw.y + sw.h + 12.0 * d)).abs() < 0.01, "12 under the switch (no chips here)");
     assert!((rects[1].y - (rects[0].y + rects[0].h + 12.0 * d)).abs() < 0.01);
     assert_eq!((rects[0].x, rects[0].h), (32.0 * d, 16.0 * d), "on the card text line");
-    assert!((f.grid_top - (rects[2].y + rects[2].h)).abs() < 0.01 || f.grid_top > rects[2].y + rects[2].h);
+    assert!((f.grid_top - (rects[1].y + rects[1].h)).abs() < 0.01 || f.grid_top > rects[1].y + rects[1].h);
     // Turn off / Clear do what they say.
     let by_kind = |st: &AppState, k: LibNote| st.library_flow_layout().unwrap().notes.iter().flatten().find(|(n, _)| *n == k).map(|(_, r)| st.library_note_action_rect(*r)).unwrap();
     let r = by_kind(&st, LibNote::DownloadedOnly);
@@ -452,9 +453,6 @@ fn the_note_lines_stack_12_apart_before_the_continue_card_and_the_covers() {
     let r = by_kind(&st, LibNote::Filters);
     tap_rect(&mut st, &db, r);
     assert!(!st.library_filter.any_active());
-    let r = by_kind(&st, LibNote::Incognito);
-    tap_rect(&mut st, &db, r);
-    assert!(!st.settings.incognito_mode);
     assert!(st.library_notes().is_empty());
 }
 

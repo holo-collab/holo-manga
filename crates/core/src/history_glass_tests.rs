@@ -6,7 +6,8 @@ use super::*;
 use glass_parts as gp;
 
 const W: f32 = 1080.0;
-const H: f32 = 2160.0;
+/// 844 dp tall: not a short screen, so these tests see the boards' gaps (short screens are in top_scroll_tests).
+const H: f32 = 2532.0;
 const DAY: i64 = 86_400_000;
 /// 2026-12-03 20:00 UTC.
 const NOW: i64 = 1_796_328_000_000;
@@ -106,7 +107,7 @@ fn the_page_starts_with_a_label_10_under_the_header_and_one_card_a_day() {
     let (_db, st) = phone(Look::Modern);
     let d = st.density;
     let rows = st.history_layout();
-    let hb = st.header_bottom();
+    let hb = st.page_top();
     match &rows[0] {
         (y, h, HistoryRow::Header(l)) => {
             assert_eq!(l, "Today");
@@ -303,7 +304,7 @@ fn the_manga_anime_control_is_under_the_title_and_taps_where_it_is_drawn() {
     let d = st.density;
     let seg = st.media_switch_rect();
     assert_eq!((seg.x, seg.w, seg.h), (16.0 * d, st.width - 32.0 * d, 36.0 * d));
-    assert!(seg.y + seg.h <= st.header_bottom());
+    assert!(seg.y + seg.h <= st.page_top());
     tap(&mut st, &db, seg.x + seg.w * 0.75, seg.y + seg.h * 0.5, 1000);
     assert_eq!(st.media_kind(), MediaKind::Anime);
     assert!(st.history.is_empty(), "the other side's history");

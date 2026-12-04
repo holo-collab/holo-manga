@@ -123,7 +123,7 @@ impl AppState {
 
     /// Top of the page's body on screen: right under the header (there is no strip above it).
     pub fn ext_body_top(&self) -> f32 {
-        self.header_bottom()
+        self.page_top()
     }
 
     /// Where the first extension row starts.

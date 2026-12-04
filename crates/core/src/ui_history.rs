@@ -34,7 +34,7 @@ pub struct HistoryView {
 
 impl AppState {
     /// The view for drawing, built again only when the entries, the day, the density or the
-    /// look change. Scrolling does not touch it: add `header_bottom() - scroll_y` to each y.
+    /// look change. Scrolling does not touch it: add `page_top() - scroll_y` to each y.
     pub fn history_view(&mut self) -> std::sync::Arc<HistoryView> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -51,7 +51,7 @@ impl AppState {
                 return v.clone();
             }
         }
-        let shift = self.header_bottom() - self.scroll_y;
+        let shift = self.page_top() - self.scroll_y;
         let rows = self.history_layout().into_iter().map(|(y, hh, r)| (y - shift, hh, r)).collect();
         let v = std::sync::Arc::new(HistoryView { rows });
         self.history_view_cache = Some((key, v.clone()));
@@ -72,7 +72,7 @@ impl AppState {
         let (hdr_h, row_h) = if glass { (gp::LABEL_H_DP * d, GLASS_ROW_H * d) } else { (36.0 * d, 72.0 * d) };
         let now = self.clock_ms as i64;
         // The glass page's first label is 16 under the switch, which ends 6 above the header's bottom.
-        let mut y = self.header_bottom() - self.scroll_y + if glass { 10.0 * d } else { 0.0 };
+        let mut y = self.page_top() - self.scroll_y + if glass { 10.0 * d } else { 0.0 };
         let mut out = Vec::with_capacity(self.history.len() + 8);
         let mut last = String::new();
         let mut in_card = false;

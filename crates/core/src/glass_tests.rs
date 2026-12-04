@@ -12,7 +12,7 @@ fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
 fn phone(look: Look) -> AppState {
     let mut st = AppState::new(3.0);
     st.width = 1080.0;
-    st.height = 2160.0;
+    st.height = 2532.0; // 844 dp: not a short screen
     st.bot_ins = 48.0;
     st.top_ins = 72.0;
     st.settings.look = look;
@@ -46,7 +46,7 @@ fn a_modern_main_header_has_the_title_then_the_controls_in_a_capsule() {
     assert_eq!(st.header_bottom(), st.top_ins + 54.0 * d, "the Library's header is its title row only");
     st.screen = Screen::Main(MainTab::Updates);
     let usw = st.media_switch_rect();
-    assert!((st.header_bottom() - (usw.y + usw.h + 6.0 * d)).abs() < 0.01);
+    assert!((st.page_top() - (usw.y + usw.h + 6.0 * d)).abs() < 0.01, "the page starts 6 under the control, and both scroll");
     assert!(st.main_title_slot() > 150.0 * d, "the title has the room the capsule leaves");
     // Tabs without the switch keep the 54 dp header row.
     st.screen = Screen::Main(MainTab::More);

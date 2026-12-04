@@ -14,8 +14,6 @@ use super::*;
 /// The page counts as scrolled once it has moved this far (dp): the first thing (the switch,
 /// 7 dp under the header's row) is then under the header.
 pub const LIB_SCROLLED_DP: f32 = 8.0;
-/// Where the column starts under the header row: 12 under the controls, which have 5 spare.
-const COLUMN_TOP_DP: f32 = 7.0;
 /// One note line, and the gap above each.
 pub const NOTE_LINE_DP: f32 = 16.0;
 const NOTE_GAP_DP: f32 = 12.0;
@@ -71,8 +69,6 @@ pub enum LibNote {
     Filters,
     /// "Downloaded only is on", with Turn off.
     DownloadedOnly,
-    /// "Incognito is on: reading isn't saved", with Turn off.
-    Incognito,
 }
 
 impl LibNote {
@@ -80,7 +76,7 @@ impl LibNote {
     pub fn action(self) -> &'static str {
         match self {
             LibNote::Filters => "Clear",
-            LibNote::DownloadedOnly | LibNote::Incognito => "Turn off",
+            LibNote::DownloadedOnly => "Turn off",
         }
     }
 }
@@ -93,7 +89,7 @@ pub struct LibFlow {
     pub origin: f32,
     pub switch: Option<Rect>,
     pub chips: Option<Rect>,
-    pub notes: [Option<(LibNote, Rect)>; 3],
+    pub notes: [Option<(LibNote, Rect)>; 2],
     pub continue_card: Option<Rect>,
     pub grid_top: f32,
 }
@@ -214,17 +210,17 @@ impl AppState {
 
     /// The page has reached the header: it shows its small title and frosted edge.
     pub fn library_scrolled(&self) -> bool {
-        self.library_flow() && self.scroll_y > LIB_SCROLLED_DP * self.density
+        self.library_flow() && self.top_scrolled()
     }
 
     /// The notes that apply now, in the board's order. Nothing on an empty library.
-    fn notes_now(&self) -> [Option<LibNote>; 3] {
-        let mut out = [None; 3];
+    fn notes_now(&self) -> [Option<LibNote>; 2] {
+        let mut out = [None; 2];
         if self.library.is_empty() {
             return out;
         }
         let mut n = 0;
-        for (on, note) in [(self.library_filter.any_active(), LibNote::Filters), (self.settings.downloaded_only, LibNote::DownloadedOnly), (self.settings.incognito_mode, LibNote::Incognito)] {
+        for (on, note) in [(self.library_filter.any_active(), LibNote::Filters), (self.settings.downloaded_only, LibNote::DownloadedOnly)] {
             if on {
                 out[n] = Some(note);
                 n += 1;
@@ -246,7 +242,6 @@ impl AppState {
         match n {
             LibNote::Filters => format!("Showing {} of {} · filters on", self.visible_library_count(), self.library.len()),
             LibNote::DownloadedOnly => "Downloaded only is on".into(),
-            LibNote::Incognito => "Incognito is on: reading isn't saved".into(),
         }
     }
 
@@ -263,14 +258,12 @@ impl AppState {
         match n {
             LibNote::Filters => self.library_filter = LibraryFilter::default(),
             LibNote::DownloadedOnly => self.settings.downloaded_only = false,
-            LibNote::Incognito => self.settings.incognito_mode = false,
         }
         self.scroll_y = 0.0;
         let _ = db.save_settings(&self.settings);
         self.toast(match n {
             LibNote::Filters => "Filters cleared",
             LibNote::DownloadedOnly => "Showing all titles",
-            LibNote::Incognito => "Incognito is off",
         });
     }
 
@@ -284,7 +277,9 @@ impl AppState {
         let s = self.scroll_y;
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
         let mut f = LibFlow { origin: o, ..Default::default() };
-        let mut y = COLUMN_TOP_DP * d;
+        // On a short screen each gap gives up 4 dp (see `gap_tight`).
+        let tight = self.gap_tight();
+        let mut y = self.switch_gap();
         let mut any = false;
         if self.shows_media_switch() {
             f.switch = Some(Rect::new(x, o + y - s, w, gp::SEG_H_DP * d));
@@ -293,7 +288,7 @@ impl AppState {
         }
         if self.has_category_tabs() {
             if any {
-                y += 12.0 * d;
+                y += 12.0 * d - tight;
             }
             f.chips = Some(Rect::new(self.content_left(), o + y - s, self.content_width(), gp::SEG_H_DP * d));
             y += gp::SEG_H_DP * d;
@@ -301,13 +296,13 @@ impl AppState {
         let (nx, nw) = (self.content_left() + 2.0 * gp::SIDE_DP * d, (self.content_width() - 4.0 * gp::SIDE_DP * d).max(1.0));
         for (slot, note) in f.notes.iter_mut().zip(self.notes_now()) {
             if let Some(note) = note {
-                y += NOTE_GAP_DP * d;
+                y += NOTE_GAP_DP * d - tight;
                 *slot = Some((note, Rect::new(nx, o + y - s, nw, NOTE_LINE_DP * d)));
                 y += NOTE_LINE_DP * d;
             }
         }
         if self.shows_continue_row() {
-            y += 16.0 * d;
+            y += 16.0 * d - tight;
             f.continue_card = Some(Rect::new(x, o + y - s, w, CONTINUE_H_DP * d));
             y += CONTINUE_H_DP * d;
         }

@@ -1,0 +1,224 @@
+//! The top of the glass phone's tab pages scrolls away with the page: the big title, the
+//! Manga | Anime control, the chips and the notes. The small header takes over once the big
+//! title has gone. No Incognito note. On a window under 760 dp tall the gaps are tighter and
+//! the controls keep their heights.
+
+use super::*;
+use glass_parts as gp;
+
+const W: f32 = 1080.0;
+
+fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
+    st.on_touch(0, x, y, 0, db);
+    st.on_touch(2, x, y, 30, db);
+}
+
+/// A phone `h_dp` dp tall, on `screen`, in Modern, with `n` titles in the library.
+fn phone_on(screen: Screen, h_dp: f32, n: usize) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    for i in 0..n {
+        let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("Title {i}"), in_library: true, unread_count: 3, ..Default::default() }).unwrap();
+        let chs: Vec<ChapterItem> = (1..=3).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Ch {c}"), chapter_number: c as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &chs, 100).unwrap();
+    }
+    let mut st = AppState::new(3.0);
+    st.width = W;
+    st.height = h_dp * 3.0;
+    st.bot_ins = 48.0;
+    st.top_ins = 72.0;
+    st.load_from_db(&db);
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.screen = screen;
+    st.private_unlocked = true;
+    st.cmds.clear();
+    (db, st)
+}
+
+fn library(h_dp: f32) -> (MangaDb, AppState) {
+    phone_on(Screen::Main(MainTab::Library), h_dp, 12)
+}
+
+/// A library with a category (so chips show), a Continue card and Downloaded only on.
+fn full_library(h_dp: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = library(h_dp);
+    st.categories = vec![Category { id: 1, name: "Reading".into(), ..Default::default() }];
+    st.settings.show_category_tabs = true;
+    st.settings.downloaded_only = true;
+    let m = st.library[0].clone();
+    st.continue_items = vec![ContinueItem { manga: m, title: "Title 0".into(), label: "Ch 2 · page 3".into(), progress: 0.3, chapter_id: 1, line: "Title 0 · Ch 2".into() }];
+    (db, st)
+}
+
+fn scroll_to(st: &mut AppState, dp: f32) {
+    st.max_scroll = 100_000.0;
+    st.scroll_y = dp * st.density;
+}
+
+// ---- no Incognito note ----
+
+#[test]
+fn the_notes_never_include_incognito() {
+    let (_db, mut st) = library(844.0);
+    st.settings.incognito_mode = true;
+    assert!(st.library_notes().is_empty(), "Incognito hides no titles and More shows the switch: no note, got {:?}", st.library_notes());
+    st.settings.downloaded_only = true;
+    st.library_filter.unread_only = true;
+    assert_eq!(st.library_notes(), vec![LibNote::Filters, LibNote::DownloadedOnly], "only what hides titles");
+    st.settings.incognito_mode = false;
+    assert_eq!(st.library_notes(), vec![LibNote::Filters, LibNote::DownloadedOnly]);
+}
+
+// ---- the top block moves with the scroll ----
+
+#[test]
+fn the_librarys_top_block_moves_with_the_page_and_its_taps_follow() {
+    let (db, mut st) = full_library(844.0);
+    let d = st.density;
+    let f0 = st.library_flow_layout().unwrap();
+    scroll_to(&mut st, 20.0);
+    let f1 = st.library_flow_layout().unwrap();
+    let s = 20.0 * d;
+    assert_eq!(f1.switch.unwrap().y, f0.switch.unwrap().y - s);
+    assert_eq!(f1.chips.unwrap().y, f0.chips.unwrap().y - s);
+    assert_eq!(f1.notes[0].unwrap().1.y, f0.notes[0].unwrap().1.y - s);
+    assert_eq!(f1.continue_card.unwrap().y, f0.continue_card.unwrap().y - s);
+    // A tap on the Anime half of the switch, where it is now, switches.
+    let sw = f1.switch.unwrap();
+    assert!(sw.y + sw.h > st.header_bottom(), "still on show");
+    assert_eq!(st.media_kind(), MediaKind::Manga);
+    tap(&mut st, &db, sw.x + sw.w * 0.75, sw.y + sw.h * 0.5);
+    assert_eq!(st.media_kind(), MediaKind::Anime, "the tap followed the switch up the page");
+}
+
+#[test]
+fn a_tab_pages_switch_moves_with_the_page_and_taps_where_it_is() {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+        let (db, mut st) = phone_on(screen.clone(), 844.0, 3);
+        let d = st.density;
+        let top0 = st.page_top();
+        let sw0 = st.media_switch_rect();
+        assert!(sw0.y >= st.header_bottom(), "{screen:?}: the control is under the header row, not in it");
+        scroll_to(&mut st, 14.0);
+        let sw1 = st.media_switch_rect();
+        assert_eq!(sw1.y, sw0.y - 14.0 * d, "{screen:?}: it went up with the page");
+        assert_eq!(st.page_top(), top0, "{screen:?}: where the page starts at the top does not move");
+        assert_eq!(st.header_bottom(), st.top_ins + 54.0 * d, "{screen:?}: the header is one row");
+        assert_eq!(st.media_kind(), MediaKind::Manga);
+        tap(&mut st, &db, sw1.x + sw1.w * 0.75, sw1.y + sw1.h * 0.5);
+        assert_eq!(st.media_kind(), MediaKind::Anime, "{screen:?}: the tap followed the control");
+    }
+}
+
+#[test]
+fn a_tab_pages_first_content_starts_where_the_page_top_says() {
+    let (_db, st) = phone_on(Screen::Main(MainTab::Browse), 844.0, 3);
+    let d = st.density;
+    assert_eq!(st.page_top(), st.header_bottom() + (7.0 + 36.0 + 6.0) * d, "the old media row, now part of the page");
+    assert_eq!(st.sources_list_top(), st.page_top());
+}
+
+// ---- the small header takes over ----
+
+#[test]
+fn the_small_header_takes_over_when_the_big_title_has_gone() {
+    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+        let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
+        let d = st.density;
+        st.max_scroll = 100_000.0;
+        st.scroll_y = 0.0;
+        assert!(!st.title_is_small() && !st.top_scrolled(), "{screen:?}: at the top the big title shows");
+        assert_eq!(st.big_title_dy(), 0.0);
+        st.scroll_y = 25.9 * d;
+        assert!(!st.title_is_small(), "{screen:?}: the big title is still on its way up");
+        assert!(st.top_scrolled(), "{screen:?}: the edge washes from the first thing passing under");
+        assert_eq!(st.big_title_dy(), -25.9 * d, "{screen:?}: the big title scrolls with the page");
+        st.scroll_y = 26.0 * d;
+        assert!(st.title_is_small(), "{screen:?}: gone by its own height: the 17 dp title takes over");
+        assert_eq!(st.big_title_dy(), 0.0);
+        st.scroll_y = 8.0 * d;
+        assert!(!st.top_scrolled(), "{screen:?}: the edge starts just past the gap above the control");
+        st.scroll_y = 8.1 * d;
+        assert!(st.top_scrolled(), "{screen:?}");
+    }
+    // Classic keeps its fixed top, and so does a computer.
+    let (_db, mut st) = library(844.0);
+    st.settings.look = Look::Classic;
+    scroll_to(&mut st, 200.0);
+    assert!(!st.title_is_small() && !st.top_scrolled() && st.big_title_dy() == 0.0);
+}
+
+// ---- short screens ----
+
+#[test]
+fn the_gaps_are_tighter_under_760_dp_and_the_same_from_760() {
+    let gaps = |h: f32| {
+        let (_db, st) = full_library(h);
+        let d = st.density;
+        let f = st.library_flow_layout().unwrap();
+        let (sw, ch, note, card) = (f.switch.unwrap(), f.chips.unwrap(), f.notes[0].unwrap().1, f.continue_card.unwrap());
+        (
+            (sw.y - st.header_bottom()) / d,
+            (ch.y - (sw.y + sw.h)) / d,
+            (note.y - (ch.y + ch.h)) / d,
+            (card.y - (note.y + note.h)) / d,
+            (f.grid_top - (card.y + card.h)) / d,
+        )
+    };
+    let tall = gaps(844.0);
+    assert_eq!(tall, (7.0, 12.0, 12.0, 16.0, 0.0), "the boards' gaps");
+    assert_eq!(gaps(760.0), tall, "760 is not short");
+    let short = gaps(720.0);
+    assert_eq!(short, (3.0, 8.0, 8.0, 12.0, 0.0), "each gap gives up 4 dp: 12 becomes 8");
+    // The first content (the grid's top) is higher by the sum.
+    let top = |h: f32| {
+        let (_db, st) = full_library(h);
+        st.library_flow_layout().unwrap().grid_top - st.header_bottom()
+    };
+    let saved = (top(844.0) - top(720.0)) / 3.0;
+    assert!((saved - 16.0).abs() < 0.01, "about 16 dp in all, got {saved}");
+}
+
+#[test]
+fn control_heights_do_not_change_with_the_screen() {
+    let size = |h: f32| {
+        let (_db, st) = full_library(h);
+        let f = st.library_flow_layout().unwrap();
+        (f.switch.unwrap().h, f.chips.unwrap().h, f.notes[0].unwrap().1.h, f.continue_card.unwrap().h, st.header_rects().trailing.unwrap().h, st.header_rects().boxes[0].h)
+    };
+    assert_eq!(size(720.0), size(844.0));
+    assert_eq!(size(720.0).0, 36.0 * 3.0);
+}
+
+#[test]
+fn the_other_tab_pages_tighten_their_two_gaps_too() {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+        let at = |h: f32| {
+            let (_db, st) = phone_on(screen.clone(), h, 3);
+            let d = st.density;
+            let sw = st.media_switch_rect();
+            ((sw.y - st.header_bottom()) / d, (st.page_top() - (sw.y + sw.h)) / d, sw.h / d)
+        };
+        assert_eq!(at(844.0), (7.0, 6.0, 36.0), "{screen:?}");
+        assert_eq!(at(760.0), (7.0, 6.0, 36.0), "{screen:?}");
+        assert_eq!(at(720.0), (3.0, 2.0, 36.0), "{screen:?}: 4 dp off above and below, the control as tall");
+    }
+}
+
+#[test]
+fn a_short_desktop_window_has_a_tighter_chip_strip_too() {
+    let desk = |h: f32| {
+        let (_db, mut st) = library(844.0);
+        st.desktop = true;
+        st.density = 1.0;
+        st.width = 1280.0;
+        st.height = h;
+        st.top_ins = 0.0;
+        st.bot_ins = 0.0;
+        st
+    };
+    assert_eq!(desk(900.0).cat_strip_h(), 48.0);
+    assert_eq!(desk(759.0).cat_strip_h(), 40.0, "4 above and below the chips, which stay 36 high");
+    assert!(desk(759.0).short_screen() && !desk(760.0).short_screen());
+}

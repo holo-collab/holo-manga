@@ -63,7 +63,10 @@ fn end_centre(b: Rect) -> (f32, f32) {
 pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
-    let hb = st.header_bottom();
+    // Where the page starts at its top (under the control that scrolls with it), and how high
+    // a row may go: up under the scrolled header, which washes and blurs it.
+    let hb = st.page_top();
+    let cull = if st.top_scrolls() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let view = st.updates_view();
     let (groups, layout) = (&view.groups, &view.layout);
@@ -79,13 +82,13 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         if matches!(row, UpdatesRow::Item(_)) {
             open = Some((open.map_or(*ry, |(a, _)| a), ry + rh));
         } else if let Some((a, b)) = open.take() {
-            if top + b >= hb && top + a <= bottom {
+            if top + b >= cull && top + a <= bottom {
                 draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
             }
         }
     }
     if let Some((a, b)) = open {
-        if top + b >= hb && top + a <= bottom {
+        if top + b >= cull && top + a <= bottom {
             draw_card(batch, pal, d, Rect::new(card_x, top + a, card_w, b - a));
         }
     }
@@ -99,7 +102,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let mut first_in_day = true;
     for (ry, rh, row) in layout.iter() {
         let y = top + ry;
-        let on_screen = y + rh >= hb && y <= bottom;
+        let on_screen = y + rh >= cull && y <= bottom;
         match row {
             UpdatesRow::Note => {
                 if on_screen {
@@ -204,7 +207,10 @@ fn draw_errors_note(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
-    let hb = st.header_bottom();
+    // Where the page starts at its top (under the control that scrolls with it), and how high
+    // a row may go: up under the scrolled header, which washes and blurs it.
+    let hb = st.page_top();
+    let cull = if st.top_scrolls() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let (left, cw) = (st.content_left(), st.content_width());
     let none_match = !st.history.is_empty() && !st.history_query.trim().is_empty() && st.history_view().rows.is_empty();
@@ -233,13 +239,13 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         if matches!(row, HistoryRow::Item(_)) {
             open = Some((open.map_or(*y, |(a, _)| a), y + h));
         } else if let Some((a, b)) = open.take() {
-            if b >= hb && a <= bottom {
+            if b >= cull && a <= bottom {
                 draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
             }
         }
     }
     if let Some((a, b)) = open {
-        if b >= hb && a <= bottom {
+        if b >= cull && a <= bottom {
             draw_card(batch, pal, d, Rect::new(card_x, a, card_w, b - a));
         }
     }
@@ -248,7 +254,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let col = Rgba::hex(pal.sub);
     for (ry, h, row) in layout.iter() {
         let y = &(base + ry);
-        let on_screen = y + h >= hb && *y <= bottom;
+        let on_screen = y + h >= cull && *y <= bottom;
         match row {
             HistoryRow::Header(label) => {
                 first_in_day = true;

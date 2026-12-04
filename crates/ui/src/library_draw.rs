@@ -150,7 +150,6 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     let icon = match note {
         LibNote::Filters => LineIcon::Filter,
         LibNote::DownloadedOnly => LineIcon::PhoneDown,
-        LibNote::Incognito => LineIcon::EyeOff,
     };
     glass::draw_line_icon(batch, icon, rect.x + 7.0 * d, rect.y + rect.h * 0.5, 14.0 * d, col);
     let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::SectionLabel, d));
@@ -167,9 +166,6 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         }
         LibNote::DownloadedOnly => {
             r.text(gl, batch, "Downloaded only is on", rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
-        }
-        LibNote::Incognito => {
-            r.text(gl, batch, "Incognito is on: reading isn't saved", rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
         }
     }
     r.text(gl, batch, action, rect.x + rect.w - aw, label_baseline(rect.y, rect.h, aem), aem, aw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));

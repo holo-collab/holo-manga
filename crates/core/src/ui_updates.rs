@@ -192,7 +192,7 @@ impl AppState {
     pub fn updates_cards(&self) -> Vec<Rect> {
         let d = self.density;
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
-        let top = self.header_bottom() - self.scroll_y;
+        let top = self.page_top() - self.scroll_y;
         let mut cards: Vec<Rect> = Vec::new();
         let mut open: Option<(f32, f32)> = None;
         for (y, h, row) in self.updates_layout(0.0) {
@@ -224,7 +224,7 @@ impl AppState {
         let d = self.density;
         let base = if grouped { GLASS_GROUP_H } else { GLASS_ROW_H } * d;
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
-        let row = Rect::new(x, self.header_bottom() + ry - self.scroll_y + (rh - base), w, base);
+        let row = Rect::new(x, self.page_top() + ry - self.scroll_y + (rh - base), w, base);
         // The grid lays out the top part; a card of several chapters has its buttons under it.
         let top = Rect::new(row.x, row.y, row.w, GLASS_ROW_H * d);
         let g = gp::row_grid(top, gp::RowLead::Slot, gp::RowEnd::Glyph, d);
@@ -358,14 +358,14 @@ impl AppState {
             }
             // Under the cover, on the words' line: 36 high, 8 apart.
             let x = self.content_left() + (gp::SIDE_DP + gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
-            let y = self.header_bottom() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
+            let y = self.page_top() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
             let read_w = 96.0 * d;
             return Some([(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, 140.0 * d, 36.0 * d), UpdButton::Download)]);
         }
         if rh < CARD_H * d {
             return None;
         }
-        let y = self.header_bottom() + self.updates_banner_h() + ry - self.scroll_y + 66.0 * d;
+        let y = self.page_top() + self.updates_banner_h() + ry - self.scroll_y + 66.0 * d;
         let x = self.content_left() + 62.0 * d + self.card_shift_px();
         Some([
             (Rect::new(x, y, 104.0 * d, 36.0 * d), UpdButton::Read),
@@ -384,7 +384,7 @@ impl AppState {
 
     /// A tap on the Updates list at screen `(x, y)`.
     pub(crate) fn updates_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        let rel_y = y - self.header_bottom() + self.scroll_y - self.updates_banner_h();
+        let rel_y = y - self.page_top() + self.scroll_y - self.updates_banner_h();
         let layout = self.updates_layout(0.0);
         if self.glass_page() {
             // The line that says some titles failed opens the reasons.

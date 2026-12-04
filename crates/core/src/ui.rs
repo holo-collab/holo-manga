@@ -2944,9 +2944,9 @@ impl AppState {
     }
 
     pub fn header_bottom(&self) -> f32 {
-        // The phone Library's switch scrolls with the page under a one-row header.
-        let below = if self.media_switch_below() && !self.library_flow() { glass_parts::MEDIA_ROW_DP } else { 0.0 };
-        self.top_ins + (54.0 + below) * self.density
+        // The glass phone's tab pages have a one-row header: the switch under it scrolls with
+        // the page (see `page_top`).
+        self.top_ins + 54.0 * self.density
     }
 
     /// Modern on a phone: the Manga | Anime switch is a full-width segmented control on a row
@@ -3319,9 +3319,10 @@ impl AppState {
         if self.library_flow() {
             48.0 * self.density
         } else if self.continue_on_strip() {
-            64.0 * self.density
+            // A short window gives up 4 dp above and below the row.
+            64.0 * self.density - 2.0 * self.gap_tight()
         } else if self.modern() {
-            48.0 * self.density
+            48.0 * self.density - 2.0 * self.gap_tight()
         } else {
             38.0 * self.density
         }
@@ -3892,9 +3893,10 @@ impl AppState {
             return sw;
         }
         if self.media_switch_below() {
-            // The segmented control under the title row: 12 under the controls, margins 16.
+            // The segmented control under the title row: 12 under the controls (8 on a short
+            // screen), margins 16. It scrolls away with the page.
             let h = glass_parts::SEG_H_DP * d;
-            return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.top_ins + (glass_parts::HEADER_ROW_DP - 5.0 + 12.0) * d, (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0), h);
+            return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.header_bottom() + self.switch_gap() - self.scroll_y, (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0), h);
         }
         if self.modern() {
             let (w, h) = (MODERN_SWITCH_W_DP * d, glass_parts::SEG_H_DP * d);
@@ -5678,7 +5680,7 @@ impl AppState {
                 self.handle_back(db);
                 return;
             }
-            if self.shows_media_switch() && !self.library_flow() {
+            if self.shows_media_switch() && !self.top_scrolls() {
                 let p = self.media_switch_rect();
                 if p.contains(x, y) {
                     let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
@@ -5884,6 +5886,16 @@ impl AppState {
             return;
         }
 
+        // The Manga | Anime control scrolls with the page: it is tapped where it is now.
+        if self.top_scrolls() && !self.library_flow() && self.media_switch_rect().contains(x, y) {
+            let p = self.media_switch_rect();
+            let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
+            if kind != self.media_kind() {
+                self.set_media_kind(kind, db);
+            }
+            return;
+        }
+
         // Body tap dispatch per screen
         match self.screen.clone() {
             Screen::Main(MainTab::Library) if self.library_flow() => self.library_flow_tap(x, y, db),
@@ -6008,7 +6020,12 @@ impl AppState {
                     return;
                 }
                 let chips_h = self.private_chips_h();
-                if y >= hb && y < hb + chips_h {
+                // The chips, the four actions and the note are where the page has them now.
+                let pt = self.private_block_top();
+                if y < pt {
+                    return;
+                }
+                if y < pt + chips_h {
                     // A chip: what the drawing left as each one's place.
                     if let Some(i) = self.private_tab_hits.iter().position(|r| r.w > 0.0 && x >= r.x && x < r.x + r.w) {
                         if let Some((cid, _)) = self.private_tabs().into_iter().nth(i) {
@@ -6019,7 +6036,7 @@ impl AppState {
                     return;
                 }
                 let strip_h = chips_h + self.private_strip_rect().h;
-                if y < hb + strip_h {
+                if y < pt + strip_h {
                     let chips = self.private_chip_rects();
                     // A tap between two chips counts for the nearer one.
                     let col = (0..4).min_by(|a, b| {
@@ -6052,7 +6069,9 @@ impl AppState {
                 let mut content_top = self.private_content_top();
                 if self.has_library_banner() && !self.private_library.is_empty() {
                     let bh = 32.0 * d;
-                    if y < content_top + bh {
+                    // The note line moves with the page on the glass phone.
+                    let banner_y = content_top - if self.top_scrolls() { self.scroll_y } else { 0.0 };
+                    if y < banner_y + bh {
                         self.clear_library_filters(db);
                         self.toast("Filters cleared");
                         return;
@@ -6097,7 +6116,7 @@ impl AppState {
                 }
             }
             Screen::Main(MainTab::Updates) => {
-                if self.shows_update_errors_strip() && y < hb + self.updates_banner_h() {
+                if self.shows_update_errors_strip() && y < self.page_top() + self.updates_banner_h() {
                     self.push_screen(Screen::UpdateErrors);
                     return;
                 }
@@ -6107,7 +6126,7 @@ impl AppState {
             Screen::Main(MainTab::Browse) => {
                 // Sources only: the Extensions page is reached from the header.
                 let sub_h = 0.0;
-                let content_top = hb + sub_h;
+                let content_top = self.page_top() + sub_h;
                 match self.browse_subtab {
                     BrowseSubTab::Sources => {
                         let rel_y = y - content_top + self.scroll_y;
@@ -7788,6 +7807,12 @@ pub use ui_continue::ContinueItem;
 #[cfg(test)]
 #[path = "updates_glass_tests.rs"]
 mod updates_glass_tests;
+#[path = "ui_top.rs"]
+mod ui_top;
+pub use ui_top::{GAP_TIGHTEN_DP, SHORT_SCREEN_DP, SWITCH_TOP_DP, TITLE_SWAP_DP};
+#[cfg(test)]
+#[path = "top_scroll_tests.rs"]
+mod top_scroll_tests;
 #[path = "ui_library.rs"]
 mod ui_library;
 pub use ui_library::{

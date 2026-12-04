@@ -17,7 +17,7 @@ fn browse(look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(3.0);
     st.width = 1080.0;
-    st.height = 2160.0;
+    st.height = 2532.0; // 844 dp: not a short screen
     st.top_ins = 72.0;
     st.bot_ins = 48.0;
     st.settings.look = look;
@@ -48,9 +48,9 @@ fn site_row(st: &AppState, name: &str) -> usize {
 fn there_is_no_sources_extensions_strip_on_any_look() {
     for look in [Look::Modern, Look::Classic] {
         let (_db, mut st) = browse(look);
-        assert_eq!(st.sources_list_top(), st.header_bottom(), "{look:?}: the list starts right under the header");
+        assert_eq!(st.sources_list_top(), st.page_top(), "{look:?}: the list starts right under the header (and, on the glass phone, the control that scrolls with it)");
         st.browse_subtab = BrowseSubTab::Extensions;
-        assert_eq!(st.ext_body_top(), st.header_bottom(), "{look:?}");
+        assert_eq!(st.ext_body_top(), st.page_top(), "{look:?}");
     }
 }
 
@@ -390,7 +390,7 @@ fn the_private_library_has_the_manga_anime_control_on_the_glass_phone() {
     assert!(st.shows_media_switch());
     let sw = st.media_switch_rect();
     assert!(sw.y > st.top_ins + 44.0 * 3.0, "under the header row: {sw:?}");
-    assert!(sw.y + sw.h <= st.header_bottom(), "inside the header");
+    assert!(sw.y + sw.h <= st.page_top(), "inside the top block that scrolls");
     assert_eq!(st.media_kind(), MediaKind::Manga);
     tap(&mut st, &db, Rect::new(sw.x + sw.w * 0.75, sw.y, 1.0, sw.h));
     assert_eq!(st.media_kind(), MediaKind::Anime);
@@ -404,8 +404,8 @@ fn the_four_private_actions_are_chips_under_the_control_and_the_note_follows() {
     let (db, mut st) = private(Look::Modern);
     let strip = st.private_strip_rect();
     assert!(strip.y >= st.header_bottom());
-    let hb = st.header_bottom();
-    assert_eq!(strip.y, hb, "the chips start right under the header");
+    let hb = st.page_top();
+    assert_eq!(strip.y, hb, "the chips start right under the control, and scroll away with it");
     // Restore is the second chip.
     let chips = st.private_chip_rects();
     assert!(chips.iter().all(|c| c.x >= 16.0 * 3.0 - 0.1 && c.x + c.w <= st.width - 16.0 * 3.0 + 0.1 && c.h >= 36.0 * 3.0 - 0.1), "{chips:?}");
@@ -592,10 +592,10 @@ fn private_chips_are_all_then_the_categories_its_titles_use_and_pick_what_shows(
     let names: Vec<String> = st.private_tabs().into_iter().map(|(_, n)| n).collect();
     assert_eq!(names, ["All", "Default", "Reading", "Later"], "Unused has no private title, so no chip");
     assert!(st.private_chips_h() > 0.0);
-    assert_eq!(st.private_strip_rect().y, st.header_bottom() + st.private_chips_h(), "the four actions sit under the chips");
+    assert_eq!(st.private_strip_rect().y, st.page_top() + st.private_chips_h(), "the four actions sit under the chips");
     assert_eq!(st.visible_private_library().len(), 4);
     // The drawing leaves where each chip is; a tap on the third picks Reading.
-    let band = Rect::new(0.0, st.header_bottom(), 100.0, st.private_chips_h());
+    let band = Rect::new(0.0, st.page_top(), 100.0, st.private_chips_h());
     st.private_tab_hits = (0..4).map(|i| Rect::new(i as f32 * 100.0, band.y, 100.0, band.h)).collect();
     tap(&mut st, &db, Rect::new(250.0, band.y + 10.0, 1.0, 1.0));
     assert_eq!(st.private_category, Some(11));
@@ -606,5 +606,5 @@ fn private_chips_are_all_then_the_categories_its_titles_use_and_pick_what_shows(
     // No categories in use: no row, and the actions start right under the header.
     let (_db, none) = private(Look::Modern);
     assert_eq!(none.private_chips_h(), 0.0);
-    assert_eq!(none.private_strip_rect().y, none.header_bottom());
+    assert_eq!(none.private_strip_rect().y, none.page_top());
 }

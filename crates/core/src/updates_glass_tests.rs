@@ -6,7 +6,8 @@ use super::*;
 use glass_parts as gp;
 
 const W: f32 = 1080.0;
-const H: f32 = 2160.0;
+/// 844 dp tall: not a short screen, so these tests see the boards' gaps (short screens are in top_scroll_tests).
+const H: f32 = 2532.0;
 const NOW: i64 = 1_796_328_000_000;
 const MIN: i64 = 60_000;
 const HOUR: i64 = 60 * MIN;
@@ -363,7 +364,7 @@ fn the_cards_follow_the_rows_one_per_day() {
     assert_eq!(cards[0].w, st.width - 32.0 * d);
     let rows = st.updates_layout(0.0);
     let (first, last) = (rows.iter().find(|r| matches!(r.2, UpdatesRow::Item(_))).unwrap(), rows.last().unwrap());
-    assert_eq!(cards[0].y, st.header_bottom() + first.0);
+    assert_eq!(cards[0].y, st.page_top() + first.0);
     assert_eq!(cards[0].h, last.0 + last.1 - first.0);
 }
 
@@ -440,7 +441,7 @@ fn the_manga_anime_control_sits_under_the_title_and_a_tap_on_its_drawn_rect_swit
     assert_eq!(seg.x, 16.0 * d);
     assert_eq!(seg.w, st.width - 32.0 * d);
     assert!(seg.y >= st.top_ins + 54.0 * d - 6.0 * d, "under the title row");
-    assert!(seg.y + seg.h <= st.header_bottom());
+    assert!(seg.y + seg.h <= st.page_top());
     assert_eq!(st.media_kind(), MediaKind::Manga);
     tap(&mut st, &db, seg.x + seg.w * 0.75, seg.y + seg.h * 0.5);
     assert_eq!(st.media_kind(), MediaKind::Anime);

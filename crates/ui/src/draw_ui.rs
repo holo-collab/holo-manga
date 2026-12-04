@@ -59,7 +59,7 @@ fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
         out[n] = st.nav_bar_rect();
         n += 1;
         // A scrolled header frosts the covers that pass under it.
-        if st.library_scrolled() || st.title_scrolled() {
+        if st.top_scrolled() || st.title_scrolled() {
             out[n] = crate::library_draw::edge_rect(st);
             n += 1;
         }
@@ -956,9 +956,6 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     if st.ext_has_back() {
         // The Extensions page: an opened page (Back, title) with search and Languages.
         let h = draw_opened_chrome(gl, r, batch, st, "Extensions", "");
-        if st.shows_media_switch() {
-            draw_media_switch(gl, r, batch, st);
-        }
         let ink = glass::glass_ink(pal, !st.ext_query.is_empty());
         let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
         let (x, y) = mid(h.boxes[0]);
@@ -969,13 +966,16 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
     // The phone Library is one column under a one-row header: nothing is drawn behind the
     // header until the page scrolls under it, and then its edge washes and blurs the covers.
+    // The other glass tab pages are the same: the big title, the switch and what is under it
+    // scroll with the page, and the header washes once they are under it.
     let flow = st.library_flow();
-    let scrolled = st.library_scrolled();
-    if flow {
-        if st.selecting_titles() {
-            crate::library_draw::draw_selection_header(gl, r, batch, st, scrolled);
-            return;
-        }
+    let top_scrolls = st.top_scrolls();
+    let scrolled = st.top_scrolled();
+    if flow && st.selecting_titles() {
+        crate::library_draw::draw_selection_header(gl, r, batch, st, scrolled);
+        return;
+    }
+    if top_scrolls {
         if scrolled {
             crate::library_draw::draw_edge(batch, st);
             if glass_on(st) {
@@ -1002,14 +1002,15 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     } else {
         (pal.ty.size(Role::PageTitle), h.title_room)
     };
-    let hh = gp::HeaderRects { title_room: room, ..h };
-    if scrolled {
-        // Scrolled: the small title (17) on the left, the controls as they were.
+    if st.title_is_small() {
+        // The big title has gone up under the header: the small title (17) on the left.
         glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
     } else {
+        // The big title scrolls with the page.
+        let hh = gp::HeaderRects { title_room: room, cy: h.cy + st.big_title_dy(), ..h };
         glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
     }
-    if st.shows_media_switch() && !flow {
+    if st.shows_media_switch() && !top_scrolls {
         draw_media_switch(gl, r, batch, st);
     }
     let ink = |on: bool| glass::glass_ink(pal, on);
@@ -1370,8 +1371,19 @@ pub(crate) fn sub_title_px(r: &mut Renderer, st: &mut AppState, pal: &Palette, t
 fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, title: &str, words: &str) -> gp::HeaderRects {
     let pal = palette(st);
     let d = st.density;
-    let (fill, under) = (control_glass(st), bg(st));
-    batch.rect(Rect::new(0.0, 0.0, st.width, st.header_bottom()), Rgba::hex(under), 0.0);
+    let (mut fill, under) = (control_glass(st), bg(st));
+    if st.top_scrolls() {
+        // A page that scrolls its top (the Extensions page, the Private library): plain until
+        // the page is under the header, then the header's edge.
+        if st.top_scrolled() {
+            crate::library_draw::draw_edge(batch, st);
+            if glass_on(st) {
+                fill = Fill::Frost;
+            }
+        }
+    } else {
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.header_bottom()), Rgba::hex(under), 0.0);
+    }
     if !words.is_empty() {
         let w = glass::text_capsule_words(r, pal, d, words);
         st.set_header_words_w(w);
@@ -2077,7 +2089,11 @@ fn draw_main_content(
 ) {
     let pal = palette(st);
     let d = st.density;
-    let hb = st.header_bottom();
+    // Where the page starts at its top: on the glass phone's tab pages, under the control that
+    // scrolls with the page. Rows go up under the scrolled header (it washes them), so they
+    // are drawn to the top of the screen.
+    let hb = st.page_top();
+    let cull = if st.top_scrolls() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let cx = st.content_left();
     let cw = st.content_width();
@@ -2085,6 +2101,9 @@ fn draw_main_content(
     if tab == MainTab::Library && st.library_flow() {
         crate::library_draw::draw_flow(gl, r, batch, st);
         return;
+    }
+    if st.top_scrolls() && st.media_switch_rect().y + st.media_switch_rect().h > 0.0 {
+        draw_media_switch(gl, r, batch, st);
     }
     // The glass pages: rows and cards as the boards have them.
     if st.glass_page() {
@@ -2392,14 +2411,14 @@ fn draw_main_content(
                         let modern = pal.round;
                         if modern {
                             let it = rows.iter().map(|(ry, rh, row)| (top + ry, *rh, matches!(row, SourceRow::Site(_))));
-                            draw_row_cards(batch, pal, d, cx, cw, (content_top, st.content_bottom()), it);
+                            draw_row_cards(batch, pal, d, cx, cw, (cull, st.content_bottom()), it);
                         }
                         let mut prev_site = false;
                         for (i, (ry, rh, row)) in rows.into_iter().enumerate() {
                             let y = top + ry;
                             let after_site = prev_site;
                             prev_site = matches!(row, SourceRow::Site(_));
-                            if y + rh < content_top || y > st.content_bottom() {
+                            if y + rh < cull || y > st.content_bottom() {
                                 continue;
                             }
                             match row {
@@ -2670,9 +2689,14 @@ fn draw_private_library(
 ) {
     let pal = palette(st);
     let d = st.density;
-    let hb = st.header_bottom();
+    // The chips, the four actions and the note: under the control, going up with the page on
+    // the glass phone; pinned under the header in Classic.
+    let hb = st.private_block_top();
     let strip_h = st.private_strip_rect().h;
     let mut content_top = st.private_content_top();
+    if st.top_scrolls() && st.media_switch_rect().y + st.media_switch_rect().h > 0.0 {
+        draw_media_switch(gl, r, batch, st);
+    }
     let visible = st.visible_private_library_shared();
     let show_banner = st.has_library_banner() && !st.private_library.is_empty();
     let banner_y = content_top;
@@ -2710,6 +2734,8 @@ fn draw_private_library(
     }
 
     if show_banner {
+        // The filter note goes up with the page on the glass phone.
+        let banner_y = banner_y - if st.top_scrolls() { st.scroll_y } else { 0.0 };
         draw_library_filter_banner(gl, r, batch, st, 0.0, st.width, banner_y, visible.len(), st.private_library.len());
     }
 
@@ -2806,9 +2832,6 @@ fn draw_private_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let pal = palette(st);
     let d = st.density;
     let h = draw_opened_chrome(gl, r, batch, st, "Private library", "");
-    if st.shows_media_switch() {
-        draw_media_switch(gl, r, batch, st);
-    }
     let ink = |on: bool| glass::glass_ink(pal, on);
     let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
     let (x, y) = mid(h.boxes[0]);
@@ -2920,7 +2943,8 @@ pub(crate) fn draw_manga_grid(
     // The phone Library's covers scroll up under the header (they show blurred through its
     // edge), so they are drawn to the top of the screen.
     let flow = st.library_flow();
-    let cull_top = if flow { 0.0 } else { grid_top };
+    // The Private library's covers go up under the scrolled header too.
+    let cull_top = if flow || st.top_scrolls() { 0.0 } else { grid_top };
     // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
     // neutral dark pill; a tick on every cover while several are being picked.
     let phone_modern = pal.round && !st.desktop;
@@ -3048,7 +3072,7 @@ fn draw_manga_list(
     }
     for (i, item) in items.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
-        if y + row_h < top || y > st.content_bottom() {
+        if y + row_h < if st.top_scrolls() { 0.0 } else { top } || y > st.content_bottom() {
             continue;
         }
         if modern {
@@ -4185,6 +4209,8 @@ fn draw_extensions_body(
     let cx = st.content_left();
     let cw = st.content_width();
     let y0 = top - st.scroll_y;
+    // Rows may go up under the scrolled header.
+    let cull = if st.top_scrolls() { 0.0 } else { top };
 
     let missing = st.missing_extensions();
     let updates = st.extension_updates();
@@ -4316,7 +4342,7 @@ fn draw_extensions_body(
     }
 
     if glass {
-        draw_ext_groups(gl, r, batch, st, &filtered, y, top, view_h);
+        draw_ext_groups(gl, r, batch, st, &filtered, y, (top, cull), view_h);
     }
     // Jump straight to the first row on screen instead of walking every row.
     let first = if glass { filtered.len() } else { (((top - y) / row_h).floor().max(0.0) as usize).min(filtered.len()) };
@@ -4397,7 +4423,7 @@ fn draw_extensions_body(
     }
 
     // The way to the lists the extensions come from, after the last row.
-    if manage_y < top + view_h && manage_y + manga_core::ui::EXT_MANAGE_H * d > top {
+    if manage_y < top + view_h && manage_y + manga_core::ui::EXT_MANAGE_H * d > cull {
         let mh = manga_core::ui::EXT_MANAGE_H * d;
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         batch.rect(Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh), Rgba::hex(pal.card), pal.r_card * d);
@@ -4412,7 +4438,7 @@ fn draw_extensions_body(
 /// The glass page's grouped list: a label per group, then one card holding its rows, each
 /// row a letter tile, the name, a quiet second line and a grey button. No tint anywhere.
 #[allow(clippy::too_many_arguments)]
-fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], y0: f32, top: f32, view_h: f32) {
+fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, list: &[(manga_core::model::RepoExtension, usize)], y0: f32, (top, cull): (f32, f32), view_h: f32) {
     let pal = palette(st);
     let d = st.density;
     let (cx, cw) = (st.content_left(), st.content_width());
@@ -4423,14 +4449,14 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let Some(ly) = st.ext_label_y(g, counts, list.len()) else { continue };
         let (label_y, card_y) = (y0 + ly, y0 + ly + 30.0 * d);
         let card_h = (b - a) as f32 * row_h;
-        if card_y + card_h < top || label_y > top + view_h + row_h {
+        if card_y + card_h < cull || label_y > top + view_h + row_h {
             continue;
         }
         draw_section_label(gl, r, batch, pal, d, manga_core::ui::EXT_GROUPS[g], cx + 16.0 * d, label_y + 21.0 * d, cw - 32.0 * d);
         batch.rect(Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d), Rgba::hex(pal.card), pal.r_card * d);
         for (k, (ext, need)) in list[*a..*b].iter().enumerate() {
             let y = card_y + k as f32 * row_h;
-            if y + row_h < top || y > top + view_h {
+            if y + row_h < cull || y > top + view_h {
                 continue;
             }
             let sh = INSET_SHIFT * d;

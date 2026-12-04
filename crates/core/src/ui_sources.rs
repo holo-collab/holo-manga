@@ -159,7 +159,7 @@ impl AppState {
     pub fn sources_list_top(&self) -> f32 {
         let d = self.density;
         let search = if self.source_query.trim().is_empty() { 0.0 } else { 48.0 * d };
-        self.header_bottom() + search - self.scroll_y
+        self.page_top() + search - self.scroll_y
     }
 
     fn source_row_at(&self, i: usize) -> Option<(f32, Vec<i64>)> {
@@ -362,7 +362,13 @@ impl AppState {
     pub fn private_strip_rect(&self) -> Rect {
         let d = self.density;
         let h = if self.glass_page() { 48.0 } else { 40.0 };
-        Rect::new(0.0, self.header_bottom() + self.private_chips_h(), self.width, h * d)
+        Rect::new(0.0, self.private_block_top() + self.private_chips_h(), self.width, h * d)
+    }
+
+    /// Where the chips, the four actions and the note start on screen: on the glass phone they
+    /// scroll away with the page; Classic keeps them pinned under the header.
+    pub fn private_block_top(&self) -> f32 {
+        self.page_top() - if self.top_scrolls() { self.scroll_y } else { 0.0 }
     }
 
     /// Private's chips: All, then Default (titles with no category) and each category that
@@ -438,9 +444,14 @@ impl AppState {
     }
 
     /// Where the covers (or the empty page) start, under the strip and the note.
+    /// This is where the page starts at its top: the grid takes the scroll off itself.
     pub fn private_content_top(&self) -> f32 {
-        let s = self.private_strip_rect();
-        s.y + s.h + self.private_note_h()
+        self.page_top() + self.private_chips_h() + self.private_strip_h() + self.private_note_h()
+    }
+
+    /// The four actions' strip: 40 dp in Classic, 48 on the glass phone.
+    fn private_strip_h(&self) -> f32 {
+        if self.glass_page() { 48.0 * self.density } else { 40.0 * self.density }
     }
 
     /// A finger resting on a Modern source row whose site has settings.
