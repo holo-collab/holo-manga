@@ -858,12 +858,12 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     batch.rect(Rect::new(cx, hb - d, cw, d), Rgba::hex(pal.div), 0.0);
     let title = if st.ext_page_open() { "Extensions" } else { main_tab_title(tab) };
     let ty = st.top_ins + 34.0 * d;
-    let title_max = if st.shows_media_switch() { st.main_title_slot() - 20.0 * d } else { (cw - 180.0 * d).max(60.0) };
+    let title_max = if st.shows_media_switch() { st.main_title_slot() - 24.0 * d } else { (cw - 180.0 * d).max(60.0) };
     if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
         // A longer name ("Extensions") shrinks to fit beside the switch rather than being cut.
         let em = pal.px(Role::PageTitle, d);
         let w = st.cached_text_w(title, em, || r.measure(title, em, 4000.0 * d, pal.weight(Role::PageTitle)));
-        let em = if w > title_max { (em * title_max / w).max(em * 0.6) } else { em };
+        let em = if w > title_max { (em * title_max / w).max(em * 0.5) } else { em };
         r.text(gl, batch, title, cx + 16.0 * d, ty, em, title_max, Rgba::hex(pal.text), pal.weight(Role::PageTitle));
     }
     if st.shows_media_switch() {
