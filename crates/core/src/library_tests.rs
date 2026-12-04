@@ -1243,3 +1243,22 @@ fn a_stopped_speed_never_matches_any_direction() {
     assert!(fling_after(1000.0, -4000.0, 3.0) > 0.0 && fling_after(1000.0, -4000.0, 3.0) < 1200.0, "other way adds nothing");
     assert_eq!(fling_after(200.0, 0.0, 3.0), 230.0, "no old glide: just the flick");
 }
+
+#[test]
+fn catching_a_glide_then_dragging_gently_does_not_relaunch_it() {
+    use crate::ui::fling_after;
+    // 150 px/s is 50 dp/s at 3x: gentle. The old 4000 px/s glide must not come back.
+    let v = fling_after(150.0, 4000.0, 3.0);
+    assert!(v < 300.0, "gentle drag after a catch: {v}");
+    assert!(fling_after(150.0, -4000.0, 3.0) < 300.0);
+    // The threshold follows density: the same dp speed at 2x is still gentle.
+    assert!(fling_after(100.0, 4000.0, 2.0) < 300.0);
+}
+
+#[test]
+fn catching_a_glide_then_a_quick_flick_adds_the_old_glide() {
+    use crate::ui::fling_after;
+    let v = fling_after(1000.0, 4000.0, 3.0);
+    assert!(v > 1150.0 + 2000.0, "real flick carries momentum: {v}");
+    assert!(v <= 28000.0);
+}

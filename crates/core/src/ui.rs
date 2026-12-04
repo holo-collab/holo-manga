@@ -8287,19 +8287,23 @@ mod setup_glass_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)
-/// the lift adds nothing, and leaves the list still if a glide had been running. A real flick adds
-/// 70% of the old glide only when both speeds are clearly non-zero and point the same way.
+/// the lift adds nothing, and leaves the list still if a glide had been running. Only a real flick
+/// (over `CARRY_MIN_DP`) adds 70% of the old glide, and only when the old glide was fast too and
+/// both point the same way. A gentle drag after catching a glide never relaunches it.
 pub(crate) fn fling_after(vel: f32, prev: f32, density: f32) -> f32 {
     let mut v = vel * 1.15;
     if v.abs() < MIN_FLING_DP * density {
         return 0.0;
     }
-    if prev.abs() > 300.0 && v * prev > 0.0 {
+    let real_flick = CARRY_MIN_DP * density;
+    if v.abs() > real_flick && prev.abs() > real_flick && v * prev > 0.0 {
         v += prev * 0.70;
     }
     v.clamp(-28000.0, 28000.0)
 }
 
+/// A lift must be at least this fast (dp/s) to carry the old glide's momentum.
+pub const CARRY_MIN_DP: f32 = 100.0;
 /// Android's usual minimum fling speed (dp/s).
 pub const MIN_FLING_DP: f32 = 50.0;
 /// The finger must have travelled this far (dp) over its last `LIFT_WINDOW_MS` for the lift to glide.
