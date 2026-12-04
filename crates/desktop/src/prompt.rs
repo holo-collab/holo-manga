@@ -57,7 +57,27 @@ const ACCENT: u32 = 0x33B5E5;
 const TEXT: u32 = 0xF5F5F5;
 const MUTED: u32 = 0x9A9A9A;
 
+/// The colours the typing line is drawn in: its text, its hint, the caret and the selection.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ink {
+    pub text: u32,
+    pub hint: u32,
+    pub caret: u32,
+    pub select: Rgba,
+}
+
 impl Prompt {
+    /// The typing line's colours. The search bar sits on the page and follows the look and theme
+    /// exactly as the phone's does (text, hint, caret and selection from `search_ink`); a dialog
+    /// has its own dark box in every look.
+    pub fn ink(&self, st: &AppState) -> Ink {
+        if self.inline.is_some() {
+            let (text, hint) = st.search_ink();
+            return Ink { text, hint, caret: text, select: Rgba::hex(text).with_alpha(0x55 as f32 / 255.0) };
+        }
+        Ink { text: TEXT, hint: MUTED, caret: ACCENT, select: Rgba::hex(ACCENT).with_alpha(0.35) }
+    }
+
     /// The text around the caret, with the word being composed between: (before, word, after).
     pub fn shown(&self) -> (String, String, String) {
         let at = self.byte_at(self.caret());
@@ -227,7 +247,7 @@ impl Prompt {
 
     /// The text (or the hint) with a caret, centred on its line. Text longer than the box
     /// slides left so the caret, where typing happens, stays in view.
-    fn field(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rect: Rect, em: f32, d: f32) {
+    fn field(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, rect: Rect, em: f32, d: f32, ink: Ink) {
         let baseline = rect.y + rect.h / 2.0 + r.ascent(em) * 0.4;
         let (before, pre, after) = self.shown();
         let (before, after) = if self.secret {
@@ -240,14 +260,14 @@ impl Prompt {
         let before: String = before.chars().skip(start).collect();
         let whole = format!("{before}{pre}{after}");
         let w = if whole.is_empty() && start == 0 {
-            r.text(gl, batch, &self.hint, rect.x, baseline, em, rect.w, Rgba::hex(MUTED), Weight::Regular);
+            r.text(gl, batch, &self.hint, rect.x, baseline, em, rect.w, Rgba::hex(ink.hint), Weight::Regular);
             0.0
         } else {
-            r.text(gl, batch, &whole, rect.x, baseline, em, rect.w, Rgba::hex(TEXT), Weight::Regular)
+            r.text(gl, batch, &whole, rect.x, baseline, em, rect.w, Rgba::hex(ink.text), Weight::Regular)
         };
         if self.focused && self.all_selected && w > 0.0 {
             let h = em * 1.4;
-            batch.rect(Rect::new(rect.x - 2.0 * d, rect.y + (rect.h - h) / 2.0, w + 4.0 * d, h), Rgba::hex(ACCENT).with_alpha(0.35), 0.0);
+            batch.rect(Rect::new(rect.x - 2.0 * d, rect.y + (rect.h - h) / 2.0, w + 4.0 * d, h), ink.select, 0.0);
         }
         if self.focused {
             let h = em * 1.3;
@@ -255,9 +275,9 @@ impl Prompt {
             let x1 = if pre.is_empty() { x0 } else { r.measure(&format!("{before}{pre}"), em, f32::MAX, Weight::Regular) };
             // A word still being composed is underlined; the caret follows it.
             if x1 > x0 {
-                batch.rect(Rect::new(rect.x + x0, baseline + 3.0 * d, x1 - x0, 1.5 * d), Rgba::hex(TEXT), 0.0);
+                batch.rect(Rect::new(rect.x + x0, baseline + 3.0 * d, x1 - x0, 1.5 * d), Rgba::hex(ink.text), 0.0);
             }
-            batch.rect(Rect::new(rect.x + x1.min(room) + 1.0 * d, rect.y + (rect.h - h) / 2.0, 2.0 * d, h), Rgba::hex(ACCENT), 0.0);
+            batch.rect(Rect::new(rect.x + x1.min(room) + 1.0 * d, rect.y + (rect.h - h) / 2.0, 2.0 * d, h), Rgba::hex(ink.caret), 0.0);
         }
     }
 
@@ -297,7 +317,7 @@ impl Prompt {
         let d = st.density;
         batch.clear();
         match self.inline_rect(st.window_w(), st.frame_shift()) {
-            Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d),
+            Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d, self.ink(st)),
             None => {
                 batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
                 let b = Self::dialog_box(st);
@@ -307,7 +327,7 @@ impl Prompt {
                 let pad = 24.0 * d;
                 r.text(gl, batch, &self.title, b.x + pad, b.y + pad + r.ascent(18.0 * d), 18.0 * d, w - 2.0 * pad, Rgba::hex(TEXT), Weight::Regular);
                 let field = self.field_rect(st);
-                self.field(gl, r, batch, field, 16.0 * d, d);
+                self.field(gl, r, batch, field, 16.0 * d, d, self.ink(st));
                 batch.rect(Rect::new(field.x, field.y + field.h, field.w, 2.0 * d), Rgba::hex(ACCENT), 0.0);
                 if !self.error.is_empty() {
                     // Under the typing line, clear of the title above it.
@@ -477,6 +497,29 @@ mod tests {
         let mut p = Prompt::dialog(3, "Add repo".into(), String::new(), String::new());
         assert!(!p.secret);
         assert_eq!(type_in(&mut p, "https://r"), Some(Answer::Text { kind: 3, text: "https://r".into() }));
+    }
+
+    #[test]
+    fn the_search_field_follows_the_look_and_theme_like_the_phones() {
+        use manga_core::model::{Look, ThemeMode};
+        use manga_ui::palette::{contrast, palette};
+        let p = Prompt::inline(String::new(), "Search".into(), true, (100, 50, 48, 40));
+        let mut st = AppState::new(1.0);
+        for (look, mode) in [(Look::Classic, ThemeMode::Dark), (Look::Classic, ThemeMode::Light), (Look::Modern, ThemeMode::Dark), (Look::Modern, ThemeMode::Light)] {
+            st.settings.look = look;
+            st.settings.theme_mode = mode;
+            let (ink, pal) = (p.ink(&st), palette(&st));
+            assert_eq!(ink.text, pal.text, "{look:?} {mode:?}: typed text is the page's text colour");
+            assert_eq!((ink.text, ink.hint), st.search_ink(), "{look:?} {mode:?}: same pair the phone gets");
+            assert_eq!(ink.caret, ink.text, "{look:?} {mode:?}: the caret follows the text");
+            assert!(contrast(ink.text, pal.bg) >= 4.5, "{look:?} {mode:?}: text is readable on the page");
+            assert!(contrast(ink.hint, pal.bg) >= 3.0, "{look:?} {mode:?}: so is the hint ({})", contrast(ink.hint, pal.bg));
+        }
+        // A dialog has its own dark box and keeps its own colours in a light theme.
+        st.settings.look = Look::Modern;
+        st.settings.theme_mode = ThemeMode::Light;
+        let d = Prompt::dialog(3, "Add repo".into(), String::new(), String::new());
+        assert_eq!((d.ink(&st).text, d.ink(&st).caret), (TEXT, ACCENT));
     }
 
     #[test]
