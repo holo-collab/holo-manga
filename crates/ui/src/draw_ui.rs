@@ -235,7 +235,7 @@ pub fn draw_app(
     draw_hover(gl, r, batch, st);
     // Phone: a light over whatever the finger is on.
     if let Some(p) = st.pressed {
-        batch.rect(p, Rgba::hex(WHITE).with_alpha(0.12), 6.0 * st.density);
+        batch.rect(p, Rgba::hex(WHITE).with_alpha(0.12), 0.0);
     }
     r.draw(gl, batch, screen);
 }
@@ -245,7 +245,7 @@ pub fn draw_app(
 fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let Some((spot, _)) = st.hover else { return };
     let d = st.density;
-    batch.rect(spot.rect, Rgba::hex(WHITE).with_alpha(0.08), 6.0 * d);
+    batch.rect(spot.rect, Rgba::hex(WHITE).with_alpha(0.08), 0.0);
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
     if st.hover_tip_pending(now) {
         st.spinner_drawn = true; // keep drawing until the tip is due
@@ -258,8 +258,8 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let bx = (at.x + (at.w - bw) * 0.5).clamp(4.0 * d, (ww - bw - 4.0 * d).max(4.0 * d));
     let below = at.y + at.h + 6.0 * d;
     let by = if below + bh < st.height - 4.0 * d { below } else { at.y - bh - 6.0 * d };
-    batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x2a2a2a).with_alpha(0.97), 4.0 * d);
-    batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(DIV), 4.0 * d, 1.0 * d);
+    batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x2a2a2a).with_alpha(0.97), 0.0);
+    batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(DIV), 0.0, 1.0 * d);
     r.text(gl, batch, tip, bx + 10.0 * d, by + 18.5 * d, em, tw + 4.0 * d, Rgba::hex(WHITE), Weight::Regular);
 }
 
@@ -283,8 +283,8 @@ fn draw_spinner(batch: &mut Batch, animating: &mut bool, cx: f32, cy: f32, radiu
 
 /// A thin Holo progress bar; `frac` 0..1.
 fn draw_progress_bar(batch: &mut Batch, x: f32, y: f32, w: f32, h: f32, frac: f32) {
-    batch.rect(Rect::new(x, y, w, h), Rgba::hex(HOLO).with_alpha(0.18), h * 0.5);
-    batch.rect(Rect::new(x, y, (w * frac.clamp(0.0, 1.0)).max(h), h), Rgba::hex(HOLO), h * 0.5);
+    batch.rect(Rect::new(x, y, w, h), Rgba::hex(HOLO).with_alpha(0.18), 0.0);
+    batch.rect(Rect::new(x, y, (w * frac.clamp(0.0, 1.0)).max(h), h), Rgba::hex(HOLO), 0.0);
 }
 
 /// A page that isn't on screen yet: spinner, "Page 3 · 45%" and a bar, or the
@@ -311,8 +311,8 @@ fn draw_page_wait(
         let ew = r.measure(err, 13.0 * d, wide, Weight::Regular).min(wide);
         r.text(gl, batch, err, cx - ew * 0.5, cy + 14.0 * d, 13.0 * d, wide, Rgba::hex(SUB), Weight::Regular);
         if let Some(b) = retry {
-            batch.rect(b, Rgba::hex(HOLO).with_alpha(0.22), 4.0 * d);
-            batch.outline(b, Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
+            batch.rect(b, Rgba::hex(HOLO).with_alpha(0.22), 0.0);
+            batch.outline(b, Rgba::hex(HOLO), 0.0, 1.5 * d);
             let lw = r.measure("Retry", 15.0 * d, b.w, Weight::Bold);
             r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 15.0 * d, b.w, Rgba::hex(HOLO), Weight::Bold);
         }
@@ -407,8 +407,8 @@ fn draw_translate_circle(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     if let Some(&(done, total)) = st.translating.get(&ch.id) {
         let lbl = if total > 0 { format!("{done}/{total}") } else { "...".to_string() };
         let pill = Rect::new(cx - 22.0 * d, cy - 13.0 * d, 44.0 * d, 26.0 * d);
-        batch.rect(pill, Rgba::hex(HOLO).with_alpha(0.20), 4.0 * d);
-        batch.outline(pill, Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
+        batch.rect(pill, Rgba::hex(HOLO).with_alpha(0.20), 0.0);
+        batch.outline(pill, Rgba::hex(HOLO), 0.0, 1.0 * d);
         let lw = r.measure(&lbl, 10.0 * d, 40.0 * d, Weight::Bold);
         r.text(gl, batch, &lbl, cx - lw * 0.5, cy + 4.0 * d, 10.0 * d, 40.0 * d, Rgba::hex(HOLO), Weight::Bold);
         return;
@@ -420,9 +420,9 @@ fn draw_translate_circle(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     };
     let ring = Rect::new(cx - 12.0 * d, cy - 12.0 * d, 24.0 * d, 24.0 * d);
     if text == Some("Translated") {
-        batch.rect(ring, col.with_alpha(0.22), 12.0 * d);
+        batch.rect(ring, col.with_alpha(0.22), 0.0);
     }
-    batch.outline(ring, col, 12.0 * d, 1.6 * d);
+    batch.outline(ring, col, 0.0, 1.6 * d);
     let lw = r.measure("TL", 10.0 * d, 22.0 * d, Weight::Bold);
     r.text(gl, batch, "TL", cx - lw * 0.5, cy + 3.6 * d, 10.0 * d, 22.0 * d, col, Weight::Bold);
 }
@@ -539,19 +539,19 @@ fn draw_menu_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, kind: MenuIcon, c
 fn draw_holo_switch(batch: &mut Batch, x: f32, y: f32, d: f32, on: bool) {
     let w = 44.0 * d;
     let h = 22.0 * d;
-    batch.rect(Rect::new(x, y, w, h), Rgba::hex(0x222222), 2.0 * d);
-    batch.outline(Rect::new(x, y, w, h), Rgba::hex(if on { HOLO } else { 0x444444 }), 2.0 * d, 1.2 * d);
+    batch.rect(Rect::new(x, y, w, h), Rgba::hex(0x222222), 0.0);
+    batch.outline(Rect::new(x, y, w, h), Rgba::hex(if on { HOLO } else { 0x444444 }), 0.0, 1.2 * d);
     let tx = if on { x + w * 0.5 } else { x + 2.0 * d };
     batch.rect(
         Rect::new(tx, y + 2.0 * d, w * 0.5 - 2.0 * d, h - 4.0 * d),
         Rgba::hex(if on { HOLO } else { 0x555555 }),
-        1.5 * d,
+        0.0,
     );
 }
 
 fn draw_holo_checkbox(batch: &mut Batch, x: f32, y: f32, d: f32, checked: bool) {
     let s = 20.0 * d;
-    batch.outline(Rect::new(x, y, s, s), Rgba::hex(if checked { HOLO } else { SUB }), 2.0 * d, 1.8 * d);
+    batch.outline(Rect::new(x, y, s, s), Rgba::hex(if checked { HOLO } else { SUB }), 0.0, 1.8 * d);
     if checked {
         batch.rect(Rect::new(x + 4.0 * d, y + 4.0 * d, s - 8.0 * d, s - 8.0 * d), Rgba::hex(HOLO), 1.0 * d);
     }
@@ -610,7 +610,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             let cw_pill = (r.measure(&cnt, 11.0 * d, 100.0 * d, Weight::Bold) + 14.0 * d).max(24.0 * d);
             if (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
                 let px = sw.x + sw.w + 8.0 * d;
-                batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 10.0 * d);
+                batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 0.0);
                 r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, 11.0 * d, cw_pill, Rgba::hex(HOLO), Weight::Bold);
             }
             let search_col = if st.library_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
@@ -623,7 +623,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(HOLO), Rgba::hex(BAR));
         }
         MainTab::History => {
-            batch.rect(Rect::new(st.width - 76.0 * d, st.top_ins + 9.0 * d, 64.0 * d, 36.0 * d), Rgba::hex(ORANGE).with_alpha(0.12), 5.0 * d);
+            batch.rect(Rect::new(st.width - 76.0 * d, st.top_ins + 9.0 * d, 64.0 * d, 36.0 * d), Rgba::hex(ORANGE).with_alpha(0.12), 0.0);
             let lw = r.measure("Clear", 13.5 * d, 58.0 * d, Weight::Bold);
             r.text(gl, batch, "Clear", st.width - 44.0 * d - lw * 0.5, ty, 13.5 * d, 58.0 * d, Rgba::hex(ORANGE), Weight::Bold);
         }
@@ -632,7 +632,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
                 let scol = if st.source_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
                 draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
                 let lbl = "Languages";
-                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 5.0 * d);
+                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 0.0);
                 let lw = r.measure(lbl, 12.0 * d, 68.0 * d, Weight::Bold);
                 r.text(gl, batch, lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, ty, 12.0 * d, 68.0 * d, Rgba::hex(HOLO), Weight::Bold);
             }
@@ -640,7 +640,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
                 let scol = if st.ext_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
                 draw_search_icon(batch, st.width - 112.0 * d, icy, d, scol);
                 let lbl = "Languages";
-                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 5.0 * d);
+                batch.rect(Rect::new(st.width - 86.0 * d, st.top_ins + 9.0 * d, 72.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 0.0);
                 let lw = r.measure(lbl, 12.0 * d, 68.0 * d, Weight::Bold);
                 r.text(gl, batch, lbl, st.width - 86.0 * d + (72.0 * d - lw) * 0.5, ty, 12.0 * d, 68.0 * d, Rgba::hex(HOLO), Weight::Bold);
             }
@@ -654,11 +654,11 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let d = st.density;
     let p = st.media_switch_rect();
-    batch.rect(p, Rgba::hex(HOLO).with_alpha(0.14), p.h * 0.5);
+    batch.rect(p, Rgba::hex(HOLO).with_alpha(0.14), 0.0);
     let half = p.w * 0.5;
     let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
     let on = Rect::new(if anime { p.x + half } else { p.x }, p.y, half, p.h);
-    batch.rect(on, Rgba::hex(HOLO), p.h * 0.5);
+    batch.rect(on, Rgba::hex(HOLO), 0.0);
     for (i, lbl) in ["Manga", "Anime"].into_iter().enumerate() {
         let active = (i == 1) == anime;
         let col = if active { Rgba::hex(0x000000) } else { Rgba::hex(SUB) };
@@ -677,15 +677,15 @@ fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let items = st.continue_items.clone();
     for (card, item) in cards.into_iter().zip(items.iter()) {
         let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.side_frame(), card.y, card.w, card.h));
-        batch.rect(card, Rgba::hex(CARD), 6.0 * d);
+        batch.rect(card, Rgba::hex(CARD), 0.0);
         if hovered {
-            batch.outline(card, Rgba::hex(HOLO).with_alpha(0.6), 6.0 * d, 1.0 * d);
+            batch.outline(card, Rgba::hex(HOLO).with_alpha(0.6), 0.0, 1.0 * d);
         }
         let cov = Rect::new(card.x + 6.0 * d, card.y + 6.0 * d, 46.0 * d, card.h - 12.0 * d);
-        batch.rect(cov, Rgba::hex(0x222222), 3.0 * d);
+        batch.rect(cov, Rgba::hex(0x222222), 0.0);
         let key = item.manga.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(cov, uv, 3.0 * d, 1.0);
+            batch.image(cov, uv, 0.0, 1.0);
         } else {
             st.request_cover_if_needed(item.manga.source_id, &key, &item.manga.thumbnail_url);
         }
@@ -740,7 +740,7 @@ fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             CardButton::ReadNext => ("Read next chapter", Rgba::hex(HOLO), Rgba::hex(0x000000)),
             CardButton::AddToLibrary => ("Add this series to my library", Rgba::hex(HOLO).with_alpha(0.16), Rgba::hex(HOLO)),
         };
-        batch.rect(b, fill, 6.0 * d);
+        batch.rect(b, fill, 0.0);
         let lw = r.measure(lbl, 14.0 * d, b.w - 16.0 * d, Weight::Bold);
         r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w - 16.0 * d, fg, Weight::Bold);
     }
@@ -758,9 +758,9 @@ fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let Some(b) = st.choice_rect() else { return };
     let d = st.density;
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.35), 0.0);
-    batch.rect(Rect::new(b.x + 2.0 * d, b.y + 4.0 * d, b.w, b.h), Rgba::hex(0x000000).with_alpha(0.5), 8.0 * d);
-    batch.rect(b, Rgba::hex(0x1A1A1A), 8.0 * d);
-    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.55), 8.0 * d, 1.0 * d);
+    batch.rect(Rect::new(b.x + 2.0 * d, b.y + 4.0 * d, b.w, b.h), Rgba::hex(0x000000).with_alpha(0.5), 0.0);
+    batch.rect(b, Rgba::hex(0x1A1A1A), 0.0);
+    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.55), 0.0, 1.0 * d);
     for (row, label, on) in st.choice_rows() {
         let col = if on { Rgba::hex(HOLO) } else { Rgba::hex(WHITE) };
         r.text(gl, batch, &label, row.x + 16.0 * d, row.y + row.h * 0.5 + 5.0 * d, 14.0 * d, row.w - 60.0 * d, col, Weight::Bold);
@@ -774,9 +774,9 @@ fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(b) = st.title_menu_rect() else { return };
     let d = st.density;
-    batch.rect(Rect::new(b.x + 2.0 * d, b.y + 4.0 * d, b.w, b.h), Rgba::hex(0x000000).with_alpha(0.5), 8.0 * d);
-    batch.rect(b, Rgba::hex(0x1A1A1A), 8.0 * d);
-    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.55), 8.0 * d, 1.0 * d);
+    batch.rect(Rect::new(b.x + 2.0 * d, b.y + 4.0 * d, b.w, b.h), Rgba::hex(0x000000).with_alpha(0.5), 0.0);
+    batch.rect(b, Rgba::hex(0x1A1A1A), 0.0);
+    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.55), 0.0, 1.0 * d);
     for (row, item) in st.title_menu_rows() {
         let text_x = row.x + 16.0 * d;
         let room = row.w - 32.0 * d - if item.tick.is_some() { 28.0 * d } else { 0.0 };
@@ -802,7 +802,7 @@ fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     let lbl = "Select all";
     let w = r.measure(lbl, 13.5 * d, all.w, Weight::Bold);
     let right = all.x + all.w - 4.0 * d;
-    batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
+    batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 0.0);
     r.text(gl, batch, lbl, right - w, ty, 13.5 * d, all.w, Rgba::hex(HOLO), Weight::Bold);
 }
 
@@ -863,7 +863,7 @@ fn draw_sub_header(
         }
         // A faint box, so the words read as a button.
         let w = r.measure(act, 13.5 * d, room, Weight::Bold);
-        batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
+        batch.rect(Rect::new(right - w - 7.0 * d, st.top_ins + 9.0 * d, w + 14.0 * d, 36.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 0.0);
         r.text(gl, batch, act, right - w, ty, 13.5 * d, room, Rgba::hex(HOLO), Weight::Bold);
     }
 }
@@ -923,7 +923,7 @@ fn draw_search_header_with_lang(
     let cw = lw + 16.0 * d;
     let px = st.width - LANG_CHIP_RIGHT * d - cw;
     r.text(gl, batch, title, 52.0 * d, ty, 16.0 * d, (px - 60.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
-    batch.rect(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
+    batch.rect(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 0.0);
     r.text(gl, batch, &lbl, px + 8.0 * d, st.top_ins + 31.0 * d, em, lw + d, Rgba::hex(HOLO), Weight::Bold);
     draw_search_icon(batch, st.width - 30.0 * d, icy, d, Rgba::hex(HOLO));
 }
@@ -1083,7 +1083,7 @@ fn draw_bottom_tabs(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         let is_act = *t == active;
         if is_act {
             batch.rect(Rect::new(x0 + 6.0 * d, top, tab_w - 12.0 * d, 3.0 * d), Rgba::hex(HOLO), 0.0);
-            batch.rect(Rect::new(cx - 24.0 * d, top + 8.0 * d, 48.0 * d, 24.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 12.0 * d);
+            batch.rect(Rect::new(cx - 24.0 * d, top + 8.0 * d, 48.0 * d, 24.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 0.0);
         }
         let col = if is_act { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
         draw_tab_icon(batch, *t, cx, top + 12.0 * d, d, col);
@@ -1198,7 +1198,7 @@ fn draw_main_content(
                 r.text(gl, batch, msg, cx + (cw - mw) * 0.5, cy, 18.0 * d, cw, Rgba::hex(WHITE), Weight::Bold);
                 r.text(gl, batch, sub, cx + (cw - sw) * 0.5, cy + 28.0 * d, 13.0 * d, cw - 40.0 * d, Rgba::hex(SUB), Weight::Regular);
 
-                batch.rect(b1r, Rgba::hex(HOLO).with_alpha(0.18), 4.0 * d);
+                batch.rect(b1r, Rgba::hex(HOLO).with_alpha(0.18), 0.0);
                 batch.rect(Rect::new(b1r.x, b1r.y + 42.0 * d, b1r.w, 2.0 * d), Rgba::hex(HOLO), 0.0);
                 let b1 = "Browse sources";
                 let b1w = r.measure(b1, 12.5 * d, b1r.w, Weight::Bold);
@@ -1207,7 +1207,7 @@ fn draw_main_content(
                 // The other side when it has titles (so an empty side never looks like lost
                 // data), otherwise Restore backup.
                 let b2 = st.other_side_label().unwrap_or_else(|| "Restore backup".to_string());
-                batch.rect(b2r, Rgba::hex(CARD), 4.0 * d);
+                batch.rect(b2r, Rgba::hex(CARD), 0.0);
                 batch.rect(Rect::new(b2r.x, b2r.y + 42.0 * d, b2r.w, 2.0 * d), Rgba::hex(DIV), 0.0);
                 let b2w = r.measure(&b2, 12.5 * d, b2r.w - 8.0 * d, Weight::Bold);
                 r.text(gl, batch, &b2, b2r.x + ((b2r.w - b2w) * 0.5).max(4.0 * d), b2r.y + 27.0 * d, 12.5 * d, b2r.w - 8.0 * d, Rgba::hex(WHITE), Weight::Bold);
@@ -1302,10 +1302,10 @@ fn draw_main_content(
                         let row_h = rh;
                         batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(CARD), 0.0);
                         let thumb = Rect::new(cx + 14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
-                        batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
+                        batch.rect(thumb, Rgba::hex(0x222222), 0.0);
                         let key = format!("cov:{}:{}", u.source_id, u.manga_url);
                         if let Some(uv) = r.icon_uv(&key) {
-                            batch.image(thumb, uv, 3.0 * d, 1.0);
+                            batch.image(thumb, uv, 0.0, 1.0);
                         } else {
                             st.request_cover_if_needed(u.source_id, &key, &u.thumbnail_url);
                         }
@@ -1315,7 +1315,7 @@ fn draw_main_content(
                         let summary = st.updates_summary(i);
                         r.text(gl, batch, &summary, cx + 62.0 * d, y + 50.0 * d, 12.0 * d, cw - 96.0 * d, Rgba::hex(SUB), Weight::Regular);
                         if unread {
-                            batch.rect(Rect::new(st.width - 24.0 * d, y + 29.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(HOLO), 4.0 * d);
+                            batch.rect(Rect::new(st.width - 24.0 * d, y + 29.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(HOLO), 0.0);
                         }
                         // A card of several chapters: Read the oldest new one, or download them all.
                         for (b, kind) in st.updates_buttons(i) {
@@ -1324,7 +1324,7 @@ fn draw_main_content(
                                 UpdButton::Download => (Rgba::hex(HOLO).with_alpha(0.16), Rgba::hex(HOLO)),
                             };
                             let lbl = st.updates_button_label(i, kind);
-                            batch.rect(b, fill, 6.0 * d);
+                            batch.rect(b, fill, 0.0);
                             let lw = r.measure(&lbl, 13.0 * d, b.w - 12.0 * d, Weight::Bold);
                             r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 13.0 * d, b.w - 12.0 * d, fg, Weight::Bold);
                         }
@@ -1376,10 +1376,10 @@ fn draw_main_content(
                 let h = &hist[i];
                 batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(CARD), 0.0);
                 let thumb = Rect::new(cx + 14.0 * d, y + 9.0 * d, 37.0 * d, 54.0 * d);
-                batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
+                batch.rect(thumb, Rgba::hex(0x222222), 0.0);
                 let key = format!("cov:{}:{}", h.source_id, h.manga_url);
                 if let Some(uv) = r.icon_uv(&key) {
-                    batch.image(thumb, uv, 3.0 * d, 1.0);
+                    batch.image(thumb, uv, 0.0, 1.0);
                 } else {
                     st.request_cover_if_needed(h.source_id, &key, &h.thumbnail_url);
                 }
@@ -1416,13 +1416,13 @@ fn draw_main_content(
                         st.max_scroll = 0.0;
                         let card_h = 74.0 * d;
                         let y1 = content_top + y_off + 16.0 * d;
-                        batch.rect(Rect::new(cx + 14.0 * d, y1, cw - 28.0 * d, card_h), Rgba::hex(CARD), 4.0 * d);
+                        batch.rect(Rect::new(cx + 14.0 * d, y1, cw - 28.0 * d, card_h), Rgba::hex(CARD), 0.0);
                         batch.rect(Rect::new(cx + 14.0 * d, y1, 4.0 * d, card_h), Rgba::hex(HOLO), 0.0);
                         r.text(gl, batch, if st.kind() == 1 { "Add anime sites" } else { "Add manga sites" }, cx + 30.0 * d, y1 + 31.0 * d, 16.0 * d, cw - 72.0 * d, Rgba::hex(WHITE), Weight::Bold);
                         r.text(gl, batch, "Open the Extensions tab to install the sites you read from", cx + 30.0 * d, y1 + 54.0 * d, 12.0 * d, cw - 72.0 * d, Rgba::hex(HOLO), Weight::Regular);
 
                         let y2 = y1 + card_h + 12.0 * d;
-                        batch.rect(Rect::new(cx + 14.0 * d, y2, cw - 28.0 * d, card_h), Rgba::hex(CARD), 4.0 * d);
+                        batch.rect(Rect::new(cx + 14.0 * d, y2, cw - 28.0 * d, card_h), Rgba::hex(CARD), 0.0);
                         batch.rect(Rect::new(cx + 14.0 * d, y2, 4.0 * d, card_h), Rgba::hex(GREEN), 0.0);
                         r.text(gl, batch, "Your own manga files", cx + 30.0 * d, y2 + 31.0 * d, 16.0 * d, cw - 72.0 * d, Rgba::hex(WHITE), Weight::Bold);
                         r.text(gl, batch, &says(st, "Tap to select a local manga folder on this device"), cx + 30.0 * d, y2 + 54.0 * d, 12.0 * d, cw - 72.0 * d, Rgba::hex(SUB), Weight::Regular);
@@ -1442,7 +1442,7 @@ fn draw_main_content(
                                 }
                                 SourceRow::AddMore => {
                                     let b = Rect::new(cx + 14.0 * d, y + 8.0 * d, cw - 28.0 * d, rh - 16.0 * d);
-                                    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.5), 6.0 * d, d);
+                                    batch.outline(b, Rgba::hex(HOLO).with_alpha(0.5), 0.0, d);
                                     let lbl = if st.kind() == 1 { "Add more anime sites" } else { "Add more sources" };
                                     let lw = r.measure(lbl, 14.0 * d, b.w, Weight::Bold);
                                     r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, b.w, Rgba::hex(HOLO), Weight::Bold);
@@ -1454,7 +1454,7 @@ fn draw_main_content(
                                     // First letter of the site in a square.
                                     let pill_col = if src.is_local { GREEN } else { HOLO };
                                     let av = Rect::new(cx + 14.0 * d, y + 13.0 * d, 38.0 * d, 38.0 * d);
-                                    batch.rect(av, Rgba::hex(pill_col).with_alpha(0.18), 6.0 * d);
+                                    batch.rect(av, Rgba::hex(pill_col).with_alpha(0.18), 0.0);
                                     let letter: String = src.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
                                     let lw = r.measure(&letter, 17.0 * d, av.w, Weight::Bold);
                                     r.text(gl, batch, &letter, av.x + (av.w - lw) * 0.5, av.y + 26.0 * d, 17.0 * d, av.w, Rgba::hex(pill_col), Weight::Bold);
@@ -1468,7 +1468,7 @@ fn draw_main_content(
                                     let folded = chips.iter().any(|(_, _, id)| id.is_none());
                                     for (c, lang, id) in chips {
                                         let on = ids.len() > 1 && id == Some(main_id);
-                                        batch.rect(c, Rgba::hex(HOLO).with_alpha(if on { 0.32 } else { 0.14 }), 3.0 * d);
+                                        batch.rect(c, Rgba::hex(HOLO).with_alpha(if on { 0.32 } else { 0.14 }), 0.0);
                                         let lw = r.measure(&lang, 10.5 * d, c.w, Weight::Bold);
                                         r.text(gl, batch, &lang, c.x + (c.w - lw) * 0.5, c.y + 14.5 * d, 10.5 * d, c.w, Rgba::hex(HOLO), Weight::Bold);
                                         mx = c.x + c.w + 8.0 * d;
@@ -1487,7 +1487,7 @@ fn draw_main_content(
                                         let (bx, by) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
                                         match kind {
                                             SourceButton::Latest => {
-                                                batch.rect(b, Rgba::hex(HOLO).with_alpha(0.14), 5.0 * d);
+                                                batch.rect(b, Rgba::hex(HOLO).with_alpha(0.14), 0.0);
                                                 let lw = r.measure("Latest", 13.0 * d, b.w, Weight::Bold);
                                                 r.text(gl, batch, "Latest", bx - lw * 0.5, by + 5.0 * d, 13.0 * d, b.w, Rgba::hex(HOLO), Weight::Bold);
                                             }
@@ -1605,7 +1605,7 @@ fn draw_library_filter_banner(
     r.text(gl, batch, &msg, x0 + 12.0 * d, y + 21.0 * d, 11.5 * d, w - 104.0 * d, Rgba::hex(WHITE), Weight::Bold);
     let bw = 78.0 * d;
     let bx = x0 + w - bw - 10.0 * d;
-    batch.rect(Rect::new(bx, y + 5.0 * d, bw, 22.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 3.0 * d);
+    batch.rect(Rect::new(bx, y + 5.0 * d, bw, 22.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 0.0);
     let lbl = "Show all";
     let lw = r.measure(lbl, 10.0 * d, bw, Weight::Bold);
     r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, y + 20.0 * d, 10.0 * d, bw, Rgba::hex(HOLO), Weight::Bold);
@@ -1634,8 +1634,8 @@ fn draw_filtered_empty_state(
     let bw = 148.0 * d;
     let bx = x0 + (w - bw) * 0.5;
     let by = cy + 44.0 * d;
-    batch.rect(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(HOLO).with_alpha(0.20), 4.0 * d);
-    batch.outline(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.4 * d);
+    batch.rect(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(HOLO).with_alpha(0.20), 0.0);
+    batch.outline(Rect::new(bx, by, bw, 40.0 * d), Rgba::hex(HOLO), 0.0, 1.4 * d);
     let lbl = "Show all";
     let lw = r.measure(lbl, 12.5 * d, bw, Weight::Bold);
     r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, 12.5 * d, bw, Rgba::hex(HOLO), Weight::Bold);
@@ -1672,8 +1672,8 @@ fn draw_private_library(
         let btn_w = (st.width - 64.0 * d).min(240.0 * d);
         let bx = (st.width - btn_w) * 0.5;
         let by = cy + 64.0 * d;
-        batch.rect(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(HOLO).with_alpha(0.24), 4.0 * d);
-        batch.outline(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
+        batch.rect(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(HOLO).with_alpha(0.24), 0.0);
+        batch.outline(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(HOLO), 0.0, 1.5 * d);
         let blbl = "Restore backup";
         let blw = r.measure(blbl, 13.0 * d, btn_w, Weight::Bold);
         r.text(gl, batch, blbl, bx + (btn_w - blw) * 0.5, by + 27.0 * d, 13.0 * d, btn_w, Rgba::hex(HOLO), Weight::Bold);
@@ -1705,7 +1705,7 @@ fn draw_private_library(
     for (i, (lbl, col)) in labels.iter().enumerate() {
         let bx = i as f32 * q_w + 6.0 * d;
         let bw = q_w - 12.0 * d;
-        batch.rect(Rect::new(bx, hb + 6.0 * d, bw, 28.0 * d), Rgba::hex(*col).with_alpha(0.15), 3.0 * d);
+        batch.rect(Rect::new(bx, hb + 6.0 * d, bw, 28.0 * d), Rgba::hex(*col).with_alpha(0.15), 0.0);
         let lw = r.measure(lbl, 10.5 * d, bw - 8.0 * d, Weight::Bold);
         r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, hb + 24.0 * d, 10.5 * d, bw - 8.0 * d, Rgba::hex(*col), Weight::Bold);
     }
@@ -1723,7 +1723,7 @@ fn draw_private_library(
         let cnt = visible.len().to_string();
         let cw_pill = (r.measure(&cnt, 11.0 * d, 56.0 * d, Weight::Bold) + 14.0 * d).max(24.0 * d);
         let px = 52.0 * d + tw + 8.0 * d;
-        batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 10.0 * d);
+        batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(HOLO).with_alpha(0.22), 0.0);
         r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, 11.0 * d, cw_pill, Rgba::hex(HOLO), Weight::Bold);
 
         let scol = if st.private_query.is_empty() { Rgba::hex(SUB) } else { Rgba::hex(HOLO) };
@@ -1733,7 +1733,7 @@ fn draw_private_library(
 
         let lx = st.width - 80.0 * d;
         let lw_box = 66.0 * d;
-        batch.rect(Rect::new(lx, st.top_ins + 14.0 * d, lw_box, 26.0 * d), Rgba::hex(RED).with_alpha(0.22), 3.0 * d);
+        batch.rect(Rect::new(lx, st.top_ins + 14.0 * d, lw_box, 26.0 * d), Rgba::hex(RED).with_alpha(0.22), 0.0);
         let ltw = r.measure("Lock", 11.0 * d, lw_box, Weight::Bold);
         r.text(gl, batch, "Lock", lx + (lw_box - ltw) * 0.5, st.top_ins + 31.0 * d, 11.0 * d, lw_box, Rgba::hex(RED), Weight::Bold);
     }
@@ -1815,17 +1815,17 @@ fn draw_manga_grid(
         if rect.y + cell_h < grid_top || rect.y > clip_bot {
             continue;
         }
-        batch.rect(rect, Rgba::hex(CARD), 4.0 * d);
+        batch.rect(rect, Rgba::hex(CARD), 0.0);
 
         let key = item.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(rect, uv, 4.0 * d, 1.0);
+            batch.image(rect, uv, 0.0, 1.0);
         } else {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
 
         if show_in_lib_badge && item.in_library {
-            batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.45), 4.0 * d);
+            batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.45), 0.0);
         }
 
         if st.desktop {
@@ -1879,10 +1879,10 @@ fn draw_manga_grid(
         if st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
             let badge = item.unread_count.to_string();
             let bw = (r.measure(&badge, 11.0 * d, 48.0 * d, Weight::Bold) + 12.0 * d).max(22.0 * d);
-            batch.rect(Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, bw, 20.0 * d), Rgba::hex(HOLO), 3.0 * d);
+            batch.rect(Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, bw, 20.0 * d), Rgba::hex(HOLO), 0.0);
             r.text(gl, batch, &badge, rect.x + 12.0 * d, rect.y + 20.0 * d, 11.0 * d, bw, Rgba::hex(0x000000), Weight::Bold);
         } else if show_in_lib_badge && item.in_library {
-            batch.rect(Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, 72.0 * d, 20.0 * d), Rgba::hex(HOLO), 3.0 * d);
+            batch.rect(Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, 72.0 * d, 20.0 * d), Rgba::hex(HOLO), 0.0);
             r.text(gl, batch, "In library", rect.x + 11.0 * d, rect.y + 20.0 * d, 9.5 * d, 64.0 * d, Rgba::hex(0x000000), Weight::Bold);
         }
     }
@@ -1921,10 +1921,10 @@ fn draw_manga_list(
         }
         batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(CARD), 0.0);
         let thumb = Rect::new(cx + 14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
-        batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
+        batch.rect(thumb, Rgba::hex(0x222222), 0.0);
         let key = item.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(thumb, uv, 3.0 * d, 1.0);
+            batch.image(thumb, uv, 0.0, 1.0);
         } else {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
@@ -1934,7 +1934,7 @@ fn draw_manga_list(
         if st.settings.show_unread_badges && item.unread_count > 0 {
             let badge = item.unread_count.to_string();
             let bw = (r.measure(&badge, 11.0 * d, 48.0 * d, Weight::Bold) + 14.0 * d).max(26.0 * d);
-            batch.rect(Rect::new(st.width - bw - 14.0 * d, y + 22.0 * d, bw, 22.0 * d), Rgba::hex(HOLO), 3.0 * d);
+            batch.rect(Rect::new(st.width - bw - 14.0 * d, y + 22.0 * d, bw, 22.0 * d), Rgba::hex(HOLO), 0.0);
             let tw = r.measure(&badge, 11.0 * d, bw, Weight::Bold);
             r.text(gl, batch, &badge, st.width - bw - 14.0 * d + (bw - tw) * 0.5, y + 37.0 * d, 11.0 * d, bw, Rgba::hex(0x000000), Weight::Bold);
         }
@@ -2003,9 +2003,9 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             for (i, mode) in LibraryDisplay::ALL.iter().enumerate() {
                 let cx = 16.0 * d + i as f32 * cw;
                 let act = st.settings.library_display == *mode;
-                batch.rect(Rect::new(cx + 3.0 * d, y0 + 6.0 * d, cw - 6.0 * d, 36.0 * d), Rgba::hex(if act { HOLO } else { CARD }).with_alpha(if act { 0.24 } else { 1.0 }), 4.0 * d);
+                batch.rect(Rect::new(cx + 3.0 * d, y0 + 6.0 * d, cw - 6.0 * d, 36.0 * d), Rgba::hex(if act { HOLO } else { CARD }).with_alpha(if act { 0.24 } else { 1.0 }), 0.0);
                 if act {
-                    batch.outline(Rect::new(cx + 3.0 * d, y0 + 6.0 * d, cw - 6.0 * d, 36.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.2 * d);
+                    batch.outline(Rect::new(cx + 3.0 * d, y0 + 6.0 * d, cw - 6.0 * d, 36.0 * d), Rgba::hex(HOLO), 0.0, 1.2 * d);
                 }
                 let lbl = match mode {
                     LibraryDisplay::CompactGrid => "Compact",
@@ -2062,12 +2062,12 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 
     let btn_y = body_top + row_h * 3.0 + 16.0 * d;
     let bw = (st.width - 44.0 * d) * 0.5;
-    batch.rect(Rect::new(16.0 * d, btn_y, bw, 44.0 * d), Rgba::hex(CARD), 4.0 * d);
+    batch.rect(Rect::new(16.0 * d, btn_y, bw, 44.0 * d), Rgba::hex(CARD), 0.0);
     let cw = r.measure("Cancel", 13.0 * d, bw, Weight::Bold);
     r.text(gl, batch, "Cancel", 16.0 * d + (bw - cw) * 0.5, btn_y + 27.0 * d, 13.0 * d, bw, Rgba::hex(SUB), Weight::Bold);
 
     let rx = 28.0 * d + bw;
-    batch.rect(Rect::new(rx, btn_y, bw, 44.0 * d), Rgba::hex(HOLO), 4.0 * d);
+    batch.rect(Rect::new(rx, btn_y, bw, 44.0 * d), Rgba::hex(HOLO), 0.0);
     let mlbl = if mc.migrating { "Migrating…" } else { "Migrate" };
     let mw = r.measure(mlbl, 13.0 * d, bw, Weight::Bold);
     r.text(gl, batch, mlbl, rx + (bw - mw) * 0.5, btn_y + 27.0 * d, 13.0 * d, bw, Rgba::hex(0x000000), Weight::Bold);
@@ -2105,7 +2105,7 @@ fn draw_source_browse(
                 }
             };
             match (kind, fill) {
-                (_, Some(f)) => batch.rect(*b, f, 6.0 * d),
+                (_, Some(f)) => batch.rect(*b, f, 0.0),
                 (ErrButton::Website, None) => batch.outline(*b, Rgba::hex(HOLO).with_alpha(0.6), 6.0 * d, 1.2 * d),
                 _ => {}
             }
@@ -2145,9 +2145,9 @@ fn draw_source_browse(
     // Filter is a button, not a third tab: it opens choices instead of switching lists.
     let fcol = if filtering { Rgba::hex(HOLO) } else { Rgba::hex(WHITE) };
     if filtering {
-        batch.rect(filter, Rgba::hex(HOLO).with_alpha(0.18), 6.0 * d);
+        batch.rect(filter, Rgba::hex(HOLO).with_alpha(0.18), 0.0);
     }
-    batch.outline(filter, if filtering { Rgba::hex(HOLO) } else { Rgba::hex(SUB).with_alpha(0.5) }, 6.0 * d, 1.2 * d);
+    batch.outline(filter, if filtering { Rgba::hex(HOLO) } else { Rgba::hex(SUB).with_alpha(0.5) }, 0.0, 1.2 * d);
     let lw = r.measure("Filter", 13.0 * d, filter.w, Weight::Bold);
     let fx = filter.x + (filter.w - lw - 20.0 * d) * 0.5;
     draw_filter_icon(batch, fx + 6.0 * d, filter.y + filter.h * 0.5, d * 0.8, fcol);
@@ -2159,12 +2159,12 @@ fn draw_filter_box(batch: &mut Batch, x: f32, cy: f32, d: f32, state: i32) {
     let b = Rect::new(x, cy - 9.0 * d, 18.0 * d, 18.0 * d);
     match state {
         1 => {
-            batch.rect(b, Rgba::hex(HOLO), 3.0 * d);
+            batch.rect(b, Rgba::hex(HOLO), 0.0);
             batch.stroke(x + 4.0 * d, cy, x + 7.5 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
             batch.stroke(x + 7.5 * d, cy + 4.0 * d, x + 14.0 * d, cy - 4.5 * d, 2.2 * d, Rgba::hex(BAR));
         }
         2 => {
-            batch.rect(b, Rgba::hex(0xE57373), 3.0 * d);
+            batch.rect(b, Rgba::hex(0xE57373), 0.0);
             batch.stroke(x + 5.0 * d, cy - 4.0 * d, x + 13.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
             batch.stroke(x + 13.0 * d, cy - 4.0 * d, x + 5.0 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
         }
@@ -2276,7 +2276,7 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
                             batch.circle(x + 8.0 * d, cy, 8.0 * d, Rgba::hex(HOLO));
                             batch.circle(x + 8.0 * d, cy, 3.5 * d, Rgba::hex(BAR));
                         } else {
-                            batch.outline(Rect::new(x, cy - 8.0 * d, 16.0 * d, 16.0 * d), Rgba::hex(SUB), 8.0 * d, 1.8 * d);
+                            batch.outline(Rect::new(x, cy - 8.0 * d, 16.0 * d, 16.0 * d), Rgba::hex(SUB), 0.0, 1.8 * d);
                         }
                         let v = values.get(k).map(String::as_str).unwrap_or("");
                         let col = if on { HOLO } else { WHITE };
@@ -2314,8 +2314,8 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let half = st.width * 0.5;
     let by = bar_top + 10.0 * d;
     let bh = 44.0 * d;
-    batch.outline(Rect::new(16.0 * d, by, half - 24.0 * d, bh), Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
-    batch.rect(Rect::new(half + 8.0 * d, by, half - 24.0 * d, bh), Rgba::hex(HOLO), 4.0 * d);
+    batch.outline(Rect::new(16.0 * d, by, half - 24.0 * d, bh), Rgba::hex(HOLO), 0.0, 1.5 * d);
+    batch.rect(Rect::new(half + 8.0 * d, by, half - 24.0 * d, bh), Rgba::hex(HOLO), 0.0);
     for (label, x0, col) in [("Reset", 16.0 * d, HOLO), ("Filter", half + 8.0 * d, BAR)] {
         let bw = half - 24.0 * d;
         let lw = r.measure(label, 13.5 * d, bw, Weight::Bold);
@@ -2355,10 +2355,10 @@ fn draw_migrate_source(
         }
         batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(CARD), 0.0);
         let thumb = Rect::new(14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
-        batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
+        batch.rect(thumb, Rgba::hex(0x222222), 0.0);
         let key = item.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(thumb, uv, 3.0 * d, 1.0);
+            batch.image(thumb, uv, 0.0, 1.0);
         } else {
             st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
         }
@@ -2375,7 +2375,7 @@ fn draw_migrate_source(
     if picked > 0 {
         batch.rect(Rect::new(0.0, bar_top, st.width, st.height - bar_top), Rgba::hex(BAR), 0.0);
         let b = Rect::new(16.0 * d, bar_top + 10.0 * d, st.width - 32.0 * d, 44.0 * d);
-        batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+        batch.rect(b, Rgba::hex(HOLO), 0.0);
         let lbl = format!("Migrate {}", manga_core::ui::titles_label(picked));
         let lw = r.measure(&lbl, 14.0 * d, b.w, Weight::Bold);
         r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + 28.0 * d, 14.0 * d, b.w, Rgba::hex(BAR), Weight::Bold);
@@ -2436,8 +2436,8 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     batch.rect(Rect::new(0.0, bar_top, st.width, d), Rgba::hex(DIV), 0.0);
     let w = st.width * 0.5 - 24.0 * d;
     let by = bar_top + 10.0 * d;
-    batch.outline(Rect::new(16.0 * d, by, w, 44.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
-    batch.rect(Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), Rgba::hex(HOLO), 4.0 * d);
+    batch.outline(Rect::new(16.0 * d, by, w, 44.0 * d), Rgba::hex(HOLO), 0.0, 1.5 * d);
+    batch.rect(Rect::new(st.width * 0.5 + 8.0 * d, by, w, 44.0 * d), Rgba::hex(HOLO), 0.0);
     for (label, x0, col) in [("Copy", 16.0 * d, HOLO), ("Migrate", st.width * 0.5 + 8.0 * d, BAR)] {
         let lw = r.measure(label, 13.5 * d, w, Weight::Bold);
         r.text(gl, batch, label, x0 + (w - lw) * 0.5, by + 27.0 * d, 13.5 * d, w, Rgba::hex(col), Weight::Bold);
@@ -2474,7 +2474,7 @@ fn draw_grouped_search(
                 let em = LANG_RESULTS_CHIP_EM * d;
                 let lw = r.measure(&lbl, em, st.width * 0.5, Weight::Bold);
                 let chip = Rect::new(16.0 * d, y + 8.0 * d, lw + 24.0 * d, 28.0 * d);
-                batch.rect(chip, Rgba::hex(HOLO).with_alpha(0.18), 14.0 * d);
+                batch.rect(chip, Rgba::hex(HOLO).with_alpha(0.18), 0.0);
                 r.text(gl, batch, &lbl, chip.x + 12.0 * d, y + 26.5 * d, em, lw + d, Rgba::hex(HOLO), Weight::Bold);
                 if !groups.is_empty() {
                     let sum = st.search_summary(is_migrate);
@@ -2499,16 +2499,16 @@ fn draw_grouped_search(
                         continue;
                     }
                     let cov = Rect::new(x, y + 4.0 * d, w, SEARCH_COVER_H * d);
-                    batch.rect(cov, Rgba::hex(CARD), 4.0 * d);
+                    batch.rect(cov, Rgba::hex(CARD), 0.0);
                     let key = item.cover_key();
                     if let Some(uv) = r.icon_uv(&key) {
-                        batch.image(cov, uv, 4.0 * d, 1.0);
+                        batch.image(cov, uv, 0.0, 1.0);
                     } else {
                         st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
                     }
                     if item.in_library {
                         let tag = Rect::new(x + 4.0 * d, y + 8.0 * d, 62.0 * d, 18.0 * d);
-                        batch.rect(tag, Rgba::hex(HOLO), 3.0 * d);
+                        batch.rect(tag, Rgba::hex(HOLO), 0.0);
                         r.text(gl, batch, "In library", tag.x + 5.0 * d, tag.y + 13.0 * d, 10.0 * d, tag.w - 8.0 * d, Rgba::hex(BAR), Weight::Bold);
                     }
                     draw_wrapped_text(gl, r, batch, &item.title, x, y + 4.0 * d + cov.h + 16.0 * d, 12.0 * d, 15.0 * d, w, 2, Rgba::hex(WHITE), Weight::Regular);
@@ -2560,10 +2560,10 @@ fn draw_manga_detail(
     batch.rect(Rect::new(0.0, info_y0, left_w, 174.0 * d), Rgba::hex(0x111111), 0.0);
 
     let cov = Rect::new(16.0 * d, info_y0 + 14.0 * d, 102.0 * d, 150.0 * d);
-    batch.rect(cov, Rgba::hex(CARD), 4.0 * d);
+    batch.rect(cov, Rgba::hex(CARD), 0.0);
     let key = m.cover_key();
     if let Some(uv) = r.icon_uv(&key) {
-        batch.image(cov, uv, 4.0 * d, 1.0);
+        batch.image(cov, uv, 0.0, 1.0);
     } else {
         st.request_cover_if_needed(m.source_id, &key, &m.thumbnail_url);
     }
@@ -2598,7 +2598,7 @@ fn draw_manga_detail(
             _ => Rgba::hex(HOLO),
         };
         if open {
-            batch.rect(Rect::new(b.x + 6.0 * d, b.y, b.w - 12.0 * d, b.h), Rgba::hex(HOLO).with_alpha(0.14), 6.0 * d);
+            batch.rect(Rect::new(b.x + 6.0 * d, b.y, b.w - 12.0 * d, b.h), Rgba::hex(HOLO).with_alpha(0.14), 0.0);
         }
         let lbl = match kind {
             TitleButton::Library => {
@@ -2649,7 +2649,7 @@ fn draw_manga_detail(
         let cp_lbl = "Copy text";
         let cp_w = r.measure(cp_lbl, 10.5 * d, 118.0 * d, Weight::Bold) + 14.0 * d;
         let cp_x = left_w - cp_w - 16.0 * d;
-        batch.rect(Rect::new(cp_x, info_y0 + cur_local - 1.0 * d, cp_w, 22.0 * d), Rgba::hex(HOLO).with_alpha(0.16), 3.0 * d);
+        batch.rect(Rect::new(cp_x, info_y0 + cur_local - 1.0 * d, cp_w, 22.0 * d), Rgba::hex(HOLO).with_alpha(0.16), 0.0);
         r.text(gl, batch, cp_lbl, cp_x + 7.0 * d, info_y0 + cur_local + 14.0 * d, 10.5 * d, cp_w - 8.0 * d, Rgba::hex(HOLO), Weight::Bold);
         cur_local += 28.0 * d;
     }
@@ -2672,8 +2672,8 @@ fn draw_manga_detail(
                 }
             }
             let chip_rect = Rect::new(gx, info_y0 + gy, tw_tag, 24.0 * d);
-            batch.rect(chip_rect, Rgba::hex(CARD), 3.0 * d);
-            batch.outline(chip_rect, Rgba::hex(HOLO).with_alpha(0.32), 3.0 * d, 1.0 * d);
+            batch.rect(chip_rect, Rgba::hex(CARD), 0.0);
+            batch.outline(chip_rect, Rgba::hex(HOLO).with_alpha(0.32), 0.0, 1.0 * d);
             r.text(gl, batch, tag, gx + 8.0 * d, info_y0 + gy + 16.0 * d, 10.5 * d, tw_tag - 10.0 * d, Rgba::hex(WHITE), Weight::Bold);
             st.detail_genre_chips.push((chip_rect, tag.to_string()));
             gx += tw_tag + 6.0 * d;
@@ -2714,7 +2714,7 @@ fn draw_manga_detail(
         }
         batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - d, ch_w - 32.0 * d, d), Rgba::hex(0x1C1C1C), 0.0);
         if !ch.read {
-            batch.rect(Rect::new(ch_x + 16.0 * d, cy + 20.0 * d, 6.0 * d, 6.0 * d), Rgba::hex(HOLO), 3.0 * d);
+            batch.rect(Rect::new(ch_x + 16.0 * d, cy + 20.0 * d, 6.0 * d, 6.0 * d), Rgba::hex(HOLO), 0.0);
         }
         let tc = if ch.read { Rgba::hex(SUB) } else { Rgba::hex(WHITE) };
         let nx = if ch.read { ch_x + 16.0 * d } else { ch_x + 28.0 * d };
@@ -2786,8 +2786,8 @@ fn draw_manga_detail(
             } else {
                 "...".to_string()
             };
-            batch.rect(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.20), 4.0 * d);
-            batch.outline(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
+            batch.rect(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.20), 0.0);
+            batch.outline(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(HOLO), 0.0, 1.0 * d);
             let plw = r.measure(&pct_lbl, 10.0 * d, 40.0 * d, Weight::Bold);
             r.text(gl, batch, &pct_lbl, st.width - 54.0 * d + (44.0 * d - plw) * 0.5, cy + 33.0 * d, 10.0 * d, 40.0 * d, Rgba::hex(HOLO), Weight::Bold);
             if total > 0 {
@@ -2825,7 +2825,7 @@ fn draw_manga_detail(
         r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, 14.5 * d, (fb.x - ch_x - 24.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
         let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let col = if lit { HOLO } else { SUB };
-        batch.rect(fb, Rgba::hex(col).with_alpha(if lit { 0.22 } else { 0.10 }), 5.0 * d);
+        batch.rect(fb, Rgba::hex(col).with_alpha(if lit { 0.22 } else { 0.10 }), 0.0);
         let lbl = "Filter & sort";
         let lw = r.measure(lbl, 12.5 * d, fb.w - 4.0 * d, Weight::Bold);
         r.text(gl, batch, lbl, fb.x + (fb.w - lw) * 0.5, ch_hdr_screen_y + 28.5 * d, 12.5 * d, fb.w - 4.0 * d, Rgba::hex(col), Weight::Bold);
@@ -2838,7 +2838,7 @@ fn draw_manga_detail(
             let (cx, cw) = st.detail_chip(i);
             let col = if lit { HOLO } else { SUB };
             let alpha = if i == 2 { 0.16 } else if lit { 0.22 } else { 0.10 };
-            batch.rect(Rect::new(cx, ch_hdr_screen_y + 6.0 * d, cw, 36.0 * d), Rgba::hex(col).with_alpha(alpha), 5.0 * d);
+            batch.rect(Rect::new(cx, ch_hdr_screen_y + 6.0 * d, cw, 36.0 * d), Rgba::hex(col).with_alpha(alpha), 0.0);
             let lbl = st.detail_chip_label(i);
             let lw = r.measure(lbl, 12.5 * d, cw - 4.0 * d, Weight::Bold);
             r.text(gl, batch, lbl, cx + (cw - lw) * 0.5, ch_hdr_screen_y + 28.5 * d, 12.5 * d, cw - 4.0 * d, Rgba::hex(col), Weight::Bold);
@@ -2857,7 +2857,7 @@ fn draw_manga_detail(
             batch.rect(Rect::new(0.0, fab.y, st.width, st.height - fab.y), Rgba::hex(bg(st)), 0.0);
         }
         let b = if two_pane { fab } else { Rect::new(12.0 * d, fab.y + 4.0 * d, fab.w - 24.0 * d, fab.h - 8.0 * d) };
-        batch.rect(b, Rgba::hex(HOLO), 6.0 * d);
+        batch.rect(b, Rgba::hex(HOLO), 0.0);
         let (start, end) = st.detail_fab_label_parts();
         let room = b.w - 24.0 * d;
         let flbl = r.shorten_keeping_end(&start, &end, 14.0 * d, room, Weight::Bold);
@@ -2901,7 +2901,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let d = st.density;
     if st.repos.is_empty() {
         let c = st.repo_card_rect(0);
-        batch.rect(Rect::new(c.x, c.y, c.w, 56.0 * d), Rgba::hex(CARD), 4.0 * d);
+        batch.rect(Rect::new(c.x, c.y, c.w, 56.0 * d), Rgba::hex(CARD), 0.0);
         r.text(gl, batch, &says(st, "No repositories yet. Tap Add repo to add one."), c.x + 12.0 * d, c.y + 33.0 * d, 13.0 * d, c.w - 24.0 * d, Rgba::hex(SUB), Weight::Regular);
         st.max_scroll = 0.0;
         return;
@@ -2913,7 +2913,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             continue;
         }
         let repo = st.repos[i].clone();
-        batch.rect(c, Rgba::hex(CARD), 4.0 * d);
+        batch.rect(c, Rgba::hex(CARD), 0.0);
         let tw = c.w - 24.0 * d;
         r.text(gl, batch, &manga_core::ui::repo_label(&repo.url), c.x + 12.0 * d, c.y + 24.0 * d, 15.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &repo.url, c.x + 12.0 * d, c.y + 44.0 * d, 11.0 * d, tw, Rgba::hex(SUB), Weight::Regular);
@@ -2930,7 +2930,7 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             (rm, if pending { again.as_str() } else { "Remove" }, RED, pending),
         ] {
             let bg = if fill { Rgba::hex(col).with_alpha(0.22) } else { Rgba::hex(col).with_alpha(0.10) };
-            batch.rect(rect, bg, 3.0 * d);
+            batch.rect(rect, bg, 0.0);
             let lw = r.measure(label, 11.0 * d, rect.w - 8.0 * d, Weight::Bold);
             r.text(gl, batch, label, rect.x + (rect.w - lw) * 0.5, rect.y + 22.0 * d, 11.0 * d, rect.w - 8.0 * d, Rgba::hex(col), Weight::Bold);
         }
@@ -2963,7 +2963,7 @@ fn draw_extensions_body(
         let y = y0 + ry;
         match row {
             ExtRow::RepoCard => {
-                batch.rect(Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), Rgba::hex(CARD), 4.0 * d);
+                batch.rect(Rect::new(cx + 16.0 * d, y, cw - 32.0 * d, rh), Rgba::hex(CARD), 0.0);
                 r.text(gl, batch, &says(st, "Tap here and paste the address of a Mihon or Aniyomi extension list"), cx + 26.0 * d, y + 26.0 * d, 12.0 * d, cw - 52.0 * d, Rgba::hex(SUB), Weight::Regular);
             }
             ExtRow::Chips => {
@@ -2972,7 +2972,7 @@ fn draw_extensions_body(
                     let chip_x = cx + 16.0 * d + ci as f32 * chip_w;
                     let active = st.ext_lang_filter == *chip;
                     let bg = if active { Rgba::hex(HOLO).with_alpha(0.24) } else { Rgba::hex(CARD) };
-                    batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 4.0 * d);
+                    batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 0.0);
                     if active {
                         batch.rect(Rect::new(chip_x + 2.0 * d, y + 34.0 * d, chip_w - 4.0 * d, 2.0 * d), Rgba::hex(HOLO), 0.0);
                     }
@@ -2985,7 +2985,7 @@ fn draw_extensions_body(
             ExtRow::Updates => {
                 let bx = cx + 14.0 * d;
                 let bw = cw - 28.0 * d;
-                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(HOLO).with_alpha(0.12), 4.0 * d);
+                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(HOLO).with_alpha(0.12), 0.0);
                 batch.rect(Rect::new(bx, y, 4.0 * d, rh), Rgba::hex(HOLO), 0.0);
                 let n = updates.len();
                 let names: Vec<&str> = updates.iter().take(3).map(|e| e.name.as_str()).collect();
@@ -2993,7 +2993,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &format!("Updates ready ({n})"), bx + 14.0 * d, y + 23.0 * d, 13.5 * d, bw - 132.0 * d, Rgba::hex(WHITE), Weight::Bold);
                 r.text(gl, batch, &format!("{}{more}", names.join(", ")), bx + 14.0 * d, y + 43.0 * d, 11.5 * d, bw - 132.0 * d, Rgba::hex(SUB), Weight::Regular);
                 let b = st.ext_banner_button(y);
-                batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+                batch.rect(b, Rgba::hex(HOLO), 0.0);
                 let lw = r.measure("Update all", 11.0 * d, b.w - 6.0 * d, Weight::Bold);
                 r.text(gl, batch, "Update all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, 11.0 * d, b.w - 6.0 * d, Rgba::hex(0x000000), Weight::Bold);
             }
@@ -3001,7 +3001,7 @@ fn draw_extensions_body(
                 let total_manga: usize = missing.iter().map(|(_, c)| *c).sum();
                 let bx = cx + 14.0 * d;
                 let bw = cw - 28.0 * d;
-                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(ORANGE).with_alpha(0.14), 4.0 * d);
+                batch.rect(Rect::new(bx, y, bw, rh), Rgba::hex(ORANGE).with_alpha(0.14), 0.0);
                 batch.rect(Rect::new(bx, y, 4.0 * d, rh), Rgba::hex(ORANGE), 0.0);
                 let n = missing.len();
                 let title = format!("{n} site{} your library needs {} not installed", if n == 1 { "" } else { "s" }, if n == 1 { "is" } else { "are" });
@@ -3009,7 +3009,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, 13.5 * d, bw - 132.0 * d, Rgba::hex(WHITE), Weight::Bold);
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, 11.5 * d, bw - 132.0 * d, Rgba::hex(ORANGE), Weight::Regular);
                 let b = st.ext_banner_button(y);
-                batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+                batch.rect(b, Rgba::hex(HOLO), 0.0);
                 let lw = r.measure("Install all", 11.0 * d, b.w - 6.0 * d, Weight::Bold);
                 r.text(gl, batch, "Install all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, 11.0 * d, b.w - 6.0 * d, Rgba::hex(0x000000), Weight::Bold);
             }
@@ -3065,7 +3065,7 @@ fn draw_extensions_body(
             }
             let lang = ext.lang.to_ascii_uppercase();
             let lcol = if need_cnt > 0 { ORANGE } else { HOLO };
-            batch.rect(Rect::new(cx + 14.0 * d, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), 3.0 * d);
+            batch.rect(Rect::new(cx + 14.0 * d, y + 18.0 * d, 42.0 * d, 26.0 * d), Rgba::hex(lcol).with_alpha(0.16), 0.0);
             r.text(gl, batch, &lang, cx + 19.0 * d, y + 36.0 * d, 10.0 * d, 34.0 * d, Rgba::hex(lcol), Weight::Bold);
 
             let name_max = cw - 168.0 * d - if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
@@ -3074,7 +3074,7 @@ fn draw_extensions_body(
                 // A quiet grey tag: it says what the site is without shouting.
                 let nw = r.measure(&ext.name, 15.0 * d, name_max, Weight::Bold);
                 let tx = cx + 66.0 * d + nw + 8.0 * d;
-                batch.rect(Rect::new(tx, y + 13.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(SUB).with_alpha(0.16), 3.0 * d);
+                batch.rect(Rect::new(tx, y + 13.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(SUB).with_alpha(0.16), 0.0);
                 r.text(gl, batch, "18+", tx + 5.0 * d, y + 26.5 * d, 10.0 * d, 24.0 * d, Rgba::hex(SUB), Weight::Bold);
             }
             let sub = AppState::ext_row_subtitle(ext, need_cnt);
@@ -3090,7 +3090,7 @@ fn draw_extensions_body(
             } else {
                 ("Install", HOLO)
             };
-            batch.rect(Rect::new(st.width - 94.0 * d, y + 17.0 * d, 80.0 * d, 30.0 * d), Rgba::hex(col).with_alpha(0.20), 4.0 * d);
+            batch.rect(Rect::new(st.width - 94.0 * d, y + 17.0 * d, 80.0 * d, 30.0 * d), Rgba::hex(col).with_alpha(0.20), 0.0);
             let lw = r.measure(lbl, 11.0 * d, 76.0 * d, Weight::Bold);
             r.text(gl, batch, lbl, st.width - 94.0 * d + (80.0 * d - lw) * 0.5, y + 36.0 * d, 11.0 * d, 76.0 * d, Rgba::hex(col), Weight::Bold);
         }
@@ -3100,7 +3100,7 @@ fn draw_extensions_body(
     // The way to the lists the extensions come from, after the last row.
     if manage_y < top + view_h && manage_y + manga_core::ui::EXT_MANAGE_H * d > top {
         let mh = manga_core::ui::EXT_MANAGE_H * d;
-        batch.rect(Rect::new(cx + 14.0 * d, manage_y, cw - 28.0 * d, mh), Rgba::hex(CARD), 4.0 * d);
+        batch.rect(Rect::new(cx + 14.0 * d, manage_y, cw - 28.0 * d, mh), Rgba::hex(CARD), 0.0);
         r.text(gl, batch, "Extension repositories", cx + 28.0 * d, manage_y + 24.0 * d, 14.0 * d, cw - 80.0 * d, Rgba::hex(WHITE), Weight::Bold);
         let n = st.repos.len();
         let sub = format!("{n} list{} · add or remove where extensions come from", if n == 1 { "" } else { "s" });
@@ -3124,11 +3124,11 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         }
         let cy = y + row_h * 0.5;
         if row.selected {
-            batch.rect(Rect::new(16.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(HOLO), 3.0 * d);
+            batch.rect(Rect::new(16.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(HOLO), 0.0);
             batch.stroke(20.0 * d, cy, 23.5 * d, cy + 4.0 * d, 2.2 * d, Rgba::hex(BAR));
             batch.stroke(23.5 * d, cy + 4.0 * d, 30.0 * d, cy - 4.5 * d, 2.2 * d, Rgba::hex(BAR));
         } else {
-            batch.outline(Rect::new(16.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(SUB), 3.0 * d, 1.8 * d);
+            batch.outline(Rect::new(16.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(SUB), 0.0, 1.8 * d);
         }
         let weight = if row.code.is_none() { Weight::Bold } else { Weight::Regular };
         r.text(gl, batch, &row.name, 50.0 * d, cy + 5.5 * d, 15.0 * d, st.width - 150.0 * d, Rgba::hex(WHITE), weight);
@@ -3248,7 +3248,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             }
             batch.rect(Rect::new(cx, y, cw, row_h - d), Rgba::hex(CARD), 0.0);
             let sc = if ms.is_installed { GREEN } else { ORANGE };
-            batch.rect(Rect::new(cx + 14.0 * d, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), 4.0 * d);
+            batch.rect(Rect::new(cx + 14.0 * d, y + 26.0 * d, 8.0 * d, 8.0 * d), Rgba::hex(sc), 0.0);
             r.text(gl, batch, &ms.name, cx + 32.0 * d, y + 29.0 * d, 15.0 * d, cw - 110.0 * d, Rgba::hex(WHITE), Weight::Bold);
             let sub = if ms.is_installed { "Installed" } else { "Not installed" };
             r.text(gl, batch, sub, cx + 32.0 * d, y + 49.0 * d, 11.5 * d, cw - 110.0 * d, Rgba::hex(if ms.is_installed { SUB } else { ORANGE }), Weight::Regular);
@@ -3256,7 +3256,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let cnt = ms.manga_count.to_string();
             let cnt_w = (r.measure(&cnt, 12.0 * d, 64.0 * d, Weight::Bold) + 18.0 * d).max(34.0 * d);
             let cnt_x = st.width - cnt_w - 72.0 * d;
-            batch.rect(Rect::new(cnt_x, y + 18.0 * d, cnt_w, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 13.0 * d);
+            batch.rect(Rect::new(cnt_x, y + 18.0 * d, cnt_w, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 0.0);
             let tw = r.measure(&cnt, 12.0 * d, cnt_w, Weight::Bold);
             r.text(gl, batch, &cnt, cnt_x + (cnt_w - tw) * 0.5, y + 36.0 * d, 12.0 * d, cnt_w, Rgba::hex(HOLO), Weight::Bold);
             let ticked = st.migrate_sources_selected.contains(&ms.source_id);
@@ -3268,7 +3268,7 @@ fn draw_migrate_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let bar_top = st.migrate_sources_bar_top();
             batch.rect(Rect::new(cx, bar_top, cw, bottom - bar_top), Rgba::hex(BAR), 0.0);
             let b = Rect::new(cx + 16.0 * d, bar_top + 10.0 * d, cw - 32.0 * d, 44.0 * d);
-            batch.rect(b, Rgba::hex(HOLO), 4.0 * d);
+            batch.rect(b, Rgba::hex(HOLO), 0.0);
             let n = picked.len();
             let lbl = format!("Move {n} source{} · {}", if n == 1 { "" } else { "s" }, manga_core::ui::titles_label(manga));
             let lw = r.measure(&lbl, 14.0 * d, b.w, Weight::Bold);
@@ -3311,10 +3311,10 @@ fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         let j = &jobs[i];
         batch.rect(Rect::new(cx, y, rw, row_h - d), Rgba::hex(CARD), 0.0);
         let thumb = Rect::new(cx + 14.0 * d, y + 8.0 * d, 36.0 * d, 52.0 * d);
-        batch.rect(thumb, Rgba::hex(0x222222), 3.0 * d);
+        batch.rect(thumb, Rgba::hex(0x222222), 0.0);
         let key = j.manga.cover_key();
         if let Some(uv) = r.icon_uv(&key) {
-            batch.image(thumb, uv, 3.0 * d, 1.0);
+            batch.image(thumb, uv, 0.0, 1.0);
         } else {
             st.request_cover_if_needed(j.manga.source_id, &key, &j.manga.thumbnail_url);
         }
@@ -3342,7 +3342,7 @@ fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             match kind {
                 DlButton::Cancel | DlButton::Dismiss => draw_close_icon(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d, Rgba::hex(SUB)),
                 DlButton::Retry => {
-                    batch.rect(b, Rgba::hex(HOLO).with_alpha(0.18), 5.0 * d);
+                    batch.rect(b, Rgba::hex(HOLO).with_alpha(0.18), 0.0);
                     let lw = r.measure("Retry", 12.5 * d, b.w, Weight::Bold);
                     r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 4.5 * d, 12.5 * d, b.w, Rgba::hex(HOLO), Weight::Bold);
                 }
@@ -3390,7 +3390,7 @@ fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let Some(run) = st.translate_log_run.clone() else { return };
     for (rect, _, label) in st.translate_log_buttons() {
-        batch.rect(rect, Rgba::hex(HOLO).with_alpha(0.16), 4.0 * d);
+        batch.rect(rect, Rgba::hex(HOLO).with_alpha(0.16), 0.0);
         let lw = r.measure(label, 13.0 * d, rect.w, Weight::Bold);
         r.text(gl, batch, label, rect.x + (rect.w - lw) * 0.5, rect.y + rect.h * 0.5 + 5.0 * d, 13.0 * d, rect.w, Rgba::hex(HOLO), Weight::Bold);
     }
@@ -3952,7 +3952,7 @@ fn draw_reader_screen(
             let gear = st.reader_settings_button();
             let gear_on = st.reader_sheet_open;
             if gear_on {
-                batch.rect(gear, Rgba::hex(HOLO).with_alpha(0.22), 5.0 * d);
+                batch.rect(gear, Rgba::hex(HOLO).with_alpha(0.22), 0.0);
             }
             draw_menu_icon(batch, gear.x + gear.w * 0.5, gear.y + gear.h * 0.5, d, MenuIcon::Settings, Rgba::hex(HOLO));
             let npu_left = gear.x - 8.0 * d;
@@ -3966,7 +3966,7 @@ fn draw_reader_screen(
                 } else {
                     ("Original", Rgba::hex(SUB), Rgba::hex(0x404040).with_alpha(0.45))
                 };
-                batch.rect(sw, bg, 4.0 * d);
+                batch.rect(sw, bg, 0.0);
                 let lw = r.measure(lbl, 13.0 * d, sw.w, Weight::Bold);
                 r.text(gl, batch, lbl, sw.x + (sw.w - lw) * 0.5, ty - 1.0 * d, 13.0 * d, sw.w, fg, Weight::Bold);
             }
@@ -3994,12 +3994,12 @@ fn draw_reader_screen(
             let bar_x = bar.x;
             let bar_w = bar.w;
             let bar_y = bot_top + 24.0 * d;
-            batch.rect(Rect::new(bar_x, bar_y, bar_w, 6.0 * d), Rgba::hex(0x303030), 3.0 * d);
+            batch.rect(Rect::new(bar_x, bar_y, bar_w, 6.0 * d), Rgba::hex(0x303030), 0.0);
             let total = reader.pages.len().max(1);
             let frac = if total > 1 { reader.current_page as f32 / (total - 1) as f32 } else { 1.0 };
             let fill = (bar_w * frac).max(8.0 * d);
             let fill_x = if bar_rtl { bar_x + bar_w - fill } else { bar_x };
-            batch.rect(Rect::new(fill_x, bar_y, fill, 6.0 * d), Rgba::hex(HOLO), 3.0 * d);
+            batch.rect(Rect::new(fill_x, bar_y, fill, 6.0 * d), Rgba::hex(HOLO), 0.0);
             // A handle to grab, bigger while dragging, with the page number above it.
             let knob_x = if bar_rtl { bar_x + bar_w * (1.0 - frac) } else { bar_x + bar_w * frac };
             let knob_r = if scrubbing { 11.0 * d } else { 8.0 * d };
@@ -4010,7 +4010,7 @@ fn draw_reader_screen(
                 let bw = (lw + 24.0 * d).max(44.0 * d);
                 let bx = (knob_x - bw * 0.5).clamp(4.0 * d, w - bw - 4.0 * d);
                 let by = bar_y - 52.0 * d;
-                batch.rect(Rect::new(bx, by, bw, 36.0 * d), Rgba::hex(HOLO), 6.0 * d);
+                batch.rect(Rect::new(bx, by, bw, 36.0 * d), Rgba::hex(HOLO), 0.0);
                 r.text(gl, batch, &lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, 16.0 * d, bw, Rgba::hex(0x000000), Weight::Bold);
             }
 
@@ -4024,7 +4024,7 @@ fn draw_reader_screen(
             let (bw, bh) = (lw + 16.0 * d, 24.0 * d);
             let bx = w - bw - 10.0 * d;
             let by = h - st.bot_ins - bh - 8.0 * d;
-            batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x000000).with_alpha(0.55), 10.0 * d);
+            batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
             r.text(gl, batch, lbl, bx + 8.0 * d, by + 17.0 * d, 12.5 * d, bw, Rgba::hex(WHITE).with_alpha(0.85), Weight::Bold);
         }
         let zones = st.reader_hint_zones();
@@ -4046,7 +4046,7 @@ fn draw_reader_screen(
                 // A dark pill behind the words, so they read over bright pages.
                 let widest = lines.iter().map(|l| r.measure(l, em, max, Weight::Bold)).fold(0.0, f32::max);
                 let pill = Rect::new(z.x + (z.w - widest) * 0.5 - 12.0 * d, top - 22.0 * d, widest + 24.0 * d, lines.len() as f32 * 20.0 * d + 16.0 * d);
-                batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.8), 8.0 * d);
+                batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.8), 0.0);
                 for (k, line) in lines.iter().enumerate() {
                     let lw = r.measure(line, em, max, Weight::Bold);
                     let y = top + k as f32 * 20.0 * d;
@@ -4061,8 +4061,8 @@ fn draw_reader_screen(
             // In a dark pill like the zone names, so it isn't missed.
             let mw = r.measure(&more, 13.0 * d, w - 32.0 * d, Weight::Bold);
             let pill = Rect::new((w - mw) * 0.5 - 14.0 * d, h - st.bot_ins - 62.0 * d, mw + 28.0 * d, 34.0 * d);
-            batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.85), 8.0 * d);
-            batch.outline(pill, Rgba::hex(HOLO), 8.0 * d, 1.0 * d);
+            batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.85), 0.0);
+            batch.outline(pill, Rgba::hex(HOLO), 0.0, 1.0 * d);
             r.text(gl, batch, &more, (w - mw) * 0.5, pill.y + 22.0 * d, 13.0 * d, w - 32.0 * d, Rgba::hex(WHITE), Weight::Bold);
         }
     }
@@ -4084,8 +4084,8 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     // Dim the page so the list reads as on top of it.
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
     let p = st.reader_sheet_rect();
-    batch.rect(p, Rgba::hex(BAR), 10.0 * d);
-    batch.outline(p, Rgba::hex(HOLO).with_alpha(0.5), 10.0 * d, 1.0 * d);
+    batch.rect(p, Rgba::hex(BAR), 0.0);
+    batch.outline(p, Rgba::hex(HOLO).with_alpha(0.5), 0.0, 1.0 * d);
     let pad = 18.0 * d;
     r.text(gl, batch, "Reading mode for this series", p.x + pad, p.y + 28.0 * d, 13.0 * d, p.w - 2.0 * pad, Rgba::hex(SUB), Weight::Bold);
     let rows = st.reader_sheet_rows();
@@ -4108,7 +4108,7 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let is_mode = matches!(row, SheetRow::Mode(_));
         let picked = is_mode && on == Some(true);
         if picked {
-            batch.rect(Rect::new(p.x + 6.0 * d, rect.y + 3.0 * d, p.w - 12.0 * d, rect.h - 6.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 6.0 * d);
+            batch.rect(Rect::new(p.x + 6.0 * d, rect.y + 3.0 * d, p.w - 12.0 * d, rect.h - 6.0 * d), Rgba::hex(HOLO).with_alpha(0.14), 0.0);
         }
         let col = if picked { Rgba::hex(HOLO) } else { Rgba::hex(WHITE) };
         r.text(gl, batch, &title, p.x + pad, rect.y + 24.0 * d, 15.0 * d, text_w, col, Weight::Bold);
@@ -4133,8 +4133,8 @@ fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let d = st.density;
     if let Some((bx, btn)) = st.toast_action_rects() {
         // A message with a button: full width, the button on the right.
-        batch.rect(bx, Rgba::hex(0x202020).with_alpha(0.97), 4.0 * d);
-        batch.outline(bx, Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
+        batch.rect(bx, Rgba::hex(0x202020).with_alpha(0.97), 0.0);
+        batch.outline(bx, Rgba::hex(HOLO), 0.0, 1.0 * d);
         batch.line(btn.x, btn.y + 10.0 * d, btn.x, btn.y + btn.h - 10.0 * d, 1.0 * d, Rgba::hex(HOLO).with_alpha(0.5));
         let text_w = btn.x - bx.x - 24.0 * d;
         let (em, lh) = (12.5 * d, 17.0 * d);
@@ -4157,8 +4157,8 @@ fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let bh = 18.0 * d + lines.len() as f32 * lh;
     let bx = cx + (cw - bw) * 0.5;
     let by = st.toast_bottom() - bh;
-    batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x202020).with_alpha(0.95), 4.0 * d);
-    batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(HOLO), 4.0 * d, 1.0 * d);
+    batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(0x202020).with_alpha(0.95), 0.0);
+    batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(HOLO), 0.0, 1.0 * d);
     for (i, line) in lines.iter().enumerate() {
         r.text(gl, batch, line, bx + 14.0 * d, by + 22.0 * d + i as f32 * lh, em, text_max, Rgba::hex(WHITE), Weight::Bold);
     }
@@ -4244,7 +4244,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, tw, Rgba::hex(HOLO), Weight::Regular);
         let q = st.player_quality_rect();
-        batch.rect(q, Rgba::hex(HOLO).with_alpha(0.18), 4.0 * d);
+        batch.rect(q, Rgba::hex(HOLO).with_alpha(0.18), 0.0);
         let qw = r.measure(&quality, 12.5 * d, q.w - 12.0 * d, Weight::Bold);
         r.text(gl, batch, &quality, q.x + ((q.w - qw) * 0.5).max(6.0 * d), q.y + 25.0 * d, 12.5 * d, q.w - 12.0 * d, Rgba::hex(HOLO), Weight::Bold);
         if st.player_shows_lock() {
@@ -4254,7 +4254,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         // Speed ("1x", lit when not normal) and the episode list.
         let sp = st.player_speed_rect();
         let fast = st.player.as_ref().is_some_and(|p| (p.speed - 1.0).abs() > 0.01);
-        batch.rect(sp, Rgba::hex(HOLO).with_alpha(if fast { 0.32 } else { 0.18 }), 4.0 * d);
+        batch.rect(sp, Rgba::hex(HOLO).with_alpha(if fast { 0.32 } else { 0.18 }), 0.0);
         let sl = st.player_speed_label();
         let sw = r.measure(&sl, 12.5 * d, sp.w, Weight::Bold);
         r.text(gl, batch, &sl, sp.x + (sp.w - sw) * 0.5, sp.y + 25.0 * d, 12.5 * d, sp.w, Rgba::hex(HOLO), Weight::Bold);
@@ -4271,7 +4271,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             let c = st.player_subs_rect();
             let on = st.player.as_ref().is_some_and(|p| p.sub_track.is_some());
             let col = if on { Rgba::hex(HOLO) } else { Rgba::hex(SUB) };
-            batch.outline(Rect::new(c.x + 6.0 * d, c.y + 8.0 * d, c.w - 12.0 * d, c.h - 16.0 * d), col, 3.0 * d, 1.5 * d);
+            batch.outline(Rect::new(c.x + 6.0 * d, c.y + 8.0 * d, c.w - 12.0 * d, c.h - 16.0 * d), col, 0.0, 1.5 * d);
             let cw = r.measure("CC", 12.0 * d, c.w, Weight::Bold);
             r.text(gl, batch, "CC", c.x + (c.w - cw) * 0.5, c.y + 25.0 * d, 12.0 * d, c.w, col, Weight::Bold);
             if !on {
@@ -4285,7 +4285,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         // Centre: −skip, play / pause, +skip.
         if !busy {
             let pr = st.player_play_rect();
-            batch.circle(pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, pr.w * 0.5, Rgba::hex(0x000000).with_alpha(0.5));
+            batch.rect(pr, Rgba::hex(0x000000).with_alpha(0.5), 0.0);
             let (cx, cy) = (pr.x + pr.w * 0.5, pr.y + pr.h * 0.5);
             if playing {
                 batch.rect(Rect::new(cx - 11.0 * d, cy - 14.0 * d, 7.0 * d, 28.0 * d), Rgba::hex(WHITE), 1.5 * d);
@@ -4296,7 +4296,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         }
         for dir in [-1, 1] {
             let sr = st.player_skip_rect(dir);
-            batch.circle(sr.x + sr.w * 0.5, sr.y + sr.h * 0.5, sr.w * 0.5, Rgba::hex(0x000000).with_alpha(0.45));
+            batch.rect(sr, Rgba::hex(0x000000).with_alpha(0.45), 0.0);
             let lbl = format!("{}{}", if dir < 0 { "−" } else { "+" }, skip_s);
             let lw = r.measure(&lbl, 14.0 * d, sr.w, Weight::Bold);
             r.text(gl, batch, &lbl, sr.x + (sr.w - lw) * 0.5, sr.y + sr.h * 0.5 + 5.0 * d, 14.0 * d, sr.w, Rgba::hex(WHITE), Weight::Bold);
@@ -4308,8 +4308,8 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         let shown = drag_target.unwrap_or(pos);
         let frac = if dur > 0 { (shown as f32 / dur as f32).clamp(0.0, 1.0) } else { 0.0 };
         let ly = bar.y + bar.h * 0.5;
-        batch.rect(Rect::new(bar.x, ly - 2.0 * d, bar.w, 4.0 * d), Rgba::hex(0xFFFFFF).with_alpha(0.25), 2.0 * d);
-        batch.rect(Rect::new(bar.x, ly - 2.0 * d, bar.w * frac, 4.0 * d), Rgba::hex(HOLO), 2.0 * d);
+        batch.rect(Rect::new(bar.x, ly - 2.0 * d, bar.w, 4.0 * d), Rgba::hex(0xFFFFFF).with_alpha(0.25), 0.0);
+        batch.rect(Rect::new(bar.x, ly - 2.0 * d, bar.w * frac, 4.0 * d), Rgba::hex(HOLO), 0.0);
         batch.circle(bar.x + bar.w * frac, ly, 8.0 * d, Rgba::hex(HOLO));
         r.text(gl, batch, &fmt_ms(shown), bar.x, bar.y - 6.0 * d, 12.5 * d, 120.0 * d, Rgba::hex(WHITE), Weight::Bold);
         let dl = fmt_ms(dur);
@@ -4317,14 +4317,14 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         r.text(gl, batch, &dl, bar.x + bar.w - dw, bar.y - 6.0 * d, 12.5 * d, 120.0 * d, Rgba::hex(SUB), Weight::Regular);
         if has_prev {
             let pr = st.player_prev_rect();
-            batch.rect(pr, Rgba::hex(0x000000).with_alpha(0.55), 4.0 * d);
-            batch.outline(pr, Rgba::hex(HOLO), 4.0 * d, 1.5 * d);
+            batch.rect(pr, Rgba::hex(0x000000).with_alpha(0.55), 0.0);
+            batch.outline(pr, Rgba::hex(HOLO), 0.0, 1.5 * d);
             let pw = r.measure("‹  Previous", 13.0 * d, pr.w, Weight::Bold);
             r.text(gl, batch, "‹  Previous", pr.x + (pr.w - pw) * 0.5, pr.y + 26.0 * d, 13.0 * d, pr.w, Rgba::hex(HOLO), Weight::Bold);
         }
         if has_next {
             let nr = st.player_next_rect();
-            batch.rect(nr, Rgba::hex(HOLO), 4.0 * d);
+            batch.rect(nr, Rgba::hex(HOLO), 0.0);
             let nw = r.measure("Next episode  ›", 13.0 * d, nr.w, Weight::Bold);
             r.text(gl, batch, "Next episode  ›", nr.x + (nr.w - nw) * 0.5, nr.y + 26.0 * d, 13.0 * d, nr.w, Rgba::hex(0x000000), Weight::Bold);
         }
@@ -4332,7 +4332,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
 
     if locked && lock_hint {
         let l = st.player_lock_rect();
-        batch.circle(l.x + l.w * 0.5, l.y + l.h * 0.5, l.w * 0.6, Rgba::hex(HOLO).with_alpha(0.85));
+        batch.rect(Rect::new(l.x - l.w * 0.1, l.y - l.h * 0.1, l.w * 1.2, l.h * 1.2), Rgba::hex(HOLO).with_alpha(0.85), 0.0);
         draw_menu_icon(batch, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(0x000000));
     }
 
@@ -4348,7 +4348,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         };
         let tw = r.measure(&text, 16.0 * d, w, Weight::Bold) + 32.0 * d;
         let hr = Rect::new((w - tw) * 0.5, h * 0.22, tw, 44.0 * d);
-        batch.rect(hr, Rgba::hex(0x000000).with_alpha(0.65), 6.0 * d);
+        batch.rect(hr, Rgba::hex(0x000000).with_alpha(0.65), 0.0);
         r.text(gl, batch, &text, hr.x + 16.0 * d, hr.y + 29.0 * d, 16.0 * d, tw, Rgba::hex(WHITE), Weight::Bold);
     }
 
@@ -4358,7 +4358,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if let Some(err) = error {
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
-        batch.rect(c, Rgba::hex(CARD).with_alpha(0.92), 6.0 * d);
+        batch.rect(c, Rgba::hex(CARD).with_alpha(0.92), 0.0);
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(WHITE), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(RED), Weight::Regular);
         r.text(gl, batch, &says(st, "Tap to try again"), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(HOLO), Weight::Bold);
@@ -4389,7 +4389,7 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
                 continue;
             }
             if on {
-                batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(HOLO).with_alpha(0.2), 4.0 * d);
+                batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(HOLO).with_alpha(0.2), 0.0);
             }
             r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 44.0 * d, Rgba::hex(if on { HOLO } else { WHITE }), Weight::Regular);
         }
@@ -4410,7 +4410,7 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
             Some(v) => {
                 let on = p.current == Some((si, v));
                 if on {
-                    batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(HOLO).with_alpha(0.2), 4.0 * d);
+                    batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(HOLO).with_alpha(0.2), 0.0);
                 }
                 let title = &server.videos[v].title;
                 r.text(gl, batch, title, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 44.0 * d, Rgba::hex(if on { HOLO } else { WHITE }), Weight::Regular);

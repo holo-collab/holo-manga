@@ -938,7 +938,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#161616"))
-                    cornerRadius = 4 * d
+                    cornerRadius = 0f
                     setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#33B5E5"))
                 }
                 minimumWidth = (310 * d).toInt()
@@ -965,7 +965,7 @@ class MainActivity : Activity() {
                 setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#222222"))
-                    cornerRadius = 3 * d
+                    cornerRadius = 0f
                     setStroke(d.toInt().coerceAtLeast(1), Color.parseColor("#3B3B3B"))
                 }
             }
@@ -1069,7 +1069,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 background = GradientDrawable().apply {
                     setColor(Color.parseColor("#141414"))
-                    cornerRadius = 4 * d
+                    cornerRadius = 0f
                     setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#33B5E5"))
                 }
                 minimumWidth = (330 * d).toInt()
@@ -1577,7 +1577,7 @@ class MainActivity : Activity() {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#1D1D1D"))
-                cornerRadius = 2 * d
+                cornerRadius = 0f
                 setStroke((1 * d).toInt().coerceAtLeast(1), Color.parseColor("#333333"))
             }
             setPadding((14 * d).toInt(), (11 * d).toInt(), (14 * d).toInt(), (11 * d).toInt())
@@ -1602,7 +1602,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#141414"))
-                cornerRadius = 3 * d
+                cornerRadius = 0f
                 setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#33B5E5"))
             }
             minimumWidth = (316 * d).toInt()
