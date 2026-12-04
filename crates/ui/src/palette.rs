@@ -338,6 +338,24 @@ pub fn type_scale(st: &AppState) -> &'static TypeScale {
     palette(st).ty
 }
 
+/// The size (dp) of a sub-page title: `base` if its width at `base` (`w_base`, pixels) fits
+/// `room` (pixels), else two smaller, else four smaller. The same stepping as the main
+/// header's title; the caller measures once and caches.
+pub fn sub_title_dp(base: f32, w_base: f32, room: f32) -> f32 {
+    if w_base <= room {
+        base
+    } else if w_base * (base - 2.0) / base <= room {
+        base - 2.0
+    } else {
+        base - 4.0
+    }
+}
+
+/// Room (pixels) for a sub-page title: from the back button to the controls on the right.
+pub fn sub_title_room(width: f32, d: f32, right_pad: f32) -> f32 {
+    (width - 52.0 * d - right_pad).max(60.0)
+}
+
 fn linear(c: u32, shift: u32) -> f32 {
     let v = ((c >> shift) & 0xFF) as f32 / 255.0;
     if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
@@ -419,6 +437,45 @@ mod tests {
         assert_eq!(MODERN_LIGHT.px(PageTitle, 2.0), 56.0);
         assert_eq!(MODERN_DARK.weight(RowTitle), M);
         assert!(std::ptr::eq(MODERN_DARK.ty, MODERN_LIGHT.ty));
+    }
+
+    #[test]
+    fn sub_titles_step_down_to_fit_the_room_the_controls_leave() {
+        // Width of a title at `dp`, about half an em per letter.
+        let w = |title: &str, dp: f32, d: f32| title.chars().count() as f32 * 0.46 * dp * d;
+        let cases = [
+            ("Appearance", 0.0), ("Categories", 68.0 + 16.0), ("Move library to another source", 16.0),
+            ("Extension repositories", 68.0 + 16.0), ("Translation details", 16.0),
+        ];
+        for width in [330.0_f32, 360.0, 412.0] {
+            for d in [1.0_f32, 1.3] {
+                for (title, pad) in cases {
+                    let room = sub_title_room(width * d, d, (pad + if pad > 16.0 { 0.0 } else { 0.0 }) * d);
+                    let dp = sub_title_dp(22.0, w(title, 22.0, d), room);
+                    assert!([22.0, 20.0, 18.0].contains(&dp), "{title} {dp}");
+                    // Fits unless it is already at the smallest step.
+                    assert!(dp == 18.0 || w(title, dp, d) <= room, "{title} at {width} dp x{d}: {dp}");
+                    // Never smaller than needed.
+                    if dp < 22.0 {
+                        assert!(w(title, dp + 2.0, d) > room, "{title} at {width}: {dp} is too small");
+                    }
+                }
+            }
+        }
+        assert_eq!(sub_title_dp(22.0, w("Appearance", 22.0, 1.0), sub_title_room(412.0, 1.0, 16.0)), 22.0);
+        assert_eq!(sub_title_dp(22.0, w("Move library to another source", 22.0, 1.0), sub_title_room(330.0, 1.0, 16.0)), 18.0);
+        assert_eq!(sub_title_dp(22.0, w("Move library to another source", 22.0, 1.0), sub_title_room(360.0, 1.0, 16.0)), 20.0);
+        assert_eq!(sub_title_dp(22.0, w("Extension repositories", 22.0, 1.0), sub_title_room(330.0, 1.0, 84.0)), 18.0);
+    }
+
+    #[test]
+    fn the_language_chip_sizes_sit_on_the_chip_scale() {
+        // Both chips are drawn at the Chip size; the hit area (core) is worked out from
+        // the same constants, so what is drawn and what can be tapped agree. Classic draws
+        // a size smaller, which only makes the hit area a little wide.
+        assert_eq!(manga_core::ui::LANG_CHIP_EM, MODERN_TYPE.size(Chip));
+        assert_eq!(manga_core::ui::LANG_RESULTS_CHIP_EM, MODERN_TYPE.size(Chip));
+        assert!(CLASSIC_TYPE.size(Chip) <= manga_core::ui::LANG_CHIP_EM);
     }
 
     #[test]

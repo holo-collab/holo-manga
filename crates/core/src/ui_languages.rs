@@ -150,11 +150,12 @@ pub fn language_name(code: &str) -> String {
 }
 
 /// Text size (dp) of the language chip in the search header, and how far (dp) its right
-/// edge sits from the window's (the magnifier is to its right).
-pub const LANG_CHIP_EM: f32 = 10.0;
+/// edge sits from the window's (the magnifier is to its right). Both chip sizes are the
+/// Chip size of the text scale (13).
+pub const LANG_CHIP_EM: f32 = 13.0;
 pub const LANG_CHIP_RIGHT: f32 = 62.0;
 /// Text size (dp) of the language chip above the search results.
-pub const LANG_RESULTS_CHIP_EM: f32 = 11.5;
+pub const LANG_RESULTS_CHIP_EM: f32 = 13.0;
 
 impl AppState {
     /// Whether something in language `lang` is shown.

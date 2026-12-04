@@ -1144,11 +1144,27 @@ fn draw_selection_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     }
 }
 
+/// The size (pixels) of a sub-page title: 22 dp, stepping down when the controls beside it
+/// leave too little room. Measured once per title, room and density, then remembered.
+fn sub_title_px(r: &mut Renderer, st: &mut AppState, pal: &Palette, title: &str, room: f32) -> f32 {
+    let d = st.density;
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        ("sub", title, room.to_bits(), d.to_bits()).hash(&mut h);
+        h.finish()
+    };
+    if st.header_title_width.0 != key {
+        st.header_title_width = (key, r.measure(title, pal.px(Role::SubTitle, d), f32::MAX, pal.weight(Role::SubTitle)));
+    }
+    crate::palette::sub_title_dp(pal.ty.size(Role::SubTitle), st.header_title_width.1, room) * d
+}
+
 fn draw_sub_header(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     title: &str,
     actions: &[&str],
 ) {
@@ -1165,7 +1181,9 @@ fn draw_sub_header(
     let ty = st.top_ins + 34.0 * d;
     draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
     let right_pad = (actions.len() as f32) * 68.0 * d + 16.0 * d;
-    r.text(gl, batch, title, 52.0 * d, ty, pal.px(Role::SubTitle, d), (st.width - 52.0 * d - right_pad).max(60.0), Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    let room = crate::palette::sub_title_room(st.width, d, right_pad);
+    let em = sub_title_px(r, st, pal, title, room);
+    r.text(gl, batch, title, 52.0 * d, ty, em, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
 
     // Each action's words end at the right of its 68-point slot; the rightmost may reach
     // further left (its click area is wider).
@@ -1187,7 +1205,7 @@ fn draw_sub_header_with_search(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     title: &str,
     show_web: bool,
     show_search: bool,
@@ -1211,7 +1229,9 @@ fn draw_sub_header_with_search(
     let ty = st.top_ins + 34.0 * d;
     draw_back_arrow(batch, 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
     let rpad = (if show_web { 64.0 } else { 0.0 } + if show_search { 56.0 } else { 0.0 } + 16.0) * d;
-    r.text(gl, batch, title, 52.0 * d, ty, pal.px(Role::SubTitle, d), (st.width - 52.0 * d - rpad).max(60.0), Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    let room = crate::palette::sub_title_room(st.width, d, rpad);
+    let em = sub_title_px(r, st, pal, title, room);
+    r.text(gl, batch, title, 52.0 * d, ty, em, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     if show_web {
         let w = r.measure("Website", pal.px(Role::Button, d), 54.0 * d, pal.weight(Role::Button));
         r.text(gl, batch, "Website", st.width - 58.0 * d - w, ty, pal.px(Role::Button, d), 54.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
@@ -1225,7 +1245,7 @@ fn draw_search_header_with_lang(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
-    st: &AppState,
+    st: &mut AppState,
     title: &str,
 ) {
     let pal = palette(st);
@@ -1247,11 +1267,13 @@ fn draw_search_header_with_lang(
     draw_back_arrow(batch, 24.0 * d, icy, d, Rgba::hex(pal.accent));
     // The chip fits its words ("Language: EN +2"); the title gives way.
     let lbl = st.lang_chip_text();
-    let em = LANG_CHIP_EM * d;
+    let em = pal.px(Role::Chip, d);
     let lw = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Chip));
     let cw = lw + 16.0 * d;
     let px = st.width - LANG_CHIP_RIGHT * d - cw;
-    r.text(gl, batch, title, 52.0 * d, ty, pal.px(Role::SubTitle, d), (px - 60.0 * d).max(60.0), Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    let room = (px - 60.0 * d).max(60.0);
+    let em_title = sub_title_px(r, st, pal, title, room);
+    r.text(gl, batch, title, 52.0 * d, ty, em_title, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     batch.rect(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, 26.0 * d));
     r.text(gl, batch, &lbl, px + 8.0 * d, st.top_ins + 31.0 * d, em, lw + d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
     draw_search_icon(batch, st.width - 30.0 * d, icy, d, Rgba::hex(pal.accent));
@@ -3142,7 +3164,7 @@ fn draw_grouped_search(
             SearchRow::Chips => {
                 // The chip fits its words; the summary beside it gives way.
                 let lbl = st.lang_chip_text();
-                let em = LANG_RESULTS_CHIP_EM * d;
+                let em = pal.px(Role::Chip, d);
                 let lw = r.measure(&lbl, em, st.width * 0.5, pal.weight(Role::Chip));
                 let chip = Rect::new(16.0 * d, y + 8.0 * d, lw + 24.0 * d, 28.0 * d);
                 batch.rect(chip, Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, chip.h));
