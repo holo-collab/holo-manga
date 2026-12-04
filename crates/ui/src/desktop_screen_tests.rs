@@ -164,6 +164,11 @@ fn the_list_pages_in_a_computers_window() {
             pg::paint(&gl, &mut r, &st);
             desk(&mut st, w, h);
             save(&format!("page-history-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            for (name, ext) in [("browse", false), ("browse-ext", true)] {
+                let (_db, mut st) = pg::browse_state(dark, Look::Modern, ext);
+                desk(&mut st, w, h);
+                save(&format!("page-{name}-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            }
         }
     }
 }

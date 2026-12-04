@@ -146,3 +146,42 @@ fn history_on_a_computer_is_the_glass_page_and_its_taps_use_the_drawn_rects() {
         assert_eq!(st.toast_action(), Some(ToastAction::UndoHistory));
     }
 }
+
+fn src(id: i64, name: &str, lang: &str, host: &str) -> SourceInfo {
+    SourceInfo { id, name: name.into(), lang: lang.into(), base_url: format!("https://{host}"), ..Default::default() }
+}
+
+/// The same window on Browse: three sources, two of them with an extension in the repository.
+fn desk_browse(w: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = desk(w, 800.0, Screen::Main(MainTab::Browse));
+    st.sources = vec![src(1, "MangaDex", "en", "mangadex.org"), src(2, "Comick", "all", "comick.io"), src(3, "Asura Scans", "en", "asuracomic.net")];
+    st.repos = vec![ExtensionRepo { url: "https://repo.example/index.min.json".into(), ..Default::default() }];
+    let e = |n: &str, inst: i64, code: i64| RepoExtension { name: n.into(), pkg: format!("pkg.{n}"), lang: "en".into(), code, version: format!("1.4.{code}"), installed_code: inst, ..Default::default() };
+    st.repo_extensions = vec![e("MangaDex", 5, 9), e("Asura", 3, 3)];
+    st.browse_subtab = BrowseSubTab::Sources;
+    st.fit_frame();
+    (db, st)
+}
+
+#[test]
+fn browse_on_a_computer_is_the_glass_page_with_pins_and_taps_on_the_drawn_rects() {
+    for w in [1280.0f32, 1920.0] {
+        let (db, mut st) = desk_browse(w);
+        assert!(st.glass_page(), "Browse on a Modern computer is a glass page");
+        let h = st.header_rects();
+        assert_eq!(h.n_boxes, 2, "search and Extensions");
+        // Rows stand on the row grid in the column: the pin is the 44 end box.
+        let rows = st.source_rows();
+        let site = rows.iter().position(|(_, _, r)| matches!(r, SourceRow::Site(_))).unwrap();
+        let rh = rows[site].1;
+        assert!(rh >= 64.0, "a source row's height");
+        assert_eq!(st.source_buttons(site).iter().filter(|(_, b)| matches!(b, SourceButton::Pin)).count(), 1, "a pin on the row");
+        // The Extensions button opens the page and Back returns.
+        tap_page(&mut st, &db, h.boxes[1]);
+        assert_eq!(st.browse_subtab, BrowseSubTab::Extensions, "at {w}");
+        st.handle_back(&db);
+        assert_eq!(st.browse_subtab, BrowseSubTab::Sources);
+        tap_page(&mut st, &db, h.boxes[0]);
+        assert_eq!(st.screen, Screen::GlobalSearch);
+    }
+}

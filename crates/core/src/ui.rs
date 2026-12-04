@@ -3309,7 +3309,7 @@ impl AppState {
     /// of the phone, in the 720 dp column. The one layout per page is the phone's: the column's
     /// rectangle (`content_left`, `content_width`, `top_ins`) is what differs.
     pub fn desk_glass_screen(&self) -> bool {
-        self.side_frame() > 0.0 && matches!(self.screen, Screen::Main(MainTab::Updates | MainTab::History))
+        self.side_frame() > 0.0 && matches!(self.screen, Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse))
     }
 
     /// The desktop sidebar's panel: Modern sets it 12 dp in from the window's edges with
