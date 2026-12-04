@@ -810,10 +810,10 @@ pub struct TouchTracker {
     pub vel_x: f32,
     pub vel_y: f32,
     pub prev_fling_vel: f32,
-    /// A point on the finger's path about 80 to 160 ms back: a glide needs the finger to have
-    /// really travelled from it (see `LIFT_TRAVEL_DP`).
-    pub ref_y: f32,
-    pub ref_ms: u64,
+    /// The finger's last 16 points (y, ms): a glide needs the finger to have really travelled
+    /// over its last `LIFT_WINDOW_MS` (see `LIFT_TRAVEL_DP`).
+    pub recent: [(f32, u64); 16],
+    pub recent_n: usize,
     pub last_tap_ms: u64,
     pub last_tap_x: f32,
     pub last_tap_y: f32,
@@ -5505,8 +5505,8 @@ impl AppState {
                 self.touch.start_y = y;
                 self.touch.last_x = x;
                 self.touch.last_y = y;
-                self.touch.ref_y = y;
-                self.touch.ref_ms = now_ms;
+                self.touch.recent_n = 0;
+                self.touch.push_recent(y, now_ms);
                 self.touch.moved = false;
                 self.touch.last_ms = now_ms;
                 self.touch.down_ms = now_ms;
@@ -5554,10 +5554,7 @@ impl AppState {
                 let inst_vy = dy / dt;
                 self.touch.vel_x = self.touch.vel_x * 0.45 + inst_vx * 0.55;
                 self.touch.vel_y = self.touch.vel_y * 0.45 + inst_vy * 0.55;
-                if now_ms.saturating_sub(self.touch.ref_ms) >= 80 {
-                    self.touch.ref_y = self.touch.last_y;
-                    self.touch.ref_ms = self.touch.last_ms;
-                }
+                self.touch.push_recent(y, now_ms);
                 self.touch.last_x = x;
                 self.touch.last_y = y;
                 self.touch.last_ms = now_ms;
@@ -5633,7 +5630,7 @@ impl AppState {
                 }
                 // A finger that has hardly travelled over its last moments (it slowed to a stop,
                 // or jumped a pixel or two as it lifted) has no speed, whatever the readings say.
-                if (self.touch.last_y - self.touch.ref_y).abs() < LIFT_TRAVEL_DP * self.density {
+                if self.touch.travel_in_window(LIFT_WINDOW_MS) < LIFT_TRAVEL_DP * self.density {
                     self.touch.vel_y = 0.0;
                 }
                 if std::mem::take(&mut self.touch.long_fired) {
@@ -5700,13 +5697,13 @@ impl AppState {
                             }
                         } else if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
-                                r.strip_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel);
+                                r.strip_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
                             }
                         }
                     } else if self.search_row_sideways == Some(true) || strip_slid {
                         self.fling_vel = 0.0;
                     } else {
-                        self.fling_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel);
+                        self.fling_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
                     }
                     return;
                 }
@@ -8132,19 +8129,47 @@ mod empty_page_tests;
 mod setup_glass_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
-/// `prev` the glide it put its finger down on. A finger that only stopped the glide (it rested,
-/// or barely moved) leaves the list still; only a real flick (over 300 px/s) in the same
-/// direction as the old glide adds 70% of it.
-pub(crate) fn fling_after(vel: f32, prev: f32) -> f32 {
+/// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)
+/// the lift adds nothing, and leaves the list still if a glide had been running. A real flick adds
+/// 70% of the old glide only when both speeds are clearly non-zero and point the same way.
+pub(crate) fn fling_after(vel: f32, prev: f32, density: f32) -> f32 {
     let mut v = vel * 1.15;
-    if v.abs() < 300.0 {
-        return if prev.abs() > 14.0 { 0.0 } else { v.clamp(-28000.0, 28000.0) };
+    if v.abs() < MIN_FLING_DP * density {
+        return 0.0;
     }
-    if v.signum() == prev.signum() && prev.abs() > 300.0 {
+    if prev.abs() > 300.0 && v * prev > 0.0 {
         v += prev * 0.70;
     }
     v.clamp(-28000.0, 28000.0)
 }
 
-/// The finger must have travelled this far (dp) in its last 80 to 160 ms for the lift to glide.
+/// Android's usual minimum fling speed (dp/s).
+pub const MIN_FLING_DP: f32 = 50.0;
+/// The finger must have travelled this far (dp) over its last `LIFT_WINDOW_MS` for the lift to glide.
 pub const LIFT_TRAVEL_DP: f32 = 6.0;
+/// The window the lift looks back over: at least 60 ms of recent points, 100 ms at most.
+pub const LIFT_WINDOW_MS: u64 = 100;
+
+impl TouchTracker {
+    pub(crate) fn push_recent(&mut self, y: f32, ms: u64) {
+        let n = self.recent_n.min(16);
+        if n == 16 {
+            self.recent.copy_within(1.., 0);
+            self.recent[15] = (y, ms);
+        } else {
+            self.recent[n] = (y, ms);
+            self.recent_n = n + 1;
+        }
+    }
+
+    /// How far the finger went from its oldest point within the last `window_ms`, to its latest.
+    pub(crate) fn travel_in_window(&self, window_ms: u64) -> f32 {
+        let n = self.recent_n.min(16);
+        if n == 0 {
+            return 0.0;
+        }
+        let (ly, lms) = self.recent[n - 1];
+        let first = self.recent[..n].iter().find(|(_, ms)| lms.saturating_sub(*ms) <= window_ms).copied().unwrap_or(self.recent[n - 1]);
+        (ly - first.0).abs()
+    }
+}

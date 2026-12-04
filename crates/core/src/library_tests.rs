@@ -1194,3 +1194,52 @@ fn a_reversal_at_the_end_of_a_stroke_glides_the_way_the_finger_last_went() {
     st.on_touch_up_with_vel(x, y, 0.0, 9000.0, t + 5, &db);
     assert!(st.fling_vel <= 0.0, "the finger last went up, so the page must not glide the other way: {}", st.fling_vel);
 }
+
+// ---- fix round: what counts as a flick ----
+
+/// A steady stroke downward: `speed` px/s, an event every `every` ms, `ms_total` long, then lift.
+fn steady_stroke(speed: f32, every: u64, ms_total: u64) -> AppState {
+    let (db, mut st) = library(Look::Modern, 40);
+    st.max_scroll = 40000.0;
+    st.scroll_y = 5000.0;
+    let (x, mut y) = (W * 0.5, st.height * 0.3);
+    st.on_touch(0, x, y, 0, &db);
+    let mut t = 0;
+    while t < ms_total {
+        t += every;
+        y += speed * every as f32 / 1000.0;
+        st.on_touch(1, x, y, t, &db);
+    }
+    st.on_touch_up_with_vel(x, y, 0.0, f32::NAN, t + 2, &db);
+    st
+}
+
+#[test]
+fn a_quick_flick_glides_whether_the_events_come_8_or_16_ms_apart() {
+    // Lifts timed right after the old reference point moved on: only one event of path was left.
+    for (every, speed, total) in [(8, 1200.0, 88), (16, 1000.0, 80), (8, 1200.0, 120), (16, 1200.0, 128)] {
+        let st = steady_stroke(speed, every, total);
+        assert!(st.fling_vel > 800.0, "events {every} ms apart, {total} ms long: the flick must glide, got {}", st.fling_vel);
+    }
+}
+
+#[test]
+fn a_gentle_deliberate_flick_still_glides_a_little_but_a_crawl_does_not() {
+    // 200 px/s is about 67 dp/s on this 3x screen: over Android's 50 dp/s minimum.
+    let st = steady_stroke(200.0, 16, 400);
+    assert!(st.fling_vel > 0.0, "a gentle flick glides: {}", st.fling_vel);
+    // 90 px/s is 30 dp/s: a slow drag that just ends.
+    let st = steady_stroke(90.0, 16, 800);
+    assert_eq!(st.fling_vel, 0.0, "a crawl never glides");
+}
+
+#[test]
+fn a_stopped_speed_never_matches_any_direction() {
+    use crate::ui::fling_after;
+    assert_eq!(fling_after(0.0, 4000.0, 3.0), 0.0, "rested finger: still");
+    assert_eq!(fling_after(0.0, -4000.0, 3.0), 0.0);
+    assert_eq!(fling_after(-0.0, 4000.0, 3.0), 0.0);
+    assert!(fling_after(1000.0, 4000.0, 3.0) > 1150.0 + 2000.0, "same way adds the old glide");
+    assert!(fling_after(1000.0, -4000.0, 3.0) > 0.0 && fling_after(1000.0, -4000.0, 3.0) < 1200.0, "other way adds nothing");
+    assert_eq!(fling_after(200.0, 0.0, 3.0), 230.0, "no old glide: just the flick");
+}
