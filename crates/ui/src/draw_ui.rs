@@ -1190,7 +1190,7 @@ fn draw_main_content(
             if st.library.is_empty() {
                 st.max_scroll = 0.0;
                 let msg = if st.kind() == 1 { "No anime in your Library" } else { "Your Library is empty" };
-                let sub = if st.kind() == 1 { "Add anime sites in Browse to find shows" } else { "Add sites in Browse, or restore a Mihon or Tachiyomi backup" };
+                let sub = if st.kind() == 1 { "Add anime sites in Browse, or restore an Aniyomi backup" } else { "Add sites in Browse, or restore a Mihon, Aniyomi or Tachiyomi backup" };
                 let mw = r.measure(msg, 18.0 * d, cw, Weight::Bold);
                 let sw = r.measure(sub, 13.0 * d, cw - 40.0 * d, Weight::Regular);
                 let [b1r, b2r] = st.empty_library_buttons();

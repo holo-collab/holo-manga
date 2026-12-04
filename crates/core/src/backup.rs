@@ -50,6 +50,8 @@ struct PbManga {
     chapters: Vec<PbChapter>,
     history: Vec<PbHistory>,
     kind: i32,
+    /// From Aniyomi's anime list: its categories are Aniyomi's anime categories.
+    aniyomi_anime: bool,
 }
 
 /// Top-level field holding Holo's anime entries (same layout as a manga entry). Mihon
@@ -65,7 +67,15 @@ const EP_DURATION: u32 = 1001;
 struct PbCategory {
     name: String,
     order: i64,
+    /// One of Aniyomi's anime categories (its own list, numbered from 0 like the manga one).
+    anime: bool,
 }
+
+/// Aniyomi's backup: anime in field 3 (older backups: 501), anime categories in 4 (502) and
+/// anime source names in 103 (503). Its episodes keep the spot and length in seconds.
+const ANIYOMI_ANIME: [u32; 2] = [3, 501];
+const ANIYOMI_ANIME_CATEGORIES: [u32; 2] = [4, 502];
+const ANIYOMI_ANIME_SOURCES: [u32; 2] = [103, 503];
 
 struct PbSource {
     source_id: i64,
@@ -169,19 +179,21 @@ fn wire_is_clean(buf: &[u8]) -> bool {
 }
 
 const EMPTY_BACKUP: &str = "This backup is empty: it was made from a library with nothing in it";
-const NOT_A_BACKUP: &str = "This file isn't a backup. Pick a .tachibk file made by Holo Manga, Mihon or Tachiyomi";
+const NOT_A_BACKUP: &str = "This file isn't a backup. Pick a .tachibk file made by Holo Manga, Mihon, Aniyomi or Tachiyomi";
 
 fn as_str(b: &[u8]) -> String {
     String::from_utf8_lossy(b).into_owned()
 }
 
-fn parse_chapter(buf: &[u8]) -> PbChapter {
+fn parse_chapter(buf: &[u8], aniyomi_episode: bool) -> PbChapter {
     let mut ch = PbChapter { chapter_number: -1.0, ..Default::default() };
     for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
         (1, 2) => ch.url = as_str(b),
         (2, 2) => ch.name = as_str(b),
         (3, 2) => ch.scanlator = as_str(b),
         (4, 0) => ch.read = v != 0,
+        (6, 0) if aniyomi_episode => ch.position_ms = v as i64 * 1000,
+        (16, 0) if aniyomi_episode => ch.duration_ms = v as i64 * 1000,
         (6, 0) => ch.last_page_read = v as i32,
         (7, 0) => ch.date_fetch = v as i64,
         (8, 0) => ch.date_upload = v as i64,
@@ -204,8 +216,8 @@ fn parse_history(buf: &[u8]) -> PbHistory {
     h
 }
 
-fn parse_manga(buf: &[u8]) -> PbManga {
-    let mut m = PbManga { favorite: true, ..Default::default() };
+fn parse_manga(buf: &[u8], aniyomi_anime: bool) -> PbManga {
+    let mut m = PbManga { favorite: true, aniyomi_anime, kind: aniyomi_anime as i32, ..Default::default() };
     for_each_field(buf, |fn_num, wt, v, b| match (fn_num, wt) {
         (1, 0) => m.source_id = v as i64,
         (2, 2) => m.url = as_str(b),
@@ -217,7 +229,7 @@ fn parse_manga(buf: &[u8]) -> PbManga {
         (8, 0) => m.status = v as i32,
         (9, 2) => m.thumbnail_url = as_str(b),
         (13, 0) => m.date_added = v as i64,
-        (16, 2) => m.chapters.push(parse_chapter(b)),
+        (16, 2) => m.chapters.push(parse_chapter(b, aniyomi_anime)),
         (17, 0) => m.categories.push(v as i64),
         (17, 2) => {
             // Packed repeated varint categories
@@ -275,8 +287,8 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
 
     for_each_field(&pb, |fn_num, wt, v, b| match (fn_num, wt) {
         (HOLO_PRIVATE, 0) => marked_private = v == 1,
-        (1, 2) | (HOLO_ANIME, 2) => {
-            let mut m = parse_manga(b);
+        (n, 2) if n == 1 || n == HOLO_ANIME || ANIYOMI_ANIME.contains(&n) => {
+            let mut m = parse_manga(b, ANIYOMI_ANIME.contains(&n));
             if fn_num == HOLO_ANIME {
                 m.kind = 1;
             }
@@ -284,7 +296,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                 mangas.push(m);
             }
         }
-        (2, 2) => {
+        (n, 2) if n == 2 || ANIYOMI_ANIME_CATEGORIES.contains(&n) => {
             let mut name = String::new();
             let mut order = 0i64;
             for_each_field(b, |cfn, cwt, cv, cb| match (cfn, cwt) {
@@ -293,10 +305,10 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
                 _ => {}
             });
             if !name.is_empty() {
-                categories.push(PbCategory { name, order });
+                categories.push(PbCategory { name, order, anime: n != 2 });
             }
         }
-        (101, 2) => {
+        (n, 2) if n == 101 || ANIYOMI_ANIME_SOURCES.contains(&n) => {
             let mut name = String::new();
             let mut source_id = 0i64;
             for_each_field(b, |sfn, swt, sv, sb| match (sfn, swt) {
@@ -340,6 +352,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
 
     // 1. Categories: map backup `order` -> DB `id` (kept isolated from Normal categories on Private restore)
     let mut cat_order_to_id: HashMap<i64, i64> = HashMap::new();
+    let mut anime_cat_order_to_id: HashMap<i64, i64> = HashMap::new();
     if !to_private {
         for cat in &categories {
             tx.execute(
@@ -348,7 +361,7 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             )
             .map_err(|e| e.to_string())?;
             if let Ok(id) = tx.query_row("SELECT id FROM categories WHERE name = ?1", params![cat.name], |r| r.get::<_, i64>(0)) {
-                cat_order_to_id.insert(cat.order, id);
+                if cat.anime { &mut anime_cat_order_to_id } else { &mut cat_order_to_id }.insert(cat.order, id);
                 stats.category_count += 1;
             }
         }
@@ -429,9 +442,10 @@ pub fn restore_tachibk_bytes_to(db: &mut MangaDb, raw: &[u8], to_private: bool) 
             let cat_id = if to_private {
                 0
             } else {
+                let map = if m.aniyomi_anime { &anime_cat_order_to_id } else { &cat_order_to_id };
                 m.categories
                     .first()
-                    .and_then(|ord| cat_order_to_id.get(ord).copied())
+                    .and_then(|ord| map.get(ord).copied())
                     .unwrap_or(0)
             };
             let genre = m.genres.join(", ");
@@ -626,20 +640,33 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
     let mut pb = Vec::with_capacity(64 * 1024);
     let mut stats = BackupStats::default();
 
-    let cats = if is_private { Vec::new() } else { db.list_categories().map_err(|e| e.to_string())? };
-    let mut cat_id_to_order = HashMap::new();
-    for (idx, c) in cats.iter().enumerate() {
-        let ord = idx as i64;
-        cat_id_to_order.insert(c.id, ord);
-        let mut cb = Vec::new();
-        write_str(&mut cb, 1, &c.name);
-        write_i64(&mut cb, 2, ord);
-        write_bytes(&mut pb, 2, &cb);
-        stats.category_count += 1;
-    }
-
     let mut library = db.list_library_filtered(is_private, None, "", 0).map_err(|e| e.to_string())?;
     library.extend(db.list_library_filtered(is_private, None, "", 1).map_err(|e| e.to_string())?);
+
+    // Mihon and Aniyomi keep manga categories (field 2) and Aniyomi keeps anime categories
+    // (field 4) as separate lists. Holo has one list: a category goes to the anime list when
+    // anime use it, and to the manga list unless only anime use it.
+    let used_by = |kind: i32| -> std::collections::HashSet<i64> { library.iter().filter(|m| m.kind == kind).map(|m| m.category_id).collect() };
+    let (manga_used, anime_used) = (used_by(0), used_by(1));
+    let cats = if is_private { Vec::new() } else { db.list_categories().map_err(|e| e.to_string())? };
+    let mut cat_id_to_order = HashMap::new();
+    let mut anime_cat_id_to_order = HashMap::new();
+    for c in &cats {
+        let lists = [(2, !anime_used.contains(&c.id) || manga_used.contains(&c.id)), (ANIYOMI_ANIME_CATEGORIES[0], anime_used.contains(&c.id))];
+        for (field, wanted) in lists {
+            if !wanted {
+                continue;
+            }
+            let map = if field == 2 { &mut cat_id_to_order } else { &mut anime_cat_id_to_order };
+            let ord = map.len() as i64;
+            map.insert(c.id, ord);
+            let mut cb = Vec::new();
+            write_str(&mut cb, 1, &c.name);
+            write_i64(&mut cb, 2, ord);
+            write_bytes(&mut pb, field, &cb);
+        }
+        stats.category_count += 1;
+    }
     // Each title's own history, all of it: a cap on the newest entries overall once let
     // browsing push a library title's reading history out of the backup.
     let hist_by_manga: HashMap<i64, Vec<(String, i64)>> = if is_private {
@@ -665,7 +692,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
         write_i64(&mut mb, 13, m.date_added);
         write_i64(&mut mb, 100, 1);
 
-        if let Some(&ord) = cat_id_to_order.get(&m.category_id) {
+        let cat_orders = if anime { &anime_cat_id_to_order } else { &cat_id_to_order };
+        if let Some(&ord) = cat_orders.get(&m.category_id) {
             write_tag(&mut mb, 17, 0);
             write_varint(&mut mb, ord as u64);
         }
@@ -679,7 +707,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             if ch.read {
                 write_i64(&mut chb, 4, 1);
             }
-            write_i64(&mut chb, 6, ch.last_page_read as i64);
+            // An episode's field 6 is where it was stopped, in seconds (Aniyomi's layout).
+            write_i64(&mut chb, 6, if anime { ch.position_ms / 1000 } else { ch.last_page_read as i64 });
             write_i64(&mut chb, 8, ch.date_upload);
             if ch.chapter_number >= 0.0 {
                 write_tag(&mut chb, 9, 5);
@@ -687,6 +716,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
             }
             write_i64(&mut chb, 10, ci as i64);
             if anime {
+                write_i64(&mut chb, 16, ch.duration_ms / 1000);
+                // Holo's own to-the-millisecond copy; Aniyomi skips it.
                 write_i64(&mut chb, EP_POSITION, ch.position_ms);
                 write_i64(&mut chb, EP_DURATION, ch.duration_ms);
             }
@@ -705,7 +736,8 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
         }
 
         if anime {
-            write_bytes(&mut pb, HOLO_ANIME, &mb);
+            // Where Aniyomi keeps anime; Mihon skips it. Older Holo backups used HOLO_ANIME.
+            write_bytes(&mut pb, ANIYOMI_ANIME[0], &mb);
             stats.anime_count += 1;
         } else {
             write_bytes(&mut pb, 1, &mb);
@@ -713,11 +745,12 @@ pub fn create_tachibk_file_filtered(db: &MangaDb, path: &Path, is_private: bool)
         }
     }
 
+    let anime_sources: std::collections::HashSet<i64> = library.iter().filter(|m| m.kind == 1).map(|m| m.source_id).collect();
     for (sid, name) in db.list_source_names() {
         let mut sb = Vec::new();
         write_str(&mut sb, 1, &name);
         write_i64(&mut sb, 2, sid);
-        write_bytes(&mut pb, 101, &sb);
+        write_bytes(&mut pb, if anime_sources.contains(&sid) { ANIYOMI_ANIME_SOURCES[0] } else { 101 }, &sb);
     }
 
     for repo in db.list_repos().unwrap_or_default() {
@@ -912,6 +945,84 @@ mod tests {
         assert_eq!(priv_lib[0].title, "Fav Private Entry");
     }
 
+    /// An Aniyomi backup keeps manga in field 1 and anime in field 3 (older ones: 501), with
+    /// separate anime categories (4) and anime source names (103); an episode's spot is in seconds.
+    #[test]
+    fn aniyomi_backup_brings_its_anime_to_the_anime_side() {
+        let cat = |name: &str| {
+            let mut c = Vec::new();
+            write_str(&mut c, 1, name);
+            write_tag(&mut c, 2, 0);
+            write_varint(&mut c, 0);
+            c
+        };
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, 2, &cat("Reading"));
+        write_bytes(&mut pb, 4, &cat("Watching"));
+        let mut manga = Vec::new();
+        write_i64(&mut manga, 1, 11);
+        write_str(&mut manga, 2, "/m/1");
+        write_str(&mut manga, 3, "Some Manga");
+        write_tag(&mut manga, 17, 0);
+        write_varint(&mut manga, 0);
+        write_bytes(&mut pb, 1, &manga);
+        let ep = |url: &str, num: f32, seen: bool, at_s: u64, total_s: u64| {
+            let mut e = Vec::new();
+            write_str(&mut e, 1, url);
+            write_str(&mut e, 2, &format!("Episode {num}"));
+            write_tag(&mut e, 4, 0);
+            write_varint(&mut e, seen as u64);
+            write_tag(&mut e, 6, 0);
+            write_varint(&mut e, at_s);
+            write_tag(&mut e, 9, 5);
+            e.extend_from_slice(&num.to_le_bytes());
+            write_tag(&mut e, 16, 0);
+            write_varint(&mut e, total_s);
+            e
+        };
+        let mut anime = Vec::new();
+        write_i64(&mut anime, 1, 77);
+        write_str(&mut anime, 2, "/a/1");
+        write_str(&mut anime, 3, "Frieren");
+        write_bytes(&mut anime, 16, &ep("/e/1", 1.0, true, 0, 1440));
+        write_bytes(&mut anime, 16, &ep("/e/2", 2.0, false, 754, 1440));
+        write_tag(&mut anime, 17, 0);
+        write_varint(&mut anime, 0);
+        let mut h = Vec::new();
+        write_str(&mut h, 1, "/e/1");
+        write_i64(&mut h, 2, 1_700_000_000_000);
+        write_bytes(&mut anime, 104, &h);
+        write_bytes(&mut pb, 3, &anime);
+        let mut src = Vec::new();
+        write_str(&mut src, 1, "AniZone");
+        write_i64(&mut src, 2, 77);
+        write_bytes(&mut pb, 103, &src);
+        let mut legacy = Vec::new();
+        write_i64(&mut legacy, 1, 78);
+        write_str(&mut legacy, 2, "/a/2");
+        write_str(&mut legacy, 3, "Older Aniyomi Anime");
+        write_bytes(&mut pb, 501, &legacy);
+
+        let mut db = MangaDb::open_in_memory().unwrap();
+        let stats = restore_tachibk_bytes_to(&mut db, &pb, false).unwrap();
+        assert_eq!((stats.manga_count, stats.anime_count), (1, 2));
+        let cats = db.list_categories().unwrap();
+        let id_of = |n: &str| cats.iter().find(|c| c.name == n).map(|c| c.id).unwrap();
+        let mangas = db.list_library(None, "", 0).unwrap();
+        assert_eq!(mangas.iter().map(|m| m.title.as_str()).collect::<Vec<_>>(), ["Some Manga"]);
+        assert_eq!(mangas[0].category_id, id_of("Reading"));
+        let animes = db.list_library(None, "", 1).unwrap();
+        let fr = animes.iter().find(|a| a.title == "Frieren").expect("anime restored");
+        assert!(animes.iter().any(|a| a.title == "Older Aniyomi Anime"), "the older layout too");
+        assert_eq!(fr.category_id, id_of("Watching"), "anime categories are Aniyomi's own list");
+        let eps = db.list_chapters(fr.id).unwrap();
+        let e2 = eps.iter().find(|e| e.url == "/e/2").unwrap();
+        assert_eq!((e2.position_ms, e2.duration_ms, e2.last_page_read), (754_000, 1_440_000, 0), "seconds become milliseconds");
+        assert!(eps.iter().find(|e| e.url == "/e/1").unwrap().read);
+        assert_eq!(db.list_history(10, 1).unwrap().len(), 1);
+        assert_eq!(db.list_source_names().get(&77).map(String::as_str), Some("AniZone"));
+    }
+
     fn two_kinds(private_anime: bool) -> MangaDb {
         let db = MangaDb::open_in_memory().unwrap();
         let m = db
@@ -984,10 +1095,100 @@ mod tests {
         let mut titles = Vec::new();
         for_each_field(&pb, |f, wt, _, b| {
             if (f, wt) == (1, 2) {
-                titles.push(parse_manga(b).title);
+                titles.push(parse_manga(b, false).title);
             }
         });
         assert_eq!(titles, vec!["Berserk".to_string()], "Mihon reading this file sees manga only");
+    }
+
+    /// Aniyomi reads anime from field 3 with the spot and length in seconds (6, 16), its
+    /// anime categories from 4 and anime source names from 103; it skips Holo's own fields.
+    #[test]
+    fn our_backup_is_laid_out_the_way_aniyomi_reads_anime() {
+        let db1 = two_kinds(false);
+        let cat = db1.add_category("Watching").unwrap();
+        db1.upsert_source_name(9, "AniZone").unwrap();
+        let fr = db1.list_library(None, "", 1).unwrap()[0].clone();
+        db1.set_manga_category(fr.id, cat).unwrap();
+        let tmp = std::env::temp_dir().join("holo_anime_aniyomi_layout.tachibk");
+        create_tachibk_file(&db1, &tmp).unwrap();
+        let gz = std::fs::read(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        let mut pb = Vec::new();
+        GzDecoder::new(&gz[..]).read_to_end(&mut pb).unwrap();
+        let (mut anime, mut anime_cats, mut anime_sources, mut holo_field) = (Vec::new(), Vec::new(), Vec::new(), false);
+        for_each_field(&pb, |f, wt, _, b| match (f, wt) {
+            (3, 2) => anime.push(b.to_vec()),
+            (4, 2) => for_each_field(b, |cf, cwt, _, cb| if (cf, cwt) == (1, 2) { anime_cats.push(as_str(cb)) }),
+            (103, 2) => for_each_field(b, |sf, swt, sv, _| if (sf, swt) == (2, 0) { anime_sources.push(sv as i64) }),
+            (HOLO_ANIME, _) => holo_field = true,
+            _ => {}
+        });
+        assert!(!holo_field, "anime lives where Aniyomi looks");
+        assert_eq!(anime.len(), 1);
+        assert_eq!(anime_cats, vec!["Watching".to_string()]);
+        assert_eq!(anime_sources, vec![9]);
+        let mut seconds = Vec::new();
+        let mut cats = Vec::new();
+        for_each_field(&anime[0], |f, wt, v, b| match (f, wt) {
+            (16, 2) => {
+                let (mut url, mut at, mut total) = (String::new(), 0, 0);
+                for_each_field(b, |ef, ewt, ev, eb| match (ef, ewt) {
+                    (1, 2) => url = as_str(eb),
+                    (6, 0) => at = ev,
+                    (16, 0) => total = ev,
+                    _ => {}
+                });
+                seconds.push((url, at, total));
+            }
+            (17, 0) => cats.push(v),
+            _ => {}
+        });
+        seconds.sort();
+        assert_eq!(seconds, vec![("/e/1".to_string(), 0, 0), ("/e/2".to_string(), 418, 1471)]);
+        assert_eq!(cats, vec![0], "first of Aniyomi's anime categories");
+    }
+
+    #[test]
+    fn older_holo_backups_with_anime_in_holos_own_field_still_restore() {
+        let mut anime = Vec::new();
+        write_i64(&mut anime, 1, 9);
+        write_str(&mut anime, 2, "/a");
+        write_str(&mut anime, 3, "Frieren");
+        let mut ep = Vec::new();
+        write_str(&mut ep, 1, "/e/2");
+        write_str(&mut ep, 2, "Episode 2");
+        write_i64(&mut ep, 6, 0);
+        write_i64(&mut ep, EP_POSITION, 418_000);
+        write_i64(&mut ep, EP_DURATION, 1_471_000);
+        write_bytes(&mut anime, 16, &ep);
+        let mut pb = Vec::new();
+        write_bytes(&mut pb, HOLO_ANIME, &anime);
+        let mut db = MangaDb::open_in_memory().unwrap();
+        assert_eq!(restore_tachibk_bytes_to(&mut db, &pb, false).unwrap().anime_count, 1);
+        let a = &db.list_library(None, "", 1).unwrap()[0];
+        let e = &db.list_chapters(a.id).unwrap()[0];
+        assert_eq!((e.position_ms, e.duration_ms), (418_000, 1_471_000));
+    }
+
+    #[test]
+    fn a_new_backup_restored_into_holo_keeps_anime_categories_and_spots() {
+        let db1 = two_kinds(false);
+        let cat = db1.add_category("Watching").unwrap();
+        let fr = db1.list_library(None, "", 1).unwrap()[0].clone();
+        db1.set_manga_category(fr.id, cat).unwrap();
+        let tmp = std::env::temp_dir().join("holo_anime_cat_round_trip.tachibk");
+        create_tachibk_file(&db1, &tmp).unwrap();
+        let mut db2 = MangaDb::open_in_memory().unwrap();
+        restore_tachibk_file(&mut db2, &tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        let cats = db2.list_categories().unwrap();
+        assert_eq!(cats.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Watching"], "one category, not one per list");
+        let a = &db2.list_library(None, "", 1).unwrap()[0];
+        assert_eq!(a.category_id, cats[0].id);
+        assert_eq!(db2.list_library(None, "", 0).unwrap()[0].category_id, 0, "the manga stays uncategorised");
+        let e2 = db2.list_chapters(a.id).unwrap().into_iter().find(|e| e.url == "/e/2").unwrap();
+        assert_eq!((e2.position_ms, e2.duration_ms), (418_000, 1_471_000), "to the millisecond, not rounded to seconds");
     }
 
     #[test]
