@@ -164,6 +164,15 @@ fn the_list_pages_in_a_computers_window() {
             pg::paint(&gl, &mut r, &st);
             desk(&mut st, w, h);
             save(&format!("page-history-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let (_db, mut st) = pg::browse_state(dark, Look::Modern, false);
+            st.sources[0].supports_latest = true;
+            let s0 = st.sources[0].clone();
+            st.open_source_with_feed(s0, manga_core::ui::BrowseFeed::Popular);
+            st.browse_items = pg::items(0, 30);
+            st.browse_loading = false;
+            pg::paint_items(&gl, &mut r, &st.browse_items.clone(), 0);
+            desk(&mut st, w, h);
+            save(&format!("page-source-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
             for (name, ext) in [("browse", false), ("browse-ext", true)] {
                 let (_db, mut st) = pg::browse_state(dark, Look::Modern, ext);
                 desk(&mut st, w, h);

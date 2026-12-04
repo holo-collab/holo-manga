@@ -104,7 +104,7 @@ fn settings_state(dark: bool, look: Look, sec: Option<SettingsSection>) -> (Mang
 }
 
 /// The board's Downloads: two running, two that did not finish, two waiting.
-fn downloads_state(dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn downloads_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     let (db, mut st) = base(dark, look);
     let rows: [(&str, i32, DlState); 6] = [
         ("Frieren: Beyond Journey's End", 106, DlState::Running),
@@ -123,7 +123,7 @@ fn downloads_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     (db, st)
 }
 
-fn paint_jobs(gl: &Gl, r: &mut Renderer, st: &AppState) {
+pub(crate) fn paint_jobs(gl: &Gl, r: &mut Renderer, st: &AppState) {
     for j in &st.download_jobs {
         r.icon(gl, &j.manga.cover_key(), &cover_pixels(j.manga.title.len()), 256, 256);
     }

@@ -185,3 +185,46 @@ fn browse_on_a_computer_is_the_glass_page_with_pins_and_taps_on_the_drawn_rects(
         assert_eq!(st.screen, Screen::GlobalSearch);
     }
 }
+
+/// A source's page on a computer: Popular, with covers.
+fn desk_source(w: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = desk_browse(w);
+    st.sources[0].supports_latest = true;
+    let s0 = st.sources[0].clone();
+    st.open_source_with_feed(s0, BrowseFeed::Popular);
+    st.browse_items = (0..30).map(|i| MangaItem { source_id: 1, url: format!("/s{i}"), title: format!("Title {i}"), ..Default::default() }).collect();
+    st.browse_loading = false;
+    st.fit_frame();
+    (db, st)
+}
+
+#[test]
+fn a_source_on_a_computer_has_the_glass_header_and_bar_and_keeps_its_cover_grid() {
+    for w in [1280.0f32, 1920.0] {
+        let (db, mut st) = desk_source(w);
+        assert!(st.glass_page(), "a source on a Modern computer is a glass page");
+        let h = st.header_rects();
+        assert_eq!(h.n_boxes, 3, "search, filter, the site: one capsule");
+        // The Popular | Latest control sits on the page's 16 dp margin, as everything does.
+        let (pop, lat, _) = st.browse_bar_parts();
+        assert_eq!(pop.x, st.content_left() + 16.0, "on the margin at {w}");
+        assert!(lat.x > pop.x && lat.x + lat.w - pop.x <= 360.0 + 0.01, "a short control, not the page's width, at {w}");
+        // The cover grid keeps its 140 to 160 dp covers.
+        let g = st.grid_metrics(true);
+        assert!(g.card_w >= 140.0 && g.card_w <= 160.0, "cover {} at {w}", g.card_w);
+        // The control switches the feed on the rects it is drawn on.
+        tap_page(&mut st, &db, lat);
+        assert_eq!(st.browse_feed, BrowseFeed::Latest, "at {w}");
+    }
+}
+
+#[test]
+fn no_page_on_a_computer_borrows_the_phones_bottom_bar() {
+    let (_db, mut st) = desk_source(1280.0);
+    for screen in [Screen::SourceBrowse, Screen::GlobalSearch, Screen::PrivateLibrary, Screen::Downloads, Screen::Settings] {
+        st.screen = screen.clone();
+        st.fit_frame();
+        assert!(!st.floating_bar() && !st.subpage_bar(), "{screen:?} has the side panel, not the bar");
+        assert_eq!(st.page_bottom(), st.height - st.bot_ins, "{screen:?}: rows run to the window's bottom");
+    }
+}

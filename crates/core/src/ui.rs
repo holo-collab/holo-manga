@@ -3309,7 +3309,7 @@ impl AppState {
     /// of the phone, in the 720 dp column. The one layout per page is the phone's: the column's
     /// rectangle (`content_left`, `content_width`, `top_ins`) is what differs.
     pub fn desk_glass_screen(&self) -> bool {
-        self.side_frame() > 0.0 && matches!(self.screen, Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse))
+        self.side_frame() > 0.0 && matches!(self.screen, Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse) | Screen::SourceBrowse)
     }
 
     /// The desktop sidebar's panel: Modern sets it 12 dp in from the window's edges with
@@ -3359,12 +3359,12 @@ impl AppState {
     pub fn bar_tab(&self) -> Option<MainTab> {
         match &self.screen {
             Screen::Main(t) => Some(*t),
-            Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() => Some(MainTab::Browse),
-            Screen::PrivateLibrary if self.glass_page() => Some(MainTab::More),
+            Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && !self.desktop => Some(MainTab::Browse),
+            Screen::PrivateLibrary if self.glass_page() && !self.desktop => Some(MainTab::More),
             // Settings (and every page in it) and Downloads: More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads if self.glass_page() => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads if self.glass_page() && !self.desktop => Some(MainTab::More),
             // The tab the title was opened from stays lit.
-            Screen::MangaDetail if self.glass_page() => Some(self.home_tab()),
+            Screen::MangaDetail if self.glass_page() && !self.desktop => Some(self.home_tab()),
             _ => None,
         }
     }

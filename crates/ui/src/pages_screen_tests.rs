@@ -58,11 +58,11 @@ pub(crate) fn browse_state(dark: bool, look: Look, ext: bool) -> (MangaDb, AppSt
     (db, st)
 }
 
-fn items(from: usize, n: usize) -> Vec<manga_core::model::MangaItem> {
+pub(crate) fn items(from: usize, n: usize) -> Vec<manga_core::model::MangaItem> {
     (from..from + n).map(|i| manga_core::model::MangaItem { source_id: 1, url: format!("/t{i}"), title: NAMES[i % NAMES.len()].into(), ..Default::default() }).collect()
 }
 
-fn paint_items(gl: &Gl, r: &mut Renderer, list: &[manga_core::model::MangaItem], from: usize) {
+pub(crate) fn paint_items(gl: &Gl, r: &mut Renderer, list: &[manga_core::model::MangaItem], from: usize) {
     for (k, it) in list.iter().enumerate() {
         r.icon(gl, &it.cover_key(), &cover_pixels(from + k), 256, 256);
     }
