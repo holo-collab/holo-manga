@@ -23,7 +23,7 @@ fn tap_row(st: &mut AppState, db: &MangaDb, i: usize) {
 #[test]
 fn the_model_row_asks_the_service_for_its_list() {
     let (db, mut st) = picker();
-    st.on_translation_row(TR_MODEL, &db);
+    st.on_ai_service_row(AI_MODEL, &db);
     assert_eq!(st.screen, Screen::TranslateModels);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ListTranslateModels)));
     let rows = st.translate_model_rows();
@@ -35,7 +35,7 @@ fn the_model_row_asks_the_service_for_its_list() {
 fn picking_one_sets_it_and_goes_back() {
     let (db, mut st) = picker();
     st.settings.translate_checked = true;
-    st.on_translation_row(TR_MODEL, &db);
+    st.on_ai_service_row(AI_MODEL, &db);
     st.on_translate_models(Ok(vec!["a-model".into(), "b-model".into(), "c-model".into()]));
     let rows = st.translate_model_rows();
     assert_eq!(rows[2], ModelRow::Model { name: "b-model".into(), current: true });
@@ -49,7 +49,7 @@ fn picking_one_sets_it_and_goes_back() {
 #[test]
 fn typing_narrows_the_list() {
     let (db, mut st) = picker();
-    st.on_translation_row(TR_MODEL, &db);
+    st.on_ai_service_row(AI_MODEL, &db);
     st.on_translate_models(Ok(vec!["gpt-x".into(), "Qwen3.8-27B".into(), "qwen-flash".into()]));
     st.on_inline_search_changed("QWEN".into());
     let names: Vec<ModelRow> = st.translate_model_rows().into_iter().skip(1).collect();
@@ -62,7 +62,7 @@ fn typing_narrows_the_list() {
 #[test]
 fn a_failed_list_says_why_and_typing_still_works() {
     let (db, mut st) = picker();
-    st.on_translation_row(TR_MODEL, &db);
+    st.on_ai_service_row(AI_MODEL, &db);
     st.on_translate_models(Err("the service refused the key: bad".into()));
     assert_eq!(st.translate_model_rows()[1], ModelRow::Note("Could not get the list: the service refused the key: bad".into()));
     st.cmds.clear();
@@ -74,7 +74,7 @@ fn a_failed_list_says_why_and_typing_still_works() {
 fn without_an_address_there_is_nothing_to_ask() {
     let (db, mut st) = picker();
     st.settings.translate_address.clear();
-    st.on_translation_row(TR_MODEL, &db);
+    st.on_ai_service_row(AI_MODEL, &db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TRANSLATE_MODEL, .. })), "falls back to typing");
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ListTranslateModels)));
 }

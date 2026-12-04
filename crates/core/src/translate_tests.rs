@@ -75,7 +75,7 @@ fn editing_provider_needs_a_new_check() {
     }
     // Changing the service kind too.
     let (db, mut st) = ready_state();
-    st.on_translation_row(TR_SERVICE, &db);
+    st.on_ai_service_row(AI_KIND, &db);
     assert!(!st.settings.translate_checked);
 }
 
@@ -153,15 +153,39 @@ fn rows_and_taps_line_up() {
 #[test]
 fn reasoning_row_steps_through_the_levels() {
     let (db, mut st) = state();
-    assert_eq!(st.translation_rows()[TR_EFFORT].0, "Reasoning");
-    assert_eq!(st.translation_rows()[TR_EFFORT].2, RowEnd::Value("Default".into()));
+    assert_eq!(st.ai_service_rows()[AI_EFFORT].0, "5. Reasoning");
+    assert_eq!(st.ai_service_rows()[AI_EFFORT].2, RowEnd::Value("Default".into()));
     for want in ["low", "medium", "high", ""] {
-        st.on_translation_row(TR_EFFORT, &db);
+        st.on_ai_service_row(AI_EFFORT, &db);
         assert_eq!(st.settings.translate_effort, want);
         assert_eq!(db.load_settings().translate_effort, want);
     }
     st.settings.translate_effort = "medium".into();
-    assert_eq!(st.translation_rows()[TR_EFFORT].2, RowEnd::Value("Medium".into()));
+    assert_eq!(st.ai_service_rows()[AI_EFFORT].2, RowEnd::Value("Medium".into()));
+}
+
+/// The service settings only work together, so they live on their own page behind
+/// one row that says whether the whole thing is ready.
+#[test]
+fn the_ai_service_is_set_up_on_its_own_page() {
+    let (db, mut st) = state();
+    let rows = st.translation_rows();
+    assert_eq!(rows.len(), TR_COUNT);
+    assert_eq!(rows[TR_SERVICE].0, "AI service");
+    assert_eq!(rows[TR_SERVICE].2, RowEnd::Value("Not set up".into()));
+    assert!(!rows.iter().any(|r| r.0.contains("Key") || r.0.contains("Model")), "nothing left over on the main page");
+    st.on_translation_row(TR_SERVICE, &db);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::AiService));
+    let titles: Vec<String> = st.ai_service_rows().into_iter().map(|r| r.0).collect();
+    assert_eq!(titles, vec!["1. Service", "2. Address", "3. Key", "4. Model", "5. Reasoning", "6. Check connection"]);
+    assert_eq!(st.ai_service_rows().len(), AI_COUNT);
+    let (_db, st) = ready_state();
+    let row = &st.translation_rows()[TR_SERVICE];
+    assert_eq!(row.2, RowEnd::Value("Ready".into()));
+    assert!(row.1.contains(&st.settings.translate_model), "{}", row.1);
+    let mut st = st;
+    st.settings.translate_checked = false;
+    assert_eq!(st.translation_rows()[TR_SERVICE].2, RowEnd::Value("Not checked".into()));
 }
 
 // ---- The per-chapter translate flow ----

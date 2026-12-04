@@ -11,16 +11,21 @@ pub const TR_KOREAN: usize = 2;
 pub const TR_CHINESE: usize = 3;
 pub const TR_LATIN: usize = 4;
 pub const TR_LANGUAGE: usize = 5;
+/// One row that opens the AI service page.
 pub const TR_SERVICE: usize = 6;
-pub const TR_ADDRESS: usize = 7;
-pub const TR_KEY: usize = 8;
-pub const TR_MODEL: usize = 9;
-pub const TR_EFFORT: usize = 10;
-pub const TR_CHECK: usize = 11;
-pub const TR_PAGES: usize = 12;
-pub const TR_PICTURES: usize = 13;
-pub const TR_SHOW: usize = 14;
-pub const TR_COUNT: usize = 15;
+pub const TR_PAGES: usize = 7;
+pub const TR_PICTURES: usize = 8;
+pub const TR_SHOW: usize = 9;
+pub const TR_COUNT: usize = 10;
+
+/// Rows of the AI service page: the settings that only work together.
+pub const AI_KIND: usize = 0;
+pub const AI_ADDRESS: usize = 1;
+pub const AI_KEY: usize = 2;
+pub const AI_MODEL: usize = 3;
+pub const AI_EFFORT: usize = 4;
+pub const AI_CHECK: usize = 5;
+pub const AI_COUNT: usize = 6;
 
 const PAGES_CHOICES: [u32; 4] = [1, 2, 4, 8];
 /// Reasoning levels in the order a tap steps through them, with their names.
@@ -75,7 +80,6 @@ impl AppState {
         let tick = |code: &str, name: &str| {
             (format!("Read {name}"), "Downloads this language's reader with the pack".to_string(), RowEnd::Toggle(self.source_ticked(code)))
         };
-        let openai = s.translate_kind == "openai";
         let rows = vec![
             ("Translation pack".to_string(), pack.0, pack.1),
             tick("ja", "Japanese"),
@@ -83,24 +87,7 @@ impl AppState {
             tick("zh", "Chinese"),
             tick("latin", "English, Indonesian and more"),
             ("Translate into".into(), "Language the translation is written in".into(), RowEnd::Value(s.translate_language.clone())),
-            ("Service".into(), "Where the words are sent; you bring your own".into(), RowEnd::Value(service_name(&s.translate_kind).into())),
-            (
-                "Address".into(),
-                if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { "Only for OpenAI-compatible services".into() },
-                RowEnd::Action(""),
-            ),
-            ("Key".into(), format!("Kept on this {}, sent only to the service", self.device_word()), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
-            ("Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
-            (
-                "Reasoning".into(),
-                "How long the model thinks first. Lower is faster and cheaper".into(),
-                RowEnd::Value(EFFORT_CHOICES.iter().find(|e| e.0 == s.translate_effort).map_or("Default", |e| e.1).into()),
-            ),
-            (
-                "Check connection".into(),
-                if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { "Sends one short request".into() },
-                RowEnd::Action(""),
-            ),
+            ("AI service".into(), self.ai_service_summary(), RowEnd::Value(self.ai_service_state().into())),
             ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
             (
                 "Send text pictures".into(),
@@ -110,6 +97,53 @@ impl AppState {
             ("Show translated pages".into(), "Read the translation when a chapter has one".into(), RowEnd::Toggle(s.show_translated)),
         ];
         debug_assert_eq!(rows.len(), TR_COUNT);
+        rows
+    }
+
+    /// "Not set up", "Not checked" or "Ready": whether the AI service as a whole works.
+    fn ai_service_state(&self) -> &'static str {
+        if self.service_filled_in().is_err() {
+            "Not set up"
+        } else if !self.settings.translate_checked {
+            "Not checked"
+        } else {
+            "Ready"
+        }
+    }
+
+    fn ai_service_summary(&self) -> String {
+        let s = &self.settings;
+        if self.service_filled_in().is_err() {
+            return "Where the words are sent. Service, key and model are all needed".into();
+        }
+        format!("{} · {}", service_name(&s.translate_kind), s.translate_model)
+    }
+
+    /// The rows of the AI service page, numbered so they read as one setup.
+    pub fn ai_service_rows(&self) -> Vec<(String, String, RowEnd)> {
+        let s = &self.settings;
+        let openai = s.translate_kind == "openai";
+        let rows = vec![
+            ("1. Service".into(), "Where the words are sent; you bring your own".into(), RowEnd::Value(service_name(&s.translate_kind).into())),
+            (
+                "2. Address".into(),
+                if openai { if s.translate_address.is_empty() { "Not set".into() } else { s.translate_address.clone() } } else { "Only for OpenAI-compatible services".into() },
+                RowEnd::Action(""),
+            ),
+            ("3. Key".into(), format!("Kept on this {}, sent only to the service", self.device_word()), RowEnd::Value(if self.translate_key_set { "Set" } else { "Not set" }.into())),
+            ("4. Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
+            (
+                "5. Reasoning".into(),
+                "How long the model thinks first. Lower is faster and cheaper".into(),
+                RowEnd::Value(EFFORT_CHOICES.iter().find(|e| e.0 == s.translate_effort).map_or("Default", |e| e.1).into()),
+            ),
+            (
+                "6. Check connection".into(),
+                if self.translate_checking { "Checking...".into() } else if s.translate_checked { "Works".into() } else { "Sends one short request".into() },
+                RowEnd::Action(""),
+            ),
+        ];
+        debug_assert_eq!(rows.len(), AI_COUNT);
         rows
     }
 
@@ -131,7 +165,25 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
             }
             TR_LANGUAGE => self.push_screen(Screen::TranslateLanguages),
-            TR_SERVICE => {
+            TR_SERVICE => self.push_screen(Screen::SettingsSub(SettingsSection::AiService)),
+            TR_PAGES => {
+                let i = PAGES_CHOICES.iter().position(|p| *p == self.settings.translate_pages).unwrap_or(1);
+                self.settings.translate_pages = PAGES_CHOICES[(i + 1) % PAGES_CHOICES.len()];
+                let _ = db.save_settings(&self.settings);
+            }
+            TR_PICTURES => {
+                self.settings.translate_pictures = !self.settings.translate_pictures;
+                let _ = db.save_settings(&self.settings);
+            }
+            TR_SHOW => self.toggle_show_translated(db),
+            _ => {}
+        }
+    }
+
+    /// A tap on row `idx` of the AI service page.
+    pub fn on_ai_service_row(&mut self, idx: usize, db: &MangaDb) {
+        match idx {
+            AI_KIND => {
                 self.settings.translate_kind = match self.settings.translate_kind.as_str() {
                     "openai" => "anthropic",
                     "anthropic" => "gemini",
@@ -141,7 +193,7 @@ impl AppState {
                 self.settings.translate_checked = false;
                 let _ = db.save_settings(&self.settings);
             }
-            TR_ADDRESS => {
+            AI_ADDRESS => {
                 if self.settings.translate_kind != "openai" {
                     self.toast("Only OpenAI-compatible services need an address");
                     return;
@@ -153,14 +205,14 @@ impl AppState {
                     initial: self.settings.translate_address.clone(),
                 });
             }
-            TR_KEY => self.cmds.push(AppCmd::ShowTextPrompt {
+            AI_KEY => self.cmds.push(AppCmd::ShowTextPrompt {
                 kind: PROMPT_TRANSLATE_KEY,
                 title: "Service key".into(),
                 hint: "Paste the key from your service".into(),
                 initial: String::new(),
             }),
-            TR_MODEL => self.open_model_picker(),
-            TR_CHECK => {
+            AI_MODEL => self.open_model_picker(),
+            AI_CHECK => {
                 if let Err(why) = self.service_filled_in() {
                     self.toast(why);
                     return;
@@ -171,21 +223,11 @@ impl AppState {
                     self.toast("Checking the connection...");
                 }
             }
-            TR_EFFORT => {
+            AI_EFFORT => {
                 let i = EFFORT_CHOICES.iter().position(|e| e.0 == self.settings.translate_effort).unwrap_or(0);
                 self.settings.translate_effort = EFFORT_CHOICES[(i + 1) % EFFORT_CHOICES.len()].0.into();
                 let _ = db.save_settings(&self.settings);
             }
-            TR_PAGES => {
-                let i = PAGES_CHOICES.iter().position(|p| *p == self.settings.translate_pages).unwrap_or(1);
-                self.settings.translate_pages = PAGES_CHOICES[(i + 1) % PAGES_CHOICES.len()];
-                let _ = db.save_settings(&self.settings);
-            }
-            TR_PICTURES => {
-                self.settings.translate_pictures = !self.settings.translate_pictures;
-                let _ = db.save_settings(&self.settings);
-            }
-            TR_SHOW => self.toggle_show_translated(db),
             _ => {}
         }
     }

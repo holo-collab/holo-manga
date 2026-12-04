@@ -3489,7 +3489,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Player => MenuIcon::Player,
             SettingsSection::Browse => MenuIcon::Browse,
             SettingsSection::DataStorage => MenuIcon::Storage,
-            SettingsSection::Translation => MenuIcon::Translate,
+            SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
             SettingsSection::About => MenuIcon::About,
         };
         draw_menu_icon(batch, 30.0 * d, y + row_h * 0.5, d, icon, Rgba::hex(HOLO));
@@ -3516,9 +3516,12 @@ fn draw_settings_sub(
         Action(&'static str),
     }
 
-    let translation = st.translation_rows();
+    let translation = match sec {
+        SettingsSection::AiService => st.ai_service_rows(),
+        _ => st.translation_rows(),
+    };
     let rows: Vec<(&str, String, RowKind)> = match sec {
-        SettingsSection::Translation => translation
+        SettingsSection::Translation | SettingsSection::AiService => translation
             .iter()
             .map(|(t, s, end)| {
                 let k = match end {

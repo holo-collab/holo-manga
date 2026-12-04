@@ -114,6 +114,8 @@ pub enum SettingsSection {
     Browse,
     DataStorage,
     Translation,
+    /// The AI service a translation is sent to; opened from Translation.
+    AiService,
     About,
 }
 
@@ -137,6 +139,7 @@ impl SettingsSection {
             SettingsSection::Browse => "Browse",
             SettingsSection::DataStorage => "Data and storage",
             SettingsSection::Translation => "Translation",
+            SettingsSection::AiService => "AI service",
             SettingsSection::About => "About",
         }
     }
@@ -158,6 +161,7 @@ impl SettingsSection {
             SettingsSection::Browse => "Extension repos, 18+ sources, language",
             SettingsSection::DataStorage => "Save or restore a backup, your own files, free up space",
             SettingsSection::Translation => "Translate downloaded chapters with your own service",
+            SettingsSection::AiService => "Service, address, key and model, set up together",
             SettingsSection::About => "Version and the software it's built with",
         }
     }
@@ -5431,6 +5435,7 @@ impl AppState {
                         _ => {}
                     },
                     SettingsSection::Translation => self.on_translation_row(idx, db),
+                    SettingsSection::AiService => self.on_ai_service_row(idx, db),
                     SettingsSection::DataStorage => match idx {
                         0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
                         1 => self.ask_to_create_private_backup(db),
