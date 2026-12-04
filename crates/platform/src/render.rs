@@ -355,6 +355,15 @@ impl Renderer {
         self.pass.capture_backdrop(gl, screen, regions, self.frost_radius);
     }
 
+    /// As `capture_backdrop`, for a screen whose content was already drawn straight to the
+    /// frame (the reader's pages): what is there is kept, not cleared.
+    pub fn capture_backdrop_over(&mut self, gl: &Gl, batch: &mut Batch, screen: (i32, i32), regions: &[Rect]) {
+        self.draw_layer(gl, batch, screen, false);
+        self.captured = true;
+        batch.clear();
+        self.pass.capture_backdrop(gl, screen, regions, self.frost_radius);
+    }
+
     /// `clear: false` draws over what's already there (the gallery's photo).
     pub fn draw_layer(&mut self, gl: &Gl, batch: &Batch, screen: (i32, i32), clear: bool) {
         let items = batch.instances();

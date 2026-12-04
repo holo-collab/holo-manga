@@ -1,0 +1,190 @@
+//! The reader and the video player drawn by the real screen code, for a side-by-side look
+//! against the Reader and Player boards: `VK_DRIVER_FILES=... cargo test -p manga-ui --features
+//! wgpu media_screen`. With `MEDIA_SHOTS=/path/prefix` each state is saved as raw RGBA
+//! (`prefix-<name>.rgba`, 780x1688 for the reader, 1688x780 for the player).
+
+use manga_core::db::MangaDb;
+use manga_core::model::{ChapterItem, Look, MangaItem, ReaderMode, SourceInfo};
+use manga_core::player::Server;
+use manga_core::model::PageInfo;
+use manga_core::ui::{AppState, Screen};
+use manga_draw::batch::Batch;
+use manga_draw::{Rect, Rgba};
+use manga_platform::gpu::Gl;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+
+use crate::draw_ui::draw_app;
+
+const D: f32 = 2.0;
+
+fn save(name: &str, px: &[u8]) {
+    assert!(px.iter().any(|&b| b != 0), "{name} drew nothing");
+    if let Ok(prefix) = std::env::var("MEDIA_SHOTS") {
+        std::fs::write(format!("{prefix}-{name}.rgba"), px).unwrap();
+    }
+}
+
+/// A made-up manga page: paper and four panels, like the board's.
+fn page_pixels(light: bool) -> (u32, u32, Vec<u8>) {
+    let (w, h) = (780u32, 1688u32);
+    let (paper, ink, panels): (u32, u32, [u32; 4]) = if light {
+        (0xF4F1EA, 0x1A1A1A, [0xD9D6CF, 0xCFCBC2, 0xE2DFD8, 0xD4D0C8])
+    } else {
+        (0x15171C, 0x050505, [0x232831, 0x1D2128, 0x2A303A, 0x20252D])
+    };
+    let boxes: [(u32, u32, u32, u32); 4] = [(22, 70, 346, 230), (22, 312, 168, 250), (200, 312, 168, 250), (22, 574, 346, 200)];
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    let put = |px: &mut Vec<u8>, x: u32, y: u32, c: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        px[i..i + 4].copy_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, 255]);
+    };
+    for y in 0..h {
+        for x in 0..w {
+            put(&mut px, x, y, paper);
+        }
+    }
+    // The board is 390 wide; the shot is 2x.
+    for (i, (bx, by, bw, bh)) in boxes.into_iter().enumerate() {
+        for y in by * 2..(by + bh) * 2 {
+            for x in bx * 2..(bx + bw) * 2 {
+                let edge = x < bx * 2 + 6 || x >= (bx + bw) * 2 - 6 || y < by * 2 + 6 || y >= (by + bh) * 2 - 6;
+                put(&mut px, x, y, if edge { ink } else { panels[i] });
+            }
+        }
+    }
+    (w, h, px)
+}
+
+fn reader_state(look: Look, light: bool, glass: bool, gl: &Gl, pages: &mut PagePass) -> AppState {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(D);
+    st.width = 780.0;
+    st.height = 1688.0;
+    st.top_ins = 49.0 * D;
+    st.bot_ins = 0.0;
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.settings.reader_hint_seen = true;
+    st.settings.frosted_glass = glass;
+    st.sources = vec![SourceInfo { id: 5, name: "MangaDex".into(), ..Default::default() }];
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/f".into(), title: "Frieren: Beyond Journey's End".into(), ..Default::default() }).unwrap();
+    let chs: Vec<ChapterItem> = (101..=107).map(|n| ChapterItem { url: format!("/c{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &chs, 1).unwrap();
+    let all = db.list_chapters(m.id).unwrap();
+    let idx = all.iter().position(|c| c.name == "Chapter 106").unwrap();
+    let url = all[idx].url.clone();
+    st.open_reader(m, all, idx);
+    let list = (0..22).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
+    st.on_page_list_loaded(5, &url, list, None, 1, &db);
+    let r = st.reader.as_mut().unwrap();
+    r.mode = ReaderMode::Ltr;
+    r.current_page = 2;
+    r.hud_visible = true;
+    let (w, h, px) = page_pixels(light);
+    for i in 0..22 {
+        r.page_sizes.insert(i, (w, h));
+    }
+    let key = r.page_key(2);
+    pages.upload_rgba(gl, key, w, h, &px);
+    st
+}
+
+fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, size: (u32, u32)) -> Vec<u8> {
+    let mut batch = Batch::new();
+    let mut px = Vec::new();
+    for _ in 0..30 {
+        draw_app(gl, r, pages, &mut batch, st);
+        px = gl.capture(size);
+        if !r.wants_redraw() && !st.spinner_drawn {
+            break;
+        }
+    }
+    px
+}
+
+#[test]
+fn the_reader_bars_in_each_look() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (name, look, light, glass) in [
+        ("reader-light", Look::Modern, true, true),
+        ("reader-dark", Look::Modern, false, true),
+        ("reader-glassoff", Look::Modern, true, false),
+        ("reader-classic", Look::Classic, true, true),
+    ] {
+        let mut st = reader_state(look, light, glass, &gl, &mut pages);
+        save(name, &shot(&gl, &mut r, &mut pages, &mut st, (780, 1688)));
+    }
+    // The settings list over the page.
+    let mut st = reader_state(Look::Modern, true, true, &gl, &mut pages);
+    st.open_reader_settings();
+    save("reader-sheet", &shot(&gl, &mut r, &mut pages, &mut st, (780, 1688)));
+    // Bars hidden: the small count stays.
+    let mut st = reader_state(Look::Modern, true, true, &gl, &mut pages);
+    st.reader.as_mut().unwrap().hud_visible = false;
+    save("reader-hidden", &shot(&gl, &mut r, &mut pages, &mut st, (780, 1688)));
+}
+
+#[test]
+fn the_player_in_landscape() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (name, look, intro) in [("player", Look::Modern, true), ("player-nointro", Look::Modern, false), ("player-classic", Look::Classic, false)] {
+        let db = MangaDb::open_in_memory().unwrap();
+        let mut st = AppState::new(D);
+        st.width = 1688.0;
+        st.height = 780.0;
+        st.settings.look = look;
+        st.settings.setup_done = true;
+        st.settings.frosted_glass = true;
+        st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+        let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/a".into(), title: "Frieren: Beyond Journey's End".into(), kind: 1, ..Default::default() }).unwrap();
+        let eps: Vec<ChapterItem> = (3..=7).rev().map(|n| ChapterItem { url: format!("/play/{n}"), name: format!("Episode {n} · Phantoms of the Dead"), chapter_number: n as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &eps, 1).unwrap();
+        let all = db.list_chapters(m.id).unwrap();
+        st.open_reader(m, all, 2);
+        st.on_videos_loaded(
+            r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","preferred":false,"headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}],"audio":[]}]}]"#,
+            "",
+        );
+        st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}]}"#, "");
+        let p = st.player.as_mut().unwrap();
+        p.loading = false;
+        p.buffering = false;
+        p.playing = true;
+        p.osd_visible = true;
+        p.osd_until = u64::MAX;
+        p.position_ms = 724_000;
+        p.duration_ms = 1_450_000;
+        if intro {
+            p.intro_ms = Some((700_000, 790_000));
+        }
+        let _: Option<Server> = None;
+        assert_eq!(st.screen, Screen::Player);
+        // The picture: a dark scene like the board's, drawn again each frame (the words take a
+        // frame or two to reach the screen).
+        let (w, h) = (1688.0, 780.0);
+        let mut batch = Batch::new();
+        let mut px = Vec::new();
+        for _ in 0..30 {
+            let mut scene = Batch::new();
+            scene.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x1B2330), 0.0);
+            scene.rect(Rect::new(0.0, h - 300.0, w, 300.0), Rgba::hex(0x243041), 0.0);
+            scene.circle(1060.0, 260.0, 120.0, Rgba::hex(0x3A4A60));
+            scene.rect(Rect::new(280.0, 240.0, 180.0, 380.0), Rgba::hex(0x2C394C), 90.0);
+            r.begin_frame();
+            r.draw_layer(&gl, &mut scene, (1688, 780), true);
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            px = gl.capture((1688, 780));
+            if !r.wants_redraw() {
+                break;
+            }
+        }
+        save(name, &px);
+    }
+}

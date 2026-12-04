@@ -426,6 +426,34 @@ pub const MODERN_LIGHT: Palette = Palette {
     ty: &MODERN_TYPE,
 };
 
+/// The reader's and the video player's bars: always dark, whatever the look or theme. The glass
+/// is the boards' `rgba(16,20,26,.82)`; the page shows through it a little.
+pub const READER: Palette = Palette {
+    glass: 0x10141A,
+    glass_alpha: 0.82,
+    glass_ink: READER_INK_SOFT,
+    shadow_big: 0.26,
+    ..MODERN_DARK
+};
+
+/// The name on a reader bar, and its icons and handle.
+pub const READER_INK: u32 = 0xEEF2F7;
+/// The chapter line and the page count: the light grey that stays above 4.5 to 1 on the bar
+/// over a white page.
+pub const READER_INK_SOFT: u32 = 0xC5CCD6;
+/// The filled part of a slider (3 to 1 or better on the bar over a white page).
+pub const READER_SLIDER: u32 = 0x2E9BD6;
+/// The empty part of a slider: white at this strength.
+pub const READER_TRACK_ALPHA: f32 = 0.34;
+/// The Skip intro button's fill, with white words.
+pub const READER_MAIN: u32 = 0x1877B5;
+
+/// `fg` at `alpha` over `bg`, as a colour.
+pub fn over(fg: u32, alpha: f32, bg: u32) -> u32 {
+    let mix = |sh: u32| (((fg >> sh) & 0xFF) as f32 * alpha + ((bg >> sh) & 0xFF) as f32 * (1.0 - alpha)).round() as u32;
+    (mix(16) << 16) | (mix(8) << 8) | mix(0)
+}
+
 /// The palette the screens draw with right now.
 pub fn palette(st: &AppState) -> &'static Palette {
     if st.settings.look == Look::Classic {
@@ -731,5 +759,53 @@ mod tests {
                 assert!(c >= 4.5, "{name}: accent on {surface:06X} is {c:.2}");
             }
         }
+    }
+
+    /// The reader and player bars lie on the page: worst cases are a white page (the lightest
+    /// the bar can get) and a black one (the darkest).
+    fn bar_over(page: u32) -> u32 {
+        over(READER.glass, READER.glass_alpha, page)
+    }
+
+    #[test]
+    fn the_reader_glass_is_the_boards_16_20_26_at_82_percent_and_always_dark() {
+        assert_eq!((READER.glass, READER.glass_alpha), (0x10141A, 0.82));
+        assert_eq!(READER.glass_ink, READER_INK_SOFT);
+        // Whatever the look or theme, the bars take these values.
+        assert!(contrast(bar_over(0xFFFFFF), 0x000000) > 1.5, "even over white the bar stays dark");
+    }
+
+    #[test]
+    fn the_reader_bar_text_passes_4_5_to_1_over_a_white_page_and_a_black_one() {
+        for (name, page) in [("white", 0xFFFFFF_u32), ("black", 0x000000), ("grey", 0x808080)] {
+            let bar = bar_over(page);
+            for (what, ink) in [("name", READER_INK), ("chapter and numbers", READER_INK_SOFT), ("icons", READER_INK)] {
+                let c = contrast(ink, bar);
+                assert!(c >= 4.5, "{what} on the bar over a {name} page: {c:.2}");
+            }
+            let skip = contrast(0xFFFFFF, READER_MAIN);
+            assert!(skip >= 4.5, "white on the Skip intro button: {skip:.2}");
+        }
+    }
+
+    #[test]
+    fn the_slider_fill_passes_3_to_1_on_the_bar_over_white_and_black() {
+        for (name, page) in [("white", 0xFFFFFF_u32), ("black", 0x000000), ("grey", 0x808080)] {
+            let bar = bar_over(page);
+            let c = contrast(READER_SLIDER, bar);
+            assert!(c >= 3.0, "slider fill on the bar over a {name} page: {c:.2}");
+            // The empty part of the slider (white at 34%) is the track: it reads as a track.
+            let track = over(0xFFFFFF, READER_TRACK_ALPHA, bar);
+            assert!(contrast(track, bar) >= 1.5, "track on the bar over a {name} page");
+            // The handle (white) is plain on it.
+            assert!(contrast(0xFFFFFF, bar) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn over_mixes_like_glass_over_the_page() {
+        assert_eq!(over(0x000000, 0.5, 0xFFFFFF), 0x808080);
+        assert_eq!(over(0x102030, 1.0, 0xFFFFFF), 0x102030);
+        assert_eq!(over(0x102030, 0.0, 0xABCDEF), 0xABCDEF);
     }
 }

@@ -5453,7 +5453,7 @@ fn draw_reader_screen(
     let h = st.height;
 
     let dual_active = st.is_dual_page_active();
-    let (page_long, page_short) = (st.reader_page_label(true), st.reader_page_label(false));
+    st.refresh_reader_texts();
     let retry_rect = st.reader_retry_rect();
     let bar = st.reader_bar();
     let bar_rtl = st.reader_bar_rtl();
@@ -5639,8 +5639,17 @@ fn draw_reader_screen(
         draw_chapter_card(gl, r, batch, st);
     }
 
+    let modern = st.settings.look == Look::Modern;
     if let Some(reader) = st.reader.as_ref() {
-        if reader.hud_visible {
+        if reader.hud_visible && modern {
+            if st.settings.frosted_glass {
+                // The page behind the two bars, blurred: what they show through.
+                let regions = [st.reader_top_bar(), st.reader_bottom_bar()];
+                r.frost_radius = 22.0 * d;
+                r.capture_backdrop_over(gl, batch, screen, &regions);
+            }
+            crate::media_draw::draw_reader_hud(gl, r, batch, st);
+        } else if reader.hud_visible {
             let top_h = st.top_ins + 54.0 * d;
             batch.rect(Rect::new(0.0, 0.0, w, top_h), Rgba::hex(0x141414), 0.0);
             batch.rect(Rect::new(0.0, top_h - 2.0 * d, w, 2.0 * d), Rgba::hex(0x33B5E5), 0.0);
@@ -5676,19 +5685,13 @@ fn draw_reader_screen(
             let bot_h = 74.0 * d + st.bot_ins;
             let bot_top = h - bot_h;
             batch.rect(Rect::new(0.0, bot_top, w, bot_h), Rgba::hex(0x141414), 0.0);
-            // Right-to-left: "Next chapter" on the left, page 1 at the right end of the bar.
-            let (left_lbl, right_lbl) = if bar_rtl { ("Next", "Previous") } else { ("Previous", "Next") };
-            let lcol = if bar_rtl { 0x33B5E5 } else { 0x9A9A9A };
-            let rcol = if bar_rtl { 0x9A9A9A } else { 0x33B5E5 };
-            // Two short lines, centred in the space either side of the page bar.
+            // Right-to-left: "Next chapter" on the left, page 1 at the right end of the bar. The
+            // glyphs are the same either way (an arrow against a bar); the words are gone.
+            let (lcol, rcol) = if bar_rtl { (0x33B5E5, 0x9A9A9A) } else { (0x9A9A9A, 0x33B5E5) };
             let side = bar.x;
-            for (word, col, x0) in [(left_lbl, lcol, 0.0), (right_lbl, rcol, w - side)] {
-                for (k, line) in [word, "chapter"].into_iter().enumerate() {
-                    let lw = r.measure(line, 10.5 * d, side - 6.0 * d, Weight::Bold);
-                    let y = bot_top + 24.0 * d + k as f32 * 14.0 * d;
-                    r.text(gl, batch, line, x0 + (side - lw) * 0.5, y, 10.5 * d, side - 6.0 * d, Rgba::hex(col), Weight::Bold);
-                }
-            }
+            let gy = bot_top + 26.0 * d;
+            glass::draw_line_icon(batch, LineIcon::SkipPrev, side * 0.5, gy, 24.0 * d, Rgba::hex(lcol));
+            glass::draw_line_icon(batch, LineIcon::SkipNext, w - side * 0.5, gy, 24.0 * d, Rgba::hex(rcol));
 
             let bar_x = bar.x;
             let bar_w = bar.w;
@@ -5713,12 +5716,14 @@ fn draw_reader_screen(
                 r.text(gl, batch, &lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, 16.0 * d, bw, Rgba::hex(0x000000), Weight::Bold);
             }
 
-            let pg_lbl = &page_long;
+            let pg_lbl = &st.reader_texts.0;
             let pw = r.measure(pg_lbl, 13.0 * d, w, Weight::Bold);
             r.text(gl, batch, pg_lbl, (w - pw) * 0.5, bot_top + 56.0 * d, 13.0 * d, w, Rgba::hex(0xF5F5F5), Weight::Bold);
+        } else if !reader.pages.is_empty() && !reader.hint && modern {
+            crate::media_draw::draw_reader_corner_count(gl, r, batch, st);
         } else if !reader.pages.is_empty() && !reader.hint {
             // With the bars hidden, a small page count stays in the bottom corner.
-            let lbl = &page_short;
+            let lbl = &st.reader_texts.1;
             let lw = r.measure(lbl, 12.5 * d, w, Weight::Bold);
             let (bw, bh) = (lw + 16.0 * d, 24.0 * d);
             let bx = w - bw - 10.0 * d;
@@ -5783,14 +5788,27 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     // Dim the page so the list reads as on top of it.
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
     let p = st.reader_sheet_rect();
-    batch.rect(p, Rgba::hex(0x141414), 0.0);
-    batch.outline(p, Rgba::hex(0x33B5E5).with_alpha(0.5), 0.0, 1.0 * d);
+    // Modern: the reader's dark glass, like its bars. Classic: the square dark panel.
+    let modern = st.settings.look == Look::Modern;
+    let rpal = &crate::palette::READER;
+    let (accent, ink, soft) = if modern {
+        (Rgba::hex(rpal.accent), Rgba::hex(crate::palette::READER_INK), Rgba::hex(crate::palette::READER_INK_SOFT))
+    } else {
+        (Rgba::hex(0x33B5E5), Rgba::hex(0xF5F5F5), Rgba::hex(0x9A9A9A))
+    };
+    if modern {
+        // Solid: the bars are still drawn behind it and must not show through the words.
+        glass::draw_sheet_frame(batch, rpal, d, p, Fill::Solid, 0);
+    } else {
+        batch.rect(p, Rgba::hex(0x141414), 0.0);
+        batch.outline(p, Rgba::hex(0x33B5E5).with_alpha(0.5), 0.0, 1.0 * d);
+    }
     let pad = 18.0 * d;
-    r.text(gl, batch, "Reading mode for this series", p.x + pad, p.y + 28.0 * d, 13.0 * d, p.w - 2.0 * pad, Rgba::hex(0x9A9A9A), Weight::Bold);
+    r.text(gl, batch, "Reading mode for this series", p.x + pad, p.y + 28.0 * d, 13.0 * d, p.w - 2.0 * pad, soft, Weight::Bold);
     let rows = st.reader_sheet_rows();
     for (rect, row) in rows {
         if row == SheetRow::Sharpen {
-            batch.rect(Rect::new(p.x + pad, rect.y - 6.0 * d, p.w - 2.0 * pad, d), Rgba::hex(0x262626), 0.0);
+            batch.rect(Rect::new(p.x + pad, rect.y - 6.0 * d, p.w - 2.0 * pad, d), if modern { Rgba::hex(0xFFFFFF).with_alpha(0.1) } else { Rgba::hex(0x262626) }, 0.0);
         }
         let (title, on) = match row {
             SheetRow::Mode(m) => (m.label().to_string(), Some(reader.mode == m)),
@@ -5801,20 +5819,27 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let hint = row.hint();
         let text_w = p.w - 2.0 * pad - 60.0 * d;
         if row == SheetRow::MakeDefault {
-            r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.0 * d, 13.5 * d, text_w, Rgba::hex(0x33B5E5), Weight::Bold);
+            r.text(gl, batch, &title, p.x + pad, rect.y + rect.h * 0.5 + 5.0 * d, 13.5 * d, text_w, accent, Weight::Bold);
             continue;
         }
         let is_mode = matches!(row, SheetRow::Mode(_));
         let picked = is_mode && on == Some(true);
         if picked {
-            batch.rect(Rect::new(p.x + 6.0 * d, rect.y + 3.0 * d, p.w - 12.0 * d, rect.h - 6.0 * d), Rgba::hex(0x33B5E5).with_alpha(0.14), 0.0);
+            batch.rect(Rect::new(p.x + 6.0 * d, rect.y + 3.0 * d, p.w - 12.0 * d, rect.h - 6.0 * d), if modern { glass::on_fill(rpal) } else { accent.with_alpha(0.14) }, if modern { 20.0 * d } else { 0.0 });
         }
-        let col = if picked { Rgba::hex(0x33B5E5) } else { Rgba::hex(0xF5F5F5) };
+        let col = if picked { accent } else { ink };
         r.text(gl, batch, &title, p.x + pad, rect.y + 24.0 * d, 15.0 * d, text_w, col, Weight::Bold);
-        r.text(gl, batch, hint, p.x + pad, rect.y + 43.0 * d, 12.0 * d, text_w, Rgba::hex(0x9A9A9A), Weight::Regular);
+        r.text(gl, batch, hint, p.x + pad, rect.y + 43.0 * d, 12.0 * d, text_w, soft, Weight::Regular);
         let cx = p.x + p.w - pad - 12.0 * d;
         let cy = rect.y + rect.h * 0.5;
-        if is_mode {
+        if modern {
+            if is_mode {
+                glass::draw_tick(batch, rpal, d, cx, cy, picked);
+            } else {
+                let sw = Rect::new(p.x + p.w - pad - gp::SWITCH_W_DP * d, cy - gp::SWITCH_H_DP * d * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
+                glass::draw_switch(batch, rpal, d, sw, on == Some(true));
+            }
+        } else if is_mode {
             if picked {
                 draw_check_circle_icon(batch, cx, cy, d, Rgba::hex(0x33B5E5));
             } else {
@@ -5943,7 +5968,12 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         _ => None,
     };
 
-    if osd {
+    let modern = st.settings.look == Look::Modern;
+    if osd && modern {
+        let shown = drag_target.unwrap_or(pos);
+        st.refresh_player_clock(shown);
+        crate::media_draw::draw_player_controls(gl, r, batch, st, &title, &ep, &quality, busy, playing, shown);
+    } else if osd {
         let top = st.top_ins;
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
         draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(0xF5F5F5));
@@ -6039,7 +6069,9 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         }
     }
 
-    if locked && lock_hint {
+    if locked && lock_hint && modern {
+        crate::media_draw::draw_unlock_hint(batch, st);
+    } else if locked && lock_hint {
         let l = st.player_lock_rect();
         batch.rect(Rect::new(l.x - l.w * 0.1, l.y - l.h * 0.1, l.w * 1.2, l.h * 1.2), Rgba::hex(0x33B5E5).with_alpha(0.85), 0.0);
         draw_menu_icon(batch, &CLASSIC, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(0x000000));
@@ -6057,7 +6089,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         };
         let tw = r.measure(&text, 16.0 * d, w, Weight::Bold) + 32.0 * d;
         let hr = Rect::new((w - tw) * 0.5, h * 0.22, tw, 44.0 * d);
-        batch.rect(hr, Rgba::hex(0x000000).with_alpha(0.65), 0.0);
+        batch.rect(hr, Rgba::hex(0x000000).with_alpha(0.65), if modern { 22.0 * d } else { 0.0 });
         r.text(gl, batch, &text, hr.x + 16.0 * d, hr.y + 29.0 * d, 16.0 * d, tw, Rgba::hex(0xF5F5F5), Weight::Bold);
     }
 

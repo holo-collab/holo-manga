@@ -21,6 +21,9 @@ pub(crate) enum Fill {
     Tint,
     /// The glass colour, fully solid.
     Solid,
+    /// The glass colour at its strength over whatever is already drawn (the reader's page, the
+    /// video): nothing is put under it, so the picture shows through a little.
+    Over,
 }
 
 /// The glass colour at its strength.
@@ -65,6 +68,7 @@ pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect
             batch.rect(rect, glass_rgba(pal), radius);
         }
         Fill::Solid => batch.rect(rect, Rgba::hex(pal.glass), radius),
+        Fill::Over => batch.rect(rect, glass_rgba(pal), radius),
     }
     batch.outline(rect, Rgba::hex(pal.glass_edge).with_alpha(pal.glass_edge_alpha), radius, d);
     if pal.glass_hi_alpha > 0.0 && rect.w > 2.0 * radius {
@@ -407,6 +411,20 @@ pub(crate) enum LineIcon {
     Reader,
     Player,
     Compass,
+    /// Two sliders (reader settings).
+    Sliders,
+    /// An arrow against a bar, pointing left: previous chapter, back some seconds.
+    SkipPrev,
+    /// The same pointing right.
+    SkipNext,
+    /// Two upright bars.
+    Pause,
+    /// A play triangle, stroked.
+    Play,
+    /// A captions box.
+    List,
+    /// Three rows with a dot each (the episode list).
+    Rows,
 }
 
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
@@ -622,6 +640,41 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
         LineIcon::Player => {
             batch.outline(Rect::new(ox + 4.0 * k, oy + 5.0 * k, 16.0 * k, 14.0 * k), col, 1.5 * k, w);
             line(batch, &[(10.0, 9.0), (15.0, 12.0), (10.0, 15.0), (10.0, 9.0)]);
+        }
+        LineIcon::Sliders => {
+            line(batch, &[(4.0, 7.0), (14.0, 7.0)]);
+            line(batch, &[(18.0, 7.0), (20.0, 7.0)]);
+            line(batch, &[(4.0, 17.0), (8.0, 17.0)]);
+            line(batch, &[(12.0, 17.0), (20.0, 17.0)]);
+            line(batch, &[(14.0, 5.0), (14.0, 9.0)]);
+            line(batch, &[(8.0, 15.0), (8.0, 19.0)]);
+        }
+        LineIcon::SkipPrev => {
+            line(batch, &[(6.0, 5.0), (6.0, 19.0)]);
+            line(batch, &[(18.0, 5.0), (9.0, 12.0), (18.0, 19.0), (18.0, 5.0)]);
+        }
+        LineIcon::SkipNext => {
+            line(batch, &[(18.0, 5.0), (18.0, 19.0)]);
+            line(batch, &[(6.0, 5.0), (15.0, 12.0), (6.0, 19.0), (6.0, 5.0)]);
+        }
+        LineIcon::Pause => {
+            line(batch, &[(8.0, 5.0), (8.0, 19.0)]);
+            line(batch, &[(16.0, 5.0), (16.0, 19.0)]);
+        }
+        LineIcon::Play => {
+            line(batch, &[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0), (8.0, 5.0)]);
+        }
+        LineIcon::List => {
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 5.0 * k, 18.0 * k, 14.0 * k), col, 0.0, w);
+            line(batch, &[(6.0, 12.0), (11.0, 12.0)]);
+            line(batch, &[(13.0, 12.0), (18.0, 12.0)]);
+            line(batch, &[(6.0, 15.5), (18.0, 15.5)]);
+        }
+        LineIcon::Rows => {
+            for y in [6.0, 12.0, 18.0] {
+                line(batch, &[(9.0, y), (20.0, y)]);
+                batch.circle(ox + 4.8 * k, oy + y * k, 1.1 * k, col);
+            }
         }
         LineIcon::Compass => {
             batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
