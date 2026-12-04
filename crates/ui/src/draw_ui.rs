@@ -50,6 +50,12 @@ pub(crate) fn glass_over(pal: &Palette, under: u32) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
+/// The strips to capture for the frosted bars right now: none (and so no capture at all) with
+/// glass off, or on a page with no floating bar, like a wide computer window.
+pub(crate) fn backdrop_strips(st: &AppState) -> ([Rect; 2], usize) {
+    if glass_on(st) { glass_regions(st) } else { ([Rect::new(0.0, 0.0, 0.0, 0.0); 2], 0) }
+}
+
 /// The strips of the screen the frosted bars cover: the floating bottom bar on the phone. (The
 /// header is plain page and the computer's side panel is solid; only controls are glass.)
 fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
@@ -136,10 +142,10 @@ pub fn draw_app(
                 glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
             }
             let shift = st.frame_shift();
-            if glass_on(st) {
+            let (regions, n) = backdrop_strips(st);
+            if n > 0 {
                 // What is drawn so far is what the glass bars blur; they come next. A page
                 // laid out beside the sidebar is moved to where it will be seen for this.
-                let (regions, n) = glass_regions(st);
                 r.frost_radius = 22.0 * st.density;
                 if shift > 0.0 {
                     batch.shift_x(0, shift);
@@ -6756,5 +6762,51 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     }
     if let (Some(b), Some(label)) = (l.tertiary, st.setup_tertiary_label(page)) {
         crate::parts::draw_button(gl, r, batch, pal, d, b, &label, ButtonKind::Quiet, false);
+    }
+}
+
+#[cfg(test)]
+mod backdrop_tests {
+    use super::*;
+    use manga_core::model::Look;
+
+    fn modern(desktop: bool, w_dp: f32) -> AppState {
+        let mut st = AppState::new(2.0);
+        st.settings.look = Look::Modern;
+        st.settings.frosted_glass = true;
+        st.settings.setup_done = true;
+        st.desktop = desktop;
+        st.height = 1600.0;
+        st.set_window_width(w_dp * 2.0);
+        st.screen = Screen::Main(MainTab::Library);
+        st
+    }
+
+    #[test]
+    fn a_wide_desktop_with_glass_on_captures_nothing() {
+        let st = modern(true, 1600.0);
+        assert!(glass_on(&st));
+        assert!(!st.floating_bar(), "a wide window has the side panel, not the floating bar");
+        assert_eq!(backdrop_strips(&st).1, 0, "no strips, so no capture");
+    }
+
+    #[test]
+    fn glass_off_and_classic_capture_nothing() {
+        let mut st = modern(false, 400.0);
+        st.settings.frosted_glass = false;
+        assert_eq!(backdrop_strips(&st).1, 0);
+        let mut st = modern(false, 400.0);
+        st.settings.look = Look::Classic;
+        assert_eq!(backdrop_strips(&st).1, 0);
+    }
+
+    #[test]
+    fn a_phone_and_a_narrow_window_still_capture_the_bar() {
+        for st in [modern(false, 400.0), modern(true, 600.0)] {
+            assert!(st.floating_bar());
+            let (strips, n) = backdrop_strips(&st);
+            assert!(n >= 1, "the floating bar is blurred");
+            assert_eq!(strips[0], st.nav_bar_rect());
+        }
     }
 }
