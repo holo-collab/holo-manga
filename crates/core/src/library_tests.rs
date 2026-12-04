@@ -953,6 +953,19 @@ fn the_page_follows_half_the_finger_and_stops_at_96_dp() {
 }
 
 #[test]
+fn pulling_past_the_cap_and_back_up_moves_the_page_at_once() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    drag(&mut st, &db, x, y0, y0 + 1500.0, 8.0);
+    let cap = 96.0 * st.density;
+    assert_eq!(st.pull_shown(), cap, "held at the cap");
+    // Back up by a little: the page must follow the finger straight away.
+    st.on_touch(1, x, y0 + 1500.0 - 16.0, 9000, &db);
+    assert!(st.pull_shown() < cap, "no dead zone past the cap: {}", st.pull_shown());
+}
+
+#[test]
 fn the_spinner_fills_as_the_pull_nears_the_threshold() {
     let (_db, mut st) = library(Look::Modern, 4);
     let thr = 72.0 * st.density;

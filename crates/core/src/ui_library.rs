@@ -477,7 +477,8 @@ impl AppState {
         if !self.lib_pull_armed || self.touch.start_y < self.library_pull_top() || !(self.lib_pull > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
             return false;
         }
-        self.lib_pull = (self.lib_pull + dy).max(0.0);
+        // The finger's travel is counted only up to the cap, so coming back up moves the page at once.
+        self.lib_pull = (self.lib_pull + dy).clamp(0.0, PULL_CAP_DP * self.density / PULL_RESIST);
         self.lib_spring = None;
         self.scroll_y = -self.pull_offset();
         true
