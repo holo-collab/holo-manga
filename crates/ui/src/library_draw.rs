@@ -83,8 +83,62 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         st.max_scroll = 0.0;
         let (cx, cw, total) = (st.content_left(), st.content_width(), st.library.len());
         draw_filtered_empty_state(gl, r, batch, pal, cx, cw, top, view_h, d, total, "Library");
+    } else if st.library_is_list() {
+        draw_list(gl, r, batch, st, pal, &items, top, view_h);
     } else {
         draw_manga_grid(gl, r, batch, st, &items, top, view_h, false, false);
+    }
+}
+
+/// The List display: one rounded card of rows, each with a small 2:3 cover, the name, one grey
+/// line, the unread badge and (while picking) a tick. Rows come from `library_list_row`.
+fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, items: &[manga_core::model::MangaItem], top: f32, view_h: f32) {
+    let d = st.density;
+    let n = items.len();
+    st.max_scroll = (8.0 * d + n as f32 * manga_core::ui::LIST_ROW_DP * d + 16.0 * d - view_h).max(0.0);
+    let Some(first) = st.library_list_row(0) else { return };
+    let (cull_top, clip_bot) = (0.0, st.content_bottom());
+    batch.rect(Rect::new(first.row.x, first.row.y, first.row.w, n as f32 * first.row.h), Rgba::hex(pal.card), pal.r_card * d);
+    let _ = top;
+    let (nem, sem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+    let picking = st.selecting_titles();
+    for (i, item) in items.iter().enumerate() {
+        let Some(l) = st.library_list_row(i) else { return };
+        if l.row.y + l.row.h < cull_top || l.row.y > clip_bot {
+            continue;
+        }
+        if i > 0 {
+            batch.rect(Rect::new(l.text_x, l.row.y, l.row.w - (l.text_x - l.row.x) - 16.0 * d, d), Rgba::hex(pal.div), 0.0);
+        }
+        batch.rect(l.cover, Rgba::hex(pal.placeholder), 6.0 * d);
+        draw_book_mark(batch, pal, l.cover);
+        let key = item.cover_key();
+        if let Some(uv) = r.icon_uv(&key) {
+            batch.image(l.cover, uv, 6.0 * d, 1.0);
+        } else {
+            st.request_cover_if_needed(item.source_id, &key, &item.thumbnail_url);
+        }
+        let ty = l.row.y + l.row.h * 0.5;
+        r.text(gl, batch, &item.title, l.text_x, ty - 4.0 * d, nem, l.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        st.note_buf.clear();
+        let _ = write!(st.note_buf, "{} · {} ch", st.source_display_name(item.source_id), item.total_chapters);
+        r.text(gl, batch, &st.note_buf, l.text_x, ty + 17.0 * d, sem, l.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        if l.badge.w > 0.0 {
+            let mut buf = [0u8; 4];
+            let text = manga_core::ui::badge_str(item.unread_count, &mut buf);
+            let (em, weight) = (pal.px(Role::Badge, d), pal.weight(Role::Badge));
+            let tw = st.cached_text_w(text, em, || r.measure(text, em, 80.0 * d, weight));
+            batch.rect(l.badge, Rgba::hex(0x0E1116).with_alpha(0.75), l.badge.h * 0.5);
+            r.text(gl, batch, text, l.badge.x + (l.badge.w - tw) * 0.5, label_baseline(l.badge.y, l.badge.h, em), em, l.badge.w, Rgba::hex(0xFFFFFF), weight);
+        }
+        if picking {
+            let (cx, cy) = (l.tick.x + l.tick.w * 0.5, l.tick.y + l.tick.h * 0.5);
+            if st.title_selected(item.id) {
+                glass::draw_tick(batch, pal, d, cx, cy, true);
+            } else {
+                batch.outline(l.tick, Rgba::hex(pal.sub), l.tick.h * 0.5, 1.5 * d);
+            }
+        }
     }
 }
 

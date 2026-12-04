@@ -27,6 +27,10 @@ pub const CONTINUE_THUMB_H_DP: f32 = 66.0;
 pub const NAME_GAP_DP: f32 = 6.0;
 pub const NAME_BOX_DP: f32 = 34.0;
 pub const NAME_LINE_DP: f32 = 17.0;
+/// The List display: one card of rows 72 high; the cover is 36 by 54 (2:3).
+pub const LIST_ROW_DP: f32 = 72.0;
+pub const LIST_COVER_W_DP: f32 = 36.0;
+pub const LIST_COVER_H_DP: f32 = 54.0;
 /// The words of the pill's button.
 pub const LIBRARY_PILL_ACTION: &str = "Stop";
 /// The shrunk tab bar: the current tab's icon and word in a pill 52 high.
@@ -92,6 +96,19 @@ pub struct LibFlow {
     pub notes: [Option<(LibNote, Rect)>; 3],
     pub continue_card: Option<Rect>,
     pub grid_top: f32,
+}
+
+/// The parts of one row of the List display. Every rectangle is where the page is now.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct LibListRow {
+    pub row: Rect,
+    pub cover: Rect,
+    pub text_x: f32,
+    pub text_w: f32,
+    /// The unread badge at the end (empty when there is none).
+    pub badge: Rect,
+    /// The tick at the end while picking.
+    pub tick: Rect,
 }
 
 /// The parts of the empty page.
@@ -311,11 +328,70 @@ impl AppState {
         Some(Rect::new(c.x + c.w - 8.0 * d - s, c.y + (c.h - s) * 0.5, s, s))
     }
 
+    /// True when the phone Library shows its titles as rows.
+    pub fn library_is_list(&self) -> bool {
+        self.library_flow() && self.settings.library_display == LibraryDisplay::List
+    }
+
+    /// Row `i` of the List display: one card (the page margin in from each side) of rows 72
+    /// high, a 2:3 cover first, the words, then the badge and, while picking, the tick.
+    pub fn library_list_row(&self, i: usize) -> Option<LibListRow> {
+        if !self.library_is_list() {
+            return None;
+        }
+        let f = self.library_flow_layout()?;
+        let d = self.density;
+        let m = gp::ROW_PAD_X_DP * d;
+        let top = f.grid_top - self.scroll_y + 8.0 * d + i as f32 * LIST_ROW_DP * d;
+        let row = Rect::new(self.content_left() + m, top, (self.content_width() - 2.0 * m).max(1.0), LIST_ROW_DP * d);
+        let g = gp::row_grid(row, gp::RowLead::None, gp::RowEnd::None, d);
+        let cover = Rect::new(g.text_x, row.y + (row.h - LIST_COVER_H_DP * d) * 0.5, LIST_COVER_W_DP * d, LIST_COVER_H_DP * d);
+        let text_x = cover.x + cover.w + gp::ROW_GAP_DP * d;
+        let mut end = row.x + row.w - m;
+        let mut tick = Rect::default();
+        if self.selecting_titles() {
+            let s = gp::TICK_DP * d;
+            tick = Rect::new(end - s, row.y + (row.h - s) * 0.5, s, s);
+            end -= s + gp::ROW_GAP_DP * d;
+        }
+        let mut badge = Rect::default();
+        if self.settings.show_unread_badges {
+            if let Some(item) = self.visible_library_shared().get(i) {
+                if item.unread_count > 0 {
+                    let chars = if item.unread_count > 99 { 3.0 } else if item.unread_count > 9 { 2.0 } else { 1.0 };
+                    let w = (chars * 8.0 + 12.0_f32).max(22.0) * d;
+                    badge = Rect::new(end - w, row.y + (row.h - 20.0 * d) * 0.5, w, 20.0 * d);
+                    end -= w + gp::ROW_GAP_DP * d;
+                }
+            }
+        }
+        Some(LibListRow { row, cover, text_x, text_w: (end - text_x).max(0.0), badge, tick })
+    }
+
+    /// The rectangle the hold menu lifts: a cover, or in the List its small cover.
+    pub fn library_lift_rect(&self, i: usize) -> Rect {
+        match self.library_list_row(i) {
+            Some(r) => r.cover,
+            None => self.grid_card_rect(i, self.library_grid_top(), false),
+        }
+    }
+
     /// The cover (an index into the visible list) under (x, y) in the flowing Library.
     pub fn library_cover_at(&self, x: f32, y: f32) -> Option<usize> {
         let f = self.library_flow_layout()?;
         if y < self.header_bottom() {
             return None;
+        }
+        if self.library_is_list() {
+            let n = self.visible_library_count();
+            let d = self.density;
+            let rel = y - (f.grid_top - self.scroll_y + 8.0 * d);
+            if rel < 0.0 {
+                return None;
+            }
+            let i = (rel / (LIST_ROW_DP * d)) as usize;
+            let r = self.library_list_row(i)?;
+            return (i < n && r.row.contains(x, y)).then_some(i);
         }
         let g = self.grid_metrics(false);
         let cols = self.grid_cols();
@@ -588,7 +664,7 @@ impl AppState {
 
     pub fn clear_title_selection(&mut self) {
         self.lib_selection = None;
-        self.clear_armed = None;
+        self.forget_remove_question();
     }
 
     fn toggle_title(&mut self, id: i64) {
@@ -599,12 +675,13 @@ impl AppState {
         if sel.is_empty() {
             self.lib_selection = None;
         }
-        self.clear_armed = None;
+        self.forget_remove_question();
     }
 
     pub fn select_all_titles(&mut self) {
         let ids: BTreeSet<i64> = self.visible_library_shared().iter().map(|m| m.id).collect();
         if !ids.is_empty() {
+            self.forget_remove_question();
             self.lib_selection = Some(ids);
         }
     }
@@ -644,6 +721,32 @@ impl AppState {
         false
     }
 
+    /// Closes the hold menu. A Remove that was waiting for its second tap is forgotten with it.
+    pub(crate) fn close_cover_menu(&mut self) {
+        self.cover_menu = None;
+        self.forget_remove_question();
+    }
+
+    fn forget_remove_question(&mut self) {
+        if self.clear_armed == Some(ClearWhat::RemoveTitles) {
+            self.clear_armed = None;
+        }
+        self.remove_armed = None;
+    }
+
+    /// The second tap of a Remove, for exactly the titles the first tap asked about.
+    fn second_remove_tap(&mut self, ids: Vec<i64>, question: String) -> bool {
+        if self.remove_armed.as_ref() != Some(&ids) {
+            self.forget_remove_question();
+        }
+        if self.second_click(ClearWhat::RemoveTitles, question) {
+            self.remove_armed = None;
+            return true;
+        }
+        self.remove_armed = Some(ids);
+        false
+    }
+
     fn picked_titles(&self) -> Vec<MangaItem> {
         self.library.iter().filter(|m| self.title_selected(m.id)).cloned().collect()
     }
@@ -663,7 +766,7 @@ impl AppState {
             }
             TrayAct::Remove => {
                 let q = format!("{} Remove again to take {} out of your library", self.click_word(), titles_label(picked.len()));
-                if self.second_click(ClearWhat::RemoveTitles, q) {
+                if self.second_remove_tap(picked.iter().map(|m| m.id).collect(), q) {
                     self.remove_titles(&picked, db);
                     self.clear_title_selection();
                 }
@@ -757,7 +860,7 @@ impl AppState {
             self.toggle_title(m.id);
             return;
         }
-        let from = self.grid_card_rect(i, self.library_grid_top(), false);
+        let from = self.library_lift_rect(i);
         self.open_cover_menu(m, from);
     }
 
@@ -847,7 +950,7 @@ impl AppState {
         let Some(menu) = self.cover_menu.clone() else { return };
         let hit = menu.layout.items.iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a);
         let Some(act) = hit else {
-            self.cover_menu = None;
+            self.close_cover_menu();
             return;
         };
         let titles = match &menu.target {
@@ -856,23 +959,23 @@ impl AppState {
         };
         match act {
             CoverAct::Open => {
-                self.cover_menu = None;
+                self.close_cover_menu();
                 if let Some(m) = titles.into_iter().next() {
                     self.open_manga_detail(m, db);
                 }
             }
             CoverAct::Select => {
-                self.cover_menu = None;
+                self.close_cover_menu();
                 if let Some(m) = titles.first() {
                     self.lib_selection = Some(BTreeSet::from([m.id]));
                 }
             }
             CoverAct::MarkRead => {
-                self.cover_menu = None;
+                self.close_cover_menu();
                 self.mark_titles_read(&titles, db);
             }
             CoverAct::DownloadUnread => {
-                self.cover_menu = None;
+                self.close_cover_menu();
                 self.download_titles_unread(&titles, db);
             }
             CoverAct::MoveToCategory => {
@@ -881,13 +984,13 @@ impl AppState {
                 self.cover_menu = Some(next);
             }
             CoverAct::Category(id) => {
-                self.cover_menu = None;
+                self.close_cover_menu();
                 self.move_titles_to(&titles, id, db);
             }
             CoverAct::Remove => {
                 let q = format!("{} Remove from library again to take {} out", self.click_word(), titles.first().map_or("it".to_string(), |m| format!("\"{}\"", m.title)));
-                if self.second_click(ClearWhat::RemoveTitles, q) {
-                    self.cover_menu = None;
+                if self.second_remove_tap(titles.iter().map(|m| m.id).collect(), q) {
+                    self.close_cover_menu();
                     self.remove_titles(&titles, db);
                 }
             }

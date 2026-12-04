@@ -763,3 +763,161 @@ fn download_in_the_tray_asks_for_the_unread_chapters_of_every_picked_title() {
     let n = st.cmds.iter().filter(|c| matches!(c, AppCmd::DownloadChapter { .. })).count();
     assert_eq!(n, 6, "three unread chapters of each of the two titles");
 }
+
+// ---- Remove asks about the exact title ----
+
+#[test]
+fn a_remove_question_for_one_title_never_lets_another_title_go() {
+    let (db, mut st) = library(Look::Modern, 12);
+    st.scroll_y = 0.0;
+    let n = st.library.len();
+    let (a, b) = (st.visible_library()[2].clone(), st.visible_library()[3].clone());
+    // Hold A, tap Remove (the question), close the menu by tapping away.
+    let r = cover(&st, 2);
+    hold(&mut st, &db, r);
+    let rect = menu_item(&st, CoverAct::Remove);
+    tap_rect(&mut st, &db, rect);
+    assert!(st.cover_menu.is_some());
+    let mid = st.height * 0.5;
+    tap(&mut st, &db, 5.0, mid);
+    assert!(st.cover_menu.is_none());
+    // Hold B within the message's time, tap Remove: it only asks.
+    let r = cover(&st, 3);
+    hold(&mut st, &db, r);
+    let rect = menu_item(&st, CoverAct::Remove);
+    tap_rect(&mut st, &db, rect);
+    assert!(st.cover_menu.is_some(), "B was only asked about");
+    assert_eq!(st.library.len(), n);
+    assert!(db.get_manga_by_id(b.id).unwrap().unwrap().in_library);
+    assert!(db.get_manga_by_id(a.id).unwrap().unwrap().in_library);
+    // Its own second tap does remove B.
+    let rect = menu_item(&st, CoverAct::Remove);
+    tap_rect(&mut st, &db, rect);
+    assert!(!db.get_manga_by_id(b.id).unwrap().unwrap().in_library);
+    assert!(db.get_manga_by_id(a.id).unwrap().unwrap().in_library);
+}
+
+#[test]
+fn closing_the_menu_forgets_a_waiting_remove() {
+    let (db, mut st) = library(Look::Modern, 12);
+    st.scroll_y = 0.0;
+    let r = cover(&st, 1);
+    hold(&mut st, &db, r);
+    let rect = menu_item(&st, CoverAct::Remove);
+    tap_rect(&mut st, &db, rect);
+    assert!(st.clear_armed.is_some() && st.remove_armed.is_some());
+    st.handle_back(&db);
+    assert!(st.cover_menu.is_none());
+    assert!(st.clear_armed.is_none() && st.remove_armed.is_none());
+}
+
+#[test]
+fn a_tray_remove_is_forgotten_when_the_picked_titles_change() {
+    let (db, mut st) = library(Look::Modern, 12);
+    start_selecting(&mut st, &db, 0);
+    let r1 = cover(&st, 1);
+    tap_rect(&mut st, &db, r1);
+    let rects = st.tray_item_rects();
+    let n = st.library.len();
+    tap_rect(&mut st, &db, rects[3]);
+    assert_eq!(st.library.len(), n, "asked first");
+    // Pick one more title: the question was about two, so the next Remove asks again.
+    let r2 = cover(&st, 2);
+    tap_rect(&mut st, &db, r2);
+    tap_rect(&mut st, &db, rects[3]);
+    assert_eq!(st.library.len(), n, "asked again about three");
+    tap_rect(&mut st, &db, rects[3]);
+    assert_eq!(st.library.len(), n - 3);
+}
+
+// ---- the List display ----
+
+fn list_library(n: usize) -> (MangaDb, AppState) {
+    let (db, mut st) = library(Look::Modern, n);
+    st.settings.library_display = LibraryDisplay::List;
+    st.scroll_y = 0.0;
+    (db, st)
+}
+
+#[test]
+fn list_rows_stand_in_one_card_with_a_two_to_three_cover_and_words_before_the_badge() {
+    let (_db, st) = list_library(8);
+    let d = st.density;
+    assert!(st.library_is_list());
+    let (r0, r1) = (st.library_list_row(0).unwrap(), st.library_list_row(1).unwrap());
+    assert_eq!(r0.row.h, LIST_ROW_DP * d);
+    assert_eq!(r1.row.y - r0.row.y, LIST_ROW_DP * d, "rows follow each other");
+    assert_eq!(r0.row.x, st.content_left() + 16.0 * d, "the page margin in from the edge");
+    assert!((r0.cover.h / r0.cover.w - 1.5).abs() < 0.01, "a 2:3 cover");
+    assert!(r0.cover.y > r0.row.y && r0.cover.y + r0.cover.h < r0.row.y + r0.row.h);
+    assert!(r0.text_x >= r0.cover.x + r0.cover.w);
+    assert!(r0.badge.w > 0.0 && r0.badge.x >= r0.text_x + r0.text_w, "the words stop before the badge");
+    assert_eq!(r0.tick, Rect::default(), "no tick unless picking");
+    // The first row is under the Continue card and the chips, not at the header.
+    assert_eq!(r0.row.y, st.library_flow_layout().unwrap().grid_top + 8.0 * d);
+    // Classic never gets this.
+    let (_db2, mut classic) = library(Look::Classic, 8);
+    classic.settings.library_display = LibraryDisplay::List;
+    assert!(!classic.library_is_list());
+    assert!(classic.library_list_row(0).is_none());
+}
+
+#[test]
+fn a_tap_on_a_list_row_opens_that_title_and_between_rows_nothing_else_moves() {
+    let (db, mut st) = list_library(8);
+    let want = st.visible_library()[3].clone();
+    let r = st.library_list_row(3).unwrap().row;
+    assert_eq!(st.library_cover_at(r.x + 10.0, r.y + 5.0), Some(3));
+    assert_eq!(st.library_cover_at(r.x + 10.0, r.y + r.h + 5.0), Some(4));
+    assert_eq!(st.library_cover_at(r.x - 4.0, r.y + 5.0), None, "left of the card");
+    tap_rect(&mut st, &db, r);
+    assert_eq!(st.screen, Screen::MangaDetail);
+    assert_eq!(st.detail_manga.as_ref().map(|m| m.id), Some(want.id));
+}
+
+#[test]
+fn list_rows_move_with_the_scroll_and_taps_follow_them() {
+    let (db, mut st) = list_library(30);
+    let d = st.density;
+    st.max_scroll = 5000.0;
+    st.scroll_y = 3.0 * LIST_ROW_DP * d;
+    let r = st.library_list_row(6).unwrap().row;
+    assert_eq!(r.y, st.library_flow_layout().unwrap().grid_top + 8.0 * d + 3.0 * LIST_ROW_DP * d, "row 6 sits where row 3 sat");
+    let want = st.visible_library()[6].clone();
+    tap_rect(&mut st, &db, r);
+    assert_eq!(st.detail_manga.as_ref().map(|m| m.id), Some(want.id));
+}
+
+#[test]
+fn holding_a_list_row_opens_the_menu_and_picking_puts_a_tick_at_the_end() {
+    let (db, mut st) = list_library(10);
+    let d = st.density;
+    let r = st.library_list_row(2).unwrap();
+    hold(&mut st, &db, r.row);
+    assert!(st.cover_menu.is_some());
+    let m = st.cover_menu.as_ref().unwrap();
+    assert_eq!(m.from, r.cover, "the menu lifts the small cover");
+    let rect = menu_item(&st, CoverAct::Select);
+    tap_rect(&mut st, &db, rect);
+    assert!(st.selecting_titles() && st.title_selected(st.visible_library()[2].id));
+    let r = st.library_list_row(2).unwrap();
+    assert!(r.tick.w == gp::TICK_DP * d && r.tick.x + r.tick.w <= r.row.x + r.row.w);
+    assert!(r.badge.x + r.badge.w <= r.tick.x, "the badge makes room for the tick");
+    // Tapping another row picks it.
+    let r4 = st.library_list_row(4).unwrap().row;
+    tap_rect(&mut st, &db, r4);
+    assert_eq!(st.selected_title_ids().len(), 2);
+}
+
+#[test]
+fn the_continue_card_notes_and_pull_still_work_in_the_list() {
+    let (db, mut st) = list_library(10);
+    let f = st.library_flow_layout().unwrap();
+    assert!(f.notes.iter().flatten().count() <= 3);
+    // A pull from the top starts one check.
+    let (x, y0) = (W * 0.5, st.header_bottom() + 40.0);
+    drag(&mut st, &db, x, y0, y0 + 600.0, 40.0);
+    release(&mut st, &db, x, y0 + 600.0);
+    assert!(st.library_pill_active(), "one check running");
+    assert_eq!(st.scroll_y, 0.0, "the page did not move");
+}

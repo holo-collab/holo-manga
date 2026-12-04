@@ -24,6 +24,10 @@ impl AppState {
                 row_of(self.history_layout().into_iter().map(|(ry, h, r)| (ry, h, matches!(r, HistoryRow::Item(_)))).collect())
             }
             Screen::Downloads => row_of(self.downloads_layout().into_iter().map(|(ry, h, r)| (ry, h, matches!(r, DlRow::Job(_)))).collect()),
+            Screen::Main(MainTab::Library) if self.library_is_list() => {
+                let i = self.library_cover_at(x, y).filter(|_| self.cover_menu.is_none())?;
+                self.library_list_row(i).map(|r| r.row)
+            }
             Screen::Main(MainTab::Library) if self.settings.library_display != LibraryDisplay::List => {
                 let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
                 let top = self.library_grid_top();

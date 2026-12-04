@@ -994,6 +994,8 @@ pub struct AppState {
     pub lib_selection: Option<BTreeSet<i64>>,
     /// The hold menu (or the category list), while open.
     pub cover_menu: Option<ui_library::CoverMenu>,
+    /// The titles a Remove question was asked about.
+    pub remove_armed: Option<Vec<i64>>,
     /// The widest the pill's words and its button's word are, with the key they were measured for.
     pub pill_text: std::cell::Cell<(u64, f32, f32)>,
     /// The shrunk bar's word, measured, with its key.
@@ -1316,6 +1318,7 @@ impl AppState {
             bar_scroll: 0.0,
             lib_selection: None,
             cover_menu: None,
+            remove_armed: None,
             pill_text: Default::default(),
             mini_text: Default::default(),
             name_lines: HashMap::new(),
@@ -3263,7 +3266,7 @@ impl AppState {
         self.back_stack.clear();
         self.screen = Screen::Main(tab);
         self.bar_mini = false;
-        self.cover_menu = None;
+        self.close_cover_menu();
         self.lib_selection = None;
         let key = self.tab_scroll_key(tab);
         let saved = if same_tab { 0.0 } else { self.tab_scroll.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, y)| *y) };
@@ -4820,7 +4823,11 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
-        if self.title_menu.take().is_some() || self.choice_menu.take().is_some() || self.cover_menu.take().is_some() {
+        if self.title_menu.take().is_some() || self.choice_menu.take().is_some() {
+            return;
+        }
+        if self.cover_menu.is_some() {
+            self.close_cover_menu();
             return;
         }
         if self.lib_selection.is_some() {
@@ -7457,7 +7464,7 @@ pub use ui_continue::ContinueItem;
 #[path = "ui_library.rs"]
 mod ui_library;
 pub use ui_library::{
-    badge_str, badge_text, CoverAct, CoverMenu, CoverMenuItem, CoverMenuLayout, EmptyLayout, LibFlow, LibNote, MenuFor, NameLines, TrayAct, CONTINUE_THUMB_H_DP, CONTINUE_THUMB_W_DP, EMPTY_TEXT, EMPTY_TITLE,
+    badge_str, badge_text, LibListRow, LIST_COVER_H_DP, LIST_COVER_W_DP, LIST_ROW_DP, CoverAct, CoverMenu, CoverMenuItem, CoverMenuLayout, EmptyLayout, LibFlow, LibNote, MenuFor, NameLines, TrayAct, CONTINUE_THUMB_H_DP, CONTINUE_THUMB_W_DP, EMPTY_TEXT, EMPTY_TITLE,
     LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
 };
 #[cfg(test)]
