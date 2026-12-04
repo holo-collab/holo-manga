@@ -14,6 +14,7 @@ use manga_platform::render::{Renderer, RendererConfig};
 use crate::draw_ui::draw_app;
 use crate::library_screen_tests::{paint_covers, reload, state};
 use crate::media_screen_tests::reader_state;
+use crate::pages_screen_tests as pg;
 use crate::setup_screen_tests::guide;
 use manga_core::ui::SetupPage;
 use crate::settings_screen_tests::base;
@@ -138,5 +139,27 @@ fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
         // Below the header the rows are really there.
         let rows: Vec<[u8; 3]> = (hb + 10..hb + 200).step_by(5).map(|y| at(x0 + 300, y)).collect();
         assert!(rows.iter().any(|p| *p != page), "the chapter card is drawn under the header");
+    }
+}
+
+/// The tab and list pages in a computer's window: the phone's glass layouts in the 720 column
+/// beside the side panel. `DESK_SHOTS=/path/prefix` saves each as `prefix-page-<name>.rgba`.
+#[test]
+fn the_list_pages_in_a_computers_window() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+        for dark in [true, false] {
+            if wname == "1920" && !dark {
+                continue;
+            }
+            let sfx = format!("{wname}-{}", if dark { "dark" } else { "light" });
+            let (_db, mut st) = pg::updates_state(dark, Look::Modern);
+            pg::paint(&gl, &mut r, &st);
+            desk(&mut st, w, h);
+            save(&format!("page-updates-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+        }
     }
 }

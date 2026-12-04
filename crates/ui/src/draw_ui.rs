@@ -1046,6 +1046,11 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             draw_search_icon(batch, x, y, d, ink(!st.updates_query.is_empty()));
             let (x, y) = mid(h.boxes[1]);
             glass::draw_line_icon(batch, LineIcon::Select, x, y, 20.0 * d, ink(false));
+            if h.n_boxes > 2 {
+                // A computer cannot pull the page down: refresh is the third button.
+                let (x, y) = mid(h.boxes[2]);
+                draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+            }
         }
         MainTab::Updates => {
             // A phone has no refresh button (pulling the page down checks); a computer has.

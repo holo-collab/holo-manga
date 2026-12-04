@@ -3296,7 +3296,20 @@ impl AppState {
     /// rest of this group are laid out as the boards' rows and cards. A computer and a wide
     /// tablet keep the older layout of these pages, and so does Classic.
     pub fn glass_page(&self) -> bool {
-        self.modern() && !self.desktop && !self.use_nav_rail()
+        if !self.modern() {
+            return false;
+        }
+        if self.desktop {
+            return self.desk_glass_screen();
+        }
+        !self.use_nav_rail()
+    }
+
+    /// The pages that, on a Modern computer beside the side panel, use the glass page layouts
+    /// of the phone, in the 720 dp column. The one layout per page is the phone's: the column's
+    /// rectangle (`content_left`, `content_width`, `top_ins`) is what differs.
+    pub fn desk_glass_screen(&self) -> bool {
+        self.side_frame() > 0.0 && matches!(self.screen, Screen::Main(MainTab::Updates))
     }
 
     /// The desktop sidebar's panel: Modern sets it 12 dp in from the window's edges with
@@ -5839,7 +5852,12 @@ impl AppState {
                     }
                 }
                 Screen::Main(MainTab::Updates) if self.glass_page() => {
-                    if self.header_box_hit(1, x, y, false) {
+                    if self.desktop && self.header_box_hit(2, x, y, false) {
+                        // A computer has no pulling: refresh is the capsule's third button.
+                        let n = self.queue_library_sync();
+                        let msg = self.library_sync_message(n);
+                        self.toast(msg);
+                    } else if self.header_box_hit(1, x, y, false) {
                         self.mark_updates_read(db);
                     } else if self.header_box_hit(0, x, y, false) {
                         let cur = self.updates_query.clone();
@@ -8075,6 +8093,9 @@ mod look_tests;
 #[cfg(test)]
 #[path = "desktop_glass_tests.rs"]
 mod desktop_glass_tests;
+#[cfg(test)]
+#[path = "desktop_pages_tests.rs"]
+mod desktop_pages_tests;
 
 #[cfg(test)]
 #[path = "setup_tests.rs"]

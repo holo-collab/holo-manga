@@ -44,7 +44,7 @@ fn cover_pixels(i: usize) -> Vec<u8> {
 }
 
 /// A tile like the boards' source tiles: the first letter on the band colour.
-fn browse_state(dark: bool, look: Look, ext: bool) -> (MangaDb, AppState) {
+pub(crate) fn browse_state(dark: bool, look: Look, ext: bool) -> (MangaDb, AppState) {
     let (db, mut st) = base(dark, look);
     let src = |id: i64, n: &str, lang: &str, host: &str| SourceInfo { id, name: n.into(), lang: lang.into(), base_url: format!("https://{host}"), ..Default::default() };
     st.sources = vec![src(1, "MangaDex", "en", "mangadex.org"), src(2, "Weeb Central", "en", "weebcentral.com"), src(3, "Asura Scans", "en", "asuracomic.net"), src(4, "Comick", "all", "comick.io"), src(5, "Bato.to", "all", "bato.to"), src(6, "MangaPark", "en", "mangapark.net")];
@@ -78,7 +78,7 @@ fn tile_pixels(i: usize, letter: char) -> Vec<u8> {
     px
 }
 
-fn base(dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn base(dark: bool, look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(D);
     st.width = W as f32;
@@ -115,7 +115,7 @@ fn save(name: &str, px: &[u8]) {
     }
 }
 
-fn paint(gl: &Gl, r: &mut Renderer, st: &AppState) {
+pub(crate) fn paint(gl: &Gl, r: &mut Renderer, st: &AppState) {
     for u in &st.updates {
         let i = NAMES.iter().position(|n| *n == u.manga_title).unwrap_or(0);
         r.icon(gl, &format!("cov:{}:{}", u.source_id, u.manga_url), &cover_pixels(i), 256, 256);
@@ -126,7 +126,7 @@ fn paint(gl: &Gl, r: &mut Renderer, st: &AppState) {
     }
 }
 
-fn updates_state(dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn updates_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     let (db, mut st) = base(dark, look);
     let row = |name: &str, ch: &str, ago_h: i64, read: bool, downloaded: bool| UpdateEntry {
         manga_id: NAMES.iter().position(|n| *n == name).unwrap() as i64 + 1,
@@ -154,7 +154,7 @@ fn updates_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     (db, st)
 }
 
-fn history_state(dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn history_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     let (db, mut st) = base(dark, look);
     let day0 = (NOW / DAY) * DAY;
     let e = |name: &str, ch: &str, page: i32, days_ago: i64, h: i64, m: i64| HistoryEntry {

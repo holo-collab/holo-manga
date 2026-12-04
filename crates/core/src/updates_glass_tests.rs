@@ -184,13 +184,13 @@ fn the_phone_updates_header_has_search_and_mark_all_read_but_no_refresh_button()
     let h = st.header_rects();
     assert_eq!(h.n_boxes, 2, "search, then mark all read: pulling the page down is the refresh");
     assert!(h.trailing.is_some());
-    // A computer keeps its refresh button until its own task.
+    // A computer cannot pull the page down: its capsule has refresh as a third button.
     let (_db2, mut desk) = phone(Look::Modern);
     desk.desktop = true;
     desk.density = 1.0;
     desk.width = 1280.0;
     desk.window_width = 1280.0;
-    assert_eq!(desk.header_rects().n_boxes, 1);
+    assert_eq!(desk.header_rects().n_boxes, 3, "search, mark all read, refresh");
 }
 
 #[test]

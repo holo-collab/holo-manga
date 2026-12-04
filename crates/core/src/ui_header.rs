@@ -23,7 +23,7 @@ impl AppState {
             Screen::Main(MainTab::Library) => (HeaderKind::Tab, Trailing::Icons(3)),
             // A phone has no refresh button: pulling the page down checks. A computer keeps it.
             // The glass phone: search and mark all read, in one capsule.
-            Screen::Main(MainTab::Updates) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(2)),
+            Screen::Main(MainTab::Updates) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(if self.desktop { 3 } else { 2 })),
             Screen::Main(MainTab::Updates) if !self.desktop => (HeaderKind::Tab, Trailing::None),
             Screen::Main(MainTab::Updates) => (HeaderKind::Tab, Trailing::Icons(1)),
             // The glass page has search and a trash button (it asks before it clears), in one capsule.
