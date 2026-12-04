@@ -265,3 +265,24 @@ fn the_repositories_page_in_modern() {
         }
     }
 }
+
+#[test]
+fn a_title_with_no_name_does_not_ask_for_another_frame() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for title in ["", "   "] {
+        let (_db, mut st) = title_state(true, Look::Modern);
+        st.detail_manga.as_mut().unwrap().title = title.into();
+        desk(&mut st, 1280.0, 800.0);
+        assert!(st.desk_title(), "the computer's title page");
+        let mut batch = Batch::new();
+        // Settle: the first frames may measure the name and ask for one more.
+        for _ in 0..5 {
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+        }
+        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+        assert!(!st.spinner_drawn, "a nameless title ({title:?}) keeps redrawing with nothing changing");
+    }
+}

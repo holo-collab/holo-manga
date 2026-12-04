@@ -107,9 +107,11 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             st.wrap_put(key, lines)
         }
     };
-    if st.desk_title() && st.title_name_lines() != lines.len() {
+    // A name with nothing in it still takes one line (that is what the layout counts).
+    let name_lines = lines.len().max(1);
+    if st.desk_title() && st.title_name_lines() != name_lines {
         // The buttons sit under the name: now it is measured, draw once more.
-        st.set_name_lines_measured(lines.len());
+        st.set_name_lines_measured(name_lines);
         st.spinner_drawn = true;
     }
     for (i, line) in lines.iter().enumerate() {
