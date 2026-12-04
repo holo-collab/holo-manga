@@ -109,7 +109,7 @@ fn downloads_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     let rows: [(&str, i32, DlState); 6] = [
         ("Frieren: Beyond Journey's End", 106, DlState::Running),
         ("Dandadan", 171, DlState::Running),
-        ("Frieren: Beyond Journey's End", 104, DlState::Failed("The site didn't answer. Tap to try again".into())),
+        ("Frieren: Beyond Journey's End", 104, DlState::Failed("The site didn't answer after three tries".into())),
         ("Sakamoto Days", 201, DlState::Failed("Out of space".into())),
         ("Dandadan", 172, DlState::Running),
         ("Chainsaw Man", 191, DlState::Running),
@@ -159,4 +159,26 @@ fn the_settings_pages_in_each_of_the_boards_states() {
     let (_db, mut dl) = downloads_state(true, Look::Classic);
     paint_jobs(&gl, &mut r, &dl);
     save("downloads-classic", &shot(&gl, &mut r, &mut pages, &mut dl));
+}
+
+#[test]
+fn a_reason_that_did_not_fit_one_line_is_set_on_two_and_measured_once() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let (_db, st) = downloads_state(true, Look::Modern);
+    let i = st.download_jobs.iter().position(|j| matches!(j.state, DlState::Failed(_))).unwrap();
+    let (mut text, parts) = (String::new(), st.download_job_parts(i).unwrap());
+    st.download_job_desc_into(i, &mut text);
+    assert!(text.starts_with("Chapter 104 · The site didn't answer"), "{text}");
+    assert!(!text.contains("Tap to try again"), "the hint is not repeated in the reason");
+    let pal = crate::palette::palette(&st);
+    crate::parts::measure_desc(&mut r, &st, pal, &text, parts.text_w);
+    let (lines, split) = st.desc_measured(&text, parts.text_w).unwrap();
+    assert_eq!(lines, 2, "{text}");
+    assert!(split > 0 && split < text.len());
+    // A second pass reads the answer: no new measurement.
+    let before = st.measure_gen.get();
+    crate::parts::measure_desc(&mut r, &st, pal, &text, parts.text_w);
+    assert_eq!(st.measure_gen.get(), before);
 }

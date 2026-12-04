@@ -4,6 +4,55 @@
 use super::*;
 use super::glass_parts;
 
+/// The rows of Settings > Data and storage, in the order they are drawn. Drawing and taps both
+/// go through this list, so a row added here moves every row after it in both at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataRow {
+    CreateBackup,
+    PrivateBackup,
+    RestoreBackup,
+    AutoBackup,
+    BackupFolder,
+    BackupKeep,
+    LocalFolder,
+    MoveLibrary,
+    ClearCovers,
+    ClearHistory,
+    ClearDownloads,
+    ClearPrivate,
+}
+
+impl DataRow {
+    pub const ALL: [DataRow; 12] = [
+        DataRow::CreateBackup,
+        DataRow::PrivateBackup,
+        DataRow::RestoreBackup,
+        DataRow::AutoBackup,
+        DataRow::BackupFolder,
+        DataRow::BackupKeep,
+        DataRow::LocalFolder,
+        DataRow::MoveLibrary,
+        DataRow::ClearCovers,
+        DataRow::ClearHistory,
+        DataRow::ClearDownloads,
+        DataRow::ClearPrivate,
+    ];
+
+    /// Where the row is on the page.
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|r| *r == self).unwrap_or(0)
+    }
+
+    pub fn from_index(i: usize) -> Option<DataRow> {
+        Self::ALL.get(i).copied()
+    }
+
+    /// Rows that delete something.
+    pub fn is_destructive(self) -> bool {
+        matches!(self, DataRow::ClearCovers | DataRow::ClearHistory | DataRow::ClearDownloads | DataRow::ClearPrivate)
+    }
+}
+
 /// A settings row that opens a list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
@@ -391,7 +440,7 @@ impl AppState {
 
     /// The row in Data and storage that opens the sources to move titles between.
     pub fn data_move_row(&self) -> usize {
-        7
+        DataRow::MoveLibrary.index()
     }
 
     /// The name and grey line of Data and storage's row `idx` where it is not built from

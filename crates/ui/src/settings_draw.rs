@@ -163,7 +163,9 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let d = st.density;
     let hb = st.header_bottom();
     let (left, cw) = (st.content_left(), st.content_width());
-    if st.downloads_empty() {
+    // The page's lines, held for the whole frame: one lookup, no rebuild unless the queue changed.
+    let view = st.downloads_view();
+    if view.counts == (0, 0, 0) {
         st.max_scroll = 0.0;
         let (msg, sub) = st.downloads_empty_words();
         let view_h = (st.page_bottom() - hb).max(1.0);
@@ -173,8 +175,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         r.text(gl, batch, sub, left + (cw - sw.min(cw - 64.0 * d)) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), cw - 64.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         return;
     }
-    st.max_scroll = st.downloads_max_scroll();
-    let view = st.downloads_view();
+    st.max_scroll = st.downloads_max_scroll_of(&view);
     let top = hb - st.scroll_y;
     let (card_x, card_w) = (left + gp::SIDE_DP * d, (cw - 2.0 * gp::SIDE_DP * d).max(1.0));
     // The cards behind each run of rows.
@@ -224,33 +225,43 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
             }
             DlRow::Job(i) => {
                 let i = *i;
-                let Some(p) = st.download_job_parts(i) else { continue };
+                let Some(p) = st.download_job_parts_at(at) else { continue };
                 if after_job {
                     rule(batch, pal, d, p.row, p.row.y);
                 }
-                let (thumb_key, sid, url) = {
-                    let j = &st.download_jobs[i];
-                    (j.manga.cover_key(), j.manga.source_id, j.manga.thumbnail_url.clone())
-                };
                 let rad = 8.0 * d;
                 batch.rect(p.thumb, Rgba::hex(pal.placeholder), rad);
-                if let Some(uv) = r.icon_uv(&thumb_key) {
+                let thumb_key = view.cover_keys.get(&i).map_or("", String::as_str);
+                if let Some(uv) = r.icon_uv(thumb_key) {
                     batch.image(p.thumb, uv, rad, 1.0);
                 } else {
                     crate::parts::draw_book_mark(batch, pal, p.thumb);
-                    st.request_cover_if_needed(sid, &thumb_key, &url);
+                    // Only a cover not shown yet reads the job's address (the host call clones it).
+                    let (sid, url) = (st.download_jobs[i].manga.source_id, st.download_jobs[i].manga.thumbnail_url.clone());
+                    st.request_cover_if_needed(sid, thumb_key, &url);
                 }
                 let two = st.download_job_two_line(i);
                 let progress = st.download_job_progress(i);
                 st.download_job_desc_into(i, &mut desc);
+                // A row that did not finish sets "Chapter N · reason" on up to two lines: measured
+                // once for its room (kept in the state), then only read.
+                let (lines, split) = if two {
+                    crate::parts::measure_desc(r, st, pal, &desc, p.text_w);
+                    st.desc_measured(&desc, p.text_w).unwrap_or((1, 0))
+                } else {
+                    (1, 0)
+                };
                 let j = &st.download_jobs[i];
-                let (lines, bar_shift) = (if two { 2 } else { 1 }, if progress.is_some() { 5.0 } else { 0.0 });
+                let bar_shift = if progress.is_some() { 5.0 } else { 0.0 };
                 let (tb, db) = gp::row_baselines_dp(p.row.h / d, lines);
                 let (te, de) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
                 r.text(gl, batch, &j.manga.title, p.text_x, p.row.y + (tb - bar_shift) * d, te, p.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &desc, p.text_x, p.row.y + (db - bar_shift) * d, de, p.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-                if two {
-                    r.text(gl, batch, "Tap to try again", p.text_x, p.row.y + (db + gp::ROW_DESC_LINE_DP) * d, de, p.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                let col = Rgba::hex(pal.sub);
+                if lines >= 2 && split > 0 && split < desc.len() {
+                    r.text(gl, batch, desc[..split].trim_end(), p.text_x, p.row.y + db * d, de, p.text_w, col, pal.weight(Role::RowDesc));
+                    r.text(gl, batch, &desc[split..], p.text_x, p.row.y + (db + gp::ROW_DESC_LINE_DP) * d, de, p.text_w, col, pal.weight(Role::RowDesc));
+                } else {
+                    r.text(gl, batch, &desc, p.text_x, p.row.y + (db - bar_shift) * d, de, p.text_w, col, pal.weight(Role::RowDesc));
                 }
                 if let Some(share) = progress {
                     // The bar sits 6 under the grey line: 4 high.

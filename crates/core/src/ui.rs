@@ -1204,6 +1204,8 @@ pub struct AppState {
     pub row_cache: std::cell::RefCell<ui_more::RowCache>,
     /// The Downloads page's lines, kept until the downloads or the window change.
     pub dl_cache: std::cell::RefCell<Option<std::rc::Rc<ui_downloads::DlView>>>,
+    /// How many times the Downloads page's lines were worked out (tests count it).
+    pub dl_builds: std::cell::Cell<u32>,
     /// More's app row line, made again only when the counts change.
     pub more_summary: std::cell::RefCell<Option<(usize, usize, i32, std::rc::Rc<str>)>>,
     /// How wide the Downloads heading's two actions are (pixels), as the drawing side measured them.
@@ -1487,6 +1489,7 @@ impl AppState {
             measure_gen: Default::default(),
             row_cache: Default::default(),
             dl_cache: Default::default(),
+            dl_builds: Default::default(),
             more_summary: Default::default(),
             dl_action_w: Default::default(),
             last_secure_screen: false,
@@ -6331,24 +6334,24 @@ impl AppState {
                     },
                     SettingsSection::Translation => self.on_translation_row(idx, db),
                     SettingsSection::AiService => self.on_ai_service_row(idx, db),
-                    SettingsSection::DataStorage => match idx {
-                        0 => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
-                        1 => self.ask_to_create_private_backup(db),
-                        2 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false }),
-                        3 => self.cycle_auto_backup(db),
-                        4 => self.cmds.push(AppCmd::PickAutoBackupFolder),
-                        5 => self.cycle_auto_backup_keep(db),
-                        6 => self.cmds.push(AppCmd::PickLocalFolder),
+                    SettingsSection::DataStorage => match DataRow::from_index(idx) {
+                        Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
+                        Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
+                        Some(DataRow::RestoreBackup) => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false }),
+                        Some(DataRow::AutoBackup) => self.cycle_auto_backup(db),
+                        Some(DataRow::BackupFolder) => self.cmds.push(AppCmd::PickAutoBackupFolder),
+                        Some(DataRow::BackupKeep) => self.cycle_auto_backup_keep(db),
+                        Some(DataRow::LocalFolder) => self.cmds.push(AppCmd::PickLocalFolder),
                         // The sources your library uses, to move titles to another source.
-                        7 => self.open_migrate_list(),
-                        8 => {
+                        Some(DataRow::MoveLibrary) => self.open_migrate_list(),
+                        Some(DataRow::ClearCovers) => {
                             self.requested_covers.clear();
                             self.cmds.push(AppCmd::ClearCoverCache);
                             self.toast("Cover cache cleared");
                         }
-                        9 => self.clear_history_asked(db, true),
-                        10 => self.clear_downloads_asked(db),
-                        11 => {
+                        Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
+                        Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
+                        Some(DataRow::ClearPrivate) => {
                             if self.private_count == 0 {
                                 self.clear_private_armed = false;
                                 self.toast("Private Library is already empty");
@@ -7808,7 +7811,7 @@ mod ui_downloads;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
-pub use ui_choices::Choice;
+pub use ui_choices::{Choice, DataRow};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
 pub use ui_site_error::ErrButton;

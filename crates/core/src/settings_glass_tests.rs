@@ -575,3 +575,103 @@ fn the_selection_header_has_the_same_top_as_every_other_opened_page() {
     // The same 5 dp under the status bar as the Back button of every other opened page.
     assert_eq!(all.y - st.top_ins, opened_top - st.top_ins);
 }
+
+// ---- Fix round 1: the per-frame Downloads path, and the Data and storage rows ----
+
+fn big_queue(st: &mut AppState, n: i64) {
+    for k in 0..n {
+        let m = MangaItem { id: 1 + k % 7, source_id: 3, url: format!("/m{}", k % 7), title: format!("Title {}", k % 7), thumbnail_url: format!("https://x/{}.jpg", k % 7), ..Default::default() };
+        let ch = ChapterItem { id: 1000 + k, name: format!("Chapter {k}"), url: format!("/c{k}"), ..Default::default() };
+        let state = if k % 5 == 0 { DlState::Failed("The site didn't answer".into()) } else { DlState::Running };
+        st.download_jobs.push(DownloadJob { manga: m, chapter: ch, state });
+        if k % 3 == 0 {
+            st.downloading_chapters.insert(1000 + k, (1, 20));
+        }
+    }
+}
+
+#[test]
+fn the_downloads_frame_path_builds_the_view_once_and_holds_the_cover_keys() {
+    let (_db, mut st) = phone(Look::Modern);
+    st.height = 3600.0;
+    st.screen = Screen::Downloads;
+    big_queue(&mut st, 300);
+    let first = st.downloads_view();
+    let builds = st.dl_builds.get();
+    assert!(builds >= 1);
+    for _ in 0..50 {
+        let v = st.downloads_view();
+        for at in &v.rows {
+            if let DlRow::Job(i) = at.row {
+                let p = st.download_job_parts_at(at).expect("a glass row");
+                assert_eq!(Some(p), st.download_job_parts(i), "the frame's rects are the tap's rects");
+                assert_eq!(v.cover_keys.get(&i).map(String::as_str), Some(st.download_jobs[i].manga.cover_key().as_str()));
+            }
+        }
+        let _ = (st.downloads_header_actions(), st.downloads_max_scroll());
+    }
+    assert_eq!(st.dl_builds.get(), builds, "fifty frames over three hundred jobs rebuilt nothing");
+    assert_eq!(first.rows.len(), st.downloads_view().rows.len());
+    // A download moving along is not a change to the page's lines.
+    st.downloading_chapters.insert(1000 + 3, (9, 20));
+    let _ = st.downloads_view();
+    assert_eq!(st.dl_builds.get(), builds);
+    // A change in the queue is.
+    st.download_ended(1001, None);
+    let _ = st.downloads_view();
+    assert_eq!(st.dl_builds.get(), builds + 1);
+}
+
+#[test]
+fn data_rows_are_one_list_with_a_place_each() {
+    let all = DataRow::ALL;
+    for (i, r) in all.iter().enumerate() {
+        assert_eq!(r.index(), i, "{r:?}");
+        assert_eq!(DataRow::from_index(i), Some(*r));
+    }
+    assert_eq!(DataRow::from_index(all.len()), None);
+    assert_eq!(st_move_index(), DataRow::MoveLibrary.index());
+    let destructive: Vec<DataRow> = all.iter().copied().filter(|r| r.is_destructive()).collect();
+    assert_eq!(destructive, vec![DataRow::ClearCovers, DataRow::ClearHistory, DataRow::ClearDownloads, DataRow::ClearPrivate]);
+}
+
+fn st_move_index() -> usize {
+    phone(Look::Modern).1.data_move_row()
+}
+
+#[test]
+fn each_destructive_data_row_reaches_its_own_action_and_nothing_else() {
+    for look in [Look::Modern, Look::Classic] {
+        for row in DataRow::ALL.iter().copied().filter(|r| r.is_destructive()) {
+            let (db, mut st) = phone(look);
+            st.height = 3600.0;
+            st.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
+            st.cmds.clear();
+            let r = st.settings_row_rect(SettingsSection::DataStorage, row.index());
+            tap_rect(&mut st, &db, r);
+            let cmds = st.cmds.iter().map(|c| format!("{c:?}")).collect::<Vec<_>>();
+            let msg = st.toast_msg.clone();
+            let ctx = format!("{look:?} {row:?}: toast {msg:?}, sent {cmds:?}");
+            assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::DataStorage), "{ctx}");
+            match row {
+                DataRow::ClearCovers => {
+                    assert_eq!(cmds, vec!["ClearCoverCache".to_string()], "{ctx}");
+                    assert_eq!(msg, "Cover cache cleared", "{ctx}");
+                }
+                DataRow::ClearHistory => {
+                    assert!(cmds.is_empty(), "{ctx}");
+                    assert_eq!(msg, "History is already empty", "{ctx}");
+                }
+                DataRow::ClearDownloads => {
+                    assert!(cmds.is_empty(), "the first tap only asks: {ctx}");
+                    assert!(msg.contains("CLEAR again to delete every downloaded chapter"), "{ctx}");
+                }
+                DataRow::ClearPrivate => {
+                    assert!(cmds.is_empty(), "{ctx}");
+                    assert_eq!(msg, "Private Library is already empty", "{ctx}");
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+}

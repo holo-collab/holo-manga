@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{Look, ThemeMode, LibraryDisplay, LibrarySort, MangaItem, MediaKind, ReaderMode};
-use manga_core::ui::{SetupPage, ListStatus, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, LANG_CHIP_RIGHT, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{SetupPage, ListStatus, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, LANG_CHIP_RIGHT, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, DataRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -5177,31 +5177,35 @@ fn draw_settings_sub(
             ("Languages", "Which languages to show".into(), RowKind::Value(st.lang_label())),
             ("Reload extensions", format!("{} sources loaded", st.sources.len()), RowKind::Action("Reload")),
         ],
-        SettingsSection::DataStorage => vec![
-            ("Create backup", "Save your library to a file".into(), RowKind::Action("Save")),
-            ("Create private backup", "Save the private library on its own".into(), RowKind::Action("Save")),
-            ("Restore backup", "Bring titles back from a backup".into(), RowKind::Action("Restore")),
-            ("Automatic backups", "Saves a backup on its own".into(), RowKind::Value(manga_core::ui::auto_backup_label(st.settings.auto_backup_hours).into())),
-            ("Backup folder", manga_core::ui::backup_folder_label(&st.settings.auto_backup_folder), RowKind::Action("Choose")),
-            ("Backups to keep", "Older automatic ones are deleted".into(), RowKind::Value(st.settings.auto_backup_keep.to_string())),
-            (
-                "Local manga folder",
-                if st.settings.local_dir.is_empty() { "Folder with your own manga".to_string() } else { st.settings.local_dir.clone() },
-                RowKind::Action("Choose"),
-            ),
-            {
-                let (t, s) = st.data_storage_row_text(st.data_move_row());
-                (t, s.to_string(), RowKind::Action(""))
-            },
-            ("Clear cover cache", "Free the space covers use".into(), RowKind::Action("Clear")),
-            ("Clear all history", "All your reading history".into(), RowKind::Action("Clear")),
-            ("Clear downloaded chapters", format!("{} manga with offline downloads", st.downloaded_manga_ids.len()), RowKind::Action("Clear")),
-            (
-                "Clear private library",
-                format!("{} in private. Your library stays", manga_core::ui::titles_label(st.private_count)),
-                RowKind::Action("Clear"),
-            ),
-        ],
+        // One row per DataRow, in its order: the taps read the same list.
+        SettingsSection::DataStorage => DataRow::ALL
+            .iter()
+            .map(|row| match row {
+                DataRow::CreateBackup => ("Create backup", "Save your library to a file".into(), RowKind::Action("Save")),
+                DataRow::PrivateBackup => ("Create private backup", "Save the private library on its own".into(), RowKind::Action("Save")),
+                DataRow::RestoreBackup => ("Restore backup", "Bring titles back from a backup".into(), RowKind::Action("Restore")),
+                DataRow::AutoBackup => ("Automatic backups", "Saves a backup on its own".into(), RowKind::Value(manga_core::ui::auto_backup_label(st.settings.auto_backup_hours).into())),
+                DataRow::BackupFolder => ("Backup folder", manga_core::ui::backup_folder_label(&st.settings.auto_backup_folder), RowKind::Action("Choose")),
+                DataRow::BackupKeep => ("Backups to keep", "Older automatic ones are deleted".into(), RowKind::Value(st.settings.auto_backup_keep.to_string())),
+                DataRow::LocalFolder => (
+                    "Local manga folder",
+                    if st.settings.local_dir.is_empty() { "Folder with your own manga".to_string() } else { st.settings.local_dir.clone() },
+                    RowKind::Action("Choose"),
+                ),
+                DataRow::MoveLibrary => {
+                    let (t, s) = st.data_storage_row_text(row.index());
+                    (t, s.to_string(), RowKind::Action(""))
+                }
+                DataRow::ClearCovers => ("Clear cover cache", "Free the space covers use".into(), RowKind::Action("Clear")),
+                DataRow::ClearHistory => ("Clear all history", "All your reading history".into(), RowKind::Action("Clear")),
+                DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga with offline downloads", st.downloaded_manga_ids.len()), RowKind::Action("Clear")),
+                DataRow::ClearPrivate => (
+                    "Clear private library",
+                    format!("{} in private. Your library stays", manga_core::ui::titles_label(st.private_count)),
+                    RowKind::Action("Clear"),
+                ),
+            })
+            .collect(),
         SettingsSection::About => vec![
             ("Holo Manga", "Version 0.6.1".into(), RowKind::Action("")),
             ("Renderer", "OpenGL ES 3.0".into(), RowKind::Action("")),

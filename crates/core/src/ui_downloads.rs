@@ -60,6 +60,9 @@ pub struct DlView {
     pub note: String,
     /// How many are downloading now, waiting, and did not finish.
     pub counts: (usize, usize, usize),
+    /// Each listed download's cover key (by its index in `download_jobs`), made once here so
+    /// drawing a row does not build it again every frame.
+    pub cover_keys: std::collections::HashMap<usize, String>,
 }
 
 /// The parts of one glass download row, where the page is now.
@@ -175,6 +178,7 @@ impl AppState {
         if let Some(v) = self.dl_cache.borrow().as_ref().filter(|v| v.key == key) {
             return v.clone();
         }
+        self.dl_builds.set(self.dl_builds.get() + 1);
         let d = self.density;
         let modern = self.modern();
         let mut view = DlView { key, ..Default::default() };
@@ -216,6 +220,7 @@ impl AppState {
                 view.rows.push(DlRowAt { y, h: hdr_h, row: DlRow::Header(title) });
                 y += hdr_h;
                 for i in jobs {
+                    view.cover_keys.insert(i, self.download_jobs[i].manga.cover_key());
                     view.rows.push(DlRowAt { y, h: row_h, row: DlRow::Job(i) });
                     y += row_h;
                 }
@@ -240,8 +245,13 @@ impl AppState {
 
     /// How far the page can scroll: its last row ends above the bar with room (16 dp; Classic 24).
     pub fn downloads_max_scroll(&self) -> f32 {
+        self.downloads_max_scroll_of(&self.downloads_view())
+    }
+
+    /// As [AppState::downloads_max_scroll] for a view already in hand.
+    pub fn downloads_max_scroll_of(&self, view: &DlView) -> f32 {
         let room = if self.modern() { 16.0 } else { 24.0 } * self.density;
-        (self.downloads_view().total_h + room - (self.page_bottom() - self.header_bottom())).max(0.0)
+        (view.total_h + room - (self.page_bottom() - self.header_bottom())).max(0.0)
     }
 
     /// The second line of download `i`: how far, why it stopped, or that it's done.
@@ -307,10 +317,16 @@ impl AppState {
 
     /// Glass: where the parts of download `i`'s row are, on screen.
     pub fn download_job_parts(&self, i: usize) -> Option<DlJobParts> {
+        let at = self.download_row_at(i)?;
+        self.download_job_parts_at(&at)
+    }
+
+    /// As [AppState::download_job_parts] for the row's place in a view already in hand (the
+    /// drawing walks the view it holds; no lookup, no rebuild).
+    pub fn download_job_parts_at(&self, at: &DlRowAt) -> Option<DlJobParts> {
         if !self.modern() {
             return None;
         }
-        let at = self.download_row_at(i)?;
         let d = self.density;
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
         let row = Rect::new(x, self.header_bottom() - self.scroll_y + at.y, w, at.h);
@@ -329,7 +345,9 @@ impl AppState {
     /// "Clear unfinished" and "Retry all" at the end of the Didn't finish heading, as touch
     /// rectangles (44 high, 8 dp roomier than the words), when anything did not finish.
     pub fn downloads_header_actions(&self) -> Option<(Rect, Rect)> {
-        let (y, h, _) = self.downloads_layout().into_iter().find(|(_, _, r)| *r == DlRow::Header("Didn't finish"))?;
+        let view = self.downloads_view();
+        let at = view.rows.iter().find(|r| r.row == DlRow::Header("Didn't finish"))?;
+        let (y, h) = (self.header_bottom() - self.scroll_y + at.y, at.h);
         let d = self.density;
         let (cw, rw) = match self.dl_action_w.get() {
             (c, r) if c > 0.0 && r > 0.0 => (c, r),
