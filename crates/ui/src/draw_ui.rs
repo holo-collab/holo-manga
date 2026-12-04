@@ -161,6 +161,8 @@ pub fn draw_app(
             draw_translation_log(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Translation details", &[]);
         }
+        // The guide's pages are drawn by a later step; until then, nothing.
+        Screen::Setup(_) => {}
         Screen::Languages => {
             draw_languages(gl, r, batch, st);
             draw_sub_header_with_search(gl, r, batch, st, "Languages", false, true);
@@ -4421,6 +4423,7 @@ fn draw_settings_sub(
             ("Renderer", "OpenGL ES 3.0 · Single-call instanced batch + 16-slot LRU PagePass".into(), RowKind::Action("")),
             ("Library stats", format!("{} library manga · {} installed sources", st.library.len(), st.sources.len()), RowKind::Action("")),
             ("Open-source licenses", "The open-source software this app is built with".into(), RowKind::Action("View")),
+            ("Run setup again", "Go through the first-start guide once more".into(), RowKind::Action("Start")),
         ],
     };
 

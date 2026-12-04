@@ -209,6 +209,8 @@ pub enum Screen {
     TranslateModels,
     /// The languages a chapter can be translated into, to pick one.
     TranslateLanguages,
+    /// The first-start guide; a root screen.
+    Setup(SetupPage),
 }
 
 /// Where the library's category tabs are; see [AppState::category_strip].
@@ -563,6 +565,9 @@ pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;
+#[path = "ui_setup.rs"]
+mod ui_setup;
+pub use ui_setup::SetupPage;
 #[path = "ui_scale.rs"]
 mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
@@ -4540,6 +4545,9 @@ impl AppState {
         if self.bulk_back() {
             return;
         }
+        if self.setup_handle_back(db) {
+            return;
+        }
         if self.chapter_selection.is_some() {
             self.clear_chapter_selection();
             return;
@@ -5704,6 +5712,8 @@ impl AppState {
                                 url: "file:///android_asset/licenses.html".into(),
                                 title: "Open-source licenses".into(),
                             });
+                        } else if idx == 4 {
+                            self.rerun_setup(db);
                         }
                     }
                 }
@@ -5933,6 +5943,7 @@ impl AppState {
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
+            Screen::Setup(_) => {}
             Screen::Reader | Screen::Player => {}
         }
     }
@@ -7162,3 +7173,7 @@ pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
 #[cfg(test)]
 #[path = "look_tests.rs"]
 mod look_tests;
+
+#[cfg(test)]
+#[path = "setup_tests.rs"]
+mod setup_tests;

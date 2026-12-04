@@ -466,6 +466,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     let opened = MangaDb::open(&data_dir.join("manga.db"))
                         .unwrap_or_else(|_| MangaDb::open_in_memory().expect("in-memory db"));
                     state.load_from_db(&opened);
+                    state.show_setup_if_needed();
                     // Pre-fetch configured repo indexes in background if Library exists so missing extensions highlight immediately
                     if !background && !state.library.is_empty() {
                         for repo in state.repos.clone() {

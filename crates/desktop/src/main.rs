@@ -1898,6 +1898,7 @@ fn main() {
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
     state.load_from_db(&db);
+    state.show_setup_if_needed();
     state.cmds.push(AppCmd::ReloadExtensions);
     if !state.library.is_empty() {
         for repo in state.repos.clone() {

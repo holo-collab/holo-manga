@@ -54,6 +54,7 @@ impl AppState {
                     self.set_media_kind(MediaKind::Anime, db);
                 }
                 self.load_from_db(db);
+                self.setup_after_restore(db);
                 self.requested_covers.clear();
                 self.repo_extensions.clear();
                 for repo in self.repos.clone() {
