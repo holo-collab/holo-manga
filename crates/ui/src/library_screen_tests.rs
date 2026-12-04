@@ -268,3 +268,45 @@ fn a_pull_draws_the_spinner_in_the_gap_and_a_page_at_rest_draws_none() {
         assert_eq!(shot(&gl, &mut r, &mut pages, &mut st), rest, "{look:?}");
     }
 }
+
+/// The colour of one pixel of a captured frame.
+fn px_at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * W + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2]]
+}
+
+#[test]
+fn the_manga_anime_control_fades_away_whole_with_nothing_left_behind() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let suffix = if dark { "dark" } else { "light" };
+        let (_db, mut st) = state(21, dark, Look::Modern);
+        paint_covers(&gl, &mut r, &st);
+        st.max_scroll = 9000.0;
+        for dp in [0.0f32, 4.0, 8.0, 12.0, 16.0, 20.0] {
+            st.scroll_y = dp * D;
+            st.bar_mini = dp >= 6.0;
+            let px = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("fade-{suffix}-{}", dp as i32), &px);
+            if st.top_fade().switch > 0.0 {
+                continue;
+            }
+            // Gone: the control's place, and the soft shadow under its thumb, is plain page.
+            let ctl = st.media_switch_rect();
+            let (x0, x1) = (ctl.x as u32 + 4, (ctl.x + ctl.w) as u32 - 4);
+            let top = (ctl.y.max(st.header_bottom() + 16.0 * D)) as u32; // below the header capsules and their shadows
+            let bottom = ((ctl.y + ctl.h + 10.0 * D) as u32).min(H - 1);
+            assert!(top < bottom, "some of it is under the header and on show");
+            for y in top..bottom {
+                for x in (x0..x1).step_by(7) {
+                    // The page beside the control (its left margin) is what the row should be.
+                    let (c, page) = (px_at(&px, x, y), px_at(&px, 4, y));
+                    assert!(c.iter().zip(page.iter()).all(|(a, b)| a.abs_diff(*b) <= 1), "{suffix}: a ghost at ({x}, {y}) is {c:?}, the page is {page:?}");
+                }
+            }
+        }
+    }
+}
