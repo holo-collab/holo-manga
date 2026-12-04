@@ -121,6 +121,11 @@ fn the_bottom_bar_is_one_row_chapter_slider_count_chapter() {
     let slider = st.reader_bar();
     assert!(slider.x >= l.x + l.w, "the slider starts after the left chapter button");
     assert!(slider.x + slider.w <= st.reader_count_x(), "and ends before the count");
+    // The handle is 20 dp across and sits on the ends of the track: it must clear the count
+    // (it covered the count's first digit on the phone) and the button.
+    let knob = MEDIA_KNOB_R_DP * D;
+    assert!(slider.x - knob >= l.x + l.w, "the handle at the left end clears the left button");
+    assert!(slider.x + slider.w + knob <= st.reader_count_x(), "the handle at the right end clears the count");
     assert!(st.reader_count_x() < r.x, "the count sits before the right chapter button");
     assert!(slider.w > bar.w * 0.45, "the slider takes about half the row or more");
     assert!(slider.h >= 40.0 * D - 0.01, "with a finger-sized strip");
@@ -436,6 +441,9 @@ fn the_bottom_bar_is_time_slider_time() {
     let (e, t) = st.player_time_xs();
     assert_eq!(e, bar.x + 20.0 * D, "the elapsed time starts 20 in");
     assert!(e < slider.x && slider.x + slider.w < t, "time, slider, time");
+    let knob = MEDIA_KNOB_R_DP * D;
+    assert!(slider.x - knob >= e + st.player_time_w(), "the handle clears the elapsed time");
+    assert!(slider.x + slider.w + knob <= t, "and the total");
     assert_eq!(t + st.player_time_w(), bar.x + bar.w - 20.0 * D, "the total ends 20 from the end with no intro button");
 }
 

@@ -15,9 +15,10 @@ pub const MEDIA_BAR_R_DP: f32 = 28.0;
 pub const MEDIA_BTN_DP: f32 = 44.0;
 /// The padding at each end of a bar before its first button.
 pub const MEDIA_PAD_DP: f32 = 5.0;
-/// The slider's handle is 20 dp across, so it reaches this far past each end of the track
-/// (into the empty part of the neighbouring button's box).
+/// The slider's handle is 20 dp across, so it reaches this far past each end of the track;
+/// the track keeps that much, and this much more, from what is beside it.
 pub const MEDIA_KNOB_R_DP: f32 = 10.0;
+const MEDIA_KNOB_CLEAR_DP: f32 = 6.0;
 /// The space between a button and the slider, or the slider and its words.
 const MEDIA_GAP_DP: f32 = 8.0;
 /// The slider's touch strip: finger sized, centred in the bar.
@@ -168,8 +169,8 @@ impl AppState {
         let d = self.density;
         let left = self.reader_chapter_button(true);
         let bar = self.reader_bottom_bar();
-        let x0 = left.x + left.w + MEDIA_GAP_DP * d;
-        let x1 = self.reader_count_x() - MEDIA_GAP_DP * d;
+        let x0 = left.x + left.w + (MEDIA_KNOB_CLEAR_DP + MEDIA_KNOB_R_DP) * d;
+        let x1 = self.reader_count_x() - (MEDIA_KNOB_CLEAR_DP + MEDIA_KNOB_R_DP) * d;
         Rect::new(x0, bar.y + (bar.h - MEDIA_SLIDER_TOUCH_DP * d) * 0.5, (x1 - x0).max(40.0), MEDIA_SLIDER_TOUCH_DP * d)
     }
 
@@ -284,8 +285,8 @@ impl AppState {
     pub(crate) fn player_seekbar_modern(&self) -> Rect {
         let (d, bar) = (self.density, self.player_bottom_bar());
         let (elapsed, total) = self.player_time_xs();
-        let x0 = elapsed + self.player_time_w() + 12.0 * d;
-        let x1 = total - 12.0 * d;
+        let x0 = elapsed + self.player_time_w() + (MEDIA_KNOB_CLEAR_DP + MEDIA_KNOB_R_DP) * d;
+        let x1 = total - (MEDIA_KNOB_CLEAR_DP + MEDIA_KNOB_R_DP) * d;
         Rect::new(x0, bar.y + (bar.h - MEDIA_SLIDER_TOUCH_DP * d) * 0.5, (x1 - x0).max(40.0), MEDIA_SLIDER_TOUCH_DP * d)
     }
 
