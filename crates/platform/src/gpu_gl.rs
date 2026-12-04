@@ -114,6 +114,7 @@ flat in vec4 v_extra;
 flat in vec2 v_size;
 uniform sampler2D u_icons;
 uniform sampler2D u_glyphs;
+uniform sampler2D u_backdrop;
 out vec4 o;
 
 // Signed distance to a rounded rectangle centred on 0 (negative inside), in px.
@@ -127,6 +128,13 @@ void main() {
     vec2 half_size = v_size * 0.5;
     vec2 p = v_local - half_size;
     float kind = v_params.w;
+    if (kind > 2.5) {                                   // frosted glass
+        float m = clamp(0.5 - sd_round_rect(p, half_size, v_params.x), 0.0, 1.0);
+        // The blurred copy covers the screen at a quarter of its size, rows from the bottom.
+        vec4 back = texture(u_backdrop, gl_FragCoord.xy * 0.25 / vec2(textureSize(u_backdrop, 0)));
+        o = (v_color + back * (1.0 - v_color.a)) * m;
+        return;
+    }
     if (kind > 1.5) {                                   // glyph
         o = v_color * texture(u_glyphs, v_uv).r;
         return;
@@ -148,12 +156,60 @@ void main() {
     o = v_color * a;
 }"#;
 
+const BLUR_VS: &str = r#"#version 300 es
+void main() {
+    vec2 c = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(c * 2.0 - 1.0, 0.0, 1.0);
+}"#;
+
+/// One direction of the frosted glass blur: nine taps, never reaching past the region.
+const BLUR_FS: &str = r#"#version 300 es
+precision highp float;
+uniform sampler2D u_src;
+uniform vec2 u_step;     // texels between taps, along one axis
+uniform vec4 u_region;   // x0, y0, x1, y1 in texels
+out vec4 o;
+void main() {
+    vec2 texel = 1.0 / vec2(textureSize(u_src, 0));
+    vec2 lo = u_region.xy * texel + 0.5 * texel;
+    vec2 hi = max(lo, u_region.zw * texel - 0.5 * texel);
+    vec2 uv = gl_FragCoord.xy * texel;
+    float w[5] = float[5](0.2042, 0.1802, 0.1238, 0.0663, 0.0276);
+    vec4 sum = texture(u_src, clamp(uv, lo, hi)) * w[0];
+    for (int k = 1; k < 5; k++) {
+        vec2 off = u_step * texel * float(k);
+        sum += (texture(u_src, clamp(uv + off, lo, hi)) + texture(u_src, clamp(uv - off, lo, hi))) * w[k];
+    }
+    o = sum;
+}"#;
+
+/// A quarter-size picture the frosted glass is made in, drawn to through its own framebuffer.
+struct Target {
+    tex: glow::Texture,
+    fbo: glow::Framebuffer,
+}
+
+/// The pictures the frosted glass is made in: a copy of the strips behind the glass, a
+/// half-blurred one and the blurred one. Made once, replaced only when the screen changes size.
+struct Frost {
+    size: (i32, i32),
+    grab: Target,
+    tmp: Target,
+    out: Target,
+}
+
 /// Every shape, icon and letter in one instanced draw.
 pub struct UiPass {
     program: glow::Program,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     u_screen: Option<glow::UniformLocation>,
+    blur: glow::Program,
+    u_src: Option<glow::UniformLocation>,
+    u_step: Option<glow::UniformLocation>,
+    u_region: Option<glow::UniformLocation>,
+    blur_vao: glow::VertexArray,
+    frost: Option<Frost>,
 }
 
 impl UiPass {
@@ -176,6 +232,7 @@ impl UiPass {
             gl.use_program(Some(program));
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_icons").as_ref(), 0);
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_glyphs").as_ref(), 1);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_backdrop").as_ref(), 2);
 
             let vao = gl.create_vertex_array().expect("vao");
             let vbo = gl.create_buffer().expect("vbo");
@@ -187,7 +244,93 @@ impl UiPass {
                 gl.vertex_attrib_pointer_f32(loc, 4, glow::FLOAT, false, stride, (loc * 16) as i32);
                 gl.vertex_attrib_divisor(loc, 1);
             }
-            UiPass { u_screen: gl.get_uniform_location(program, "u_screen"), program, vao, vbo }
+            let blur = compile_program(gl, BLUR_VS, BLUR_FS);
+            UiPass {
+                u_screen: gl.get_uniform_location(program, "u_screen"),
+                u_src: gl.get_uniform_location(blur, "u_src"),
+                u_step: gl.get_uniform_location(blur, "u_step"),
+                u_region: gl.get_uniform_location(blur, "u_region"),
+                blur_vao: gl.create_vertex_array().expect("blur vao"),
+                blur,
+                frost: None,
+                program,
+                vao,
+                vbo,
+            }
+        }
+    }
+
+    fn target(gl: &Gl, (w, h): (i32, i32)) -> Target {
+        unsafe {
+            let tex = texture(gl, Format::Rgba8, (w as u32, h as u32)).0;
+            let fbo = gl.create_framebuffer().expect("frost framebuffer");
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            Target { tex, fbo }
+        }
+    }
+
+    /// Frosted glass: keeps a quarter-size blurred copy of what is on the screen so far, only
+    /// in the strips `regions` (screen pixels, top row first) cover, for `Batch::frost`
+    /// shapes drawn after this to show. `blur_px` is how far the blur reaches. The pictures
+    /// are made once and made again only when the screen size changes.
+    pub fn capture_backdrop(&mut self, gl: &Gl, screen: (i32, i32), regions: &[Rect], blur_px: f32) {
+        let (sw, sh) = (screen.0.max(1), screen.1.max(1));
+        let size = ((sw + 3) / 4, (sh + 3) / 4);
+        if self.frost.as_ref().is_none_or(|f| f.size != size) {
+            if let Some(old) = self.frost.take() {
+                unsafe {
+                    for t in [old.grab, old.tmp, old.out] {
+                        gl.delete_framebuffer(t.fbo);
+                        gl.delete_texture(t.tex);
+                    }
+                }
+            }
+            self.frost = Some(Frost { size, grab: Self::target(gl, size), tmp: Self::target(gl, size), out: Self::target(gl, size) });
+        }
+        let Some(f) = self.frost.as_ref() else { return };
+        // Two passes of nine taps: a tap every `step` texels of the quarter-size copy.
+        let step = (blur_px * 0.0442).max(0.25);
+        let pad = blur_px * 1.4;
+        // In quarter-size texels, rows from the bottom (how the picture is stored).
+        let texels: Vec<[i32; 4]> = regions
+            .iter()
+            .filter_map(|r| {
+                let (x0, x1) = ((r.x - pad).max(0.0), (r.x + r.w + pad).min(sw as f32));
+                let (y0, y1) = ((sh as f32 - (r.y + r.h) - pad).max(0.0), (sh as f32 - r.y + pad).min(sh as f32));
+                let q = [(x0 / 4.0).floor() as i32, (y0 / 4.0).floor() as i32, ((x1 / 4.0).ceil() as i32).min(size.0), ((y1 / 4.0).ceil() as i32).min(size.1)];
+                (q[2] > q[0] && q[3] > q[1]).then_some(q)
+            })
+            .collect();
+        unsafe {
+            gl.disable(glow::BLEND);
+            gl.disable(glow::SCISSOR_TEST);
+            // The strips of the screen, shrunk to a quarter.
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(f.grab.fbo));
+            for q in &texels {
+                gl.blit_framebuffer(q[0] * 4, q[1] * 4, q[2] * 4, q[3] * 4, q[0], q[1], q[2], q[3], glow::COLOR_BUFFER_BIT, glow::LINEAR);
+            }
+            // Blur across, then down, inside the same strips.
+            gl.use_program(Some(self.blur));
+            gl.bind_vertex_array(Some(self.blur_vao));
+            gl.uniform_1_i32(self.u_src.as_ref(), 0);
+            gl.active_texture(glow::TEXTURE0);
+            gl.enable(glow::SCISSOR_TEST);
+            gl.viewport(0, 0, size.0, size.1);
+            for (from, to, dx, dy) in [(&f.grab, &f.tmp, step, 0.0), (&f.tmp, &f.out, 0.0, step)] {
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(to.fbo));
+                gl.bind_texture(glow::TEXTURE_2D, Some(from.tex));
+                gl.uniform_2_f32(self.u_step.as_ref(), dx, dy);
+                for q in &texels {
+                    gl.scissor(q[0], q[1], q[2] - q[0], q[3] - q[1]);
+                    gl.uniform_4_f32(self.u_region.as_ref(), q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32);
+                    gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                }
+            }
+            gl.disable(glow::SCISSOR_TEST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
     }
 
@@ -211,6 +354,10 @@ impl UiPass {
             gl.bind_texture(glow::TEXTURE_2D, Some(icons.0));
             gl.active_texture(glow::TEXTURE1);
             gl.bind_texture(glow::TEXTURE_2D, Some(glyphs.0));
+            if let Some(f) = self.frost.as_ref() {
+                gl.active_texture(glow::TEXTURE2);
+                gl.bind_texture(glow::TEXTURE_2D, Some(f.out.tex));
+            }
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.draw_arrays_instanced(glow::TRIANGLE_STRIP, 0, 4, items.len() as i32);

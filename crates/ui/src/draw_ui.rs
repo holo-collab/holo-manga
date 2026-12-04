@@ -20,6 +20,37 @@ fn bg(st: &AppState) -> u32 {
     if st.desktop { pal.bg_desktop } else { pal.bg }
 }
 
+/// Frosted glass is drawn on the main screens (the ones with the bars), in Modern with the
+/// switch on. Anywhere else, and in Classic, nothing about it runs.
+fn glass_on(st: &AppState) -> bool {
+    st.settings.frosted_glass && st.settings.look == Look::Modern && matches!(st.screen, Screen::Main(_))
+}
+
+/// The glass tint of the current palette.
+fn glass_tint(pal: &Palette) -> Rgba {
+    let [r, g, b, a] = pal.glass_tint;
+    Rgba([r, g, b, a])
+}
+
+/// The strips of the screen the glass bars cover: the header (unless it is the search box),
+/// and the floating bottom bar on the phone or the inset sidebar on the desktop.
+fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
+    let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
+    let mut n = 0;
+    if !st.search_active {
+        out[n] = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
+        n += 1;
+    }
+    if st.floating_bar() {
+        out[n] = st.nav_bar_rect();
+        n += 1;
+    } else if st.wide_sidebar() {
+        out[n] = st.sidebar_rect();
+        n += 1;
+    }
+    (out, n)
+}
+
 /// The page pass's name for the desktop's current video picture.
 pub const VIDEO_FRAME: &str = "video";
 
@@ -75,6 +106,12 @@ pub fn draw_app(
                 batch.clear();
                 batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
                 draw_main_content(gl, r, batch, st, tab);
+            }
+            if glass_on(st) {
+                // What is drawn so far is what the glass bars blur; they come next.
+                let (regions, n) = glass_regions(st);
+                r.frost_radius = 22.0 * st.density;
+                r.capture_backdrop(gl, batch, screen, &regions[..n]);
             }
             draw_main_header(gl, r, batch, st, tab);
             if tab == MainTab::Library {
@@ -724,7 +761,11 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let hb = st.header_bottom();
     let cx = st.content_left();
     let cw = st.content_width();
-    batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
+    if glass_on(st) {
+        batch.frost(Rect::new(cx, 0.0, cw, hb), 0.0, glass_tint(pal));
+    } else {
+        batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
+    }
     let modern = st.settings.look != Look::Classic;
     if !modern {
         batch.rect(Rect::new(cx, hb - d, cw, d), Rgba::hex(pal.div), 0.0);
@@ -1272,7 +1313,11 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // The strip round the panel: a page drawn beside the sidebar is shifted right, and
         // this strip would otherwise show the empty window behind it (black, in light).
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
-        batch.rect(panel, Rgba::hex(pal.card), pal.r_card.max(20.0) * d);
+        if glass_on(st) {
+            batch.frost(panel, pal.r_card.max(20.0) * d, glass_tint(pal));
+        } else {
+            batch.rect(panel, Rgba::hex(pal.card), pal.r_card.max(20.0) * d);
+        }
         batch.outline(panel, Rgba::hex(pal.text).with_alpha(0.06), pal.r_card.max(20.0) * d, d);
     } else {
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
@@ -1388,7 +1433,11 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let rad = bar.h * 0.5;
     let dark = st.dark();
     batch.glow(Rect::new(bar.x, bar.y + 6.0 * d, bar.w, bar.h), Rgba::hex(0x000000).with_alpha(if dark { 0.35 } else { 0.12 }), rad, 14.0 * d);
-    batch.rect(bar, Rgba::hex(pal.raised), rad);
+    if glass_on(st) {
+        batch.frost(bar, rad, glass_tint(pal));
+    } else {
+        batch.rect(bar, Rgba::hex(pal.raised), rad);
+    }
     batch.outline(bar, Rgba::hex(pal.text).with_alpha(0.08), rad, 1.0 * d);
     let tab_w = bar.w / MainTab::ALL.len() as f32;
     for (i, t) in MainTab::ALL.iter().enumerate() {
@@ -5253,6 +5302,59 @@ mod desktop_tests {
         assert_eq!(bg(&st), 0x0C0C0C);
         st.desktop = true;
         assert_eq!(bg(&st), 0x000000);
+    }
+}
+
+#[cfg(test)]
+mod glass_tests {
+    use super::*;
+
+    fn main_screen(look: Look, glass: bool) -> AppState {
+        let mut st = AppState::new(3.0);
+        st.width = 1080.0;
+        st.height = 2400.0;
+        st.settings.look = look;
+        st.settings.frosted_glass = glass;
+        st.screen = Screen::Main(MainTab::Library);
+        st
+    }
+
+    #[test]
+    fn glass_only_runs_in_modern_with_the_switch_on_on_the_main_screens() {
+        assert!(glass_on(&main_screen(Look::Modern, true)));
+        assert!(!glass_on(&main_screen(Look::Modern, false)));
+        assert!(!glass_on(&main_screen(Look::Classic, true)), "Classic never frosts");
+        for screen in [Screen::Reader, Screen::Player, Screen::SourceBrowse] {
+            let mut st = main_screen(Look::Modern, true);
+            st.screen = screen;
+            assert!(!glass_on(&st));
+        }
+    }
+
+    #[test]
+    fn the_phone_frosts_the_header_and_the_floating_bar_and_the_search_box_stays_solid() {
+        let mut st = main_screen(Look::Modern, true);
+        let (regions, n) = glass_regions(&st);
+        assert_eq!(n, 2);
+        assert_eq!(regions[0], Rect::new(0.0, 0.0, st.width, st.header_bottom()));
+        assert_eq!(regions[1], st.nav_bar_rect());
+        st.search_active = true;
+        let (regions, n) = glass_regions(&st);
+        assert_eq!((n, regions[0]), (1, st.nav_bar_rect()));
+    }
+
+    #[test]
+    fn the_desktop_frosts_the_header_and_the_sidebar_panel() {
+        let mut st = main_screen(Look::Modern, true);
+        st.desktop = true;
+        st.density = 1.0;
+        st.width = 1400.0;
+        st.height = 900.0;
+        assert!(st.wide_sidebar());
+        let (regions, n) = glass_regions(&st);
+        assert_eq!(n, 2);
+        assert_eq!(regions[1], st.sidebar_rect());
+        assert_eq!(regions[0].x, st.content_left());
     }
 }
 

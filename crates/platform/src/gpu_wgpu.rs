@@ -51,13 +51,77 @@ enum Op {
     Page { bind: wgpu::BindGroup, index: u32 },
     /// Clears a rectangle (whole pixels) to see-through: where the HDR video goes.
     Hole(Rect),
+    /// Frosted glass: blur the regions of what is drawn so far into the backdrop copy.
+    Capture(Capture),
 }
+
+/// One backdrop capture, with everything it draws to (the textures stay alive with it).
+struct Capture {
+    /// Padded regions in screen pixels.
+    regions: Vec<[f32; 4]>,
+    /// This capture's blur quads in `Frame::blur`: horizontal ones, then as many vertical.
+    first: u32,
+    count: u32,
+    size: (u32, u32),
+    grab: wgpu::TextureView,
+    tmp: wgpu::TextureView,
+    out: wgpu::TextureView,
+    grab_bind: wgpu::BindGroup,
+    tmp_bind: wgpu::BindGroup,
+}
+
+/// The quarter-size pictures the frosted glass is made in: a copy of the strips behind the
+/// glass, a half-blurred one and the blurred one. Made once, replaced only when the screen
+/// size changes.
+struct FrostTargets {
+    size: (u32, u32),
+    id: u64,
+    grab: wgpu::TextureView,
+    tmp: wgpu::TextureView,
+    out: wgpu::TextureView,
+    grab_bind: wgpu::BindGroup,
+    tmp_bind: wgpu::BindGroup,
+}
+
+fn frost_targets(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, samp: &wgpu::Sampler, format: wgpu::TextureFormat, size: (u32, u32)) -> FrostTargets {
+    let make = || {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+    };
+    let bind = |view: &wgpu::TextureView| {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(samp) },
+            ],
+        })
+    };
+    let (grab, tmp, out) = (make(), make(), make());
+    let (grab_bind, tmp_bind) = (bind(&grab), bind(&tmp));
+    FrostTargets { size, id: NEXT_ID.fetch_add(1, Ordering::Relaxed), grab, tmp, out, grab_bind, tmp_bind }
+}
+
+/// A blur quad: the padded region (x, y, w, h), then the step (x, y, 0, 0) in picture texels.
+type BlurInstance = [f32; 8];
 
 #[derive(Default)]
 struct Frame {
     ops: Vec<Op>,
     ui: Vec<Instance>,
     pages: Vec<PageInstance>,
+    blur: Vec<BlurInstance>,
 }
 
 /// What the drawing code is handed to reach the graphics chip.
@@ -75,6 +139,9 @@ pub struct Gl {
     page_pipeline: wgpu::RenderPipeline,
     mip_pipeline: wgpu::RenderPipeline,
     hole_pipeline: wgpu::RenderPipeline,
+    blur_pipeline: wgpu::RenderPipeline,
+    frost: RefCell<FrostTargets>,
+    blur_buf: RefCell<Option<wgpu::Buffer>>,
     smooth: wgpu::Sampler,
     trilinear: wgpu::Sampler,
     max_tex: u32,
@@ -102,6 +169,7 @@ struct Screen { size: vec2<f32>, pad: vec2<f32> };
 @group(1) @binding(0) var icons: texture_2d<f32>;
 @group(1) @binding(1) var glyphs: texture_2d<f32>;
 @group(1) @binding(2) var samp: sampler;
+@group(1) @binding(3) var backdrop: texture_2d<f32>;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -141,6 +209,11 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     let half_size = v.size * 0.5;
     let p = v.local - half_size;
     let kind = v.params.w;
+    if (kind > 2.5) {                                   // frosted glass
+        let m = clamp(0.5 - sd_round_rect(p, half_size, v.params.x), 0.0, 1.0);
+        let back = textureSampleLevel(backdrop, samp, v.pos.xy / screen.size, 0.0);
+        return (v.color + back * (1.0 - v.color.a)) * m;
+    }
     if (kind > 1.5) {                                   // glyph
         return v.color * textureSampleLevel(glyphs, samp, v.uv, 0.0).r;
     }
@@ -192,6 +265,48 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     let c = textureSample(tex, samp, v.uv);
     let a = c.a * v.alpha;
     return vec4<f32>(c.rgb * a, a);
+}
+"#;
+
+/// One direction of the frosted glass blur: nine taps, only inside the region, never
+/// reaching past its edge.
+const BLUR_WGSL: &str = r#"
+struct Screen { size: vec2<f32>, pad: vec2<f32> };
+@group(0) @binding(0) var<uniform> screen: Screen;
+@group(1) @binding(0) var src: texture_2d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+struct VOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) @interpolate(flat) rect: vec4<f32>,
+    @location(1) @interpolate(flat) step: vec2<f32>,
+};
+
+@vertex
+fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @location(1) step: vec4<f32>) -> VOut {
+    let c = vec2<f32>(f32(vi & 1u), f32(vi >> 1u));
+    let p = rect.xy + c * rect.zw;
+    var o: VOut;
+    o.pos = vec4<f32>(p.x / screen.size.x * 2.0 - 1.0, 1.0 - p.y / screen.size.y * 2.0, 0.0, 1.0);
+    o.rect = rect;
+    o.step = step.xy;
+    return o;
+}
+
+@fragment
+fn fs(v: VOut) -> @location(0) vec4<f32> {
+    let texel = 1.0 / vec2<f32>(textureDimensions(src));
+    let lo = v.rect.xy / screen.size + 0.5 * texel;
+    let hi = max(lo, (v.rect.xy + v.rect.zw) / screen.size - 0.5 * texel);
+    let uv = v.pos.xy * texel;
+    var w = array<f32, 5>(0.2042, 0.1802, 0.1238, 0.0663, 0.0276);
+    var sum = textureSampleLevel(src, samp, clamp(uv, lo, hi), 0.0) * w[0];
+    for (var k = 1; k < 5; k = k + 1) {
+        let off = v.step * texel * f32(k);
+        sum = sum + (textureSampleLevel(src, samp, clamp(uv + off, lo, hi), 0.0)
+                   + textureSampleLevel(src, samp, clamp(uv - off, lo, hi), 0.0)) * w[k];
+    }
+    return sum;
 }
 "#;
 
@@ -315,14 +430,14 @@ impl Gl {
             label: None,
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             }],
         });
         let ui_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[texture_entry(0), texture_entry(1), sampler_entry(2)],
+            entries: &[texture_entry(0), texture_entry(1), sampler_entry(2), texture_entry(3)],
         });
         let page_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[texture_entry(0), sampler_entry(1)] });
         let screen_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -347,6 +462,10 @@ impl Gl {
         );
         let hole_pipeline = pipeline(&device, HOLE_WGSL, &[], &[], 0, format, None, false);
         let mip_pipeline = pipeline(&device, MIP_WGSL, &[Some(&page_layout)], &[], 0, wgpu::TextureFormat::Rgba8Unorm, None, false);
+        let blur_pipeline = pipeline(
+            &device, BLUR_WGSL, &[Some(&screen_layout), Some(&page_layout)], &vec4_attrs(2),
+            std::mem::size_of::<BlurInstance>() as u64, format, None, true,
+        );
         let clamp = wgpu::AddressMode::ClampToEdge;
         let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: clamp,
@@ -363,6 +482,7 @@ impl Gl {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let frost = frost_targets(&device, &page_layout, &smooth, format, (1, 1));
         let max_tex = device.limits().max_texture_dimension_2d.max(2048);
         Gl {
             device,
@@ -377,6 +497,9 @@ impl Gl {
             page_pipeline,
             mip_pipeline,
             hole_pipeline,
+            blur_pipeline,
+            frost: RefCell::new(frost),
+            blur_buf: RefCell::default(),
             smooth,
             trilinear,
             max_tex,
@@ -422,54 +545,101 @@ impl Gl {
         self.queue.write_buffer(&self.screen_buf, 0, bytemuck::cast_slice(&[size.0 as f32, size.1 as f32, 0.0, 0.0]));
         let ui = self.vertices(&self.ui_buf, bytemuck::cast_slice(&frame.ui));
         let pages = self.vertices(&self.page_buf, bytemuck::cast_slice(&frame.pages));
+        let blur = self.vertices(&self.blur_buf, bytemuck::cast_slice(&frame.blur));
         let mut enc = self.device.create_command_encoder(&Default::default());
+        // The frame is one pass, cut in two wherever the frosted glass takes its copy.
+        let mut start = 0;
+        loop {
+            let capture = frame.ops[start..].iter().position(|op| matches!(op, Op::Capture(_))).map(|i| start + i);
+            let end = capture.unwrap_or(frame.ops.len());
+            {
+                let load = if start == 0 { wgpu::LoadOp::Clear(wgpu::Color::BLACK) } else { wgpu::LoadOp::Load };
+                let mut pass = begin_pass(&mut enc, target, load);
+                pass.set_bind_group(0, &self.screen_bind, &[]);
+                self.play(&mut pass, &frame.ops[start..end], ui.as_ref(), pages.as_ref(), size, false);
+            }
+            let Some(at) = capture else { break };
+            if let Op::Capture(c) = &frame.ops[at] {
+                self.blur_regions(&mut enc, c, &frame.ops[..at], ui.as_ref(), pages.as_ref(), blur.as_ref(), size);
+            }
+            start = at + 1;
+        }
+        enc.finish()
+    }
+
+    /// Plays drawing ops into a pass. `replay` is the frosted glass drawing the screen again
+    /// into its small copy: it leaves out the see-through holes.
+    fn play(&self, pass: &mut wgpu::RenderPass<'_>, ops: &[Op], ui: Option<&wgpu::Buffer>, pages: Option<&wgpu::Buffer>, size: (u32, u32), replay: bool) {
+        for op in ops {
+            match (op, ui, pages) {
+                (Op::Ui { bind, first, count }, Some(buf), _) => {
+                    pass.set_pipeline(&self.ui_pipeline);
+                    pass.set_bind_group(1, bind, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..4, *first..first + count);
+                }
+                (Op::Page { bind, index }, _, Some(buf)) => {
+                    pass.set_pipeline(&self.page_pipeline);
+                    pass.set_bind_group(1, bind, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..4, *index..index + 1);
+                }
+                (Op::Hole(r), _, _) if !replay => {
+                    let x0 = r.x.max(0.0).floor() as u32;
+                    let y0 = r.y.max(0.0).floor() as u32;
+                    let x1 = ((r.x + r.w).ceil().max(0.0) as u32).min(size.0);
+                    let y1 = ((r.y + r.h).ceil().max(0.0) as u32).min(size.1);
+                    if x1 > x0 && y1 > y0 {
+                        pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                        pass.set_pipeline(&self.hole_pipeline);
+                        pass.draw(0..3, 0..1);
+                        pass.set_scissor_rect(0, 0, size.0, size.1);
+                        pass.set_bind_group(0, &self.screen_bind, &[]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Draws what was drawn so far into the quarter-size copy, only inside the regions, then
+    /// blurs the regions across and down into the backdrop.
+    #[allow(clippy::too_many_arguments)]
+    fn blur_regions(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        c: &Capture,
+        before: &[Op],
+        ui: Option<&wgpu::Buffer>,
+        pages: Option<&wgpu::Buffer>,
+        blur: Option<&wgpu::Buffer>,
+        size: (u32, u32),
+    ) {
+        let (qw, qh) = c.size;
         {
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
+            let mut pass = begin_pass(enc, &c.grab, wgpu::LoadOp::Clear(wgpu::Color::BLACK));
+            pass.set_viewport(0.0, 0.0, qw as f32, qh as f32, 0.0, 1.0);
             pass.set_bind_group(0, &self.screen_bind, &[]);
-            for op in &frame.ops {
-                match (op, ui.as_ref(), pages.as_ref()) {
-                    (Op::Ui { bind, first, count }, Some(buf), _) => {
-                        pass.set_pipeline(&self.ui_pipeline);
-                        pass.set_bind_group(1, bind, &[]);
-                        pass.set_vertex_buffer(0, buf.slice(..));
-                        pass.draw(0..4, *first..first + count);
-                    }
-                    (Op::Page { bind, index }, _, Some(buf)) => {
-                        pass.set_pipeline(&self.page_pipeline);
-                        pass.set_bind_group(1, bind, &[]);
-                        pass.set_vertex_buffer(0, buf.slice(..));
-                        pass.draw(0..4, *index..index + 1);
-                    }
-                    (Op::Hole(r), _, _) => {
-                        let x0 = r.x.max(0.0).floor() as u32;
-                        let y0 = r.y.max(0.0).floor() as u32;
-                        let x1 = ((r.x + r.w).ceil().max(0.0) as u32).min(size.0);
-                        let y1 = ((r.y + r.h).ceil().max(0.0) as u32).min(size.1);
-                        if x1 > x0 && y1 > y0 {
-                            pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
-                            pass.set_pipeline(&self.hole_pipeline);
-                            pass.draw(0..3, 0..1);
-                            pass.set_scissor_rect(0, 0, size.0, size.1);
-                            pass.set_bind_group(0, &self.screen_bind, &[]);
-                        }
-                    }
-                    _ => {}
+            for r in &c.regions {
+                let x0 = ((r[0] / 4.0).floor().max(0.0) as u32).min(qw);
+                let y0 = ((r[1] / 4.0).floor().max(0.0) as u32).min(qh);
+                let x1 = (((r[0] + r[2]) / 4.0).ceil().max(0.0) as u32).min(qw);
+                let y1 = (((r[1] + r[3]) / 4.0).ceil().max(0.0) as u32).min(qh);
+                if x1 > x0 && y1 > y0 {
+                    pass.set_scissor_rect(x0, y0, x1 - x0, y1 - y0);
+                    self.play(&mut pass, before, ui, pages, size, true);
                 }
             }
         }
-        enc.finish()
+        let Some(blur) = blur else { return };
+        for (view, bind, from, to) in [(&c.tmp, &c.grab_bind, c.first, c.first + c.count), (&c.out, &c.tmp_bind, c.first + c.count, c.first + 2 * c.count)] {
+            let mut pass = begin_pass(enc, view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            pass.set_pipeline(&self.blur_pipeline);
+            pass.set_bind_group(0, &self.screen_bind, &[]);
+            pass.set_bind_group(1, bind, &[]);
+            pass.set_vertex_buffer(0, blur.slice(..));
+            pass.draw(0..4, from..to);
+        }
     }
 
     /// Leaves `r` see-through in this frame's picture: the HDR video shows there (see
@@ -530,6 +700,22 @@ impl Gl {
     }
 }
 
+fn begin_pass<'a>(enc: &'a mut wgpu::CommandEncoder, view: &'a wgpu::TextureView, load: wgpu::LoadOp<wgpu::Color>) -> wgpu::RenderPass<'a> {
+    enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: None,
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    })
+}
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct Texture {
@@ -581,7 +767,7 @@ pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h:
 /// Every shape, icon and letter, in one instanced draw per call.
 pub struct UiPass {
     /// The textures last drawn with, and what points the drawing at them.
-    bound: Option<(u64, u64, wgpu::BindGroup)>,
+    bound: Option<(u64, u64, u64, wgpu::BindGroup)>,
 }
 
 impl UiPass {
@@ -597,8 +783,9 @@ impl UiPass {
         if items.is_empty() {
             return;
         }
+        let frost = gl.frost.borrow();
         let bind = match &self.bound {
-            Some((i, g, bind)) if *i == icons.id && *g == glyphs.id => bind.clone(),
+            Some((i, g, f, bind)) if *i == icons.id && *g == glyphs.id && *f == frost.id => bind.clone(),
             _ => {
                 let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
@@ -607,16 +794,61 @@ impl UiPass {
                         wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&icons.view) },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glyphs.view) },
                         wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&frost.out) },
                     ],
                 });
-                self.bound = Some((icons.id, glyphs.id, bind.clone()));
+                self.bound = Some((icons.id, glyphs.id, frost.id, bind.clone()));
                 bind
             }
         };
+        drop(frost);
         let mut frame = gl.frame.borrow_mut();
         let first = frame.ui.len() as u32;
         frame.ui.extend_from_slice(items);
         frame.ops.push(Op::Ui { bind, first, count: items.len() as u32 });
+    }
+
+    /// Frosted glass: keeps a quarter-size blurred copy of what is drawn so far, only in the
+    /// strips `regions` (screen pixels) cover, for `Batch::frost` shapes drawn after this to
+    /// show. `blur_px` is how far the blur reaches. The pictures it uses are made once and
+    /// made again only when the screen size changes.
+    pub fn capture_backdrop(&mut self, gl: &Gl, screen: (i32, i32), regions: &[Rect], blur_px: f32) {
+        let (sw, sh) = (screen.0.max(1) as f32, screen.1.max(1) as f32);
+        let size = ((screen.0.max(1) as u32).div_ceil(4), (screen.1.max(1) as u32).div_ceil(4));
+        if gl.frost.borrow().size != size {
+            *gl.frost.borrow_mut() = frost_targets(&gl.device, &gl.page_layout, &gl.smooth, gl.format, size);
+        }
+        // Two passes of nine taps: a tap every `step` texels of the quarter-size copy.
+        let step = (blur_px * 0.0442).max(0.25);
+        let pad = blur_px * 1.4;
+        let padded: Vec<[f32; 4]> = regions
+            .iter()
+            .filter_map(|r| {
+                let (x0, y0) = ((r.x - pad).max(0.0), (r.y - pad).max(0.0));
+                let (x1, y1) = ((r.x + r.w + pad).min(sw), (r.y + r.h + pad).min(sh));
+                (x1 > x0 && y1 > y0).then_some([x0, y0, x1 - x0, y1 - y0])
+            })
+            .collect();
+        let mut frame = gl.frame.borrow_mut();
+        let first = frame.blur.len() as u32;
+        let count = padded.len() as u32;
+        for (dx, dy) in [(step, 0.0), (0.0, step)] {
+            for r in &padded {
+                frame.blur.push([r[0], r[1], r[2], r[3], dx, dy, 0.0, 0.0]);
+            }
+        }
+        let f = gl.frost.borrow();
+        frame.ops.push(Op::Capture(Capture {
+            regions: padded,
+            first,
+            count,
+            size,
+            grab: f.grab.clone(),
+            tmp: f.tmp.clone(),
+            out: f.out.clone(),
+            grab_bind: f.grab_bind.clone(),
+            tmp_bind: f.tmp_bind.clone(),
+        }));
     }
 }
 

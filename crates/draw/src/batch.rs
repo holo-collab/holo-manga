@@ -7,6 +7,8 @@ use crate::{Rect, Rgba};
 pub const KIND_SHAPE: f32 = 0.0;
 pub const KIND_IMAGE: f32 = 1.0;
 pub const KIND_GLYPH: f32 = 2.0;
+/// Shows the blurred copy of the screen behind it under a tint (see `Renderer::capture_backdrop`).
+pub const KIND_FROST: f32 = 3.0;
 
 /// One shape, image or glyph. The shader reads exactly this layout.
 #[repr(C)]
@@ -110,6 +112,11 @@ impl Batch {
     /// An icon from the icon atlas, optionally masked to a rounded shape.
     pub fn image(&mut self, r: Rect, uv: [f32; 4], mask_radius: f32, opacity: f32) {
         self.push(r, [opacity; 4], uv, [0.0, 0.0, 0.0, KIND_IMAGE], [mask_radius, 0.0, 0.0, 0.0]);
+    }
+
+    /// Frosted glass: the blurred screen behind `r`, under `tint`, clipped to the rounded rect.
+    pub fn frost(&mut self, r: Rect, radius: f32, tint: Rgba) {
+        self.push(r, tint.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_FROST], [0.0; 4]);
     }
 
     /// A glyph from the glyph atlas, tinted with `color`.
@@ -218,6 +225,16 @@ mod tests {
         let gl = b.instances()[1];
         assert_eq!(gl.params[3], KIND_GLYPH);
         assert_eq!(gl.color, [1.0; 4]);
+    }
+
+    #[test]
+    fn frost_is_a_tinted_rounded_shape_of_its_own_kind() {
+        let mut b = Batch::new();
+        b.frost(Rect::new(1.0, 2.0, 30.0, 40.0), 12.0, Rgba::hex(0xFF0000).with_alpha(0.5));
+        let i = only(&b);
+        assert_eq!(i.rect, [1.0, 2.0, 30.0, 40.0]);
+        assert_eq!(i.color, [0.5, 0.0, 0.0, 0.5]);
+        assert_eq!(i.params, [12.0, 0.0, 0.0, KIND_FROST]);
     }
 
     #[test]

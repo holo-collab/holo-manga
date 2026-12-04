@@ -110,3 +110,51 @@ fn a_video_frame_is_drawn_and_each_new_frame_replaces_it() {
         assert_eq!(at(&px, 16, 16), rgba, "{name}");
     }
 }
+
+/// Left half red, right half blue, then a frosted square over the middle.
+fn draw_split_with_frost(gl: &Gl, with_frost: bool) -> Vec<u8> {
+    let (icons, glyphs) = atlases(gl);
+    let frost = Rect::new(8.0, 8.0, 16.0, 16.0);
+    let mut ui = UiPass::new(gl);
+    let mut b = Batch::new();
+    b.rect(Rect::new(0.0, 0.0, 16.0, 32.0), Rgba::hex(0xFF0000), 0.0);
+    b.rect(Rect::new(16.0, 0.0, 16.0, 32.0), Rgba::hex(0x0000FF), 0.0);
+    gl.begin_frame();
+    ui.draw(gl, &icons, &glyphs, b.instances(), S, false);
+    if with_frost {
+        ui.capture_backdrop(gl, S, &[frost], 8.0);
+        let mut f = Batch::new();
+        f.frost(frost, 0.0, Rgba::hex(0x000000).with_alpha(0.0));
+        ui.draw(gl, &icons, &glyphs, f.instances(), S, false);
+    }
+    gl.capture((S.0 as u32, S.1 as u32))
+}
+
+#[test]
+fn frost_blurs_what_was_drawn_under_it() {
+    let Some(gl) = gl() else { return };
+    let px = draw_split_with_frost(&gl, true);
+    let c = at(&px, 16, 16);
+    assert!(c[0] > 40 && c[2] > 40, "the red and the blue run together at the seam: {c:?}");
+    assert_eq!(at(&px, 2, 2), [255, 0, 0, 255], "far from the frost stays pure red");
+    assert_eq!(at(&px, 29, 29), [0, 0, 255, 255], "far from the frost stays pure blue");
+}
+
+#[test]
+fn frost_outside_its_rect_changes_nothing() {
+    let Some(gl) = gl() else { return };
+    let plain = draw_split_with_frost(&gl, false);
+    let frosted = draw_split_with_frost(&gl, true);
+    let mut changed_inside = false;
+    for y in 0..S.1 as usize {
+        for x in 0..S.0 as usize {
+            let inside = (8..24).contains(&x) && (8..24).contains(&y);
+            if inside {
+                changed_inside |= at(&plain, x, y) != at(&frosted, x, y);
+            } else {
+                assert_eq!(at(&plain, x, y), at(&frosted, x, y), "pixel {x},{y} is outside the frost");
+            }
+        }
+    }
+    assert!(changed_inside, "the frost does change what is inside it");
+}

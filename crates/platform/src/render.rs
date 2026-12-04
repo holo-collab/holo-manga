@@ -93,6 +93,10 @@ pub struct Renderer {
     pub spent_fonts: Duration,
     /// Letter drawing allowed per frame; a line needing more waits a frame.
     glyph_budget: Duration,
+    /// How far the frosted glass blur reaches, in pixels (set by the drawing code each frame).
+    pub frost_radius: f32,
+    /// `capture_backdrop` already started this frame's drawing.
+    captured: bool,
 }
 
 impl Renderer {
@@ -112,6 +116,8 @@ impl Renderer {
             spent_glyphs: Duration::ZERO,
             spent_fonts: Duration::ZERO,
             glyph_budget: Duration::from_millis(3),
+            frost_radius: 22.0,
+            captured: false,
         }
     }
 
@@ -130,6 +136,7 @@ impl Renderer {
     /// Call before building each frame: empties any atlas that filled up last frame.
     pub fn begin_frame(&mut self) {
         self.redraw = false;
+        self.captured = false;
         self.spent_glyphs = Duration::ZERO;
         self.spent_fonts = Duration::ZERO;
         if let Some(slots) = self.icon_slots.as_mut() {
@@ -333,7 +340,19 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, gl: &Gl, batch: &Batch, screen: (i32, i32)) {
-        self.draw_layer(gl, batch, screen, true);
+        // After a capture the frame is already under way: draw over it.
+        self.draw_layer(gl, batch, screen, !self.captured);
+    }
+
+    /// Frosted glass: draws what is in `batch` so far, keeps a blurred copy of the strips
+    /// `regions` cover, and empties `batch`. `Batch::frost` shapes drawn after this show that
+    /// copy under their tint. Call it after the content and before the bars; the next
+    /// `draw` carries on over what is already drawn. Never called when glass is off.
+    pub fn capture_backdrop(&mut self, gl: &Gl, batch: &mut Batch, screen: (i32, i32), regions: &[Rect]) {
+        self.draw_layer(gl, batch, screen, !self.captured);
+        self.captured = true;
+        batch.clear();
+        self.pass.capture_backdrop(gl, screen, regions, self.frost_radius);
     }
 
     /// `clear: false` draws over what's already there (the gallery's photo).
