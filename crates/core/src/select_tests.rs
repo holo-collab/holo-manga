@@ -191,10 +191,11 @@ fn download_queues_the_ones_not_downloaded_yet() {
 }
 
 #[test]
-fn delete_downloads_shows_only_when_something_is_downloaded_and_asks_first() {
+fn delete_downloads_is_dim_until_something_picked_is_downloaded_and_asks_first() {
     let (db, mut st) = six_chapters(false);
     st.select_chapter_at(row_center(&st, 0).0, row_center(&st, 0).1);
-    assert!(!st.selection_bar().iter().any(|(_, a)| *a == SelAction::DeleteDownloads));
+    assert!(st.selection_bar().iter().any(|(_, a)| *a == SelAction::DeleteDownloads), "a phone always shows the four");
+    assert!(!st.selection_enabled(SelAction::DeleteDownloads), "but it does nothing for chapters that are not downloaded");
     st.clear_chapter_selection();
 
     let dir = std::env::temp_dir().join(format!("holo-sel-{}", std::process::id()));

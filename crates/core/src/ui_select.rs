@@ -12,6 +12,8 @@ pub const LONG_PRESS_MS: u64 = 500;
 pub struct ChapterSelection {
     pub ids: BTreeSet<i64>,
     pub anchor: Option<i64>,
+    /// Started from "Pick chapters": un-picking the last one does not leave; the cross does.
+    pub keep: bool,
 }
 
 /// What the bar at the bottom can do to the picked chapters.
@@ -40,7 +42,7 @@ impl SelAction {
 
 impl AppState {
     pub fn selecting_chapters(&self) -> bool {
-        self.chapter_selection.as_ref().is_some_and(|s| !s.ids.is_empty())
+        self.chapter_selection.is_some()
     }
 
     pub fn chapter_is_selected(&self, id: i64) -> bool {
@@ -52,11 +54,23 @@ impl AppState {
     }
 
     pub fn clear_chapter_selection(&mut self) {
-        self.chapter_selection = None;
+        self.keeping_rows_still(|s| s.chapter_selection = None);
+        self.forget_delete_question();
+    }
+
+    /// A Delete download question that was waiting for its second tap is forgotten.
+    pub(crate) fn forget_delete_question(&mut self) {
+        if self.clear_armed == Some(ClearWhat::SelectedDownloads) {
+            self.clear_armed = None;
+        }
+        self.delete_armed = None;
     }
 
     /// Where chapter row `row` (of the rows shown) sits, in the page's own positions.
     pub fn detail_row_rect(&self, row: usize) -> Option<Rect> {
+        if self.title_flow_on() {
+            return self.title_row_rect(row);
+        }
         if self.screen != Screen::MangaDetail || row >= self.visible_detail_chapters().len() {
             return None;
         }
@@ -74,6 +88,9 @@ impl AppState {
 
     /// The chapter row (of the rows shown) at page position (x, y).
     pub fn detail_row_at(&self, x: f32, y: f32) -> Option<usize> {
+        if self.title_flow_on() {
+            return self.title_row_at(x, y);
+        }
         let first = self.detail_row_rect(0)?;
         if x < first.x || y < first.y || y < self.header_bottom() {
             return None;
@@ -113,7 +130,7 @@ impl AppState {
             self.toggle_chapter(id);
             return;
         }
-        self.chapter_selection = Some(ChapterSelection { ids: BTreeSet::from([id]), anchor: Some(id) });
+        self.keeping_rows_still(|s| s.chapter_selection = Some(ChapterSelection { ids: BTreeSet::from([id]), anchor: Some(id), keep: false }));
         if !self.desktop {
             self.cmds.push(AppCmd::Haptic);
         }
@@ -125,8 +142,8 @@ impl AppState {
             sel.ids.insert(id);
         }
         sel.anchor = Some(id);
-        if sel.ids.is_empty() {
-            self.chapter_selection = None;
+        if sel.ids.is_empty() && !sel.keep {
+            self.clear_chapter_selection();
         }
     }
 
@@ -148,7 +165,8 @@ impl AppState {
     pub fn select_all_chapters(&mut self) {
         let ids: BTreeSet<i64> = self.visible_detail_chapters().iter().map(|c| c.id).collect();
         if !ids.is_empty() {
-            self.chapter_selection = Some(ChapterSelection { anchor: None, ids });
+            let keep = self.chapter_selection.as_ref().is_some_and(|s| s.keep);
+            self.keeping_rows_still(|s| s.chapter_selection = Some(ChapterSelection { anchor: None, ids, keep }));
         }
     }
 
@@ -190,13 +208,26 @@ impl AppState {
         (close, all)
     }
 
-    /// The actions that make sense for what is picked.
+    /// The actions for what is picked. A phone always offers the same four (those that cannot
+    /// do anything for the picked chapters are dim), and Earlier read when one is picked; a
+    /// computer lists only what applies.
     pub fn selection_actions(&self) -> Vec<SelAction> {
+        let Some(sel) = self.chapter_selection.as_ref() else { return Vec::new() };
+        let local = self.detail_manga.as_ref().is_some_and(|m| m.source_id == LOCAL_SOURCE_ID);
+        if !self.desktop {
+            let mut out = vec![SelAction::MarkRead, SelAction::MarkUnread];
+            if !local {
+                out.extend([SelAction::Download, SelAction::DeleteDownloads]);
+            }
+            if sel.ids.len() == 1 {
+                out.push(SelAction::EarlierRead);
+            }
+            return out;
+        }
         let picked: Vec<&ChapterItem> = self.detail_chapters.iter().filter(|c| self.chapter_is_selected(c.id)).collect();
         if picked.is_empty() {
             return Vec::new();
         }
-        let local = self.detail_manga.as_ref().is_some_and(|m| m.source_id == LOCAL_SOURCE_ID);
         let mut out = vec![SelAction::MarkRead, SelAction::MarkUnread];
         if picked.len() == 1 {
             out.push(SelAction::EarlierRead);
@@ -217,6 +248,12 @@ impl AppState {
             return Vec::new();
         }
         let d = self.density;
+        if self.title_flow_on() {
+            // The tray is the tab bar's place, its columns the bar's.
+            let bar = self.full_bar_rect();
+            let n = actions.len();
+            return actions.into_iter().enumerate().map(|(i, a)| (glass_parts::bar_item(bar, i, n, d), a)).collect();
+        }
         let h = 64.0 * d;
         let y = self.height - self.bot_ins - h;
         let w = self.width / actions.len() as f32;
@@ -225,6 +262,9 @@ impl AppState {
 
     /// The top of the bar, so the chapter list can stop above it.
     pub fn selection_bar_top(&self) -> Option<f32> {
+        if self.title_flow_on() {
+            return self.selecting_chapters().then(|| self.full_bar_rect().y);
+        }
         self.selecting_chapters().then(|| self.height - self.bot_ins - 64.0 * self.density)
     }
 
@@ -243,7 +283,7 @@ impl AppState {
             self.run_selection_action(a, db);
             return;
         }
-        if y < self.header_bottom() {
+        if y < self.header_bottom() || (self.title_flow_on() && self.full_bar_rect().contains(x, y)) {
             return;
         }
         let Some(row) = self.detail_row_at(x, y) else { return };
@@ -262,7 +302,7 @@ impl AppState {
 
     pub fn run_selection_action(&mut self, action: SelAction, db: &MangaDb) {
         let picked: Vec<ChapterItem> = self.detail_chapters.iter().filter(|c| self.chapter_is_selected(c.id)).cloned().collect();
-        if picked.is_empty() {
+        if picked.is_empty() || !self.selection_enabled(action) {
             return;
         }
         match action {
@@ -284,23 +324,22 @@ impl AppState {
                 }
             }
             SelAction::Download => {
-                let todo: Vec<&ChapterItem> = picked.iter().filter(|c| c.downloaded_path.is_empty() && !self.downloading_chapters.contains_key(&c.id)).collect();
-                let n = todo.len();
-                for c in todo {
-                    self.queue_chapter_download(c);
-                }
-                if n > 0 && self.toast_msg.contains("not installed") {
-                    // queue_chapter_download already said why nothing started.
-                } else {
-                    self.toast(format!("Downloading {}", self.units(n)));
-                }
+                let todo: Vec<ChapterItem> = picked.iter().filter(|c| c.downloaded_path.is_empty() && !self.downloading_chapters.contains_key(&c.id)).cloned().collect();
+                self.download_chapters(&todo);
             }
             SelAction::DeleteDownloads => {
                 let done: Vec<&ChapterItem> = picked.iter().filter(|c| !c.downloaded_path.is_empty()).collect();
+                // The question is about exactly these chapters: a different set asks again.
+                let ids: Vec<i64> = done.iter().map(|c| c.id).collect();
+                if self.delete_armed.as_ref() != Some(&ids) {
+                    self.forget_delete_question();
+                }
                 let q = format!("{} Delete download again to delete {} from this {}", self.click_word(), self.units(done.len()), self.device_word());
                 if !self.second_click(ClearWhat::SelectedDownloads, q) {
+                    self.delete_armed = Some(ids);
                     return;
                 }
+                self.delete_armed = None;
                 let n = done.len();
                 for c in done {
                     self.delete_chapter_download(c, db);

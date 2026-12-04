@@ -1,0 +1,1069 @@
+//! The title page on the phone, as the glass boards have it: the cover with the name beside
+//! it (top-aligned, three lines at most), the Continue button, In library and Download, a
+//! description that folds to two lines, the chapter rows with one end glyph each, the
+//! download choices sheet, and the loading and failed pages. Everything here is arithmetic
+//! on rectangles: the drawing side and the taps ask the same functions.
+//!
+//! The page's own rows are kept (built again only when the chapters or the filters change,
+//! never for a download's progress), so a frame costs a hash and an Arc clone.
+
+use super::glass_parts::{self as gp, RowEnd, RowGrid, RowLead};
+use super::*;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+pub const TITLE_COVER_W_DP: f32 = 112.0;
+pub const TITLE_COVER_H_DP: f32 = 168.0;
+/// The big name: at most this many lines, each this high.
+pub const TITLE_NAME_MAX_LINES: usize = 3;
+pub const TITLE_NAME_LINE_DP: f32 = 27.0;
+pub const TITLE_DESC_LINE_DP: f32 = 21.0;
+pub const TITLE_DESC_FOLDED_LINES: usize = 2;
+pub const TITLE_DESC_MAX_LINES: usize = 14;
+/// The cover starts this far under the header row's bottom edge.
+const TOP_GAP_DP: f32 = 16.0;
+/// The header row is 44 high with 5 above it inside the header's 54.
+const HEADER_REST_DP: f32 = 5.0;
+const GENRE_ROW_DP: f32 = 44.0;
+
+/// What sits at the end of a chapter row: one glyph, from the real download state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChapterEnd {
+    /// New: a download arrow.
+    Download,
+    /// Queued, nothing received yet: a hollow clock.
+    Waiting,
+    /// Downloading: a ring showing the percent.
+    Ring(u8),
+    /// Downloaded: a grey circle with a tick.
+    Done,
+    /// Didn't finish: a red retry arrow.
+    Retry,
+}
+
+/// The state words under a chapter's name (the date and the group come before them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowStatus {
+    DidntFinish,
+    Downloading(u8),
+    Waiting,
+    Sharpening,
+    /// Left part way through: the page it stopped on, from 1.
+    Page(i32),
+    Read,
+    None,
+}
+
+impl RowStatus {
+    /// Writes the words into `out` (nothing is allocated when `out` has room).
+    pub fn write_words(self, out: &mut String) {
+        use std::fmt::Write;
+        match self {
+            RowStatus::DidntFinish => out.push_str("Didn't finish"),
+            RowStatus::Downloading(p) => {
+                let _ = write!(out, "Downloading {p}%");
+            }
+            RowStatus::Waiting => out.push_str("Waiting"),
+            RowStatus::Sharpening => out.push_str("Sharpening…"),
+            RowStatus::Page(p) => {
+                let _ = write!(out, "Page {p}");
+            }
+            RowStatus::Read => out.push_str("Read"),
+            RowStatus::None => {}
+        }
+    }
+
+    /// Only the download states (waiting, downloading, didn't finish) and Sharpening.
+    pub fn write_words_if_download(self, out: &mut String) {
+        if matches!(self, RowStatus::DidntFinish | RowStatus::Downloading(_) | RowStatus::Waiting) {
+            self.write_words(out);
+        }
+    }
+
+    pub fn words(self) -> String {
+        let mut s = String::new();
+        self.write_words(&mut s);
+        s
+    }
+}
+
+/// What the page shows under its header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleBody {
+    Content,
+    /// Nothing to show yet and the site is being asked: placeholders.
+    Loading,
+    /// Nothing to show and the site failed: the failed page.
+    Failed,
+}
+
+/// The five lines of the Download sheet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DlChoice {
+    Next,
+    NextFive,
+    AllUnread,
+    All,
+    Pick,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DlChoiceRow {
+    pub choice: DlChoice,
+    pub title: String,
+    pub sub: String,
+    pub enabled: bool,
+}
+
+/// The sheet on screen: the glass, its five rows (60 high), the Cancel button.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DlSheet {
+    pub sheet: Rect,
+    pub rows: [Rect; 5],
+    pub cancel: Rect,
+}
+
+/// Where the parts of the page are, in screen positions for the current scroll.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleFlow {
+    pub cover: Rect,
+    pub name: Rect,
+    /// Continue / Start reading, 48 high. None when everything is read or there are no chapters.
+    pub main: Option<Rect>,
+    /// "You're up to date", in the main button's place.
+    pub note: Option<Rect>,
+    pub library: Rect,
+    pub download: Rect,
+    pub desc: Option<Rect>,
+    /// More than two lines of description: a fold is worth offering.
+    pub desc_folds: bool,
+    /// Where the genre chips go while the description is open.
+    pub genre: Option<Rect>,
+    pub label: Rect,
+    pub filter: Rect,
+    pub card: Rect,
+    pub row_h: f32,
+    /// The page's whole height from the header's bottom edge, plus room at the end.
+    pub content_h: f32,
+}
+
+/// What a row of the title's list holds, where.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleRowGeom {
+    pub row: Rect,
+    pub lead: Option<Rect>,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub end: Option<Rect>,
+    /// The translate circle, left of the end box, when translation is set up.
+    pub translate: Option<Rect>,
+}
+
+/// A genre chip, positioned from the top left of the chips' area.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenreChip {
+    pub rel: Rect,
+    pub tag: String,
+}
+
+/// What the page keeps between frames: the rows shown, their first lines, and the main
+/// button's words. Rebuilt only when the chapters or the filters change.
+pub struct TitleRows {
+    pub rows: Arc<Vec<ChapterItem>>,
+    pub subs: Arc<Vec<String>>,
+    pub main: Option<(String, String)>,
+    pub up_to_date: bool,
+}
+
+/// The strings the page draws that only change with the title: the cover's key and the
+/// status line ("Ongoing · MangaDex"). Made once per title, not per frame.
+pub struct TitleStatic {
+    pub cover_key: String,
+    pub status: String,
+    pub name: Arc<str>,
+}
+
+/// Cuts a name's lines to `max`, ending the last with "…" when lines were lost.
+pub fn cap_name_lines(mut lines: Vec<String>, max: usize) -> Vec<String> {
+    if lines.len() > max {
+        lines.truncate(max);
+        if let Some(last) = lines.last_mut() {
+            let kept = last.trim_end_matches(['…', '.', ' ']).to_string();
+            *last = format!("{kept}…");
+        }
+    }
+    lines
+}
+
+/// "Today", "3 days ago", "1 month ago": how long ago a chapter came out, in plain words.
+/// Nothing when the site gave no date.
+pub fn chapter_age(ts_ms: i64, now_ms: i64, tz_offset_ms: i64) -> String {
+    if ts_ms <= 0 {
+        return String::new();
+    }
+    let day = 86_400_000i64;
+    let days = ((now_ms + tz_offset_ms).div_euclid(day) - (ts_ms + tz_offset_ms).div_euclid(day)).max(0);
+    let plural = |n: i64, unit: &str| if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") };
+    match days {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=29 => format!("{days} days ago"),
+        30..=364 => plural((days / 30).max(1), "month"),
+        _ => "over a year ago".into(),
+    }
+}
+
+/// The percent a download shows, or None while nothing has arrived. A negative total is a
+/// guess (a stream's size is not known up front): the percent still counts.
+fn download_pct(done: i32, total: i32) -> Option<u8> {
+    if total > 0 {
+        Some((done.max(0) as i64 * 100 / total as i64).clamp(0, 100) as u8)
+    } else if total < 0 {
+        Some((done.max(0) as i64 * 100 / -(total as i64)).clamp(0, 100) as u8)
+    } else if done > 0 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+/// The percent a row shows for a download's counts (None while it waits).
+pub(crate) fn title_pct(p: (i32, i32)) -> Option<u8> {
+    download_pct(p.0, p.1)
+}
+
+/// "Chapters 4 to 8" from two chapter names that share the word "Chapter", else "A to B".
+fn range_words(first: &str, last: &str) -> String {
+    for (one, many) in [("Chapter ", "Chapters "), ("Episode ", "Episodes ")] {
+        if let (Some(a), Some(b)) = (first.strip_prefix(one), last.strip_prefix(one)) {
+            return format!("{many}{a} to {b}");
+        }
+    }
+    format!("{first} to {last}")
+}
+
+impl AppState {
+    /// The glass title page: Modern on a phone.
+    pub fn title_flow_on(&self) -> bool {
+        self.screen == Screen::MangaDetail && self.glass_page()
+    }
+
+    pub fn title_body(&self) -> TitleBody {
+        if !self.detail_chapters.is_empty() {
+            TitleBody::Content
+        } else if self.detail_loading {
+            TitleBody::Loading
+        } else if self.detail_error.is_some() {
+            TitleBody::Failed
+        } else {
+            TitleBody::Content
+        }
+    }
+
+    /// The page scrolled: the header washes the rows passing under it.
+    pub fn title_scrolled(&self) -> bool {
+        self.title_flow_on() && self.scroll_y > 8.0 * self.density
+    }
+
+    /// The title in the header, once the big name has scrolled under it.
+    pub fn title_header_name(&self) -> Option<&str> {
+        if !self.title_flow_on() || self.selecting_chapters() || self.title_body() != TitleBody::Content {
+            return None;
+        }
+        let gone = (TOP_GAP_DP - HEADER_REST_DP + TITLE_NAME_LINE_DP) * self.density;
+        if self.scroll_y > gone { self.detail_manga.as_ref().map(|m| m.title.as_str()) } else { None }
+    }
+
+    // ---- chapter states ----
+
+    fn download_failed(&self, id: i64) -> bool {
+        !self.download_jobs.is_empty() && self.download_jobs.iter().any(|j| j.chapter.id == id && matches!(j.state, DlState::Failed(_)))
+    }
+
+    /// The glyph at the end of a chapter's row, from the downloads the app tracks.
+    pub fn chapter_end(&self, ch: &ChapterItem) -> ChapterEnd {
+        if !ch.downloaded_path.is_empty() {
+            return ChapterEnd::Done;
+        }
+        if let Some(&(done, total)) = self.downloading_chapters.get(&ch.id) {
+            return match download_pct(done, total) {
+                Some(p) => ChapterEnd::Ring(p),
+                None => ChapterEnd::Waiting,
+            };
+        }
+        if self.download_failed(ch.id) { ChapterEnd::Retry } else { ChapterEnd::Download }
+    }
+
+    /// The state words under a chapter's name.
+    pub fn chapter_status(&self, ch: &ChapterItem) -> RowStatus {
+        match self.chapter_end(ch) {
+            ChapterEnd::Retry => return RowStatus::DidntFinish,
+            ChapterEnd::Ring(p) => return RowStatus::Downloading(p),
+            ChapterEnd::Waiting => return RowStatus::Waiting,
+            ChapterEnd::Download | ChapterEnd::Done => {}
+        }
+        if self.sharpening_chapters.contains(&ch.id) {
+            RowStatus::Sharpening
+        } else if !ch.read && ch.last_page_read > 0 {
+            RowStatus::Page(ch.last_page_read + 1)
+        } else if ch.read {
+            RowStatus::Read
+        } else {
+            RowStatus::None
+        }
+    }
+
+    // ---- the rows ----
+
+    fn title_rows_key(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.settings.dedup_chapters, self.detail_unread_only, self.detail_chapters_asc, self.detail_chapters.len()).hash(&mut h);
+        (self.detail_manga.as_ref().map(|m| m.kind), ((self.clock_ms as i64 + self.tz_offset_ms).div_euclid(86_400_000))).hash(&mut h);
+        for c in &self.detail_chapters {
+            (c.id, c.read, c.last_page_read, c.position_ms, c.downloaded_path.is_empty(), c.name.len(), c.date_upload).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn title_main_words_now(&self) -> Option<(String, String)> {
+        if self.detail_chapters.is_empty() || self.detail_chapters.iter().all(|c| c.read) {
+            return None;
+        }
+        let (chs, i) = self.detail_fab_target()?;
+        let ch = &chs[i];
+        let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
+        let verb = if started { "Continue" } else if anime { "Start watching" } else { "Start reading" };
+        let end = if !anime && !ch.read && ch.last_page_read > 0 { format!(" · page {}", ch.last_page_read + 1) } else { String::new() };
+        Some((format!("{verb} · {name}"), end))
+    }
+
+    /// The kept rows, built once per change.
+    pub fn title_rows_view(&self) -> Arc<TitleRows> {
+        let key = self.title_rows_key();
+        if let Some((k, v)) = self.title_rows_cache.borrow().as_ref() {
+            if *k == key {
+                return v.clone();
+            }
+        }
+        let rows = self.visible_detail_chapters();
+        let now = self.clock_ms as i64;
+        let subs: Vec<String> = rows
+            .iter()
+            .map(|c| {
+                let age = chapter_age(c.date_upload, now, self.tz_offset_ms);
+                let group = shown_scanlator(&c.scanlator);
+                match (age.is_empty(), group.is_empty()) {
+                    (true, true) => String::new(),
+                    (false, true) => age,
+                    (true, false) => group.to_string(),
+                    (false, false) => format!("{age} · {group}"),
+                }
+            })
+            .collect();
+        let v = Arc::new(TitleRows {
+            rows: Arc::new(rows),
+            subs: Arc::new(subs),
+            main: self.title_main_words_now(),
+            up_to_date: !self.detail_chapters.is_empty() && self.detail_chapters.iter().all(|c| c.read),
+        });
+        *self.title_rows_cache.borrow_mut() = Some((key, v.clone()));
+        self.title_row_builds.set(self.title_row_builds.get() + 1);
+        v
+    }
+
+    /// The chapters shown, in order.
+    pub fn title_rows(&self) -> Arc<Vec<ChapterItem>> {
+        self.title_rows_view().rows.clone()
+    }
+
+    /// The first line under each row's name: "3 days ago · group", same order as the rows.
+    pub fn title_row_subs(&self) -> Arc<Vec<String>> {
+        self.title_rows_view().subs.clone()
+    }
+
+    // ---- text kept between frames ----
+
+    /// The cover's key and the status line, rebuilt only when the title changes.
+    pub fn title_static(&mut self) -> Arc<TitleStatic> {
+        let Some(m) = self.detail_manga.as_ref() else { return Arc::new(TitleStatic { cover_key: String::new(), status: String::new(), name: Arc::from("") }) };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (m.id, m.source_id, m.status, m.url.as_str(), m.title.as_str(), self.sources.len()).hash(&mut h);
+        let key = h.finish();
+        if self.title_static.0 == key {
+            return self.title_static.1.clone();
+        }
+        let site = self.source_name_or(m.source_id);
+        let v = Arc::new(TitleStatic { cover_key: m.cover_key(), status: format!("{} · {site}", m.status_label()), name: Arc::from(m.title.as_str()) });
+        self.title_static = (key, v.clone());
+        v
+    }
+
+    /// What a piece of the page's text is made from, with the width and size it is set at:
+    /// the key its lines are kept under. `tag`: 0 the name, 1 the folded description, 2 the
+    /// whole description, 3 the main button's words.
+    pub fn title_text_key(&self, tag: u8, w_px: f32, em_px: f32) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (tag, w_px.to_bits(), em_px.to_bits()).hash(&mut h);
+        match tag {
+            0 => self.detail_manga.as_ref().map(|m| m.title.as_str()).hash(&mut h),
+            1 | 2 => self.detail_manga.as_ref().map(|m| m.description.trim()).hash(&mut h),
+            _ => self.title_rows_view().main.hash(&mut h),
+        }
+        h.finish()
+    }
+
+    /// Lines kept under `key`, if they were made.
+    pub fn wrap_get(&self, key: u64) -> Option<Arc<Vec<String>>> {
+        self.wrap_cache.get(&key).cloned()
+    }
+
+    /// Keeps the lines made for `key` (the cache is emptied when it grows past a few hundred).
+    pub fn wrap_put(&mut self, key: u64, lines: Vec<String>) -> Arc<Vec<String>> {
+        if self.wrap_cache.len() > 300 {
+            self.wrap_cache.clear();
+        }
+        let v = Arc::new(lines);
+        self.wrap_cache.insert(key, v.clone());
+        v
+    }
+
+    // ---- layout ----
+
+    fn title_desc_key(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.detail_manga.as_ref().map(|m| m.description.as_str()), self.width.to_bits(), self.density.to_bits()).hash(&mut h);
+        h.finish()
+    }
+
+    /// The drawing side tells how many lines the description needs at this width.
+    pub fn set_desc_lines_measured(&self, n: usize) {
+        self.desc_lines_measured.set((self.title_desc_key(), n));
+    }
+
+    /// How many lines the whole description takes: what was measured, else a guess.
+    pub fn title_desc_total_lines(&self) -> usize {
+        let Some(m) = self.detail_manga.as_ref() else { return 0 };
+        let text = m.description.trim();
+        if text.is_empty() {
+            return 0;
+        }
+        let (key, n) = self.desc_lines_measured.get();
+        if key == self.title_desc_key() {
+            return n.max(1);
+        }
+        let per_line = ((self.width / self.density - 32.0) / 7.2).max(8.0);
+        ((text.chars().count() as f32 / per_line).ceil() as usize).clamp(1, TITLE_DESC_MAX_LINES)
+    }
+
+    fn title_genre_key(&self) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.detail_manga.as_ref().map(|m| m.genre.as_str()), self.width.to_bits(), self.density.to_bits()).hash(&mut h);
+        h.finish()
+    }
+
+    /// The drawing side lays the genre chips out and keeps them.
+    pub fn set_genre_chips(&self, rows: usize, chips: Vec<GenreChip>) {
+        *self.title_genre.borrow_mut() = (self.title_genre_key(), rows, Arc::new(chips));
+    }
+
+    pub fn genre_chips_ready(&self) -> bool {
+        self.title_genre.borrow().0 == self.title_genre_key()
+    }
+
+    fn title_genre_rows(&self) -> usize {
+        let g = self.title_genre.borrow();
+        if g.0 == self.title_genre_key() { g.1.max(1) } else { 1 }
+    }
+
+    pub fn title_has_genre(&self) -> bool {
+        self.detail_manga.as_ref().is_some_and(|m| m.genre.split(',').any(|t| !t.trim().is_empty()))
+    }
+
+    /// The chip layout, if it has been made for this width.
+    pub fn title_genre_chips(&self) -> Option<Arc<Vec<GenreChip>>> {
+        let g = self.title_genre.borrow();
+        (g.0 == self.title_genre_key()).then(|| g.2.clone())
+    }
+
+    /// Continue, Start reading: the words, and the end that is always kept whole (" · page 3").
+    pub fn title_main_words(&self) -> Option<(String, String)> {
+        self.title_rows_view().main.clone()
+    }
+
+    /// Every chapter is read: nothing is left to continue with.
+    pub fn title_up_to_date(&self) -> bool {
+        self.title_rows_view().up_to_date
+    }
+
+    pub fn title_library_on(&self) -> bool {
+        self.detail_manga.as_ref().is_some_and(|m| m.in_library)
+    }
+
+    /// The author line and the status line under a name of `name_lines` lines.
+    pub fn title_meta_rects(&self, name_lines: usize) -> (Rect, Rect) {
+        Self::title_meta_in(&self.title_flow(), name_lines, self.density)
+    }
+
+    /// The same from a flow already made (the drawing asks once per frame).
+    pub fn title_meta_in(f: &TitleFlow, name_lines: usize, d: f32) -> (Rect, Rect) {
+        let n = name_lines.clamp(1, TITLE_NAME_MAX_LINES) as f32;
+        let y = f.name.y + n * TITLE_NAME_LINE_DP * d + 7.0 * d;
+        let line = gp::ROW_DESC_LINE_DP * d;
+        (Rect::new(f.name.x, y, f.name.w, line), Rect::new(f.name.x, y + line, f.name.w, line))
+    }
+
+    /// The page, laid out for the current scroll.
+    pub fn title_flow(&self) -> TitleFlow {
+        let d = self.density;
+        let x0 = gp::SIDE_DP * d;
+        let w = (self.width - 2.0 * x0).max(1.0);
+        let top = self.header_bottom() - HEADER_REST_DP * d - self.scroll_y;
+        if self.selecting_chapters() {
+            return self.title_picking_flow(top);
+        }
+        let cover = Rect::new(x0, top + TOP_GAP_DP * d, TITLE_COVER_W_DP * d, TITLE_COVER_H_DP * d);
+        let nx = cover.x + cover.w + 16.0 * d;
+        let name = Rect::new(nx, cover.y, (self.width - x0 - nx).max(1.0), TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
+        let mut y = cover.y + cover.h + 16.0 * d;
+        let (mut main, mut note) = (None, None);
+        let view = self.title_rows_view();
+        if view.up_to_date {
+            note = Some(Rect::new(x0, y, w, gp::BTN_MAIN_DP * d));
+            y += gp::BTN_MAIN_DP * d + 12.0 * d;
+        } else if view.main.is_some() {
+            main = Some(Rect::new(x0, y, w, gp::BTN_MAIN_DP * d));
+            y += gp::BTN_MAIN_DP * d + 12.0 * d;
+        }
+        let half = (w - 12.0 * d) * 0.5;
+        let h = gp::BTN_STAND_DP * d;
+        let library = Rect::new(x0, y, half, h);
+        let download = Rect::new(x0 + half + 12.0 * d, y, half, h);
+        y += h;
+        let total = self.title_desc_total_lines();
+        let folds = total > TITLE_DESC_FOLDED_LINES;
+        let mut desc = None;
+        if total > 0 {
+            y += 16.0 * d;
+            let lines = if self.detail_desc_expanded { total.min(TITLE_DESC_MAX_LINES) } else { total.min(TITLE_DESC_FOLDED_LINES) };
+            let r = Rect::new(x0, y, w, lines as f32 * TITLE_DESC_LINE_DP * d);
+            y += r.h;
+            desc = Some(r);
+        }
+        let mut genre = None;
+        if self.detail_desc_expanded && self.title_has_genre() {
+            y += 12.0 * d;
+            let rows = self.title_genre_rows() as f32;
+            let r = Rect::new(x0, y, w, rows * GENRE_ROW_DP * d - 8.0 * d);
+            y += r.h;
+            genre = Some(r);
+        }
+        y += gp::LABEL_TOP_DP * d;
+        let label = Rect::new(gp::LABEL_X_DP * d, y, (w - 2.0 * 16.0 * d).max(1.0), gp::LABEL_H_DP * d);
+        y += gp::LABEL_H_DP * d + gp::LABEL_BOTTOM_DP * d;
+        let box_s = gp::END_BOX_DP * d;
+        let filter = Rect::new(x0 + w - 26.0 * d - box_s * 0.5, label.y + label.h * 0.5 - box_s * 0.5, box_s, box_s);
+        let row_h = gp::ROW_MIN_TWO_DP * d;
+        let n = view.rows.len().max(1) as f32;
+        let card = Rect::new(x0, y, w, n * row_h);
+        let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
+        TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, content_h }
+    }
+
+    /// While chapters are picked the hero is gone: the name as a plain line, the count, the
+    /// rows (the Selection board).
+    fn title_picking_flow(&self, top: f32) -> TitleFlow {
+        let d = self.density;
+        let x0 = gp::SIDE_DP * d;
+        let w = (self.width - 2.0 * x0).max(1.0);
+        let name = Rect::new(x0, top + TOP_GAP_DP * d, w, TITLE_NAME_LINE_DP * d);
+        let label = Rect::new(gp::LABEL_X_DP * d, name.y + name.h + gp::LABEL_TOP_DP * d, (w - 32.0 * d).max(1.0), gp::LABEL_H_DP * d);
+        let row_h = gp::ROW_MIN_TWO_DP * d;
+        let n = self.title_rows().len().max(1) as f32;
+        let card = Rect::new(x0, label.y + label.h + gp::LABEL_BOTTOM_DP * d, w, n * row_h);
+        let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
+        let none = Rect::default();
+        TitleFlow { cover: none, name, main: None, note: None, library: none, download: none, desc: None, desc_folds: false, genre: None, label, filter: none, card, row_h, content_h }
+    }
+
+    /// Runs `change` (which starts or ends picking) and moves the scroll so the rows stay
+    /// where they were on screen, though the hero above them appears or goes.
+    pub(crate) fn keeping_rows_still(&mut self, change: impl FnOnce(&mut Self)) {
+        if !self.title_flow_on() || self.title_body() != TitleBody::Content {
+            change(self);
+            return;
+        }
+        let before = self.title_flow().card.y + self.scroll_y;
+        change(self);
+        let after = self.title_flow().card.y + self.scroll_y;
+        self.scroll_y = (self.scroll_y + (after - before)).max(0.0);
+    }
+
+    /// The most the page scrolls: the last row ends above the tab bar.
+    pub fn title_max_scroll(&self) -> f32 {
+        if self.title_body() != TitleBody::Content {
+            return 0.0;
+        }
+        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
+        (self.title_flow().content_h - view).max(0.0)
+    }
+
+    pub fn title_row_rect(&self, i: usize) -> Option<Rect> {
+        if self.title_body() != TitleBody::Content || i >= self.title_rows().len() {
+            return None;
+        }
+        let f = self.title_flow();
+        Some(Rect::new(f.card.x, f.card.y + i as f32 * f.row_h, f.card.w, f.row_h))
+    }
+
+    pub fn title_row_geom(&self, i: usize) -> Option<TitleRowGeom> {
+        if self.title_body() != TitleBody::Content || i >= self.title_rows().len() {
+            return None;
+        }
+        Some(self.title_row_geom_in(&self.title_flow(), i))
+    }
+
+    /// Row `i`'s parts from a flow already made (the drawing asks once per frame).
+    pub fn title_row_geom_in(&self, f: &TitleFlow, i: usize) -> TitleRowGeom {
+        let row = Rect::new(f.card.x, f.card.y + i as f32 * f.row_h, f.card.w, f.row_h);
+        let d = self.density;
+        let picking = self.selecting_chapters();
+        let (lead, end) = if picking { (RowLead::Icon, RowEnd::None) } else { (RowLead::None, RowEnd::Glyph) };
+        let RowGrid { lead, text_x, text_w, end, .. } = gp::row_grid(row, lead, end, d);
+        let translate = if !picking && self.shows_translate_circle() {
+            end.map(|e| Rect::new(e.x - e.w, e.y, e.w, e.h))
+        } else {
+            None
+        };
+        let text_w = match translate {
+            Some(t) => (t.x - 12.0 * d - text_x).max(0.0),
+            None => text_w,
+        };
+        TitleRowGeom { row, lead, text_x, text_w, end, translate }
+    }
+
+    /// The row's parts as the grid gives them (the end box is the 44 dp box centred 26 from the edge).
+    pub fn title_row_parts(&self, i: usize) -> Option<TitleRowGeom> {
+        self.title_row_geom(i)
+    }
+
+    /// The row at (x, y) among the rows shown.
+    pub fn title_row_at(&self, x: f32, y: f32) -> Option<usize> {
+        let first = self.title_row_rect(0)?;
+        if x < first.x || x >= first.x + first.w || y < first.y || y < self.header_bottom() {
+            return None;
+        }
+        let row = ((y - first.y) / first.h) as usize;
+        (row < self.title_rows().len()).then_some(row)
+    }
+
+    // ---- loading and failing ----
+
+    /// The placeholders, as the boards have them: the cover, two name bars, two small lines,
+    /// the main button, two buttons, two text bars, the card, and two bars in each of four
+    /// rows. The first is the cover.
+    pub fn title_skeleton(&self) -> [Rect; 19] {
+        let d = self.density;
+        let f = self.title_flow();
+        let col = f.name;
+        let bar = |frac: f32, y: f32, h: f32| Rect::new(col.x, col.y + y * d, col.w * frac, h * d);
+        let mut y = f.cover.y + f.cover.h + 16.0 * d;
+        let main = Rect::new(f.cover.x, y, self.width - 2.0 * f.cover.x, gp::BTN_MAIN_DP * d);
+        y += main.h + 12.0 * d;
+        let half = (main.w - 12.0 * d) * 0.5;
+        let b1 = Rect::new(main.x, y, half, gp::BTN_STAND_DP * d);
+        let b2 = Rect::new(main.x + half + 12.0 * d, y, half, gp::BTN_STAND_DP * d);
+        y += b1.h + 20.0 * d;
+        let t1 = Rect::new(main.x, y, main.w * 0.95, 14.0 * d);
+        let t2 = Rect::new(main.x, y + 14.0 * d + 10.0 * d, main.w * 0.70, 14.0 * d);
+        let card = Rect::new(main.x, t2.y + t2.h + 32.0 * d, main.w, 4.0 * f.row_h);
+        let mut out = [Rect::default(); 19];
+        out[0] = f.cover;
+        out[1] = bar(0.90, 4.0, 20.0);
+        out[2] = bar(0.60, 32.0, 20.0);
+        out[3] = bar(0.70, 66.0, 13.0);
+        out[4] = bar(0.45, 87.0, 13.0);
+        out[5] = main;
+        out[6] = b1;
+        out[7] = b2;
+        out[8] = t1;
+        out[9] = t2;
+        out[10] = card;
+        let inner = card.w - 2.0 * gp::ROW_PAD_X_DP * d;
+        for k in 0..4 {
+            let ry = card.y + k as f32 * f.row_h;
+            out[11 + 2 * k] = Rect::new(card.x + gp::ROW_PAD_X_DP * d, ry + (f.row_h - 34.0 * d) * 0.5, inner * 0.40, 14.0 * d);
+            out[12 + 2 * k] = Rect::new(card.x + gp::ROW_PAD_X_DP * d, ry + (f.row_h - 34.0 * d) * 0.5 + 22.0 * d, inner * 0.25, 12.0 * d);
+        }
+        out
+    }
+
+    /// The failed page's headline and what to do, from what went wrong.
+    pub fn title_error_words(&self) -> Option<(String, String)> {
+        let raw = self.detail_error.as_deref()?;
+        let m = self.detail_manga.as_ref();
+        let site = m.map_or_else(|| "The site".to_string(), |m| self.source_name_or(m.source_id));
+        let tip = site_error_tip(raw, &site);
+        Some(("Couldn't load this title".to_string(), tip))
+    }
+
+    fn source_name_or(&self, source_id: i64) -> String {
+        self.resolve_source_info(source_id).map(|s| s.name.clone()).filter(|n| !n.is_empty()).or_else(|| self.backup_source_names.get(&source_id).cloned()).unwrap_or_else(|| "The site".to_string())
+    }
+
+    /// The failed page: an icon, a headline, the help, Try again (the main button) and
+    /// Open in browser. The same parts as the empty Library.
+    pub fn title_error_layout(&self) -> Option<EmptyLayout> {
+        if self.screen != Screen::MangaDetail || self.title_body() != TitleBody::Failed {
+            return None;
+        }
+        let d = self.density;
+        let (cl, cw) = (self.content_left(), self.content_width());
+        let icon_s = 64.0 * d;
+        let top = self.header_bottom() - HEADER_REST_DP * d;
+        let icon = Rect::new(cl + (cw - icon_s) * 0.5, top + 96.0 * d, icon_s, icon_s);
+        let title = Rect::new(cl + 2.0 * gp::SIDE_DP * d, icon.y + icon.h + 16.0 * d, cw - 4.0 * gp::SIDE_DP * d, 21.0 * d);
+        let chars = self.title_error_words().map_or(0, |(_, t)| t.chars().count());
+        let per_line = ((title.w / d) / 7.0).max(10.0);
+        let lines = ((chars as f32 / per_line).ceil() as usize).clamp(1, 3);
+        let text = Rect::new(title.x, title.y + title.h + 6.0 * d, title.w, lines as f32 * 21.0 * d);
+        let open = Rect::new(title.x, text.y + text.h + 24.0 * d, title.w, gp::BTN_MAIN_DP * d);
+        let second = Rect::new(title.x, open.y + open.h + 12.0 * d, title.w, gp::BTN_STAND_DP * d);
+        Some(EmptyLayout { icon, title, text, lines, open, second })
+    }
+
+    /// A tap on the failed page: Try again asks the site again; Open in browser opens the
+    /// title's page. True when the tap was one of those.
+    pub(crate) fn title_error_tap(&mut self, x: f32, y: f32) -> bool {
+        let Some(e) = self.title_error_layout() else { return false };
+        if e.open.contains(x, y) {
+            self.refresh_detail_manga();
+            true
+        } else if e.second.contains(x, y) {
+            self.open_detail_website();
+            true
+        } else {
+            false
+        }
+    }
+
+    // ---- taps ----
+
+    /// A tap on the page below the header, on the glass phone: the same rectangles the
+    /// drawing uses.
+    pub(crate) fn title_flow_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        match self.title_body() {
+            TitleBody::Failed => {
+                self.title_error_tap(x, y);
+                return;
+            }
+            TitleBody::Loading => return,
+            TitleBody::Content => {}
+        }
+        let f = self.title_flow();
+        if f.main.is_some_and(|m| m.contains(x, y)) {
+            if let (Some(m), Some((chs, target))) = (self.detail_manga.clone(), self.detail_fab_target()) {
+                self.open_reader(m, chs, target);
+            }
+            return;
+        }
+        if f.library.contains(x, y) {
+            self.toggle_detail_library(db);
+            return;
+        }
+        if f.download.contains(x, y) {
+            self.open_title_menu(TitleMenu::Download);
+            return;
+        }
+        if f.filter.contains(x, y) {
+            self.open_title_menu(TitleMenu::Filter);
+            return;
+        }
+        if f.desc.is_some_and(|r| r.contains(x, y)) {
+            if f.desc_folds || self.detail_desc_expanded {
+                self.detail_desc_expanded = !self.detail_desc_expanded;
+            }
+            return;
+        }
+        if let (Some(g), Some(chips)) = (f.genre, self.title_genre_chips()) {
+            if let Some(c) = chips.iter().find(|c| Rect::new(g.x + c.rel.x, g.y + c.rel.y, c.rel.w, c.rel.h).contains(x, y)) {
+                let tag = c.tag.clone();
+                if !self.all_searchable_sources().is_empty() {
+                    self.toast(format!("Searching genre: {tag}"));
+                    self.start_global_search(tag);
+                } else {
+                    self.library_query = tag.clone();
+                    self.switch_main_tab(MainTab::Library, db);
+                    self.toast(format!("Filtered library by \"{tag}\""));
+                }
+                return;
+            }
+        }
+        let Some(i) = self.title_row_at(x, y) else { return };
+        let (Some(g), Some(ch)) = (self.title_row_geom(i), self.title_rows().get(i).cloned()) else { return };
+        if g.end.is_some_and(|e| e.contains(x, y)) {
+            self.on_download_button(&ch, db, now_ms);
+        } else if g.translate.is_some_and(|t| t.contains(x, y)) {
+            self.on_translate_button(&ch, db, now_ms);
+        } else {
+            let chapters = self.deduped_detail_chapters();
+            if let (Some(idx), Some(m)) = (chapters.iter().position(|c| c.id == ch.id && c.url == ch.url), self.detail_manga.clone()) {
+                self.open_reader(m, chapters, idx);
+            }
+        }
+    }
+
+    // ---- download choices ----
+
+    /// The chapters each choice would download, oldest first, from the reading position: the
+    /// furthest chapter read. "Next" is what comes after it.
+    fn dl_targets(&self, choice: DlChoice) -> Vec<ChapterItem> {
+        let list = self.deduped_detail_chapters();
+        // `list` is newest first: a smaller index is a chapter further on.
+        let position = list.iter().position(|c| c.read).unwrap_or(list.len());
+        let after = || list[..position].iter().rev().filter(|c| !c.read).cloned();
+        match choice {
+            DlChoice::Next => after().take(1).collect(),
+            DlChoice::NextFive => after().take(5).collect(),
+            DlChoice::AllUnread => list.iter().rev().filter(|c| !c.read).cloned().collect(),
+            DlChoice::All => list.iter().rev().cloned().collect(),
+            DlChoice::Pick => Vec::new(),
+        }
+    }
+
+    /// The five lines of the sheet, with their words and whether they can be used.
+    pub fn dl_choices(&self) -> Vec<DlChoiceRow> {
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        let (one, many) = if anime { ("episode", "episodes") } else { ("chapter", "chapters") };
+        let list = self.deduped_detail_chapters();
+        let next = self.dl_targets(DlChoice::Next);
+        let five = self.dl_targets(DlChoice::NextFive);
+        let unread = self.dl_targets(DlChoice::AllUnread).len();
+        let nothing_after = || match list.iter().find(|c| c.read) {
+            Some(c) => format!("Nothing after {}", c.name),
+            None => format!("No {many} yet"),
+        };
+        let count = |n: usize| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
+        let row = |choice, title: String, sub: String, enabled| DlChoiceRow { choice, title, sub, enabled };
+        vec![
+            row(DlChoice::Next, format!("Next {one}"), next.first().map_or_else(nothing_after, |c| c.name.clone()), !next.is_empty()),
+            row(
+                DlChoice::NextFive,
+                format!("Next 5 {many}"),
+                match (five.first(), five.last()) {
+                    (Some(a), Some(b)) if five.len() > 1 => range_words(&a.name, &b.name),
+                    (Some(a), _) => a.name.clone(),
+                    _ => nothing_after(),
+                },
+                !five.is_empty(),
+            ),
+            row(DlChoice::AllUnread, if anime { "All unwatched".into() } else { "All unread".into() }, if unread == 0 { "Nothing unread".into() } else { count(unread) }, unread > 0),
+            row(DlChoice::All, format!("All {many}"), if list.is_empty() { format!("No {many} yet") } else { count(list.len()) }, !list.is_empty()),
+            row(DlChoice::Pick, format!("Pick {many}…"), String::new(), true),
+        ]
+    }
+
+    /// The sheet's rectangles. Only on a phone, only while the Download list is open.
+    pub fn dl_sheet(&self) -> Option<DlSheet> {
+        if self.desktop || self.title_menu != Some(TitleMenu::Download) {
+            return None;
+        }
+        let d = self.density;
+        let row_h = gp::ROW_MIN_TWO_DP * d;
+        let rows_h = 5.0 * row_h;
+        let sheet = gp::sheet(self.width, self.height - self.bot_ins, rows_h, d);
+        let top = gp::sheet_rows_top(sheet, d);
+        let mut rows = [Rect::default(); 5];
+        for (i, r) in rows.iter_mut().enumerate() {
+            *r = Rect::new(sheet.x, top + i as f32 * row_h, sheet.w, row_h);
+        }
+        Some(DlSheet { sheet, rows, cancel: gp::sheet_cancel(sheet, rows_h, d) })
+    }
+
+    /// The choices as they were when the sheet opened (what is drawn and what a tap means).
+    pub fn dl_rows(&self) -> Arc<Vec<DlChoiceRow>> {
+        match &self.dl_snapshot {
+            Some(s) => s.clone(),
+            None => Arc::new(self.dl_choices()),
+        }
+    }
+
+    /// A tap while the sheet is open.
+    pub(crate) fn dl_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some(sh) = self.dl_sheet() else { return };
+        if sh.cancel.contains(x, y) || !sh.sheet.contains(x, y) {
+            self.close_title_menu();
+            return;
+        }
+        let rows = self.dl_rows();
+        if let Some(i) = sh.rows.iter().position(|r| r.contains(x, y)) {
+            if rows.get(i).is_some_and(|r| r.enabled) {
+                let c = rows[i].choice;
+                self.pick_dl_choice(c, db);
+            }
+        }
+    }
+
+    /// One of the sheet's lines: queues what it names through the normal download path.
+    pub fn pick_dl_choice(&mut self, choice: DlChoice, _db: &MangaDb) {
+        self.close_title_menu();
+        if choice == DlChoice::Pick {
+            self.keeping_rows_still(|s| s.chapter_selection = Some(ChapterSelection { keep: true, ..Default::default() }));
+            return;
+        }
+        let targets = self.dl_targets(choice);
+        if targets.is_empty() {
+            self.toast("Nothing to download");
+            return;
+        }
+        self.download_chapters(&targets);
+    }
+
+    /// Sends `list` to the downloader one by one (those already downloaded or going are
+    /// skipped) and says how many started. Returns that number.
+    pub(crate) fn download_chapters(&mut self, list: &[ChapterItem]) -> usize {
+        let Some(m) = self.detail_manga.as_ref() else { return 0 };
+        let anime = m.kind == 1;
+        if m.source_id == LOCAL_SOURCE_ID {
+            self.toast("Local chapters are already on device");
+            return 0;
+        }
+        if !self.has_installed_source(m.source_id) {
+            self.toast("Extension not installed");
+            return 0;
+        }
+        let before = self.downloading_chapters.len();
+        for c in list {
+            self.queue_chapter_download(c);
+        }
+        let n = self.downloading_chapters.len().saturating_sub(before);
+        let unit = if anime { "episode" } else { "chapter" };
+        if n == 0 {
+            self.toast("Already downloaded");
+        } else if n > 1 {
+            self.toast(format!("Downloading {n} {unit}s..."));
+        }
+        n
+    }
+
+    /// Closes the open list (the sheet's lines are forgotten with it).
+    pub fn close_title_menu_for_tests(&mut self) {
+        self.close_title_menu();
+    }
+
+    pub(crate) fn close_title_menu(&mut self) {
+        self.title_menu = None;
+        self.dl_snapshot = None;
+    }
+
+    // ---- the tray ----
+
+    /// The tray takes the tab bar's place while chapters are picked.
+    pub fn title_tray_on(&self) -> bool {
+        self.title_flow_on() && self.selecting_chapters()
+    }
+
+    /// "12 selected", made once per count.
+    pub fn selected_words(&self) -> Arc<str> {
+        let n = self.selected_count();
+        let mut c = self.sel_words.borrow_mut();
+        if c.0 != n || c.1.is_empty() {
+            *c = (n, Arc::from(format!("{n} selected")));
+        }
+        c.1.clone()
+    }
+
+    /// An action that can do something for what is picked now; the rest are dim.
+    pub fn selection_enabled(&self, a: SelAction) -> bool {
+        let mut picked = self.detail_chapters.iter().filter(|c| self.chapter_is_selected(c.id)).peekable();
+        if picked.peek().is_none() {
+            return false;
+        }
+        match a {
+            SelAction::MarkRead | SelAction::MarkUnread | SelAction::EarlierRead => true,
+            SelAction::Download => picked.any(|c| c.downloaded_path.is_empty() && !self.downloading_chapters.contains_key(&c.id)),
+            SelAction::DeleteDownloads => picked.any(|c| !c.downloaded_path.is_empty()),
+        }
+    }
+
+    // ---- the menu ----
+
+    /// The glass menu's place: the header's More button, or the filter box.
+    pub(crate) fn title_glass_menu_rect(&self, n: usize, rules: usize) -> Option<Rect> {
+        let d = self.density;
+        let w = (276.0 * d).min(self.width - 2.0 * gp::SIDE_DP * d);
+        match self.title_menu? {
+            TitleMenu::More => {
+                let b = self.header_rects().boxes[0];
+                Some(gp::menu(self.width - gp::SIDE_DP * d - w, b.y + b.h + 8.0 * d, w, n, rules, d))
+            }
+            TitleMenu::Filter => {
+                let f = self.title_flow().filter;
+                let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
+                let mut y = f.y + f.h + 4.0 * d;
+                if y + h > self.height - self.bot_ins - 8.0 * d {
+                    y = (f.y - h - 4.0 * d).max(self.top_ins + 8.0 * d);
+                }
+                Some(gp::menu(self.width - gp::SIDE_DP * d - w, y, w, n, rules, d))
+            }
+            TitleMenu::Download => None,
+        }
+    }
+
+    /// Mark all read: every chapter of the title.
+    pub(crate) fn mark_all_chapters_read(&mut self, db: &MangaDb) {
+        let ids: Vec<i64> = self.detail_chapters.iter().filter(|c| !c.read).map(|c| c.id).collect();
+        let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
+        if ids.is_empty() {
+            self.toast(if anime { "Everything is already watched" } else { "Everything is already read" });
+            return;
+        }
+        let _ = db.set_chapters_read(&ids, true);
+        if let Some(m) = self.detail_manga.as_ref() {
+            self.detail_chapters = db.list_chapters(m.id).unwrap_or_else(|_| self.detail_chapters.clone());
+        }
+        self.reload_library(db);
+        let n = ids.len();
+        let unit = if anime { "episode" } else { "chapter" };
+        self.toast(format!("Marked {n} {unit}{} {}", if n == 1 { "" } else { "s" }, if anime { "watched" } else { "read" }));
+    }
+
+    /// Search every source for this title's name.
+    pub(crate) fn find_on_other_sites(&mut self) {
+        if let Some(t) = self.detail_manga.as_ref().map(|m| m.title.clone()) {
+            self.start_global_search(t);
+        }
+    }
+
+    /// Take the title out of the library (what the In library button does when it is on).
+    pub(crate) fn remove_detail_from_library(&mut self, db: &MangaDb) {
+        if self.title_library_on() {
+            self.toggle_detail_library(db);
+        }
+    }
+
+    /// The category list for this title (the glass phone's "Add to category").
+    pub(crate) fn add_detail_to_category(&mut self) {
+        let Some(m) = self.detail_manga.clone() else { return };
+        let from = self.title_flow().cover;
+        self.open_category_list_for(m, from);
+    }
+}
+
+/// A site's trouble in words, for the failed page: what to do next.
+pub fn site_error_tip(raw: &str, site: &str) -> String {
+    let e = raw.to_ascii_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| e.contains(w));
+    if raw.contains("isn't installed") {
+        raw.to_string()
+    } else if has(&["rate limit", "too many requests", "http 429"]) {
+        format!("{site} asked the app to slow down. Wait a few seconds, then try again.")
+    } else if has(&["http 403", "http 503", "cloudflare", "captcha", "(403)", "(503)"]) {
+        format!("{site} is blocking the app right now. Open it in the browser once to get past its check, then try again.")
+    } else if has(&["failed to connect", "timeout", "timed out", "unable to resolve", "unknownhost", "no address associated", "connection refused", "connection reset", "network is unreachable", "dns"]) {
+        format!("{site} didn't answer. Check your connection, or try again in a minute.")
+    } else {
+        format!("{site} didn't load. Try again, or open it in the browser to see whether it works there.")
+    }
+}

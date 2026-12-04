@@ -1113,7 +1113,9 @@ impl App {
                 Err(e) => st.on_chapter_sharpened(chapter_id, 0, Some(e)),
             },
             Msg::PageFailed { key, index, err } => st.on_page_failed(&key, index, err),
-            Msg::DownloadProgress { chapter_id, done, total } => st.on_chapter_download_progress(chapter_id, done, total),
+            Msg::DownloadProgress { chapter_id, done, total } => {
+                st.on_chapter_download_progress(chapter_id, done, total);
+            }
             Msg::DownloadDone { chapter_id, dir, err } => st.on_chapter_download_done(chapter_id, dir, err, db),
             Msg::Cover { key, w, h, rgba } => {
                 let ok = w > 0 && h > 0;

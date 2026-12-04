@@ -1136,6 +1136,23 @@ pub struct AppState {
     pub browse_error_details_open: bool,
     /// The title page's open pop-up list (Download, More, or Filter & sort).
     pub title_menu: Option<TitleMenu>,
+    /// The Download sheet's five lines as they were when it opened.
+    pub dl_snapshot: Option<std::sync::Arc<Vec<DlChoiceRow>>>,
+    /// The chapters a Delete download question was asked about (see ui_select.rs).
+    pub delete_armed: Option<Vec<i64>>,
+    /// The title's rows, built again only when the chapters or the filters change (ui_title.rs).
+    pub title_rows_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<TitleRows>)>>,
+    pub title_row_builds: std::cell::Cell<usize>,
+    /// How many lines the description needs at this width, with the key it was measured for.
+    pub desc_lines_measured: std::cell::Cell<(u64, usize)>,
+    /// The genre chips laid out at this width: (key, rows, chips).
+    pub title_genre: std::cell::RefCell<(u64, usize, std::sync::Arc<Vec<GenreChip>>)>,
+    /// "N selected", made once per count.
+    pub sel_words: std::cell::RefCell<(usize, std::sync::Arc<str>)>,
+    /// Text wrapped to lines, kept by text, width and size (the title's big name).
+    pub wrap_cache: HashMap<u64, std::sync::Arc<Vec<String>>>,
+    /// The title's cover key and status line, with the key they were made for.
+    pub title_static: (u64, std::sync::Arc<TitleStatic>),
     /// The Library's Continue reading row (wide windows only).
     pub continue_items: Vec<ContinueItem>,
     /// The History entry the last Remove took out, for Undo.
@@ -1431,6 +1448,15 @@ impl AppState {
             other_side_count: 0,
             browse_error_details_open: false,
             title_menu: None,
+            dl_snapshot: None,
+            delete_armed: None,
+            title_rows_cache: Default::default(),
+            title_row_builds: Default::default(),
+            desc_lines_measured: Default::default(),
+            title_genre: std::cell::RefCell::new((0, 0, Default::default())),
+            sel_words: std::cell::RefCell::new((0, std::sync::Arc::from(""))),
+            wrap_cache: HashMap::new(),
+            title_static: (0, std::sync::Arc::new(TitleStatic { cover_key: String::new(), status: String::new(), name: std::sync::Arc::from("") })),
             continue_items: Vec::new(),
             history_undo: None,
             read_undo: Vec::new(),
@@ -3233,6 +3259,8 @@ impl AppState {
             Screen::Main(t) => Some(*t),
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() => Some(MainTab::More),
+            // The tab the title was opened from stays lit.
+            Screen::MangaDetail if self.glass_page() => Some(self.home_tab()),
             _ => None,
         }
     }
@@ -3632,7 +3660,8 @@ impl AppState {
         self.detail_manga = Some(saved);
         self.detail_chapters = chapters;
         self.chapter_selection = None;
-        self.title_menu = None;
+        self.forget_delete_question();
+        self.close_title_menu();
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
         self.detail_loading = !is_priv;
@@ -3925,7 +3954,8 @@ impl AppState {
     /// puts it under the cover in the left panel; a phone docks it full width along the
     /// bottom, so it never sits on top of a row's buttons (the list stops above it).
     pub fn detail_fab_rect(&self) -> Option<Rect> {
-        if self.detail_chapters.is_empty() || self.selecting_chapters() {
+        // The glass page has its main button in the page, not docked.
+        if self.detail_chapters.is_empty() || self.selecting_chapters() || self.title_flow_on() {
             return None;
         }
         let d = self.density;
@@ -4588,11 +4618,15 @@ impl AppState {
         }
     }
 
-    pub fn on_chapter_download_progress(&mut self, chapter_id: i64, done: i32, total: i32) {
+    /// A download's progress. True when what is on screen changes: the percent a row shows
+    /// (or the Downloads page's count), so a report that changes nothing draws nothing.
+    pub fn on_chapter_download_progress(&mut self, chapter_id: i64, done: i32, total: i32) -> bool {
         // Only rows still downloading: a report can arrive just after a cancel.
-        if let Some(p) = self.downloading_chapters.get_mut(&chapter_id) {
-            *p = (done, total);
-        }
+        let Some(p) = self.downloading_chapters.get_mut(&chapter_id) else { return false };
+        let before = *p;
+        *p = (done, total);
+        let (a, b) = (title_pct(before), title_pct(*p));
+        a != b || (self.screen == Screen::Downloads && before != *p)
     }
 
     pub fn on_chapter_download_done(&mut self, chapter_id: i64, local_dir: String, error: Option<String>, db: &MangaDb) {
@@ -4984,7 +5018,11 @@ impl AppState {
         if self.history_dialog.take().is_some() {
             return;
         }
-        if self.title_menu.take().is_some() || self.choice_menu.take().is_some() {
+        if self.title_menu.is_some() {
+            self.close_title_menu();
+            return;
+        }
+        if self.choice_menu.take().is_some() {
             return;
         }
         if self.cover_menu.is_some() {
@@ -5787,6 +5825,11 @@ impl AppState {
                         self.open_inline_search(cur, "Search private library...");
                     }
                 }
+                Screen::MangaDetail if self.title_flow_on() => {
+                    if self.header_box_hit(0, x, y, false) {
+                        self.open_title_menu(TitleMenu::More);
+                    }
+                }
                 Screen::MangaDetail => {
                     if self.header_box_hit(0, x, y, x > self.width - 60.0 * d) {
                         self.refresh_detail_manga();
@@ -6386,7 +6429,11 @@ impl AppState {
                     self.retry_browse();
                 }
             }
+            Screen::MangaDetail if self.title_flow_on() => self.title_flow_tap(x, y, now_ms, db),
             Screen::MangaDetail => {
+                if self.title_body() == TitleBody::Failed && self.title_error_tap(x, y) {
+                    return;
+                }
                 if self.detail_fab_rect().is_some_and(|f| f.contains(x, y)) {
                     if let (Some(m), Some((chs, target))) = (self.detail_manga.clone(), self.detail_fab_target()) {
                         self.open_reader(m, chs, target);
@@ -7686,6 +7733,13 @@ pub use ui_reader_sheet::SheetRow;
 #[path = "ui_title_menu.rs"]
 mod ui_title_menu;
 pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
+#[path = "ui_title.rs"]
+mod ui_title;
+pub(crate) use ui_title::title_pct;
+pub use ui_title::{
+    cap_name_lines, chapter_age, site_error_tip, ChapterEnd, DlChoice, DlChoiceRow, DlSheet, GenreChip, RowStatus, TitleBody, TitleFlow, TitleRowGeom, TitleRows, TitleStatic, TITLE_COVER_H_DP, TITLE_COVER_W_DP,
+    TITLE_DESC_FOLDED_LINES, TITLE_DESC_LINE_DP, TITLE_DESC_MAX_LINES, TITLE_NAME_LINE_DP, TITLE_NAME_MAX_LINES,
+};
 #[path = "ui_continue.rs"]
 mod ui_continue;
 pub use ui_continue::ContinueItem;
@@ -7758,6 +7812,9 @@ mod reader_sheet_tests;
 #[cfg(test)]
 #[path = "title_page_tests.rs"]
 mod title_page_tests;
+#[cfg(test)]
+#[path = "title_glass_tests.rs"]
+mod title_glass_tests;
 #[cfg(test)]
 #[path = "continue_tests.rs"]
 mod continue_tests;

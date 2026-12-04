@@ -25,6 +25,10 @@ pub enum TitleAct {
     /// Download this many unread chapters, oldest first (`usize::MAX`: all of them).
     Download(usize),
     OpenWebsite,
+    AddToCategory,
+    MarkAllRead,
+    FindElsewhere,
+    RemoveFromLibrary,
     Migrate,
     TogglePrivate,
     CopyTitle,
@@ -41,6 +45,10 @@ pub struct TitleMenuItem {
     pub label: String,
     pub tick: Option<bool>,
     pub act: TitleAct,
+    /// Red words (Remove from library).
+    pub danger: bool,
+    /// A rule is drawn above this line.
+    pub rule_before: bool,
 }
 
 const MENU_ROW: f32 = 48.0;
@@ -100,6 +108,8 @@ impl AppState {
 
     pub fn open_title_menu(&mut self, menu: TitleMenu) {
         self.title_menu = Some(menu);
+        // The sheet's lines are worked out once, as they are when it opens.
+        self.dl_snapshot = (menu == TitleMenu::Download && !self.desktop).then(|| std::sync::Arc::new(self.dl_choices()));
     }
 
     /// The lines of the open list.
@@ -107,7 +117,7 @@ impl AppState {
         let Some(menu) = self.title_menu else { return Vec::new() };
         let Some(m) = self.detail_manga.as_ref() else { return Vec::new() };
         let anime = m.kind == 1;
-        let item = |label: &str, tick: Option<bool>, act: TitleAct| TitleMenuItem { label: label.to_string(), tick, act };
+        let item = |label: &str, tick: Option<bool>, act: TitleAct| TitleMenuItem { label: label.to_string(), tick, act, danger: false, rule_before: false };
         match menu {
             TitleMenu::Download => {
                 let (one, many, all) = if anime {
@@ -124,13 +134,22 @@ impl AppState {
             }
             TitleMenu::More => {
                 let private = if m.in_library && m.is_private { "Move back to the library" } else { "Move to the private library" };
-                vec![
-                    item("Open the website", None, TitleAct::OpenWebsite),
-                    item("Move to another source", None, TitleAct::Migrate),
-                    item(private, None, TitleAct::TogglePrivate),
-                    item("Copy title", None, TitleAct::CopyTitle),
-                    item("Select text to copy", None, TitleAct::SelectText),
-                ]
+                let mut v = Vec::new();
+                // The category list is the glass phone's (the Library's own menu).
+                if m.in_library && self.glass_page() {
+                    v.push(item("Add to category", None, TitleAct::AddToCategory));
+                }
+                v.push(item(if anime { "Mark all as watched" } else { "Mark all as read" }, None, TitleAct::MarkAllRead));
+                v.push(item("Open in browser", None, TitleAct::OpenWebsite));
+                v.push(item("Find on other sites", None, TitleAct::FindElsewhere));
+                v.push(item("Move to another source", None, TitleAct::Migrate));
+                v.push(item(private, None, TitleAct::TogglePrivate));
+                v.push(item("Copy title", None, TitleAct::CopyTitle));
+                v.push(item("Select text to copy", None, TitleAct::SelectText));
+                if m.in_library {
+                    v.push(TitleMenuItem { danger: true, rule_before: true, ..item("Remove from library", None, TitleAct::RemoveFromLibrary) });
+                }
+                v
             }
             TitleMenu::Filter => vec![
                 item("Hide repeats", Some(self.settings.dedup_chapters), TitleAct::HideRepeats),
@@ -153,6 +172,11 @@ impl AppState {
 
     /// The open list's box: under its button, or above it when there's no room below.
     pub fn title_menu_rect(&self) -> Option<Rect> {
+        if self.title_flow_on() {
+            let items = self.title_menu_items();
+            let rules = items.iter().filter(|i| i.rule_before).count();
+            return self.title_glass_menu_rect(items.len(), rules);
+        }
         let anchor = self.title_menu_anchor()?;
         let d = self.density;
         let n = self.title_menu_items().len() as f32;
@@ -170,6 +194,18 @@ impl AppState {
     pub fn title_menu_rows(&self) -> Vec<(Rect, TitleMenuItem)> {
         let Some(b) = self.title_menu_rect() else { return Vec::new() };
         let d = self.density;
+        if self.title_flow_on() {
+            let mut before = 0;
+            return self
+                .title_menu_items()
+                .into_iter()
+                .enumerate()
+                .map(|(i, it)| {
+                    before += usize::from(it.rule_before);
+                    (glass_parts::menu_item(b, i, before, d), it)
+                })
+                .collect();
+        }
         self.title_menu_items()
             .into_iter()
             .enumerate()
@@ -179,8 +215,12 @@ impl AppState {
 
     /// A tap while a list is open: a line does its thing; anywhere else just closes it.
     pub(crate) fn title_menu_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if self.title_menu == Some(TitleMenu::Download) && !self.desktop {
+            self.dl_sheet_tap(x, y, db);
+            return;
+        }
         let hit = self.title_menu_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, it)| it.act);
-        self.title_menu = None;
+        self.close_title_menu();
         if let Some(act) = hit {
             self.run_title_act(act, db);
         }
@@ -199,6 +239,10 @@ impl AppState {
         match act {
             TitleAct::Download(n) => self.queue_batch_download_unread(n),
             TitleAct::OpenWebsite => self.open_detail_website(),
+            TitleAct::AddToCategory => self.add_detail_to_category(),
+            TitleAct::MarkAllRead => self.mark_all_chapters_read(db),
+            TitleAct::FindElsewhere => self.find_on_other_sites(),
+            TitleAct::RemoveFromLibrary => self.remove_detail_from_library(db),
             TitleAct::Migrate => {
                 if let Some(m) = self.detail_manga.clone() {
                     self.start_migrate_for_manga(m);

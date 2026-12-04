@@ -883,6 +883,11 @@ impl AppState {
         self.cover_menu = Some(menu);
     }
 
+    /// The category list for one title, opened from its page.
+    pub(crate) fn open_category_list_for(&mut self, m: MangaItem, from: Rect) {
+        self.open_category_list(MenuFor::Title(m), from);
+    }
+
     fn open_category_list(&mut self, target: MenuFor, from: Rect) {
         let mut menu = CoverMenu { target, from, categories: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
         self.fill_menu(&mut menu);

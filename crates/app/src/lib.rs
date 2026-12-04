@@ -850,8 +850,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                 }
                 Msg::ChapterDownloadProgress { chapter_id, done, total } => {
-                    state.on_chapter_download_progress(chapter_id, done, total);
-                    dirty = true;
+                    // Only a change of what is shown (the percent a row has) draws a frame.
+                    if state.on_chapter_download_progress(chapter_id, done, total) {
+                        dirty = true;
+                    }
                 }
                 Msg::ChapterDownloadDone { chapter_id, local_dir, error } => {
                     if let Some(d) = db.as_ref() {

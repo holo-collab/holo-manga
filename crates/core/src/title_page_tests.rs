@@ -75,12 +75,13 @@ fn three_buttons_under_the_cover() {
 }
 
 #[test]
-fn download_offers_how_many_and_starts_with_the_oldest_unread() {
+fn download_offers_five_choices_and_starts_with_the_first_unread() {
     let (db, mut st) = title(false);
     press(&mut st, &db, TitleButton::Download, 1000);
     assert_eq!(st.title_menu, Some(TitleMenu::Download));
-    assert_eq!(labels(&st), ["Next chapter", "Next 5 chapters", "Next 10 chapters", "All unread chapters"]);
-    pick(&mut st, &db, "Next 5 chapters", 2000);
+    let names: Vec<String> = st.dl_choices().into_iter().map(|r| r.title).collect();
+    assert_eq!(names, ["Next chapter", "Next 5 chapters", "All unread", "All chapters", "Pick chapters…"]);
+    st.pick_dl_choice(DlChoice::NextFive, &db);
     assert_eq!(st.title_menu, None, "closes after picking");
     let urls: Vec<String> = st
         .cmds
@@ -96,12 +97,21 @@ fn more_holds_the_rarer_actions() {
     press(&mut st, &db, TitleButton::More, 1000);
     assert_eq!(
         labels(&st),
-        ["Open the website", "Move to another source", "Move to the private library", "Copy title", "Select text to copy"]
+        [
+            "Mark all as read",
+            "Open in browser",
+            "Find on other sites",
+            "Move to another source",
+            "Move to the private library",
+            "Copy title",
+            "Select text to copy",
+            "Remove from library"
+        ]
     );
     pick(&mut st, &db, "Copy title", 2000);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CopyToClipboard { text, .. } if text == "Clover")));
     press(&mut st, &db, TitleButton::More, 3000);
-    pick(&mut st, &db, "Open the website", 4000);
+    pick(&mut st, &db, "Open in browser", 4000);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { url, .. } if url == "https://s.example/m")));
     press(&mut st, &db, TitleButton::More, 5000);
     pick(&mut st, &db, "Move to another source", 6000);
@@ -112,8 +122,8 @@ fn more_holds_the_rarer_actions() {
 fn a_tap_outside_or_back_closes_the_list_and_does_nothing_else() {
     let (db, mut st) = title(false);
     press(&mut st, &db, TitleButton::More, 1000);
-    let row = st.detail_row_rect(0).unwrap();
-    tap(&mut st, &db, row, 2000);
+    let outside = Rect::new(0.0, st.height * 0.5, 6.0, 6.0);
+    tap(&mut st, &db, outside, 2000);
     assert_eq!(st.title_menu, None);
     assert_eq!(st.screen, Screen::MangaDetail, "the chapter under the tap did not open");
     press(&mut st, &db, TitleButton::More, 3000);
