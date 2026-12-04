@@ -2,3 +2,4 @@
 //! desktop app alike; each gives it a GL context and passes in input.
 
 pub mod draw_ui;
+pub mod palette;
