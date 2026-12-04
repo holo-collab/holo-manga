@@ -598,6 +598,8 @@ pub const DETAIL_CHIP_W: [f32; 3] = [86.0, 70.0, 86.0];
 
 /// The extension list's filter chips: 36 tall, with a little room under them.
 pub const EXT_CHIP_ROW_H: f32 = 40.0;
+/// A repository's card on the Extension repositories page.
+pub const REPO_CARD_H: f32 = 124.0;
 
 /// One running library update.
 #[derive(Clone, Debug, Default)]
@@ -3528,7 +3530,7 @@ impl AppState {
     pub fn media_switch_rect(&self) -> Rect {
         let d = self.density;
         if self.modern() {
-            let (w, h) = (96.0 * d, 32.0 * d);
+            let (w, h) = (100.0 * d, ui_parts::HEADER_CONTROL_H_DP * d);
             let x = (self.content_left() + self.content_width() - self.header_right_w() - 4.0 * d - w).max(self.content_left() + 12.0 * d);
             return Rect::new(x, self.top_ins + (54.0 * d - h) * 0.5, w, h);
         }
@@ -5190,8 +5192,12 @@ impl AppState {
             let bar = self.nav_bar_rect();
             let hit = if self.floating_bar() { bar.contains(x, y) } else { y >= bar.y };
             if hit {
-                let tab_w = bar.w / MainTab::ALL.len() as f32;
-                let idx = (((x - bar.x) / tab_w).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1);
+                let idx = if self.floating_bar() {
+                    ui_parts::nav_slot_at(bar, x, MainTab::ALL.len(), d)
+                } else {
+                    let tab_w = bar.w / MainTab::ALL.len() as f32;
+                    (((x - bar.x) / tab_w).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1)
+                };
                 self.switch_main_tab(MainTab::ALL[idx], db);
                 return;
             }
@@ -5621,12 +5627,10 @@ impl AppState {
             Screen::MigrateList => self.migrate_list_tap(x, y),
             Screen::Main(MainTab::More) => self.more_tap(x, y, db),
             Screen::Settings => {
-                let row_h = 68.0 * d;
                 let rel_y = y - hb + self.scroll_y;
                 if rel_y >= 0.0 {
-                    let idx = (rel_y / row_h) as usize;
-                    if let Some(&sec) = SettingsSection::HUB.get(idx) {
-                        self.push_screen(Screen::SettingsSub(sec));
+                    if let Some(idx) = self.hub_row_at(rel_y) {
+                        self.push_screen(Screen::SettingsSub(SettingsSection::HUB[idx]));
                     }
                 }
             }
@@ -6306,7 +6310,9 @@ impl AppState {
     /// One repo's card on the Extension repositories page.
     pub fn repo_card_rect(&self, i: usize) -> Rect {
         let d = self.density;
-        let h = 92.0 * d;
+        // Name, address and the status line each have their own line; the two buttons sit
+        // on a row of their own under them.
+        let h = REPO_CARD_H * d;
         let top = self.header_bottom() + 8.0 * d + i as f32 * (h + 8.0 * d) - self.scroll_y;
         Rect::new(self.content_left() + 16.0 * d, top, self.content_width() - 32.0 * d, h)
     }
@@ -6314,7 +6320,7 @@ impl AppState {
     pub fn repo_remove_rect(&self, i: usize) -> Rect {
         let d = self.density;
         let c = self.repo_card_rect(i);
-        Rect::new(c.x + c.w - 100.0 * d, c.y + 54.0 * d, 92.0 * d, 34.0 * d)
+        Rect::new(c.x + c.w - 100.0 * d, c.y + c.h - (8.0 + ui_parts::BUTTON_H_DP) * d, 92.0 * d, ui_parts::BUTTON_H_DP * d)
     }
 
     pub fn repo_refresh_rect(&self, i: usize) -> Rect {
@@ -7214,9 +7220,11 @@ pub use ui_choices::Choice;
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
 pub use ui_site_error::ErrButton;
+#[path = "ui_parts.rs"]
+pub mod ui_parts;
 #[path = "ui_more.rs"]
 mod ui_more;
-pub use ui_more::MoreRow;
+pub use ui_more::{MoreRow, DESC_LINE_DP as MORE_DESC_LINE_DP};
 #[path = "ui_sources.rs"]
 mod ui_sources;
 pub use ui_sources::{SourceButton, SourceRow};

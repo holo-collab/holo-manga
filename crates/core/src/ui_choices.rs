@@ -66,9 +66,10 @@ impl AppState {
     pub fn theme_option_rects(&self) -> [Rect; 3] {
         let d = self.density;
         let row = self.theme_row_rect();
-        let w = (self.width - 32.0 * d - 16.0 * d) / 3.0;
-        let y = row.y + 46.0 * d;
-        std::array::from_fn(|i| Rect::new(16.0 * d + i as f32 * (w + 8.0 * d), y, w, 40.0 * d))
+        // One connected track: the three options touch.
+        let w = (self.width - 32.0 * d) / 3.0;
+        let y = row.y + 48.0 * d;
+        std::array::from_fn(|i| Rect::new(16.0 * d + i as f32 * w, y, w, ui_parts::CHIP_H_DP * d))
     }
 
     /// The Frosted glass row (Modern only).

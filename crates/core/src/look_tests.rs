@@ -557,3 +557,79 @@ fn new_users_never_see_the_note() {
     lib.screen = Screen::Main(MainTab::Library);
     assert!(!lib.new_look_note_shown());
 }
+
+#[test]
+fn the_theme_choice_is_one_connected_track_of_chip_height() {
+    let st = appearance(Look::Modern);
+    let [a, b, c] = st.theme_option_rects();
+    let d = st.density;
+    assert_eq!(a.h, 36.0 * d);
+    assert!((a.x + a.w - b.x).abs() < 0.01 && (b.x + b.w - c.x).abs() < 0.01, "the options touch");
+    assert!((a.x - 16.0 * d).abs() < 0.01 && (c.x + c.w - (st.width - 16.0 * d)).abs() < 0.01, "a 16 dp margin each side");
+}
+
+#[test]
+fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for look in [Look::Classic, Look::Modern] {
+        // A 360 dp phone at density 3.
+        let mut st = AppState::new(3.0);
+        st.width = 1080.0;
+        st.height = 2400.0;
+        st.settings.look = look;
+        st.screen = Screen::Main(MainTab::More);
+        let d = st.density;
+        let rows = st.more_layout();
+        let find = |row| rows.iter().find(|(_, _, r)| *r == row).copied().unwrap();
+        let (_, h_dl, _) = find(MoreRow::DownloadedOnly);
+        let (_, h_inc, _) = find(MoreRow::Incognito);
+        let (_, h_about, _) = find(MoreRow::About);
+        assert!(h_dl > 58.0 * d, "{look:?}: 'Show only titles with downloaded chapters' needs two lines");
+        assert_eq!(h_inc, 58.0 * d, "{look:?}: a short line keeps the usual height");
+        assert_eq!(h_about, 58.0 * d);
+        // Rows follow each other with no gap or overlap inside a group, and a tap in the
+        // taller row's lower half still opens that row.
+        let (y_dl, _, _) = find(MoreRow::DownloadedOnly);
+        assert!((y_dl + h_dl - find(MoreRow::Incognito).0).abs() < 0.01);
+        st.settings.downloaded_only = false;
+        let y = st.header_bottom() + y_dl + h_dl - 4.0 * d;
+        tap(&mut st, &db, 200.0, y);
+        assert!(st.settings.downloaded_only, "{look:?}: the lower part of the two-line row toggles it");
+        assert!(!st.settings.incognito_mode);
+
+        // Settings hub: "Save or restore a backup, your own files, free up space" is long.
+        st.screen = Screen::Settings;
+        let i = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::DataStorage).unwrap();
+        assert_eq!(st.hub_row_lines(i), 2);
+        assert!(st.hub_row_h(i) > 68.0 * d);
+        let short = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::Reader).unwrap();
+        assert_eq!(st.hub_row_h(short), 68.0 * d);
+        // Rows add up; each tap lands in its own row, top and bottom edge.
+        let mut y = 0.0;
+        for k in 0..SettingsSection::HUB.len() {
+            assert!((st.hub_row_top(k) - y).abs() < 0.01);
+            assert_eq!(st.hub_row_at(y + 1.0), Some(k));
+            assert_eq!(st.hub_row_at(y + st.hub_row_h(k) - 1.0), Some(k));
+            y += st.hub_row_h(k);
+        }
+        assert_eq!(st.hub_row_at(y + 1.0), None);
+        assert!((st.hub_total_h() - y).abs() < 0.01);
+    }
+}
+
+#[test]
+fn a_repo_card_gives_its_status_a_line_and_its_buttons_a_row() {
+    let st = phone(Look::Modern);
+    let d = st.density;
+    let c = st.repo_card_rect(0);
+    let (rf, rm) = (st.repo_refresh_rect(0), st.repo_remove_rect(0));
+    assert_eq!([rf.h, rm.h], [36.0 * d, 36.0 * d]);
+    // Inside the card, side by side, below the status line (which is drawn at 66 dp).
+    for b in [rf, rm] {
+        assert!(b.x >= c.x && b.x + b.w <= c.x + c.w && b.y + b.h <= c.y + c.h);
+        assert!(b.y >= c.y + 72.0 * d, "buttons start under the status line");
+    }
+    assert!(rf.x + rf.w <= rm.x);
+    // The next card starts below this one.
+    assert!(st.repo_card_rect(1).y >= c.y + c.h);
+}

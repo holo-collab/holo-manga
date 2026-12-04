@@ -3,3 +3,4 @@
 
 pub mod draw_ui;
 pub mod palette;
+pub(crate) mod parts;

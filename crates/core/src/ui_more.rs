@@ -1,6 +1,8 @@
 //! The More tab's rows, in one list shared by drawing and taps.
 
 use super::*;
+use std::borrow::Cow;
+use ui_parts::{desc_lines, row_height_dp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoreRow {
@@ -18,6 +20,10 @@ pub enum MoreRow {
 
 const HEADER_H: f32 = 92.0;
 const ROW_H: f32 = 58.0;
+/// What each further line of a description adds to a row.
+pub const DESC_LINE_DP: f32 = 17.0;
+/// The Settings hub's rows are a little taller than More's.
+const HUB_ROW_H: f32 = 68.0;
 const GAP: f32 = 12.0;
 /// The new-look note: its card, and the space it takes above the first row.
 const NOTE_H: f32 = 60.0;
@@ -42,11 +48,79 @@ impl AppState {
                 y += GAP * d;
             }
             for row in g.iter() {
-                out.push((y, ROW_H * d, *row));
-                y += ROW_H * d;
+                let h = row_height_dp(ROW_H, self.more_row_lines(*row), DESC_LINE_DP) * d;
+                out.push((y, h, *row));
+                y += h;
             }
         }
         out
+    }
+
+    /// A row's name and the grey line under it.
+    pub fn more_row_text(&self, row: MoreRow) -> (&'static str, Cow<'static, str>) {
+        use MoreRow::*;
+        match row {
+            DownloadedOnly => ("Downloaded only", "Show only titles with downloaded chapters".into()),
+            Incognito => ("Incognito mode", "Reading isn't added to your history".into()),
+            PrivateLibrary => (
+                "Private Library",
+                if !self.private_vault_exists {
+                    if self.desktop { "Set up a password lock" } else { "Set up password & fingerprint lock" }.into()
+                } else if self.private_unlocked {
+                    format!("Unlocked · {} private manga", self.private_library.len()).into()
+                } else if self.private_has_bio {
+                    "Locked · Fingerprint & Password".into()
+                } else {
+                    "Locked · Password protected".into()
+                },
+            ),
+            Categories => ("Categories", format!("{} custom categories", self.categories.len()).into()),
+            DataStorage => ("Data and storage", "Save or restore a backup, free up space".into()),
+            Downloads => ("Downloads", self.downloads_summary().into()),
+            Translations => {
+                let running = self.translating.len();
+                ("Translations", if running > 0 { format!("{running} running · see progress and details").into() } else { "Progress, results, and why one failed".into() })
+            }
+            MoveLibrary => ("Move library to another source", "When a site closes or another has better copies".into()),
+            Settings => ("Settings", "Appearance, Library, Reader, Player, Browse".into()),
+            About => ("About", "Version 0.6.1".into()),
+        }
+    }
+
+    /// Lines (1 or 2) the row's description takes: the room is the row's width less the
+    /// icon on the left and the switch or arrow on the right.
+    pub fn more_row_lines(&self, row: MoreRow) -> usize {
+        let toggle = matches!(row, MoreRow::DownloadedOnly | MoreRow::Incognito);
+        let avail = self.content_width() / self.density - 58.0 - if toggle { 72.0 } else { 34.0 };
+        let em = if self.modern() { 13.0 } else { 12.0 };
+        desc_lines(&self.more_row_text(row).1, em, avail)
+    }
+
+    /// Lines (1 or 2) the grey line of Settings hub row `i` takes.
+    pub fn hub_row_lines(&self, i: usize) -> usize {
+        let Some(sec) = SettingsSection::HUB.get(i) else { return 1 };
+        let em = if self.modern() { 13.0 } else { 12.0 };
+        desc_lines(sec.subtitle_for(self.desktop), em, self.width / self.density - 58.0 - 24.0)
+    }
+
+    /// Height of Settings hub row `i` on screen.
+    pub fn hub_row_h(&self, i: usize) -> f32 {
+        row_height_dp(HUB_ROW_H, self.hub_row_lines(i), DESC_LINE_DP) * self.density
+    }
+
+    /// Top of Settings hub row `i`, from the top of the list.
+    pub fn hub_row_top(&self, i: usize) -> f32 {
+        (0..i).map(|k| self.hub_row_h(k)).sum()
+    }
+
+    /// Total height of the Settings hub list.
+    pub fn hub_total_h(&self) -> f32 {
+        self.hub_row_top(SettingsSection::HUB.len())
+    }
+
+    /// Which hub row a point `rel_y` down the list (before scrolling) is in.
+    pub fn hub_row_at(&self, rel_y: f32) -> Option<usize> {
+        (0..SettingsSection::HUB.len()).find(|&i| rel_y >= self.hub_row_top(i) && rel_y < self.hub_row_top(i + 1))
     }
 
     /// Where the first row starts, before scrolling: under the header, and under the

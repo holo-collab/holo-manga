@@ -46,6 +46,15 @@ pub struct Palette {
     pub switch_off_knob: u32,
     /// Icons and labels of tabs that are not selected.
     pub nav_idle: u32,
+    /// The floating bottom bar's surface and how solid it is (Modern phone).
+    pub nav_bar: u32,
+    pub nav_bar_alpha: f32,
+    /// The bar's hairline edge (colour, alpha); frosted glass uses a stronger one.
+    pub nav_edge: u32,
+    pub nav_edge_alpha: f32,
+    pub nav_edge_glass_alpha: f32,
+    /// The chosen tab's pill, as a share of the accent.
+    pub nav_pill_alpha: f32,
     pub error_text: u32,
     pub warn_text: u32,
     /// The empty part of a progress bar, drawn at `track_alpha`.
@@ -221,6 +230,12 @@ pub const CLASSIC: Palette = Palette {
     switch_off: 0x444444,
     switch_off_knob: 0x555555,
     nav_idle: 0xC8C8C8,
+    nav_bar: 0x141414,
+    nav_bar_alpha: 1.0,
+    nav_edge: 0x262626,
+    nav_edge_alpha: 1.0,
+    nav_edge_glass_alpha: 1.0,
+    nav_pill_alpha: 0.0,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
     track: 0xFFFFFF,
@@ -259,7 +274,13 @@ pub const MODERN_DARK: Palette = Palette {
     tooltip: 0x232934,
     switch_off: 0x4A5362,
     switch_off_knob: 0x5C6676,
-    nav_idle: 0xC4CAD4,
+    nav_idle: 0x9AA3B0,
+    nav_bar: 0x1B2029,
+    nav_bar_alpha: 0.94,
+    nav_edge: 0xFFFFFF,
+    nav_edge_alpha: 0.06,
+    nav_edge_glass_alpha: 0.12,
+    nav_pill_alpha: 0.14,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
     track: 0xFFFFFF,
@@ -299,6 +320,12 @@ pub const MODERN_LIGHT: Palette = Palette {
     switch_off: 0x9AA3B0,
     switch_off_knob: 0x7C8594,
     nav_idle: 0x5A6372,
+    nav_bar: 0xFFFFFF,
+    nav_bar_alpha: 0.96,
+    nav_edge: 0x11151C,
+    nav_edge_alpha: 0.06,
+    nav_edge_glass_alpha: 0.12,
+    nav_pill_alpha: 0.11,
     error_text: 0xC62828,
     warn_text: 0x8F4E00,
     track: 0x000000,
@@ -349,6 +376,16 @@ pub fn sub_title_dp(base: f32, w_base: f32, room: f32) -> f32 {
     } else {
         base - 4.0
     }
+}
+
+/// The key a measured title width is remembered under. The look (round or square) and the
+/// role's size are in it, so switching Classic and Modern on the same screen measures again
+/// instead of reusing the other look's width.
+pub fn title_width_key(kind: &str, title: &str, room: f32, d: f32, round: bool, size_dp: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (kind, title, room.to_bits(), d.to_bits(), round, size_dp.to_bits()).hash(&mut h);
+    h.finish()
 }
 
 /// Room (pixels) for a sub-page title: from the back button to the controls on the right.
@@ -469,6 +506,17 @@ mod tests {
     }
 
     #[test]
+    fn a_title_width_is_remembered_per_look() {
+        let k = |round: bool, size: f32| title_width_key("sub", "Appearance", 300.0, 2.0, round, size);
+        assert_eq!(k(true, 22.0), k(true, 22.0));
+        assert_ne!(k(true, 22.0), k(false, 22.0));
+        assert_ne!(k(false, 17.0), k(true, 22.0));
+        // Same screen, same room: Classic's key differs from both Modern looks' (which
+        // share a scale).
+        assert_ne!(title_width_key("main", "Library", 300.0, 2.0, false, CLASSIC_TYPE.size(PageTitle)), title_width_key("main", "Library", 300.0, 2.0, true, MODERN_TYPE.size(PageTitle)));
+    }
+
+    #[test]
     fn the_language_chip_sizes_sit_on_the_chip_scale() {
         // Both chips are drawn at the Chip size; the hit area (core) is worked out from
         // the same constants, so what is drawn and what can be tapped agree. Classic draws
@@ -476,6 +524,23 @@ mod tests {
         assert_eq!(manga_core::ui::LANG_CHIP_EM, MODERN_TYPE.size(Chip));
         assert_eq!(manga_core::ui::LANG_RESULTS_CHIP_EM, MODERN_TYPE.size(Chip));
         assert!(CLASSIC_TYPE.size(Chip) <= manga_core::ui::LANG_CHIP_EM);
+    }
+
+    #[test]
+    fn the_light_bar_is_white_and_the_dark_bar_is_raised() {
+        // The light bar must not share the grey of idle controls (raised).
+        assert_eq!(MODERN_LIGHT.nav_bar, 0xFFFFFF);
+        assert_ne!(MODERN_LIGHT.nav_bar, MODERN_LIGHT.raised);
+        assert_eq!(MODERN_DARK.nav_bar, MODERN_DARK.raised);
+        assert_eq!([MODERN_DARK.nav_bar_alpha, MODERN_LIGHT.nav_bar_alpha], [0.94, 0.96]);
+        assert_eq!([MODERN_DARK.nav_pill_alpha, MODERN_LIGHT.nav_pill_alpha], [0.14, 0.11]);
+        // Idle and chosen words are readable on the bar (the bar is nearly solid).
+        for p in [MODERN_DARK, MODERN_LIGHT] {
+            assert!(contrast(p.nav_idle, p.nav_bar) >= 4.5);
+            assert!(contrast(p.accent, p.nav_bar) >= 4.5);
+        }
+        // Classic keeps its square full-width bar colours.
+        assert_eq!([CLASSIC.nav_bar, CLASSIC.nav_edge], [0x141414, 0x262626]);
     }
 
     #[test]
