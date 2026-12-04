@@ -117,7 +117,7 @@ impl AppState {
         let Some(j) = self.download_jobs.get(i) else { return Vec::new() };
         let Some((y, h, _)) = self.downloads_layout().into_iter().find(|(_, _, r)| *r == DlRow::Job(i)) else { return Vec::new() };
         let d = self.density;
-        let right = self.content_left() + self.history_row_w();
+        let right = self.content_left() + self.history_row_w() - self.card_shift_px();
         let cross = Rect::new(right - 56.0 * d, y + (h - 48.0 * d) * 0.5, 48.0 * d, 48.0 * d);
         match j.state {
             DlState::Running => vec![(cross, DlButton::Cancel)],

@@ -23,13 +23,19 @@ impl AppState {
         self.cat_strip_slides() && self.cat_strip_rect().contains(x, y)
     }
 
-    /// A drag that started on the strip: it slides sideways (on the desktop, wheel turns
-    /// come as drags, up or down, so either way slides it). A mostly vertical finger on a
-    /// phone leaves the strip and scrolls the page as usual.
+    /// A drag that started on the strip. Who owns the gesture is decided once, when it
+    /// first moves: on the desktop (wheel turns come as drags, up or down) the strip; on a
+    /// phone the strip if the finger went mostly sideways, else the page. The owner keeps
+    /// it to the end: a strip slide never flings the page and a page scroll never slides
+    /// the strip.
     pub(super) fn drag_cat_strip(&mut self, x: f32, y: f32) -> bool {
         let Some(start) = self.cat_drag_start else { return false };
         let (dx, dy) = (x - self.touch.start_x, y - self.touch.start_y);
-        let amount = if self.desktop { dx + dy } else if dx.abs() >= dy.abs() { dx } else { return false };
+        let owner = *self.cat_gesture.get_or_insert(self.desktop || dx.abs() >= dy.abs());
+        if !owner {
+            return false;
+        }
+        let amount = if self.desktop { dx + dy } else { dx };
         self.cat_scroll = (start - amount).clamp(0.0, self.cat_max_scroll());
         true
     }

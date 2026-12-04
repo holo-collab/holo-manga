@@ -89,7 +89,7 @@ impl AppState {
             return Vec::new();
         }
         let y = self.header_bottom() + self.updates_banner_h() + ry - self.scroll_y + 66.0 * d;
-        let x = self.content_left() + 62.0 * d;
+        let x = self.content_left() + 62.0 * d + self.card_shift_px();
         vec![
             (Rect::new(x, y, 104.0 * d, 36.0 * d), UpdButton::Read),
             (Rect::new(x + 112.0 * d, y, 132.0 * d, 36.0 * d), UpdButton::Download),

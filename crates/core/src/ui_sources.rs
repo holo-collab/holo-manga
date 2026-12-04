@@ -124,7 +124,7 @@ impl AppState {
     fn site_buttons(&self, ids: &[i64], y: f32) -> Vec<(Rect, SourceButton)> {
         let Some(main) = self.source_by_id(self.site_main(ids)) else { return Vec::new() };
         let d = self.density;
-        let mut x = self.content_left() + self.content_width() - 10.0 * d;
+        let mut x = self.content_left() + self.content_width() - 10.0 * d - self.card_shift_px();
         let mut out = Vec::new();
         if self.desktop && main.supports_latest {
             out.push((Rect::new(x - 68.0 * d, y + 13.0 * d, 68.0 * d, 36.0 * d), SourceButton::Latest));
@@ -151,8 +151,8 @@ impl AppState {
     /// The chips of a site whose row starts at `y`, and how many lines past the first they take.
     fn site_chip_layout(&self, ids: &[i64], y: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
         let d = self.density;
-        let left = self.content_left() + 70.0 * d;
-        let right = self.site_buttons(ids, y).iter().map(|(r, _)| r.x).fold(self.content_left() + self.content_width() - 10.0 * d, f32::min) - 6.0 * d;
+        let left = self.content_left() + 70.0 * d + self.card_shift_px();
+        let right = self.site_buttons(ids, y).iter().map(|(r, _)| r.x).fold(self.content_left() + self.content_width() - 10.0 * d - self.card_shift_px(), f32::min) - 6.0 * d;
         let langs: Vec<(String, i64)> = ids
             .iter()
             .filter_map(|id| self.source_by_id(*id))

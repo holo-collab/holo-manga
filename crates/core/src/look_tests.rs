@@ -708,3 +708,62 @@ fn the_chosen_chip_is_scrolled_fully_into_view() {
         }
     }
 }
+
+#[test]
+fn a_strip_slide_never_flings_the_page() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for desktop in [false, true] {
+        let (mut st, y) = modern_strip();
+        st.desktop = desktop;
+        st.max_scroll = 5000.0;
+        st.scroll_y = 1000.0;
+        // A fast slide (on the desktop: a wheel turn, a vertical drag) with speed in both axes.
+        let to = if desktop { (800.0, y - 150.0) } else { (500.0, y) };
+        st.on_touch(0, 800.0, y, 0, &db);
+        for i in 1..=6 {
+            let t = i as f32 / 6.0;
+            st.on_touch(1, 800.0 + (to.0 - 800.0) * t, y + (to.1 - y) * t, 10 * i, &db);
+        }
+        st.on_touch_up_with_vel(to.0, to.1, -2000.0, -3000.0, 70, &db);
+        assert!(st.cat_scroll > 0.0, "desktop {desktop}: the strip slid");
+        assert_eq!(st.fling_vel, 0.0, "desktop {desktop}: the page does not glide");
+        assert_eq!(st.scroll_y, 1000.0, "desktop {desktop}: the page stayed put");
+    }
+}
+
+#[test]
+fn a_page_scroll_that_turns_sideways_never_slides_the_strip() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, y) = modern_strip();
+    st.max_scroll = 5000.0;
+    st.scroll_y = 1000.0;
+    // The finger starts on the strip going down (the page's), then turns sideways.
+    st.on_touch(0, 800.0, y, 0, &db);
+    for i in 1..=3 {
+        st.on_touch(1, 800.0, y + 40.0 * i as f32, 10 * i, &db);
+    }
+    let before = st.scroll_y;
+    assert!(before < 1000.0, "the page scrolled");
+    for i in 1..=6 {
+        st.on_touch(1, 800.0 - 60.0 * i as f32, y + 120.0, 40 + 10 * i, &db);
+    }
+    assert_eq!(st.cat_scroll, 0.0, "the strip did not move");
+    st.on_touch(2, 440.0, y + 120.0, 120, &db);
+    assert_eq!(st.cat_scroll, 0.0);
+    // And the page scroll was not turned into a strip slide at the start either.
+    assert_eq!(st.cat_gesture, None);
+}
+
+#[test]
+fn buttons_inside_modern_cards_move_in_with_the_card_edge_and_classic_stays() {
+    let mut st = phone(Look::Classic);
+    let d = st.density;
+    assert_eq!(st.card_shift_px(), 0.0);
+    st.history = vec![HistoryEntry { manga_url: "/a".into(), ..Default::default() }];
+    st.screen = Screen::Main(MainTab::History);
+    let classic = st.history_remove_rect(0).unwrap();
+    st.settings.look = Look::Modern;
+    assert_eq!(st.card_shift_px(), 10.0 * d, "16 dp margin less the old 6 dp");
+    let modern = st.history_remove_rect(0).unwrap();
+    assert_eq!(classic.x - modern.x, 10.0 * d, "the cross moves in with the card's right edge");
+}

@@ -1098,6 +1098,8 @@ pub struct AppState {
     pub cat_chip_spans: Vec<(f32, f32)>,
     pub cat_revealed: Option<Option<i64>>,
     pub cat_drag_start: Option<f32>,
+    /// Who owns the gesture that began on the strip (true: the strip), once it has moved.
+    pub cat_gesture: Option<bool>,
     /// Where the category tabs were drawn last frame (All, Default, then each category;
     /// a tab scrolled out of view is an empty rect). Empty until drawn: then the
     /// equal-width [AppState::category_strip] is used.
@@ -1344,6 +1346,7 @@ impl AppState {
             cat_chip_spans: Vec::new(),
             cat_revealed: None,
             cat_drag_start: None,
+            cat_gesture: None,
             cat_tab_hits: Vec::new(),
             cat_strip_overflow: false,
             cat_label_widths: (0, Vec::new()),
@@ -4951,6 +4954,7 @@ impl AppState {
                 self.touch.down_ms = now_ms;
                 self.touch.long_fired = false;
                 self.cat_drag_start = self.cat_strip_hit(x, y).then_some(self.cat_scroll);
+                self.cat_gesture = None;
                 self.search_row_sideways = None;
                 self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 self.touch.vel_x = 0.0;
@@ -5053,7 +5057,9 @@ impl AppState {
                     return;
                 }
                 self.touch.active = false;
+                let strip_slid = self.cat_gesture == Some(true);
                 self.cat_drag_start = None;
+                self.cat_gesture = None;
                 // A finger that rested before lifting has no speed left: an old reading must
                 // not start a glide.
                 if now_ms.saturating_sub(self.touch.last_ms) > 100 {
@@ -5126,7 +5132,7 @@ impl AppState {
                                 r.strip_vel = v.clamp(-28000.0, 28000.0);
                             }
                         }
-                    } else if self.search_row_sideways == Some(true) {
+                    } else if self.search_row_sideways == Some(true) || strip_slid {
                         self.fling_vel = 0.0;
                     } else {
                         let mut v = self.touch.vel_y * 1.15;

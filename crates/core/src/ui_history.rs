@@ -48,7 +48,7 @@ impl AppState {
     pub fn history_remove_rect(&self, i: usize) -> Option<Rect> {
         let d = self.density;
         let (y, h, _) = self.history_layout().into_iter().find(|(_, _, r)| *r == HistoryRow::Item(i))?;
-        let right = self.content_left() + self.history_row_w();
+        let right = self.content_left() + self.history_row_w() - self.card_shift_px();
         Some(Rect::new(right - 56.0 * d, y + (h - 48.0 * d) * 0.5, 48.0 * d, 48.0 * d))
     }
 
