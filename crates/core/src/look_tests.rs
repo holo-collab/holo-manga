@@ -378,3 +378,62 @@ fn the_sidebar_hover_follows_the_inset_rows_in_modern() {
     st.settings.look = Look::Classic;
     assert!(st.hover_spot_at(4.0, y).is_some(), "Classic keeps its full strip");
 }
+
+fn lib_sheet_top(st: &AppState) -> f32 {
+    st.height - (372.0 * st.density + st.bot_ins)
+}
+
+#[test]
+fn modern_lib_sheet_taps_hit_the_drawn_rows() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let d = 3.0;
+    for (look, first_row) in [(Look::Modern, 56.0), (Look::Classic, 50.0)] {
+        let mut st = phone(look);
+        st.lib_sheet_open = true;
+        st.lib_sheet_tab = LibSheetTab::Filter;
+        let top = lib_sheet_top(&st);
+        // Near the bottom of the drawn first row: that row, not the next one.
+        tap(&mut st, &db, 100.0, top + (first_row + 48.0 - 2.0) * d);
+        assert!(st.library_filter.unread_only, "{look:?}: first row");
+        assert!(!st.library_filter.started_only, "{look:?}: not the second row");
+        // Near the top of the drawn third row, and just inside the reset line.
+        tap(&mut st, &db, 100.0, top + (first_row + 96.0 + 2.0) * d);
+        assert!(st.library_filter.completed_only, "{look:?}: third row");
+        tap(&mut st, &db, 100.0, top + (first_row + 144.0 + 2.0) * d);
+        assert!(!st.library_filter.unread_only, "{look:?}: reset");
+    }
+    // Modern's tab chips are drawn down to 46 dp: tapping their bottom edge picks the tab.
+    let mut m = phone(Look::Modern);
+    m.lib_sheet_open = true;
+    let top = lib_sheet_top(&m);
+    tap(&mut m, &db, 540.0, top + 45.0 * d);
+    assert_eq!(m.lib_sheet_tab, LibSheetTab::Sort);
+}
+
+#[test]
+fn modern_migrate_confirm_taps_hit_the_drawn_rows_and_buttons() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let d = 3.0;
+    for (look, shift, btn_h) in [(Look::Modern, 12.0, 44.0), (Look::Classic, 0.0, 44.0)] {
+        let open = |look| {
+            let mut st = phone(look);
+            st.migrate_confirm = Some(MigrateConfirmState::default());
+            st
+        };
+        let mut st = open(look);
+        let top = st.height - (310.0 * d + st.bot_ins);
+        let body = top + (64.0 + shift) * d;
+        // Bottom edge of the drawn first option: the first, not the second.
+        tap(&mut st, &db, 100.0, body + 45.0 * d);
+        let mc = st.migrate_confirm.as_ref().unwrap();
+        assert!(mc.migrate_chapters && !mc.migrate_categories, "{look:?}: first option");
+        // Bottom edge of the drawn Migrate button starts the move.
+        let btn = body + (138.0 + 16.0) * d;
+        tap(&mut st, &db, 900.0, btn + (btn_h - 1.0) * d);
+        assert!(st.migrate_confirm.as_ref().unwrap().migrating, "{look:?}: migrate button");
+        // Bottom edge of the drawn Cancel button closes the sheet.
+        let mut c = open(look);
+        tap(&mut c, &db, 200.0, btn + (btn_h - 1.0) * d);
+        assert!(c.migrate_confirm.is_none(), "{look:?}: cancel button");
+    }
+}

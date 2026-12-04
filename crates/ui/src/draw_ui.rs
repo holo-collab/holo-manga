@@ -2494,7 +2494,7 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         batch.rect(Rect::new(0.0, top + tab_h, st.width, d), Rgba::hex(pal.div), 0.0);
     }
 
-    let body_top = top + tab_h + if pal.round { 12.0 * d } else { 6.0 * d };
+    let body_top = top + st.lib_sheet_offsets().1;
     let row_h = 48.0 * d;
     match st.lib_sheet_tab {
         LibSheetTab::Filter => {
@@ -2570,13 +2570,11 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let top = st.height - sheet_h;
     draw_sheet_panel(batch, pal, d, st.width, top, sheet_h);
 
-    let hy = if pal.round { 12.0 * d } else { 0.0 };
+    let (hy, body_top, row_h, btn_y, btn_h) = st.migrate_confirm_layout();
     r.text(gl, batch, "Migrate manga?", 20.0 * d, top + 30.0 * d + hy, 17.0 * d, st.width - 40.0 * d, Rgba::hex(pal.accent), Weight::Bold);
     let sub = format!("To {}  ·  {}", mc.new_source_name, mc.new_manga.title);
     r.text(gl, batch, &sub, 20.0 * d, top + 52.0 * d + hy, 12.0 * d, st.width - 40.0 * d, Rgba::hex(pal.sub), Weight::Regular);
 
-    let body_top = top + 64.0 * d + hy;
-    let row_h = 46.0 * d;
     let opts = [
         ("Transfer read chapter progress", mc.migrate_chapters),
         ("Keep categories", mc.migrate_categories),
@@ -2588,10 +2586,10 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         r.text(gl, batch, lbl, 54.0 * d, y + 29.0 * d, 14.5 * d, st.width - 74.0 * d, Rgba::hex(pal.text), Weight::Regular);
     }
 
-    let btn_y = body_top + row_h * 3.0 + 16.0 * d;
     let bw = (st.width - 44.0 * d) * 0.5;
     let btn_r = (pal.r_button * d).min(22.0 * d);
-    batch.rect(Rect::new(16.0 * d, btn_y, bw, 44.0 * d), Rgba::hex(if pal.round { pal.raised } else { pal.card }), btn_r);
+    let btn_h = btn_h.min(44.0 * d);
+    batch.rect(Rect::new(16.0 * d, btn_y, bw, btn_h), Rgba::hex(if pal.round { pal.raised } else { pal.card }), btn_r);
     let cw = r.measure("Cancel", 13.0 * d, bw, Weight::Bold);
     r.text(gl, batch, "Cancel", 16.0 * d + (bw - cw) * 0.5, btn_y + 27.0 * d, 13.0 * d, bw, Rgba::hex(pal.sub), Weight::Bold);
 

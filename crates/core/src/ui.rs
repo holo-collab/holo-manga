@@ -5906,6 +5906,25 @@ impl AppState {
         }
     }
 
+    /// Where the library sheet's tab row ends and its rows start, from the sheet's top:
+    /// `(tab zone, first row)`. Drawing and taps both use these (Modern's tab chips need
+    /// more room and its rows start lower).
+    pub fn lib_sheet_offsets(&self) -> (f32, f32) {
+        let d = self.density;
+        if self.modern() { (48.0 * d, 56.0 * d) } else { (44.0 * d, 50.0 * d) }
+    }
+
+    /// The migrate sheet's layout from the screen: `(title shift, first option row, option
+    /// row height, button top, button height)`. Drawing and taps both use these.
+    pub fn migrate_confirm_layout(&self) -> (f32, f32, f32, f32, f32) {
+        let d = self.density;
+        let top = self.height - (310.0 * d + self.bot_ins);
+        let shift = if self.modern() { 12.0 * d } else { 0.0 };
+        let body = top + 64.0 * d + shift;
+        let row = 46.0 * d;
+        (shift, body, row, body + row * 3.0 + 16.0 * d, if self.modern() { 44.0 * d } else { 48.0 * d })
+    }
+
     fn handle_lib_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let d = self.density;
         let sheet_h = 372.0 * d + self.bot_ins;
@@ -5915,14 +5934,14 @@ impl AppState {
             return;
         }
         // Top 3 tabs: FILTER | SORT | DISPLAY
-        let tab_h = 44.0 * d;
+        let (tab_h, body_off) = self.lib_sheet_offsets();
         if y < sheet_top + tab_h {
             let third = self.width / 3.0;
             let idx = ((x / third).floor() as usize).min(2);
             self.lib_sheet_tab = LibSheetTab::ALL[idx];
             return;
         }
-        let body_y = y - (sheet_top + tab_h + 6.0 * d);
+        let body_y = y - (sheet_top + body_off);
         if body_y < 0.0 {
             return;
         }
@@ -5985,8 +6004,7 @@ impl AppState {
             self.migrate_confirm = None;
             return;
         }
-        let body_top = sheet_top + 64.0 * d;
-        let row_h = 46.0 * d;
+        let (_, body_top, row_h, btn_top, btn_h) = self.migrate_confirm_layout();
         if y >= body_top && y < body_top + row_h * 3.0 {
             let idx = ((y - body_top) / row_h) as usize;
             if let Some(mc) = self.migrate_confirm.as_mut() {
@@ -5999,8 +6017,7 @@ impl AppState {
             }
             return;
         }
-        let btn_top = body_top + row_h * 3.0 + 16.0 * d;
-        if y >= btn_top && y <= btn_top + 48.0 * d {
+        if y >= btn_top && y <= btn_top + btn_h {
             if x < self.width * 0.45 {
                 self.migrate_confirm = None;
             } else if let Some(mc) = self.migrate_confirm.as_mut() {
