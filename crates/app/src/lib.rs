@@ -866,7 +866,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         std::path::PathBuf::from(&npu_lib_dir),
                         std::path::Path::new(&cache_dir).join("translate"),
                     );
-                    upscale::init_paths(native_lib_dir, npu_lib_dir, cache_dir);
+                    // A reload only happens when the paths changed, and on the upscale thread.
+                    if upscale::init_paths(native_lib_dir, npu_lib_dir, cache_dir) {
+                        enqueue_upscale(UpscaleJob::Reload, true);
+                    }
                     state.npu_status_text = status;
                     state.npu_ready = ready;
                     dirty = true;

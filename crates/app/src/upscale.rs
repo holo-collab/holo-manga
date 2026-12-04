@@ -131,7 +131,7 @@ const GPU_SUSTAINED_SPEED: i32 = 1;
 const GPU_FLAG_ENABLE_QUANT: i64 = 1 << 0;
 const GPU_FLAG_ENABLE_SERIALIZATION: i64 = 1 << 3;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeConfig {
     pub native_lib_dir: String,
     pub npu_lib_dir: String,
@@ -203,6 +203,7 @@ struct Engine {
     out_lut: [u8; 256],
     in_is_f32: bool,
     status_detail: String,
+    teardowns: u32,
 }
 
 unsafe impl Send for Engine {}
@@ -229,10 +230,12 @@ impl Engine {
             out_lut: lut,
             in_is_f32: false,
             status_detail: "Not initialized".into(),
+            teardowns: 0,
         }
     }
 
     fn teardown_interpreter(&mut self) {
+        self.teardowns += 1;
         if let Some(ref fns) = self.fns {
             unsafe {
                 if !self.interpreter.is_null() {
@@ -500,17 +503,24 @@ impl Engine {
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 
-pub fn init_paths(native_lib_dir: String, npu_lib_dir: String, cache_dir: String) {
+/// Records where the runtime libraries live. Returns true when the engine
+/// already existed with different paths: the caller must then queue a reload on
+/// the upscale thread (loading the GPU delegate can take minutes when its
+/// kernel cache is missing, so it never runs here). Same paths: nothing happens.
+pub fn init_paths(native_lib_dir: String, npu_lib_dir: String, cache_dir: String) -> bool {
     let cfg = RuntimeConfig { native_lib_dir, npu_lib_dir, cache_dir };
     if let Some(m) = ENGINE.get() {
         if let Ok(mut eng) = m.lock() {
-            eng.teardown_interpreter();
+            if eng.cfg == cfg {
+                return false;
+            }
             eng.cfg = cfg;
-            let _ = eng.ensure_loaded();
+            return true;
         }
-        return;
+        return false;
     }
     let _ = ENGINE.set(Mutex::new(Engine::empty(cfg)));
+    false
 }
 
 pub fn reload_backend() -> UpscaleBackend {
@@ -819,6 +829,20 @@ const _: () = {
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn init_paths_twice_with_same_paths_does_not_reload() {
+        let p = |d: &str| (format!("/n/{d}"), format!("/q/{d}"), format!("/c/{d}"));
+        let (a, b, c) = p("one");
+        assert!(!init_paths(a.clone(), b.clone(), c.clone()));
+        let before = ENGINE.get().unwrap().lock().unwrap().teardowns;
+        assert!(!init_paths(a, b, c));
+        assert_eq!(ENGINE.get().unwrap().lock().unwrap().teardowns, before);
+        // Changed paths: returns without loading; the reload is the caller's job.
+        let (a, b, c) = p("two");
+        assert!(init_paths(a, b, c));
+        assert_eq!(ENGINE.get().unwrap().lock().unwrap().teardowns, before);
+    }
 
     #[test]
     fn qnn_delegate_options_matches_aarch64_c_abi() {
