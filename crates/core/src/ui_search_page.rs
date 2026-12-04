@@ -163,7 +163,7 @@ impl AppState {
         let groups = self.search_groups(migrate).to_vec();
         match row {
             SearchRow::Chips => {
-                if x < self.search_card_x(0) + 96.0 * d {
+                if x < self.search_card_x(0) + self.lang_chip_dp(LANG_RESULTS_CHIP_EM) * d {
                     self.open_language_picker();
                 }
             }

@@ -161,6 +161,8 @@ fn the_phone_start_bar_is_docked_and_names_the_chapter() {
     db.update_chapter_progress(id, mid, 3, 20, false, 1, false).unwrap();
     st.detail_chapters = db.list_chapters(st.detail_manga.as_ref().unwrap().id).unwrap();
     assert_eq!(st.detail_fab_label(), "Continue reading · Ch 1, page 4");
+    // Drawn in two parts, so a long chapter name is shortened and the page stays.
+    assert_eq!(st.detail_fab_label_parts(), ("Continue reading · Ch 1".to_string(), ", page 4".to_string()));
     tap(&mut st, &db, bar, 1000);
     assert_eq!(st.screen, Screen::Reader);
 }

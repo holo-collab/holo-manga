@@ -10,7 +10,7 @@ use manga_draw::font::FontSet;
 use crate::fonts::{self, Weight};
 use crate::gpu::{self, Format, Gl};
 use manga_draw::slots::SlotPool;
-use manga_draw::text::layout_line;
+use manga_draw::text::{layout_line, shorten_keeping_end};
 use manga_draw::{Rect, Rgba};
 
 /// Texture sizes, set by each app.
@@ -242,6 +242,13 @@ impl Renderer {
     pub fn measure(&mut self, s: &str, em_px: f32, max_w: f32, weight: Weight) -> f32 {
         let fonts = self.font(weight);
         layout_line(s, fonts.px_for_em(em_px), max_w, fonts).width
+    }
+
+    /// `start` + `end` on one line no wider than `max_w`; if too long, `start` is cut
+    /// with "…" and `end` kept whole.
+    pub fn shorten_keeping_end(&mut self, start: &str, end: &str, em_px: f32, max_w: f32, weight: Weight) -> String {
+        let fonts = self.font(weight);
+        shorten_keeping_end(start, end, fonts.px_for_em(em_px), max_w, fonts)
     }
 
     /// Width with `spacing_px` added after every glyph but the last.

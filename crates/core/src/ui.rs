@@ -538,7 +538,7 @@ pub use ui_bulk_migrate::{title_match, BulkItem, BulkMigrate, BulkState, BULK_RO
 pub const MIGRATE_ALL_ROW_H: f32 = 48.0;
 #[path = "ui_languages.rs"]
 mod ui_languages;
-pub use ui_languages::{language_name, LangRow, LANG_ROW_H};
+pub use ui_languages::{language_name, LangRow, LANG_CHIP_EM, LANG_CHIP_RIGHT, LANG_RESULTS_CHIP_EM, LANG_ROW_H};
 #[path = "ui_filters.rs"]
 mod ui_filters;
 pub use ui_filters::{FilterRow, SourceFilter};
@@ -3269,6 +3269,13 @@ impl AppState {
     /// The words on that button: what it does and which chapter, with the page when the
     /// chapter was left part way: "Continue reading · Ch 1, page 4".
     pub fn detail_fab_label(&self) -> String {
+        let (start, end) = self.detail_fab_label_parts();
+        start + &end
+    }
+
+    /// The button's words split where a long chapter name may be shortened: the end
+    /// (", page 4", or nothing) is always shown whole.
+    pub fn detail_fab_label_parts(&self) -> (String, String) {
         let started = self.detail_chapters.iter().any(|c| c.last_page_read > 0 || c.read || c.position_ms > 0);
         let anime = self.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
         let verb = match (started, anime) {
@@ -3277,15 +3284,12 @@ impl AppState {
             (false, false) => "Start reading",
             (false, true) => "Start watching",
         };
-        let Some((chs, i)) = self.detail_fab_target() else { return verb.to_string() };
+        let Some((chs, i)) = self.detail_fab_target() else { return (verb.to_string(), String::new()) };
         let ch = &chs[i];
         // An episode called only "3" reads better as "Episode 3".
         let name = if anime && ch.name.trim().parse::<f32>().is_ok() { format!("Episode {}", ch.name.trim()) } else { ch.name.clone() };
-        if !anime && !ch.read && ch.last_page_read > 0 {
-            format!("{verb} · {name}, page {}", ch.last_page_read + 1)
-        } else {
-            format!("{verb} · {name}")
-        }
+        let end = if !anime && !ch.read && ch.last_page_read > 0 { format!(", page {}", ch.last_page_read + 1) } else { String::new() };
+        (format!("{verb} · {name}"), end)
     }
 
     /// Where the Start / Continue button sits, if the title has chapters. A wide window
@@ -4968,7 +4972,7 @@ impl AppState {
                     if x > self.width - 60.0 * d {
                         let cur = self.global_query.clone();
                         self.open_inline_search(cur, "Global search...");
-                    } else if x > self.width - 138.0 * d {
+                    } else if x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d {
                         self.open_language_picker();
                     }
                 }
@@ -4976,7 +4980,7 @@ impl AppState {
                     if x > self.width - 60.0 * d {
                         let cur = self.migrate_query.clone();
                         self.open_inline_search(cur, "Search migration target...");
-                    } else if x > self.width - 138.0 * d {
+                    } else if x > self.width - LANG_CHIP_RIGHT * d - self.lang_chip_dp(LANG_CHIP_EM) * d {
                         self.open_language_picker();
                     }
                 }

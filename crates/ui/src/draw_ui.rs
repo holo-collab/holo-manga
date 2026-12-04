@@ -2,7 +2,7 @@
 
 
 use manga_core::model::{LibraryDisplay, LibrarySort, MangaItem, ReaderMode};
-use manga_core::ui::{ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
+use manga_core::ui::{LANG_CHIP_EM, LANG_CHIP_RIGHT, LANG_RESULTS_CHIP_EM, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
 };
@@ -916,13 +916,15 @@ fn draw_search_header_with_lang(
     let ty = st.top_ins + 34.0 * d;
     let icy = st.top_ins + 27.0 * d;
     draw_back_arrow(batch, 24.0 * d, icy, d, Rgba::hex(HOLO));
-    r.text(gl, batch, title, 52.0 * d, ty, 16.0 * d, (st.width - 196.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
-
-    let lbl = format!("Language: {}", st.lang_label());
-    let px = st.width - 134.0 * d;
-    batch.rect(Rect::new(px, st.top_ins + 14.0 * d, 72.0 * d, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
-    let lw = r.measure(&lbl, 10.0 * d, 68.0 * d, Weight::Bold);
-    r.text(gl, batch, &lbl, px + (72.0 * d - lw) * 0.5, st.top_ins + 31.0 * d, 10.0 * d, 68.0 * d, Rgba::hex(HOLO), Weight::Bold);
+    // The chip fits its words ("Language: EN +2"); the title gives way.
+    let lbl = st.lang_chip_text();
+    let em = LANG_CHIP_EM * d;
+    let lw = r.measure(&lbl, em, st.width * 0.5, Weight::Bold);
+    let cw = lw + 16.0 * d;
+    let px = st.width - LANG_CHIP_RIGHT * d - cw;
+    r.text(gl, batch, title, 52.0 * d, ty, 16.0 * d, (px - 60.0 * d).max(60.0), Rgba::hex(WHITE), Weight::Bold);
+    batch.rect(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d), Rgba::hex(HOLO).with_alpha(0.18), 3.0 * d);
+    r.text(gl, batch, &lbl, px + 8.0 * d, st.top_ins + 31.0 * d, em, lw + d, Rgba::hex(HOLO), Weight::Bold);
     draw_search_icon(batch, st.width - 30.0 * d, icy, d, Rgba::hex(HOLO));
 }
 
@@ -2467,14 +2469,17 @@ fn draw_grouped_search(
         }
         match row {
             SearchRow::Chips => {
-                let lbl = format!("Language: {}", st.lang_label());
-                let chip = Rect::new(16.0 * d, y + 8.0 * d, 88.0 * d, 28.0 * d);
+                // The chip fits its words; the summary beside it gives way.
+                let lbl = st.lang_chip_text();
+                let em = LANG_RESULTS_CHIP_EM * d;
+                let lw = r.measure(&lbl, em, st.width * 0.5, Weight::Bold);
+                let chip = Rect::new(16.0 * d, y + 8.0 * d, lw + 24.0 * d, 28.0 * d);
                 batch.rect(chip, Rgba::hex(HOLO).with_alpha(0.18), 14.0 * d);
-                let lw = r.measure(&lbl, 11.5 * d, 84.0 * d, Weight::Bold);
-                r.text(gl, batch, &lbl, chip.x + (chip.w - lw) * 0.5, y + 26.5 * d, 11.5 * d, 84.0 * d, Rgba::hex(HOLO), Weight::Bold);
+                r.text(gl, batch, &lbl, chip.x + 12.0 * d, y + 26.5 * d, em, lw + d, Rgba::hex(HOLO), Weight::Bold);
                 if !groups.is_empty() {
                     let sum = st.search_summary(is_migrate);
-                    r.text(gl, batch, &sum, 116.0 * d, y + 26.5 * d, 12.0 * d, st.width - 132.0 * d, Rgba::hex(SUB), Weight::Regular);
+                    let sx = chip.x + chip.w + 12.0 * d;
+                    r.text(gl, batch, &sum, sx, y + 26.5 * d, 12.0 * d, (st.width - 16.0 * d - sx).max(0.0), Rgba::hex(SUB), Weight::Regular);
                 }
             }
             SearchRow::Header(i) => {
@@ -2853,8 +2858,9 @@ fn draw_manga_detail(
         }
         let b = if two_pane { fab } else { Rect::new(12.0 * d, fab.y + 4.0 * d, fab.w - 24.0 * d, fab.h - 8.0 * d) };
         batch.rect(b, Rgba::hex(HOLO), 6.0 * d);
-        let flbl = st.detail_fab_label();
+        let (start, end) = st.detail_fab_label_parts();
         let room = b.w - 24.0 * d;
+        let flbl = r.shorten_keeping_end(&start, &end, 14.0 * d, room, Weight::Bold);
         let flw = r.measure(&flbl, 14.0 * d, room, Weight::Bold);
         r.text(gl, batch, &flbl, b.x + (b.w - flw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, 14.0 * d, room, Rgba::hex(0x000000), Weight::Bold);
     }

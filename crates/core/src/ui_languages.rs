@@ -149,6 +149,13 @@ pub fn language_name(code: &str) -> String {
     name.to_string()
 }
 
+/// Text size (dp) of the language chip in the search header, and how far (dp) its right
+/// edge sits from the window's (the magnifier is to its right).
+pub const LANG_CHIP_EM: f32 = 10.0;
+pub const LANG_CHIP_RIGHT: f32 = 62.0;
+/// Text size (dp) of the language chip above the search results.
+pub const LANG_RESULTS_CHIP_EM: f32 = 11.5;
+
 impl AppState {
     /// Whether something in language `lang` is shown.
     pub fn lang_ok(&self, lang: &str) -> bool {
@@ -165,6 +172,20 @@ impl AppState {
             [one] => one.to_ascii_uppercase(),
             [first, rest @ ..] => format!("{} +{}", first.to_ascii_uppercase(), rest.len()),
         }
+    }
+
+    /// "Language: …" as the chips show it.
+    pub fn lang_chip_text(&self) -> String {
+        format!("Language: {}", self.lang_label())
+    }
+
+    /// About how wide (dp) the language chip is with text `em` dp tall: the chips are
+    /// drawn to fit their words, so "EN +2" or "ZH-HANT" grows the chip rather than
+    /// being cut. Errs wide; it only decides where a tap lands.
+    pub fn lang_chip_dp(&self, em: f32) -> f32 {
+        // "Language: " is about five letter-heights wide; the codes are capitals.
+        let code = self.lang_label().chars().count() as f32;
+        (5.0 + code * 0.72) * em + 20.0
     }
 
     pub fn open_language_picker(&mut self) {

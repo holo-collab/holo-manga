@@ -153,3 +153,44 @@ fn searching_the_source_list_keeps_to_the_ticked_languages() {
     st.settings.source_langs.push("ko".into());
     assert_eq!(st.filtered_sources().len(), 2);
 }
+
+/// A 360dp-wide phone with three languages ticked: "Language: EN +2" is wider than the
+/// chip used to be, so the chip grows to the left and all of it still opens the picker.
+fn narrow_with_three_languages() -> (MangaDb, AppState) {
+    let (db, mut st) = state();
+    st.width = 1080.0;
+    st.settings.source_langs = vec!["en".into(), "all".into(), "ja".into(), "ko".into()];
+    assert_eq!(st.lang_label(), "EN +2");
+    (db, st)
+}
+
+#[test]
+fn the_whole_of_a_longer_header_chip_opens_the_languages() {
+    let (db, mut st) = narrow_with_three_languages();
+    st.start_global_search("solo".into());
+    st.close_inline_search();
+    let d = st.density;
+    // The chip ends 62dp from the right; its left part is about 85dp further in.
+    st.handle_tap(st.width - 147.0 * d, st.top_ins + 27.0 * d, 0, &db);
+    assert_eq!(st.screen, Screen::Languages);
+}
+
+#[test]
+fn the_whole_of_a_longer_results_chip_opens_the_languages() {
+    let (db, mut st) = narrow_with_three_languages();
+    st.start_global_search("solo".into());
+    st.close_inline_search();
+    let d = st.density;
+    st.handle_tap(116.0 * d, st.header_bottom() + 22.0 * d, 0, &db);
+    assert_eq!(st.screen, Screen::Languages);
+}
+
+#[test]
+fn the_chip_is_sized_for_its_label() {
+    let (_db, mut st) = narrow_with_three_languages();
+    let long = st.lang_chip_dp(10.0);
+    st.settings.source_langs = vec!["en".into()];
+    let short = st.lang_chip_dp(10.0);
+    assert!(long > short, "{long} vs {short}");
+    assert!(st.lang_chip_dp(11.5) > short, "bigger text, bigger chip");
+}
