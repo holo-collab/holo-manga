@@ -377,6 +377,26 @@ pub(crate) enum LineIcon {
     Filter,
     /// A circle missing a quarter: the pill's "working" mark.
     Arc,
+    /// A clock face (the note on Updates).
+    Clock,
+    /// A puzzle piece (Extensions).
+    Puzzle,
+    /// A globe (Languages).
+    Globe,
+    /// A pin, outlined; and a filled one for a pinned source.
+    Pin,
+    PinFilled,
+    /// A chevron pointing right.
+    ChevronRight,
+}
+
+/// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
+/// the right), in `n` steps.
+fn arc_pts(cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize) -> Vec<(f32, f32)> {
+    (0..=n).map(|i| {
+        let a = a0 + (a1 - a0) * i as f32 / n as f32;
+        (cx + r * a.cos(), cy + r * a.sin())
+    }).collect()
 }
 
 /// Draws `icon` centred at (`cx`, `cy`), `size` wide, in `col`. The strokes are 1.9 on the
@@ -385,6 +405,7 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
     let k = size / 24.0;
     let w = if icon == LineIcon::Arc { 2.4 * k } else { 1.9 * k };
     let (ox, oy) = (cx - 12.0 * k, cy - 12.0 * k);
+    use std::f32::consts::{FRAC_PI_2, PI};
     let p = |x: f32, y: f32| (ox + x * k, oy + y * k);
     let line = |batch: &mut Batch, pts: &[(f32, f32)]| {
         for pair in pts.windows(2) {
@@ -433,6 +454,57 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(7.0, 12.0), (17.0, 12.0)]);
             line(batch, &[(10.0, 17.0), (14.0, 17.0)]);
         }
+        LineIcon::Clock => {
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(12.0, 7.5), (12.0, 12.0), (15.0, 14.0)]);
+        }
+        LineIcon::Globe => {
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(3.0, 12.0), (21.0, 12.0)]);
+            let mer: Vec<(f32, f32)> = arc_pts(12.0, 12.0, 1.0, 0.0, 2.0 * PI, 28).into_iter().map(|(x, y)| (12.0 + (x - 12.0) * 3.7, 12.0 + (y - 12.0) * 9.0)).collect();
+            line(batch, &mer);
+        }
+        LineIcon::Puzzle => {
+            // M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4h2a2 2 0 1 0 0-4H6V6h4z
+            let mut pts: Vec<(f32, f32)> = vec![(10.0, 6.0), (10.0, 4.0)];
+            pts.extend(arc_pts(12.0, 4.0, 2.0, PI, 2.0 * PI, 10));
+            pts.extend([(14.0, 6.0), (18.0, 6.0), (18.0, 10.0), (16.0, 10.0)]);
+            pts.extend(arc_pts(16.0, 12.0, 2.0, -FRAC_PI_2, FRAC_PI_2, 10));
+            pts.extend([(18.0, 14.0), (18.0, 18.0), (14.0, 18.0), (14.0, 16.0)]);
+            pts.extend(arc_pts(12.0, 16.0, 2.0, 0.0, PI, 10));
+            pts.extend([(10.0, 18.0), (6.0, 18.0), (6.0, 14.0), (8.0, 14.0)]);
+            pts.extend(arc_pts(8.0, 12.0, 2.0, FRAC_PI_2, 3.0 * FRAC_PI_2, 10));
+            pts.extend([(6.0, 10.0), (6.0, 6.0), (10.0, 6.0)]);
+            line(batch, &pts);
+        }
+        LineIcon::Pin | LineIcon::PinFilled => {
+            // M9 3h6l-1 6 3 3v2H7v-2l3-3zM12 14v7
+            let outline = [(9.0, 3.0), (15.0, 3.0), (14.0, 9.0), (17.0, 12.0), (17.0, 14.0), (7.0, 14.0), (7.0, 12.0), (10.0, 9.0), (9.0, 3.0)];
+            if icon == LineIcon::PinFilled {
+                // Filled in rows a half step apart: the left and right edge at each height.
+                let edges = |y: f32| -> (f32, f32) {
+                    if y <= 9.0 {
+                        let t = (y - 3.0) / 6.0;
+                        (9.0 + t, 15.0 - t)
+                    } else if y <= 12.0 {
+                        let t = (y - 9.0) / 3.0;
+                        (10.0 - 3.0 * t, 14.0 + 3.0 * t)
+                    } else {
+                        (7.0, 17.0)
+                    }
+                };
+                let mut y = 3.0;
+                while y < 14.0 {
+                    let (a, b) = edges(y + 0.25);
+                    let (x0, y0) = p(a, y);
+                    batch.rect(Rect::new(x0, y0, (b - a) * k, 0.5 * k + 0.5), col, 0.0);
+                    y += 0.5;
+                }
+            }
+            line(batch, &outline);
+            line(batch, &[(12.0, 14.0), (12.0, 21.0)]);
+        }
+        LineIcon::ChevronRight => line(batch, &[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
         LineIcon::Arc => {
             // From the top, clockwise, round to the left of the top: 289 degrees.
             let n = 26;

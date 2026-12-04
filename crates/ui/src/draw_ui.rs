@@ -13,7 +13,7 @@ use manga_platform::page_pass::PagePass;
 use manga_platform::render::Renderer;
 
 use crate::palette::{palette, Palette, Role, CLASSIC};
-use crate::glass::{self, Fill};
+use crate::glass::{self, Fill, LineIcon};
 use crate::parts::{draw_button, draw_section_label};
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{button_h_dp, button_rect, button_width, ButtonKind, ButtonSize};
@@ -158,7 +158,7 @@ pub fn draw_app(
                 }
             }
             draw_navigation(gl, r, batch, st, tab);
-            if tab == MainTab::Library {
+            if matches!(tab, MainTab::Library | MainTab::Updates) {
                 crate::library_draw::draw_pill(gl, r, batch, st);
             }
         }
@@ -295,6 +295,9 @@ pub fn draw_app(
     }
     if st.cover_menu.is_some() {
         crate::library_draw::draw_cover_menu(gl, r, batch, st);
+    }
+    if st.history_dialog.is_some() {
+        crate::pages_draw::draw_history_dialog(gl, r, batch, st);
     }
     draw_toast(gl, r, batch, st);
     let side = st.side_frame();
@@ -991,9 +994,18 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             }
         }
         MainTab::Updates => {
+            // A phone has no refresh button (pulling the page down checks); a computer has.
+            if h.n_boxes > 0 {
+                glass::draw_capsule(batch, pal, d, h.boxes[0], fill, under);
+                let (x, y) = mid(h.boxes[0]);
+                draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+            }
+        }
+        MainTab::History if st.glass_page() => {
+            // One action is the same 44 circle as Back: a bin, which asks before it clears.
             glass::draw_capsule(batch, pal, d, h.boxes[0], fill, under);
             let (x, y) = mid(h.boxes[0]);
-            draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+            glass::draw_line_icon(batch, LineIcon::Trash, x, y, 20.0 * d, ink(false));
         }
         MainTab::History => {
             glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Clear", fill, under, Rgba::hex(pal.red));
@@ -1953,6 +1965,14 @@ fn draw_main_content(
         crate::library_draw::draw_flow(gl, r, batch, st);
         return;
     }
+    // The glass pages: rows and cards as the boards have them.
+    if st.glass_page() {
+        match tab {
+            MainTab::Updates => return crate::pages_draw::draw_updates(gl, r, batch, st),
+            MainTab::History => return crate::pages_draw::draw_history(gl, r, batch, st),
+            _ => {}
+        }
+    }
     match tab {
         MainTab::Library => {
             let mut content_top = hb;
@@ -2066,6 +2086,8 @@ fn draw_main_content(
                     continue;
                 }
                 match row {
+                    // Only the glass page has these; it is drawn by pages_draw.
+                    UpdatesRow::Note | UpdatesRow::Errors => {}
                     UpdatesRow::Header(label) => {
                         draw_section_label(gl, r, batch, pal, d, &label, cx + 16.0 * d, y + 25.0 * d, cw - 32.0 * d);
                         if !modern {
@@ -5485,6 +5507,10 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let pal = palette(st);
     let Some(msg) = st.active_toast() else { return };
+    // The glass page's messages with a button are the Message board's pill.
+    if crate::pages_draw::draw_message_pill(gl, r, batch, st) {
+        return;
+    }
     let d = st.density;
     if let Some((bx, btn)) = st.toast_action_rects() {
         // A message with a button: full width, the button on the right.

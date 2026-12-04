@@ -9,7 +9,7 @@ impl AppState {
     /// The kind of header and its right-hand controls for the screen, in Modern. `None` for
     /// screens that have no header of this kind (the reader, the player, the setup pages).
     /// The controls' order is the order of the boxes in [AppState::header_rects]:
-    /// Library: search, filter (a computer also has refresh) · Updates: refresh · History: Clear · Browse: search,
+    /// Library: search, filter (a computer also has refresh) · Updates: nothing on a phone, refresh on a computer · History: Clear · Browse: search,
     /// Languages · Private library: search, filter, Lock · a source: Website, search ·
     /// Languages and Model: search · a search page: language, search · a title: refresh
     /// (or, while picking, Select all) · repositories: Add repo · categories: Add.
@@ -21,7 +21,11 @@ impl AppState {
             // The refresh button is gone on a phone: pulling the page down does that.
             Screen::Main(MainTab::Library) if !self.desktop => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(MainTab::Library) => (HeaderKind::Tab, Trailing::Icons(3)),
+            // A phone has no refresh button: pulling the page down checks. A computer keeps it.
+            Screen::Main(MainTab::Updates) if !self.desktop => (HeaderKind::Tab, Trailing::None),
             Screen::Main(MainTab::Updates) => (HeaderKind::Tab, Trailing::Icons(1)),
+            // The glass page's one action is a trash button (it asks before it clears).
+            Screen::Main(MainTab::History) if self.glass_page() => (HeaderKind::Tab, Trailing::Icons(1)),
             Screen::Main(MainTab::History) => (HeaderKind::Tab, Trailing::Text(text())),
             Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::IconText(text())),
             Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
@@ -40,7 +44,7 @@ impl AppState {
     pub fn header_words(&self) -> &'static str {
         match &self.screen {
             Screen::Main(MainTab::Library) if self.library_flow() && self.selecting_titles() => "Select all",
-            Screen::Main(MainTab::History) => "Clear",
+            Screen::Main(MainTab::History) if !self.glass_page() => "Clear",
             Screen::Main(MainTab::Browse) => "Languages",
             Screen::SourceBrowse => "Website",
             Screen::MangaDetail => "Select all",

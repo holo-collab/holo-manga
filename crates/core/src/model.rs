@@ -231,6 +231,9 @@ pub struct UpdateEntry {
     pub chapter_name: String,
     pub date_fetch_ms: i64,
     pub read: bool,
+    /// The chapter is saved on the phone.
+    #[serde(default)]
+    pub downloaded: bool,
 }
 
 /// What an extension list says about itself in the `repo.json` beside it. Mihon and Aniyomi
@@ -520,6 +523,10 @@ pub struct AppSettings {
     pub auto_update_charging: bool,
     /// When the last automatic check started, in seconds since 1970.
     pub last_auto_update: i64,
+    /// When a check of the whole library last finished, in milliseconds since 1970, for each
+    /// side. Updates says it in words ("Checked 2 hours ago"). 0 = not remembered yet.
+    pub last_checked_manga: i64,
+    pub last_checked_anime: i64,
     /// Save a backup on its own every this many hours; 0 = never.
     pub auto_backup_hours: u32,
     /// How many automatic backups stay in the folder; older ones are deleted.
@@ -637,6 +644,8 @@ impl Default for AppSettings {
             auto_update_wifi_only: true,
             auto_update_charging: false,
             last_auto_update: 0,
+            last_checked_manga: 0,
+            last_checked_anime: 0,
             auto_backup_hours: 0,
             auto_backup_keep: 5,
             auto_backup_folder: String::new(),

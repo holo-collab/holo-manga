@@ -627,6 +627,10 @@ pub struct LibrarySync {
 pub enum UpdatesRow {
     Header(String),
     Item(usize),
+    /// The glass page's note line: when the library was last checked.
+    Note,
+    /// The glass page's line that says some titles failed to update.
+    Errors,
 }
 
 /// Whether a manga reads as a long vertical strip, by its tags and its site's
@@ -992,6 +996,20 @@ pub struct AppState {
     pub(crate) bar_scroll: f32,
     /// The titles picked on the Library, by id.
     pub lib_selection: Option<BTreeSet<i64>>,
+    /// A cover's key, built here so a frame allocates nothing.
+    pub key_buf: String,
+    /// The question History's trash asks, while it is up.
+    pub history_dialog: Option<ui_history::HistoryDialog>,
+    /// The widest the message pill's words and its button's word are, with the key they were
+    /// measured for.
+    pub message_text: std::cell::Cell<(u64, f32, f32)>,
+    /// When this side's library was last checked (ms since 1970; 0 = not known).
+    pub updates_checked_ms: i64,
+    /// The Updates note's words, kept: the minute and the check time they were made for.
+    pub updates_note_cache: (i64, i64, String),
+    /// How many times the note's words were built (for tests: a frame inside the same minute
+    /// builds nothing).
+    pub updates_note_builds: u32,
     /// The hold menu (or the category list), while open.
     pub cover_menu: Option<ui_library::CoverMenu>,
     /// The titles a Remove question was asked about.
@@ -1317,6 +1335,12 @@ impl AppState {
             bar_mini: false,
             bar_scroll: 0.0,
             lib_selection: None,
+            key_buf: String::new(),
+            history_dialog: None,
+            message_text: Default::default(),
+            updates_checked_ms: 0,
+            updates_note_cache: (i64::MIN, 0, String::new()),
+            updates_note_builds: 0,
             cover_menu: None,
             remove_armed: None,
             pill_text: Default::default(),
@@ -1464,6 +1488,7 @@ impl AppState {
         self.categories = db.list_categories().unwrap_or_default();
         self.reload_library(db);
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.refresh_checked_ms(db);
         self.history = db.list_history(120, self.kind()).unwrap_or_default();
         self.repos = db.list_repos().unwrap_or_default();
         self.backup_source_names = db.list_source_names();
@@ -2525,7 +2550,10 @@ impl AppState {
     /// updates up to 6 distinct websites in parallel while respecting per-source rate limits.
     /// Height of the "Updating library" strip on the Updates screen.
     pub fn updates_banner_h(&self) -> f32 {
-        if self.lib_sync.is_some() {
+        if self.glass_page() {
+            // The pill says how far the check is, and a failure is a line in the page.
+            0.0
+        } else if self.lib_sync.is_some() {
             52.0 * self.density
         } else if self.shows_update_errors_strip() {
             44.0 * self.density
@@ -2614,6 +2642,15 @@ impl AppState {
     pub(crate) fn finish_library_sync(&mut self, done: LibrarySync, db: &MangaDb) {
         self.update_errors = done.errors.clone();
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        // The side that was checked remembers when, for the note on Updates.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+        if done.anime {
+            self.settings.last_checked_anime = now;
+        } else {
+            self.settings.last_checked_manga = now;
+        }
+        let _ = db.save_settings(&self.settings);
+        self.refresh_checked_ms(db);
         self.reload_library(db);
         if self.private_unlocked {
             self.reload_private_library(db);
@@ -2742,12 +2779,43 @@ impl AppState {
     pub fn toast_action_rects(&self) -> Option<(Rect, Rect)> {
         self.toast_action()?;
         let d = self.density;
+        if self.glass_page() && self.toast_action() == Some(ToastAction::UndoHistory) {
+            // The Message board's pill: centred, 12 above the bar, its word in a 32 high button.
+            let (t, a) = self.message_words_w();
+            let (pill, action) = glass_parts::message_pill(self.width, self.bottom_bar_top(), t, a, d);
+            return action.map(|a| (pill, a));
+        }
         let (bh, bw) = (64.0 * d, 96.0 * d);
         let w = self.content_width() - 32.0 * d;
         let x = self.content_left() + 16.0 * d;
         // Modern's phone bar floats over the page: the message sits above it.
         let y = if self.floating_bar() { self.nav_bar_rect().y - 12.0 * d - bh } else { self.height - self.bot_ins - 120.0 * d };
         Some((Rect::new(x, y, w, bh), Rect::new(x + w - bw, y, bw, bh)))
+    }
+
+    /// The key the pill's measured words are kept under: the message, its button's word and
+    /// the size.
+    pub fn message_words_key_now(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (&self.toast_msg, self.toast_action().map(|a| a.label()), self.density.to_bits()).hash(&mut h);
+        h.finish()
+    }
+
+    /// The drawing side tells how wide the pill's words and its button's word are.
+    pub fn set_message_words_w(&self, key: u64, text_w: f32, action_w: f32) {
+        self.message_text.set((key, text_w, action_w));
+    }
+
+    /// What the pill's words measured, else a guess for the first frame.
+    fn message_words_w(&self) -> (f32, f32) {
+        let (key, t, a) = self.message_text.get();
+        if key == self.message_words_key_now() && t > 0.0 {
+            return (t, a);
+        }
+        let d = self.density;
+        let label = self.toast_action().map_or("", |a| a.label());
+        (self.toast_msg.chars().count() as f32 * 0.55 * 13.0 * d, label.chars().count() as f32 * 0.6 * 13.0 * d)
     }
 
     /// Taps on the message's button. Returns true when the touch was its.
@@ -3056,6 +3124,13 @@ impl AppState {
         self.settings.look == Look::Modern
     }
 
+    /// The glass pages: Modern on a phone, where Updates, History, Browse, Extensions and the
+    /// rest of this group are laid out as the boards' rows and cards. A computer and a wide
+    /// tablet keep the older layout of these pages, and so does Classic.
+    pub fn glass_page(&self) -> bool {
+        self.modern() && !self.desktop && !self.use_nav_rail()
+    }
+
     /// The desktop sidebar's panel: Modern sets it 12 dp in from the window's edges with
     /// rounded corners; Classic fills the strip at the left.
     pub fn sidebar_rect(&self) -> Rect {
@@ -3248,6 +3323,7 @@ impl AppState {
     }
 
     pub fn switch_main_tab(&mut self, tab: MainTab, db: &MangaDb) {
+        self.history_dialog = None;
         self.close_inline_search();
         self.lib_sheet_open = false;
         self.clear_armed = None;
@@ -3625,6 +3701,7 @@ impl AppState {
             self.reload_private_library(db);
         }
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.refresh_checked_ms(db);
         self.history = db.list_history(120, self.kind()).unwrap_or_default();
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
@@ -4453,6 +4530,9 @@ impl AppState {
         }
         self.download_ended(chapter_id, Some(Ok(())));
         let _ = db.set_chapter_downloaded(chapter_id, &local_dir);
+        for u in self.updates.iter_mut().filter(|u| u.chapter_id == chapter_id) {
+            u.downloaded = true;
+        }
         self.translated_marks.borrow_mut().remove(&chapter_id);
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
         for dc in &mut self.detail_chapters {
@@ -4823,6 +4903,9 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        if self.history_dialog.take().is_some() {
+            return;
+        }
         if self.title_menu.take().is_some() || self.choice_menu.take().is_some() {
             return;
         }
@@ -5353,6 +5436,10 @@ impl AppState {
             self.handle_reader_tap(x, y, now_ms, db);
             return;
         }
+        if self.history_dialog.is_some() {
+            self.history_dialog_tap(x, y, db);
+            return;
+        }
         if self.screen == Screen::MangaDetail && self.selecting_chapters() {
             self.selection_tap(x, y, db);
             return;
@@ -5480,7 +5567,8 @@ impl AppState {
                     }
                 }
                 Screen::Main(MainTab::Updates) => {
-                    if self.header_box_hit(0, x, y, x > self.width - 56.0 * d) {
+                    // Only a computer has the button; a phone pulls the page down instead.
+                    if self.desktop && self.header_box_hit(0, x, y, x > self.width - 56.0 * d) {
                         let n = self.queue_library_sync();
                         let msg = self.library_sync_message(n);
                         self.toast(msg);
@@ -5488,7 +5576,7 @@ impl AppState {
                 }
                 Screen::Main(MainTab::History) => {
                     if self.header_box_hit(0, x, y, x > self.width - 86.0 * d) {
-                        self.clear_history_asked(db, false);
+                        self.request_clear_history(db);
                     }
                 }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
@@ -7461,6 +7549,9 @@ pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, Title
 #[path = "ui_continue.rs"]
 mod ui_continue;
 pub use ui_continue::ContinueItem;
+#[cfg(test)]
+#[path = "updates_glass_tests.rs"]
+mod updates_glass_tests;
 #[path = "ui_library.rs"]
 mod ui_library;
 pub use ui_library::{
@@ -7470,9 +7561,12 @@ pub use ui_library::{
 #[cfg(test)]
 #[path = "library_tests.rs"]
 mod library_tests;
+#[cfg(test)]
+#[path = "history_glass_tests.rs"]
+mod history_glass_tests;
 #[path = "ui_history.rs"]
 mod ui_history;
-pub use ui_history::HistoryRow;
+pub use ui_history::{HistoryDialog, HistoryRow};
 #[path = "ui_downloads.rs"]
 mod ui_downloads;
 pub use ui_downloads::{DlButton, DlRow, DlState, DownloadJob};
@@ -7504,7 +7598,7 @@ mod ui_sources;
 pub use ui_sources::{SourceButton, SourceRow};
 #[path = "ui_updates.rs"]
 mod ui_updates;
-pub use ui_updates::UpdButton;
+pub use ui_updates::{ago_words, UpdButton, UpdGlyph, UpdRowParts};
 #[path = "ui_chapter_card.rs"]
 mod ui_chapter_card;
 pub use ui_chapter_card::{CardButton, ChapterCard};

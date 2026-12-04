@@ -106,13 +106,14 @@ fn back_is_the_round_button_on_an_opened_page() {
 }
 
 #[test]
-fn history_clear_is_a_text_capsule_and_browse_has_a_round_search_and_a_text_capsule() {
+fn history_clear_is_one_round_trash_button_and_browse_has_a_round_search_and_a_text_capsule() {
     let mut st = phone(Look::Modern);
     st.screen = Screen::Main(MainTab::History);
     let h = st.header_rects();
     assert_eq!(h.n_boxes, 1);
     assert_eq!(h.trailing.unwrap().h, 44.0 * st.density);
-    assert_eq!(st.header_words(), "Clear");
+    assert_eq!(h.trailing.unwrap().w, 44.0 * st.density, "one action is the same 44 circle as Back");
+    assert_eq!(st.header_words(), "");
     st.screen = Screen::Main(MainTab::Browse);
     st.browse_subtab = BrowseSubTab::Sources;
     let h = st.header_rects();

@@ -2,6 +2,7 @@
 //! Ch 5 to Ch 7") with a Read button for the oldest unread one and a Download-all button.
 //! A series with one new chapter keeps the plain row that opens that chapter.
 
+use super::glass_parts as gp;
 use super::*;
 
 /// A button on a card that holds several chapters.
@@ -14,11 +15,64 @@ pub enum UpdButton {
 /// A plain row, and a card with its button line.
 const ROW_H: f32 = 68.0;
 const CARD_H: f32 = 112.0;
+/// The glass page's row: 8 above, the 66 cover (44 wide, 2:3), 8 below. A card of several
+/// chapters adds a 44 line for its buttons (36 high, 8 under the cover).
+const GLASS_ROW_H: f32 = 82.0;
+const GLASS_GROUP_H: f32 = 126.0;
+const THUMB_W: f32 = 44.0;
+const THUMB_H: f32 = 66.0;
+
+/// What the end of a glass row shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdGlyph {
+    /// The download arrow: a tap saves the chapter.
+    Download,
+    /// A grey tick: saved already. A state, not a button.
+    Done,
+}
+
+/// The parts of one glass row, where the page is now. `row` is the part the grid lays out (82
+/// high; a card of several chapters is taller, its buttons under that).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct UpdRowParts {
+    pub row: Rect,
+    pub thumb: Rect,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub end: Rect,
+}
+
+/// How long ago, in plain words: "just now", "5 minutes ago", "2 hours ago", "yesterday",
+/// "3 days ago", "2 weeks ago", "2 months ago", "over a year ago". A clock that runs behind
+/// never says minus.
+pub fn ago_words(ms: i64) -> String {
+    const MIN: i64 = 60_000;
+    let plural = |n: i64, unit: &str| if n == 1 { format!("1 {unit} ago") } else { format!("{n} {unit}s ago") };
+    if ms < MIN {
+        return "just now".into();
+    }
+    let mins = ms / MIN;
+    if mins < 60 {
+        return plural(mins, "minute");
+    }
+    let hours = mins / 60;
+    if hours < 24 {
+        return plural(hours, "hour");
+    }
+    let days = hours / 24;
+    match days {
+        1 => "yesterday".into(),
+        2..=13 => plural(days, "day"),
+        14..=55 => plural(days / 7, "week"),
+        _ if days < 365 => plural((days / 30).max(2), "month"),
+        _ => "over a year ago".into(),
+    }
+}
 
 impl AppState {
     /// The updates as drawn, in list order: each day's label with its series groups
     /// (indexes into `updates`, newest chapter first).
-    fn updates_groups(&self) -> Vec<(String, Vec<Vec<usize>>)> {
+    pub fn updates_groups(&self) -> Vec<(String, Vec<Vec<usize>>)> {
         let now = self.clock_ms as i64;
         let mut days: Vec<(String, Vec<Vec<usize>>)> = Vec::new();
         for (i, u) in self.updates.iter().enumerate() {
@@ -37,12 +91,22 @@ impl AppState {
 
     /// The Updates list as drawn: `(y, height, row)` from the list top `top` (before
     /// scrolling), a day heading before each new local day, one row per series per day.
+    /// The glass page starts with its note line, labels the days as the boards do and puts
+    /// each day in one card (rows 82 high, 83 with the rule above all but the first).
     pub fn updates_layout(&self, top: f32) -> Vec<(f32, f32, UpdatesRow)> {
+        self.updates_layout_of(top, &self.updates_groups())
+    }
+
+    /// The same, from groups already made (drawing makes them once a frame).
+    pub fn updates_layout_of(&self, top: f32, groups: &[(String, Vec<Vec<usize>>)]) -> Vec<(f32, f32, UpdatesRow)> {
         let d = self.density;
+        if self.glass_page() {
+            return self.glass_updates_layout(top, groups);
+        }
         let hdr_h = 36.0 * d;
         let mut out = Vec::with_capacity(self.updates.len() + 8);
         let mut y = top;
-        for (label, groups) in self.updates_groups() {
+        for (label, groups) in groups.iter().cloned() {
             out.push((y, hdr_h, UpdatesRow::Header(label)));
             y += hdr_h;
             for g in groups {
@@ -54,6 +118,110 @@ impl AppState {
         out
     }
 
+    fn glass_updates_layout(&self, top: f32, day_groups: &[(String, Vec<Vec<usize>>)]) -> Vec<(f32, f32, UpdatesRow)> {
+        let d = self.density;
+        let mut out = Vec::with_capacity(self.updates.len() + 10);
+        // The switch ends 6 above the header's bottom and the note sits 12 under it.
+        let mut y = top + 6.0 * d;
+        if self.shows_update_errors_strip() {
+            out.push((y, gp::NOTE_H_DP * d, UpdatesRow::Errors));
+            y += (gp::NOTE_H_DP + 12.0) * d;
+        }
+        out.push((y, gp::NOTE_H_DP * d, UpdatesRow::Note));
+        y += gp::NOTE_H_DP * d;
+        let mut first = true;
+        for (label, groups) in day_groups {
+            y += if first { 16.0 } else { gp::LABEL_TOP_DP } * d;
+            first = false;
+            out.push((y, gp::LABEL_H_DP * d, UpdatesRow::Header(label.clone())));
+            y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+            for (n, g) in groups.iter().enumerate() {
+                let base = if g.len() > 1 { GLASS_GROUP_H } else { GLASS_ROW_H };
+                let h = (base + if n > 0 { 1.0 } else { 0.0 }) * d;
+                out.push((y, h, UpdatesRow::Item(g[0])));
+                y += h;
+            }
+        }
+        out
+    }
+
+    /// The day cards on the glass page, where the page is now: one rounded rectangle round
+    /// each run of rows under a label.
+    pub fn updates_cards(&self) -> Vec<Rect> {
+        let d = self.density;
+        let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
+        let top = self.header_bottom() - self.scroll_y;
+        let mut cards: Vec<Rect> = Vec::new();
+        let mut open: Option<(f32, f32)> = None;
+        for (y, h, row) in self.updates_layout(0.0) {
+            if matches!(row, UpdatesRow::Item(_)) {
+                open = Some((open.map_or(y, |(a, _)| a), y + h));
+            } else if let Some((a, b)) = open.take() {
+                cards.push(Rect::new(x, top + a, w, b - a));
+            }
+        }
+        if let Some((a, b)) = open {
+            cards.push(Rect::new(x, top + a, w, b - a));
+        }
+        cards
+    }
+
+    /// Where the parts of update `i`'s glass row are, `i` being the first of its card. None
+    /// when this is not the glass page or the row is not in the list.
+    pub fn updates_row_parts(&self, i: usize) -> Option<UpdRowParts> {
+        if !self.glass_page() {
+            return None;
+        }
+        let (ry, rh, _) = self.updates_layout(0.0).into_iter().find(|(_, _, r)| *r == UpdatesRow::Item(i))?;
+        Some(self.updates_parts_at(ry, rh, self.updates_group(i).len() > 1))
+    }
+
+    /// The parts of the glass row at list position `ry`, `rh` high (`grouped`: a card of
+    /// several chapters, with its buttons' line under the 82).
+    pub fn updates_parts_at(&self, ry: f32, rh: f32, grouped: bool) -> UpdRowParts {
+        let d = self.density;
+        let base = if grouped { GLASS_GROUP_H } else { GLASS_ROW_H } * d;
+        let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
+        let row = Rect::new(x, self.header_bottom() + ry - self.scroll_y + (rh - base), w, base);
+        // The grid lays out the top part; a card of several chapters has its buttons under it.
+        let top = Rect::new(row.x, row.y, row.w, GLASS_ROW_H * d);
+        let g = gp::row_grid(top, gp::RowLead::Slot, gp::RowEnd::Glyph, d);
+        let lead = g.lead.unwrap_or_default();
+        let thumb = Rect::new(lead.x, top.y + (top.h - THUMB_H * d) * 0.5, THUMB_W * d, THUMB_H * d);
+        UpdRowParts { row, thumb, text_x: g.text_x, text_w: g.text_w, end: g.end.unwrap_or_default() }
+    }
+
+    /// What the end of update `i`'s row shows: the download arrow, or a tick once every chapter
+    /// of the card is saved.
+    pub fn updates_end_glyph(&self, i: usize) -> UpdGlyph {
+        if self.updates_group(i).iter().all(|&j| self.updates.get(j).is_some_and(|u| u.downloaded)) { UpdGlyph::Done } else { UpdGlyph::Download }
+    }
+
+    /// The row's name is greyed when everything in it is read.
+    pub fn updates_row_read(&self, i: usize) -> bool {
+        self.updates_group(i).iter().all(|&j| self.updates.get(j).is_some_and(|u| u.read))
+    }
+
+    /// The Updates page's note line. Built again only when the minute changes (or the time
+    /// of the check does), so a frame costs a comparison.
+    pub fn updates_note(&mut self) -> &str {
+        let minute = (self.clock_ms as i64).div_euclid(60_000);
+        if self.updates_note_cache.0 != minute || self.updates_note_cache.1 != self.updates_checked_ms {
+            let when = if self.updates_checked_ms <= 0 { "Not checked yet".to_string() } else { format!("Checked {}", ago_words(self.clock_ms as i64 - self.updates_checked_ms)) };
+            self.updates_note_cache = (minute, self.updates_checked_ms, format!("{when} · pull down to check now"));
+            self.updates_note_builds += 1;
+        }
+        &self.updates_note_cache.2
+    }
+
+    /// Takes this side's check time from the settings, else from the last time any title
+    /// had its chapters fetched.
+    pub(crate) fn refresh_checked_ms(&mut self, db: &MangaDb) {
+        let kind = self.kind();
+        let kept = if kind == 1 { self.settings.last_checked_anime } else { self.settings.last_checked_manga };
+        self.updates_checked_ms = if kept > 0 { kept } else { db.last_library_check(kind) };
+    }
+
     /// Every update in the same card as update `i`, newest first.
     pub fn updates_group(&self, i: usize) -> Vec<usize> {
         self.updates_groups().into_iter().flat_map(|(_, g)| g).find(|g| g.contains(&i)).unwrap_or_else(|| vec![i])
@@ -61,17 +229,33 @@ impl AppState {
 
     /// The line under the title: the chapter's name, or "3 new chapters · Ch 5 to Ch 7".
     pub fn updates_summary(&self, i: usize) -> String {
-        let g = self.updates_group(i);
-        let (Some(&newest), Some(&oldest)) = (g.first(), g.last()) else { return String::new() };
+        let mut s = String::new();
+        self.updates_summary_into(&self.updates_group(i), &mut s);
+        s
+    }
+
+    /// The same for the card `g` (indexes into `updates`, newest first), written into `buf`.
+    pub fn updates_summary_into(&self, g: &[usize], buf: &mut String) {
+        use std::fmt::Write;
+        buf.clear();
+        let (Some(&newest), Some(&oldest)) = (g.first(), g.last()) else { return };
         if g.len() == 1 {
-            return self.updates[newest].chapter_name.clone();
+            let u = &self.updates[newest];
+            if self.glass_page() {
+                // The boards' second line: the chapter, then where it stands.
+                let state = if u.downloaded { "Downloaded" } else if u.read { "Read" } else { "New" };
+                let _ = write!(buf, "{} · {state}", u.chapter_name);
+            } else {
+                buf.push_str(&u.chapter_name);
+            }
+            return;
         }
         let what = if self.kind() == 1 { "episodes" } else { "chapters" };
         let short = |j: usize| {
             let n = &self.updates[j].chapter_name;
             n.split(" - ").next().unwrap_or(n).trim().to_string()
         };
-        format!("{} new {what} · {} to {}", g.len(), short(oldest), short(newest))
+        let _ = write!(buf, "{} new {what} · {} to {}", g.len(), short(oldest), short(newest));
     }
 
     /// The button line of a card that holds several chapters (none on a plain row), on screen.
@@ -83,8 +267,18 @@ impl AppState {
     }
 
     /// The buttons of the row at list position `ry` with height `rh` (none on a plain row).
-    pub(crate) fn updates_buttons_at(&self, ry: f32, rh: f32) -> Vec<(Rect, UpdButton)> {
+    pub fn updates_buttons_at(&self, ry: f32, rh: f32) -> Vec<(Rect, UpdButton)> {
         let d = self.density;
+        if self.glass_page() {
+            if rh < GLASS_GROUP_H * d {
+                return Vec::new();
+            }
+            // Under the cover, on the words' line: 36 high, 8 apart.
+            let x = self.content_left() + (gp::SIDE_DP + gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
+            let y = self.header_bottom() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
+            let read_w = 96.0 * d;
+            return vec![(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, 140.0 * d, 36.0 * d), UpdButton::Download)];
+        }
         if rh < CARD_H * d {
             return Vec::new();
         }
@@ -108,7 +302,15 @@ impl AppState {
     /// A tap on the Updates list at screen `(x, y)`.
     pub(crate) fn updates_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let rel_y = y - self.header_bottom() + self.scroll_y - self.updates_banner_h();
-        let hit = self.updates_layout(0.0).into_iter().find_map(|(ry, rh, row)| match row {
+        let layout = self.updates_layout(0.0);
+        if self.glass_page() {
+            // The line that says some titles failed opens the reasons.
+            if layout.iter().any(|(ry, rh, r)| *r == UpdatesRow::Errors && rel_y >= *ry - 6.0 * self.density && rel_y < ry + rh + 6.0 * self.density) {
+                self.push_screen(Screen::UpdateErrors);
+                return;
+            }
+        }
+        let hit = layout.into_iter().find_map(|(ry, rh, row)| match row {
             UpdatesRow::Item(i) if rel_y >= ry && rel_y < ry + rh => Some(i),
             _ => None,
         });
@@ -121,9 +323,20 @@ impl AppState {
             }
             return;
         }
+        let parts = self.updates_row_parts(idx);
+        if let Some(p) = parts {
+            // The arrow saves the chapter (every chapter of a card); a tick is only a state.
+            if self.updates_end_glyph(idx) == UpdGlyph::Download && p.end.contains(x, y) {
+                self.download_update_group(idx, db);
+                return;
+            }
+        }
         let Ok(Some(m)) = db.get_manga_by_id(u.manga_id) else { return };
         // A card opens the title page; on a plain row only the cover does, the rest reads.
-        let on_cover = x < self.content_left() + 56.0 * self.density;
+        let on_cover = match parts {
+            Some(p) => x < p.text_x - 6.0 * self.density,
+            None => x < self.content_left() + 56.0 * self.density,
+        };
         if on_cover || self.updates_group(idx).len() > 1 {
             self.open_manga_detail(m, db);
             return;

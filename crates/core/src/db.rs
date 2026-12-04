@@ -672,6 +672,18 @@ impl MangaDb {
         map
     }
 
+    /// The newest time any title of side `kind` in the open library had its chapters fetched
+    /// (ms; 0 if none): what "Checked … ago" falls back on before a check has been remembered.
+    pub fn last_library_check(&self, kind: i32) -> i64 {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(MAX(last_updated), 0) FROM manga WHERE in_library = 1 AND is_private = 0 AND kind = ?1",
+                params![kind],
+                |r| r.get(0),
+            )
+            .unwrap_or(0)
+    }
+
     pub fn refresh_chapters(&self, manga_id: i64, chapters: &[ChapterItem], now_ms: i64) -> rusqlite::Result<usize> {
         if chapters.is_empty() {
             return Ok(0);
@@ -992,7 +1004,7 @@ impl MangaDb {
     pub fn list_updates(&self, limit: usize, kind: i32) -> rusqlite::Result<Vec<UpdateEntry>> {
         let mut stmt = self.conn.prepare(
             "SELECT m.id, m.source_id, m.url, m.title, m.thumbnail_url,
-                    c.id, c.url, c.name, c.date_fetch, c.read
+                    c.id, c.url, c.name, c.date_fetch, c.read, c.downloaded_path <> ''
              FROM chapters c
              JOIN manga m ON m.id = c.manga_id
              WHERE m.in_library = 1 AND m.is_private = 0 AND m.kind = ?2 AND c.date_fetch > 0
@@ -1010,6 +1022,7 @@ impl MangaDb {
                 chapter_name: r.get(7)?,
                 date_fetch_ms: r.get(8)?,
                 read: r.get::<_, i32>(9)? != 0,
+                downloaded: r.get::<_, i32>(10)? != 0,
             })
         })?;
         let mut out = Vec::new();
@@ -1192,6 +1205,8 @@ impl MangaDb {
                         "auto_update_wifi_only" => s.auto_update_wifi_only = row.1 == "1",
                         "auto_update_charging" => s.auto_update_charging = row.1 == "1",
                         "last_auto_update" => s.last_auto_update = row.1.parse().unwrap_or(0),
+                        "last_checked_manga" => s.last_checked_manga = row.1.parse().unwrap_or(0),
+                        "last_checked_anime" => s.last_checked_anime = row.1.parse().unwrap_or(0),
                         "auto_backup_hours" => s.auto_backup_hours = row.1.parse().unwrap_or(0),
                         "auto_backup_keep" => s.auto_backup_keep = row.1.parse().unwrap_or(5),
                         "auto_backup_folder" => s.auto_backup_folder = row.1.clone(),
@@ -1284,6 +1299,8 @@ impl MangaDb {
             ("auto_update_wifi_only", if s.auto_update_wifi_only { "1" } else { "0" }.to_string()),
             ("auto_update_charging", if s.auto_update_charging { "1" } else { "0" }.to_string()),
             ("last_auto_update", s.last_auto_update.to_string()),
+            ("last_checked_manga", s.last_checked_manga.to_string()),
+            ("last_checked_anime", s.last_checked_anime.to_string()),
             ("auto_backup_hours", s.auto_backup_hours.to_string()),
             ("auto_backup_keep", s.auto_backup_keep.to_string()),
             ("auto_backup_folder", s.auto_backup_folder.clone()),

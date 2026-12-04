@@ -463,7 +463,7 @@ impl AppState {
     /// and starts the check once, past the threshold. True when the drag was the pull's (the
     /// page does not move).
     pub(crate) fn library_pull_move(&mut self, dy: f32) -> bool {
-        if self.desktop || self.screen != Screen::Main(MainTab::Library) || self.library.is_empty() || self.selecting_titles() || self.cover_menu.is_some() {
+        if !self.can_pull_to_check() {
             return false;
         }
         if self.touch.start_y < self.library_pull_top() || !(self.lib_pull > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
@@ -477,14 +477,27 @@ impl AppState {
         true
     }
 
-    /// Where a pull may start: under the header (and, in Classic, under the strips).
-    fn library_pull_top(&self) -> f32 {
-        if self.library_flow() { self.header_bottom() } else { self.library_grid_top() }
+    /// A pull down may check the library: on a phone's Library (with titles, not while picking
+    /// or holding) and on its Updates page.
+    fn can_pull_to_check(&self) -> bool {
+        if self.desktop {
+            return false;
+        }
+        match self.screen {
+            Screen::Main(MainTab::Library) => !self.library.is_empty() && !self.selecting_titles() && self.cover_menu.is_none(),
+            Screen::Main(MainTab::Updates) => true,
+            _ => false,
+        }
     }
 
-    /// The pill shows while the library is being checked, on the phone's Library.
+    /// Where a pull may start: under the header (and, in Classic, under the strips).
+    fn library_pull_top(&self) -> f32 {
+        if self.screen == Screen::Main(MainTab::Updates) || self.library_flow() { self.header_bottom() } else { self.library_grid_top() }
+    }
+
+    /// The pill shows while the library is being checked, on the phone's Library and Updates.
     pub fn library_pill_active(&self) -> bool {
-        !self.desktop && self.screen == Screen::Main(MainTab::Library) && self.lib_sync.is_some()
+        !self.desktop && matches!(self.screen, Screen::Main(MainTab::Library) | Screen::Main(MainTab::Updates)) && self.lib_sync.is_some()
     }
 
     /// "Checking 120 of 386".

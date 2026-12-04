@@ -775,7 +775,11 @@ fn buttons_inside_modern_cards_move_in_with_the_card_edge_and_classic_stays() {
     st.settings.look = Look::Modern;
     assert_eq!(st.card_shift_px(), 10.0 * d, "16 dp margin less the old 6 dp");
     let modern = st.history_remove_rect(0).unwrap();
-    assert_eq!(classic.x - modern.x, 10.0 * d, "the cross moves in with the card's right edge");
+    // Modern's phone rows are the boards': the cross is a 44 box centred 26 dp in from the
+    // card's edge, and the card is 16 dp in from the page.
+    assert_eq!(modern.w, 44.0 * d);
+    assert!((modern.x + modern.w * 0.5 - (st.width - 16.0 * d - 26.0 * d)).abs() < 0.01, "the cross moves in with the card's right edge");
+    assert!(modern.x + modern.w * 0.5 < classic.x + classic.w * 0.5, "and sits further in than Classic's");
 }
 
 #[test]
