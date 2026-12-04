@@ -36,7 +36,10 @@ impl Launch {
             // (see Convert.kt in the helper); the converted code is made safe without it.
             "-XX:+UnlockDiagnosticVMOptions".into(),
             "-XX:-BytecodeVerificationRemote".into(),
-            "-Xss2m".into(),
+            // Java's text patterns go one call deeper per character, so an extension that runs
+            // one over a whole page needs a deep stack (Android's patterns don't). Only the part
+            // a thread really uses is taken from memory.
+            "-Xss64m".into(),
             // Kept lean: extensions hold little at once, but by default Java sets aside a
             // share of the machine's memory up front. These start it small, let it grow
             // only when needed, and hand back what it stops using.
@@ -218,5 +221,21 @@ impl Helper {
 impl Drop for Helper {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod launch_tests {
+    use super::Launch;
+    use std::path::Path;
+
+    /// Some extensions run Java text patterns over a whole web page; Java's pattern engine
+    /// goes one call deeper per character, so a small stack overflows where Android's doesn't
+    /// (AniZone's popular list needs more than 8 MB).
+    #[test]
+    fn threads_get_a_stack_deep_enough_for_long_pages() {
+        let l = Launch::java(Path::new("java"), Path::new("libs"), Path::new("data"));
+        let mb: u32 = l.args.iter().find_map(|a| a.strip_prefix("-Xss")?.strip_suffix('m')?.parse().ok()).expect("a stack size");
+        assert!(mb >= 32, "{mb} MB");
     }
 }
