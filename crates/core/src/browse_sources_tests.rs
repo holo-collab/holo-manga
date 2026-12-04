@@ -289,3 +289,32 @@ fn the_anime_side_offers_the_address_box_when_only_a_manga_list_is_added() {
     st.repos.push(ExtensionRepo { id: 2, url: "https://a/repo/index.min.json".into(), name: "a".into() });
     assert!(!has_box(&st));
 }
+
+#[test]
+fn an_empty_search_says_when_the_match_is_a_hidden_18_plus_site() {
+    let (db, mut st) = browse();
+    st.set_media_kind(MediaKind::Anime, &db);
+    st.browse_subtab = BrowseSubTab::Extensions;
+    st.repo_extensions = vec![
+        RepoExtension { name: "AnimePahe".into(), pkg: "a.animepahe".into(), nsfw: 1, kind: 1, ..Default::default() },
+        RepoExtension { name: "AniZone".into(), pkg: "a.anizone".into(), kind: 1, ..Default::default() },
+    ];
+    st.ext_query = "animepahe".into();
+    assert!(st.filtered_repo_extensions().is_empty());
+    let why = st.ext_empty_reason().unwrap();
+    assert!(why.contains("AnimePahe") && why.contains("18+") && why.contains("Settings"), "{why}");
+    st.ext_query = "nothing".into();
+    assert_eq!(st.ext_empty_reason().unwrap(), "No extension's name matches \"nothing\".");
+    st.ext_query = "anizone".into();
+    assert_eq!(st.ext_empty_reason(), None, "a list with rows needs no reason");
+}
+
+#[test]
+fn the_empty_list_reason_is_not_covered_by_the_repositories_row() {
+    let (_db, mut st) = browse();
+    st.browse_subtab = BrowseSubTab::Extensions;
+    st.repo_extensions = vec![RepoExtension { name: "MangaDex".into(), pkg: "m".into(), ..Default::default() }];
+    st.ext_query = "nothing".into();
+    let d = st.density;
+    assert!(st.ext_manage_row_y(0) >= st.ext_list_start() + 56.0 * d, "room for the sentence");
+}

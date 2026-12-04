@@ -3036,17 +3036,8 @@ fn draw_extensions_body(
     let total_h = (manage_y - y0) + manga_core::ui::EXT_MANAGE_H * d + 24.0 * d;
     st.max_scroll = (total_h - view_h).max(0.0);
     // Never a silently empty list: say why, and where the rest are.
-    if filtered.is_empty() && !st.repo_extensions.is_empty() {
-        let why = if !st.ext_query.is_empty() {
-            format!("No extension's name matches \"{}\".", st.ext_query)
-        } else {
-            match st.ext_lang_filter.as_str() {
-                "INST" => "None installed yet. Pick All to see every extension.".to_string(),
-                "NEED" => "Your library doesn't need any missing extensions.".to_string(),
-                _ => "None in this language. Pick All to see every extension.".to_string(),
-            }
-        };
-        r.text(gl, batch, &why, cx + 16.0 * d, y + 24.0 * d, 13.0 * d, cw - 32.0 * d, Rgba::hex(SUB), Weight::Regular);
+    if let Some(why) = st.ext_empty_reason() {
+        draw_wrapped_text(gl, r, batch, &why, cx + 16.0 * d, y + 24.0 * d, 13.0 * d, 18.0 * d, cw - 32.0 * d, 3, Rgba::hex(SUB), Weight::Regular);
     }
 
     // Jump straight to the first row on screen instead of walking every row.

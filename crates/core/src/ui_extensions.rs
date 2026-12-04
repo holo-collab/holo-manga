@@ -116,7 +116,35 @@ impl AppState {
 
     /// Top of the "Extension repositories" row after `n` extension rows.
     pub fn ext_manage_row_y(&self, n: usize) -> f32 {
-        self.ext_list_start() + n as f32 * EXT_ROW_H * self.density + 12.0 * self.density
+        // An empty list shows a sentence saying why: leave it room above this row.
+        let reason = if n == 0 && !self.repo_extensions.is_empty() { 56.0 } else { 0.0 };
+        self.ext_list_start() + n as f32 * EXT_ROW_H * self.density + (12.0 + reason) * self.density
+    }
+
+    /// Why the extension list is empty, so it never just looks broken. None when it has rows
+    /// or no list has been added yet.
+    pub fn ext_empty_reason(&self) -> Option<String> {
+        if self.repo_extensions.is_empty() || !self.filtered_repo_extensions().is_empty() {
+            return None;
+        }
+        let q = self.ext_query.trim().to_ascii_lowercase();
+        if !q.is_empty() {
+            let hidden = (!self.settings.show_nsfw_sources)
+                .then(|| self.repo_extensions.iter().find(|e| e.kind == self.kind() && e.nsfw != 0 && e.name.to_ascii_lowercase().contains(&q)))
+                .flatten();
+            return Some(match hidden {
+                Some(e) => format!("{} is marked 18+, and 18+ sites are hidden. To see it, turn on Show 18+ / NSFW sources in Settings, Browse.", e.name),
+                None => format!("No extension's name matches \"{}\".", self.ext_query),
+            });
+        }
+        Some(
+            match self.ext_lang_filter.as_str() {
+                "INST" => "None installed yet. Pick All to see every extension.",
+                "NEED" => "Your library doesn't need any missing extensions.",
+                _ => "None in this language. Pick All to see every extension.",
+            }
+            .to_string(),
+        )
     }
 
     /// The button at the right of the updates strip and the needed banner.
