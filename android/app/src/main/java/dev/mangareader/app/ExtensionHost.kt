@@ -95,6 +95,13 @@ class ExtensionHost(private val context: Context) {
      * Returns a JSON array describing all loaded sources for Rust.
      */
     @Synchronized
+    private fun addSource(s: Source, pkg: String, isNsfw: Boolean) {
+        sources[s.id] = LoadedSource(s, pkg, isNsfw)
+        if (s is ConfigurableSource) {
+            runCatching { LanguageDefaults.apply(context.getSharedPreferences("source_${s.id}", Context.MODE_PRIVATE), s.lang) }
+        }
+    }
+
     fun reloadExtensions(): String {
         sources.clear()
         animeSources.clear()
@@ -243,10 +250,10 @@ class ExtensionHost(private val context: Context) {
                 try {
                     val obj = Class.forName(fqcn, false, loader).getDeclaredConstructor().newInstance()
                     when (obj) {
-                        is Source -> sources[obj.id] = LoadedSource(obj, pi.packageName, isNsfw)
+                        is Source -> addSource(obj, pi.packageName, isNsfw)
                         is SourceFactory -> {
                             for (s in obj.createSources()) {
-                                sources[s.id] = LoadedSource(s, pi.packageName, isNsfw)
+                                addSource(s, pi.packageName, isNsfw)
                             }
                         }
                         is AnimeSource -> animeSources[obj.id] = LoadedAnime(obj, pi.packageName, isNsfw)

@@ -186,6 +186,9 @@ private fun load(m: JSONObject): JSONArray {
         for (l in made) {
             val id = l.manga?.id ?: l.anime!!.id
             sources[id] = l
+            if (l.manga is ConfigurableSource) {
+                runCatching { LanguageDefaults.apply(Host.APP.getSharedPreferences("source_$id", Context.MODE_PRIVATE), l.manga.lang) }
+            }
             out.put(JSONObject().apply {
                 put("id", id)
                 put("name", l.manga?.name ?: l.anime!!.name)
