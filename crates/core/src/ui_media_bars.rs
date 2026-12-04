@@ -9,6 +9,8 @@ use super::*;
 pub const MEDIA_BAR_H_DP: f32 = 56.0;
 /// The bars' distance from the sides of the screen.
 pub const MEDIA_BAR_SIDE_DP: f32 = 16.0;
+/// The widest a floating bar grows: a wide window keeps the 720 dp column's width.
+pub const MEDIA_BAR_MAX_DP: f32 = 720.0;
 /// A bar's corner radius: half its height, so the bar is a capsule.
 pub const MEDIA_BAR_R_DP: f32 = 28.0;
 /// Every button in a bar is a 44 dp box.
@@ -74,6 +76,14 @@ fn digits(mut n: usize) -> usize {
 }
 
 impl AppState {
+    /// Where Modern's floating bars start and how wide they are: the window less 16 dp each
+    /// side, but never wider than 720 dp, and centred when the window is wider than that.
+    pub fn media_bar_span(&self) -> (f32, f32) {
+        let d = self.density;
+        let w = (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0).min(MEDIA_BAR_MAX_DP * d);
+        ((self.width - w) * 0.5, w)
+    }
+
     // ---- The reader ----
 
     /// The reader's top bar. Modern: a floating capsule lined up with the header controls of
@@ -81,7 +91,7 @@ impl AppState {
     pub fn reader_top_bar(&self) -> Rect {
         let d = self.density;
         if self.modern() {
-            Rect::new(MEDIA_BAR_SIDE_DP * d, self.top_ins + 5.0 * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+            Rect::new(self.media_bar_span().0, self.top_ins + 5.0 * d, self.media_bar_span().1, MEDIA_BAR_H_DP * d)
         } else {
             Rect::new(0.0, 0.0, self.width, self.top_ins + 54.0 * d)
         }
@@ -93,7 +103,7 @@ impl AppState {
         let d = self.density;
         if self.modern() {
             let bottom = (22.0 * d).max(self.bot_ins + 6.0 * d);
-            Rect::new(MEDIA_BAR_SIDE_DP * d, self.height - bottom - MEDIA_BAR_H_DP * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+            Rect::new(self.media_bar_span().0, self.height - bottom - MEDIA_BAR_H_DP * d, self.media_bar_span().1, MEDIA_BAR_H_DP * d)
         } else {
             let h = 74.0 * d + self.bot_ins;
             Rect::new(0.0, self.height - h, self.width, h)
@@ -238,14 +248,14 @@ impl AppState {
     /// The player's top bar (Modern).
     pub fn player_top_bar(&self) -> Rect {
         let d = self.density;
-        Rect::new(MEDIA_BAR_SIDE_DP * d, self.top_ins + 16.0 * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+        Rect::new(self.media_bar_span().0, self.top_ins + 16.0 * d, self.media_bar_span().1, MEDIA_BAR_H_DP * d)
     }
 
     /// The player's bottom bar (Modern): 16 dp above the edge.
     pub fn player_bottom_bar(&self) -> Rect {
         let d = self.density;
         let bottom = (16.0 * d).max(self.bot_ins + 6.0 * d);
-        Rect::new(MEDIA_BAR_SIDE_DP * d, self.height - bottom - MEDIA_BAR_H_DP * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+        Rect::new(self.media_bar_span().0, self.height - bottom - MEDIA_BAR_H_DP * d, self.media_bar_span().1, MEDIA_BAR_H_DP * d)
     }
 
     /// A 44 dp box in the top bar whose left edge is `x`, `w` wide.

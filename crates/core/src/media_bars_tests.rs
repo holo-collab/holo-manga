@@ -325,10 +325,12 @@ fn pl(st: &AppState) -> &crate::player::PlayerState {
 
 #[test]
 fn the_player_bars_are_16_from_the_sides_56_high_with_radius_28() {
-    let (_db, st) = player(Look::Modern);
+    let (_db, mut st) = player(Look::Modern);
+    // A portrait phone: narrower than 752 dp, so the 720 dp cap does not apply.
+    st.width = 1080.0;
     for bar in [st.player_top_bar(), st.player_bottom_bar()] {
         assert_eq!(bar.x, 16.0 * D);
-        assert_eq!(bar.w, 2340.0 - 32.0 * D);
+        assert_eq!(bar.w, 1080.0 - 32.0 * D);
         assert_eq!(bar.h, 56.0 * D);
     }
     assert_eq!(st.player_top_bar().y, 16.0 * D);
@@ -613,4 +615,52 @@ fn classic_player_keeps_its_old_places() {
     assert_eq!(st.player_skip_rect(1), Rect::new(1170.0 + 150.0 * d - 28.0 * d, 540.0 - 28.0 * d, 56.0 * d, 56.0 * d));
     assert_eq!(st.player_seekbar_rect(), Rect::new(24.0 * d, 1080.0 - 64.0 * d, 2340.0 - 48.0 * d, 40.0 * d));
     assert!(st.player_skip_intro_rect().is_none(), "Classic has no such button");
+}
+
+// ---------------------------------------------------------------- wide windows
+
+#[test]
+fn the_modern_reader_bars_stop_at_720_dp_and_stay_centred_on_a_wide_window() {
+    for w in [1280.0f32, 1920.0] {
+        let (_db, mut st) = reader(Look::Modern, ReaderMode::Rtl);
+        st.density = 1.0;
+        st.width = w;
+        st.height = 900.0;
+        st.top_ins = 0.0;
+        st.bot_ins = 0.0;
+        for bar in [st.reader_top_bar(), st.reader_bottom_bar()] {
+            assert!((bar.w - 720.0).abs() < 0.01, "bar {} wide at {w}", bar.w);
+            assert!((bar.x - (w - bar.w) * 0.5).abs() < 0.01, "centred at {w}: x {}", bar.x);
+        }
+        // The controls ride the capped bar, and a tap on them lands there.
+        let top = st.reader_top_buttons(false);
+        let bar = st.reader_top_bar();
+        assert!(top.back.x >= bar.x && top.settings.x + top.settings.w <= bar.x + bar.w);
+        let sl = st.reader_slider_modern();
+        let bb = st.reader_bottom_bar();
+        assert!(sl.x > bb.x && sl.x + sl.w < bb.x + bb.w, "the slider stays inside the bar");
+    }
+}
+
+#[test]
+fn a_phone_wide_reader_keeps_its_16_dp_side_margins() {
+    let (_db, st) = reader(Look::Modern, ReaderMode::Rtl);
+    let d = st.density;
+    let bar = st.reader_top_bar();
+    assert!((bar.x - 16.0 * d).abs() < 0.01 && (bar.w - (st.width - 32.0 * d)).abs() < 0.01);
+}
+
+#[test]
+fn the_modern_player_bars_stop_at_720_dp_too() {
+    let (_db, mut st) = player(Look::Modern);
+    st.density = 1.0;
+    st.width = 1920.0;
+    st.height = 900.0;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    for bar in [st.player_top_bar(), st.player_bottom_bar()] {
+        assert!((bar.w - 720.0).abs() < 0.01 && (bar.x - 600.0).abs() < 0.01, "{bar:?}");
+    }
+    st.width = 700.0;
+    assert!((st.player_top_bar().w - 668.0).abs() < 0.01, "a narrow window keeps the margins");
 }
