@@ -310,3 +310,71 @@ fn the_header_title_shrinks_to_fit_a_narrow_phone() {
     // A word that is far too long still gets the smallest size, not nothing.
     assert_eq!(narrow.header_title_dp(900.0), 20.0);
 }
+
+#[test]
+fn taps_in_the_sidebar_margin_do_nothing_in_modern() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    st.width = 1400.0;
+    st.window_width = 1400.0;
+    st.height = 900.0;
+    st.screen = Screen::Main(MainTab::Library);
+    st.settings.look = Look::Modern;
+    let (start, item_h) = st.sidebar_layout();
+    let row = start + item_h * 4.5; // the last tab
+    // In the 12 dp margin left of the panel, and in the gap between panel and page.
+    tap(&mut st, &db, 4.0, row);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    tap(&mut st, &db, 230.0, row);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    // Inside the panel the same row is a tab.
+    tap(&mut st, &db, 100.0, row);
+    assert_eq!(st.screen, Screen::Main(MainTab::ALL[4]));
+    // Classic still takes the whole strip.
+    let mut c = AppState::new(1.0);
+    c.desktop = true;
+    c.width = 1400.0;
+    c.window_width = 1400.0;
+    c.height = 900.0;
+    c.screen = Screen::Main(MainTab::Library);
+    c.settings.look = Look::Classic;
+    let (cs, ch) = c.sidebar_layout();
+    tap(&mut c, &db, 4.0, cs + ch * 4.5);
+    assert_eq!(c.screen, Screen::Main(MainTab::ALL[4]));
+}
+
+#[test]
+fn messages_sit_above_the_floating_bar() {
+    let mut m = phone(Look::Modern);
+    m.screen = Screen::Main(MainTab::More);
+    let bar = m.nav_bar_rect();
+    assert!(m.toast_bottom() <= bar.y, "a short message clears the pill");
+    m.toast_with("Removed", ToastAction::UndoHistory);
+    let (box_rect, _) = m.toast_action_rects().unwrap();
+    assert!(box_rect.y + box_rect.h <= bar.y, "a message with a button clears the pill");
+    // Classic keeps its places.
+    let mut c = phone(Look::Classic);
+    c.screen = Screen::Main(MainTab::More);
+    assert_eq!(c.toast_bottom(), c.height - c.bot_ins - 60.0 * 3.0);
+}
+
+#[test]
+fn the_sidebar_hover_follows_the_inset_rows_in_modern() {
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    st.width = 1400.0;
+    st.window_width = 1400.0;
+    st.height = 900.0;
+    st.screen = Screen::Main(MainTab::Library);
+    st.settings.look = Look::Modern;
+    st.fit_frame();
+    let (start, item_h) = st.sidebar_layout();
+    let y = start + item_h * 1.5;
+    assert!(st.hover_spot_at(4.0, y).is_none(), "the margin is not a button");
+    let spot = st.hover_spot_at(100.0, y).expect("a row");
+    let p = st.sidebar_rect();
+    assert!(spot.rect.x >= p.x && spot.rect.x + spot.rect.w <= p.x + p.w, "the wash stays inside the panel");
+    st.settings.look = Look::Classic;
+    assert!(st.hover_spot_at(4.0, y).is_some(), "Classic keeps its full strip");
+}

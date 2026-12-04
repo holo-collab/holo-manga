@@ -32,7 +32,16 @@ impl AppState {
             if y < start || i as usize >= MainTab::ALL.len() {
                 return None;
             }
-            let rect = Rect::new(8.0 * d, start + i * item, side - 16.0 * d, item);
+            let rect = if self.modern() {
+                // Modern's rows sit inside the inset panel; its margin is not a button.
+                if !self.sidebar_rect().contains(x, y) {
+                    return None;
+                }
+                let p = self.sidebar_rect();
+                Rect::new(p.x + 10.0 * d, start + i * item + 2.0 * d, p.w - 20.0 * d, item - 4.0 * d)
+            } else {
+                Rect::new(8.0 * d, start + i * item, side - 16.0 * d, item)
+            };
             return Some(HoverSpot { rect, tip: "" });
         }
         let lx = x - side;
@@ -134,7 +143,13 @@ impl AppState {
                     let names = ["Library", "Updates", "History", "Browse", "More"];
                     for (i, name) in names.into_iter().enumerate() {
                         let tip = if self.wide_sidebar() { "" } else { name };
-                        let rect = Rect::new(4.0 * d, start + i as f32 * item, rail - 8.0 * d, item);
+                        let rect = if self.modern() && self.wide_sidebar() {
+                            // Modern's rows sit inside the inset panel.
+                            let p = self.sidebar_rect();
+                            Rect::new(p.x + 10.0 * d, start + i as f32 * item + 2.0 * d, p.w - 20.0 * d, item - 4.0 * d)
+                        } else {
+                            Rect::new(4.0 * d, start + i as f32 * item, rail - 8.0 * d, item)
+                        };
                         out.push(HoverSpot { rect, tip });
                     }
                 }

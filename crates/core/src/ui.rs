@@ -1070,6 +1070,9 @@ pub struct AppState {
     /// Measured widths of the category labels, kept while the names, width, density and look
     /// stay the same (the key), so the strip doesn't re-measure every frame.
     pub cat_label_widths: (u64, Vec<f32>),
+    /// The Modern header title's width at its full size, with the key (title, width,
+    /// density) it was measured for, so the header doesn't re-measure it every frame.
+    pub header_title_width: (u64, f32),
     pub last_secure_screen: bool,
 
     // Toast
@@ -1265,6 +1268,7 @@ impl AppState {
             cat_tab_hits: Vec::new(),
             cat_strip_overflow: false,
             cat_label_widths: (0, Vec::new()),
+            header_title_width: (0, 0.0),
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -2508,7 +2512,8 @@ impl AppState {
         let (bh, bw) = (64.0 * d, 96.0 * d);
         let w = self.content_width() - 32.0 * d;
         let x = self.content_left() + 16.0 * d;
-        let y = self.height - self.bot_ins - 120.0 * d;
+        // Modern's phone bar floats over the page: the message sits above it.
+        let y = if self.floating_bar() { self.nav_bar_rect().y - 12.0 * d - bh } else { self.height - self.bot_ins - 120.0 * d };
         Some((Rect::new(x, y, w, bh), Rect::new(x + w - bw, y, bw, bh)))
     }
 
@@ -3447,7 +3452,7 @@ impl AppState {
     /// near the bottom everywhere else.
     pub fn toast_bottom(&self) -> f32 {
         let d = self.density;
-        let low = self.height - self.bot_ins - 60.0 * d;
+        let low = if self.floating_bar() { self.nav_bar_rect().y - 12.0 * d } else { self.height - self.bot_ins - 60.0 * d };
         match (self.screen == Screen::MangaDetail).then(|| self.detail_fab_rect()).flatten() {
             Some(fab) => low.min(fab.y - 12.0 * d),
             None => low,
@@ -5005,6 +5010,10 @@ impl AppState {
 
         // Unfolded Left Navigation Rail OR Folded Bottom 5-tab bar on Main screens
         if self.use_nav_rail() && x < self.nav_rail_width() {
+            // Modern's sidebar is an inset panel: the margin around it is not a tab.
+            if self.modern() && self.wide_sidebar() && !self.sidebar_rect().contains(x, y) {
+                return;
+            }
             let (start_y, item_h) = self.nav_rail_layout();
             if y >= start_y && y < start_y + item_h * MainTab::ALL.len() as f32 {
                 let idx = ((y - start_y) / item_h).floor() as usize;
