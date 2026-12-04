@@ -52,7 +52,7 @@ pub fn button_width(label_px: f32, min_dp: f32, d: f32) -> f32 {
 /// may use two lines before it is cut. About half the text size is the width of an average
 /// letter; the estimate errs a little wide so a long line gets its second line.
 pub fn desc_lines(text: &str, em_dp: f32, avail_dp: f32) -> usize {
-    let w = text.chars().count() as f32 * em_dp * 0.49;
+    let w = text.chars().count() as f32 * em_dp * 0.46;
     if w <= avail_dp { 1 } else { 2 }
 }
 

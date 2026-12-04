@@ -584,7 +584,8 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         let (_, h_dl, _) = find(MoreRow::DownloadedOnly);
         let (_, h_inc, _) = find(MoreRow::Incognito);
         let (_, h_about, _) = find(MoreRow::About);
-        assert!(h_dl > 58.0 * d, "{look:?}: 'Show only titles with downloaded chapters' needs two lines");
+        // At Modern's 13 dp the long line needs two lines; Classic's 12 dp fits it on one.
+        assert_eq!(h_dl > 58.0 * d, look == Look::Modern, "{look:?}: 'Show only titles with downloaded chapters'");
         assert_eq!(h_inc, 58.0 * d, "{look:?}: a short line keeps the usual height");
         assert_eq!(h_about, 58.0 * d);
         // Rows follow each other with no gap or overlap inside a group, and a tap in the
