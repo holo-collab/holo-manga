@@ -6,7 +6,7 @@ use std::path::Path;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::model::{
-    AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, LibraryDisplay, LibrarySort,
+    AppSettings, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, HistoryEntry, LibraryDisplay, LibrarySort,
     MangaItem, MediaKind, ReaderMode, TranslateRun, UpdateEntry,
 };
 
@@ -1133,13 +1133,30 @@ impl MangaDb {
         Ok(())
     }
 
+    /// No manga, no repos and no settings saved: a first start.
+    pub fn is_fresh(&self) -> bool {
+        let count = |sql: &str| self.conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap_or(1);
+        count("SELECT COUNT(*) FROM manga") == 0 && count("SELECT COUNT(*) FROM repos") == 0 && count("SELECT COUNT(*) FROM settings") == 0
+    }
+
     pub fn load_settings(&self) -> AppSettings {
         let mut s = AppSettings::default();
+        // A database that never saved a look is new (Modern, with the guide) or old (Classic).
+        if self.get_setting("look").is_none() && self.is_fresh() {
+            s.look = Look::Modern;
+            s.setup_done = false;
+        }
         let (mut old_anime4k, mut saw_upscaler) = (false, false);
         if let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings") {
             if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                 for row in rows.flatten() {
                     match row.0.as_str() {
+                        "look" => s.look = Look::from_str(&row.1),
+                        "theme_mode" => s.theme_mode = ThemeMode::from_str(&row.1),
+                        "frosted_glass" => s.frosted_glass = row.1 == "1",
+                        "setup_done" => s.setup_done = row.1 == "1",
+                        "setup_page" => s.setup_page = row.1.parse().unwrap_or(0),
+                        "new_look_note_seen" => s.new_look_note_seen = row.1 == "1",
                         "default_reader_mode" => s.default_reader_mode = ReaderMode::from_str(&row.1),
                         "show_nsfw_sources" => s.show_nsfw_sources = row.1 == "1",
                         "all_ages_pkgs" => s.all_ages_pkgs = row.1.split(',').filter(|p| !p.is_empty()).map(str::to_string).collect(),
@@ -1226,6 +1243,12 @@ impl MangaDb {
 
     pub fn save_settings(&self, s: &AppSettings) -> rusqlite::Result<()> {
         for (k, v) in [
+            ("look", s.look.as_str().to_string()),
+            ("theme_mode", s.theme_mode.as_str().to_string()),
+            ("frosted_glass", if s.frosted_glass { "1" } else { "0" }.to_string()),
+            ("setup_done", if s.setup_done { "1" } else { "0" }.to_string()),
+            ("setup_page", s.setup_page.to_string()),
+            ("new_look_note_seen", if s.new_look_note_seen { "1" } else { "0" }.to_string()),
             ("default_reader_mode", s.default_reader_mode.as_str().to_string()),
             ("show_nsfw_sources", if s.show_nsfw_sources { "1" } else { "0" }.to_string()),
             ("source_langs", s.source_langs.join(",")),

@@ -8,7 +8,7 @@ use manga_draw::Rect;
 
 use crate::db::MangaDb;
 use crate::model::{
-    AppSettings, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
+    AppSettings, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
     LibraryDisplay, LibraryFilter, LibrarySort, MangaItem, MediaKind, MigrateSourceSummary, PageInfo,
     ReaderMode, RepoExtension, SourceInfo, UpdateEntry,
 };
@@ -826,6 +826,10 @@ pub struct AppState {
     /// Screens to go back to, each with where it was scrolled to.
     pub back_stack: Vec<(Screen, f32)>,
     pub settings: AppSettings,
+    /// The system is in dark mode (the shell sets this).
+    pub system_dark: bool,
+    /// The system's language code, such as "en".
+    pub system_lang: String,
 
     // Inline top-bar live search (Mihon UX — no modal popups!)
     pub search_active: bool,
@@ -1111,6 +1115,8 @@ impl AppState {
             screen: Screen::Main(MainTab::Library),
             back_stack: Vec::new(),
             settings: AppSettings::default(),
+            system_dark: true,
+            system_lang: "en".into(),
             search_active: false,
             search_text: String::new(),
             library: Vec::new(),
@@ -1266,6 +1272,15 @@ impl AppState {
             rtx_frames: false,
             metalfx: false,
             sharpen_device: None,
+        }
+    }
+
+    /// Whether the interface is dark: Classic always is; Modern follows its theme choice.
+    pub fn dark(&self) -> bool {
+        match (self.settings.look, self.settings.theme_mode) {
+            (Look::Classic, _) | (_, ThemeMode::Dark) => true,
+            (_, ThemeMode::Light) => false,
+            (_, ThemeMode::System) => self.system_dark,
         }
     }
 
@@ -6958,3 +6973,6 @@ pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
     if slowed.abs() <= friction { 0.0 } else { slowed - friction * slowed.signum() }
 }
 
+#[cfg(test)]
+#[path = "look_tests.rs"]
+mod look_tests;

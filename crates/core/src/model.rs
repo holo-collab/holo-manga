@@ -421,8 +421,63 @@ impl BackupStats {
     }
 }
 
+/// Which interface look is in use. Existing libraries stay on Classic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Look {
+    Classic,
+    Modern,
+}
+
+impl Look {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Look::Classic => "classic",
+            Look::Modern => "modern",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        if s == "modern" { Look::Modern } else { Look::Classic }
+    }
+}
+
+/// Dark, light, or whatever the system is set to (Modern look only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    Dark,
+    Light,
+    System,
+}
+
+impl ThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ThemeMode::Dark => "dark",
+            ThemeMode::Light => "light",
+            ThemeMode::System => "system",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s {
+            "dark" => ThemeMode::Dark,
+            "light" => ThemeMode::Light,
+            _ => ThemeMode::System,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppSettings {
+    pub look: Look,
+    pub theme_mode: ThemeMode,
+    pub frosted_glass: bool,
+    /// The first-start setup guide was finished or skipped.
+    pub setup_done: bool,
+    /// Which page of the setup guide was last shown.
+    pub setup_page: u8,
+    /// The one-time note about the new look was shown.
+    pub new_look_note_seen: bool,
     pub default_reader_mode: ReaderMode,
     pub show_nsfw_sources: bool,
     /// Installed extensions the extension list rates for all ages though they call
@@ -543,6 +598,12 @@ pub fn player_upscaler_name(key: &str) -> &'static str {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            look: Look::Classic,
+            theme_mode: ThemeMode::System,
+            frosted_glass: false,
+            setup_done: true,
+            setup_page: 0,
+            new_look_note_seen: false,
             default_reader_mode: ReaderMode::Rtl,
             // Fresh installs start with 18+ off; an install that saved a choice keeps it.
             show_nsfw_sources: false,
