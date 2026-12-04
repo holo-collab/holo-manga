@@ -19,6 +19,9 @@ pub enum MoreRow {
 const HEADER_H: f32 = 92.0;
 const ROW_H: f32 = 58.0;
 const GAP: f32 = 12.0;
+/// The new-look note: its card, and the space it takes above the first row.
+const NOTE_H: f32 = 60.0;
+const NOTE_SPACE: f32 = 72.0;
 
 impl AppState {
     /// The rows as drawn: `(y from the top of the page before scrolling, height, row)`.
@@ -33,7 +36,7 @@ impl AppState {
             &[Settings, About],
         ];
         let mut out = Vec::new();
-        let mut y = HEADER_H * d;
+        let mut y = self.more_top();
         for (gi, g) in groups.iter().enumerate() {
             if gi > 0 {
                 y += GAP * d;
@@ -46,13 +49,55 @@ impl AppState {
         out
     }
 
+    /// Where the first row starts, before scrolling: under the header, and under the
+    /// new-look note while it shows.
+    pub fn more_top(&self) -> f32 {
+        let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
+        (HEADER_H + note) * self.density
+    }
+
+    /// Old libraries stay on Classic; they get one note on More about the new look. It goes
+    /// once it has been closed or tapped, or once they are on Modern.
+    pub fn new_look_note_shown(&self) -> bool {
+        self.settings.look == Look::Classic && !self.settings.new_look_note_seen && self.screen == Screen::Main(MainTab::More)
+    }
+
+    /// The note's card on screen.
+    pub fn new_look_note_rect(&self) -> Rect {
+        let d = self.density;
+        Rect::new(self.content_left() + 12.0 * d, self.header_bottom() + (HEADER_H + 6.0) * d - self.scroll_y, self.content_width() - 24.0 * d, NOTE_H * d)
+    }
+
+    /// The close mark on the note's right end (a roomy touch target).
+    pub fn new_look_note_close_rect(&self) -> Rect {
+        let r = self.new_look_note_rect();
+        let s = 56.0 * self.density;
+        Rect::new(r.x + r.w - s, r.y + (r.h - s) * 0.5, s, s)
+    }
+
+    fn mark_new_look_note_seen(&mut self, db: &MangaDb) {
+        self.settings.new_look_note_seen = true;
+        let _ = db.save_settings(&self.settings);
+    }
+
     /// Where row `row` is on screen: `(top, height)`.
     pub fn more_row_y(&self, row: MoreRow) -> (f32, f32) {
         let (y, h) = self.more_layout().into_iter().find(|(_, _, r)| *r == row).map_or((0.0, 0.0), |(y, h, _)| (y, h));
         (self.header_bottom() + y - self.scroll_y, h)
     }
 
-    pub(crate) fn more_tap(&mut self, y: f32, db: &MangaDb) {
+    pub(crate) fn more_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if self.new_look_note_shown() {
+            let note = self.new_look_note_rect();
+            if note.contains(x, y) {
+                let close = self.new_look_note_close_rect();
+                self.mark_new_look_note_seen(db);
+                if !close.contains(x, y) {
+                    self.push_screen(Screen::SettingsSub(SettingsSection::Appearance));
+                }
+                return;
+            }
+        }
         let rel_y = y - self.header_bottom() + self.scroll_y;
         let Some((_, _, row)) = self.more_layout().into_iter().find(|(ry, h, _)| rel_y >= *ry && rel_y < ry + h) else { return };
         match row {

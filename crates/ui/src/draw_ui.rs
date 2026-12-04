@@ -2105,11 +2105,24 @@ fn draw_main_content(
             if !modern {
                 batch.rect(Rect::new(cx, y + header_h - d, cw, d), Rgba::hex(pal.div), 0.0);
             }
+            let top = st.more_top();
+            if st.new_look_note_shown() {
+                let note = st.new_look_note_rect();
+                batch.rect(note, Rgba::hex(pal.info_bg), if modern { pal.r_card * d } else { 0.0 });
+                if !modern {
+                    batch.rect(Rect::new(note.x, note.y, 3.0 * d, note.h), Rgba::hex(pal.accent), 0.0);
+                }
+                let tw = note.w - 80.0 * d;
+                r.text(gl, batch, "New: a modern look.", note.x + 16.0 * d, note.y + 25.0 * d, 14.0 * d, tw, Rgba::hex(pal.text), Weight::Bold);
+                r.text(gl, batch, "Try it in Settings, Appearance.", note.x + 16.0 * d, note.y + 45.0 * d, 12.0 * d, tw, Rgba::hex(pal.sub), Weight::Regular);
+                let close = st.new_look_note_close_rect();
+                draw_close_icon(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, Rgba::hex(pal.sub));
+            }
 
             let page_top = y;
             if modern {
                 // Each group of rows is one rounded card.
-                let mut end = header_h;
+                let mut end = top;
                 let rows = more.iter().flat_map(|(ry, rh, _)| {
                     let gap = *ry > end + 0.5;
                     end = ry + rh;
@@ -2117,7 +2130,7 @@ fn draw_main_content(
                 });
                 draw_row_cards(batch, pal, d, cx, cw, (content_cull_top(st, hb), st.content_bottom()), rows.flatten());
             }
-            let mut prev_end = header_h;
+            let mut prev_end = top;
             for (ry, rh, row) in more {
                 let new_group = ry > prev_end + 0.5;
                 if new_group && !modern {
@@ -2126,7 +2139,7 @@ fn draw_main_content(
                 }
                 prev_end = ry + rh;
                 let y = page_top + ry;
-                if modern && !new_group && ry > header_h + 0.5 {
+                if modern && !new_group && ry > top + 0.5 {
                     draw_row_divider(batch, pal, d, cx, cw, 52.0, y);
                 }
                 match row {

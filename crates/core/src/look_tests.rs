@@ -505,3 +505,55 @@ fn taps_above_the_grid_never_open_a_cover() {
     assert_eq!(st.hit_manga_grid(r.x + 5.0, grid_top - 4.0, grid_top, 60, false), None);
     assert_eq!(st.hit_manga_grid(r.x + 5.0, grid_top + 4.0, grid_top, 60, false), Some(idx));
 }
+
+#[test]
+fn existing_users_see_the_new_look_note_once() {
+    let db = MangaDb::open_in_memory().unwrap();
+    db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
+    let mut st = phone(Look::Classic);
+    st.settings = db.load_settings();
+    st.screen = Screen::Main(MainTab::More);
+    assert!(st.new_look_note_shown(), "an old library sees the note on More");
+    let first_row = st.more_layout()[0].0;
+    // Closing it marks it seen, keeps it seen, and the rows move back up.
+    let close = st.new_look_note_close_rect();
+    tap(&mut st, &db, close.x + close.w * 0.5, close.y + close.h * 0.5);
+    assert!(!st.new_look_note_shown());
+    assert!(db.load_settings().new_look_note_seen, "saved, so it stays gone after a restart");
+    assert!(st.more_layout()[0].0 < first_row);
+    assert_eq!(st.screen, Screen::Main(MainTab::More), "closing does not leave the page");
+    // After a restart it stays gone.
+    let mut again = phone(Look::Classic);
+    again.settings = db.load_settings();
+    assert!(!again.new_look_note_shown());
+
+    // A tap on the note itself marks it seen too, and takes the user to Appearance.
+    let db2 = MangaDb::open_in_memory().unwrap();
+    db2.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
+    let mut st = phone(Look::Classic);
+    st.settings = db2.load_settings();
+    st.screen = Screen::Main(MainTab::More);
+    let r = st.new_look_note_rect();
+    tap(&mut st, &db2, r.x + 40.0, r.y + r.h * 0.5);
+    assert!(!st.new_look_note_shown());
+    assert!(db2.load_settings().new_look_note_seen);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Appearance));
+}
+
+#[test]
+fn new_users_never_see_the_note() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = phone(Look::Modern);
+    st.settings = db.load_settings();
+    st.screen = Screen::Main(MainTab::More);
+    assert_eq!(st.settings.look, Look::Modern);
+    assert!(!st.new_look_note_shown());
+    // Someone who later switches to Modern on their own has found it already.
+    let mut old = phone(Look::Classic);
+    old.settings.look = Look::Modern;
+    assert!(!old.new_look_note_shown());
+    // The note is a More page thing only.
+    let mut lib = phone(Look::Classic);
+    lib.screen = Screen::Main(MainTab::Library);
+    assert!(!lib.new_look_note_shown());
+}

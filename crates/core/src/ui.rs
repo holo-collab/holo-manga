@@ -5619,7 +5619,7 @@ impl AppState {
                 }
             }
             Screen::MigrateList => self.migrate_list_tap(x, y),
-            Screen::Main(MainTab::More) => self.more_tap(y, db),
+            Screen::Main(MainTab::More) => self.more_tap(x, y, db),
             Screen::Settings => {
                 let row_h = 68.0 * d;
                 let rel_y = y - hb + self.scroll_y;

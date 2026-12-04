@@ -61,6 +61,7 @@ fn tap_more_row(desktop: bool, rows_down: f32) -> Screen {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library(desktop, 1280.0);
     st.screen = Screen::Main(MainTab::More);
+    st.settings.new_look_note_seen = true; // this test is about the rows, not the note
     let d = st.density;
     // Header, two toggles, gap, private library, gap, then the rest at 58 points each.
     let y = st.header_bottom() + 92.0 * d + 58.0 * d * 3.0 + 24.0 * d + 58.0 * d * rows_down + 20.0 * d;
