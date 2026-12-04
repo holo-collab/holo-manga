@@ -490,19 +490,21 @@ impl AppState {
 
         // The buttons along the bottom.
         let bottom = self.height - self.bot_ins - 24.0 * d;
-        let foot_h = if page == SetupPage::Welcome { 143.0 * d } else { 54.0 * d };
+        // The main button's height follows the look (Modern 48, Classic 54); the gaps do not.
+        let bh = ui_parts::button_h_dp(ui_parts::ButtonSize::Main, self.modern()) * d;
+        let foot_h = if page == SetupPage::Welcome { 2.0 * bh + 35.0 * d } else { bh };
         let foot = bottom - foot_h;
         l.view_bottom = foot - 8.0 * d;
         match page {
             SetupPage::Welcome => {
-                l.primary = Rect::new(x, foot, w, 54.0 * d);
-                l.secondary = Some(Rect::new(x, foot + 64.0 * d, w, 54.0 * d));
-                l.caption_y = foot + 128.0 * d;
+                l.primary = Rect::new(x, foot, w, bh);
+                l.secondary = Some(Rect::new(x, foot + bh + 10.0 * d, w, bh));
+                l.caption_y = foot + 2.0 * bh + 20.0 * d;
             }
-            SetupPage::Done => l.primary = Rect::new(x, foot, w, 54.0 * d),
+            SetupPage::Done => l.primary = Rect::new(x, foot, w, bh),
             _ => {
-                l.back = Some(Rect::new(x, foot, 54.0 * d, 54.0 * d));
-                l.primary = Rect::new(x + 64.0 * d, foot, w - 64.0 * d, 54.0 * d);
+                l.back = Some(Rect::new(x, foot, bh, bh));
+                l.primary = Rect::new(x + bh + 10.0 * d, foot, w - bh - 10.0 * d, bh);
             }
         }
 

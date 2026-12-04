@@ -588,8 +588,9 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         let (_, h_dl, _) = find(MoreRow::DownloadedOnly);
         let (_, h_inc, _) = find(MoreRow::Incognito);
         let (_, h_about, _) = find(MoreRow::About);
-        // At Modern's 13 dp the long line needs two lines; Classic's 12 dp fits it on one.
-        assert_eq!(h_dl > min * d, look == Look::Modern, "{look:?}: 'Show only titles with downloaded chapters'");
+        // Modern cuts every description to one line (no row is marked two), so its rows never
+        // grow; Classic's 12 dp fits this one on one line too (the estimate at this width).
+        assert_eq!(h_dl, min * d, "{look:?}: 'Show only titles with downloaded chapters'");
         assert_eq!(h_inc, min * d, "{look:?}: a short line keeps the usual height");
         assert_eq!(h_about, min * d);
         // Rows follow each other with no gap or overlap inside a group, and a tap in the
@@ -605,8 +606,8 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         // Settings hub: "Save or restore a backup, your own files, free up space" is long.
         st.screen = Screen::Settings;
         let i = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::DataStorage).unwrap();
-        assert_eq!(st.hub_row_lines(i), 2);
-        assert!(st.hub_row_h(i) > hub_min * d);
+        assert_eq!(st.hub_row_lines(i), if look == Look::Modern { 1 } else { 2 });
+        assert_eq!(st.hub_row_h(i) > hub_min * d, look == Look::Classic);
         let short = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::Reader).unwrap();
         assert_eq!(st.hub_row_h(short), hub_min * d);
         // Rows add up; each tap lands in its own row, top and bottom edge.

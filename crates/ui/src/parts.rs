@@ -198,7 +198,8 @@ mod measured_tests {
         for look in [Look::Modern, Look::Classic] {
             let st = phone(look);
             let pal = crate::palette::palette(&st);
-            assert!(!st.more_measured(), "nothing measured yet");
+            // Classic needs its descriptions measured; Modern's one-line rows need nothing.
+            assert_eq!(st.more_measured(), look == Look::Modern, "{look:?}: measured before any drawing");
             measure_all(&mut r, &st, pal);
             assert!(st.more_measured() && st.hub_measured());
             let d = st.density;
@@ -207,9 +208,14 @@ mod measured_tests {
                 let em = st.desc_em_px();
                 let weight = pal.weight(Role::RowDesc);
                 let full = r.measure(&info.desc, em, w * 4.0, weight);
-                // One line only if the whole text really fits; else two, and the second
-                // line is what is left after the first, which fits or is the last line.
-                assert_eq!(info.lines == 1, full <= w, "{look:?} {}: {} px of {w}", info.title, full);
+                // Modern: always one line (cut with an ellipsis), the row 60 high. Classic: one
+                // line only if the whole text really fits; else two, and the second line is
+                // what is left after the first, which fits or is the last line.
+                if look == Look::Modern {
+                    assert_eq!(info.lines, 1, "{}", info.title);
+                } else {
+                    assert_eq!(info.lines == 1, full <= w, "{look:?} {}: {} px of {w}", info.title, full);
+                }
                 let want = if look == Look::Modern { manga_core::ui::glass_parts::row_min_dp(info.lines) * d } else { 58.0 * d + (info.lines as f32 - 1.0) * 17.0 * d };
                 assert_eq!(info.h, want, "{look:?} {}", info.title);
                 if info.lines == 2 {
@@ -228,7 +234,7 @@ mod measured_tests {
             for (i, sec) in SettingsSection::HUB.iter().enumerate() {
                 let w = st.hub_desc_width_px();
                 let full = r.measure(sec.subtitle_for(false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
-                assert_eq!(hub.lines[i].0 == 1, full <= w, "{look:?} hub {}", sec.title());
+                assert_eq!(hub.lines[i].0 == 1, look == Look::Modern || full <= w, "{look:?} hub {}", sec.title());
                 let want = if look == Look::Modern { manga_core::ui::glass_parts::row_min_dp(hub.lines[i].0) * d } else { 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d };
                 assert_eq!(hub.tops[i + 1] - hub.tops[i], want);
             }
@@ -279,6 +285,6 @@ mod measured_tests {
         let before = st2.more_infos();
         st2.settings.look = Look::Modern;
         assert!(!std::rc::Rc::ptr_eq(&before, &st2.more_infos()));
-        assert!(!st2.more_measured(), "Modern's text size was not measured yet");
+        assert!(st2.more_measured(), "Modern's one-line rows need no measuring");
     }
 }

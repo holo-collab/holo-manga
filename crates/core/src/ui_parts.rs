@@ -85,6 +85,30 @@ pub fn button_width(label_px: f32, min_dp: f32, d: f32) -> f32 {
     (label_px + 16.0 * d).max(min_dp * d)
 }
 
+/// The three heights a button comes in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonSize {
+    /// A button inside a row or a card (Refresh, Remove, Save).
+    Row,
+    /// A stand-alone button: as high as a header control.
+    Standard,
+    /// The one main button of a page, full width.
+    Main,
+}
+
+/// A button's height (dp). Modern: 36, 44, 48 (the boards'); Classic keeps 36, 40 and 54.
+pub fn button_h_dp(size: ButtonSize, modern: bool) -> f32 {
+    use super::glass_parts as gp;
+    match (size, modern) {
+        (ButtonSize::Row, true) => gp::BTN_ROW_DP,
+        (ButtonSize::Standard, true) => gp::BTN_STAND_DP,
+        (ButtonSize::Main, true) => gp::BTN_MAIN_DP,
+        (ButtonSize::Row, false) => BUTTON_H_DP,
+        (ButtonSize::Standard, false) => HEADER_CONTROL_H_DP,
+        (ButtonSize::Main, false) => PRIMARY_H_DP,
+    }
+}
+
 /// How many lines (1 or 2) a grey description needs in `avail_dp` of room: the description
 /// may use two lines before it is cut. About half the text size is the width of an average
 /// letter; the estimate errs a little wide so a long line gets its second line.

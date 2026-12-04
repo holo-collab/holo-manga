@@ -232,3 +232,146 @@ fn glass_is_on_for_a_new_install_and_for_a_user_who_never_touched_it() {
     st.toggle_frosted_glass(&db);
     assert!(db.load_settings().frosted_glass);
 }
+
+// ---- Fix round 1: rows on the grid, button heights, one-line descriptions ----
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.01
+}
+
+#[test]
+fn a_modern_button_is_36_44_or_48_and_classic_keeps_its_sizes() {
+    use ui_parts::{button_h_dp, ButtonSize};
+    assert_eq!(
+        [ButtonSize::Row, ButtonSize::Standard, ButtonSize::Main].map(|k| button_h_dp(k, true)),
+        [36.0, 44.0, 48.0]
+    );
+    assert_eq!(
+        [ButtonSize::Row, ButtonSize::Standard, ButtonSize::Main].map(|k| button_h_dp(k, false)),
+        [36.0, 40.0, 54.0]
+    );
+}
+
+#[test]
+fn the_setup_page_buttons_follow_the_main_button_height_per_look() {
+    for (look, want) in [(Look::Modern, 48.0), (Look::Classic, 54.0)] {
+        for page in [SetupPage::Welcome, SetupPage::Done, SetupPage::Storage] {
+            let mut st = phone(look);
+            st.settings.setup_done = false;
+            st.screen = Screen::Setup(page);
+            let d = st.density;
+            let l = st.setup_layout();
+            assert!(near(l.primary.h, want * d), "{look:?} {page:?}: primary {} vs {}", l.primary.h, want * d);
+            if let Some(s) = l.secondary {
+                assert!(near(s.h, want * d), "{look:?} {page:?}: secondary");
+                assert!(s.y >= l.primary.y + l.primary.h, "the secondary is under the primary");
+            }
+            if let Some(b) = l.back {
+                assert!(near(b.h, want * d) && near(b.w, want * d), "the back button is a square of the same height");
+            }
+            assert!(l.view_bottom <= l.primary.y, "the page ends above the buttons");
+        }
+    }
+}
+
+#[test]
+fn modern_more_rows_stand_on_the_row_grid_and_the_grid_is_what_the_text_width_comes_from() {
+    let mut st = phone(Look::Modern);
+    st.screen = Screen::Main(MainTab::More);
+    let d = st.density;
+    let rows = st.more_infos();
+    assert!(rows.len() >= 9);
+    for info in rows.iter() {
+        let g = st.more_row_grid(info);
+        let card = st.more_card_rect(info);
+        // The icon sits 16 in from the card, the text 12 after the 24 dp icon.
+        let lead = g.lead.expect("every More row has an icon");
+        assert!(near(lead.x, card.x + 16.0 * d) && near(lead.w, 24.0 * d), "{}: lead", info.title);
+        assert!(near(g.text_x, card.x + 52.0 * d), "{}: text at 52", info.title);
+        // The end part exists on every row and sits inside the row.
+        let end = g.end.expect("every More row has a switch or a chevron");
+        assert!(end.x + end.w <= card.x + card.w + 0.01 && end.y >= card.y && end.y + end.h <= card.y + card.h);
+        match info.row {
+            MoreRow::DownloadedOnly | MoreRow::Incognito => {
+                assert!(near(end.w, 51.0 * d) && near(end.h, 31.0 * d), "{}: a 51 by 31 switch", info.title);
+                assert!(near(end.x + end.w, card.x + card.w - 16.0 * d), "{}: 16 from the card", info.title);
+            }
+            _ => {
+                assert!(near(end.w, 44.0 * d) && near(end.h, 44.0 * d), "{}: a 44 dp end box", info.title);
+                assert!(near(end.x + end.w * 0.5, card.x + card.w - 26.0 * d), "{}: its centre 26 from the edge", info.title);
+            }
+        }
+        // The words stop before the end part, and that room is what descriptions are fitted to.
+        assert!(g.text_x + g.text_w <= end.x, "{}: text stops before the end box", info.title);
+        assert!(near(st.more_desc_width_px(info.row), g.text_w), "{}: measure and draw use one width", info.title);
+    }
+}
+
+#[test]
+fn the_settings_hub_rows_stand_on_the_row_grid_with_a_chevron_box() {
+    let mut st = phone(Look::Modern);
+    st.screen = Screen::Settings;
+    let d = st.density;
+    let hub = st.hub_info();
+    for i in 0..SettingsSection::HUB.len() {
+        let g = st.hub_row_grid(i);
+        let top = st.hub_card_rect(i);
+        assert!(near(top.h, hub.tops[i + 1] - hub.tops[i]));
+        let end = g.end.expect("a chevron box");
+        assert!(near(end.w, 44.0 * d) && near(end.x + end.w * 0.5, top.x + top.w - 26.0 * d));
+        assert!(near(g.text_x, top.x + 52.0 * d));
+        assert!(near(st.hub_desc_width_px(), g.text_w));
+    }
+}
+
+#[test]
+fn a_settings_page_row_puts_its_switch_16_from_the_card_and_its_words_before_it() {
+    use gp::RowEnd;
+    let mut st = phone(Look::Modern);
+    let d = st.density;
+    for (sec, idx, end, want_w) in [
+        (SettingsSection::Appearance, 2, RowEnd::Switch, 51.0),
+        (SettingsSection::Library, 3, RowEnd::Switch, 51.0),
+        (SettingsSection::Library, 0, RowEnd::Glyph, 44.0),
+    ] {
+        st.screen = Screen::SettingsSub(sec);
+        let row = st.settings_row_rect(sec, idx);
+        let card = st.card_row_rect(row);
+        assert!(near(card.x, 16.0 * d) && near(card.w, st.width - 32.0 * d), "the card is 16 in from each side");
+        let g = gp::row_grid(card, gp::RowLead::None, end, d);
+        let e = g.end.unwrap();
+        assert!(near(e.w, want_w * d));
+        assert!(g.text_x + g.text_w <= e.x);
+    }
+    // The Frosted glass row is one line high and its switch has its own end box.
+    st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+    let f = st.frosted_row_rect();
+    assert!(near(f.h, 60.0 * d), "a name and one grey line is a 60 dp row");
+}
+
+#[test]
+fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
+    let mut st = phone(Look::Modern);
+    st.screen = Screen::Main(MainTab::More);
+    let d = st.density;
+    // Whatever the text and the room, no More row grows past 60 dp, and none is measured.
+    for info in st.more_infos().iter() {
+        assert_eq!(info.lines, 1, "{}", info.title);
+        assert_eq!(info.split, 0);
+        assert!(near(info.h, 60.0 * d), "{}: {} px", info.title, info.h);
+    }
+    assert!(st.more_measured(), "no measuring is needed for one-line rows");
+    let hub = st.hub_info();
+    for i in 0..SettingsSection::HUB.len() {
+        assert_eq!(hub.lines[i], (1, 0));
+        assert!(near(hub.tops[i + 1] - hub.tops[i], 60.0 * d));
+    }
+    // The rule: only a row marked two may use a second line.
+    assert!(!st.more_row_two(MoreRow::DownloadedOnly));
+    assert!(!MoreRow::ALL.iter().any(|r| st.more_row_two(*r)), "none of today's rows must be read in full");
+    // Classic still wraps to two lines and grows.
+    let mut cl = phone(Look::Classic);
+    cl.screen = Screen::Main(MainTab::More);
+    cl.set_desc_measured("Show only titles with downloaded chapters", cl.more_desc_width_px(MoreRow::DownloadedOnly), 2, 20);
+    assert!(cl.more_infos().iter().any(|i| i.lines == 2), "Classic keeps its two-line rows");
+}

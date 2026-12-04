@@ -34,7 +34,8 @@ impl AppState {
     }
 
     const THEME_ROW_H: f32 = 100.0;
-    const GLASS_ROW_H: f32 = 84.0;
+    /// A name and one grey line, as every other Modern row.
+    const GLASS_ROW_H: f32 = glass_parts::ROW_MIN_TWO_DP;
 
     /// Everything above today's Appearance rows: the look cards, and under Modern the Theme and
     /// Frosted glass rows.
@@ -258,12 +259,17 @@ impl AppState {
     /// A settings row was tapped: open its list if it has one. True when it did.
     pub(crate) fn settings_row_choice(&mut self, sec: SettingsSection, idx: usize) -> bool {
         let Some(c) = self.setting_choice_at(sec, idx) else { return false };
+        let row = self.settings_row_rect(sec, idx);
+        self.open_choice(c, row);
+        true
+    }
+
+    /// Where row `idx` of a settings page is on screen (full width, 68 dp high).
+    pub fn settings_row_rect(&self, sec: SettingsSection, idx: usize) -> Rect {
         let d = self.density;
         let head = if sec == SettingsSection::Appearance { self.appearance_head_h() } else { 0.0 };
         let y = self.header_bottom() + head + idx as f32 * 68.0 * d - self.scroll_y;
-        let row = Rect::new(self.content_left(), y, self.content_width(), 68.0 * d);
-        self.open_choice(c, row);
-        true
+        Rect::new(self.content_left(), y, self.content_width(), 68.0 * d)
     }
 
     fn apply_choice(&mut self, c: Choice, i: usize, db: &MangaDb) {

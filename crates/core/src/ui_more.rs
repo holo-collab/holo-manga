@@ -2,6 +2,7 @@
 
 use super::*;
 use std::borrow::Cow;
+use super::glass_parts::{RowEnd, RowLead};
 use ui_parts::{desc_lines, row_height_dp};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +17,21 @@ pub enum MoreRow {
     MoveLibrary,
     Settings,
     About,
+}
+
+impl MoreRow {
+    pub const ALL: [MoreRow; 10] = [
+        MoreRow::DownloadedOnly,
+        MoreRow::Incognito,
+        MoreRow::PrivateLibrary,
+        MoreRow::Categories,
+        MoreRow::DataStorage,
+        MoreRow::Downloads,
+        MoreRow::Translations,
+        MoreRow::MoveLibrary,
+        MoreRow::Settings,
+        MoreRow::About,
+    ];
 }
 
 const HEADER_H: f32 = 92.0;
@@ -76,6 +92,47 @@ pub fn desc_key(text: &str, em_px: f32, w_px: f32, modern: bool) -> u64 {
 }
 
 impl AppState {
+    /// Rows whose words must be read in full may use a second line in Modern; every other
+    /// row is one line, cut with an ellipsis. None of today's More rows is marked.
+    pub fn more_row_two(&self, _row: MoreRow) -> bool {
+        false
+    }
+
+    /// What a More row has at its right end in Modern: a switch, or a chevron in the 44 box.
+    pub fn more_row_end(&self, row: MoreRow) -> RowEnd {
+        match row {
+            MoreRow::DownloadedOnly | MoreRow::Incognito => RowEnd::Switch,
+            _ => RowEnd::Glyph,
+        }
+    }
+
+    /// A Modern card's row: the page margin in from each side of `row`.
+    pub fn card_row_rect(&self, row: Rect) -> Rect {
+        let m = ui_parts::MARGIN_DP * self.density;
+        Rect::new(row.x + m, row.y, (row.w - 2.0 * m).max(1.0), row.h)
+    }
+
+    /// Where a More row is on the page (its top from the top of the page, before scrolling).
+    pub fn more_card_rect(&self, info: &MoreRowInfo) -> Rect {
+        self.card_row_rect(Rect::new(self.content_left(), info.y, self.content_width(), info.h))
+    }
+
+    /// The parts of a More row in Modern: the icon, the words' room and the end part. Drawing
+    /// and measuring both read this.
+    pub fn more_row_grid(&self, info: &MoreRowInfo) -> super::glass_parts::RowGrid {
+        super::glass_parts::row_grid(self.more_card_rect(info), RowLead::Icon, self.more_row_end(info.row), self.density)
+    }
+
+    /// The Settings hub's row `i` in Modern, in page positions.
+    pub fn hub_card_rect(&self, i: usize) -> Rect {
+        let hub = self.hub_info();
+        self.card_row_rect(Rect::new(0.0, hub.tops[i], self.width, hub.tops[i + 1] - hub.tops[i]))
+    }
+
+    pub fn hub_row_grid(&self, i: usize) -> super::glass_parts::RowGrid {
+        super::glass_parts::row_grid(self.hub_card_rect(i), RowLead::Icon, RowEnd::Glyph, self.density)
+    }
+
     /// The grey line's size in pixels.
     pub fn desc_em_px(&self) -> f32 {
         (if self.modern() { 13.0 } else { 12.0 }) * self.density
@@ -118,6 +175,11 @@ impl AppState {
     /// Where the grey text of a More row has room to run (pixels): the row's width less
     /// the icon, the switch or arrow and the card's margin.
     pub fn more_desc_width_px(&self, row: MoreRow) -> f32 {
+        if self.modern() {
+            // The row grid's room: after the icon, before the switch or the end box.
+            let card = self.card_row_rect(Rect::new(self.content_left(), 0.0, self.content_width(), 60.0 * self.density));
+            return super::glass_parts::row_grid(card, RowLead::Icon, self.more_row_end(row), self.density).text_w.max(8.0);
+        }
         let toggle = matches!(row, MoreRow::DownloadedOnly | MoreRow::Incognito);
         (self.content_width() - 2.0 * self.card_shift_px() - if toggle { 130.0 } else { 92.0 } * self.density).max(8.0)
     }
@@ -130,6 +192,10 @@ impl AppState {
 
     /// Where the Settings hub's grey text has room to run (pixels).
     pub fn hub_desc_width_px(&self) -> f32 {
+        if self.modern() {
+            let card = self.card_row_rect(Rect::new(0.0, 0.0, self.width, 60.0 * self.density));
+            return super::glass_parts::row_grid(card, RowLead::Icon, RowEnd::Glyph, self.density).text_w.max(8.0);
+        }
         (self.width - 82.0 * self.density - 2.0 * self.card_shift_px()).max(8.0)
     }
 
@@ -178,7 +244,13 @@ impl AppState {
             }
             for row in g.iter() {
                 let (title, desc) = self.more_row_text(*row);
-                let ((lines, split), done) = self.desc_result(&desc, self.more_desc_width_px(*row));
+                // Modern: one line cut with an ellipsis, unless the row is marked two (then
+                // measured). A one-line row needs no measuring at all.
+                let ((lines, split), done) = if self.modern() && !self.more_row_two(*row) {
+                    ((1, 0), true)
+                } else {
+                    self.desc_result(&desc, self.more_desc_width_px(*row))
+                };
                 complete &= done;
                 let h = if self.modern() { super::glass_parts::row_min_dp(lines) } else { row_height_dp(ROW_H, lines, DESC_LINE_DP) } * d;
                 out.push(MoreRowInfo { y, h, row: *row, title, desc: desc.into_owned(), lines, split });
@@ -229,7 +301,11 @@ impl AppState {
         let mut complete = true;
         let mut y = 0.0;
         for (i, sec) in SettingsSection::HUB.iter().enumerate() {
-            let ((lines, split), done) = self.desc_result(sec.subtitle_for(self.desktop), self.hub_desc_width_px());
+            let ((lines, split), done) = if self.modern() {
+                ((1, 0), true)
+            } else {
+                self.desc_result(sec.subtitle_for(self.desktop), self.hub_desc_width_px())
+            };
             complete &= done;
             info.tops[i] = y;
             info.lines[i] = (lines, split);

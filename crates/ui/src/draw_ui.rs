@@ -16,7 +16,7 @@ use crate::palette::{palette, Palette, Role, CLASSIC};
 use crate::glass::{self, Fill};
 use crate::parts::{draw_button, draw_section_label};
 use manga_core::ui::glass_parts as gp;
-use manga_core::ui::ui_parts::{button_rect, button_width, ButtonKind, HEADER_CONTROL_H_DP};
+use manga_core::ui::ui_parts::{button_h_dp, button_rect, button_width, ButtonKind, ButtonSize};
 
 /// The screen's background: the palette's page colour, or its desktop one in the desktop window.
 fn bg(st: &AppState) -> u32 {
@@ -954,7 +954,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
 }
 
-/// A button at the right end of a main header: `HEADER_CONTROL_H_DP` high, as wide as its
+/// A button at the right end of a main header: a standard button high, as wide as its
 /// words plus 8 dp each side (at least `min_dp`), its label centred. The hit area is the
 /// header's right end, so this only decides what is drawn.
 #[allow(clippy::too_many_arguments)]
@@ -962,7 +962,7 @@ fn header_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
     let d = st.density;
     let lw = r.measure(label, pal.px(Role::Button, d), 200.0 * d, pal.weight(Role::Button));
     let w = button_width(lw, min_dp, d);
-    let rect = button_rect(st.width - 12.0 * d, st.top_ins + 27.0 * d, w, HEADER_CONTROL_H_DP, d);
+    let rect = button_rect(st.width - 12.0 * d, st.top_ins + 27.0 * d, w, button_h_dp(ButtonSize::Standard, pal.round), d);
     draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
 }
 
@@ -1289,7 +1289,7 @@ fn draw_sub_header(
         }
         // A tinted button, header height, its words centred.
         let w = r.measure(act, pal.px(Role::Button, d), room, pal.weight(Role::Button));
-        let rect = button_rect(right + 8.0 * d, st.top_ins + 27.0 * d, w + 16.0 * d, HEADER_CONTROL_H_DP, d);
+        let rect = button_rect(right + 8.0 * d, st.top_ins + 27.0 * d, w + 16.0 * d, button_h_dp(ButtonSize::Standard, pal.round), d);
         draw_button(gl, r, batch, pal, d, rect, act, ButtonKind::Tinted, false);
     }
 }
@@ -2374,7 +2374,11 @@ fn draw_main_content(
                     MoreRow::About => MenuIcon::About,
                 };
                 let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-                draw_more_row(gl, r, batch, pal, cx + sh, cw - 2.0 * sh, y, rh, d, icon, title, sub, (lines, split), toggle);
+                let grid = modern.then(|| {
+                    let g = st.more_row_grid(info);
+                    gp::RowGrid { lead: g.lead.map(|l| shifted(l, page_top)), end: g.end.map(|e| shifted(e, page_top)), ..g }
+                });
+                draw_more_row(gl, r, batch, pal, cx + sh, cw - 2.0 * sh, y, rh, d, icon, title, sub, (lines, split), toggle, grid);
             }
         }
     }
@@ -2573,6 +2577,25 @@ fn draw_private_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     }
 }
 
+/// `r` moved down by `dy`.
+fn shifted(r: Rect, dy: f32) -> Rect {
+    Rect::new(r.x, r.y + dy, r.w, r.h)
+}
+
+/// Draws the parts of a Modern row that the grid places: the icon in its 24 dp box, then,
+/// in the end part, a switch (`switch` is its state) or a chevron. The words are the
+/// caller's (they start at `g.text_x` and are `g.text_w` wide). Taps use the same grid.
+fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::RowGrid, icon: Option<MenuIcon>, switch: Option<bool>) {
+    if let (Some(l), Some(icon)) = (g.lead, icon) {
+        draw_menu_icon(batch, pal, l.x + l.w * 0.5, l.y + l.h * 0.5, d, icon, Rgba::hex(pal.text));
+    }
+    let Some(e) = g.end else { return };
+    match switch {
+        Some(on) => glass::draw_switch(batch, pal, d, e, on),
+        None => draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
+    }
+}
+
 /// One row of the More page: icon, name, a description on up to two lines, and a switch
 /// when `toggle` is set. The row's height already follows the description's lines.
 #[allow(clippy::too_many_arguments)]
@@ -2591,7 +2614,14 @@ fn draw_more_row(
     sub: &str,
     lines: (usize, usize),
     toggle: Option<bool>,
+    grid: Option<gp::RowGrid>,
 ) {
+    if let Some(g) = grid {
+        // Modern: the row grid places the icon, the words and the end part.
+        draw_grid_ends(batch, pal, d, &g, Some(icon), toggle);
+        crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, title, sub, lines.0, lines.1);
+        return;
+    }
     let on = toggle == Some(true);
     draw_menu_icon(batch, pal, x0 + if pal.round { 34.0 } else { 30.0 } * d, y + h * 0.5, d, icon, Rgba::hex(if pal.round { pal.text } else if toggle.is_some() && !on { pal.sub } else { pal.accent }));
     let tw = width - if toggle.is_some() { 130.0 } else { 92.0 } * d;
@@ -4548,8 +4578,17 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
             SettingsSection::About => MenuIcon::About,
         };
-        draw_menu_icon(batch, pal, (if modern { 34.0 } else { 30.0 }) * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(if modern { pal.text } else { pal.accent }));
-        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + if modern { 0.0 } else { 4.0 * d }, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
+        if modern {
+            // The row grid: icon, words, then the chevron's 44 dp box.
+            let g = st.hub_row_grid(i);
+            let dy = hb - st.scroll_y;
+            let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, dy)), end: g.end.map(|e| shifted(e, dy)), ..g };
+            draw_grid_ends(batch, pal, d, &g, Some(icon), None);
+            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
+            continue;
+        }
+        draw_menu_icon(batch, pal, 30.0 * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
+        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
     }
 }
 
@@ -4802,6 +4841,41 @@ fn draw_settings_sub(
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
             batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
         }
+        if modern {
+            // The row grid: the words from 16 in from the card, one grey line, and the end
+            // part (switch, chevron or a 36 dp button) in its own box; the words stop before it.
+            let card = st.card_row_rect(Rect::new(0.0, y, st.width, row_h));
+            let value_w = match kind {
+                RowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
+                _ => 0.0,
+            };
+            let btn_w = match kind {
+                RowKind::Action(a) if !a.is_empty() => r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d,
+                _ => 0.0,
+            };
+            let end = match kind {
+                RowKind::Toggle(_) => gp::RowEnd::Switch,
+                RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button(btn_w),
+                _ => gp::RowEnd::Glyph,
+            };
+            let g = gp::row_grid(card, gp::RowLead::None, end, d);
+            let room = if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };
+            let (tb, db) = gp::row_baselines_dp(row_h / d, 1);
+            r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            r.text(gl, batch, sub, g.text_x, y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+            if let Some(e) = g.end {
+                match kind {
+                    RowKind::Toggle(on) => glass::draw_switch(batch, pal, d, e, *on),
+                    RowKind::Value(v) => {
+                        draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub));
+                        r.text(gl, batch, v, e.x + 10.0 * d - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
+                    }
+                    RowKind::Action(a) if !a.is_empty() => crate::parts::draw_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
+                    RowKind::Action(_) => draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
+                }
+            }
+            continue;
+        }
         // The text on the left stops short of a long value on the right.
         let value_w = match kind {
             RowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
@@ -4867,24 +4941,19 @@ fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32) {
     }
 }
 
-/// The hint under the Frosted glass switch, worded for the device it is shown on.
-fn frosted_hint(desktop: bool) -> (&'static str, Option<&'static str>) {
-    if desktop {
-        ("Blurs the page behind the top bar and the side menu.", None)
-    } else {
-        ("Blurs the page behind the top and bottom bars.", Some("Scrolling may be less smooth on older phones."))
-    }
+/// Modern's one-line hint under the Frosted glass name (short enough for the room before the
+/// switch on a phone).
+fn frosted_hint_modern(desktop: bool) -> &'static str {
+    if desktop { "Blurs the page behind the top bar and the side menu" } else { "Blurs the page behind the bars" }
 }
 
 #[cfg(test)]
 mod frosted_hint_tests {
-    use super::frosted_hint;
+    use super::frosted_hint_modern;
     #[test]
-    fn desktop_hint_does_not_mention_phones() {
-        let (a, b) = frosted_hint(true);
-        assert!(!a.to_lowercase().contains("phone"));
-        assert!(b.is_none());
-        assert!(frosted_hint(false).1.unwrap().contains("phones"));
+    fn the_hint_is_one_short_line_and_the_computer_one_does_not_mention_phones() {
+        assert!(!frosted_hint_modern(true).to_lowercase().contains("phone"));
+        assert!(frosted_hint_modern(false).chars().count() <= 34, "it must fit before the switch on a 360 dp phone");
     }
 }
 
@@ -4918,19 +4987,21 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     }
     let row = st.theme_row_rect();
     batch.rect(Rect::new(16.0 * d, row.y + row.h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
-    r.text(gl, batch, "Theme", 18.0 * d, row.y + 28.0 * d, pal.px(Role::RowTitle, d), st.width - 110.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    r.text(gl, batch, "Theme", gp::LABEL_X_DP * d, row.y + 28.0 * d, pal.px(Role::RowTitle, d), st.width - 110.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
     let opts = st.theme_option_rects();
     let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
     crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+    // Frosted glass: a row on the grid, its switch in the end part and its one grey line cut
+    // to the room before the switch.
     let g = st.frosted_row_rect();
-    r.text(gl, batch, "Frosted glass", 18.0 * d, g.y + 28.0 * d, pal.px(Role::RowTitle, d), st.width - 110.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let (line1, line2) = frosted_hint(st.desktop);
-    r.text(gl, batch, line1, 18.0 * d, g.y + 49.0 * d, pal.px(Role::RowDesc, d), st.width - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-    if let Some(line2) = line2 {
-        r.text(gl, batch, line2, 18.0 * d, g.y + 66.0 * d, pal.px(Role::RowDesc, d), st.width - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    let grid = gp::row_grid(st.card_row_rect(g), gp::RowLead::None, gp::RowEnd::Switch, d);
+    let (tb, db) = gp::row_baselines_dp(g.h / d, 1);
+    r.text(gl, batch, "Frosted glass", grid.text_x, g.y + tb * d, pal.px(Role::RowTitle, d), grid.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    r.text(gl, batch, frosted_hint_modern(st.desktop), grid.text_x, g.y + db * d, pal.px(Role::RowDesc, d), grid.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    if let Some(e) = grid.end {
+        glass::draw_switch(batch, pal, d, e, st.settings.frosted_glass);
     }
-    draw_holo_switch(batch, pal, st.width - if pal.round { 72.0 } else { 62.0 } * d, g.y + (g.h - 22.0 * d) * 0.5, d, st.settings.frosted_glass);
 }
 
 // --- 120Hz Full-Resolution GPU Manga Reader ---
