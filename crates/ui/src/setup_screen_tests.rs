@@ -149,7 +149,7 @@ fn the_restore_result_is_drawn() {
     let mut pages = PagePass::new(&gl);
     for (dark, look, name) in [(true, Look::Modern, "dark"), (false, Look::Modern, "light"), (true, Look::Classic, "classic")] {
         let (_db, mut st) = guide(dark, look, SetupPage::Restored);
-        st.setup_restored = Some(SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2 });
+        st.setup_restored = Some(SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2, ..Default::default() });
         let px = shot(&gl, &mut r, &mut pages, &mut st);
         save(&format!("restored-{name}"), &px);
         let l = st.setup_layout();

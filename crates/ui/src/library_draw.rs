@@ -198,7 +198,7 @@ fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
 }
 
 /// The empty library: the shared empty page with its two buttons.
-fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
+pub(crate) fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
     let Some(e) = st.empty_library_layout() else { return };
     let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };
     draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, EMPTY_TEXT, [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
@@ -213,7 +213,8 @@ pub(crate) fn draw_empty_view(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         EmptyIcon::Compass => LineIcon::Compass,
     };
     let button = p.button.as_deref().map(|b| (b, ButtonKind::Quiet));
-    draw_empty_parts(gl, r, batch, st, pal, &p.layout, icon, &p.title, &p.text, [button, None]);
+    let second = p.second_button.as_deref().map(|b| (b, ButtonKind::Quiet));
+    draw_empty_parts(gl, r, batch, st, pal, &p.layout, icon, &p.title, &p.text, [button, second]);
 }
 
 /// The one part every empty page is drawn with: a tile with a line icon, the 17 line, the

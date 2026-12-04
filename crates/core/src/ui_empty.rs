@@ -23,6 +23,8 @@ pub struct EmptyPage {
     pub text: String,
     /// The one grey button's words; None when the page has no button.
     pub button: Option<String>,
+    /// A second grey button under it (Browse: Read my own files).
+    pub second_button: Option<String>,
     pub layout: EmptyLayout,
 }
 
@@ -51,12 +53,25 @@ impl EmptyLayout {
 impl AppState {
     /// A page with one grey button under its words.
     fn one_button_page(&self, icon: EmptyIcon, title: &str, text: &str, button: Option<&str>) -> EmptyPage {
+        self.empty_page(icon, title, text, button, None)
+    }
+
+    /// The column an empty page is set in: the page on a phone, a 440 strip on a wide window.
+    pub(crate) fn empty_column(&self) -> (f32, f32) {
         let d = self.density;
         let (left, width) = (self.content_left(), self.content_width());
+        let w = width.min(440.0 * d);
+        (left + (width - w) * 0.5, w)
+    }
+
+    fn empty_page(&self, icon: EmptyIcon, title: &str, text: &str, button: Option<&str>, second: Option<&str>) -> EmptyPage {
+        let d = self.density;
+        let (left, width) = self.empty_column();
         let lines = empty_text_lines(text, width - 4.0 * gp::SIDE_DP * d, d);
         let btn_h = if button.is_some() { button_h_dp(ButtonSize::Standard, self.modern()) } else { 0.0 };
-        let layout = EmptyLayout::build(left, width, self.page_top() + 96.0 * d, d, lines, btn_h, 0.0);
-        EmptyPage { icon, title: title.into(), text: text.into(), button: button.map(str::to_string), layout }
+        let second_h = if second.is_some() { btn_h } else { 0.0 };
+        let layout = EmptyLayout::build(left, width, self.page_top() + 96.0 * d, d, lines, btn_h, second_h);
+        EmptyPage { icon, title: title.into(), text: text.into(), button: button.map(str::to_string), second_button: second.map(str::to_string), layout }
     }
 
     /// Updates with nothing in it (and no check running): "No new chapters".
@@ -100,7 +115,7 @@ impl AppState {
             return Some(self.one_button_page(EmptyIcon::Compass, "Nothing matches", "Try another word.", None));
         }
         let text = if self.kind() == 1 { "Add a list of extensions to get anime sites to watch from." } else { "Add a list of extensions to get manga sites to read from." };
-        Some(self.one_button_page(EmptyIcon::Compass, "No sources yet", text, Some("Extensions")))
+        Some(self.empty_page(EmptyIcon::Compass, "No sources yet", text, Some("Extensions"), Some("Read my own files")))
     }
 
     /// A tap on an empty page's button: true when the page had it and the tap was on it.
@@ -130,6 +145,10 @@ impl AppState {
             }
             MainTab::Browse => {
                 let Some(p) = self.browse_empty_page() else { return false };
+                if p.layout.second.contains(x, y) {
+                    self.cmds.push(AppCmd::PickLocalFolder);
+                    return true;
+                }
                 if p.button.is_none() || !p.layout.open.contains(x, y) {
                     return false;
                 }

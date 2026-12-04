@@ -28,6 +28,10 @@ pub enum SetupHit {
     Continue,
     /// The restore result's main button: install the sites the backup needs.
     InstallRestored,
+    /// Welcome's look cards.
+    Look(Look),
+    /// "Read my own files": pick a folder of manga on this device.
+    OwnFiles,
     PickFolder,
     ToggleBackups,
     Every(u32),
@@ -78,6 +82,10 @@ pub struct SetupRestored {
     pub anime: usize,
     pub categories: usize,
     pub sites: usize,
+    /// The source ids those sites are, so the install can look for them in the lists.
+    pub needed: Vec<i64>,
+    /// What the install button did, said on the page.
+    pub status: Option<String>,
 }
 
 /// How many extension lists are added, still loading, or failed.
@@ -164,6 +172,10 @@ pub struct SetupLayout {
     pub primary: Rect,
     /// The second button (44; Classic 40): I have a backup, Back, Go to Library, Continue.
     pub secondary: Option<Rect>,
+    /// A third button under the second (Read my own files, when no list was added).
+    pub tertiary: Option<Rect>,
+    /// Welcome's two look cards.
+    pub looks: [Rect; 2],
     pub logo: Rect,
     pub title: Rect,
     pub body: Rect,
@@ -364,20 +376,23 @@ impl AppState {
         if self.screen == Screen::Setup(SetupPage::Welcome) {
             // The restored languages are the person's own; nothing is ticked on top of them.
             self.settings.setup_langs_seeded = true;
+            let needed = self.restored_sites_missing(db);
             self.setup_restored = Some(SetupRestored {
                 manga: stats.manga_count,
                 anime: stats.anime_count,
                 categories: stats.category_count,
-                sites: self.restored_sites_missing(db),
+                sites: needed.len(),
+                needed,
+                status: None,
             });
             self.setup_go(SetupPage::Restored, db);
         }
     }
 
-    /// How many different sites the library's titles (both sides) come from that are not installed.
-    fn restored_sites_missing(&self, db: &MangaDb) -> usize {
+    /// The different sites the library's titles (both sides) come from that are not installed.
+    fn restored_sites_missing(&self, db: &MangaDb) -> Vec<i64> {
         let installed: std::collections::HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
-        let mut needed = std::collections::HashSet::new();
+        let mut needed = std::collections::BTreeSet::new();
         for kind in [0, 1] {
             for m in db.list_library(None, "", kind).unwrap_or_default() {
                 if !installed.contains(&m.source_id) {
@@ -385,17 +400,58 @@ impl AppState {
                 }
             }
         }
-        needed.len()
+        needed.into_iter().collect()
     }
 
     /// "Install both" on the restore result: asks for the sites the titles need, once the
     /// restored lists have said what they hold.
     fn setup_install_restored(&mut self) {
-        if self.repo_extensions.is_empty() {
-            self.toast("The lists are still loading. Try again in a moment.");
-            return;
+        let Some(r) = self.setup_restored.clone() else { return };
+        let status = if self.repo_extensions.is_empty() {
+            "The lists are still loading. Try again in a moment.".to_string()
+        } else {
+            // Every extension, manga or anime, that provides one of the needed sites.
+            let mut covered: Vec<i64> = Vec::new();
+            let mut started = 0usize;
+            let exts: Vec<RepoExtension> = self.repo_extensions.iter().filter(|e| e.installed_code == 0 && e.source_ids.iter().any(|id| r.needed.contains(id))).cloned().collect();
+            for ext in exts {
+                for id in ext.source_ids.iter().filter(|id| r.needed.contains(id)) {
+                    if !covered.contains(id) {
+                        covered.push(*id);
+                    }
+                }
+                started += 1;
+                if self.ext_installing.insert(ext.pkg.clone()) {
+                    let apk_url = Self::extension_apk_url(&ext);
+                    self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
+                }
+            }
+            let missing = r.needed.len().saturating_sub(covered.len());
+            let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("{n} {one}") } else { format!("{n} {many}") };
+            let mut line = String::new();
+            if started > 0 {
+                line = format!("Installing {} for {}.", plural(started, "extension", "extensions"), plural(covered.len(), "site", "sites"));
+            }
+            if missing > 0 {
+                if !line.is_empty() {
+                    line.push(' ');
+                }
+                line.push_str(&if missing == 1 { "1 site isn't in your lists.".to_string() } else { format!("{missing} sites aren't in your lists.") });
+            }
+            if line.is_empty() {
+                line = "Those sites are already installed.".into();
+            }
+            line
+        };
+        if let Some(r) = self.setup_restored.as_mut() {
+            r.status = Some(status);
         }
-        self.install_all_missing_extensions();
+        self.needs_redraw = true;
+    }
+
+    /// What the install button did, for the restore result page.
+    pub fn setup_restored_status(&self) -> Option<String> {
+        self.setup_restored.as_ref().and_then(|r| r.status.clone())
     }
 
     /// The disk the Done page asks about: the chosen folder's, else the phone's main storage
@@ -422,6 +478,8 @@ const SETUP_SIDE_DP: f32 = 24.0;
 /// One row of the last page's card, and the gap between the two buttons.
 const DONE_ROW_DP: f32 = 60.0;
 const FOOT_GAP_DP: f32 = 12.0;
+/// A look card on Welcome.
+pub const LOOK_CARD_DP: f32 = 92.0;
 
 impl AppState {
     /// The column the pages are laid in: 24 in from each edge on a phone, a centred strip on a computer.
@@ -444,7 +502,7 @@ impl AppState {
 
     pub fn setup_body(&self, page: SetupPage) -> String {
         match page {
-            SetupPage::Welcome => "Read manga and watch anime from the sites you choose. Three quick steps: storage, lists, languages.".into(),
+            SetupPage::Welcome => "Read manga and watch anime from the sites you choose. A few quick steps: the look, storage, lists and languages.".into(),
             SetupPage::Storage => "Pick a folder. Holo Manga saves backups there, and reads manga files you put in it yourself. Downloads stay inside the app.".into(),
             SetupPage::Lists => "A list is a web address that tells Holo Manga which sites you can read from. Holo Manga doesn't come with any, so paste the address of a list you trust.".into(),
             SetupPage::Languages => "Sites and chapters show only these. You can change this later in Settings, Browse.".into(),
@@ -484,6 +542,11 @@ impl AppState {
         }
     }
 
+    /// The third button: only the last page with no list added.
+    pub fn setup_tertiary_label(&self, page: SetupPage) -> Option<String> {
+        (page == SetupPage::Done && self.setup_no_source()).then(|| "Read my own files".to_string())
+    }
+
     /// What the restore result says: the counts it had, then how many sites need installing.
     pub fn setup_restored_line(&self) -> String {
         let r = self.setup_restored.clone().unwrap_or_default();
@@ -519,7 +582,8 @@ impl AppState {
             }
         }
         let mine: Vec<String> = self.setup_lists.iter().map(|(_, u, _)| norm_repo_url(u)).collect();
-        c.added += self.repos.iter().filter(|r| !mine.contains(&norm_repo_url(&r.url))).count();
+        // A list from before the guide counts once it has really loaded: its extensions are here.
+        c.added += self.repos.iter().filter(|r| !mine.contains(&norm_repo_url(&r.url)) && self.repo_extension_count(r) > 0).count();
         c
     }
 
@@ -753,9 +817,11 @@ impl AppState {
         let bh2 = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, modern) * d;
         let has_second = self.setup_secondary_label(page).is_some();
         let bottom = self.height - (self.bot_ins + 16.0 * d).max(40.0 * d);
-        let foot = bottom - if has_second { bh + FOOT_GAP_DP * d + bh2 } else { bh };
+        let has_third = self.setup_tertiary_label(page).is_some();
+        let foot = bottom - if has_second { bh + FOOT_GAP_DP * d + bh2 } else { bh } - if has_third { FOOT_GAP_DP * d + bh2 } else { 0.0 };
         l.primary = Rect::new(x, foot, w, bh);
         l.secondary = has_second.then(|| Rect::new(x, foot + bh + FOOT_GAP_DP * d, w, bh2));
+        l.tertiary = has_third.then(|| Rect::new(x, foot + bh + bh2 + 2.0 * FOOT_GAP_DP * d, w, bh2));
         l.view_bottom = foot - 8.0 * d;
 
         // The dots and the step line: over the page's content on the three middle pages (with
@@ -783,7 +849,11 @@ impl AppState {
                 l.title = Rect::new(x, y, w, title_h);
                 y += title_h + 12.0 * d;
                 l.body = Rect::new(x, y, w, body_h);
-                y += body_h + g(24.0) * d;
+                y += body_h + g(20.0) * d;
+                // Two small look cards side by side; tapping one switches the look at once.
+                let cw = (w - 12.0 * d) * 0.5;
+                l.looks = [Rect::new(x, y, cw, LOOK_CARD_DP * d), Rect::new(x + cw + 12.0 * d, y, cw, LOOK_CARD_DP * d)];
+                y += LOOK_CARD_DP * d + g(20.0) * d;
                 l.counter = Rect::new(x, y, w, 16.0 * d);
                 l.dots = Rect::new(centre - dots_w * 0.5, y + 22.0 * d, dots_w, 6.0 * d);
                 y = l.dots.y + l.dots.h;
@@ -908,6 +978,9 @@ impl AppState {
             };
             out.push((r, hit));
         }
+        if let Some(r) = l.tertiary {
+            out.push((r, SetupHit::OwnFiles));
+        }
         let dy = -self.scroll_y;
         let mut put = |r: Rect, h: SetupHit| {
             let (y0, y1) = ((r.y + dy).max(l.view_top), (r.y + dy + r.h).min(l.view_bottom));
@@ -916,7 +989,11 @@ impl AppState {
             }
         };
         match page {
-            SetupPage::Welcome | SetupPage::Done | SetupPage::Restored => {}
+            SetupPage::Welcome => {
+                put(l.looks[0], SetupHit::Look(Look::Classic));
+                put(l.looks[1], SetupHit::Look(Look::Modern));
+            }
+            SetupPage::Done | SetupPage::Restored => {}
             SetupPage::Storage => {
                 put(l.folder_row, SetupHit::PickFolder);
                 put(l.toggle, SetupHit::ToggleBackups);
@@ -959,6 +1036,8 @@ impl AppState {
                 }
             }
             SetupHit::Restore => self.setup_restore(),
+            SetupHit::Look(look) => self.set_look(look, db),
+            SetupHit::OwnFiles => self.cmds.push(AppCmd::PickLocalFolder),
             SetupHit::GoLibrary => self.setup_finish_in(MainTab::Library, db),
             SetupHit::Continue => self.setup_next(db),
             SetupHit::InstallRestored => self.setup_install_restored(),

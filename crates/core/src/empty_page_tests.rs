@@ -112,7 +112,9 @@ fn every_empty_page_is_laid_out_by_the_same_part() {
             assert!(e.icon.x + e.icon.w * 0.5 - (up.content_left() + up.content_width() * 0.5) < 0.01, "{look:?}: centred");
             let want = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, look == Look::Modern) * d;
             assert!((e.open.h - want).abs() < 0.01, "{look:?}: the one button is the second size, {} vs {}", e.open.h, want);
-            assert_eq!(e.second.h, 0.0, "{look:?}: no second button");
+            if e.second.h > 0.0 {
+                assert!((e.second.h - want).abs() < 0.01, "{look:?}: a second grey button is the same size");
+            }
             assert!((e.open.y - (e.text.y + e.text.h + 24.0 * d)).abs() < 0.01, "{look:?}: 24 under the words");
         }
         if look == Look::Modern {
@@ -161,4 +163,31 @@ fn check_now_starts_the_same_check_as_pulling_down() {
     let r = st.updates_empty_page().unwrap().layout.open;
     tap_rect(&mut st, &db, r);
     assert!(st.lib_sync.is_some(), "the check started");
+}
+
+#[test]
+fn browse_with_no_sources_also_offers_read_my_own_files() {
+    let (db, mut st) = phone(Look::Modern, MainTab::Browse);
+    let p = st.browse_empty_page().unwrap();
+    assert_eq!(p.second_button.as_deref(), Some("Read my own files"));
+    assert!((p.layout.second.h - 44.0 * 3.0).abs() < 0.01);
+    tap_rect(&mut st, &db, p.layout.second);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)));
+}
+
+#[test]
+fn the_empty_library_is_the_same_part_in_classic_and_on_a_wide_desktop() {
+    let (db, mut st) = phone(Look::Classic, MainTab::Library);
+    let e = st.empty_library_layout().expect("Classic has the shared empty page too");
+    assert!((e.open.h - 54.0 * 3.0).abs() < 0.01 && (e.second.h - 40.0 * 3.0).abs() < 0.01, "Classic keeps its button heights");
+    tap_rect(&mut st, &db, e.open);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+
+    let (_db, mut st) = phone(Look::Modern, MainTab::Library);
+    st.desktop = true;
+    st.width = 1600.0 * 3.0;
+    st.window_width = 1600.0;
+    st.height = 900.0 * 3.0;
+    let e = st.empty_library_layout().expect("desktop too");
+    assert!(e.open.w <= 440.0 * 3.0 + 0.01, "a column, not the whole window: {}", e.open.w / 3.0);
 }

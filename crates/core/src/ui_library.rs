@@ -410,7 +410,7 @@ impl AppState {
     /// How many lines the empty page's words take: counted from the length, so the drawing and
     /// the buttons under them agree without measuring.
     fn empty_lines(&self) -> usize {
-        let w = (self.content_width() - 4.0 * gp::SIDE_DP * self.density) / self.density;
+        let w = (self.empty_column().1 - 4.0 * gp::SIDE_DP * self.density) / self.density;
         ((EMPTY_TEXT.chars().count() as f32 * 7.8 / w).ceil() as usize).clamp(1, 4)
     }
 
@@ -424,10 +424,20 @@ impl AppState {
         if !self.library.is_empty() {
             return None;
         }
-        let f = self.library_flow_layout()?;
         let d = self.density;
+        let top = self.library_flow_layout().map_or_else(|| self.library_grid_top(), |f| f.grid_top);
+        let (left, width) = self.empty_column();
         let lines = self.empty_lines();
-        Some(EmptyLayout::build(self.content_left(), self.content_width(), f.grid_top + 96.0 * d, d, lines, gp::BTN_MAIN_DP, gp::BTN_STAND_DP))
+        let m = self.modern();
+        Some(EmptyLayout::build(
+            left,
+            width,
+            top + 96.0 * d,
+            d,
+            lines,
+            ui_parts::button_h_dp(ui_parts::ButtonSize::Main, m),
+            ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, m),
+        ))
     }
 
     // ---- pull to refresh and the pill ----

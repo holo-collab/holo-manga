@@ -2138,32 +2138,7 @@ fn draw_main_content(
 
             if st.library.is_empty() {
                 st.max_scroll = 0.0;
-                let msg = if st.kind() == 1 { "No anime in your Library" } else { "Your Library is empty" };
-                let sub = if st.kind() == 1 { "Add anime sites in Browse, or restore an Aniyomi backup" } else { "Add sites in Browse, or restore a Mihon, Aniyomi or Tachiyomi backup" };
-                let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
-                let sw = r.measure(sub, pal.px(Role::RowDesc, d), cw - 40.0 * d, pal.weight(Role::RowDesc));
-                let [b1r, b2r] = st.empty_library_buttons();
-                let cy = b1r.y - 64.0 * d;
-                r.text(gl, batch, msg, cx + (cw - mw) * 0.5, cy, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-                r.text(gl, batch, sub, cx + (cw - sw) * 0.5, cy + 28.0 * d, pal.px(Role::RowDesc, d), cw - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-
-                batch.rect(b1r, Rgba::hex(pal.accent).with_alpha(0.18), if pal.round { b1r.h * 0.5 } else { 0.0 });
-                if !pal.round {
-                    batch.rect(Rect::new(b1r.x, b1r.y + 42.0 * d, b1r.w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-                }
-                let b1 = "Browse sources";
-                let b1w = r.measure(b1, pal.px(Role::Button, d), b1r.w, pal.weight(Role::Button));
-                r.text(gl, batch, b1, b1r.x + (b1r.w - b1w) * 0.5, b1r.y + 27.0 * d, pal.px(Role::Button, d), b1r.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
-
-                // The other side when it has titles (so an empty side never looks like lost
-                // data), otherwise Restore backup.
-                let b2 = st.other_side_label().unwrap_or_else(|| "Restore backup".to_string());
-                batch.rect(b2r, Rgba::hex(pal.card), if pal.round { b2r.h * 0.5 } else { 0.0 });
-                if !pal.round {
-                    batch.rect(Rect::new(b2r.x, b2r.y + 42.0 * d, b2r.w, 2.0 * d), Rgba::hex(pal.div), 0.0);
-                }
-                let b2w = r.measure(&b2, pal.px(Role::Button, d), b2r.w - 8.0 * d, pal.weight(Role::Button));
-                r.text(gl, batch, &b2, b2r.x + ((b2r.w - b2w) * 0.5).max(4.0 * d), b2r.y + 27.0 * d, pal.px(Role::Button, d), b2r.w - 8.0 * d, Rgba::hex(pal.text), pal.weight(Role::Button));
+                crate::library_draw::draw_empty(gl, r, batch, st, pal);
             } else if items.is_empty() {
                 st.max_scroll = 0.0;
                 draw_filtered_empty_state(gl, r, batch, pal, cx, cw, content_top, content_h, d, st.library.len(), "Library");
@@ -6376,6 +6351,9 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         Some((came_back, needs)) => {
             let mut v = wrap_lines(r, came_back, pal.px(Role::Body, d), w, 3, pal.weight(Role::Body));
             v.extend(wrap_lines(r, needs, pal.px(Role::Body, d), w, 2, pal.weight(Role::Body)));
+            if let Some(done) = st.setup_restored_status() {
+                v.extend(wrap_lines(r, &done, pal.px(Role::Body, d), w, 3, pal.weight(Role::Body)));
+            }
             v
         }
         None => wrap_lines(r, &body_text, pal.px(Role::Body, d), w, 6, pal.weight(Role::Body)),
@@ -6413,6 +6391,25 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         let logo = up(l.logo);
         setup_box(batch, pal, d, logo, glass::on_fill(pal), 24.0);
         glass::draw_line_icon(batch, LineIcon::Book, logo.x + logo.w * 0.5, logo.y + logo.h * 0.5, 44.0 * d, accent);
+    }
+    if page == SetupPage::Welcome {
+        use crate::palette::{MODERN_DARK, MODERN_LIGHT};
+        let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
+        for (c, (name, p, look)) in l.looks.iter().zip([("Classic", &CLASSIC, Look::Classic), ("Modern", modern_pal, Look::Modern)]) {
+            let c = up(*c);
+            let on = st.settings.look == look;
+            let rad = pal.r_card * d;
+            batch.rect(c, Rgba::hex(pal.card), rad);
+            // The Appearance card, scaled down: the miniature on top, the name under it.
+            draw_look_preview(batch, p, Rect::new(c.x + 6.0 * d, c.y + 6.0 * d, c.w - 12.0 * d, c.h - 12.0 * d - 2.0 * d), d * 0.62);
+            r.text(gl, batch, name, c.x + 10.0 * d, c.y + c.h - 10.0 * d, pal.px(Role::RowDesc, d), c.w - 44.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            if on {
+                batch.outline(c, accent, rad, 2.0 * d);
+                draw_check_circle_icon(batch, c.x + c.w - 16.0 * d, c.y + c.h - 15.0 * d, d * 0.8, accent);
+            } else {
+                batch.outline(c, Rgba::hex(pal.div), rad, d);
+            }
+        }
     }
     if centred {
         setup_paragraph_centered(gl, r, batch, &title_lines, title.x, title.y, title_lh, title_em, w, text_c, pal.weight(Role::PageTitle));
@@ -6650,6 +6647,9 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     }
     crate::parts::draw_button(gl, r, batch, pal, d, l.primary, &st.setup_primary_label(page), ButtonKind::Primary, false);
     if let (Some(b), Some(label)) = (l.secondary, st.setup_secondary_label(page)) {
+        crate::parts::draw_button(gl, r, batch, pal, d, b, &label, ButtonKind::Quiet, false);
+    }
+    if let (Some(b), Some(label)) = (l.tertiary, st.setup_tertiary_label(page)) {
         crate::parts::draw_button(gl, r, batch, pal, d, b, &label, ButtonKind::Quiet, false);
     }
 }

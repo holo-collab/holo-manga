@@ -117,7 +117,7 @@ fn welcome_follows_the_board_an_88_tile_the_title_the_line_and_two_buttons() {
     assert!(l.counter.y + l.counter.h <= l.dots.y + 0.01, "the step line is above the dots");
     assert!(l.dots.y > l.body.y + l.body.h, "the dots come after the words");
     let kinds: Vec<SetupHit> = st.setup_hits().into_iter().map(|(_, h)| h).collect();
-    assert_eq!(kinds, [SetupHit::Next, SetupHit::Restore], "the board has the two buttons and nothing else to tap");
+    assert_eq!(kinds, [SetupHit::Next, SetupHit::Restore, SetupHit::Look(Look::Classic), SetupHit::Look(Look::Modern)]);
 }
 
 // ---- the counter and Back ----
@@ -213,10 +213,12 @@ fn a_list_that_could_not_load_is_not_called_added() {
 }
 
 #[test]
-fn a_list_the_person_already_had_counts_as_added() {
+fn a_list_the_person_already_had_counts_as_added_only_once_it_has_loaded() {
     let (mut st, db) = guide(Look::Modern);
     db.add_repo("https://mine.example/index.min.json", "Mine").unwrap();
     st.repos = db.list_repos().unwrap();
+    assert_eq!(st.setup_done_rows()[1].desc, "None yet", "never loaded: not added");
+    st.repo_extensions = vec![RepoExtension { name: "S".into(), pkg: "p.s".into(), repo_base_url: "https://mine.example".into(), ..Default::default() }];
     assert_eq!(st.setup_done_rows()[1].desc, "1 added");
 }
 
@@ -312,21 +314,21 @@ fn the_free_space_is_read_once_when_the_last_page_opens() {
 #[test]
 fn the_restore_result_says_what_came_back() {
     let (mut st, _db) = guide(Look::Modern);
-    st.setup_restored = Some(SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2 });
+    st.setup_restored = Some(SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2, ..Default::default() });
     assert_eq!(st.setup_restored_line(), "386 manga, 2 anime, 4 categories restored · 2 sites need installing");
     assert_eq!(st.setup_primary_label(SetupPage::Restored), "Install both");
     assert_eq!(st.setup_secondary_label(SetupPage::Restored).as_deref(), Some("Continue"));
-    st.setup_restored = Some(SetupRestored { manga: 1, anime: 0, categories: 1, sites: 1 });
+    st.setup_restored = Some(SetupRestored { manga: 1, anime: 0, categories: 1, sites: 1, ..Default::default() });
     assert_eq!(st.setup_restored_line(), "1 manga, 1 category restored · 1 site needs installing");
     assert_eq!(st.setup_primary_label(SetupPage::Restored), "Install it");
-    st.setup_restored = Some(SetupRestored { manga: 10, anime: 0, categories: 0, sites: 5 });
+    st.setup_restored = Some(SetupRestored { manga: 10, anime: 0, categories: 0, sites: 5, ..Default::default() });
     assert_eq!(st.setup_restored_line(), "10 manga restored · 5 sites need installing");
     assert_eq!(st.setup_primary_label(SetupPage::Restored), "Install all");
-    st.setup_restored = Some(SetupRestored { manga: 3, anime: 0, categories: 0, sites: 0 });
+    st.setup_restored = Some(SetupRestored { manga: 3, anime: 0, categories: 0, sites: 0, ..Default::default() });
     assert_eq!(st.setup_restored_line(), "3 manga restored");
     assert_eq!(st.setup_primary_label(SetupPage::Restored), "Continue");
     assert_eq!(st.setup_secondary_label(SetupPage::Restored), None);
-    st.setup_restored = Some(SetupRestored { manga: 0, anime: 0, categories: 0, sites: 0 });
+    st.setup_restored = Some(SetupRestored { manga: 0, anime: 0, categories: 0, sites: 0, ..Default::default() });
     assert_eq!(st.setup_restored_line(), "Nothing came back from that backup.");
 }
 
@@ -368,9 +370,11 @@ fn install_asks_for_the_missing_sites_once_the_lists_have_loaded() {
     restore_one(&mut st, &mut db, "install");
     st.repo_extensions.clear();
     st.cmds.clear();
+    st.toast_until = None;
     tap_hit(&mut st, &db, SetupHit::InstallRestored);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::InstallExtension { .. })));
-    assert_eq!(st.active_toast(), Some("The lists are still loading. Try again in a moment."));
+    assert_eq!(st.setup_restored_status().as_deref(), Some("The lists are still loading. Try again in a moment."));
+    assert_eq!(st.active_toast(), None, "the page says it, no toast");
     assert_eq!(st.screen, Screen::Setup(SetupPage::Restored), "it stays here");
 
     st.repo_extensions = vec![RepoExtension { name: "Site".into(), pkg: "p.site".into(), lang: "en".into(), code: 3, installed_code: 0, repo_base_url: "https://r.example".into(), apk: "s.apk".into(), source_ids: vec![5], ..Default::default() }];
@@ -383,7 +387,7 @@ fn install_asks_for_the_missing_sites_once_the_lists_have_loaded() {
 fn a_restore_with_no_missing_site_has_a_single_continue_button() {
     let (mut st, _db) = guide(Look::Modern);
     st.screen = Screen::Setup(SetupPage::Restored);
-    st.setup_restored = Some(SetupRestored { manga: 3, anime: 0, categories: 0, sites: 0 });
+    st.setup_restored = Some(SetupRestored { manga: 3, anime: 0, categories: 0, sites: 0, ..Default::default() });
     let l = st.setup_layout();
     assert!(l.secondary.is_none());
     assert!(st.setup_hits().iter().any(|(r, h)| *h == SetupHit::Next && *r == l.primary));
@@ -398,7 +402,7 @@ fn the_restore_result_and_the_last_page_fit_a_small_phone_without_scrolling() {
         st.top_ins = 24.0 * D;
         st.bot_ins = 0.0;
         st.screen = Screen::Setup(SetupPage::Restored);
-        st.setup_restored = Some(SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2 });
+        st.setup_restored = Some(SetupRestored { manga: 386, anime: 2, categories: 4, sites: 2, ..Default::default() });
         st.setup_lines = [1, 3, 1, 1];
         let l = st.setup_layout();
         assert!(l.content_bottom <= l.view_bottom, "{w}x{h}: the result fits");
@@ -409,4 +413,116 @@ fn the_restore_result_and_the_last_page_fit_a_small_phone_without_scrolling() {
         assert!(l.content_bottom <= l.view_bottom, "{w}x{h}: the last page fits with its note");
         assert!(l.done_rows.iter().all(|r| r.y >= l.view_top && r.y + r.h <= l.view_bottom));
     }
+}
+
+// ---- fix round: look cards, copy, both sides, own files ----
+
+#[test]
+fn welcome_has_two_small_look_cards_between_the_words_and_the_step_line() {
+    let (mut st, db) = guide(Look::Modern);
+    assert_eq!(st.settings.look, Look::Modern, "a new reader starts on Modern");
+    let l = st.setup_layout();
+    for c in l.looks {
+        assert!(c.y >= l.body.y + l.body.h && c.y + c.h <= l.counter.y, "a card sits between the words and the step line");
+        assert!(c.x >= l.x && c.x + c.w <= l.x + l.w + 0.01);
+    }
+    assert!(l.looks[0].x + l.looks[0].w <= l.looks[1].x);
+    for (i, look) in [Look::Classic, Look::Modern].into_iter().enumerate() {
+        assert!(st.setup_hits().iter().any(|(r, h)| *h == SetupHit::Look(look) && *r == l.looks[i]));
+    }
+    tap_hit(&mut st, &db, SetupHit::Look(Look::Classic));
+    assert_eq!(st.settings.look, Look::Classic);
+    assert_eq!(db.load_settings().look, Look::Classic);
+    tap_hit(&mut st, &db, SetupHit::Look(Look::Modern));
+    assert_eq!(st.settings.look, Look::Modern);
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Welcome));
+}
+
+#[test]
+fn welcome_keeps_both_buttons_and_everything_on_screen_on_small_phones() {
+    for look in [Look::Modern, Look::Classic] {
+        for (w, h) in [(360.0, 720.0), (330.0, 660.0)] {
+            let (mut st, _db) = guide(look);
+            st.width = w * D;
+            st.height = h * D;
+            st.top_ins = 24.0 * D;
+            st.bot_ins = 0.0;
+            st.setup_lines = [2, 3, 1, 1];
+            let l = st.setup_layout();
+            assert!(l.content_bottom <= l.view_bottom, "{look:?} {w}x{h}: Welcome fits ({} past)", l.content_bottom - l.view_bottom);
+            assert!(l.secondary.unwrap().y + l.secondary.unwrap().h <= st.height, "{look:?} {w}x{h}: both buttons on screen");
+        }
+    }
+}
+
+#[test]
+fn the_welcome_words_match_the_real_steps() {
+    let (st, _db) = guide(Look::Modern);
+    let b = st.setup_body(SetupPage::Welcome);
+    assert!(!b.contains("Three"), "{b}");
+    for w in ["look", "storage", "lists", "languages"] {
+        assert!(b.contains(w), "{b}");
+    }
+}
+
+fn ext(name: &str, kind: i32, ids: &[i64]) -> RepoExtension {
+    RepoExtension { name: name.into(), pkg: format!("p.{name}"), kind, source_ids: ids.to_vec(), repo_base_url: "https://r.example".into(), apk: format!("{name}.apk"), code: 3, ..Default::default() }
+}
+
+fn restored_page(needed: &[i64]) -> (AppState, MangaDb) {
+    let (mut st, db) = guide(Look::Modern);
+    st.screen = Screen::Setup(SetupPage::Restored);
+    st.setup_restored = Some(SetupRestored { manga: 3, anime: 1, sites: needed.len(), needed: needed.to_vec(), ..Default::default() });
+    st.cmds.clear();
+    (st, db)
+}
+
+fn installs(st: &AppState) -> Vec<String> {
+    st.cmds.iter().filter_map(|c| match c { AppCmd::InstallExtension { pkg_name, .. } => Some(pkg_name.clone()), _ => None }).collect()
+}
+
+#[test]
+fn install_covers_both_manga_and_anime_sites_and_the_page_says_what_started() {
+    let (mut st, db) = restored_page(&[5, 6]);
+    st.repo_extensions = vec![ext("a", 0, &[5]), ext("b", 1, &[6]), ext("c", 0, &[9])];
+    tap_hit(&mut st, &db, SetupHit::InstallRestored);
+    assert_eq!(installs(&st), ["p.a", "p.b"], "one of each side, nothing that is not needed");
+    assert_eq!(st.setup_restored_status().as_deref(), Some("Installing 2 extensions for 2 sites."));
+    assert_eq!(st.active_toast(), None);
+}
+
+#[test]
+fn a_site_in_no_added_list_is_said_plainly() {
+    let (mut st, db) = restored_page(&[5, 7]);
+    st.repo_extensions = vec![ext("a", 0, &[5])];
+    tap_hit(&mut st, &db, SetupHit::InstallRestored);
+    assert_eq!(installs(&st), ["p.a"]);
+    assert_eq!(st.setup_restored_status().as_deref(), Some("Installing 1 extension for 1 site. 1 site isn't in your lists."));
+
+    let (mut st, db) = restored_page(&[5, 7]);
+    st.repo_extensions = vec![ext("z", 0, &[1])];
+    tap_hit(&mut st, &db, SetupHit::InstallRestored);
+    assert!(installs(&st).is_empty());
+    assert_eq!(st.setup_restored_status().as_deref(), Some("2 sites aren't in your lists."));
+    assert_eq!(st.active_toast(), None, "no false toast");
+}
+
+#[test]
+fn done_without_a_list_also_offers_read_my_own_files() {
+    let (mut st, db) = guide(Look::Modern);
+    at(&mut st, &db, SetupPage::Done);
+    let l = st.setup_layout();
+    let t = l.tertiary.expect("a third button");
+    assert!(near(t.h, 44.0 * D) && t.y >= l.secondary.unwrap().y + l.secondary.unwrap().h);
+    assert_eq!(st.setup_tertiary_label(SetupPage::Done).as_deref(), Some("Read my own files"));
+    assert!(l.view_bottom <= l.primary.y);
+    tap_hit(&mut st, &db, SetupHit::OwnFiles);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)));
+
+    let (mut st, db) = guide(Look::Modern);
+    at(&mut st, &db, SetupPage::Lists);
+    add_list(&mut st, &db, MediaKind::Manga, "https://m.example/index.min.json", ListStatus::Loaded);
+    at(&mut st, &db, SetupPage::Done);
+    assert!(st.setup_layout().tertiary.is_none());
+    assert_eq!(st.setup_tertiary_label(SetupPage::Done), None);
 }
