@@ -6146,7 +6146,7 @@ impl AppState {
         }
 
         // The Manga | Anime control scrolls with the page: it is tapped where it is now.
-        if self.top_scrolls() && !self.library_flow() && self.media_switch_rect().contains(x, y) {
+        if self.top_scrolls() && !self.library_flow() && self.media_switch_tappable() && self.media_switch_rect().contains(x, y) {
             let p = self.media_switch_rect();
             let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
             if kind != self.media_kind() {

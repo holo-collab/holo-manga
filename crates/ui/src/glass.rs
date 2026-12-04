@@ -170,7 +170,18 @@ pub(crate) fn text_capsule_words(r: &mut Renderer, pal: &Palette, d: f32, label:
 /// medium; the chosen one is the ink colour, the others the grey.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: usize) {
-    batch.rect(seg.track, ctl_fill(pal), seg.track.h * 0.5);
+    draw_segmented_faded(gl, r, batch, pal, d, seg, labels, active, 1.0);
+}
+
+/// The same control drawn at `fade` strength (1 is solid, 0 is nothing): the track, the thumb
+/// with its shadow and the words all fade together, so no ghost is left on the page.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, seg: &gp::Segmented, labels: &[&str], active: usize, fade: f32) {
+    if fade <= 0.0 {
+        return;
+    }
+    let tone = |c: Rgba| Rgba([c.0[0], c.0[1], c.0[2], c.0[3] * fade]);
+    batch.rect(seg.track, tone(ctl_fill(pal)), seg.track.h * 0.5);
     let em = pal.px(Role::TabLabel, d);
     for (i, label) in labels.iter().enumerate().take(seg.n) {
         let t = seg.thumbs[i];
@@ -178,12 +189,12 @@ pub(crate) fn draw_segmented(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
         if on {
             // The thumb has a small shadow of its own (the mockup's lift2).
             let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
-            batch.glow(Rect::new(t.x, t.y + dy * d, t.w, t.h), Rgba::hex(pal.shadow).with_alpha(a), t.h * 0.5, blur * d);
-            batch.rect(t, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha), t.h * 0.5);
+            batch.glow(Rect::new(t.x, t.y + dy * d, t.w, t.h), Rgba::hex(pal.shadow).with_alpha(a * fade), t.h * 0.5, blur * d);
+            batch.rect(t, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), t.h * 0.5);
         }
         let room = (t.w - 8.0 * d).max(8.0);
         let tw = r.measure(label, em, room, pal.weight(Role::TabLabel));
-        let col = Rgba::hex(if on { pal.text } else { pal.sub });
+        let col = tone(Rgba::hex(if on { pal.text } else { pal.sub }));
         r.text(gl, batch, label, t.x + (t.w - tw) * 0.5, label_baseline(t.y, t.h, em), em, room, col, pal.weight(Role::TabLabel));
     }
 }

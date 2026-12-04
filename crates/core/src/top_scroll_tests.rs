@@ -76,9 +76,9 @@ fn the_librarys_top_block_moves_with_the_page_and_its_taps_follow() {
     let (db, mut st) = full_library(844.0);
     let d = st.density;
     let f0 = st.library_flow_layout().unwrap();
-    scroll_to(&mut st, 20.0);
+    scroll_to(&mut st, 6.0);
     let f1 = st.library_flow_layout().unwrap();
-    let s = 20.0 * d;
+    let s = 6.0 * d;
     assert_eq!(f1.switch.unwrap().y, f0.switch.unwrap().y - s);
     assert_eq!(f1.chips.unwrap().y, f0.chips.unwrap().y - s);
     assert_eq!(f1.notes[0].unwrap().1.y, f0.notes[0].unwrap().1.y - s);
@@ -99,9 +99,9 @@ fn a_tab_pages_switch_moves_with_the_page_and_taps_where_it_is() {
         let top0 = st.page_top();
         let sw0 = st.media_switch_rect();
         assert!(sw0.y >= st.header_bottom(), "{screen:?}: the control is under the header row, not in it");
-        scroll_to(&mut st, 14.0);
+        scroll_to(&mut st, 6.0);
         let sw1 = st.media_switch_rect();
-        assert_eq!(sw1.y, sw0.y - 14.0 * d, "{screen:?}: it went up with the page");
+        assert_eq!(sw1.y, sw0.y - 6.0 * d, "{screen:?}: it went up with the page");
         assert_eq!(st.page_top(), top0, "{screen:?}: where the page starts at the top does not move");
         assert_eq!(st.header_bottom(), st.top_ins + 54.0 * d, "{screen:?}: the header is one row");
         assert_eq!(st.media_kind(), MediaKind::Manga);
@@ -284,4 +284,63 @@ fn more_gets_the_same_edge_and_small_title_when_scrolled() {
     let (_db, mut c) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
     c.settings.look = Look::Classic;
     assert!(!c.title_scrolls());
+}
+
+// ---- a faded control takes no taps ----
+
+#[test]
+fn the_faded_switch_lets_taps_through_on_the_library() {
+    let (db, mut st) = full_library(844.0);
+    let d = st.density;
+    scroll_to(&mut st, 25.0);
+    assert!(st.top_fade().switch < 0.01, "the control is gone from the page");
+    let sw = st.library_flow_layout().unwrap().switch.unwrap();
+    let (x, y) = (sw.x + sw.w * 0.75, sw.y + sw.h - 2.0 * d);
+    assert!(y > st.header_bottom(), "the band is under the header, on show as blank page");
+    assert!(!st.media_switch_tappable());
+    tap(&mut st, &db, x, y);
+    assert_eq!(st.media_kind(), MediaKind::Manga, "a tap on the blank band does not switch");
+}
+
+#[test]
+fn the_faded_switch_lets_taps_through_on_the_other_tab_pages() {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+        let (db, mut st) = phone_on(screen.clone(), 844.0, 3);
+        let d = st.density;
+        scroll_to(&mut st, 25.0);
+        let sw = st.media_switch_rect();
+        let (x, y) = (sw.x + sw.w * 0.75, sw.y + sw.h - 2.0 * d);
+        assert!(y > st.header_bottom(), "{screen:?}: the band is still under the header");
+        tap(&mut st, &db, x, y);
+        assert_eq!(st.media_kind(), MediaKind::Manga, "{screen:?}: a faded control takes no taps");
+    }
+}
+
+#[test]
+fn a_solid_switch_still_takes_taps_and_the_edge_is_where_it_is_faint() {
+    let (_db, mut st) = full_library(844.0);
+    scroll_to(&mut st, 0.0);
+    assert!(st.media_switch_tappable());
+    scroll_to(&mut st, 6.0);
+    assert!(st.media_switch_tappable(), "mostly solid at 6 dp");
+    scroll_to(&mut st, 14.0);
+    assert!(!st.media_switch_tappable(), "mostly gone at 14 dp");
+}
+
+#[test]
+fn a_chip_strip_drag_cannot_start_on_chips_hidden_under_the_header() {
+    let (db, mut st) = full_library(844.0);
+    let d = st.density;
+    st.cat_total_w = 3000.0 * d;
+    scroll_to(&mut st, 64.0);
+    let strip = st.cat_strip_rect();
+    let hb = st.header_bottom();
+    assert!(strip.y < hb - 4.0 * d && strip.y + strip.h > hb + 4.0 * d, "the strip is half under the header: {strip:?} vs {hb}");
+    // Down on the hidden part: no strip drag.
+    st.on_touch(0, strip.x + 200.0, hb - 4.0 * d, 0, &db);
+    assert!(st.cat_drag_start.is_none(), "chips under the header take no drag");
+    st.on_touch(2, strip.x + 200.0, hb - 4.0 * d, 30, &db);
+    // Down on the part that shows: it does.
+    st.on_touch(0, strip.x + 200.0, hb + 4.0 * d, 100, &db);
+    assert!(st.cat_drag_start.is_some(), "the visible part still slides");
 }

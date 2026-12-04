@@ -1099,7 +1099,7 @@ impl AppState {
         let Some(f) = self.library_flow_layout() else { return };
         let picking = self.selecting_titles();
         if !picking {
-            if let Some(sw) = f.switch.filter(|r| r.contains(x, y)) {
+            if let Some(sw) = f.switch.filter(|r| self.media_switch_tappable() && r.contains(x, y)) {
                 let kind = if x < sw.x + sw.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
                 if kind != self.media_kind() {
                     self.set_media_kind(kind, db);

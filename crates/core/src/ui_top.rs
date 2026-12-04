@@ -36,7 +36,17 @@ pub fn top_fade_at(dp: f32) -> TopFade {
     TopFade { big: 1.0 - ramp(0.0, 12.0), small: ramp(8.0, TITLE_SWAP_DP), switch: 1.0 - ramp(0.0, 18.0) }
 }
 
+/// Under this fade strength the Manga | Anime control takes no taps: it has all but gone, so a
+/// tap where it was belongs to what is drawn there now.
+pub const SWITCH_TAP_MIN_FADE: f32 = 0.3;
+
 impl AppState {
+    /// True while the Manga | Anime control is solid enough to be tapped. Taps follow drawing: once
+    /// it has faded out under the header, a tap in its old place falls through to the page.
+    pub fn media_switch_tappable(&self) -> bool {
+        self.top_fade().switch >= SWITCH_TAP_MIN_FADE
+    }
+
     /// The fade of the title and the control at the page's scroll now; full strength (and no
     /// small title) where the top does not scroll.
     pub fn top_fade(&self) -> TopFade {

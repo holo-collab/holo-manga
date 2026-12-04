@@ -22,7 +22,8 @@ impl AppState {
     }
 
     pub(super) fn cat_strip_hit(&self, x: f32, y: f32) -> bool {
-        self.cat_strip_slides() && self.cat_strip_rect().contains(x, y)
+        // Only the part under the header is on show: chips hidden behind it take no drags.
+        self.cat_strip_slides() && y >= self.header_bottom() && self.cat_strip_rect().contains(x, y)
     }
 
     /// A drag that started on the strip. Who owns the gesture is decided once, when it

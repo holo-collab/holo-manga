@@ -1140,13 +1140,9 @@ pub(crate) fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let anime = st.media_kind() == manga_core::model::MediaKind::Anime;
     if pal.round {
         let seg = gp::segmented(p.x, p.y, p.w, 2, d);
-        glass::draw_segmented(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], anime as usize);
-        // Going up under the header it fades into the page, so it never shows through the
-        // strip at full strength.
-        let a = st.top_fade().switch;
-        if a < 1.0 {
-            batch.rect(Rect::new(p.x - d, p.y - d, p.w + 2.0 * d, p.h + 2.0 * d), Rgba::hex(bg(st)).with_alpha(1.0 - a), (p.h + 2.0 * d) * 0.5);
-        }
+        // Going up under the header it fades away as a whole (track, thumb, its shadow and the
+        // words), so nothing is left on the page.
+        glass::draw_segmented_faded(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], anime as usize, st.top_fade().switch);
         return;
     }
     let half = p.w * 0.5;
