@@ -1,0 +1,319 @@
+//! The reader's and the video player's control bars. In Modern they are floating glass
+//! capsules, 16 dp from the sides and 56 dp high (the Reader and Player boards); Classic keeps
+//! its square strips. Every rectangle here is used by the drawing and by the taps alike, so a
+//! control is touched where it is drawn.
+
+use super::*;
+
+/// The height of a reader or player bar: it holds a 44 dp button with 6 dp above and below.
+pub const MEDIA_BAR_H_DP: f32 = 56.0;
+/// The bars' distance from the sides of the screen.
+pub const MEDIA_BAR_SIDE_DP: f32 = 16.0;
+/// A bar's corner radius: half its height, so the bar is a capsule.
+pub const MEDIA_BAR_R_DP: f32 = 28.0;
+/// Every button in a bar is a 44 dp box.
+pub const MEDIA_BTN_DP: f32 = 44.0;
+/// The padding at each end of a bar before its first button.
+pub const MEDIA_PAD_DP: f32 = 5.0;
+/// The slider's handle is 20 dp across, so it reaches this far past each end of the track
+/// (into the empty part of the neighbouring button's box).
+pub const MEDIA_KNOB_R_DP: f32 = 10.0;
+/// The space between a button and the slider, or the slider and its words.
+const MEDIA_GAP_DP: f32 = 8.0;
+/// The slider's touch strip: finger sized, centred in the bar.
+const MEDIA_SLIDER_TOUCH_DP: f32 = 40.0;
+/// About how wide a digit of the bars' 13 dp words is, and the other marks in them: a space, a
+/// slash, a dash, a colon.
+const MEDIA_DIGIT_DP: f32 = 8.0;
+const MEDIA_SPACE_DP: f32 = 3.8;
+const MEDIA_SLASH_DP: f32 = 4.8;
+const MEDIA_COLON_DP: f32 = 4.5;
+
+/// The words in a bar, in whole seconds: "01:30", or "1:02:03" past the hour.
+pub fn fmt_clock(ms: i64) -> String {
+    let t = ms.max(0) / 1000;
+    let (h, m, sec) = (t / 3600, (t / 60) % 60, t % 60);
+    if h > 0 { format!("{h}:{m:02}:{sec:02}") } else { format!("{m:02}:{sec:02}") }
+}
+
+/// What a touch on a shown reader bar landed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReaderHit {
+    Back,
+    /// The translated / original switch.
+    Translate,
+    Settings,
+    /// The chapter button at the left end of the bottom bar.
+    ChapterLeft,
+    /// The one at the right end.
+    ChapterRight,
+    /// A bar, but no button: the slider, or the bar's empty part. Taps here do nothing.
+    Bar,
+}
+
+/// The top bar's parts: Back at the left, the name between, Translate (when there is a
+/// translation to switch) and Settings at the right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReaderTop {
+    pub back: Rect,
+    pub translate: Option<Rect>,
+    pub settings: Rect,
+    /// Where the name starts and how much room it has.
+    pub title_x: f32,
+    pub title_w: f32,
+}
+
+fn digits(mut n: usize) -> usize {
+    let mut count = 1;
+    while n >= 10 {
+        n /= 10;
+        count += 1;
+    }
+    count
+}
+
+impl AppState {
+    // ---- The reader ----
+
+    /// The reader's top bar. Modern: a floating capsule lined up with the header controls of
+    /// the other pages. Classic: the full-width strip.
+    pub fn reader_top_bar(&self) -> Rect {
+        let d = self.density;
+        if self.modern() {
+            Rect::new(MEDIA_BAR_SIDE_DP * d, self.top_ins + 5.0 * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+        } else {
+            Rect::new(0.0, 0.0, self.width, self.top_ins + 54.0 * d)
+        }
+    }
+
+    /// The reader's bottom bar. Modern: 22 dp above the edge (more when the phone's gesture
+    /// area is taller), like the tab bar. Classic: the full-width strip, 74 dp and the inset.
+    pub fn reader_bottom_bar(&self) -> Rect {
+        let d = self.density;
+        if self.modern() {
+            let bottom = (22.0 * d).max(self.bot_ins + 6.0 * d);
+            Rect::new(MEDIA_BAR_SIDE_DP * d, self.height - bottom - MEDIA_BAR_H_DP * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+        } else {
+            let h = 74.0 * d + self.bot_ins;
+            Rect::new(0.0, self.height - h, self.width, h)
+        }
+    }
+
+    /// The parts of the top bar. `with_translate` leaves room for the translate button.
+    pub fn reader_top_buttons(&self, with_translate: bool) -> ReaderTop {
+        let d = self.density;
+        if self.modern() {
+            let bar = self.reader_top_bar();
+            let c = MEDIA_BTN_DP * d;
+            let y = bar.y + (bar.h - c) * 0.5;
+            let back = Rect::new(bar.x + MEDIA_PAD_DP * d, y, c, c);
+            let settings = Rect::new(bar.x + bar.w - MEDIA_PAD_DP * d - c, y, c, c);
+            let translate = with_translate.then(|| Rect::new(settings.x - c, y, c, c));
+            let title_x = back.x + back.w;
+            let right = translate.map_or(settings.x, |t| t.x);
+            ReaderTop { back, translate, settings, title_x, title_w: (right - title_x).max(0.0) }
+        } else {
+            let settings = Rect::new(self.width - 56.0 * d, self.top_ins + 5.0 * d, 50.0 * d, 44.0 * d);
+            let translate = with_translate.then(|| Rect::new(self.width - 150.0 * d, self.top_ins + 9.0 * d, 84.0 * d, 36.0 * d));
+            let right = translate.map_or(settings.x - 8.0 * d, |t| t.x);
+            ReaderTop {
+                back: Rect::new(0.0, self.top_ins, 56.0 * d, 54.0 * d),
+                translate,
+                settings,
+                title_x: 52.0 * d,
+                title_w: (right - 60.0 * d).max(40.0 * d),
+            }
+        }
+    }
+
+    /// The Back button.
+    pub fn reader_back_button(&self) -> Rect {
+        self.reader_top_buttons(false).back
+    }
+
+    /// The chapter button at the left (`left`) or right end of the bottom bar. Which chapter
+    /// it goes to depends on the reading direction; what is drawn on it does not.
+    pub fn reader_chapter_button(&self, left: bool) -> Rect {
+        let d = self.density;
+        let bar = self.reader_bottom_bar();
+        if self.modern() {
+            let c = MEDIA_BTN_DP * d;
+            let x = if left { bar.x + MEDIA_PAD_DP * d } else { bar.x + bar.w - MEDIA_PAD_DP * d - c };
+            Rect::new(x, bar.y + (bar.h - c) * 0.5, c, c)
+        } else {
+            let top = bar.y + 10.0 * d;
+            Rect::new(if left { 0.0 } else { self.width - 56.0 * d }, top, 56.0 * d, 32.0 * d)
+        }
+    }
+
+    /// How wide the page count ("3 / 22") is kept, for the slider to stop before it. The
+    /// count is left aligned at [Self::reader_count_x].
+    fn reader_count_w(&self) -> f32 {
+        let dp = self.reader_page_numbers().map_or(6.0 * MEDIA_DIGIT_DP, |(a, partner, n)| {
+            let digits = digits(a) + partner.map_or(0, digits) + digits(n);
+            // "3 / 22", or "3-4 / 22": a dash joins a pair.
+            digits as f32 * MEDIA_DIGIT_DP + 2.0 * MEDIA_SPACE_DP + MEDIA_SLASH_DP + partner.map_or(0.0, |_| MEDIA_SPACE_DP)
+        });
+        dp * self.density
+    }
+
+    /// Where the page count starts in the Modern bottom bar: just before the right chapter button.
+    pub fn reader_count_x(&self) -> f32 {
+        let right = self.reader_chapter_button(false);
+        right.x - MEDIA_GAP_DP * self.density - self.reader_count_w()
+    }
+
+    /// The Modern slider's touch strip: between the left chapter button and the count.
+    pub(crate) fn reader_slider_modern(&self) -> Rect {
+        let d = self.density;
+        let left = self.reader_chapter_button(true);
+        let bar = self.reader_bottom_bar();
+        let x0 = left.x + left.w + MEDIA_GAP_DP * d;
+        let x1 = self.reader_count_x() - MEDIA_GAP_DP * d;
+        Rect::new(x0, bar.y + (bar.h - MEDIA_SLIDER_TOUCH_DP * d) * 0.5, (x1 - x0).max(40.0), MEDIA_SLIDER_TOUCH_DP * d)
+    }
+
+    /// What a touch at (`x`, `y`) lands on while the reader's bars are shown. `None`: the
+    /// page (Modern's bars float, so the page shows between and around them). Classic's
+    /// strips take every touch in them.
+    pub fn reader_hud_at(&self, x: f32, y: f32) -> Option<ReaderHit> {
+        let translate = self.reader_translate_switch();
+        let top = self.reader_top_buttons(translate.is_some());
+        let (tb, bb) = (self.reader_top_bar(), self.reader_bottom_bar());
+        if self.modern() {
+            if !tb.contains(x, y) && !bb.contains(x, y) {
+                return None;
+            }
+        } else if y >= tb.y + tb.h && y < bb.y {
+            return None;
+        }
+        if tb.contains(x, y) {
+            if translate.is_some_and(|r| r.contains(x, y)) {
+                return Some(ReaderHit::Translate);
+            }
+            if self.modern() {
+                if top.back.contains(x, y) {
+                    return Some(ReaderHit::Back);
+                }
+            } else if x < top.back.w {
+                return Some(ReaderHit::Back);
+            }
+            if top.settings.contains(x, y) {
+                return Some(ReaderHit::Settings);
+            }
+            return Some(ReaderHit::Bar);
+        }
+        if self.reader_chapter_button(true).contains(x, y) {
+            return Some(ReaderHit::ChapterLeft);
+        }
+        if self.reader_chapter_button(false).contains(x, y) {
+            return Some(ReaderHit::ChapterRight);
+        }
+        Some(ReaderHit::Bar)
+    }
+
+    /// Makes the reader's page count again if the page, the count or the spread changed.
+    /// Called when the bar is drawn; a frame on the same page makes no new text.
+    pub fn refresh_reader_texts(&mut self) {
+        let Some(r) = self.reader.as_ref() else { return };
+        let key = [
+            r.current_page,
+            r.pages.len(),
+            r.chapter_idx,
+            r.end_card as usize,
+            self.is_dual_page_active() as usize,
+            r.page_sizes.len(),
+            r.mode as usize,
+        ];
+        if key == self.reader_text_key {
+            return;
+        }
+        self.reader_text_key = key;
+        self.reader_texts = (self.reader_page_label(true), self.reader_page_label(false));
+    }
+
+    // ---- The player ----
+
+    /// The player's top bar (Modern).
+    pub fn player_top_bar(&self) -> Rect {
+        let d = self.density;
+        Rect::new(MEDIA_BAR_SIDE_DP * d, self.top_ins + 16.0 * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+    }
+
+    /// The player's bottom bar (Modern): 16 dp above the edge.
+    pub fn player_bottom_bar(&self) -> Rect {
+        let d = self.density;
+        let bottom = (16.0 * d).max(self.bot_ins + 6.0 * d);
+        Rect::new(MEDIA_BAR_SIDE_DP * d, self.height - bottom - MEDIA_BAR_H_DP * d, (self.width - 2.0 * MEDIA_BAR_SIDE_DP * d).max(1.0), MEDIA_BAR_H_DP * d)
+    }
+
+    /// A 44 dp box in the top bar whose left edge is `x`, `w` wide.
+    pub(crate) fn player_top_box(&self, x: f32, w: f32) -> Rect {
+        let (d, bar) = (self.density, self.player_top_bar());
+        let c = MEDIA_BTN_DP * d;
+        Rect::new(x, bar.y + (bar.h - c) * 0.5, w, c)
+    }
+
+    /// Where the player's top row ends at the left: the room the title has, in pixels.
+    pub fn player_title_room(&self) -> (f32, f32) {
+        let d = self.density;
+        let left = self.player_back_rect();
+        let stop = if self.player_shows_episodes_button() { self.player_episodes_rect().x } else { self.player_speed_rect().x };
+        let x = left.x + left.w;
+        (x, (stop - 8.0 * d - x).max(40.0 * d))
+    }
+
+    /// How wide the player's time words are kept: room for "24:10", or "1:02:03" for a long one.
+    pub fn player_time_w(&self) -> f32 {
+        let hours = self.player.as_ref().is_some_and(|p| p.duration_ms >= 3_600_000);
+        let dp = if hours { 5.0 * MEDIA_DIGIT_DP + 2.0 * MEDIA_COLON_DP } else { 4.0 * MEDIA_DIGIT_DP + MEDIA_COLON_DP };
+        dp * self.density
+    }
+
+    /// Where the elapsed time and the total time start in the bottom bar (left aligned).
+    pub fn player_time_xs(&self) -> (f32, f32) {
+        let (d, bar) = (self.density, self.player_bottom_bar());
+        let end = match self.player_skip_intro_rect() {
+            Some(r) => r.x - 12.0 * d,
+            None => bar.x + bar.w - 20.0 * d,
+        };
+        (bar.x + 20.0 * d, end - self.player_time_w())
+    }
+
+    /// The Modern seek slider's touch strip, between the two times.
+    pub(crate) fn player_seekbar_modern(&self) -> Rect {
+        let (d, bar) = (self.density, self.player_bottom_bar());
+        let (elapsed, total) = self.player_time_xs();
+        let x0 = elapsed + self.player_time_w() + 12.0 * d;
+        let x1 = total - 12.0 * d;
+        Rect::new(x0, bar.y + (bar.h - MEDIA_SLIDER_TOUCH_DP * d) * 0.5, (x1 - x0).max(40.0), MEDIA_SLIDER_TOUCH_DP * d)
+    }
+
+    /// "Skip intro", at the right end of the bottom bar: only in Modern, only when the
+    /// episode's intro is known, and only until the intro is over.
+    pub fn player_skip_intro_rect(&self) -> Option<Rect> {
+        if !self.modern() {
+            return None;
+        }
+        let p = self.player.as_ref()?;
+        let (_, end) = p.intro_ms?;
+        if p.position_ms >= end {
+            return None;
+        }
+        let (d, bar) = (self.density, self.player_bottom_bar());
+        let c = MEDIA_BTN_DP * d;
+        let w = 108.0 * d;
+        Some(Rect::new(bar.x + bar.w - MEDIA_PAD_DP * d - w, bar.y + (bar.h - c) * 0.5, w, c))
+    }
+
+    /// Makes the player's time words again when the whole second shown (or the total) changed.
+    pub fn refresh_player_clock(&mut self, shown_ms: i64) {
+        let Some(p) = self.player.as_mut() else { return };
+        let key = (shown_ms.max(0) / 1000, p.duration_ms.max(0) / 1000);
+        if key == p.clock_key {
+            return;
+        }
+        p.clock_key = key;
+        p.clock_text = (fmt_clock(shown_ms), fmt_clock(p.duration_ms));
+    }
+}

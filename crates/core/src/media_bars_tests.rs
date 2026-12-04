@@ -1,0 +1,529 @@
+//! The reader's and the video player's control bars: where they are, that every control is
+//! on the rectangle it is drawn on, and what each control does.
+
+use super::*;
+use crate::player::PlayerPanel;
+
+const D: f32 = 3.0;
+
+fn tap(st: &mut AppState, db: &MangaDb, r: Rect) {
+    tap_at(st, db, r.x + r.w * 0.5, r.y + r.h * 0.5);
+}
+
+fn tap_at(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
+    st.on_touch(0, x, y, 1000, db);
+    st.on_touch(2, x, y, 1030, db);
+}
+
+// ---------------------------------------------------------------- the reader
+
+/// A phone-sized reader in `look`, on chapter 2 of 2 (the older one), page 5 of 20, bars shown.
+fn reader(look: Look, mode: ReaderMode) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(D);
+    st.settings.look = look;
+    st.width = 1080.0;
+    st.height = 2400.0;
+    st.top_ins = 72.0;
+    st.bot_ins = 48.0;
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/m".into(), title: "Frieren".into(), ..Default::default() }).unwrap();
+    db.sync_chapters(
+        m.id,
+        &[
+            ChapterItem { url: "/c2".into(), name: "Chapter 2".into(), chapter_number: 2.0, ..Default::default() },
+            ChapterItem { url: "/c1".into(), name: "Chapter 1".into(), chapter_number: 1.0, ..Default::default() },
+        ],
+        1,
+    )
+    .unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    st.settings.reader_hint_seen = true;
+    st.open_reader(m, chs, 1);
+    let list = (0..20).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
+    st.on_page_list_loaded(9, "/c1", list, None, 1, &db);
+    let r = st.reader.as_mut().unwrap();
+    r.mode = mode;
+    r.current_page = 4;
+    r.hud_visible = true;
+    for i in 0..20 {
+        r.page_sizes.insert(i, (836, 1200));
+    }
+    st.cmds.clear();
+    (db, st)
+}
+
+fn chapter(st: &AppState) -> usize {
+    st.reader.as_ref().unwrap().chapter_idx
+}
+
+fn page(st: &AppState) -> usize {
+    st.reader.as_ref().unwrap().current_page
+}
+
+#[test]
+fn the_reader_bars_are_16_from_the_sides_56_high_with_radius_28() {
+    let (_db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    assert_eq!(MEDIA_BAR_R_DP, 28.0);
+    for bar in [st.reader_top_bar(), st.reader_bottom_bar()] {
+        assert_eq!(bar.x, 16.0 * D);
+        assert_eq!(bar.w, 1080.0 - 32.0 * D);
+        assert_eq!(bar.h, 56.0 * D);
+        // Radius 28 is half of 56: the bar is a capsule.
+        assert_eq!(MEDIA_BAR_R_DP * D, bar.h * 0.5);
+    }
+    let top = st.reader_top_bar();
+    assert_eq!(top.y, 72.0 + 5.0 * D, "the top bar lines up with the header controls of other pages");
+    st.bot_ins = 0.0;
+    let bot = st.reader_bottom_bar();
+    assert_eq!(bot.y + bot.h, 2400.0 - 22.0 * D, "the bottom bar is 22 above the edge, like the tab bar");
+}
+
+#[test]
+fn a_tall_gesture_area_lifts_the_bottom_bar_clear() {
+    let (_db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    st.bot_ins = 120.0;
+    let bot = st.reader_bottom_bar();
+    assert_eq!(bot.y + bot.h, 2400.0 - 120.0 - 6.0 * D);
+}
+
+#[test]
+fn the_top_bar_holds_back_the_words_translate_and_settings() {
+    let (_db, st) = reader(Look::Modern, ReaderMode::Ltr);
+    let bar = st.reader_top_bar();
+    let t = st.reader_top_buttons(true);
+    let translate = t.translate.expect("translate asked for");
+    for b in [t.back, translate, t.settings] {
+        assert_eq!((b.w, b.h), (44.0 * D, 44.0 * D));
+        assert_eq!(b.y + b.h * 0.5, bar.y + bar.h * 0.5, "centred in the bar");
+    }
+    assert_eq!(t.back.x, bar.x + 5.0 * D, "back at the left, 5 in");
+    assert_eq!(t.settings.x + t.settings.w, bar.x + bar.w - 5.0 * D, "settings at the right, 5 in");
+    assert_eq!(translate.x + translate.w, t.settings.x, "translate beside settings");
+    assert_eq!(t.title_x, t.back.x + t.back.w, "the name starts where back ends");
+    assert_eq!(t.title_x + t.title_w, translate.x, "and stops where translate begins");
+    let plain = st.reader_top_buttons(false);
+    assert!(plain.translate.is_none());
+    assert_eq!(plain.title_x + plain.title_w, plain.settings.x, "without translate the name runs to settings");
+    assert_eq!(st.reader_settings_button(), t.settings);
+}
+
+#[test]
+fn the_bottom_bar_is_one_row_chapter_slider_count_chapter() {
+    let (_db, st) = reader(Look::Modern, ReaderMode::Ltr);
+    let bar = st.reader_bottom_bar();
+    let (l, r) = (st.reader_chapter_button(true), st.reader_chapter_button(false));
+    for b in [l, r] {
+        assert_eq!((b.w, b.h), (44.0 * D, 44.0 * D));
+        assert_eq!(b.y + b.h * 0.5, bar.y + bar.h * 0.5);
+    }
+    assert_eq!(l.x, bar.x + 5.0 * D);
+    assert_eq!(r.x + r.w, bar.x + bar.w - 5.0 * D);
+    let slider = st.reader_bar();
+    assert!(slider.x >= l.x + l.w, "the slider starts after the left chapter button");
+    assert!(slider.x + slider.w <= st.reader_count_x(), "and ends before the count");
+    assert!(st.reader_count_x() < r.x, "the count sits before the right chapter button");
+    assert!(slider.w > bar.w * 0.45, "the slider takes about half the row or more");
+    assert!(slider.h >= 40.0 * D - 0.01, "with a finger-sized strip");
+    assert!(slider.y >= bar.y && slider.y + slider.h <= bar.y + bar.h, "inside the bar");
+}
+
+#[test]
+fn the_count_reads_page_slash_total() {
+    let (_db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    st.refresh_reader_texts();
+    assert_eq!(st.reader_texts.1, "5 / 20");
+    assert_eq!(st.reader_texts.0, "Page 5 of 20", "Classic keeps the long words");
+    st.reader.as_mut().unwrap().current_page = 11;
+    st.refresh_reader_texts();
+    assert_eq!(st.reader_texts.1, "12 / 20");
+}
+
+#[test]
+fn the_count_text_is_made_again_only_when_the_page_changes() {
+    let (_db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    st.refresh_reader_texts();
+    let before = st.reader_texts.1.as_ptr();
+    for _ in 0..50 {
+        st.refresh_reader_texts();
+    }
+    assert_eq!(st.reader_texts.1.as_ptr(), before, "fifty frames on one page make no new text");
+    st.reader.as_mut().unwrap().current_page = 5;
+    st.refresh_reader_texts();
+    assert_eq!(st.reader_texts.1, "6 / 20");
+}
+
+#[test]
+fn the_left_chapter_button_is_previous_in_ltr_and_next_in_rtl() {
+    // Chapter 1 of 2 is the older one: index 1. The newer one is index 0.
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    assert_eq!(chapter(&st), 1);
+    let b = st.reader_chapter_button(false);
+    tap(&mut st, &db, b);
+    assert_eq!(chapter(&st), 0, "right is the next chapter when reading left to right");
+
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Rtl);
+    let b = st.reader_chapter_button(true);
+    tap(&mut st, &db, b);
+    assert_eq!(chapter(&st), 0, "left is the next chapter when reading right to left");
+
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Rtl);
+    let b = st.reader_chapter_button(false);
+    tap(&mut st, &db, b);
+    assert_eq!(chapter(&st), 1, "right is previous: nothing older, so it stays");
+}
+
+#[test]
+fn the_slider_follows_the_finger_both_ways() {
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    let bar = st.reader_bar();
+    let y = bar.y + bar.h * 0.5;
+    st.on_touch(0, bar.x, y, 1000, &db);
+    assert_eq!(page(&st), 0);
+    st.on_touch(1, bar.x + bar.w, y, 1050, &db);
+    assert_eq!(page(&st), 19);
+    st.on_touch(2, bar.x + bar.w, y, 1100, &db);
+    assert!(st.reader.as_ref().unwrap().hud_visible, "dragging the slider keeps the bars");
+
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Rtl);
+    let bar = st.reader_bar();
+    st.on_touch(0, bar.x + bar.w - 1.0, y, 1000, &db);
+    assert_eq!(page(&st), 0, "page 1 is at the right end for right to left");
+    st.on_touch(2, bar.x + bar.w - 1.0, y, 1100, &db);
+}
+
+#[test]
+fn every_reader_control_is_found_on_its_own_rectangle() {
+    let (_db, st) = reader(Look::Modern, ReaderMode::Ltr);
+    let top = st.reader_top_buttons(false);
+    let hit = |r: Rect| st.reader_hud_at(r.x + r.w * 0.5, r.y + r.h * 0.5);
+    assert_eq!(hit(top.back), Some(ReaderHit::Back));
+    assert_eq!(hit(top.settings), Some(ReaderHit::Settings));
+    assert_eq!(hit(st.reader_chapter_button(true)), Some(ReaderHit::ChapterLeft));
+    assert_eq!(hit(st.reader_chapter_button(false)), Some(ReaderHit::ChapterRight));
+    // The slider is the page bar, not a button: it is the bar's own touch.
+    assert_eq!(hit(st.reader_bar()), Some(ReaderHit::Bar));
+    // Between and around the floating bars the page is touched, not the bars.
+    let (tb, bb) = (st.reader_top_bar(), st.reader_bottom_bar());
+    assert_eq!(st.reader_hud_at(540.0, 1200.0), None);
+    assert_eq!(st.reader_hud_at(tb.x + 2.0, tb.y - 6.0), None, "above the top bar is page");
+    assert_eq!(st.reader_hud_at(bb.x + 2.0, bb.y + bb.h + 6.0), None, "below the bottom bar is page");
+    // No two controls share a point.
+    let rects = [top.back, top.settings, st.reader_chapter_button(true), st.reader_chapter_button(false), st.reader_bar()];
+    for (i, a) in rects.iter().enumerate() {
+        for b in &rects[i + 1..] {
+            let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+            assert!(apart, "{a:?} overlaps {b:?}");
+        }
+    }
+}
+
+#[test]
+fn tapping_back_and_settings_in_the_bar_does_what_it_did() {
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    let b = st.reader_settings_button();
+    tap(&mut st, &db, b);
+    assert!(st.reader_sheet_open, "settings opens the list");
+
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    let b = st.reader_back_button();
+    tap(&mut st, &db, b);
+    assert_ne!(st.screen, Screen::Reader, "back leaves the reader");
+}
+
+#[test]
+fn the_bars_ignore_taps_when_hidden_and_a_middle_tap_still_shows_them() {
+    let (db, mut st) = reader(Look::Modern, ReaderMode::Ltr);
+    st.reader.as_mut().unwrap().hud_visible = false;
+    let b = st.reader_back_button();
+    tap(&mut st, &db, b);
+    assert_eq!(st.screen, Screen::Reader, "a hidden bar has no back button");
+    // A lone tap in the middle turns the bars on after the double-tap window.
+    tap_at(&mut st, &db, 540.0, 1200.0);
+    st.tick_taps(5000);
+    assert!(st.reader.as_ref().unwrap().hud_visible);
+}
+
+#[test]
+fn classic_keeps_its_square_bars_and_their_touch_areas() {
+    let (db, mut st) = reader(Look::Classic, ReaderMode::Ltr);
+    let d = D;
+    let bar = st.reader_bar();
+    assert_eq!(bar, Rect::new(60.0 * d, 2400.0 - 48.0 - 74.0 * d + 10.0 * d, 1080.0 - 120.0 * d, 32.0 * d));
+    assert_eq!(st.reader_settings_button(), Rect::new(1080.0 - 56.0 * d, 72.0 + 5.0 * d, 50.0 * d, 44.0 * d));
+    // The whole top strip is the bar; its left 56 is back.
+    assert_eq!(st.reader_hud_at(10.0, 100.0), Some(ReaderHit::Back));
+    assert_eq!(st.reader_hud_at(540.0, 100.0), Some(ReaderHit::Bar));
+    // The chapter areas keep their old places at the ends of the bar.
+    let y = bar.y + bar.h * 0.5;
+    assert_eq!(st.reader_hud_at(20.0, y), Some(ReaderHit::ChapterLeft));
+    assert_eq!(st.reader_hud_at(1060.0, y), Some(ReaderHit::ChapterRight));
+    tap_at(&mut st, &db, 1060.0, y);
+    assert_eq!(chapter(&st), 0, "right is next in Classic too");
+}
+
+#[test]
+fn modern_reader_bars_draw_where_they_are_touched_for_translate_too() {
+    // The translate button's rectangle comes from the same layout as the drawing.
+    let (_db, st) = reader(Look::Modern, ReaderMode::Ltr);
+    let with = st.reader_top_buttons(true);
+    assert_eq!(Some(with.translate.unwrap()), Some(Rect::new(with.settings.x - 44.0 * D, with.settings.y, 44.0 * D, 44.0 * D)));
+}
+
+// ---------------------------------------------------------------- the player
+
+const SERVERS: &str = r#"[
+ {"name":"SEV (Sub)","lazy":false,"token":"9|0","videos":[
+   {"token":"9|0|0","title":"1080p BD (HLS)","url":"https://v/1080.m3u8","preferred":false,"headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}],"audio":[]},
+   {"token":"9|0|1","title":"720p BD (HLS)","url":"https://v/720.m3u8","preferred":false,"headers":{},"subtitles":[],"audio":[]}]}
+]"#;
+
+/// A phone held sideways in `look`, playing episode 2 of 3 (so it has a next and a previous
+/// one), 90 seconds in of a 24 minute episode, controls showing.
+fn player(look: Look) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(D);
+    st.settings.look = look;
+    st.width = 2340.0;
+    st.height = 1080.0;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/a".into(), title: "Frieren".into(), kind: 1, ..Default::default() }).unwrap();
+    db.sync_chapters(
+        m.id,
+        &[
+            ChapterItem { url: "/play/3".into(), name: "Episode 3".into(), chapter_number: 3.0, ..Default::default() },
+            ChapterItem { url: "/play/2".into(), name: "Episode 2".into(), chapter_number: 2.0, ..Default::default() },
+            ChapterItem { url: "/play/1".into(), name: "Episode 1".into(), chapter_number: 1.0, ..Default::default() },
+        ],
+        1,
+    )
+    .unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    st.open_reader(m, chs, 1);
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p BD (HLS)","url":"https://v/1080.m3u8","headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}]}"#, "");
+    let p = st.player.as_mut().unwrap();
+    p.loading = false;
+    p.playing = true;
+    p.osd_visible = true;
+    p.osd_until = u64::MAX;
+    p.position_ms = 90_000;
+    p.duration_ms = 1_450_000;
+    st.cmds.clear();
+    (db, st)
+}
+
+fn pl(st: &AppState) -> &crate::player::PlayerState {
+    st.player.as_ref().unwrap()
+}
+
+#[test]
+fn the_player_bars_are_16_from_the_sides_56_high_with_radius_28() {
+    let (_db, st) = player(Look::Modern);
+    for bar in [st.player_top_bar(), st.player_bottom_bar()] {
+        assert_eq!(bar.x, 16.0 * D);
+        assert_eq!(bar.w, 2340.0 - 32.0 * D);
+        assert_eq!(bar.h, 56.0 * D);
+    }
+    assert_eq!(st.player_top_bar().y, 16.0 * D);
+    let bot = st.player_bottom_bar();
+    assert_eq!(bot.y + bot.h, 1080.0 - 16.0 * D, "the bottom bar is 16 above the edge, as on the board");
+}
+
+#[test]
+fn the_top_controls_sit_in_the_top_bar_without_touching_each_other() {
+    let (_db, st) = player(Look::Modern);
+    let bar = st.player_top_bar();
+    let rects = [
+        ("back", st.player_back_rect()),
+        ("lock", st.player_lock_rect()),
+        ("quality", st.player_quality_rect()),
+        ("subtitles", st.player_subs_rect()),
+        ("speed", st.player_speed_rect()),
+        ("episodes", st.player_episodes_rect()),
+    ];
+    assert!(st.player_shows_subs_button() && st.player_shows_episodes_button() && st.player_shows_lock());
+    for (name, r) in rects {
+        assert_eq!(r.h, 44.0 * D, "{name} is 44 high");
+        assert_eq!(r.y + r.h * 0.5, bar.y + bar.h * 0.5, "{name} is centred in the bar");
+        assert!(r.x >= bar.x && r.x + r.w <= bar.x + bar.w, "{name} is inside the bar");
+    }
+    for (i, (na, a)) in rects.iter().enumerate() {
+        for (nb, b) in &rects[i + 1..] {
+            assert!(a.x + a.w <= b.x + 0.01 || b.x + b.w <= a.x + 0.01, "{na} overlaps {nb}");
+        }
+    }
+    assert_eq!(rects[0].1.x, bar.x + 5.0 * D, "back is first");
+}
+
+#[test]
+fn the_top_controls_open_their_panels_as_before() {
+    for (name, rect_of, panel) in [
+        ("quality", AppState::player_quality_rect as fn(&AppState) -> Rect, PlayerPanel::Quality),
+        ("subtitles", AppState::player_subs_rect, PlayerPanel::Subtitles),
+        ("speed", AppState::player_speed_rect, PlayerPanel::Speed),
+        ("episodes", AppState::player_episodes_rect, PlayerPanel::Episodes),
+    ] {
+        let (db, mut st) = player(Look::Modern);
+        let r = rect_of(&st);
+        tap(&mut st, &db, r);
+        assert!(pl(&st).drawer_open, "{name} opens the side panel");
+        assert_eq!(pl(&st).panel, panel, "{name}");
+    }
+}
+
+#[test]
+fn back_and_lock_work_from_the_bar() {
+    let (db, mut st) = player(Look::Modern);
+    let r = st.player_lock_rect();
+    tap(&mut st, &db, r);
+    assert!(pl(&st).locked);
+
+    let (db, mut st) = player(Look::Modern);
+    let r = st.player_back_rect();
+    tap(&mut st, &db, r);
+    assert!(st.player.is_none(), "back closes the player");
+}
+
+#[test]
+fn the_middle_buttons_are_56_72_56_with_40_between() {
+    let (_db, st) = player(Look::Modern);
+    let (b, p, f) = (st.player_skip_rect(-1), st.player_play_rect(), st.player_skip_rect(1));
+    assert_eq!((b.w, b.h, p.w, p.h, f.w, f.h), (56.0 * D, 56.0 * D, 72.0 * D, 72.0 * D, 56.0 * D, 56.0 * D));
+    assert_eq!(b.x + b.w + 40.0 * D, p.x);
+    assert_eq!(p.x + p.w + 40.0 * D, f.x);
+    for r in [b, p, f] {
+        assert_eq!(r.y + r.h * 0.5, 540.0, "centred on the screen's middle");
+    }
+    assert_eq!(p.x + p.w * 0.5, 1170.0);
+}
+
+#[test]
+fn back_ten_and_forward_ten_seek_by_the_chosen_step() {
+    let (db, mut st) = player(Look::Modern);
+    let step = st.settings.player_skip_s.max(1) as i64 * 1000;
+    let r = st.player_skip_rect(-1);
+    tap(&mut st, &db, r);
+    assert_eq!(pl(&st).position_ms, 90_000 - step);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms } if *ms == 90_000 - step)));
+    st.cmds.clear();
+    let r = st.player_skip_rect(1);
+    tap(&mut st, &db, r);
+    tap(&mut st, &db, r);
+    assert_eq!(pl(&st).position_ms, 90_000 + step);
+}
+
+#[test]
+fn the_play_button_pauses_and_resumes() {
+    let (db, mut st) = player(Look::Modern);
+    let r = st.player_play_rect();
+    tap(&mut st, &db, r);
+    assert!(!pl(&st).playing);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PausePlayer)));
+    tap(&mut st, &db, r);
+    assert!(pl(&st).playing);
+}
+
+#[test]
+fn the_bottom_bar_is_time_slider_time() {
+    let (_db, st) = player(Look::Modern);
+    let bar = st.player_bottom_bar();
+    let slider = st.player_seekbar_rect();
+    assert!(slider.x > bar.x + 20.0 * D, "the elapsed time comes first");
+    assert!(slider.x + slider.w < bar.x + bar.w - 20.0 * D, "and the total after");
+    assert!(slider.y >= bar.y && slider.y + slider.h <= bar.y + bar.h);
+    let (e, t) = st.player_time_xs();
+    assert_eq!(e, bar.x + 20.0 * D, "the elapsed time starts 20 in");
+    assert!(e < slider.x && slider.x + slider.w < t, "time, slider, time");
+    assert_eq!(t + st.player_time_w(), bar.x + bar.w - 20.0 * D, "the total ends 20 from the end with no intro button");
+}
+
+#[test]
+fn dragging_the_slider_seeks() {
+    let (db, mut st) = player(Look::Modern);
+    let bar = st.player_seekbar_rect();
+    let y = bar.y + bar.h * 0.5;
+    st.on_touch(0, bar.x + bar.w * 0.5, y, 1000, &db);
+    st.on_touch(2, bar.x + bar.w * 0.5, y, 1100, &db);
+    assert_eq!(pl(&st).position_ms, 725_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms: 725_000 })));
+}
+
+#[test]
+fn skip_intro_shows_only_when_an_intro_is_known() {
+    let (db, mut st) = player(Look::Modern);
+    assert!(st.player_skip_intro_rect().is_none(), "no intro known: no button");
+    let slider_without = st.player_seekbar_rect();
+    st.player.as_mut().unwrap().intro_ms = Some((60_000, 150_000));
+    let r = st.player_skip_intro_rect().expect("an intro is known");
+    let bar = st.player_bottom_bar();
+    assert_eq!(r.h, 44.0 * D);
+    assert_eq!(r.y + r.h * 0.5, bar.y + bar.h * 0.5);
+    assert_eq!(r.x + r.w, bar.x + bar.w - 5.0 * D, "5 in from the end of the bar");
+    let slider = st.player_seekbar_rect();
+    assert!(slider.w < slider_without.w, "the slider gives way to the button");
+    assert!(slider.x + slider.w < r.x, "and stops before it");
+    tap(&mut st, &db, r);
+    assert_eq!(pl(&st).position_ms, 150_000, "it seeks to the end of the intro");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SeekPlayer { ms: 150_000 })));
+    assert!(st.player_skip_intro_rect().is_none(), "once past the intro the button goes");
+}
+
+#[test]
+fn skip_intro_waits_for_the_intro_to_come() {
+    let (_db, mut st) = player(Look::Modern);
+    st.player.as_mut().unwrap().intro_ms = Some((100_000, 190_000));
+    assert!(st.player_skip_intro_rect().is_some(), "before the intro the button is there, ready");
+    st.player.as_mut().unwrap().position_ms = 190_000;
+    assert!(st.player_skip_intro_rect().is_none());
+}
+
+#[test]
+fn the_episode_buttons_stay_and_work() {
+    let (db, mut st) = player(Look::Modern);
+    let (prev, next) = (st.player_prev_rect(), st.player_next_rect());
+    let bar = st.player_bottom_bar();
+    for r in [prev, next] {
+        assert!(r.y + r.h < bar.y, "above the bottom bar");
+        assert_eq!(r.h, 44.0 * D);
+    }
+    assert_eq!(prev.x, bar.x);
+    assert_eq!(next.x + next.w, bar.x + bar.w);
+    let now = pl(&st).episode().name.clone();
+    tap(&mut st, &db, next);
+    assert_ne!(pl(&st).episode().name, now, "next episode opens another");
+}
+
+#[test]
+fn the_clock_text_is_made_again_only_when_the_second_changes() {
+    let (_db, mut st) = player(Look::Modern);
+    st.refresh_player_clock(90_000);
+    assert_eq!(pl(&st).clock_text, ("01:30".to_string(), "24:10".to_string()));
+    let before = pl(&st).clock_text.0.as_ptr();
+    for ms in [90_100, 90_400, 90_900] {
+        st.refresh_player_clock(ms);
+    }
+    assert_eq!(pl(&st).clock_text.0.as_ptr(), before, "the same second: the same text");
+    st.refresh_player_clock(91_000);
+    assert_eq!(pl(&st).clock_text.0, "01:31");
+}
+
+#[test]
+fn the_time_labels_make_room_for_hours() {
+    let (_db, mut st) = player(Look::Modern);
+    let short = st.player_time_w();
+    st.player.as_mut().unwrap().duration_ms = 3_900_000;
+    assert!(st.player_time_w() > short);
+}
+
+#[test]
+fn classic_player_keeps_its_old_places() {
+    let (_db, st) = player(Look::Classic);
+    let d = D;
+    assert_eq!(st.player_back_rect(), Rect::new(0.0, 0.0, 64.0 * d, 64.0 * d));
+    assert_eq!(st.player_play_rect(), Rect::new(1170.0 - 36.0 * d, 540.0 - 36.0 * d, 72.0 * d, 72.0 * d));
+    assert_eq!(st.player_skip_rect(1), Rect::new(1170.0 + 150.0 * d - 28.0 * d, 540.0 - 28.0 * d, 56.0 * d, 56.0 * d));
+    assert_eq!(st.player_seekbar_rect(), Rect::new(24.0 * d, 1080.0 - 64.0 * d, 2340.0 - 48.0 * d, 40.0 * d));
+    assert!(st.player_skip_intro_rect().is_none(), "Classic has no such button");
+}

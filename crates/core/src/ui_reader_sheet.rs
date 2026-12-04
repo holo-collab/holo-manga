@@ -33,8 +33,7 @@ const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::We
 impl AppState {
     /// The settings button at the right end of the reader's top bar.
     pub fn reader_settings_button(&self) -> Rect {
-        let d = self.density;
-        Rect::new(self.width - 56.0 * d, self.top_ins + 5.0 * d, 50.0 * d, 44.0 * d)
+        self.reader_top_buttons(false).settings
     }
 
     fn reader_sheet_rows_list(&self) -> Vec<SheetRow> {

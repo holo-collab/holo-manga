@@ -104,6 +104,9 @@ impl AppState {
                 out.push(HoverSpot { rect: self.player_play_rect(), tip: "Play or pause (Space)" });
                 out.push(HoverSpot { rect: self.player_skip_rect(-1), tip: "Skip back (Left arrow)" });
                 out.push(HoverSpot { rect: self.player_skip_rect(1), tip: "Skip forward (Right arrow)" });
+                if let Some(r) = self.player_skip_intro_rect() {
+                    out.push(HoverSpot { rect: r, tip: "" });
+                }
                 if p.has_next_episode() {
                     out.push(HoverSpot { rect: self.player_next_rect(), tip: "" });
                 }
@@ -120,7 +123,9 @@ impl AppState {
             if self.reader_sheet_open {
                 out.extend(self.reader_sheet_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
             } else if self.reader.as_ref().is_some_and(|r| r.hud_visible) {
-                out.push(HoverSpot { rect: Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d), tip: "Back (Esc)" });
+                out.push(HoverSpot { rect: self.reader_back_button(), tip: "Back (Esc)" });
+                out.push(HoverSpot { rect: self.reader_chapter_button(true), tip: if self.reader_bar_rtl() { "Next chapter" } else { "Previous chapter" } });
+                out.push(HoverSpot { rect: self.reader_chapter_button(false), tip: if self.reader_bar_rtl() { "Previous chapter" } else { "Next chapter" } });
                 out.push(HoverSpot { rect: self.reader_settings_button(), tip: "Reader settings" });
                 if let Some(sw) = self.reader_translate_switch() {
                     out.push(HoverSpot { rect: sw, tip: "Show the translated or the original pages" });

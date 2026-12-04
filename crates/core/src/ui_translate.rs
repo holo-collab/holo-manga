@@ -591,8 +591,7 @@ impl AppState {
         if !self.read_from_download(ch.id, &ch.downloaded_path) || !self.translated_mark(ch) {
             return None;
         }
-        let d = self.density;
-        Some(Rect::new(self.width - 150.0 * d, self.top_ins + 9.0 * d, 84.0 * d, 36.0 * d))
+        self.reader_top_buttons(true).translate
     }
 }
 

@@ -25,6 +25,10 @@ impl AppState {
 
     pub fn player_back_rect(&self) -> Rect {
         let d = self.density;
+        if self.modern() {
+            let bar = self.player_top_bar();
+            return self.player_top_box(bar.x + MEDIA_PAD_DP * d, MEDIA_BTN_DP * d);
+        }
         Rect::new(0.0, self.top_ins, 64.0 * d, 64.0 * d)
     }
 
@@ -35,6 +39,10 @@ impl AppState {
 
     pub fn player_lock_rect(&self) -> Rect {
         let d = self.density;
+        if self.modern() {
+            let bar = self.player_top_bar();
+            return self.player_top_box(bar.x + bar.w - MEDIA_PAD_DP * d - MEDIA_BTN_DP * d, MEDIA_BTN_DP * d);
+        }
         Rect::new(self.width - 60.0 * d, self.top_ins + 8.0 * d, 48.0 * d, 48.0 * d)
     }
 
@@ -46,6 +54,12 @@ impl AppState {
     pub fn player_quality_rect(&self) -> Rect {
         let d = self.density;
         let w = if self.player_narrow_bar() { 84.0 } else { 140.0 } * d;
+        if self.modern() {
+            let bar = self.player_top_bar();
+            let lock = if self.player_shows_lock() { MEDIA_BTN_DP * d } else { 0.0 };
+            let w = if self.player_narrow_bar() { 84.0 } else { 128.0 } * d;
+            return self.player_top_box(bar.x + bar.w - MEDIA_PAD_DP * d - lock - w, w);
+        }
         Rect::new(self.width - 70.0 * d - w, self.top_ins + 12.0 * d, w, 40.0 * d)
     }
 
@@ -53,6 +67,9 @@ impl AppState {
     pub fn player_subs_rect(&self) -> Rect {
         let d = self.density;
         let q = self.player_quality_rect();
+        if self.modern() {
+            return Rect::new(q.x - MEDIA_BTN_DP * d, q.y, MEDIA_BTN_DP * d, q.h);
+        }
         Rect::new(q.x - 56.0 * d, q.y, 48.0 * d, 40.0 * d)
     }
 
@@ -129,12 +146,16 @@ impl AppState {
     /// −skip (`dir` < 0) or +skip button beside play.
     pub fn player_skip_rect(&self, dir: i32) -> Rect {
         let d = self.density;
-        let off = if dir < 0 { -150.0 } else { 150.0 } * d;
+        // Modern: 40 between the buttons, the play button 72 across and the others 56.
+        let off = if self.modern() { 104.0 } else { 150.0 } * d * dir.signum() as f32;
         Rect::new(self.width * 0.5 + off - 28.0 * d, self.height * 0.5 - 28.0 * d, 56.0 * d, 56.0 * d)
     }
 
     /// The seek bar's touch strip; the line runs along its middle.
     pub fn player_seekbar_rect(&self) -> Rect {
+        if self.modern() {
+            return self.player_seekbar_modern();
+        }
         let d = self.density;
         Rect::new(24.0 * d, self.height - self.bot_ins - 64.0 * d, self.width - 48.0 * d, 40.0 * d)
     }
@@ -142,11 +163,20 @@ impl AppState {
     /// Episode buttons sit above the seek bar's time labels.
     pub fn player_next_rect(&self) -> Rect {
         let d = self.density;
+        if self.modern() {
+            let bar = self.player_bottom_bar();
+            let w = 148.0 * d;
+            return Rect::new(bar.x + bar.w - w, bar.y - 12.0 * d - MEDIA_BTN_DP * d, w, MEDIA_BTN_DP * d);
+        }
         Rect::new(self.width - 24.0 * d - 128.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
     }
 
     pub fn player_prev_rect(&self) -> Rect {
         let d = self.density;
+        if self.modern() {
+            let bar = self.player_bottom_bar();
+            return Rect::new(bar.x, bar.y - 12.0 * d - MEDIA_BTN_DP * d, 112.0 * d, MEDIA_BTN_DP * d);
+        }
         Rect::new(24.0 * d, self.height - self.bot_ins - 140.0 * d, 128.0 * d, 40.0 * d)
     }
 
@@ -386,6 +416,7 @@ impl AppState {
         let skip_f = self.player_skip_rect(1);
         let next = self.player_next_rect();
         let prev = self.player_prev_rect();
+        let intro = self.player_skip_intro_rect();
         let drawer = self.player_drawer_rect();
         let error_card = self.player_error_rect();
         if self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open) && error_card.contains(x, y) {
@@ -501,6 +532,15 @@ impl AppState {
                 } else {
                     0.0
                 };
+                return;
+            }
+            if let (Some(r), Some((_, end))) = (intro, p.intro_ms)
+                && r.contains(x, y)
+            {
+                // Over the opening: straight to where it ends.
+                p.position_ms = end.clamp(0, p.duration_ms.max(end));
+                p.hud = Some((Hud::Seek { target_ms: end, delta_ms: 0 }, now + 800));
+                self.cmds.push(AppCmd::SeekPlayer { ms: end });
                 return;
             }
             if play.contains(x, y) {

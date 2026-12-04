@@ -144,6 +144,13 @@ pub struct PlayerState {
     pub tried_hosters: Vec<String>,
     /// Playing a link saved from an earlier viewing; if it fails, fresh ones are fetched.
     pub from_saved_links: bool,
+    /// Where the opening starts and ends (ms), when the episode's source says. Nothing fills
+    /// this in yet, so "Skip intro" shows only once something does.
+    pub intro_ms: Option<(i64, i64)>,
+    /// The elapsed and total time as the bar writes them, and the whole seconds they were made
+    /// for: the words are made again only when a second changes.
+    pub clock_text: (String, String),
+    pub clock_key: (i64, i64),
 }
 
 impl PlayerState {
@@ -195,6 +202,9 @@ impl PlayerState {
             refetched: false,
             tried_hosters: Vec::new(),
             from_saved_links: false,
+            intro_ms: None,
+            clock_text: (String::new(), String::new()),
+            clock_key: (-1, -1),
         }
     }
 

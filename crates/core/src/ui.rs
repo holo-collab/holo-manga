@@ -1032,6 +1032,10 @@ pub struct AppState {
     pub note_buf: String,
     /// A finger is dragging the reader's page bar.
     pub scrubbing: bool,
+    /// The reader's page count as the bar says it (long words, then "3 / 22"), made again only
+    /// when the page, the count or the spread changes.
+    pub reader_texts: (String, String),
+    pub(crate) reader_text_key: [usize; 7],
     /// The extensions list as last built, with the key of what it was built from.
     pub ext_view_cache: Option<(u64, std::sync::Arc<Vec<(RepoExtension, usize)>>)>,
     /// Active chapter downloads: `chapter_id -> (done_pages, total_pages)`
@@ -1395,6 +1399,8 @@ impl AppState {
             text_w: HashMap::new(),
             note_buf: String::new(),
             scrubbing: false,
+            reader_texts: (String::new(), String::new()),
+            reader_text_key: [usize::MAX; 7],
             ext_view_cache: None,
             downloading_chapters: HashMap::new(),
             sharpening_chapters: HashSet::new(),
@@ -3353,16 +3359,23 @@ impl AppState {
     /// Which page (or pair of pages) is on screen, out of how many: "Pages 3-4 of 52" in the
     /// reader's bar, "3-4 / 52" in the small corner count.
     pub fn reader_page_label(&self, long: bool) -> String {
-        let Some(r) = self.reader.as_ref().filter(|r| !r.pages.is_empty() && !r.end_card) else { return String::new() };
+        let Some((a, partner, n)) = self.reader_page_numbers() else { return String::new() };
+        match (partner, long) {
+            (Some(b), true) => format!("Pages {a}-{b} of {n}"),
+            (Some(b), false) => format!("{a}-{b} / {n}"),
+            (None, true) => format!("Page {a} of {n}"),
+            (None, false) => format!("{a} / {n}"),
+        }
+    }
+
+    /// The page number shown (from 1), its partner's number in a two-page spread, and the
+    /// chapter's page count. None when there is nothing to count.
+    pub(crate) fn reader_page_numbers(&self) -> Option<(usize, Option<usize>, usize)> {
+        let r = self.reader.as_ref().filter(|r| !r.pages.is_empty() && !r.end_card)?;
         let (n, a) = (r.pages.len(), r.current_page + 1);
         let partner_is_wide = r.page_sizes.get(&a).is_some_and(|&(w, h)| w as f32 > h.max(1) as f32 * 1.15);
         let pair = self.is_dual_page_active() && a < n && !partner_is_wide;
-        match (pair, long) {
-            (true, true) => format!("Pages {a}-{} of {n}", a + 1),
-            (true, false) => format!("{a}-{} / {n}", a + 1),
-            (false, true) => format!("Page {a} of {n}"),
-            (false, false) => format!("{a} / {n}"),
-        }
+        Some((a, pair.then_some(a + 1), n))
     }
 
     pub fn grid_cols(&self) -> usize {
@@ -6988,33 +7001,18 @@ impl AppState {
             return;
         }
         let d = self.density;
-        let top_bar_h = self.top_ins + 54.0 * d;
-        let bot_bar_top = self.height - self.bot_ins - 74.0 * d;
-
         let hud = self.reader.as_ref().is_some_and(|r| r.hud_visible);
-        if hud && y < top_bar_h {
-            if self.reader_translate_switch().is_some_and(|r| r.contains(x, y)) {
-                self.toggle_show_translated(db);
-            } else if x < 56.0 * d {
-                self.handle_back(db);
-            } else if self.reader_settings_button().contains(x, y) {
-                self.open_reader_settings();
-            }
-            return;
-        }
-        if hud && y >= bot_bar_top {
-            let scrub_top = bot_bar_top + 10.0 * d;
-            let scrub_bot = bot_bar_top + 42.0 * d;
-            if y >= scrub_top && y <= scrub_bot {
-                // PREV / NEXT sit at the ends and swap sides for right-to-left,
-                // like the bar between them. (The bar itself is dragged, see on_touch.)
-                let margin = 56.0 * d;
-                let rtl = self.reader_bar_rtl();
-                if x < margin {
-                    self.reader_switch_chapter(if rtl { -1 } else { 1 }, now_ms as i64, db);
-                } else if x > self.width - margin {
-                    self.reader_switch_chapter(if rtl { 1 } else { -1 }, now_ms as i64, db);
-                }
+        if hud && let Some(hit) = self.reader_hud_at(x, y) {
+            // The chapter buttons sit at the ends and swap sides for right-to-left, like the
+            // bar between them. (The bar itself is dragged, see on_touch.)
+            let rtl = self.reader_bar_rtl();
+            match hit {
+                ReaderHit::Translate => self.toggle_show_translated(db),
+                ReaderHit::Back => self.handle_back(db),
+                ReaderHit::Settings => self.open_reader_settings(),
+                ReaderHit::ChapterLeft => self.reader_switch_chapter(if rtl { -1 } else { 1 }, now_ms as i64, db),
+                ReaderHit::ChapterRight => self.reader_switch_chapter(if rtl { 1 } else { -1 }, now_ms as i64, db),
+                ReaderHit::Bar => {}
             }
             return;
         }
@@ -7071,6 +7069,9 @@ impl AppState {
 
     /// The draggable page bar in the reader's bottom bar (its touch area).
     pub fn reader_bar(&self) -> Rect {
+        if self.modern() {
+            return self.reader_slider_modern();
+        }
         let d = self.density;
         let top = self.height - self.bot_ins - 74.0 * d;
         Rect::new(60.0 * d, top + 10.0 * d, (self.width - 120.0 * d).max(40.0), 32.0 * d)
@@ -7791,6 +7792,12 @@ mod ui_select;
 #[path = "ui_reader_sheet.rs"]
 mod ui_reader_sheet;
 pub use ui_reader_sheet::SheetRow;
+#[path = "ui_media_bars.rs"]
+mod ui_media_bars;
+pub use ui_media_bars::*;
+#[cfg(test)]
+#[path = "media_bars_tests.rs"]
+mod media_bars_tests;
 #[path = "ui_title_menu.rs"]
 mod ui_title_menu;
 pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};

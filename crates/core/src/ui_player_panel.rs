@@ -24,6 +24,9 @@ impl AppState {
     pub fn player_speed_rect(&self) -> Rect {
         let d = self.density;
         let right = if self.player_shows_subs_button() { self.player_subs_rect() } else { self.player_quality_rect() };
+        if self.modern() {
+            return Rect::new(right.x - 52.0 * d, right.y, 52.0 * d, right.h);
+        }
         Rect::new(right.x - 64.0 * d, right.y, 56.0 * d, 40.0 * d)
     }
 
@@ -31,6 +34,9 @@ impl AppState {
     pub fn player_episodes_rect(&self) -> Rect {
         let d = self.density;
         let s = self.player_speed_rect();
+        if self.modern() {
+            return Rect::new(s.x - MEDIA_BTN_DP * d, s.y, MEDIA_BTN_DP * d, s.h);
+        }
         Rect::new(s.x - 56.0 * d, s.y, 48.0 * d, 40.0 * d)
     }
 
