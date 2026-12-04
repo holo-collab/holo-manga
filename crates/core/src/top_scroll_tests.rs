@@ -4,7 +4,6 @@
 //! the controls keep their heights.
 
 use super::*;
-use glass_parts as gp;
 
 const W: f32 = 1080.0;
 
