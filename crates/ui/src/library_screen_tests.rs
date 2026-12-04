@@ -41,7 +41,7 @@ fn cover_pixels(i: usize) -> Vec<u8> {
     px
 }
 
-fn state(n: usize, dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn state(n: usize, dark: bool, look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     for (i, name) in NAMES.iter().enumerate().take(n) {
         let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: (*name).into(), in_library: true, ..Default::default() }).unwrap();
@@ -75,7 +75,7 @@ fn state(n: usize, dark: bool, look: Look) -> (MangaDb, AppState) {
 }
 
 /// Loads the database again (the continue card, the chips) and puts the test's settings back.
-fn reload(st: &mut AppState, db: &MangaDb, dark: bool) {
+pub(crate) fn reload(st: &mut AppState, db: &MangaDb, dark: bool) {
     st.load_from_db(db);
     st.settings.look = Look::Modern;
     st.settings.setup_done = true;
@@ -84,7 +84,7 @@ fn reload(st: &mut AppState, db: &MangaDb, dark: bool) {
     st.settings.show_category_tabs = true;
 }
 
-fn paint_covers(gl: &Gl, r: &mut Renderer, st: &AppState) {
+pub(crate) fn paint_covers(gl: &Gl, r: &mut Renderer, st: &AppState) {
     for (i, m) in st.library.iter().enumerate() {
         let name = NAMES.iter().position(|n| *n == m.title).unwrap_or(i);
         r.icon(gl, &m.cover_key(), &cover_pixels(name), 256, 256);

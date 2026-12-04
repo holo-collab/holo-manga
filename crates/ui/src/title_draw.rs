@@ -37,6 +37,10 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     st.max_scroll = st.title_max_scroll();
     // The bar, or the tray in its place; the page passing under it is what it blurs.
     crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
+    if st.desk_title() && st.title_tray_on() {
+        // A computer has no tab bar: the tray floats in the middle of the page.
+        draw_title_tray(gl, r, batch, st);
+    }
     draw_header(gl, r, batch, st, pal);
     draw_pull(batch, st, pal);
 }
@@ -82,7 +86,8 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let ink = Rgba::hex(pal.text);
     let sub = Rgba::hex(pal.sub);
 
-    let picking_now = st.selecting_chapters();
+    // On a computer the cover, name and buttons stay while chapters are picked.
+    let picking_now = st.selecting_chapters() && !st.desk_title();
     if picking_now {
         // Picking: the hero is gone, the name is one plain line.
         let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
@@ -102,6 +107,11 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             st.wrap_put(key, lines)
         }
     };
+    if st.desk_title() && st.title_name_lines() != lines.len() {
+        // The buttons sit under the name: now it is measured, draw once more.
+        st.set_name_lines_measured(lines.len());
+        st.spinner_drawn = true;
+    }
     for (i, line) in lines.iter().enumerate() {
         r.text(gl, batch, line, f.name.x, label_baseline(f.name.y + i as f32 * TITLE_NAME_LINE_DP * d, TITLE_NAME_LINE_DP * d, nem), nem, f.name.w, ink, nweight);
     }
@@ -162,7 +172,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                 Some(l) => l,
                 None => {
                     let text = st.detail_manga.as_ref().map(|m| m.description.trim().to_string()).unwrap_or_default();
-                    st.wrap_put(kfold, wrap_lines(r, &text, em, dr.w, manga_core::ui::TITLE_DESC_FOLDED_LINES, weight))
+                    st.wrap_put(kfold, wrap_lines(r, &text, em, dr.w, st.title_desc_folded_lines(), weight))
                 }
             }
         };
@@ -182,7 +192,8 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     }
 
     // "142 chapters" and the filter.
-    let (cl, cw) = (st.content_left(), st.content_width());
+    // (The label's words start 16 inside the card's edge; the card is 16 in from the page's.)
+    let (cl, cw) = (f.card.x - gp::SIDE_DP * d, f.card.w + 2.0 * gp::SIDE_DP * d);
     let mut buf = std::mem::take(&mut st.note_buf);
     buf.clear();
     let unit = st.detail_unit_plural();
@@ -369,8 +380,14 @@ pub(crate) fn draw_failed(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
 
 fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
     let d = st.density;
-    let scrolled = st.title_scrolled();
+    let desk = st.desk_title();
+    let scrolled = st.title_scrolled() && !desk;
     let frosted = st.settings.frosted_glass;
+    if desk {
+        // A computer's header is plain page across the whole window: the rows that scroll up
+        // under it are cut off cleanly at its bottom edge.
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.header_bottom()), Rgba::hex(bg(st)), 0.0);
+    }
     if scrolled {
         // The rows passing under the header are blurred and washed with the page colour.
         glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), st.header_bottom(), frosted, bg(st));
@@ -396,8 +413,13 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, ink);
     if let Some(t) = h.trailing {
         glass::draw_capsule(batch, pal, d, t, fill, under);
-        let b = h.boxes[0];
+        let b = h.boxes[h.n_boxes.saturating_sub(1)];
         glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, ink);
+        if desk && h.n_boxes > 1 {
+            // A computer's Refresh (a phone pulls the page down).
+            let b = h.boxes[0];
+            crate::draw_ui::draw_sync_icon(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d, ink, Rgba::hex(crate::draw_ui::glass_over(pal, under)));
+        }
     }
     if st.title_header_name().is_some() {
         let name = st.title_static().name.clone();
@@ -449,7 +471,8 @@ fn tray_icon(a: SelAction) -> LineIcon {
 pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
-    glass::draw_bar(batch, pal, d, st.nav_bar_rect(), bar_glass(st), bg(st));
+    let bar = if st.desk_title() { st.full_bar_rect() } else { st.nav_bar_rect() };
+    glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let em = pal.px(Role::NavLabel, d);
     let weight = pal.weight(Role::NavLabel);
     for (item, act) in st.selection_bar() {

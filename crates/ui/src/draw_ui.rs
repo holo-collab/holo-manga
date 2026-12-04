@@ -16,7 +16,7 @@ use crate::palette::{palette, Palette, Role, CLASSIC};
 use crate::glass::{self, Fill, LineIcon};
 use crate::parts::{draw_button, draw_section_label};
 use manga_core::ui::glass_parts as gp;
-use manga_core::ui::ui_parts::{button_h_dp, button_rect, button_width, ButtonKind, ButtonSize};
+use manga_core::ui::ui_parts::{button_h_dp, button_rect, button_width, label_baseline, ButtonKind, ButtonSize};
 
 /// The screen's background: the palette's page colour, or its desktop one in the desktop window.
 pub(crate) fn bg(st: &AppState) -> u32 {
@@ -50,8 +50,8 @@ pub(crate) fn glass_over(pal: &Palette, under: u32) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
-/// The strips of the screen the frosted bars cover: the floating bottom bar on the phone or
-/// the inset sidebar on the desktop. (The header is plain page; only its controls are glass.)
+/// The strips of the screen the frosted bars cover: the floating bottom bar on the phone. (The
+/// header is plain page and the computer's side panel is solid; only controls are glass.)
 fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
     let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
     let mut n = 0;
@@ -63,10 +63,8 @@ fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
             out[n] = crate::library_draw::edge_rect(st);
             n += 1;
         }
-    } else if st.wide_sidebar() {
-        out[n] = st.sidebar_rect();
-        n += 1;
     }
+    // The computer's side panel is solid, in the card colour: nothing is blurred in it.
     (out, n)
 }
 
@@ -339,21 +337,24 @@ pub fn draw_app(
 /// column get the page colour and the header band's colour and line, so the header runs the
 /// whole way across.
 fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
-    if inset <= 0.0 {
-        return;
-    }
     let pal = palette(st);
     let d = st.density;
     let ww = st.window_w();
     let hb = st.header_bottom();
-    for x in [side, ww - inset] {
-        batch.rect(Rect::new(x, 0.0, inset, st.height), Rgba::hex(bg(st)), 0.0);
+    // The strip left of the column (past the sidebar) and the one right of it, which also holds
+    // Modern's 16 dp right margin.
+    let right = side + inset + st.width;
+    for (x, w) in [(side, inset), (right, ww - right)] {
+        if w <= 0.5 {
+            continue;
+        }
+        batch.rect(Rect::new(x, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
         if st.settings.look == Look::Classic {
-            batch.rect(Rect::new(x, 0.0, inset, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
+            batch.rect(Rect::new(x, 0.0, w, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
             if st.framed_main() {
-                batch.rect(Rect::new(x, hb - d, inset, d), Rgba::hex(pal.div), 0.0);
+                batch.rect(Rect::new(x, hb - d, w, d), Rgba::hex(pal.div), 0.0);
             } else {
-                batch.rect(Rect::new(x, hb - 2.0 * d, inset, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+                batch.rect(Rect::new(x, hb - 2.0 * d, w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
             }
         }
     }
@@ -487,7 +488,7 @@ pub(crate) fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col:
     batch.rect(Rect::new(cx - 2.5 * d, cy + 4.5 * d, 5.0 * d, 2.0 * d), col, 0.8 * d);
 }
 
-fn draw_sync_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba, bg: Rgba) {
+pub(crate) fn draw_sync_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba, bg: Rgba) {
     // Classic Dark Holo dual-arc circular sync/refresh icon
     let r = 7.4 * d;
     batch.outline(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), col, r, 1.9 * d);
@@ -1162,30 +1163,12 @@ fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         draw_play_triangle(batch, card.x + card.w - 32.0 * d, cy, d * 1.5, Rgba::hex(pal.accent));
         return;
     }
-    // Modern: the strip's own background shows through; the card is a raised rounded box.
-    let card_r = pal.r_card * d;
-    batch.rect(card, Rgba::hex(pal.card), card_r);
+    // Modern: the same card as the phone's (cover, name, where it carries on, a round play
+    // button), a computer's hover outlined.
+    crate::library_draw::draw_continue_card(gl, r, batch, st, pal, card);
     if hovered {
-        batch.outline(card, Rgba::hex(pal.accent).with_alpha(0.6), card_r, 1.0 * d);
+        batch.outline(card, Rgba::hex(pal.accent).with_alpha(0.6), pal.r_card * d, 1.0 * d);
     }
-    let cov = Rect::new(card.x + 14.0 * d, card.y + (card.h - 42.0 * d) * 0.5, 30.0 * d, 42.0 * d);
-    batch.rect(cov, Rgba::hex(pal.placeholder), 7.0 * d);
-    let key = item.manga.cover_key();
-    if let Some(uv) = r.icon_uv(&key) {
-        batch.image(cov, uv, 7.0 * d, 1.0);
-    } else {
-        let (sid, thumb) = (item.manga.source_id, item.manga.thumbnail_url.clone());
-        st.request_cover_if_needed(sid, &key, &thumb);
-    }
-    let Some(item) = st.continue_items.first() else { return };
-    let tx = cov.x + cov.w + 12.0 * d;
-    let play_d = 38.0 * d;
-    let tw = (card.x + card.w - 8.0 * d - play_d - 12.0 * d - tx).max(40.0);
-    r.text_spaced(gl, batch, "CONTINUE READING", tx, card.y + 22.0 * d, pal.px(Role::SectionLabel, d), 0.6 * d, tw, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-    r.text(gl, batch, &item.line, tx, card.y + 40.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let (px, py) = (card.x + card.w - 8.0 * d - play_d * 0.5, card.y + card.h * 0.5);
-    batch.circle(px, py, play_d * 0.5, Rgba::hex(pal.main));
-    draw_play_triangle(batch, px, py, d * 0.8, Rgba::hex(pal.on_main));
 }
 
 /// A right-pointing triangle centred on (cx, cy), drawn as thin vertical slices.
@@ -1705,24 +1688,23 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // The strip round the panel: a page drawn beside the sidebar is shifted right, and
         // this strip would otherwise show the empty window behind it (black, in light).
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
-        if glass_on(st) {
-            batch.frost(panel, pal.r_card.max(20.0) * d, glass::glass_rgba(pal));
-        } else {
-            batch.rect(panel, Rgba::hex(pal.card), pal.r_card.max(20.0) * d);
-        }
-        batch.outline(panel, Rgba::hex(pal.text).with_alpha(0.06), pal.r_card.max(20.0) * d, d);
+        // Solid, in the card colour: nothing passes under it, so nothing is blurred in it.
+        batch.rect(panel, Rgba::hex(pal.card), 20.0 * d);
+        batch.outline(panel, Rgba::hex(pal.text).with_alpha(0.06), 20.0 * d, d);
     } else {
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
         batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(pal.div), 0.0);
     }
-    // The mark: an open page and a filled one (Modern: on an accent-tinted rounded square).
-    let (lx, ly) = if modern { (panel.x + 14.0 * d, panel.y + 18.0 * d) } else { (20.0 * d, 22.0 * d) };
+    // The mark: an open page and a filled one (Modern: on an accent-tinted rounded square, 44
+    // across, 16 in from the panel's edge; the name 12 past it).
+    let (lx, ly) = if modern { (panel.x + 16.0 * d, panel.y + 20.0 * d) } else { (20.0 * d, 22.0 * d) };
     if modern {
-        batch.rect(Rect::new(lx, ly, 36.0 * d, 36.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 11.0 * d);
-        let (mx, my) = (lx + 5.0 * d, ly + 4.0 * d);
+        batch.rect(Rect::new(lx, ly, 44.0 * d, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
+        let (mx, my) = (lx + 9.0 * d, ly + 8.0 * d);
         batch.outline(Rect::new(mx + 3.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
         batch.rect(Rect::new(mx + 15.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
-        r.text(gl, batch, "Holo Manga", lx + 48.0 * d, ly + 25.0 * d, pal.px(Role::Wordmark, d), panel.w - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
+        let wem = pal.px(Role::Wordmark, d);
+        r.text(gl, batch, "Holo Manga", lx + 56.0 * d, label_baseline(ly, 44.0 * d, wem), wem, panel.w - 88.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
     } else {
         batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
         batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
@@ -1732,17 +1714,26 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     for (i, t) in MainTab::ALL.iter().enumerate() {
         let y0 = start + i as f32 * item_h;
         let on = *t == active;
-        if on {
-            if modern {
-                batch.rect(Rect::new(panel.x + 10.0 * d, y0 + 2.0 * d, panel.w - 20.0 * d, item_h - 4.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 12.0 * d);
-            } else {
-                batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
+        if modern {
+            // Rows are 44 high with 4 between, 12 in from the panel's sides; the chosen one is
+            // tinted like the phone bar's chosen tab.
+            let row = Rect::new(panel.x + 12.0 * d, y0, panel.w - 24.0 * d, 44.0 * d);
+            if on {
+                batch.rect(row, glass::on_fill(pal), 14.0 * d);
             }
+            let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
+            draw_tab_icon(batch, *t, row.x + 23.0 * d, row.y + (row.h - 16.0 * d) * 0.5, d, col, true);
+            let role = if on { Role::SideItemOn } else { Role::SideItem };
+            let em = pal.px(role, d);
+            r.text(gl, batch, t.label(), row.x + 46.0 * d, label_baseline(row.y, row.h, em), em, row.w - 58.0 * d, col, pal.weight(role));
+            continue;
+        }
+        if on {
+            batch.rect(Rect::new(0.0, y0, w - d, item_h), Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
         }
         let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
-        let ix = if modern { panel.x + 30.0 * d } else { 30.0 * d };
-        draw_tab_icon(batch, *t, ix, y0 + (item_h - 16.0 * d) * 0.5, d, col, modern);
-        r.text(gl, batch, t.label(), ix + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, pal.px(if on { Role::SideItemOn } else { Role::SideItem }, d), w - 70.0 * d, col, pal.weight(if on { Role::SideItemOn } else { Role::SideItem }));
+        draw_tab_icon(batch, *t, 30.0 * d, y0 + (item_h - 16.0 * d) * 0.5, d, col, false);
+        r.text(gl, batch, t.label(), 30.0 * d + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, pal.px(if on { Role::SideItemOn } else { Role::SideItem }, d), w - 70.0 * d, col, pal.weight(if on { Role::SideItemOn } else { Role::SideItem }));
     }
     // What's installed, along the bottom.
     let extensions = st.sources.iter().map(|s| s.pkg_name.as_str()).filter(|p| !p.is_empty()).collect::<std::collections::HashSet<_>>().len();
@@ -1755,7 +1746,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         1 => "1 extension installed".to_string(),
         n => format!("{n} extensions installed"),
     };
-    r.text(gl, batch, &note, panel.x + 20.0 * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+    r.text(gl, batch, &note, panel.x + if modern { 24.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
 }
 
 fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
@@ -1932,6 +1923,10 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         tabs.push((Some(c.id), c.name.clone()));
     }
     let strip = st.category_strip();
+    // The chips sit in the middle of the row under the header (the row is the Continue card's
+    // height when the card is on it).
+    let chip_y = if flow { 0.0 } else { hb + st.strip_top_pad() + (st.strip_row_h() - gp::SEG_H_DP * d) * 0.5 };
+    let chip_y = if classic { hb + (cat_h - gp::SEG_H_DP * d) * 0.5 } else { chip_y };
     let arrow_w = 36.0 * d;
     let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, pal.px(Role::TabLabel, d)) } else { (28.0 * d, 8.0 * d, 16.0 * d, pal.px(Role::Chip, d)) };
     let mut label = String::new();
@@ -2027,7 +2022,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, em, (limit - x - 14.0 * d).max(8.0), col, pal.weight(Role::TabLabel));
             } else {
                 // 36 high, grey on its track fill or tinted when chosen.
-                let chip = Rect::new(x, hb + (cat_h - gp::SEG_H_DP * d) * 0.5, w, gp::SEG_H_DP * d);
+                let chip = Rect::new(x, chip_y, w, gp::SEG_H_DP * d);
                 glass::draw_chip(gl, r, batch, pal, d, chip, &label, act);
             }
             hits[ti] = Rect::new(x, hb, w, cat_h);
@@ -2047,7 +2042,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     }
     if pal.round && st.cat_scroll < (total - cw).max(0.0) - 0.5 {
         // More chips lie off to the right: the row fades out over its last 40 dp.
-        glass::draw_chip_fade(batch, d, cx + cw, hb + (cat_h - gp::SEG_H_DP * d) * 0.5, gp::SEG_H_DP * d, bg(st));
+        glass::draw_chip_fade(batch, d, cx + cw, chip_y, gp::SEG_H_DP * d, bg(st));
     }
     if overflow {
         // ‹ and › scroll the tabs; dimmed at either end.
@@ -2897,7 +2892,7 @@ pub(crate) fn draw_manga_grid(
     let cull_top = if flow || st.top_scrolls() { 0.0 } else { grid_top };
     // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
     // neutral dark pill; a tick on every cover while several are being picked.
-    let phone_modern = pal.round && !st.desktop;
+    let phone_modern = pal.round;
     let picking = flow && st.selecting_titles();
 
     for (i, item) in items.iter().enumerate() {
@@ -5325,7 +5320,7 @@ fn draw_look_preview(batch: &mut Batch, p: &Palette, c: Rect, d: f32) {
 /// Modern's one-line hint under the Frosted glass name (short enough for the room before the
 /// switch on a phone).
 fn frosted_hint_modern(desktop: bool) -> &'static str {
-    if desktop { "Blurs the page behind the top bar and the side menu" } else { "Blurs the page behind the bars" }
+    if desktop { "Blurs the page behind the top bar; the side panel stays tinted" } else { "Blurs the page behind the bars" }
 }
 
 #[cfg(test)]
@@ -6238,15 +6233,16 @@ mod glass_tests {
     }
 
     #[test]
-    fn the_desktop_frosts_the_sidebar_panel_only() {
+    fn the_desktop_blurs_nothing_the_side_panel_is_solid() {
         let mut st = main_screen(Look::Modern, true);
         st.desktop = true;
         st.density = 1.0;
         st.width = 1400.0;
         st.height = 900.0;
         assert!(st.wide_sidebar());
-        let (regions, n) = glass_regions(&st);
-        assert_eq!((n, regions[0]), (1, st.sidebar_rect()));
+        // Nothing passes under the panel, so nothing is blurred in it (the user's decision).
+        let (_, n) = glass_regions(&st);
+        assert_eq!(n, 0);
     }
 }
 

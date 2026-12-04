@@ -173,7 +173,7 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 
 /// The Continue reading card: a row card with the cover, the title, where it carries on and
 /// a round play button.
-fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, card: Rect) {
+pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, card: Rect) {
     let d = st.density;
     let Some(play) = st.continue_play_rect() else { return };
     batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);

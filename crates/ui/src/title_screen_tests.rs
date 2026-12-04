@@ -37,7 +37,7 @@ fn cover_pixels() -> Vec<u8> {
 const DESC: &str = "The adventure is over, but life goes on for an elf mage just beginning to learn what living is all about. Years after the party's victory the old companions meet again.";
 
 /// The board's title: Frieren, seven chapters in the board's download states.
-fn title_state(dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn title_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(D);
     st.width = W as f32;
@@ -114,7 +114,7 @@ fn save(name: &str, px: &[u8]) {
     }
 }
 
-fn paint(gl: &Gl, r: &mut Renderer, st: &AppState) {
+pub(crate) fn paint(gl: &Gl, r: &mut Renderer, st: &AppState) {
     if let Some(m) = st.detail_manga.as_ref() {
         r.icon(gl, &m.cover_key(), &cover_pixels(), 256, 256);
     }

@@ -1,0 +1,125 @@
+//! The desktop window drawn by the real screen code: a computer window of 1280 by 800 dp at 2x
+//! (2560 by 1600, the size of the desktop boards) and a wide one of 1920 by 1080 dp.
+//! `VK_DRIVER_FILES=... cargo test -p manga-ui --features wgpu desktop_screen`. With
+//! `DESK_SHOTS=/path/prefix` each state is saved as raw RGBA (`prefix-<name>.rgba`, 2560 by
+//! 1600 or 3840 by 2160) for a side-by-side look against its board.
+
+use manga_core::model::{Look, ThemeMode};
+use manga_core::ui::{AppState, MainTab, Screen};
+use manga_draw::batch::Batch;
+use manga_platform::gpu::Gl;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+
+use crate::draw_ui::draw_app;
+use crate::library_screen_tests::{paint_covers, reload, state};
+use crate::settings_screen_tests::base;
+use crate::title_screen_tests::{paint, title_state};
+
+const D: f32 = 2.0;
+
+fn desk(st: &mut AppState, w_dp: f32, h_dp: f32) {
+    st.desktop = true;
+    st.height = h_dp * D;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    st.set_window_width(w_dp * D);
+}
+
+fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<u8> {
+    let mut batch = Batch::new();
+    let mut px = Vec::new();
+    let size = (st.window_w() as u32, st.height as u32);
+    for _ in 0..40 {
+        draw_app(gl, r, pages, &mut batch, st);
+        px = gl.capture(size);
+        if !r.wants_redraw() && !st.spinner_drawn {
+            break;
+        }
+    }
+    px
+}
+
+fn save(name: &str, px: &[u8]) {
+    assert!(px.iter().any(|&b| b != 0), "{name} drew nothing");
+    if let Ok(prefix) = std::env::var("DESK_SHOTS") {
+        std::fs::write(format!("{prefix}-{name}.rgba"), px).unwrap();
+    }
+}
+
+#[test]
+fn the_desktop_in_each_of_the_boards_states() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+        for (dark, look) in [(true, Look::Modern), (false, Look::Modern), (true, Look::Classic)] {
+            let sfx = format!("{wname}-{}{}", if dark { "dark" } else { "light" }, if look == Look::Classic { "-classic" } else { "" });
+            if wname == "1920" && (!dark || look == Look::Classic) {
+                continue;
+            }
+            // Library.
+            let (db, mut st) = state(21, dark, look);
+            paint_covers(&gl, &mut r, &st);
+            let m = db.get_manga_by_source_url(5, "/m/4").unwrap().unwrap();
+            let c = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.name == "Chapter 106").unwrap();
+            db.update_chapter_progress(c.id, m.id, 2, 20, false, 10, true).unwrap();
+            for name in ["Reading", "Plan to read", "Finished", "On hold"] {
+                db.add_category(name).unwrap();
+            }
+            reload(&mut st, &db, dark);
+            st.settings.look = look;
+            desk(&mut st, w, h);
+            save(&format!("library-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            // Title page.
+            let (_db, mut t) = title_state(dark, look);
+            paint(&gl, &mut r, &t);
+            desk(&mut t, w, h);
+            save(&format!("title-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut t));
+            // Settings.
+            let (_db, mut s) = base(dark, look);
+            s.screen = Screen::Settings;
+            s.back_stack.push((Screen::Main(MainTab::More), 0.0));
+            desk(&mut s, w, h);
+            save(&format!("settings-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut s));
+        }
+    }
+    let _ = ThemeMode::Dark;
+}
+
+/// The header of a computer's page is plain page right across the window: what scrolls up
+/// under it is cut off at its bottom edge, with no band whose ends show beside the gutters.
+#[test]
+fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let (db, mut st) = title_state(dark, Look::Modern);
+        paint(&gl, &mut r, &st);
+        desk(&mut st, 1920.0, 1080.0);
+        // More chapters, so the page scrolls.
+        let m = st.detail_manga.clone().unwrap();
+        let chs: Vec<manga_core::model::ChapterItem> = (1..=60).rev().map(|n| manga_core::model::ChapterItem { url: format!("/x{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &chs, 100).unwrap();
+        st.open_manga_detail(m, &db);
+        st.detail_loading = false;
+        st.scroll_y = 600.0 * D;
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        let w = st.window_w() as usize;
+        let at = |x: usize, y: usize| [px[(y * w + x) * 4], px[(y * w + x) * 4 + 1], px[(y * w + x) * 4 + 2]];
+        let page = at(w - 4, 4);
+        let hb = st.header_bottom() as usize;
+        let (x0, x1) = ((st.side_frame() + st.frame_shift()) as usize / 2 + 200 * D as usize, w - 200 * D as usize);
+        for y in (4..hb - 6).step_by(3) {
+            for x in (x0..x1).step_by(7) {
+                assert_eq!(at(x, y), page, "dark={dark}: ({x}, {y}) above the header's bottom edge {hb} is not plain page");
+            }
+        }
+        // Below the header the rows are really there.
+        let rows: Vec<[u8; 3]> = (hb + 10..hb + 200).step_by(5).map(|y| at(x0 + 300, y)).collect();
+        assert!(rows.iter().any(|p| *p != page), "the chapter card is drawn under the header");
+    }
+}

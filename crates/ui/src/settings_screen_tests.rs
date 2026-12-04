@@ -33,7 +33,7 @@ fn cover_pixels(i: usize) -> Vec<u8> {
     px
 }
 
-fn base(dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn base(dark: bool, look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(D);
     st.width = W as f32;

@@ -21,4 +21,6 @@ mod setup_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod title_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod desktop_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod settings_screen_tests;
