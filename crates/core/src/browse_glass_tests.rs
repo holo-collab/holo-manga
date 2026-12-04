@@ -163,9 +163,9 @@ fn modern_rows_have_no_chips_no_gear_and_no_add_more_row() {
     let kinds: Vec<SourceButton> = st.source_buttons(many).into_iter().map(|(_, b)| b).collect();
     assert_eq!(kinds, vec![SourceButton::Pin], "only the pin, even for a site with settings");
     assert!(!st.source_rows().iter().any(|(_, _, r)| matches!(r, SourceRow::AddMore)), "the Extensions button is the way in");
-    // The second line names every language the site has.
+    // The second line names the first language and counts the others, so the address fits.
     let ids = match &st.source_rows()[many].2 { SourceRow::Site(ids) => ids.clone(), _ => unreachable!() };
-    assert_eq!(st.site_second_line(&ids), "English, All languages · mangadex.org");
+    assert_eq!(st.site_second_line(&ids), "English +1 · mangadex.org");
     // Classic keeps its chips and its button.
     let (_db, mut c) = browse(Look::Classic);
     c.sources.push(src(4, "MangaDex", "all", "mangadex.org"));

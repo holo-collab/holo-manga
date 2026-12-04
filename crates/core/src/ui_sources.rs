@@ -125,7 +125,7 @@ impl AppState {
         if code.eq_ignore_ascii_case("all") { "All languages".to_string() } else { language_name(code) }
     }
 
-    /// A Modern row's second line: every language the site has, in words, then its address.
+    /// A Modern row's second line: the first language the site has and how many more, then its address.
     pub fn site_second_line(&self, ids: &[i64]) -> String {
         let mut langs: Vec<String> = Vec::new();
         for id in ids {
@@ -141,7 +141,7 @@ impl AppState {
             return first;
         }
         let host = first.split_once(" · ").map(|(_, h)| h.to_string()).unwrap_or_default();
-        let shown = if langs.len() > 2 { format!("{}, {} +{}", langs[0], langs[1], langs.len() - 2) } else { langs.join(", ") };
+        let shown = format!("{} +{}", langs[0], langs.len() - 1);
         if host.is_empty() { shown } else { format!("{shown} · {host}") }
     }
 
