@@ -270,6 +270,7 @@ impl AppState {
             LibNote::DownloadedOnly => self.settings.downloaded_only = false,
         }
         self.scroll_y = 0.0;
+        self.track_bar_scroll();
         let _ = db.save_settings(&self.settings);
         self.toast(match n {
             LibNote::Filters => "Filters cleared",
@@ -637,7 +638,7 @@ impl AppState {
 
     /// The tab bar is shrunk to the current tab.
     pub fn bar_is_mini(&self) -> bool {
-        self.bar_mini && self.floating_bar() && !self.selecting_titles()
+        self.bar_mini && self.library_scrolled() && self.floating_bar() && !self.selecting_titles()
     }
 
     /// The whole bar's place (its scroll range never changes with the shrinking).
@@ -1197,6 +1198,7 @@ impl AppState {
             self.active_category = Some(cat.id);
         }
         self.scroll_y = 0.0;
+        self.track_bar_scroll();
     }
 
     // ---- the header while picking ----

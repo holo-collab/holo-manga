@@ -344,3 +344,33 @@ fn a_chip_strip_drag_cannot_start_on_chips_hidden_under_the_header() {
     st.on_touch(0, strip.x + 200.0, hb + 4.0 * d, 100, &db);
     assert!(st.cat_drag_start.is_some(), "the visible part still slides");
 }
+
+// ---- the bar comes back when the page jumps to the top ----
+
+#[test]
+fn tapping_a_chip_or_a_note_at_a_scrolled_top_brings_the_tab_bar_back() {
+    for via_note in [false, true] {
+        let (db, mut st) = full_library(844.0);
+        let d = st.density;
+        scroll_to(&mut st, 30.0);
+        st.track_bar_scroll();
+        // Move down a little more so the bar shrinks.
+        st.scroll_y += 6.0 * d;
+        st.track_bar_scroll();
+        assert!(st.library_scrolled(), "past the header");
+        assert!(st.bar_is_mini(), "the bar is shrunk while scrolling down");
+        let f = st.library_flow_layout().unwrap();
+        let r = if via_note {
+            let (_, r) = f.notes.iter().flatten().next().copied().expect("a note is showing");
+            st.library_note_action_rect(r)
+        } else {
+            let c = f.chips.expect("chips are showing");
+            // The second chip: not the one already chosen.
+            Rect::new(c.x + 130.0 * d, c.y, 40.0 * d, c.h)
+        };
+        assert!(r.y > st.header_bottom(), "the target is on show");
+        tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5);
+        assert_eq!(st.scroll_y, 0.0, "the page jumped to its top (note {via_note})");
+        assert!(!st.bar_is_mini(), "the bar must be back at the top (note {via_note})");
+    }
+}
