@@ -228,3 +228,37 @@ fn no_page_on_a_computer_borrows_the_phones_bottom_bar() {
         assert_eq!(st.page_bottom(), st.height - st.bot_ins, "{screen:?}: rows run to the window's bottom");
     }
 }
+
+fn desk_search(w: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = desk_browse(w);
+    st.screen = Screen::GlobalSearch;
+    st.global_query = "frieren".into();
+    let items = |n: usize| (0..n).map(|i| MangaItem { source_id: 1, url: format!("/q{i}"), title: format!("Result {i}"), ..Default::default() }).collect::<Vec<_>>();
+    st.global_results = vec![
+        SearchGroup { source_id: 1, name: "MangaDex".into(), loading: false, items: items(8), error: None },
+        SearchGroup { source_id: 3, name: "Asura Scans".into(), loading: false, items: items(3), error: None },
+    ];
+    st.fit_frame();
+    (db, st)
+}
+
+#[test]
+fn search_on_a_computer_is_the_glass_page_with_a_field_in_the_header_and_140_to_160_covers() {
+    for w in [1280.0f32, 1920.0] {
+        let (db, mut st) = desk_search(w);
+        assert!(st.glass_page());
+        let f = st.search_field_rect().expect("the field is in the header");
+        assert!(f.x >= st.content_left() && f.x + f.w <= st.content_left() + st.content_width(), "inside the page at {w}");
+        let card = st.search_card_w();
+        assert!((140.0..=160.0).contains(&card), "cover {card} at {w}");
+        assert_eq!(st.search_cover_h(), card * 1.5);
+        // A tap on a cover in the first row opens that title on the drawn rect.
+        let rows = st.search_page_layout(false);
+        let (ry, _, _) = rows.iter().cloned().find(|(_, _, r)| matches!(r, SearchRow::Carousel(0))).unwrap();
+        let top = st.header_bottom() - st.scroll_y + ry;
+        let x = st.search_card_x(1) + st.content_left() + card * 0.5;
+        let fx = st.frame_shift();
+        tap(&mut st, &db, fx + x, top + 20.0);
+        assert!(!st.cmds.is_empty() || st.screen != Screen::GlobalSearch, "a cover took the tap at {w}");
+    }
+}

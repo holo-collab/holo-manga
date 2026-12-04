@@ -67,7 +67,10 @@ impl AppState {
     /// 16 dp from each edge and 10 dp apart; the others keep the 100 dp card.
     pub fn search_card_w(&self) -> f32 {
         let d = self.density;
-        if self.glass_page() {
+        if self.glass_page() && self.desktop {
+            // A computer keeps the grid's cover width, 140 to 160 dp.
+            ui_parts::desktop_grid(self.content_width(), d, ui_parts::MARGIN_DP * d, 16.0 * d).1
+        } else if self.glass_page() {
             ((self.width - 2.0 * ROW_PAD * d - 2.0 * CARD_GAP * d) / 3.0).max(40.0 * d)
         } else {
             CARD_W * d

@@ -173,6 +173,29 @@ fn the_list_pages_in_a_computers_window() {
             pg::paint_items(&gl, &mut r, &st.browse_items.clone(), 0);
             desk(&mut st, w, h);
             save(&format!("page-source-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let (_db, mut se) = pg::browse_state(dark, Look::Modern, false);
+            se.screen = Screen::GlobalSearch;
+            se.global_query = "frieren".into();
+            let (g1, g2) = (pg::items(4, 8), pg::items(8, 3));
+            pg::paint_items(&gl, &mut r, &g1, 4);
+            pg::paint_items(&gl, &mut r, &g2, 8);
+            se.global_results = vec![
+                manga_core::ui::SearchGroup { source_id: 1, name: "MangaDex".into(), loading: false, items: g1, error: None },
+                manga_core::ui::SearchGroup { source_id: 2, name: "Weeb Central".into(), loading: false, items: g2, error: None },
+            ];
+            desk(&mut se, w, h);
+            save(&format!("page-search-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut se));
+            let (_db, mut pv) = pg::browse_state(dark, Look::Modern, false);
+            pv.screen = Screen::PrivateLibrary;
+            pv.private_unlocked = true;
+            pv.private_library = pg::items(16, 9);
+            pv.categories = vec![manga_core::model::Category { id: 11, name: "Reading".into(), sort_order: 1 }, manga_core::model::Category { id: 12, name: "Finished".into(), sort_order: 2 }];
+            for (i, m) in pv.private_library.iter_mut().enumerate() {
+                m.category_id = if i % 3 == 0 { 12 } else { 11 };
+            }
+            pg::paint_items(&gl, &mut r, &pv.private_library.clone(), 16);
+            desk(&mut pv, w, h);
+            save(&format!("page-private-{sfx}"), &shot(&gl, &mut r, &mut pages, &mut pv));
             for (name, ext) in [("browse", false), ("browse-ext", true)] {
                 let (_db, mut st) = pg::browse_state(dark, Look::Modern, ext);
                 desk(&mut st, w, h);
