@@ -644,7 +644,7 @@ fn modern_strip() -> (AppState, f32) {
     let (mut st, y) = strip_state(false);
     st.settings.look = Look::Modern;
     st.screen = Screen::Main(MainTab::Library);
-    let y = st.header_bottom() + 10.0; // Modern's header is taller on a phone (the switch row)
+    let y = st.cat_strip_rect().y + 10.0; // the phone's chips scroll with the page, under the switch
     // Four chips 300 px wide with 24 px gaps and a 48 px margin: 1368 px in a 1080 px view.
     st.cat_total_w = 48.0 * 2.0 + 4.0 * 300.0 + 3.0 * 24.0;
     st.cat_tab_hits = (0..4).map(|i| Rect::new(48.0 + i as f32 * 324.0, y - 40.0, 300.0, 120.0)).collect();
@@ -677,7 +677,7 @@ fn modern_chips_slide_sideways_with_no_arrows_and_clamp_to_their_content() {
     assert_eq!(st.cat_scroll, 0.0);
     // On the desktop, a wheel turn (a vertical drag) slides it too.
     st.desktop = true;
-    let y = st.header_bottom() + 10.0; // no switch row on a computer
+    let y = st.cat_strip_rect().y + 10.0; // no switch row on a computer
     drag(&mut st, &db, (800.0, y), (800.0, y - 150.0));
     assert!((st.cat_scroll - 150.0).abs() < 0.5);
 }
@@ -722,9 +722,10 @@ fn a_strip_slide_never_flings_the_page() {
     for desktop in [false, true] {
         let (mut st, y) = modern_strip();
         st.desktop = desktop;
-        let y = st.header_bottom() + 10.0;
         st.max_scroll = 5000.0;
-        st.scroll_y = 1000.0;
+        // A little way down: on a phone the chips scroll with the page.
+        st.scroll_y = if desktop { 1000.0 } else { 100.0 };
+        let (start_scroll, y) = (st.scroll_y, st.cat_strip_rect().y + 10.0);
         // A fast slide (on the desktop: a wheel turn, a vertical drag) with speed in both axes.
         let to = if desktop { (800.0, y - 150.0) } else { (500.0, y) };
         st.on_touch(0, 800.0, y, 0, &db);
@@ -735,23 +736,24 @@ fn a_strip_slide_never_flings_the_page() {
         st.on_touch_up_with_vel(to.0, to.1, -2000.0, -3000.0, 70, &db);
         assert!(st.cat_scroll > 0.0, "desktop {desktop}: the strip slid");
         assert_eq!(st.fling_vel, 0.0, "desktop {desktop}: the page does not glide");
-        assert_eq!(st.scroll_y, 1000.0, "desktop {desktop}: the page stayed put");
+        assert_eq!(st.scroll_y, start_scroll, "desktop {desktop}: the page stayed put");
     }
 }
 
 #[test]
 fn a_page_scroll_that_turns_sideways_never_slides_the_strip() {
     let db = MangaDb::open_in_memory().unwrap();
-    let (mut st, y) = modern_strip();
+    let (mut st, _) = modern_strip();
     st.max_scroll = 5000.0;
-    st.scroll_y = 1000.0;
+    st.scroll_y = 100.0;
+    let y = st.cat_strip_rect().y + 10.0;
     // The finger starts on the strip going down (the page's), then turns sideways.
     st.on_touch(0, 800.0, y, 0, &db);
     for i in 1..=3 {
         st.on_touch(1, 800.0, y + 40.0 * i as f32, 10 * i, &db);
     }
     let before = st.scroll_y;
-    assert!(before < 1000.0, "the page scrolled");
+    assert!(before < 100.0, "the page scrolled");
     for i in 1..=6 {
         st.on_touch(1, 800.0 - 60.0 * i as f32, y + 120.0, 40 + 10 * i, &db);
     }

@@ -208,7 +208,12 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     let p = v.local - half_size;
     let kind = v.params.w;
     if (kind > 2.5) {                                   // frosted glass
-        let m = clamp(0.5 - sd_round_rect(p, half_size, v.params.x), 0.0, 1.0);
+        var m = clamp(0.5 - sd_round_rect(p, half_size, v.params.x), 0.0, 1.0);
+        // A fading frost (extra.y is where it starts to fade): full to there, nothing at the bottom.
+        if (v.extra.y > 0.0) {
+            let t = v.local.y / v.size.y;
+            m = m * clamp((1.0 - t) / (1.0 - v.extra.y), 0.0, 1.0);
+        }
         let back = textureSampleLevel(backdrop, samp, v.pos.xy / screen.size, 0.0);
         return (v.color + back * (1.0 - v.color.a)) * m;
     }

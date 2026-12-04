@@ -5,3 +5,6 @@ pub mod draw_ui;
 pub mod palette;
 pub(crate) mod glass;
 pub(crate) mod parts;
+pub(crate) mod library_draw;
+#[cfg(all(test, feature = "wgpu"))]
+mod library_screen_tests;

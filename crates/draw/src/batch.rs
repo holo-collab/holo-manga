@@ -119,6 +119,13 @@ impl Batch {
         self.push(r, tint.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_FROST], [0.0; 4]);
     }
 
+    /// Frosted glass that fades out downward: the blurred screen under `tint`, full strength
+    /// down to `solid` (0..1 of the height) and fading to nothing at the bottom edge, so a
+    /// page scrolling under a header goes from blurred to sharp without a line.
+    pub fn frost_fade(&mut self, r: Rect, tint: Rgba, solid: f32) {
+        self.push(r, tint.premul(), [0.0; 4], [0.0, 0.0, 0.0, KIND_FROST], [0.0, solid.clamp(0.01, 0.99), 0.0, 0.0]);
+    }
+
     /// A glyph from the glyph atlas, tinted with `color`.
     pub fn glyph(&mut self, r: Rect, uv: [f32; 4], color: Rgba) {
         self.push(r, color.premul(), uv, [0.0, 0.0, 0.0, KIND_GLYPH], [0.0; 4]);
@@ -235,6 +242,19 @@ mod tests {
         assert_eq!(i.rect, [1.0, 2.0, 30.0, 40.0]);
         assert_eq!(i.color, [0.5, 0.0, 0.0, 0.5]);
         assert_eq!(i.params, [12.0, 0.0, 0.0, KIND_FROST]);
+    }
+
+    #[test]
+    fn a_fading_frost_carries_where_it_starts_to_fade() {
+        let mut b = Batch::new();
+        b.frost_fade(Rect::new(0.0, 0.0, 10.0, 100.0), Rgba::hex(0x101010).with_alpha(0.6), 0.62);
+        let i = only(&b);
+        assert_eq!(i.params, [0.0, 0.0, 0.0, KIND_FROST]);
+        assert_eq!(i.extra, [0.0, 0.62, 0.0, 0.0]);
+        // A plain frost does not fade.
+        let mut b = Batch::new();
+        b.frost(Rect::new(0.0, 0.0, 10.0, 100.0), 0.0, Rgba::hex(0x101010).with_alpha(0.6));
+        assert_eq!(only(&b).extra, [0.0; 4]);
     }
 
     #[test]

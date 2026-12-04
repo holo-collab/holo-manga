@@ -9,13 +9,17 @@ impl AppState {
     /// The kind of header and its right-hand controls for the screen, in Modern. `None` for
     /// screens that have no header of this kind (the reader, the player, the setup pages).
     /// The controls' order is the order of the boxes in [AppState::header_rects]:
-    /// Library: search, filter, refresh · Updates: refresh · History: Clear · Browse: search,
+    /// Library: search, filter (a computer also has refresh) · Updates: refresh · History: Clear · Browse: search,
     /// Languages · Private library: search, filter, Lock · a source: Website, search ·
     /// Languages and Model: search · a search page: language, search · a title: refresh
     /// (or, while picking, Select all) · repositories: Add repo · categories: Add.
     pub fn header_spec(&self) -> Option<(HeaderKind, Trailing)> {
         let text = || self.header_words_w();
         Some(match &self.screen {
+            // Picking covers: the same skeleton as every opened page, Close and Select all.
+            Screen::Main(MainTab::Library) if self.library_flow() && self.selecting_titles() => (HeaderKind::Opened, Trailing::Text(text())),
+            // The refresh button is gone on a phone: pulling the page down does that.
+            Screen::Main(MainTab::Library) if !self.desktop => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(MainTab::Library) => (HeaderKind::Tab, Trailing::Icons(3)),
             Screen::Main(MainTab::Updates) => (HeaderKind::Tab, Trailing::Icons(1)),
             Screen::Main(MainTab::History) => (HeaderKind::Tab, Trailing::Text(text())),
@@ -35,6 +39,7 @@ impl AppState {
     /// The words of the header's text capsule, if it has one.
     pub fn header_words(&self) -> &'static str {
         match &self.screen {
+            Screen::Main(MainTab::Library) if self.library_flow() && self.selecting_titles() => "Select all",
             Screen::Main(MainTab::History) => "Clear",
             Screen::Main(MainTab::Browse) => "Languages",
             Screen::SourceBrowse => "Website",

@@ -1,0 +1,363 @@
+//! Drawing for the phone Library in Modern: the column under its one-row header (switch,
+//! chips, notes, Continue card, covers, the empty page), the scrolled header's frosted edge,
+//! the shrunk tab bar, the tray, the pill with Stop and the hold menu. Every place comes from
+//! `manga_core::ui` (see `ui_library.rs`), so a tap lands where a thing is drawn. The pill
+//! is also drawn in Classic, square.
+
+use std::fmt::Write;
+
+use manga_core::ui::glass_parts as gp;
+use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
+use manga_core::ui::{
+    badge_str, AppState, CoverAct, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TEXT, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP,
+};
+use manga_draw::batch::Batch;
+use manga_draw::{Rect, Rgba};
+use manga_platform::render::Renderer;
+
+use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_filtered_empty_state, draw_media_switch, draw_manga_grid, draw_tab_icon, glass_on};
+use crate::glass::{self, Fill, LineIcon};
+use crate::palette::{palette, Palette, Role};
+use crate::parts::{draw_book_mark, wrap_two};
+
+/// The strip a scrolled header washes: from the top of the screen to 30 dp under the controls.
+pub(crate) fn edge_rect(st: &AppState) -> Rect {
+    Rect::new(0.0, 0.0, st.width, st.top_ins + 79.0 * st.density)
+}
+
+/// The scrolled header's edge over the covers passing under it.
+pub(crate) fn draw_edge(batch: &mut Batch, st: &AppState) {
+    glass::draw_header_edge(batch, palette(st), edge_rect(st), st.header_bottom(), glass_on(st), bg(st));
+}
+
+/// The words the frame's bars need measured before the frosted strips are captured: the
+/// shrunk bar's word and the pill's widest words. Each is measured once per change.
+pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    if st.bar_is_mini() && st.mini_text.get().0 != st.mini_words_key_now() {
+        let label = st.home_tab().label();
+        let w = r.measure(label, pal.px(Role::SectionLabel, d), 200.0 * d, pal.weight(Role::SectionLabel));
+        st.set_mini_words_w(w);
+    }
+    if let Some(s) = st.lib_sync.as_ref().filter(|_| st.library_pill_active()) {
+        if st.pill_text.get().0 != st.pill_words_key_now() {
+            let mut widest = String::new();
+            let _ = write!(widest, "Checking {} of {}", s.total, s.total);
+            let em = pal.px(Role::Chip, d);
+            let (t, a) = (r.measure(&widest, em, 400.0 * d, pal.weight(Role::Chip)), r.measure(LIBRARY_PILL_ACTION, em, 200.0 * d, pal.weight(Role::Button)));
+            st.set_pill_words_w(st.pill_words_key_now(), t, a);
+        }
+    }
+}
+
+// ---- the column ----
+
+/// Everything under the header: the switch, the chips, the notes, the Continue card, and the
+/// covers (or the empty page).
+pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let Some(f) = st.library_flow_layout() else { return };
+    let items = st.visible_library_shared();
+    let top = f.grid_top;
+    let view_h = (st.bottom_bar_top() - top).max(1.0);
+    if f.switch.is_some_and(|s| s.y + s.h > 0.0) {
+        draw_media_switch(gl, r, batch, st);
+    }
+    if f.chips.is_some_and(|c| c.y + c.h + 6.0 * d > 0.0) {
+        draw_category_strip(gl, r, batch, st);
+    }
+    for (note, rect) in f.notes.iter().flatten() {
+        if rect.y + rect.h > 0.0 {
+            draw_note_line(gl, r, batch, st, pal, *note, *rect);
+        }
+    }
+    if let Some(card) = f.continue_card.filter(|c| c.y + c.h > 0.0) {
+        draw_continue_card(gl, r, batch, st, pal, card);
+    }
+    if st.library.is_empty() {
+        st.max_scroll = 0.0;
+        draw_empty(gl, r, batch, st, pal);
+    } else if items.is_empty() {
+        st.max_scroll = 0.0;
+        let (cx, cw, total) = (st.content_left(), st.content_width(), st.library.len());
+        draw_filtered_empty_state(gl, r, batch, pal, cx, cw, top, view_h, d, total, "Library");
+    } else {
+        draw_manga_grid(gl, r, batch, st, &items, top, view_h, false, false);
+    }
+}
+
+/// One line saying why the covers are what they are: a small icon, 13 grey words, and the
+/// word that undoes it at the right end.
+fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, note: LibNote, rect: Rect) {
+    let d = st.density;
+    let col = Rgba::hex(pal.sub);
+    let icon = match note {
+        LibNote::Filters => LineIcon::Filter,
+        LibNote::DownloadedOnly => LineIcon::PhoneDown,
+        LibNote::Incognito => LineIcon::EyeOff,
+    };
+    glass::draw_line_icon(batch, icon, rect.x + 7.0 * d, rect.y + rect.h * 0.5, 14.0 * d, col);
+    let (em, aem) = (pal.px(Role::Meta, d), pal.px(Role::SectionLabel, d));
+    let action = note.action();
+    let aw = st.cached_text_w(action, aem, || r.measure(action, aem, 200.0 * d, pal.weight(Role::SectionLabel)));
+    let room = (rect.w - 20.0 * d - aw - 12.0 * d).max(8.0);
+    let base = label_baseline(rect.y, rect.h, em);
+    match note {
+        LibNote::Filters => {
+            let (shown, all) = (st.visible_library_count(), st.library.len());
+            st.note_buf.clear();
+            let _ = write!(st.note_buf, "Showing {shown} of {all} · filters on");
+            r.text(gl, batch, &st.note_buf, rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
+        }
+        LibNote::DownloadedOnly => {
+            r.text(gl, batch, "Downloaded only is on", rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
+        }
+        LibNote::Incognito => {
+            r.text(gl, batch, "Incognito is on: reading isn't saved", rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
+        }
+    }
+    r.text(gl, batch, action, rect.x + rect.w - aw, label_baseline(rect.y, rect.h, aem), aem, aw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+}
+
+/// The Continue reading card: a row card with the cover, the title, where it carries on and
+/// a round play button.
+fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, card: Rect) {
+    let d = st.density;
+    let Some(play) = st.continue_play_rect() else { return };
+    batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
+    let Some(item) = st.continue_items.first() else { return };
+    let thumb = Rect::new(card.x + 16.0 * d, card.y + (card.h - manga_core::ui::CONTINUE_THUMB_H_DP * d) * 0.5, manga_core::ui::CONTINUE_THUMB_W_DP * d, manga_core::ui::CONTINUE_THUMB_H_DP * d);
+    batch.rect(thumb, Rgba::hex(pal.placeholder), 8.0 * d);
+    draw_book_mark(batch, pal, thumb);
+    let key = item.manga.cover_key();
+    if let Some(uv) = r.icon_uv(&key) {
+        batch.image(thumb, uv, 8.0 * d, 1.0);
+    } else {
+        let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());
+        st.request_cover_if_needed(sid, &key, &url);
+    }
+    let Some(item) = st.continue_items.first() else { return };
+    let tx = thumb.x + thumb.w + 12.0 * d;
+    let room = (play.x - 12.0 * d - tx).max(8.0);
+    let (tb, db) = gp::row_baselines_dp(card.h / d, 1);
+    r.text(gl, batch, &item.title, tx, card.y + tb * d, pal.px(Role::RowTitle, d), room, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    r.text(gl, batch, &item.label, tx, card.y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    glass::draw_play_button(batch, pal, d, play);
+}
+
+/// The empty library: an icon tile, a title, two lines of help, and the two buttons.
+fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
+    let d = st.density;
+    let Some(e) = st.empty_library_layout() else { return };
+    batch.rect(e.icon, glass::ctl_fill(pal), 20.0 * d);
+    glass::draw_line_icon(batch, LineIcon::Book, e.icon.x + e.icon.w * 0.5, e.icon.y + e.icon.h * 0.5, 28.0 * d, Rgba::hex(pal.sub));
+    let cx = e.title.x + e.title.w * 0.5;
+    let (tem, bem) = (pal.px(Role::SubTitle, d), pal.px(Role::Body, d));
+    let tw = st.cached_text_w(EMPTY_TITLE, tem, || r.measure(EMPTY_TITLE, tem, e.title.w, pal.weight(Role::SubTitle)));
+    r.text(gl, batch, EMPTY_TITLE, cx - tw * 0.5, label_baseline(e.title.y, e.title.h, tem), tem, e.title.w, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    // The help text, centred, at most two lines of 21 (the count the layout was made from).
+    let w = e.text.w;
+    let lines = st.cover_name_lines(EMPTY_TEXT, w, || wrap_two(r, EMPTY_TEXT, bem, w, pal.weight(Role::Body)));
+    let (first, second) = if lines.n >= 2 && (lines.split as usize) < EMPTY_TEXT.len() {
+        let (a, b) = EMPTY_TEXT.split_at(lines.split as usize);
+        (a.trim_end(), Some(b))
+    } else {
+        (EMPTY_TEXT, None)
+    };
+    for (i, line) in [Some(first), second].into_iter().flatten().enumerate() {
+        let lw = st.cached_text_w(line, bem, || r.measure(line, bem, w, pal.weight(Role::Body)));
+        r.text(gl, batch, line, cx - lw * 0.5, label_baseline(e.text.y + i as f32 * 21.0 * d, 21.0 * d, bem), bem, w, Rgba::hex(pal.sub), pal.weight(Role::Body));
+    }
+    crate::parts::draw_button(gl, r, batch, pal, d, e.open, "Open Browse", ButtonKind::Primary, false);
+    if st.other_side_count > 0 {
+        let label = st.empty_second_label();
+        crate::parts::draw_button(gl, r, batch, pal, d, e.second, &label, ButtonKind::Quiet, false);
+    } else {
+        crate::parts::draw_button(gl, r, batch, pal, d, e.second, "Restore a backup", ButtonKind::Quiet, false);
+    }
+}
+
+// ---- covers ----
+
+/// A cover's name: 13 on up to two lines, 6 under the cover, in a fixed 34 dp box.
+pub(crate) fn draw_cover_name(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, title: &str) {
+    let d = st.density;
+    let (em, weight) = (pal.px(Role::CoverTitle, d), pal.weight(Role::CoverTitle));
+    let w = rect.w;
+    let lines = st.cover_name_lines(title, w, || wrap_two(r, title, em, w, weight));
+    let (top, line, col) = (rect.y + rect.h + NAME_GAP_DP * d, NAME_LINE_DP * d, Rgba::hex(pal.text));
+    if lines.n >= 2 && (lines.split as usize) < title.len() {
+        let (a, b) = title.split_at(lines.split as usize);
+        r.text(gl, batch, a.trim_end(), rect.x, label_baseline(top, line, em), em, w, col, weight);
+        r.text(gl, batch, b, rect.x, label_baseline(top + line, line, em), em, w, col, weight);
+    } else {
+        r.text(gl, batch, title, rect.x, label_baseline(top, line, em), em, w, col, weight);
+    }
+}
+
+/// The unread badge: a neutral dark pill, 6 in from the corner, 20 high, "99+" past 99.
+pub(crate) fn draw_cover_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, count: i32) {
+    let d = st.density;
+    let mut buf = [0u8; 4];
+    let text = badge_str(count, &mut buf);
+    let (em, weight) = (pal.px(Role::Badge, d), pal.weight(Role::Badge));
+    let tw = st.cached_text_w(text, em, || r.measure(text, em, 80.0 * d, weight));
+    let b = Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, (tw + 12.0 * d).max(22.0 * d), 20.0 * d);
+    batch.rect(b, Rgba::hex(0x0E1116).with_alpha(0.75), 10.0 * d);
+    r.text(gl, batch, text, b.x + (b.w - tw) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(0xFFFFFF), weight);
+}
+
+/// The tick on a cover while several are picked: filled when picked, else a ring on a dim disc.
+pub(crate) fn draw_cover_tick(batch: &mut Batch, st: &AppState, pal: &Palette, cover: Rect, picked: bool) {
+    let d = st.density;
+    let t = st.title_tick_rect(cover);
+    let (cx, cy) = (t.x + t.w * 0.5, t.y + t.h * 0.5);
+    if picked {
+        glass::draw_tick(batch, pal, d, cx, cy, true);
+    } else {
+        batch.rect(t, Rgba::hex(0x0E1116).with_alpha(0.35), t.h * 0.5);
+        batch.outline(t, Rgba::hex(0xFFFFFF), t.h * 0.5, 1.5 * d);
+    }
+}
+
+// ---- the header while picking ----
+
+/// Close, "N selected" and "Select all": the skeleton of every opened page.
+pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, scrolled: bool) {
+    let pal = palette(st);
+    let d = st.density;
+    let (mut fill, under) = (control_glass(st), bg(st));
+    if scrolled {
+        draw_edge(batch, st);
+        if glass_on(st) {
+            fill = Fill::Frost;
+        }
+    }
+    let w = glass::text_capsule_words(r, pal, d, "Select all");
+    st.set_header_words_w(w);
+    let h = st.header_rects();
+    let close = h.lead.unwrap_or_default();
+    glass::draw_capsule(batch, pal, d, close, fill, under);
+    glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, glass::glass_ink(pal, false));
+    glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, glass::glass_ink(pal, false));
+    let n = st.selected_titles_count();
+    st.note_buf.clear();
+    let _ = write!(st.note_buf, "{n} selected");
+    glass::draw_header_title(gl, r, batch, pal, d, &h, &st.note_buf, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+}
+
+// ---- the bars ----
+
+fn tray_icon(act: TrayAct) -> LineIcon {
+    match act {
+        TrayAct::Category => LineIcon::Tag,
+        TrayAct::MarkRead => LineIcon::Eye,
+        TrayAct::Download => LineIcon::Down,
+        TrayAct::Remove => LineIcon::Trash,
+    }
+}
+
+/// The tray that takes the tab bar's place while covers are picked: four equal actions.
+pub(crate) fn draw_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    glass::draw_bar(batch, pal, d, st.nav_bar_rect(), bar_glass(st), bg(st));
+    let (rects, anime) = (st.tray_item_rects(), st.kind() == 1);
+    for (rect, act) in rects.into_iter().zip(st.tray_actions()) {
+        glass::draw_bar_item(gl, r, batch, pal, d, rect, act.label(anime), false, act == TrayAct::Remove, |b, cx, cy, col| {
+            glass::draw_line_icon(b, tray_icon(act), cx, cy, 22.0 * d, col);
+        });
+    }
+}
+
+/// The tab bar shrunk to the current tab: its icon and its word in a pill 52 high.
+pub(crate) fn draw_mini_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    let pal = palette(st);
+    let d = st.density;
+    measure_words(r, st);
+    let bar = st.nav_bar_rect();
+    glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
+    let col = glass::glass_ink(pal, true);
+    draw_tab_icon(batch, active, bar.x + 14.0 * d + 11.0 * d, bar.y + bar.h * 0.5 - 8.0 * d, d, col, true);
+    let em = pal.px(Role::SectionLabel, d);
+    r.text(gl, batch, active.label(), bar.x + (14.0 + 22.0 + 8.0) * d, label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(Role::SectionLabel));
+}
+
+/// "Checking 120 of 386" with Stop, floating above the bar while the library is checked.
+pub(crate) fn draw_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    if !st.library_pill_active() {
+        return;
+    }
+    measure_words(r, st);
+    let Some((pill, stop)) = st.library_pill_rects() else { return };
+    let pal = palette(st);
+    let d = st.density;
+    st.note_buf.clear();
+    if let Some(s) = st.lib_sync.as_ref() {
+        let _ = write!(st.note_buf, "Checking {} of {}", s.done.min(s.total), s.total);
+    }
+    let fill = control_glass(st);
+    glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(stop), &st.note_buf, LIBRARY_PILL_ACTION, 24.0 * d, pal.round, fill, bg(st));
+    glass::draw_line_icon(batch, LineIcon::Arc, pill.x + 16.0 * d + 8.0 * d, pill.y + pill.h * 0.5, 16.0 * d, glass::glass_ink(pal, false));
+}
+
+// ---- the hold menu ----
+
+fn menu_icon(act: CoverAct) -> Option<LineIcon> {
+    Some(match act {
+        CoverAct::Open => LineIcon::Book,
+        CoverAct::Select => LineIcon::Select,
+        CoverAct::MarkRead => LineIcon::Eye,
+        CoverAct::DownloadUnread => LineIcon::Down,
+        CoverAct::MoveToCategory => LineIcon::Tag,
+        CoverAct::Remove => LineIcon::Trash,
+        CoverAct::Category(_) => return None,
+    })
+}
+
+/// A held cover lifted over a dim page with its menu under it (or the category list over the
+/// tray).
+pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    // Taken out while it is drawn (the badge needs the state), put back at the end.
+    let Some(menu) = st.cover_menu.take() else { return };
+    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
+    let l = &menu.layout;
+    if let MenuFor::Title(m) = &menu.target {
+        let c = l.cover;
+        batch.glow(Rect::new(c.x, c.y + 18.0 * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(0.45), 12.0 * d, 20.0 * d);
+        batch.rect(c, Rgba::hex(pal.card), pal.r_cover * d);
+        draw_book_mark(batch, pal, c);
+        let key = m.cover_key();
+        if let Some(uv) = r.icon_uv(&key) {
+            batch.image(c, uv, pal.r_cover * d, 1.0);
+        }
+        if st.settings.show_unread_badges && m.unread_count > 0 {
+            draw_cover_badge(gl, r, batch, st, pal, c, m.unread_count);
+        }
+        let em = pal.px(Role::RowTitle, d);
+        r.text(gl, batch, &m.title, l.name.x, label_baseline(l.name.y, l.name.h, em), em, l.name.w, Rgba::hex(0xFFFFFF), pal.weight(Role::RowTitle));
+    }
+    let fill = control_glass(st);
+    glass::draw_menu_frame(batch, pal, d, l.menu, fill, bg(st));
+    let em = pal.px(Role::RowTitle, d);
+    for ((rect, act), entry) in l.items.iter().zip(&menu.entries) {
+        if entry.rule_before {
+            glass::draw_menu_rule(batch, pal, d, l.menu, rect.y - gp::MENU_RULE_DP * d);
+        }
+        let col = if entry.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) };
+        let mut x = rect.x + 16.0 * d;
+        if let Some(icon) = menu_icon(*act) {
+            glass::draw_line_icon(batch, icon, x + 10.0 * d, rect.y + rect.h * 0.5, 20.0 * d, col);
+            x += 32.0 * d;
+        }
+        r.text(gl, batch, &entry.label, x, label_baseline(rect.y, rect.h, em), em, (rect.x + rect.w - 16.0 * d - x).max(8.0), col, pal.weight(Role::RowTitle));
+        if entry.tick {
+            glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent));
+        }
+    }
+    st.cover_menu = Some(menu);
+}

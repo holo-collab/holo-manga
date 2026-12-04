@@ -130,6 +130,11 @@ void main() {
     float kind = v_params.w;
     if (kind > 2.5) {                                   // frosted glass
         float m = clamp(0.5 - sd_round_rect(p, half_size, v_params.x), 0.0, 1.0);
+        // A fading frost (v_extra.y is where it starts to fade): full to there, nothing at the bottom.
+        if (v_extra.y > 0.0) {
+            float t = v_local.y / v_size.y;
+            m *= clamp((1.0 - t) / (1.0 - v_extra.y), 0.0, 1.0);
+        }
         // The blurred copy covers the screen at a quarter of its size, rows from the bottom.
         vec4 back = texture(u_backdrop, gl_FragCoord.xy * 0.25 / vec2(textureSize(u_backdrop, 0)));
         o = (v_color + back * (1.0 - v_color.a)) * m;

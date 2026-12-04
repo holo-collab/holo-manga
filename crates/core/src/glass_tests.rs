@@ -31,18 +31,22 @@ fn a_modern_main_header_has_the_title_then_the_controls_in_a_capsule() {
     let d = st.density;
     let h = st.header_rects();
     assert!(h.lead.is_none(), "a tab page has no Back");
-    assert_eq!(h.n_boxes, 3, "search, filter, refresh (the refresh goes in a later task)");
+    assert_eq!(h.n_boxes, 2, "search, filter: pulling the page down refreshes");
     assert_eq!(h.title_x, 16.0 * d);
     assert_eq!(h.cy, st.top_ins + 27.0 * d, "centred in the 54 dp row under the status bar");
     let t = h.trailing.unwrap();
     assert_eq!((t.h, t.x + t.w), (44.0 * d, st.width - 16.0 * d));
     // On a phone the switch is a full-width segmented control on its own row, 12 under the
-    // controls; the page starts 6 under it (the chips' own 6 make 12).
+    // controls. On the Library it scrolls with the page under a one-row header; on the other
+    // tabs it stays, and the page starts 6 under it (the chips' own 6 make 12).
     assert!(st.media_switch_below());
     let sw = st.media_switch_rect();
     assert_eq!((sw.h, sw.x, sw.w), (36.0 * d, 16.0 * d, st.width - 32.0 * d));
     assert!((sw.y - (t.y + t.h + 12.0 * d)).abs() < 0.01);
-    assert!((st.header_bottom() - (sw.y + sw.h + 6.0 * d)).abs() < 0.01);
+    assert_eq!(st.header_bottom(), st.top_ins + 54.0 * d, "the Library's header is its title row only");
+    st.screen = Screen::Main(MainTab::Updates);
+    let usw = st.media_switch_rect();
+    assert!((st.header_bottom() - (usw.y + usw.h + 6.0 * d)).abs() < 0.01);
     assert!(st.main_title_slot() > 150.0 * d, "the title has the room the capsule leaves");
     // Tabs without the switch keep the 54 dp header row.
     st.screen = Screen::Main(MainTab::More);
@@ -173,12 +177,13 @@ fn classic_keeps_its_header_bar_and_tap_areas() {
     assert_eq!((sw.x, sw.y, sw.w, sw.h), (100.0 * d, st.top_ins + 12.0 * d, 108.0 * d, 30.0 * d));
     assert_eq!(ui_parts::HEADER_CONTROL_H_DP, 40.0);
     assert_eq!(st.back_zone_right(), 54.0 * d);
-    // The search icon is where it was (a 52 dp column ending 106 from the right).
+    // The refresh icon is gone from a phone (pulling the page down does that): search and
+    // filter each moved one place right.
     let (w, top) = (st.width, st.top_ins);
-    tap(&mut st, &db, w - 132.0 * d, top + 27.0 * d);
+    tap(&mut st, &db, w - 80.0 * d, top + 27.0 * d);
     assert!(st.search_active);
     st.search_active = false;
-    tap(&mut st, &db, w - 80.0 * d, top + 27.0 * d);
+    tap(&mut st, &db, w - 28.0 * d, top + 27.0 * d);
     assert!(st.lib_sheet_open);
     // Classic selecting still has its old two rectangles.
     let mut sel = phone(Look::Classic);

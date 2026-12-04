@@ -158,3 +158,27 @@ fn frost_outside_its_rect_changes_nothing() {
     }
     assert!(changed_inside, "the frost does change what is inside it");
 }
+
+/// A frost that fades out downward (a header's edge over a scrolling page): blurred at the top,
+/// the page as it is at the bottom.
+#[test]
+fn a_fading_frost_is_blurred_at_the_top_and_gone_at_the_bottom() {
+    let Some(gl) = gl() else { return };
+    let (icons, glyphs) = atlases(&gl);
+    let region = Rect::new(0.0, 0.0, 32.0, 32.0);
+    let mut ui = UiPass::new(&gl);
+    let mut b = Batch::new();
+    b.rect(Rect::new(0.0, 0.0, 16.0, 32.0), Rgba::hex(0xFF0000), 0.0);
+    b.rect(Rect::new(16.0, 0.0, 16.0, 32.0), Rgba::hex(0x0000FF), 0.0);
+    gl.begin_frame();
+    ui.draw(&gl, &icons, &glyphs, b.instances(), S, false);
+    ui.capture_backdrop(&gl, S, &[region], 8.0);
+    let mut f = Batch::new();
+    f.frost_fade(region, Rgba::hex(0x000000).with_alpha(0.0), 0.3);
+    ui.draw(&gl, &icons, &glyphs, f.instances(), S, false);
+    let px = gl.capture((S.0 as u32, S.1 as u32));
+    let top = at(&px, 15, 1);
+    assert!(top[0] > 40 && top[2] > 40, "blurred at the top: {top:?}");
+    let bottom = at(&px, 15, 31);
+    assert!(bottom[0] > 230 && bottom[2] < 25, "the page itself at the bottom: {bottom:?}");
+}

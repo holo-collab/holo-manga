@@ -1,0 +1,765 @@
+//! The phone Library in Modern and Classic: pull to refresh and the floating pill, the
+//! header and tab bar while scrolling, the Continue card in the grid's flow, the notes for
+//! hidden titles, the badge, the empty page, press and hold, and picking several covers.
+
+use super::*;
+use glass_parts as gp;
+
+const W: f32 = 1080.0;
+const H: f32 = 2160.0;
+
+fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
+    st.on_touch(0, x, y, 0, db);
+    st.on_touch(2, x, y, 30, db);
+}
+
+fn tap_rect(st: &mut AppState, db: &MangaDb, r: Rect) {
+    tap(st, db, r.x + r.w * 0.5, r.y + r.h * 0.5);
+}
+
+/// A phone Library with `n` titles (each with three chapters), in `look`.
+fn library(look: Look, n: usize) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    for i in 0..n {
+        let m = db
+            .upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("Title {i}"), in_library: true, unread_count: 3, ..Default::default() })
+            .unwrap();
+        let chs: Vec<ChapterItem> = (1..=3).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Ch {c}"), chapter_number: c as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &chs, 100).unwrap();
+    }
+    let mut st = AppState::new(3.0);
+    st.width = W;
+    st.height = H;
+    st.bot_ins = 48.0;
+    st.top_ins = 72.0;
+    st.load_from_db(&db);
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.screen = Screen::Main(MainTab::Library);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn fetches(st: &AppState) -> usize {
+    st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchChapters { .. })).count()
+}
+
+/// A finger put down at (x, y0), moved to y1 in steps of `step`, and left there.
+fn drag(st: &mut AppState, db: &MangaDb, x: f32, y0: f32, y1: f32, step: f32) {
+    st.on_touch(0, x, y0, 0, db);
+    let mut y = y0;
+    let mut t = 10;
+    while (y1 - y0).signum() * (y1 - y) > 0.0 {
+        y += step * (y1 - y0).signum();
+        if (y1 - y0).signum() * (y1 - y) < 0.0 {
+            y = y1;
+        }
+        st.on_touch(1, x, y, t, db);
+        t += 10;
+    }
+}
+
+fn release(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
+    st.on_touch_up_with_vel(x, y, 0.0, 0.0, 900, db);
+}
+
+// ---- the header, without a refresh button ----
+
+#[test]
+fn a_phone_library_header_has_search_and_filter_only() {
+    let (_db, st) = library(Look::Modern, 3);
+    let h = st.header_rects();
+    assert_eq!(h.n_boxes, 2, "no refresh button: pull to refresh does that");
+    let t = h.trailing.unwrap();
+    assert_eq!(t.w, (2.0 * 44.0 + 2.0 * 2.0) * 3.0, "a capsule of two");
+    // A computer keeps its three until its own task.
+    let (_db2, mut desk) = library(Look::Modern, 3);
+    desk.desktop = true;
+    desk.density = 1.0;
+    desk.width = 1280.0;
+    desk.window_width = 1280.0;
+    assert_eq!(desk.header_rects().n_boxes, 3);
+}
+
+#[test]
+fn classic_has_no_refresh_button_either_and_its_two_icons_move_right() {
+    let (db, mut st) = library(Look::Classic, 3);
+    let d = st.density;
+    // The old refresh spot (the right end) is now the filter.
+    let (right, cy) = (st.width, st.top_ins + 27.0 * d);
+    tap(&mut st, &db, right - 28.0 * d, cy);
+    assert!(st.lib_sheet_open, "the filter sheet opens from the right end");
+    assert!(st.lib_sync.is_none(), "and nothing is checked");
+    st.lib_sheet_open = false;
+    // Search is where the filter was.
+    tap(&mut st, &db, right - 80.0 * d, cy);
+    assert!(st.search_active, "the search opens from where the filter was");
+}
+
+// ---- pull to refresh ----
+
+#[test]
+fn a_pull_past_the_threshold_starts_one_check_and_the_page_does_not_move() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    let th = st.pull_threshold();
+    drag(&mut st, &db, x, y0, y0 + th - 10.0, 8.0);
+    assert!(st.lib_sync.is_none(), "short of the threshold nothing starts");
+    // On past it, and well beyond: still exactly one check.
+    drag_on(&mut st, &db, x, y0 + th - 10.0, y0 + th * 3.0);
+    assert!(st.lib_sync.is_some());
+    assert_eq!(fetches(&st), 4, "every title asked once");
+    assert_eq!(st.scroll_y, 0.0, "the page stays where it is");
+    release(&mut st, &db, x, y0 + th * 3.0);
+    assert_eq!(fetches(&st), 4);
+}
+
+/// More moves of a finger already down.
+fn drag_on(st: &mut AppState, db: &MangaDb, x: f32, y0: f32, y1: f32) {
+    let mut y = y0;
+    let mut t = 500;
+    while y < y1 {
+        y = (y + 8.0).min(y1);
+        st.on_touch(1, x, y, t, db);
+        t += 10;
+    }
+}
+
+#[test]
+fn a_pull_while_a_check_runs_does_not_start_a_second() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    assert_eq!(st.queue_library_sync(), 4);
+    st.cmds.clear();
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    let th = st.pull_threshold();
+    drag(&mut st, &db, x, y0, y0 + th * 2.0, 8.0);
+    release(&mut st, &db, x, y0 + th * 2.0);
+    assert_eq!(fetches(&st), 0, "no second check while one runs");
+    assert_eq!(st.lib_sync.as_ref().unwrap().total, 4);
+}
+
+#[test]
+fn a_pull_only_counts_from_the_top_of_the_page_and_scrolling_up_never_starts_one() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    st.scroll_y = 300.0;
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    let th = st.pull_threshold();
+    drag(&mut st, &db, x, y0, y0 + th * 2.0, 8.0);
+    release(&mut st, &db, x, y0 + th * 2.0);
+    assert!(st.lib_sync.is_none(), "not at the top, so it only scrolls");
+    assert!(st.scroll_y < 300.0);
+    // A finger moving up at the top just stays at the top.
+    st.scroll_y = 0.0;
+    drag(&mut st, &db, x, y0 + 500.0, y0, 8.0);
+    release(&mut st, &db, x, y0);
+    assert!(st.lib_sync.is_none());
+}
+
+#[test]
+fn classic_pulls_to_refresh_too_but_only_from_the_grid() {
+    let (db, mut st) = library(Look::Classic, 4);
+    st.max_scroll = 4000.0;
+    let th = st.pull_threshold();
+    // Started on the header: nothing.
+    let y_head = st.top_ins + 20.0;
+    drag(&mut st, &db, W * 0.5, y_head, y_head + th * 2.0, 8.0);
+    release(&mut st, &db, W * 0.5, y_head + th * 2.0);
+    assert!(st.lib_sync.is_none());
+    let y0 = st.height * 0.4;
+    drag(&mut st, &db, W * 0.5, y0, y0 + th * 2.0, 8.0);
+    release(&mut st, &db, W * 0.5, y0 + th * 2.0);
+    assert!(st.lib_sync.is_some(), "Classic checks the library too");
+}
+
+#[test]
+fn an_empty_library_has_nothing_to_pull() {
+    let (db, mut st) = library(Look::Modern, 0);
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    let th = st.pull_threshold();
+    drag(&mut st, &db, x, y0, y0 + th * 2.0, 8.0);
+    release(&mut st, &db, x, y0 + th * 2.0);
+    assert!(st.lib_sync.is_none());
+}
+
+// ---- the pill ----
+
+#[test]
+fn the_pill_says_how_far_the_check_is_and_hides_when_idle() {
+    let (db, mut st) = library(Look::Modern, 3);
+    assert_eq!(st.library_pill_text(), None);
+    assert!(st.library_pill_rects().is_none(), "an idle pill costs nothing and cannot be tapped");
+    st.queue_library_sync();
+    assert_eq!(st.library_pill_text().as_deref(), Some("Checking 0 of 3"));
+    st.on_chapters_loaded(5, "/m/0", vec![], None, 1, &db);
+    assert_eq!(st.library_pill_text().as_deref(), Some("Checking 1 of 3"));
+    assert_eq!(LIBRARY_PILL_ACTION, "Stop");
+    // Only on the Library.
+    st.screen = Screen::Main(MainTab::History);
+    assert_eq!(st.library_pill_text(), None);
+}
+
+#[test]
+fn the_pill_floats_12_above_the_bar_centred_with_stop_inside_it() {
+    let (_db, mut st) = library(Look::Modern, 3);
+    let d = st.density;
+    st.queue_library_sync();
+    st.set_pill_words_w(st.pill_words_key_now(), 150.0 * d, 36.0 * d);
+    let (pill, stop) = st.library_pill_rects().unwrap();
+    let bar = st.nav_bar_rect();
+    assert!((pill.y + pill.h + 12.0 * d - bar.y).abs() < 0.01);
+    assert_eq!(pill.h, 44.0 * d);
+    assert!((pill.x + pill.w * 0.5 - st.width * 0.5).abs() < 0.01);
+    assert!(stop.x >= pill.x && stop.x + stop.w <= pill.x + pill.w);
+    assert_eq!(stop.h, 32.0 * d);
+    // Its width does not change as the count goes up (measured once for the biggest).
+    let w0 = pill.w;
+    st.on_chapters_loaded(5, "/m/0", vec![], None, 1, &_db);
+    assert_eq!(st.library_pill_rects().unwrap().0.w, w0);
+    // Classic: the same pill above its strip bar.
+    let (_db, mut cl) = library(Look::Classic, 3);
+    cl.queue_library_sync();
+    cl.set_pill_words_w(cl.pill_words_key_now(), 150.0 * d, 36.0 * d);
+    let (cp, _) = cl.library_pill_rects().unwrap();
+    assert!((cp.y + cp.h + 12.0 * d - cl.bottom_bar_top()).abs() < 0.01);
+}
+
+#[test]
+fn stop_ends_the_check_with_what_is_done_so_far() {
+    let (db, mut st) = library(Look::Modern, 3);
+    st.queue_library_sync();
+    let ch = |u: &str| ChapterItem { url: u.into(), name: u.into(), ..Default::default() };
+    st.on_chapters_loaded(5, "/m/0", vec![ch("/x")], None, 1, &db);
+    st.cmds.clear();
+    st.set_pill_words_w(st.pill_words_key_now(), 150.0 * 3.0, 36.0 * 3.0);
+    let (_, stop) = st.library_pill_rects().unwrap();
+    tap_rect(&mut st, &db, stop);
+    assert!(st.lib_sync.is_none(), "Stop cancels the check");
+    assert!(st.library_pill_text().is_none());
+    let done = st.cmds.iter().find_map(|c| match c {
+        AppCmd::LibraryUpdateDone { new_chapters, .. } => Some(*new_chapters),
+        _ => None,
+    });
+    assert_eq!(done, Some(1), "the notification ends with what was found");
+    // Answers that come in late are ignored.
+    st.on_chapters_loaded(5, "/m/1", vec![ch("/y")], None, 2, &db);
+    assert!(st.lib_sync.is_none());
+    // The same tap on the bar now is just the bar: Library stays.
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+}
+
+// ---- header and tab bar while scrolling ----
+
+#[test]
+fn the_header_is_one_row_and_the_switch_chips_and_covers_scroll_under_it() {
+    let (_db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    assert!(st.library_flow());
+    assert_eq!(st.header_bottom(), st.top_ins + 54.0 * d, "only the title row stays");
+    let f = st.library_flow_layout().unwrap();
+    let sw = f.switch.unwrap();
+    assert_eq!((sw.x, sw.w, sw.h), (16.0 * d, st.width - 32.0 * d, 36.0 * d));
+    assert!((sw.y - (st.header_bottom() + 7.0 * d)).abs() < 0.01, "12 under the controls");
+    st.max_scroll = 4000.0;
+    st.scroll_y = 100.0;
+    let moved = st.library_flow_layout().unwrap();
+    assert!((moved.switch.unwrap().y - (sw.y - 100.0)).abs() < 0.01);
+    assert_eq!(moved.grid_top, f.grid_top, "the grid's own top is where it starts; its rects subtract the scroll");
+}
+
+#[test]
+fn the_header_turns_scrolled_once_the_page_reaches_it_and_back_at_the_top() {
+    let (_db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    assert!(!st.library_scrolled());
+    st.max_scroll = 4000.0;
+    st.scroll_y = 5.0 * d;
+    assert!(!st.library_scrolled(), "not until the first thing reaches the header");
+    st.scroll_y = 9.0 * d;
+    assert!(st.library_scrolled());
+    st.scroll_y = 0.0;
+    assert!(!st.library_scrolled());
+    // Classic never has this.
+    let (_db, mut cl) = library(Look::Classic, 12);
+    cl.max_scroll = 4000.0;
+    cl.scroll_y = 500.0;
+    assert!(!cl.library_scrolled());
+}
+
+#[test]
+fn the_tab_bar_shrinks_on_the_way_down_and_comes_back_on_a_small_scroll_up_or_a_tap() {
+    let (db, mut st) = library(Look::Modern, 30);
+    let d = st.density;
+    st.max_scroll = 8000.0;
+    let full = st.nav_bar_rect();
+    assert_eq!(full.h, 64.0 * d);
+    assert!(!st.bar_is_mini());
+    // Scroll down by a finger moving up.
+    let (x, y0) = (W * 0.5, st.height * 0.7);
+    drag(&mut st, &db, x, y0, y0 - 400.0, 20.0);
+    assert!(st.library_scrolled());
+    assert!(st.bar_is_mini(), "shrunk to the current tab");
+    let mini = st.nav_bar_rect();
+    assert_eq!((mini.x, mini.h), (16.0 * d, 52.0 * d));
+    assert!((mini.y + mini.h - (full.y + full.h)).abs() < 0.01, "the same bottom edge, 22 up");
+    assert!(mini.w < full.w * 0.5);
+    release(&mut st, &db, x, y0 - 400.0);
+    // A small scroll back up brings it back.
+    drag(&mut st, &db, x, y0 - 400.0, y0 - 330.0, 10.0);
+    assert!(!st.bar_is_mini(), "a scroll up brings the full bar back");
+    assert_eq!(st.nav_bar_rect(), full);
+    release(&mut st, &db, x, y0 - 330.0);
+    // Down again, then a tap on the shrunk bar: back to full, and no tab changes.
+    drag(&mut st, &db, x, y0, y0 - 300.0, 20.0);
+    release(&mut st, &db, x, y0 - 300.0);
+    assert!(st.bar_is_mini());
+    let mini = st.nav_bar_rect();
+    tap_rect(&mut st, &db, mini);
+    assert!(!st.bar_is_mini());
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    // With the full bar a tap on a tab switches.
+    let bar = st.nav_bar_rect();
+    let hist = gp::bar_item(bar, 2, 5, d);
+    tap_rect(&mut st, &db, hist);
+    assert_eq!(st.screen, Screen::Main(MainTab::History));
+    assert!(!st.bar_is_mini(), "another tab always has the full bar");
+}
+
+#[test]
+fn the_scroll_range_does_not_change_when_the_bar_shrinks() {
+    let (_db, mut st) = library(Look::Modern, 30);
+    let top = st.bottom_bar_top();
+    st.bar_mini = true;
+    assert_eq!(st.bottom_bar_top(), top, "the page ends where it did");
+}
+
+// ---- Continue in the flow ----
+
+fn read_a_little(db: &MangaDb, st: &mut AppState) {
+    let m = db.get_manga_by_source_url(5, "/m/1").unwrap().unwrap();
+    let c = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.name == "Ch 2").unwrap();
+    db.update_chapter_progress(c.id, m.id, 2, 20, false, 10, true).unwrap();
+    st.reload_library(db);
+}
+
+#[test]
+fn the_continue_card_is_a_row_card_in_the_flow_with_a_36_play_button() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    read_a_little(&db, &mut st);
+    assert!(st.shows_continue_row(), "on a phone too, in Modern");
+    let card = st.continue_card().unwrap();
+    let f = st.library_flow_layout().unwrap();
+    assert_eq!((card.x, card.w, card.h), (16.0 * d, st.width - 32.0 * d, 82.0 * d));
+    assert_eq!(card, f.continue_card.unwrap());
+    let sw = f.switch.unwrap();
+    assert!((card.y - (sw.y + sw.h + 16.0 * d)).abs() < 0.01, "16 under the switch when there are no chips");
+    // The grid starts 16 under the card (its own first margin).
+    assert!((f.grid_top + 16.0 * d - (card.y + card.h + 16.0 * d)).abs() < 0.01 || (f.grid_top - (card.y + card.h)).abs() < 0.01);
+    let g = st.grid_metrics(false);
+    assert_eq!(g.pad_top, 16.0 * d);
+    let play = st.continue_play_rect().unwrap();
+    assert_eq!((play.w, play.h), (36.0 * d, 36.0 * d));
+    assert!((play.x + play.w - (card.x + card.w - 8.0 * d)).abs() < 0.01, "8 from the card's edge (16 less the 8 the board pulls it out)");
+    assert!((play.y + play.h * 0.5 - (card.y + card.h * 0.5)).abs() < 0.01);
+    // It scrolls with the grid.
+    st.max_scroll = 4000.0;
+    st.scroll_y = 120.0;
+    assert!((st.continue_card().unwrap().y - (card.y - 120.0)).abs() < 0.01);
+    // A tap on it carries on reading.
+    st.scroll_y = 0.0;
+    let db2 = &db;
+    tap_rect(&mut st, db2, card);
+    assert_eq!(st.screen, Screen::Reader);
+}
+
+#[test]
+fn the_continue_card_hides_while_searching_and_sits_under_the_chips_when_there_are_any() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    read_a_little(&db, &mut st);
+    db.add_category("Reading").unwrap();
+    st.categories = db.list_categories().unwrap();
+    let f = st.library_flow_layout().unwrap();
+    let chips = f.chips.unwrap();
+    assert_eq!(chips.h, 36.0 * d);
+    assert!((chips.y - (f.switch.unwrap().y + 36.0 * d + 12.0 * d)).abs() < 0.01, "12 under the switch");
+    assert!((f.continue_card.unwrap().y - (chips.y + chips.h + 16.0 * d)).abs() < 0.01);
+    st.library_query = "Title".into();
+    assert!(st.continue_card().is_none());
+    assert!(st.library_flow_layout().unwrap().continue_card.is_none());
+}
+
+// ---- notes for hidden titles and the dot ----
+
+#[test]
+fn each_hiding_mode_has_its_note_and_the_dot_goes_with_the_ones_that_hide_titles() {
+    let (db, mut st) = library(Look::Modern, 12);
+    assert_eq!(st.library_notes(), vec![]);
+    assert!(!st.filter_dot());
+    st.library_filter.unread_only = true;
+    assert_eq!(st.library_notes(), vec![LibNote::Filters]);
+    assert!(st.filter_dot());
+    st.library_filter = LibraryFilter::default();
+    st.settings.downloaded_only = true;
+    assert_eq!(st.library_notes(), vec![LibNote::DownloadedOnly]);
+    assert!(st.filter_dot());
+    st.settings.downloaded_only = false;
+    st.settings.incognito_mode = true;
+    assert_eq!(st.library_notes(), vec![LibNote::Incognito], "reading is not saved: said, though nothing is hidden");
+    assert!(!st.filter_dot(), "no titles are hidden, so no dot");
+    st.settings.downloaded_only = true;
+    st.library_filter.unread_only = true;
+    assert_eq!(st.library_notes(), vec![LibNote::Filters, LibNote::DownloadedOnly, LibNote::Incognito], "in the board's order");
+    // Words.
+    assert_eq!(LibNote::Filters.action(), "Clear");
+    assert_eq!(LibNote::DownloadedOnly.action(), "Turn off");
+    assert_eq!(LibNote::Incognito.action(), "Turn off");
+    assert_eq!(st.library_note_text(LibNote::DownloadedOnly), "Downloaded only is on");
+    assert_eq!(st.library_note_text(LibNote::Incognito), "Incognito is on: reading isn't saved");
+    // Nothing to explain on an empty library.
+    let (_d2, empty) = library(Look::Modern, 0);
+    let mut empty = empty;
+    empty.settings.downloaded_only = true;
+    assert_eq!(empty.library_notes(), vec![]);
+    let _ = db;
+}
+
+#[test]
+fn the_note_lines_stack_12_apart_before_the_continue_card_and_the_covers() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    st.settings.downloaded_only = true;
+    st.library_filter.unread_only = true;
+    st.settings.incognito_mode = true;
+    let f = st.library_flow_layout().unwrap();
+    let sw = f.switch.unwrap();
+    let rects: Vec<Rect> = f.notes.iter().flatten().map(|(_, r)| *r).collect();
+    assert_eq!(rects.len(), 3);
+    assert!((rects[0].y - (sw.y + sw.h + 12.0 * d)).abs() < 0.01, "12 under the switch (no chips here)");
+    assert!((rects[1].y - (rects[0].y + rects[0].h + 12.0 * d)).abs() < 0.01);
+    assert_eq!((rects[0].x, rects[0].h), (32.0 * d, 16.0 * d), "on the card text line");
+    assert!((f.grid_top - (rects[2].y + rects[2].h)).abs() < 0.01 || f.grid_top > rects[2].y + rects[2].h);
+    // Turn off / Clear do what they say.
+    let by_kind = |st: &AppState, k: LibNote| st.library_flow_layout().unwrap().notes.iter().flatten().find(|(n, _)| *n == k).map(|(_, r)| st.library_note_action_rect(*r)).unwrap();
+    let r = by_kind(&st, LibNote::DownloadedOnly);
+    tap_rect(&mut st, &db, r);
+    assert!(!st.settings.downloaded_only);
+    assert!(st.library_filter.unread_only, "only that one");
+    let r = by_kind(&st, LibNote::Filters);
+    tap_rect(&mut st, &db, r);
+    assert!(!st.library_filter.any_active());
+    let r = by_kind(&st, LibNote::Incognito);
+    tap_rect(&mut st, &db, r);
+    assert!(!st.settings.incognito_mode);
+    assert!(st.library_notes().is_empty());
+}
+
+// ---- covers ----
+
+#[test]
+fn badges_say_99_plus_above_99() {
+    assert_eq!(badge_text(0), "0");
+    assert_eq!(badge_text(3), "3");
+    assert_eq!(badge_text(99), "99");
+    assert_eq!(badge_text(100), "99+");
+    assert_eq!(badge_text(197), "99+");
+}
+
+#[test]
+fn modern_phone_covers_are_2_to_3_with_a_fixed_34_name_box_and_16_between_rows() {
+    let (_db, st) = library(Look::Modern, 12);
+    let d = st.density;
+    let g = st.grid_metrics(false);
+    assert!((g.cover_h - g.card_w * 1.5).abs() < 0.01, "2:3");
+    assert_eq!(g.below, (6.0 + 34.0) * d, "6 under the cover, then the 34 box");
+    assert_eq!((g.gap_x, g.gap_y, g.pad), (12.0 * d, 16.0 * d, 16.0 * d));
+    assert_eq!(NAME_BOX_DP, 34.0);
+    // Classic keeps its own shape.
+    let (_db, cl) = library(Look::Classic, 12);
+    let gc = cl.grid_metrics(false);
+    assert!((gc.cover_h - gc.card_w * 1.48).abs() < 0.01);
+}
+
+// ---- the empty page ----
+
+#[test]
+fn the_empty_library_follows_the_board_and_its_buttons_are_tapped_where_they_are_drawn() {
+    let (db, mut st) = library(Look::Modern, 0);
+    let d = st.density;
+    let e = st.empty_library_layout().unwrap();
+    let sw = st.library_flow_layout().unwrap().switch.unwrap();
+    assert_eq!((e.icon.w, e.icon.h), (64.0 * d, 64.0 * d));
+    assert!((e.icon.y - (sw.y + sw.h + 96.0 * d)).abs() < 0.01, "96 under the switch");
+    assert!((e.icon.x + e.icon.w * 0.5 - st.width * 0.5).abs() < 0.01);
+    assert!((e.title.y - (e.icon.y + e.icon.h + 16.0 * d)).abs() < 0.01);
+    assert!((e.text.y - (e.title.y + e.title.h + 6.0 * d)).abs() < 0.01);
+    assert_eq!((e.open.h, e.second.h), (48.0 * d, 44.0 * d));
+    assert_eq!((e.open.x, e.open.w), (32.0 * d, st.width - 64.0 * d), "16 in from the page margin");
+    assert!((e.open.y - (e.text.y + e.text.h + 24.0 * d)).abs() < 0.01);
+    assert!((e.second.y - (e.open.y + e.open.h + 12.0 * d)).abs() < 0.01);
+    assert_eq!(EMPTY_TITLE, "Nothing in your library yet");
+    assert_eq!(EMPTY_TEXT, "Find something on Browse and tap Add to library. It shows up here.");
+    assert_eq!(st.empty_library_buttons(), [e.open, e.second], "the same rectangles for taps");
+    tap_rect(&mut st, &db, e.open);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+}
+
+#[test]
+fn the_empty_library_second_button_restores_a_backup_or_switches_to_the_side_with_titles() {
+    let (db, mut st) = library(Look::Modern, 0);
+    assert_eq!(st.empty_second_label(), "Restore a backup");
+    st.other_side_count = 4;
+    assert!(st.empty_second_label().starts_with("Switch to Anime"));
+    let e = st.empty_library_layout().unwrap();
+    tap_rect(&mut st, &db, e.second);
+    assert_eq!(st.media_kind(), MediaKind::Anime);
+}
+
+// ---- press and hold: the menu ----
+
+fn hold(st: &mut AppState, db: &MangaDb, r: Rect) {
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, 0, db);
+    st.tick_taps(300);
+    assert!(st.cover_menu.is_none(), "not yet: a hold takes half a second");
+    st.tick_taps(LONG_PRESS_MS + 10);
+    st.on_touch_up_with_vel(x, y, 0.0, 0.0, LONG_PRESS_MS + 20, db);
+}
+
+fn cover(st: &AppState, i: usize) -> Rect {
+    st.grid_card_rect(i, st.library_grid_top(), false)
+}
+
+#[test]
+fn holding_a_cover_opens_the_menu_with_the_boards_items_and_a_rule_before_remove() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    st.scroll_y = 0.0;
+    let r = cover(&st, 1);
+    hold(&mut st, &db, r);
+    let items = st.cover_menu_items();
+    let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+    assert_eq!(labels, ["Open", "Select", "Mark as read", "Download unread", "Move to category", "Remove from library"]);
+    assert_eq!(items.iter().filter(|i| i.rule_before).count(), 1);
+    assert!(items.last().unwrap().danger && items.last().unwrap().rule_before);
+    let l = st.cover_menu_layout().unwrap();
+    assert_eq!(l.items.len(), 6);
+    assert_eq!(l.menu.h, (2.0 * 6.0 + 6.0 * 44.0 + 9.0) * d, "6 padding, 44 an item, one 9 rule");
+    for (r, _) in &l.items {
+        assert_eq!(r.h, 44.0 * d);
+        assert!(r.x >= l.menu.x && r.x + r.w <= l.menu.x + l.menu.w + 0.01);
+    }
+    assert!(l.menu.x >= 16.0 * d && l.menu.x + l.menu.w <= st.width - 16.0 * d + 0.01, "inside the page margins");
+    assert!(l.menu.y + l.menu.h <= st.height - st.bot_ins, "on the screen");
+    assert!(l.cover.w > r.w, "the cover is lifted: bigger than it was");
+    assert!(l.menu.y >= l.cover.y + l.cover.h, "the menu is under the lifted cover");
+}
+
+#[test]
+fn the_menu_open_item_opens_the_title_and_a_tap_outside_just_closes_it() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let r = cover(&st, 0);
+    hold(&mut st, &db, r);
+    assert!(st.cover_menu.is_some());
+    // Letting go did not tap through to the cover.
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    let l = st.cover_menu_layout().unwrap();
+    let (open, _) = l.items.iter().find(|(_, a)| *a == CoverAct::Open).copied().unwrap();
+    tap_rect(&mut st, &db, open);
+    assert!(st.cover_menu.is_none());
+    assert_eq!(st.screen, Screen::MangaDetail);
+    // Outside: closes, nothing else.
+    st.handle_back(&db);
+    let r = cover(&st, 2);
+    hold(&mut st, &db, r);
+    let mid = st.height * 0.5;
+    tap(&mut st, &db, 10.0, mid);
+    assert!(st.cover_menu.is_none());
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    // Back closes it too.
+    hold(&mut st, &db, r);
+    st.handle_back(&db);
+    assert!(st.cover_menu.is_none());
+}
+
+fn menu_item(st: &AppState, act: CoverAct) -> Rect {
+    st.cover_menu_layout().unwrap().items.iter().find(|(_, a)| *a == act).map(|(r, _)| *r).unwrap()
+}
+
+#[test]
+fn the_menu_marks_read_downloads_unread_moves_to_a_category_and_removes_with_a_second_tap() {
+    let (db, mut st) = library(Look::Modern, 12);
+    db.add_category("Reading").unwrap();
+    st.categories = db.list_categories().unwrap();
+    let first = st.visible_library()[0].clone();
+    let r = cover(&st, 0);
+    // Mark as read: every chapter of that title.
+    hold(&mut st, &db, r);
+    let rect = menu_item(&st, CoverAct::MarkRead);
+    tap_rect(&mut st, &db, rect);
+    assert!(db.list_chapters(first.id).unwrap().iter().all(|c| c.read));
+    assert!(st.cover_menu.is_none());
+    // Download unread: asks the host for the unread chapters of that title only.
+    let second = st.visible_library()[1].clone();
+    st.cmds.clear();
+    let r = cover(&st, 1);
+    hold(&mut st, &db, r);
+    let rect = menu_item(&st, CoverAct::DownloadUnread);
+    tap_rect(&mut st, &db, rect);
+    let dl: Vec<i64> = st.cmds.iter().filter_map(|c| if let AppCmd::DownloadChapter { manga_id, .. } = c { Some(*manga_id) } else { None }).collect();
+    assert_eq!(dl.len(), 3);
+    assert!(dl.iter().all(|&m| m == second.id));
+    // Move to category: the menu turns into the list of categories.
+    let r = cover(&st, 2);
+    let third = st.visible_library()[2].clone();
+    hold(&mut st, &db, r);
+    let rect = menu_item(&st, CoverAct::MoveToCategory);
+    tap_rect(&mut st, &db, rect);
+    assert!(st.cover_menu.is_some(), "still open, now on its categories");
+    let labels: Vec<String> = st.cover_menu_items().into_iter().map(|i| i.label).collect();
+    assert_eq!(labels, ["Default", "Reading"]);
+    let cat = st.categories[0].id;
+    let rect = menu_item(&st, CoverAct::Category(cat));
+    tap_rect(&mut st, &db, rect);
+    assert!(st.cover_menu.is_none());
+    assert_eq!(db.get_manga_by_id(third.id).unwrap().unwrap().category_id, cat);
+    // Remove: the first tap asks, the second does it.
+    let victim = st.visible_library()[3].clone();
+    let n_before = st.library.len();
+    let r = cover(&st, 3);
+    hold(&mut st, &db, r);
+    let rect = menu_item(&st, CoverAct::Remove);
+    tap_rect(&mut st, &db, rect);
+    assert!(st.cover_menu.is_some(), "asked first");
+    assert_eq!(st.library.len(), n_before);
+    let rect = menu_item(&st, CoverAct::Remove);
+    tap_rect(&mut st, &db, rect);
+    assert!(st.cover_menu.is_none());
+    assert_eq!(st.library.len(), n_before - 1);
+    assert!(!db.get_manga_by_id(victim.id).unwrap().unwrap().in_library);
+}
+
+// ---- picking several ----
+
+fn start_selecting(st: &mut AppState, db: &MangaDb, i: usize) {
+    let r = cover(st, i);
+    hold(st, db, r);
+    let rect = menu_item(st, CoverAct::Select);
+    tap_rect(st, db, rect);
+}
+
+#[test]
+fn select_in_the_menu_starts_picking_with_that_cover_and_taps_pick_more() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    start_selecting(&mut st, &db, 0);
+    assert!(st.selecting_titles());
+    assert_eq!(st.selected_titles_count(), 1);
+    assert_eq!(st.selected_title_label(), "1 selected");
+    // The header: a round Close, the title, a Select all capsule.
+    let h = st.header_rects();
+    assert!(h.lead.is_some());
+    assert_eq!(st.header_words(), "Select all");
+    // Tap two more covers.
+    let r2 = cover(&st, 2);
+    tap_rect(&mut st, &db, r2);
+    let r3 = cover(&st, 3);
+    tap_rect(&mut st, &db, r3);
+    assert_eq!(st.selected_titles_count(), 3);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library), "taps pick, they do not open");
+    // Tap one again: unpicked.
+    let r2 = cover(&st, 2);
+    tap_rect(&mut st, &db, r2);
+    assert_eq!(st.selected_titles_count(), 2);
+    assert!(st.title_selected(st.visible_library()[0].id));
+    assert!(!st.title_selected(st.visible_library()[2].id));
+    // The tick is 24 in the cover's corner, 8 in.
+    let t = st.title_tick_rect(cover(&st, 0));
+    assert_eq!((t.w, t.h), (24.0 * d, 24.0 * d));
+    let c = cover(&st, 0);
+    assert!((t.x + t.w - (c.x + c.w - 8.0 * d)).abs() < 0.01 && (t.y - (c.y + 8.0 * d)).abs() < 0.01);
+    // Select all, then Close.
+    let all = h.boxes[0];
+    tap_rect(&mut st, &db, all);
+    assert_eq!(st.selected_titles_count(), 12);
+    assert_eq!(st.selected_title_label(), "12 selected");
+    let close = h.lead.unwrap();
+    tap_rect(&mut st, &db, close);
+    assert!(!st.selecting_titles());
+    // Back leaves too; picking the last one off leaves.
+    start_selecting(&mut st, &db, 1);
+    st.handle_back(&db);
+    assert!(!st.selecting_titles());
+    start_selecting(&mut st, &db, 1);
+    let r1 = cover(&st, 1);
+    tap_rect(&mut st, &db, r1);
+    assert!(!st.selecting_titles(), "no covers picked, so no picking");
+}
+
+#[test]
+fn the_tray_replaces_the_tab_bar_with_four_actions_and_taps_land_on_what_is_drawn() {
+    let (db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    start_selecting(&mut st, &db, 0);
+    let r1 = cover(&st, 1);
+    tap_rect(&mut st, &db, r1);
+    assert_eq!(st.tray_actions().map(|a| a.label(false)), ["Category", "Mark read", "Download", "Remove"]);
+    assert_eq!(st.tray_actions().map(|a| a.label(true)), ["Category", "Mark watched", "Download", "Remove"]);
+    let rects = st.tray_item_rects();
+    let bar = st.nav_bar_rect();
+    assert_eq!(bar, gp::tab_bar(st.width, st.height, st.bot_ins, d), "the tray is the bar's place");
+    for (i, r) in rects.iter().enumerate() {
+        assert_eq!(*r, gp::bar_item(bar, i, 4, d), "the same geometry as the drawing");
+    }
+    // A tap where the History tab was does not switch tabs now.
+    // Mark read: both picked titles.
+    let ids: Vec<i64> = st.selected_title_ids();
+    assert_eq!(ids.len(), 2);
+    tap_rect(&mut st, &db, rects[1]);
+    for id in &ids {
+        assert!(db.list_chapters(*id).unwrap().iter().all(|c| c.read));
+    }
+    assert!(st.selecting_titles(), "picking carries on after Mark read");
+    // Download: unread chapters of the picked titles (here all are read now, so none).
+    st.cmds.clear();
+    tap_rect(&mut st, &db, rects[2]);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. })));
+    // Category opens the category list above the tray; picking one moves them all.
+    db.add_category("Reading").unwrap();
+    st.categories = db.list_categories().unwrap();
+    tap_rect(&mut st, &db, rects[0]);
+    assert!(st.cover_menu.is_some(), "a list of categories over the tray");
+    let cat = st.categories[0].id;
+    let l = st.cover_menu_layout().unwrap();
+    assert!(l.menu.y + l.menu.h <= bar.y, "it opens above the tray");
+    let rect = menu_item(&st, CoverAct::Category(cat));
+    tap_rect(&mut st, &db, rect);
+    for id in &ids {
+        assert_eq!(db.get_manga_by_id(*id).unwrap().unwrap().category_id, cat);
+    }
+    // Remove asks first, then does it and leaves picking.
+    let n = st.library.len();
+    tap_rect(&mut st, &db, rects[3]);
+    assert_eq!(st.library.len(), n);
+    assert!(st.selecting_titles());
+    tap_rect(&mut st, &db, rects[3]);
+    assert_eq!(st.library.len(), n - 2);
+    assert!(!st.selecting_titles());
+}
+
+#[test]
+fn download_in_the_tray_asks_for_the_unread_chapters_of_every_picked_title() {
+    let (db, mut st) = library(Look::Modern, 6);
+    start_selecting(&mut st, &db, 0);
+    let r1 = cover(&st, 1);
+    tap_rect(&mut st, &db, r1);
+    st.cmds.clear();
+    let rects = st.tray_item_rects();
+    tap_rect(&mut st, &db, rects[2]);
+    let n = st.cmds.iter().filter(|c| matches!(c, AppCmd::DownloadChapter { .. })).count();
+    assert_eq!(n, 6, "three unread chapters of each of the two titles");
+}

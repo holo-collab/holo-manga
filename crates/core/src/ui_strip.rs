@@ -6,7 +6,9 @@ use super::*;
 impl AppState {
     /// The strip's place on screen.
     pub fn cat_strip_rect(&self) -> Rect {
-        Rect::new(self.content_left(), self.header_bottom(), self.content_width() - self.continue_reserve(), self.cat_strip_h())
+        // The phone Library's chips scroll with the page; their 48 dp band is 6 above them.
+        let top = self.flow_strip_top().unwrap_or_else(|| self.header_bottom());
+        Rect::new(self.content_left(), top, self.content_width() - self.continue_reserve(), self.cat_strip_h())
     }
 
     /// True when the sliding strip is on screen: Modern, the library, with category tabs.

@@ -96,10 +96,11 @@ fn the_phone_grid_follows_each_looks_board() {
     let g = st.grid_metrics(false);
     assert_eq!((g.pad, g.gap_x, g.gap_y, g.below), (6.0 * 1.5, 6.0 * 1.5, 6.0 * 1.5, 0.0));
     assert_eq!(st.grid_metrics(true).below, 36.0 * 1.5);
-    // Modern: a 16 dp margin and 12 across, 16 down.
+    // Modern: a 16 dp margin and 12 across, 16 down; the name 6 under a 2:3 cover in a 34 box.
     st.settings.look = Look::Modern;
     let g = st.grid_metrics(false);
-    assert_eq!((g.pad, g.gap_x, g.gap_y, g.below), (16.0 * 1.5, 12.0 * 1.5, 16.0 * 1.5, 36.0 * 1.5));
+    assert_eq!((g.pad, g.gap_x, g.gap_y, g.below), (16.0 * 1.5, 12.0 * 1.5, 16.0 * 1.5, 40.0 * 1.5));
+    assert!((g.cover_h - g.card_w * 1.5).abs() < 0.01);
 }
 
 #[test]

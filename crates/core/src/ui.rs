@@ -246,6 +246,8 @@ pub enum ClearWhat {
     Category(i64),
     /// The downloads of the chapters picked on a title page.
     SelectedDownloads,
+    /// Titles taken out of the library (a held cover, or the ones picked).
+    RemoveTitles,
 }
 
 #[derive(Clone, Debug)]
@@ -980,6 +982,28 @@ pub struct AppState {
     pub pending_center_tap: Option<(f32, f32, u64)>,
     /// How far a pull-to-refresh on the manga page has been dragged, in px.
     pub pull_dist: f32,
+    /// How far a finger has pulled down on the Library at its top, and whether that
+    /// already started the check (once per touch).
+    pub lib_pull: f32,
+    pub lib_pull_fired: bool,
+    /// The tab bar is shrunk to the current tab (the phone Library, scrolled down), and the
+    /// scroll it last changed at.
+    pub bar_mini: bool,
+    pub(crate) bar_scroll: f32,
+    /// The titles picked on the Library, by id.
+    pub lib_selection: Option<BTreeSet<i64>>,
+    /// The hold menu (or the category list), while open.
+    pub cover_menu: Option<ui_library::CoverMenu>,
+    /// The widest the pill's words and its button's word are, with the key they were measured for.
+    pub pill_text: std::cell::Cell<(u64, f32, f32)>,
+    /// The shrunk bar's word, measured, with its key.
+    pub mini_text: std::cell::Cell<(u64, f32)>,
+    /// Wrapped cover names, by title, width and size.
+    pub name_lines: HashMap<u64, ui_library::NameLines>,
+    /// Measured widths of short words (badges, a note's button), by text and size.
+    pub text_w: HashMap<u64, f32>,
+    /// Text built for the notes and the pill, kept so nothing is allocated per frame.
+    pub note_buf: String,
     /// A finger is dragging the reader's page bar.
     pub scrubbing: bool,
     /// The extensions list as last built, with the key of what it was built from.
@@ -1286,6 +1310,17 @@ impl AppState {
             spinner_drawn: false,
             pending_center_tap: None,
             pull_dist: 0.0,
+            lib_pull: 0.0,
+            lib_pull_fired: false,
+            bar_mini: false,
+            bar_scroll: 0.0,
+            lib_selection: None,
+            cover_menu: None,
+            pill_text: Default::default(),
+            mini_text: Default::default(),
+            name_lines: HashMap::new(),
+            text_w: HashMap::new(),
+            note_buf: String::new(),
             scrubbing: false,
             ext_view_cache: None,
             downloading_chapters: HashMap::new(),
@@ -2571,6 +2606,24 @@ impl AppState {
         }
     }
 
+    /// The check is over (all answered, or stopped): keep what it found, refresh the lists and
+    /// tell the host so its notification ends.
+    pub(crate) fn finish_library_sync(&mut self, done: LibrarySync, db: &MangaDb) {
+        self.update_errors = done.errors.clone();
+        self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
+        self.reload_library(db);
+        if self.private_unlocked {
+            self.reload_private_library(db);
+        }
+        self.cmds.push(AppCmd::LibraryUpdateDone {
+            new_chapters: done.new_chapters,
+            updated_manga: done.updated_titles.len(),
+            failed: done.failed,
+            titles: done.updated_titles,
+            anime: done.anime,
+        });
+    }
+
     /// One manga of the running library update answered.
     fn note_library_sync(
         &mut self,
@@ -2603,19 +2656,7 @@ impl AppState {
         sync.last_title = title;
         if sync.pending.is_empty() {
             let done = self.lib_sync.take().unwrap_or_default();
-            self.update_errors = done.errors.clone();
-            self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
-            self.reload_library(db);
-            if self.private_unlocked {
-                self.reload_private_library(db);
-            }
-            self.cmds.push(AppCmd::LibraryUpdateDone {
-                new_chapters: done.new_chapters,
-                updated_manga: done.updated_titles.len(),
-                failed: done.failed,
-                titles: done.updated_titles,
-                anime: done.anime,
-            });
+            self.finish_library_sync(done, db);
             self.continue_auto_update(db);
         } else {
             self.cmds.push(AppCmd::LibraryUpdateProgress {
@@ -2744,7 +2785,8 @@ impl AppState {
     }
 
     pub fn header_bottom(&self) -> f32 {
-        let below = if self.media_switch_below() { glass_parts::MEDIA_ROW_DP } else { 0.0 };
+        // The phone Library's switch scrolls with the page under a one-row header.
+        let below = if self.media_switch_below() && !self.library_flow() { glass_parts::MEDIA_ROW_DP } else { 0.0 };
         self.top_ins + (54.0 + below) * self.density
     }
 
@@ -3056,9 +3098,9 @@ impl AppState {
     /// The bar with the main tabs: the floating pill (Modern, phone), else the full-width
     /// strip along the bottom (or, with a side rail, an empty strip).
     pub fn nav_bar_rect(&self) -> Rect {
-        let d = self.density;
         if self.floating_bar() {
-            return glass_parts::tab_bar(self.width, self.height, self.bot_ins, d);
+            // Shrunk to the current tab while the Library scrolls down (see `bar_is_mini`).
+            return if self.bar_is_mini() { self.mini_bar_rect() } else { self.full_bar_rect() };
         }
         let top = self.bottom_bar_top();
         Rect::new(0.0, top, self.width, (self.height - top).max(0.0))
@@ -3067,7 +3109,7 @@ impl AppState {
     /// Where the page's scroll range ends: the bar's top.
     pub fn bottom_bar_top(&self) -> f32 {
         if self.floating_bar() {
-            self.nav_bar_rect().y
+            self.full_bar_rect().y
         } else if self.use_nav_rail() {
             self.height - self.bot_ins
         } else {
@@ -3083,7 +3125,9 @@ impl AppState {
 
     /// Height of the category chips strip.
     pub fn cat_strip_h(&self) -> f32 {
-        if self.continue_on_strip() {
+        if self.library_flow() {
+            48.0 * self.density
+        } else if self.continue_on_strip() {
             64.0 * self.density
         } else if self.modern() {
             48.0 * self.density
@@ -3218,6 +3262,9 @@ impl AppState {
         }
         self.back_stack.clear();
         self.screen = Screen::Main(tab);
+        self.bar_mini = false;
+        self.cover_menu = None;
+        self.lib_selection = None;
         let key = self.tab_scroll_key(tab);
         let saved = if same_tab { 0.0 } else { self.tab_scroll.iter().find(|(k, _)| *k == key).map_or(0.0, |(_, y)| *y) };
         // The next frame re-measures the page and clamps this.
@@ -3630,6 +3677,7 @@ impl AppState {
     fn header_right_w(&self) -> f32 {
         let d = self.density;
         match self.screen {
+            Screen::Main(MainTab::Library) if !self.desktop => 106.0 * d,
             Screen::Main(MainTab::Library) => 158.0 * d,
             Screen::Main(MainTab::Updates) => 56.0 * d,
             Screen::Main(MainTab::History) => 86.0 * d,
@@ -3642,6 +3690,9 @@ impl AppState {
     /// control just left of the header's controls, 12 dp from them).
     pub fn media_switch_rect(&self) -> Rect {
         let d = self.density;
+        if let Some(sw) = self.library_flow_layout().and_then(|f| f.switch) {
+            return sw;
+        }
         if self.media_switch_below() {
             // The segmented control under the title row: 12 under the controls, margins 16.
             let h = glass_parts::SEG_H_DP * d;
@@ -3812,6 +3863,9 @@ impl AppState {
     /// The two buttons under an empty Library: Browse sources, then the other side (or
     /// Restore backup when both sides are empty).
     pub fn empty_library_buttons(&self) -> [Rect; 2] {
+        if let Some(e) = self.empty_library_layout() {
+            return [e.open, e.second];
+        }
         let d = self.density;
         let top = self.library_grid_top();
         let view_h = (self.bottom_bar_top() - top).max(1.0);
@@ -4766,7 +4820,11 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
-        if self.title_menu.take().is_some() || self.choice_menu.take().is_some() {
+        if self.title_menu.take().is_some() || self.choice_menu.take().is_some() || self.cover_menu.take().is_some() {
+            return;
+        }
+        if self.lib_selection.is_some() {
+            self.clear_title_selection();
             return;
         }
         if self.reader_sheet_open {
@@ -4878,6 +4936,7 @@ impl AppState {
         }
         if self.fling_vel.abs() > 14.0 && !self.touch.active {
             self.scroll_y = (self.scroll_y - self.fling_vel * dt).clamp(0.0, self.max_scroll.max(0.0));
+            self.track_bar_scroll();
             self.fling_vel = glide_step(self.fling_vel, dt, self.density);
             if self.scroll_y <= 0.0 || self.scroll_y >= self.max_scroll {
                 self.fling_vel = 0.0;
@@ -5045,6 +5104,8 @@ impl AppState {
                 self.last_frame = Instant::now();
                 self.touch.active = true;
                 self.pull_dist = 0.0;
+                self.lib_pull = 0.0;
+                self.lib_pull_fired = false;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_anchor = None;
                 }
@@ -5085,7 +5146,7 @@ impl AppState {
                 }
             }
             1 => {
-                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() || self.title_menu.is_some() || self.choice_menu.is_some() {
+                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() || self.title_menu.is_some() || self.choice_menu.is_some() || self.cover_menu.is_some() {
                     return;
                 }
                 let dx = x - self.touch.last_x;
@@ -5149,8 +5210,11 @@ impl AppState {
                         let can_pull = self.screen == Screen::MangaDetail && !self.detail_loading;
                         if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
                             self.pull_dist = (self.pull_dist + dy * 0.5).max(0.0);
+                        } else if self.library_pull_move(dy) {
+                            // Pulling the Library down at its top: the check starts; the page stays.
                         } else {
                             self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
+                            self.track_bar_scroll();
                         }
                     }
                 }
@@ -5294,6 +5358,10 @@ impl AppState {
             self.choice_tap(x, y, db);
             return;
         }
+        if self.cover_menu.is_some() {
+            self.cover_menu_tap(x, y, db);
+            return;
+        }
         if matches!(self.screen, Screen::Setup(_)) {
             self.setup_tap(x, y, db);
             return;
@@ -5324,9 +5392,22 @@ impl AppState {
             }
             return;
         }
+        // The pill's Stop, over the bar.
+        if self.library_pill_tap(x, y, db) {
+            return;
+        }
+        // Picking covers: the tray is where the bar was, and covers are picked, not opened.
+        if self.library_flow() && self.selecting_titles() && y >= self.header_bottom() && self.title_selection_tap(x, y, db) {
+            return;
+        }
         if matches!(self.screen, Screen::Main(_)) && !self.use_nav_rail() {
             let bar = self.nav_bar_rect();
             let hit = if self.floating_bar() { bar.contains(x, y) } else { y >= bar.y };
+            if hit && self.bar_is_mini() {
+                // The shrunk bar: a tap brings the whole bar back.
+                self.bar_mini = false;
+                return;
+            }
             if hit {
                 let idx = if self.floating_bar() {
                     glass_parts::bar_column_at(bar, x, MainTab::ALL.len(), d)
@@ -5360,7 +5441,7 @@ impl AppState {
                 self.handle_back(db);
                 return;
             }
-            if self.shows_media_switch() {
+            if self.shows_media_switch() && !self.library_flow() {
                 let p = self.media_switch_rect();
                 if p.contains(x, y) {
                     let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
@@ -5371,15 +5452,21 @@ impl AppState {
                 }
             }
             match self.screen {
+                Screen::Main(MainTab::Library) if self.library_flow() && self.selecting_titles() => {
+                    self.title_selection_header_tap(x, y);
+                }
                 Screen::Main(MainTab::Library) => {
-                    if self.header_box_hit(2, x, y, x > self.width - 54.0 * d) {
+                    // A phone has two buttons (search, filter): pulling the page down is the
+                    // refresh. A computer keeps its three.
+                    let (filter_from, search_from) = if self.desktop { (106.0, 158.0) } else { (54.0, 106.0) };
+                    if self.desktop && self.header_box_hit(2, x, y, x > self.width - 54.0 * d) {
                         let n = self.queue_library_sync();
                         let msg = self.library_sync_message(n);
                         self.toast(msg);
-                    } else if self.header_box_hit(1, x, y, x > self.width - 106.0 * d) {
+                    } else if self.header_box_hit(1, x, y, x > self.width - filter_from * d) {
                         // Mihon Filter / Sort / Display sheet
                         self.lib_sheet_open = true;
-                    } else if self.header_box_hit(0, x, y, x > self.width - 158.0 * d) {
+                    } else if self.header_box_hit(0, x, y, x > self.width - search_from * d) {
                         // Live inline Library search!
                         let cur = self.library_query.clone();
                         self.open_inline_search(cur, "Search library...");
@@ -5507,6 +5594,7 @@ impl AppState {
 
         // Body tap dispatch per screen
         match self.screen.clone() {
+            Screen::Main(MainTab::Library) if self.library_flow() => self.library_flow_tap(x, y, db),
             Screen::Main(MainTab::Library) => {
                 let mut content_top = hb;
                 // Category tabs strip if categories exist
@@ -6740,14 +6828,17 @@ impl AppState {
             return GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * 1.48, below };
         }
         let (pad, pad_top, gap_x, gap_y, below) = if self.modern() {
-            // The board: a 16 dp margin on every side, 12 across and 16 down.
-            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 12.0 * d, 16.0 * d, 36.0 * d)
+            // The board: a 16 dp margin on every side, 12 across and 16 down, the name 6 under
+            // the cover in a box 34 high.
+            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 12.0 * d, 16.0 * d, (NAME_GAP_DP + NAME_BOX_DP) * d)
         } else {
             // Classic's board: 6 dp margin and gaps.
             (6.0 * d, 6.0 * d, 6.0 * d, 6.0 * d, if comfortable { 36.0 * d } else { 0.0 })
         };
         let card_w = ((self.content_width() - pad * 2.0 - gap_x * (cols - 1.0)) / cols).max(40.0);
-        GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * 1.48, below }
+        // Modern's covers are 2:3 (the board's); Classic keeps its 1.48.
+        let ratio = if self.modern() { 1.5 } else { 1.48 };
+        GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * ratio, below }
     }
 
     pub fn grid_card_rect(&self, idx: usize, grid_top: f32, comfortable: bool) -> Rect {
@@ -7363,6 +7454,15 @@ pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, Title
 #[path = "ui_continue.rs"]
 mod ui_continue;
 pub use ui_continue::ContinueItem;
+#[path = "ui_library.rs"]
+mod ui_library;
+pub use ui_library::{
+    badge_str, badge_text, CoverAct, CoverMenu, CoverMenuItem, CoverMenuLayout, EmptyLayout, LibFlow, LibNote, MenuFor, NameLines, TrayAct, CONTINUE_THUMB_H_DP, CONTINUE_THUMB_W_DP, EMPTY_TEXT, EMPTY_TITLE,
+    LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
+};
+#[cfg(test)]
+#[path = "library_tests.rs"]
+mod library_tests;
 #[path = "ui_history.rs"]
 mod ui_history;
 pub use ui_history::HistoryRow;

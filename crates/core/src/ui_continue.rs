@@ -64,7 +64,7 @@ impl AppState {
 
     pub fn shows_continue_row(&self) -> bool {
         self.screen == Screen::Main(MainTab::Library)
-            && self.continue_row_fits()
+            && (self.continue_row_fits() || self.library_flow())
             && !self.continue_items.is_empty()
             && self.library_query.is_empty()
             && !self.search_active
@@ -72,7 +72,7 @@ impl AppState {
 
     /// Modern shows the card on the chip row, at the right.
     pub fn continue_on_strip(&self) -> bool {
-        self.modern() && self.shows_continue_row()
+        self.modern() && self.shows_continue_row() && !self.library_flow()
     }
 
     /// True when there is a row under the header for chips, the Continue card, or both.
@@ -107,6 +107,9 @@ impl AppState {
     /// Where the covers (or list) start. Classic's flat strip sits above them; Modern's card
     /// is already on the chip row.
     pub fn library_grid_top(&self) -> f32 {
+        if let Some(f) = self.library_flow_layout() {
+            return f.grid_top;
+        }
         self.library_top() + if self.shows_continue_row() && !self.modern() { STRIP_H * self.density } else { 0.0 }
     }
 
@@ -117,6 +120,9 @@ impl AppState {
             return None;
         }
         let d = self.density;
+        if self.library_flow() {
+            return self.library_flow_layout().and_then(|f| f.continue_card);
+        }
         if self.modern() {
             let w = self.continue_card_w();
             let x = self.content_left() + self.content_width() - ui_parts::MARGIN_DP * d - w;

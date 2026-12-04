@@ -19,32 +19,32 @@ use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{button_h_dp, button_rect, button_width, ButtonKind, ButtonSize};
 
 /// The screen's background: the palette's page colour, or its desktop one in the desktop window.
-fn bg(st: &AppState) -> u32 {
+pub(crate) fn bg(st: &AppState) -> u32 {
     let pal = palette(st);
     if st.desktop { pal.bg_desktop } else { pal.bg }
 }
 
 /// Frosted glass is drawn on the main screens (the ones with the bars), in Modern with the
 /// switch on. Anywhere else, and in Classic, nothing about it runs.
-fn glass_on(st: &AppState) -> bool {
+pub(crate) fn glass_on(st: &AppState) -> bool {
     st.settings.frosted_glass && st.settings.look == Look::Modern && matches!(st.screen, Screen::Main(_))
 }
 
 /// How a bar the page scrolls under (the tab bar, the desktop's sidebar) is filled: frosted
 /// where the backdrop is captured, else solid in the glass colour.
-fn bar_glass(st: &AppState) -> Fill {
+pub(crate) fn bar_glass(st: &AppState) -> Fill {
     if glass_on(st) { Fill::Frost } else { Fill::Solid }
 }
 
 /// How a control that sits on plain page (a header capsule, a sheet, a menu) is filled: the
 /// glass colour over the page, or solid in the glass colour when glass is off. (Nothing
 /// passes under a header any more: it is plain page and only its controls are glass.)
-fn control_glass(st: &AppState) -> Fill {
+pub(crate) fn control_glass(st: &AppState) -> Fill {
     if st.settings.frosted_glass { Fill::Tint } else { Fill::Solid }
 }
 
 /// What a solid copy of the glass looks like over `under`, for drawing icon gaps in it.
-fn glass_over(pal: &Palette, under: u32) -> u32 {
+pub(crate) fn glass_over(pal: &Palette, under: u32) -> u32 {
     let a = pal.glass_alpha;
     let mix = |sh: u32| (((pal.glass >> sh) & 0xFF) as f32 * a + ((under >> sh) & 0xFF) as f32 * (1.0 - a)).round() as u32;
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
@@ -52,12 +52,17 @@ fn glass_over(pal: &Palette, under: u32) -> u32 {
 
 /// The strips of the screen the frosted bars cover: the floating bottom bar on the phone or
 /// the inset sidebar on the desktop. (The header is plain page; only its controls are glass.)
-fn glass_regions(st: &AppState) -> ([Rect; 1], usize) {
-    let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 1];
+fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
+    let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
     let mut n = 0;
     if st.floating_bar() {
         out[n] = st.nav_bar_rect();
         n += 1;
+        // A scrolled header frosts the covers that pass under it.
+        if st.library_scrolled() {
+            out[n] = crate::library_draw::edge_rect(st);
+            n += 1;
+        }
     } else if st.wide_sidebar() {
         out[n] = st.sidebar_rect();
         n += 1;
@@ -121,6 +126,14 @@ pub fn draw_app(
                 batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
                 draw_main_content(gl, r, batch, st, tab);
             }
+            // The shrunk bar's and the pill's words are measured before the frosted strips are
+            // captured, so the strips are the size the bars will be.
+            crate::library_draw::measure_words(r, st);
+            if st.floating_bar() {
+                // The page colour washed up behind the bar (it is part of what the bar blurs).
+                let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
+                glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
+            }
             let shift = st.frame_shift();
             if glass_on(st) {
                 // What is drawn so far is what the glass bars blur; they come next. A page
@@ -136,7 +149,7 @@ pub fn draw_app(
                 }
             }
             draw_main_header(gl, r, batch, st, tab);
-            if tab == MainTab::Library {
+            if tab == MainTab::Library && !st.library_flow() {
                 if let Some(sync) = st.lib_sync.as_ref() {
                     // Library update progress along the bottom edge of the header.
                     let frac = sync.done as f32 / sync.total.max(1) as f32;
@@ -145,6 +158,9 @@ pub fn draw_app(
                 }
             }
             draw_navigation(gl, r, batch, st, tab);
+            if tab == MainTab::Library {
+                crate::library_draw::draw_pill(gl, r, batch, st);
+            }
         }
         Screen::PrivateLibrary => {
             draw_private_library(gl, r, batch, st);
@@ -276,6 +292,9 @@ pub fn draw_app(
 
     if st.choice_menu.is_some() {
         draw_choice_list(gl, r, batch, st);
+    }
+    if st.cover_menu.is_some() {
+        crate::library_draw::draw_cover_menu(gl, r, batch, st);
     }
     draw_toast(gl, r, batch, st);
     let side = st.side_frame();
@@ -427,7 +446,7 @@ fn draw_close_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
 }
 
 /// A magnifier: a ring with a straight handle running down to the right.
-fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+pub(crate) fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     let (gx, gy, r) = (cx - 1.8 * d, cy - 1.8 * d, 6.2 * d);
     batch.outline(Rect::new(gx - r, gy - r, r * 2.0, r * 2.0), col, r, 2.0 * d);
     let k = std::f32::consts::FRAC_1_SQRT_2;
@@ -441,7 +460,7 @@ fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.stroke(cx + 3.0 * d, cy, cx - 2.5 * d, cy + 5.5 * d, 2.2 * d, col);
 }
 
-fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+pub(crate) fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.rect(Rect::new(cx - 8.5 * d, cy - 5.5 * d, 17.0 * d, 2.0 * d), col, 0.8 * d);
     batch.rect(Rect::new(cx - 5.5 * d, cy - 0.5 * d, 11.0 * d, 2.0 * d), col, 0.8 * d);
     batch.rect(Rect::new(cx - 2.5 * d, cy + 4.5 * d, 5.0 * d, 2.0 * d), col, 0.8 * d);
@@ -848,16 +867,24 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             let sw = st.media_switch_rect();
             let cnt = manga_core::ui::titles_label(cnt_val);
             let cw_pill = (r.measure(&cnt, pal.px(Role::Badge, d), 100.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
-            if !st.desktop && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
+            // A phone's header has two buttons now (search, filter); a computer's three.
+            let right_w = if st.desktop { 146.0 } else { 94.0 };
+            if !st.desktop && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - right_w * d {
                 let px = sw.x + sw.w + 8.0 * d;
                 batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
                 r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, pal.px(Role::Badge, d), cw_pill, Rgba::hex(pal.accent), pal.weight(Role::Badge));
             }
             let search_col = if st.library_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
-            draw_search_icon(batch, st.width - 132.0 * d, icy, d, search_col);
             let filt_col = if st.library_filter.any_active() { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-            draw_filter_icon(batch, st.width - 80.0 * d, icy, d, filt_col);
-            draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+            if st.desktop {
+                draw_search_icon(batch, st.width - 132.0 * d, icy, d, search_col);
+                draw_filter_icon(batch, st.width - 80.0 * d, icy, d, filt_col);
+                draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+            } else {
+                // The refresh button is gone: pulling the page down checks for new chapters.
+                draw_search_icon(batch, st.width - 80.0 * d, icy, d, search_col);
+                draw_filter_icon(batch, st.width - 28.0 * d, icy, d, filt_col);
+            }
         }
         MainTab::Updates => {
             draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
@@ -894,8 +921,25 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let pal = palette(st);
     let d = st.density;
     let (cx, cw, hb) = (st.content_left(), st.content_width(), st.header_bottom());
-    let (fill, under) = (control_glass(st), bg(st));
-    batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
+    let (mut fill, under) = (control_glass(st), bg(st));
+    // The phone Library is one column under a one-row header: nothing is drawn behind the
+    // header until the page scrolls under it, and then its edge washes and blurs the covers.
+    let flow = st.library_flow();
+    let scrolled = st.library_scrolled();
+    if flow {
+        if st.selecting_titles() {
+            crate::library_draw::draw_selection_header(gl, r, batch, st, scrolled);
+            return;
+        }
+        if scrolled {
+            crate::library_draw::draw_edge(batch, st);
+            if glass_on(st) {
+                fill = Fill::Frost;
+            }
+        }
+    } else {
+        batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
+    }
     // The words of a text capsule are measured first: the capsule is as wide as they are.
     if !st.header_words().is_empty() {
         let w = glass::text_capsule_words(r, pal, d, st.header_words());
@@ -914,8 +958,13 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         (pal.ty.size(Role::PageTitle), h.title_room)
     };
     let hh = gp::HeaderRects { title_room: room, ..h };
-    glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
-    if st.shows_media_switch() {
+    if scrolled {
+        // Scrolled: the small title (17) on the left, the controls as they were.
+        glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+    } else {
+        glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
+    }
+    if st.shows_media_switch() && !flow {
         draw_media_switch(gl, r, batch, st);
     }
     let ink = |on: bool| glass::glass_ink(pal, on);
@@ -930,8 +979,16 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             draw_search_icon(batch, x, y, d, ink(!st.library_query.is_empty()));
             let (x, y) = mid(h.boxes[1]);
             draw_filter_icon(batch, x, y, d, ink(st.library_filter.any_active()));
-            let (x, y) = mid(h.boxes[2]);
-            draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+            if st.filter_dot() {
+                // Something is hiding titles: a dot, 9 from the corner, 8 across.
+                let b = h.boxes[1];
+                batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.switch_on));
+            }
+            if h.n_boxes > 2 {
+                // A computer keeps its refresh button.
+                let (x, y) = mid(h.boxes[2]);
+                draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+            }
         }
         MainTab::Updates => {
             glass::draw_capsule(batch, pal, d, h.boxes[0], fill, under);
@@ -968,7 +1025,7 @@ fn header_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
 
 /// The Manga | Anime switch. Modern: a segmented control on a plain track with a raised
 /// thumb; Classic: the outlined box with the chosen half filled Holo blue.
-fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+pub(crate) fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
     let p = st.media_switch_rect();
@@ -1050,7 +1107,7 @@ fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 }
 
 /// A right-pointing triangle centred on (cx, cy), drawn as thin vertical slices.
-fn draw_play_triangle(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+pub(crate) fn draw_play_triangle(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     let (w, h) = (11.0 * d, 14.0 * d);
     let x0 = cx - w * 0.4;
     let steps = 11;
@@ -1429,7 +1486,7 @@ fn draw_check_circle_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba
 /// A tab's icon, drawn as the boards draw it: a 22 dp outline icon (stroke 1.9 on a 24 grid,
 /// round ends), the three dots of More filled. `iy` is the top of the icon's old 16 dp
 /// glyph; the 22 dp box is centred on it.
-fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: Rgba, modern: bool) {
+pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: Rgba, modern: bool) {
     let k = 22.0 * d / 24.0;
     let (ox, oy) = (cx - 11.0 * d, iy - 3.0 * d);
     let w = 1.9 * k;
@@ -1624,6 +1681,14 @@ fn draw_bottom_tabs(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     let pal = palette(st);
     let d = st.density;
+    if st.library_flow() && st.selecting_titles() {
+        crate::library_draw::draw_tray(gl, r, batch, st);
+        return;
+    }
+    if st.bar_is_mini() {
+        crate::library_draw::draw_mini_bar(gl, r, batch, st, active);
+        return;
+    }
     let bar = st.nav_bar_rect();
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let n = MainTab::ALL.len();
@@ -1658,7 +1723,7 @@ fn draw_wrapped_text(
 }
 
 /// Splits text into at most `max_lines` lines that fit `max_w`; the last line keeps the rest.
-fn wrap_lines(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, max_lines: usize, weight: Weight) -> Vec<String> {
+pub(crate) fn wrap_lines(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, max_lines: usize, weight: Weight) -> Vec<String> {
     if text.is_empty() || max_lines == 0 || max_w <= 4.0 {
         return Vec::new();
     }
@@ -1692,10 +1757,12 @@ fn wrap_lines(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, max_lines: u
 }
 
 /// The library's pinned category row, in the header's second strip.
-fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
-    let hb = st.header_bottom();
+    // The phone Library's chips scroll with the page: their band is wherever the page has them.
+    let flow = st.library_flow();
+    let hb = st.flow_strip_top().unwrap_or_else(|| st.header_bottom());
     let cx = st.content_left();
     let full_w = st.content_width();
     // The chips have the row less the Continue card (and its gaps) at the right.
@@ -1705,7 +1772,7 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if classic {
         batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
         batch.rect(Rect::new(cx, hb + cat_h - d, full_w, d), Rgba::hex(pal.div), 0.0);
-    } else {
+    } else if !flow {
         batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bg(st)), 0.0);
     }
     if !st.has_category_tabs() {
@@ -1882,6 +1949,10 @@ fn draw_main_content(
     let cx = st.content_left();
     let cw = st.content_width();
 
+    if tab == MainTab::Library && st.library_flow() {
+        crate::library_draw::draw_flow(gl, r, batch, st);
+        return;
+    }
     match tab {
         MainTab::Library => {
             let mut content_top = hb;
@@ -2416,7 +2487,7 @@ fn draw_library_filter_banner(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_filtered_empty_state(
+pub(crate) fn draw_filtered_empty_state(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
@@ -2634,7 +2705,7 @@ fn draw_more_row(
 // --- Library Grid & List Renderers ---
 
 #[allow(clippy::too_many_arguments)]
-fn draw_manga_grid(
+pub(crate) fn draw_manga_grid(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     batch: &mut Batch,
@@ -2662,10 +2733,18 @@ fn draw_manga_grid(
     }
 
     let clip_bot = if matches!(st.screen, Screen::Main(_)) { st.content_bottom() } else { st.height };
+    // The phone Library's covers scroll up under the header (they show blurred through its
+    // edge), so they are drawn to the top of the screen.
+    let flow = st.library_flow();
+    let cull_top = if flow { 0.0 } else { grid_top };
+    // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
+    // neutral dark pill; a tick on every cover while several are being picked.
+    let phone_modern = pal.round && !st.desktop;
+    let picking = flow && st.selecting_titles();
 
     for (i, item) in items.iter().enumerate() {
         let rect = st.grid_card_rect(i, grid_top, comfortable);
-        if rect.y + cell_h < grid_top || rect.y > clip_bot {
+        if rect.y + cell_h < cull_top || rect.y > clip_bot {
             continue;
         }
         let cov_r = pal.r_cover * d;
@@ -2686,7 +2765,9 @@ fn draw_manga_grid(
         }
 
         let title_role = if st.desktop { Role::CoverTitleWide } else { Role::CoverTitle };
-        if comfortable || st.settings.look != Look::Classic {
+        if phone_modern {
+            crate::library_draw::draw_cover_name(gl, r, batch, st, pal, rect, &item.title);
+        } else if comfortable || st.settings.look != Look::Classic {
             // Clean cover with a two-line title below: the phone's 12.5 text under 14.5 lines,
             // the computer's board 13 text under 17 lines, a little further from the cover.
             let (first, line) = if st.desktop { (21.0, 17.0) } else { (14.0, 14.5) };
@@ -2728,7 +2809,9 @@ fn draw_manga_grid(
             );
         }
 
-        if st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
+        if phone_modern && st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
+            crate::library_draw::draw_cover_badge(gl, r, batch, st, pal, rect, item.unread_count);
+        } else if st.settings.show_unread_badges && item.unread_count > 0 && !show_in_lib_badge {
             let badge = item.unread_count.to_string();
             let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 12.0 * d).max(22.0 * d);
             // Classic: flush in the cover's top-left corner.
@@ -2739,6 +2822,9 @@ fn draw_manga_grid(
             let inset = if st.settings.look == Look::Classic { 0.0 } else { 7.0 * d };
             batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
             r.text(gl, batch, "In library", rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), 64.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
+        }
+        if picking {
+            crate::library_draw::draw_cover_tick(batch, st, pal, rect, st.title_selected(item.id));
         }
     }
 

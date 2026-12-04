@@ -211,7 +211,6 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
 }
 
 /// The round play button of a row: 36, the main fill, a white triangle.
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
 pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
     batch.rect(rect, Rgba::hex(pal.main), rect.h * 0.5);
     let (cx, cy, k) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 16.0 * d / 24.0);
@@ -320,14 +319,14 @@ pub(crate) fn draw_bar_item(
 // ---- Message pill, sheet, dialog, menu ----
 
 /// A short message floating above the bar, with an optional action word. `pill` and
-/// `action` come from [gp::message_pill].
+/// `action` come from [gp::message_pill]. `lead` is room kept before the words for a small
+/// icon (drawn by the caller); `round` is Modern's full pill, else a square box.
 #[allow(clippy::too_many_arguments)]
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
-pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, text: &str, action_label: &str, fill: Fill, under: u32) {
-    glass_surface(batch, pal, d, pill, pill.h * 0.5, fill, under, false);
+pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, pill: Rect, action: Option<Rect>, text: &str, action_label: &str, lead: f32, round: bool, fill: Fill, under: u32) {
+    glass_surface(batch, pal, d, pill, if round { pill.h * 0.5 } else { 0.0 }, fill, under, false);
     let em = pal.px(Role::Chip, d);
-    let room = (pill.w - 32.0 * d).max(8.0);
-    r.text(gl, batch, text, pill.x + 16.0 * d, label_baseline(pill.y, pill.h, em), em, room, glass_ink(pal, false), pal.weight(Role::Chip));
+    let room = (pill.w - 32.0 * d - lead).max(8.0);
+    r.text(gl, batch, text, pill.x + 16.0 * d + lead, label_baseline(pill.y, pill.h, em), em, room, glass_ink(pal, false), pal.weight(Role::Chip));
     if let Some(a) = action {
         let w = r.measure(action_label, em, a.w, pal.weight(Role::Chip));
         r.text(gl, batch, action_label, a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
@@ -335,7 +334,6 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
 }
 
 /// The dim behind a sheet, dialog or menu.
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
 pub(crate) fn draw_scrim(batch: &mut Batch, pal: &Palette, screen: Rect) {
     batch.rect(screen, Rgba::hex(pal.scrim).with_alpha(pal.scrim_alpha), 0.0);
 }
@@ -354,15 +352,127 @@ pub(crate) fn draw_dialog_frame(batch: &mut Batch, pal: &Palette, d: f32, b: Rec
 }
 
 /// The glass of a menu.
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
 pub(crate) fn draw_menu_frame(batch: &mut Batch, pal: &Palette, d: f32, m: Rect, fill: Fill, under: u32) {
     glass_surface(batch, pal, d, m, gp::MENU_R_DP * d, fill, under, true);
 }
 
 /// A rule between groups of a menu.
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
 pub(crate) fn draw_menu_rule(batch: &mut Batch, pal: &Palette, d: f32, menu: Rect, y: f32) {
     batch.rect(Rect::new(menu.x, y + 4.0 * d, menu.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
+}
+
+// ---- Line icons (the mockup's 24 grid, drawn at any size) ----
+
+/// The small icons of the Library's notes, menu, tray and empty page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineIcon {
+    Book,
+    Select,
+    Eye,
+    EyeOff,
+    Down,
+    Tag,
+    Trash,
+    PhoneDown,
+    Filter,
+    /// A circle missing a quarter: the pill's "working" mark.
+    Arc,
+}
+
+/// Draws `icon` centred at (`cx`, `cy`), `size` wide, in `col`. The strokes are 1.9 on the
+/// 24 grid (2.4 for the arc), as in the mockup.
+pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32, size: f32, col: Rgba) {
+    let k = size / 24.0;
+    let w = if icon == LineIcon::Arc { 2.4 * k } else { 1.9 * k };
+    let (ox, oy) = (cx - 12.0 * k, cy - 12.0 * k);
+    let p = |x: f32, y: f32| (ox + x * k, oy + y * k);
+    let line = |batch: &mut Batch, pts: &[(f32, f32)]| {
+        for pair in pts.windows(2) {
+            let (a, b) = (p(pair[0].0, pair[0].1), p(pair[1].0, pair[1].1));
+            batch.stroke(a.0, a.1, b.0, b.1, w, col);
+        }
+    };
+    match icon {
+        LineIcon::Book => {
+            batch.outline(Rect::new(ox + 5.0 * k, oy + 3.0 * k, 14.0 * k, 16.0 * k), col, 2.0 * k, w);
+            line(batch, &[(9.0, 7.0), (15.0, 7.0)]);
+            line(batch, &[(5.0, 19.0), (7.0, 21.5), (19.0, 21.5)]);
+        }
+        LineIcon::Select => {
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(8.0, 12.5), (11.0, 15.5), (16.0, 9.0)]);
+        }
+        LineIcon::Eye | LineIcon::EyeOff => {
+            batch.outline(Rect::new(ox + 2.5 * k, oy + 6.0 * k, 19.0 * k, 12.0 * k), col, 6.0 * k, w);
+            batch.outline(Rect::new(ox + 9.5 * k, oy + 9.5 * k, 5.0 * k, 5.0 * k), col, 2.5 * k, w);
+            if icon == LineIcon::EyeOff {
+                line(batch, &[(3.0, 3.0), (21.0, 21.0)]);
+            }
+        }
+        LineIcon::Down => {
+            line(batch, &[(12.0, 4.0), (12.0, 15.0)]);
+            line(batch, &[(7.0, 10.0), (12.0, 15.0), (17.0, 10.0)]);
+            line(batch, &[(5.0, 20.0), (19.0, 20.0)]);
+        }
+        LineIcon::Tag => {
+            line(batch, &[(3.0, 12.0), (3.0, 4.0), (11.0, 4.0), (21.0, 14.0), (13.0, 22.0), (3.0, 12.0)]);
+            batch.circle(ox + 7.5 * k, oy + 8.0 * k, 1.0 * k, col);
+        }
+        LineIcon::Trash => {
+            line(batch, &[(4.0, 7.0), (20.0, 7.0)]);
+            line(batch, &[(9.0, 7.0), (9.0, 4.0), (15.0, 4.0), (15.0, 7.0)]);
+            line(batch, &[(6.0, 7.0), (7.0, 20.0), (17.0, 20.0), (18.0, 7.0)]);
+        }
+        LineIcon::PhoneDown => {
+            batch.outline(Rect::new(ox + 7.0 * k, oy + 3.0 * k, 10.0 * k, 18.0 * k), col, 1.5 * k, w);
+            line(batch, &[(12.0, 7.5), (12.0, 13.5)]);
+            line(batch, &[(9.5, 11.0), (12.0, 13.5), (14.5, 11.0)]);
+        }
+        LineIcon::Filter => {
+            line(batch, &[(4.0, 7.0), (20.0, 7.0)]);
+            line(batch, &[(7.0, 12.0), (17.0, 12.0)]);
+            line(batch, &[(10.0, 17.0), (14.0, 17.0)]);
+        }
+        LineIcon::Arc => {
+            // From the top, clockwise, round to the left of the top: 289 degrees.
+            let n = 26;
+            let mut prev = p(12.0, 3.0);
+            for i in 1..=n {
+                let a = -std::f32::consts::FRAC_PI_2 + (289.0f32.to_radians()) * i as f32 / n as f32;
+                let next = p(12.0 + 9.0 * a.cos(), 12.0 + 9.0 * a.sin());
+                batch.stroke(prev.0, prev.1, next.0, next.1, w, col);
+                prev = next;
+            }
+        }
+    }
+}
+
+// ---- Edges and fades ----
+
+/// What a scrolled header does to the page under it: the page behind it blurred and washed
+/// with its own colour, strongest at the top and fading out over the last 38%, so covers go
+/// from sharp to soft to gone without a line. `rect` is the strip from the top of the screen.
+/// Without frosted glass the title row is simply the page colour.
+pub(crate) fn draw_header_edge(batch: &mut Batch, pal: &Palette, rect: Rect, row_bottom: f32, frosted: bool, page: u32) {
+    if frosted {
+        batch.frost_fade(rect, Rgba::hex(page).with_alpha(pal.fade_alpha), 0.62);
+    } else {
+        batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page), 0.0);
+    }
+}
+
+/// The wash behind the bar at the bottom of a page: the page colour growing to its strength
+/// over `height`, in even steps (the mockup's `.fade`).
+pub(crate) fn draw_bottom_fade(batch: &mut Batch, pal: &Palette, d: f32, width: f32, bottom: f32, height: f32, page: u32) {
+    if pal.fade_alpha <= 0.0 {
+        return;
+    }
+    const STEPS: usize = 26;
+    let h = height / STEPS as f32;
+    for i in 0..STEPS {
+        let a = pal.fade_alpha * (i as f32 + 0.5) / STEPS as f32;
+        batch.rect(Rect::new(0.0, bottom - height + i as f32 * h, width, h + 0.5 * d.min(1.0)), Rgba::hex(page).with_alpha(a), 0.0);
+    }
 }
 
 #[cfg(all(test, feature = "wgpu"))]
@@ -466,7 +576,7 @@ mod board_tests {
                 let tw = r.measure("Removed from history", pal.px(Role::Chip, d), 300.0 * d, pal.weight(Role::Chip));
                 let aw = r.measure("Undo", pal.px(Role::Chip, d), 100.0 * d, pal.weight(Role::Chip));
                 let (pill, action) = gp::message_pill(W, bar.y, tw, aw, d);
-                draw_message_pill(gl, r, batch, pal, d, pill, action, "Removed from history", "Undo", fill, pal.bg);
+                draw_message_pill(gl, r, batch, pal, d, pill, action, "Removed from history", "Undo", 0.0, true, fill, pal.bg);
                 parts += 2;
             }
             1 => {

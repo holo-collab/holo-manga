@@ -28,7 +28,8 @@ impl AppState {
                 let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
                 let top = self.library_grid_top();
                 let n = self.visible_library_count();
-                self.hit_manga_grid(x, y, top, n, comfortable).map(|i| {
+                let hit = if self.library_flow() { self.library_cover_at(x, y).filter(|_| self.cover_menu.is_none()) } else { self.hit_manga_grid(x, y, top, n, comfortable) };
+                hit.map(|i| {
                     let r = self.grid_card_rect(i, top, comfortable);
                     Rect::new(r.x, r.y, r.w, r.h + self.grid_metrics(comfortable).below)
                 })

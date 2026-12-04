@@ -81,6 +81,9 @@ pub struct Palette {
     /// What dims the page behind a sheet or a dialog (colour, strength).
     pub scrim: u32,
     pub scrim_alpha: f32,
+    /// The page colour's strength in the fade behind the bars and in the frosted edge under a
+    /// scrolled header (the mockup's `--fade`: 60% dark, 65% light). Classic has none.
+    pub fade_alpha: f32,
     pub error_text: u32,
     pub warn_text: u32,
     /// The empty part of a progress bar, drawn at `track_alpha`.
@@ -284,6 +287,7 @@ pub const CLASSIC: Palette = Palette {
     shadow_big: 0.0,
     scrim: 0x000000,
     scrim_alpha: 0.5,
+    fade_alpha: 0.0,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
     track: 0xFFFFFF,
@@ -346,6 +350,7 @@ pub const MODERN_DARK: Palette = Palette {
     shadow_big: 0.42,
     scrim: 0x000000,
     scrim_alpha: 0.5,
+    fade_alpha: 0.60,
     error_text: 0xE57373,
     warn_text: 0xE0A040,
     track: 0xFFFFFF,
@@ -408,6 +413,7 @@ pub const MODERN_LIGHT: Palette = Palette {
     shadow_big: 0.14,
     scrim: 0x11151C,
     scrim_alpha: 0.35,
+    fade_alpha: 0.65,
     error_text: 0xC62828,
     warn_text: 0x8F4E00,
     track: 0x000000,
