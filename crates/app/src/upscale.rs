@@ -131,7 +131,7 @@ const GPU_SUSTAINED_SPEED: i32 = 1;
 const GPU_FLAG_ENABLE_QUANT: i64 = 1 << 0;
 const GPU_FLAG_ENABLE_SERIALIZATION: i64 = 1 << 3;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct RuntimeConfig {
     pub native_lib_dir: String,
     pub npu_lib_dir: String,
@@ -203,7 +203,6 @@ struct Engine {
     out_lut: [u8; 256],
     in_is_f32: bool,
     status_detail: String,
-    teardowns: u32,
 }
 
 unsafe impl Send for Engine {}
@@ -230,12 +229,10 @@ impl Engine {
             out_lut: lut,
             in_is_f32: false,
             status_detail: "Not initialized".into(),
-            teardowns: 0,
         }
     }
 
     fn teardown_interpreter(&mut self) {
-        self.teardowns += 1;
         if let Some(ref fns) = self.fns {
             unsafe {
                 if !self.interpreter.is_null() {
@@ -503,24 +500,43 @@ impl Engine {
 
 static ENGINE: OnceLock<Mutex<Engine>> = OnceLock::new();
 
-/// Records where the runtime libraries live. Returns true when the engine
-/// already existed with different paths: the caller must then queue a reload on
-/// the upscale thread (loading the GPU delegate can take minutes when its
-/// kernel cache is missing, so it never runs here). Same paths: nothing happens.
+static PATHS: manga_core::npu_paths::PathsHolder = manga_core::npu_paths::PathsHolder::new();
+
+/// Records where the runtime libraries live. Never takes the engine lock (the
+/// upscale thread holds it for a whole GPU load), so the render worker cannot
+/// get stuck behind it. Returns true when the paths changed: the caller must
+/// queue a reload on the upscale thread, which picks the new paths up there.
 pub fn init_paths(native_lib_dir: String, npu_lib_dir: String, cache_dir: String) -> bool {
-    let cfg = RuntimeConfig { native_lib_dir, npu_lib_dir, cache_dir };
-    if let Some(m) = ENGINE.get() {
-        if let Ok(mut eng) = m.lock() {
-            if eng.cfg == cfg {
-                return false;
-            }
-            eng.cfg = cfg;
-            return true;
+    use manga_core::npu_paths::{NpuPaths, PathsChange};
+    let paths = NpuPaths { native_lib_dir, npu_lib_dir, cache_dir };
+    match PATHS.set(paths.clone()) {
+        PathsChange::First => {
+            let cfg = RuntimeConfig {
+                native_lib_dir: paths.native_lib_dir,
+                npu_lib_dir: paths.npu_lib_dir,
+                cache_dir: paths.cache_dir,
+            };
+            let _ = ENGINE.set(Mutex::new(Engine::empty(cfg)));
+            false
         }
-        return false;
+        PathsChange::Same => false,
+        PathsChange::Changed => true,
     }
-    let _ = ENGINE.set(Mutex::new(Engine::empty(cfg)));
-    false
+}
+
+/// Copies the latest paths into the engine (called on the upscale thread, with
+/// the engine lock held). A different runtime library folder needs a fresh load.
+fn adopt_paths(eng: &mut Engine) {
+    if let Some(p) = PATHS.get() {
+        if p.native_lib_dir != eng.cfg.native_lib_dir {
+            eng.fns = None;
+        }
+        eng.cfg = RuntimeConfig {
+            native_lib_dir: p.native_lib_dir,
+            npu_lib_dir: p.npu_lib_dir,
+            cache_dir: p.cache_dir,
+        };
+    }
 }
 
 pub fn reload_backend() -> UpscaleBackend {
@@ -531,6 +547,7 @@ pub fn reload_backend() -> UpscaleBackend {
         return UpscaleBackend::Unavailable;
     };
     eng.teardown_interpreter();
+    adopt_paths(&mut eng);
     let _ = eng.ensure_loaded();
     eng.backend
 }
@@ -829,20 +846,6 @@ const _: () = {
 mod tests {
     use super::*;
     use std::mem::{align_of, offset_of, size_of};
-
-    #[test]
-    fn init_paths_twice_with_same_paths_does_not_reload() {
-        let p = |d: &str| (format!("/n/{d}"), format!("/q/{d}"), format!("/c/{d}"));
-        let (a, b, c) = p("one");
-        assert!(!init_paths(a.clone(), b.clone(), c.clone()));
-        let before = ENGINE.get().unwrap().lock().unwrap().teardowns;
-        assert!(!init_paths(a, b, c));
-        assert_eq!(ENGINE.get().unwrap().lock().unwrap().teardowns, before);
-        // Changed paths: returns without loading; the reload is the caller's job.
-        let (a, b, c) = p("two");
-        assert!(init_paths(a, b, c));
-        assert_eq!(ENGINE.get().unwrap().lock().unwrap().teardowns, before);
-    }
 
     #[test]
     fn qnn_delegate_options_matches_aarch64_c_abi() {
