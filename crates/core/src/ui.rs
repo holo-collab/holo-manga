@@ -810,6 +810,10 @@ pub struct TouchTracker {
     pub vel_x: f32,
     pub vel_y: f32,
     pub prev_fling_vel: f32,
+    /// A point on the finger's path about 80 to 160 ms back: a glide needs the finger to have
+    /// really travelled from it (see `LIFT_TRAVEL_DP`).
+    pub ref_y: f32,
+    pub ref_ms: u64,
     pub last_tap_ms: u64,
     pub last_tap_x: f32,
     pub last_tap_y: f32,
@@ -996,10 +1000,14 @@ pub struct AppState {
     pub pending_center_tap: Option<(f32, f32, u64)>,
     /// How far a pull-to-refresh on the manga page has been dragged, in px.
     pub pull_dist: f32,
-    /// How far a finger has pulled down on the Library at its top, and whether that
-    /// already started the check (once per touch).
+    /// How far a finger has pulled down on the Library or Updates at its top, in px of
+    /// finger travel. The page follows by `pull_offset`.
     pub lib_pull: f32,
-    pub lib_pull_fired: bool,
+    /// The finger went down with the page already at its top: only such a touch can pull.
+    pub lib_pull_armed: bool,
+    /// The spring-back after letting go: where it began (px of page offset) and how long it
+    /// has run (seconds). None when the page is at rest, so nothing is drawn while idle.
+    pub lib_spring: Option<(f32, f32)>,
     /// The tab bar is shrunk to the current tab (the phone Library, scrolled down), and the
     /// scroll it last changed at.
     pub bar_mini: bool,
@@ -1394,7 +1402,8 @@ impl AppState {
             pending_center_tap: None,
             pull_dist: 0.0,
             lib_pull: 0.0,
-            lib_pull_fired: false,
+            lib_pull_armed: false,
+            lib_spring: None,
             bar_mini: false,
             bar_scroll: 0.0,
             lib_selection: None,
@@ -3560,6 +3569,9 @@ impl AppState {
     }
 
     pub fn switch_main_tab(&mut self, tab: MainTab, db: &MangaDb) {
+        // A page still springing back from a pull is at rest before it is left.
+        self.lib_pull = 0.0;
+        self.stop_pull_spring();
         self.history_dialog = None;
         self.close_inline_search();
         self.lib_sheet_open = false;
@@ -5283,13 +5295,14 @@ impl AppState {
                 return true;
             }
         }
-        self.fling_vel.abs() > 12.0
+        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0
     }
 
     pub fn step_scroll(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.033);
         self.last_frame = now;
+        self.step_pull_spring(dt);
         if let Some(r) = self.reader.as_mut() {
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
                 r.page_drag_x *= (-18.0 * dt).exp();
@@ -5481,7 +5494,8 @@ impl AppState {
                 self.touch.active = true;
                 self.pull_dist = 0.0;
                 self.lib_pull = 0.0;
-                self.lib_pull_fired = false;
+                self.stop_pull_spring();
+                self.lib_pull_armed = self.scroll_y <= 0.0;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_anchor = None;
                 }
@@ -5489,6 +5503,8 @@ impl AppState {
                 self.touch.start_y = y;
                 self.touch.last_x = x;
                 self.touch.last_y = y;
+                self.touch.ref_y = y;
+                self.touch.ref_ms = now_ms;
                 self.touch.moved = false;
                 self.touch.last_ms = now_ms;
                 self.touch.down_ms = now_ms;
@@ -5536,6 +5552,10 @@ impl AppState {
                 let inst_vy = dy / dt;
                 self.touch.vel_x = self.touch.vel_x * 0.45 + inst_vx * 0.55;
                 self.touch.vel_y = self.touch.vel_y * 0.45 + inst_vy * 0.55;
+                if now_ms.saturating_sub(self.touch.ref_ms) >= 80 {
+                    self.touch.ref_y = self.touch.last_y;
+                    self.touch.ref_ms = self.touch.last_ms;
+                }
                 self.touch.last_x = x;
                 self.touch.last_y = y;
                 self.touch.last_ms = now_ms;
@@ -5587,7 +5607,7 @@ impl AppState {
                         if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
                             self.pull_dist = (self.pull_dist + dy * 0.5).max(0.0);
                         } else if self.library_pull_move(dy) {
-                            // Pulling the Library down at its top: the check starts; the page stays.
+                            // Pulling the Library or Updates down at its top: the page follows.
                         } else {
                             self.scroll_y = (self.scroll_y - dy).clamp(0.0, self.max_scroll.max(0.0));
                             self.track_bar_scroll();
@@ -5607,6 +5627,11 @@ impl AppState {
                 // not start a glide.
                 if now_ms.saturating_sub(self.touch.last_ms) > 100 {
                     self.touch.vel_x = 0.0;
+                    self.touch.vel_y = 0.0;
+                }
+                // A finger that has hardly travelled over its last moments (it slowed to a stop,
+                // or jumped a pixel or two as it lifted) has no speed, whatever the readings say.
+                if (self.touch.last_y - self.touch.ref_y).abs() < LIFT_TRAVEL_DP * self.density {
                     self.touch.vel_y = 0.0;
                 }
                 if std::mem::take(&mut self.touch.long_fired) {
@@ -5631,6 +5656,11 @@ impl AppState {
                     if go {
                         self.refresh_detail_manga();
                     }
+                    return;
+                }
+                if self.lib_pull > 0.0 {
+                    // Let go of a pull: the check starts if it was deliberate; the page springs back.
+                    self.library_pull_release(now_ms);
                     return;
                 }
                 if self.touch.moved && !self.lib_sheet_open && self.migrate_confirm.is_none() {
@@ -5668,21 +5698,13 @@ impl AppState {
                             }
                         } else if let Some(r) = self.reader.as_mut() {
                             if r.mode == ReaderMode::Webtoon && r.zoom <= 1.01 {
-                                let mut v = self.touch.vel_y * 1.15;
-                                if v.signum() == self.touch.prev_fling_vel.signum() && self.touch.prev_fling_vel.abs() > 300.0 {
-                                    v += self.touch.prev_fling_vel * 0.70;
-                                }
-                                r.strip_vel = v.clamp(-28000.0, 28000.0);
+                                r.strip_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel);
                             }
                         }
                     } else if self.search_row_sideways == Some(true) || strip_slid {
                         self.fling_vel = 0.0;
                     } else {
-                        let mut v = self.touch.vel_y * 1.15;
-                        if v.signum() == self.touch.prev_fling_vel.signum() && self.touch.prev_fling_vel.abs() > 300.0 {
-                            v += self.touch.prev_fling_vel * 0.70;
-                        }
-                        self.fling_vel = v.clamp(-28000.0, 28000.0);
+                        self.fling_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel);
                     }
                     return;
                 }
@@ -8106,3 +8128,21 @@ mod empty_page_tests;
 #[cfg(test)]
 #[path = "setup_glass_tests.rs"]
 mod setup_glass_tests;
+
+/// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
+/// `prev` the glide it put its finger down on. A finger that only stopped the glide (it rested,
+/// or barely moved) leaves the list still; only a real flick (over 300 px/s) in the same
+/// direction as the old glide adds 70% of it.
+pub(crate) fn fling_after(vel: f32, prev: f32) -> f32 {
+    let mut v = vel * 1.15;
+    if v.abs() < 300.0 {
+        return if prev.abs() > 14.0 { 0.0 } else { v.clamp(-28000.0, 28000.0) };
+    }
+    if v.signum() == prev.signum() && prev.abs() > 300.0 {
+        v += prev * 0.70;
+    }
+    v.clamp(-28000.0, 28000.0)
+}
+
+/// The finger must have travelled this far (dp) in its last 80 to 160 ms for the lift to glide.
+pub const LIFT_TRAVEL_DP: f32 = 6.0;

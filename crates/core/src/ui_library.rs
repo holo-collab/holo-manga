@@ -200,6 +200,16 @@ pub struct NameLines {
     pub split: u32,
 }
 
+/// The page follows a pull at this share of the finger's travel, up to the cap.
+pub const PULL_RESIST: f32 = 0.5;
+pub const PULL_CAP_DP: f32 = 96.0;
+/// Letting go with the page this far down (dp) starts a check.
+pub const PULL_THRESHOLD_DP: f32 = 72.0;
+/// The spring-back after letting go.
+pub const PULL_SPRING_S: f32 = 0.2;
+/// A pull shorter than this (ms) is a flick and never starts a check.
+pub const PULL_MIN_MS: u64 = 250;
+
 impl AppState {
     // ---- which layout ----
 
@@ -457,22 +467,83 @@ impl AppState {
         true
     }
 
-    /// A finger dragging down on the Library: counts the drag when the page is at its top,
-    /// and starts the check once, past the threshold. True when the drag was the pull's (the
-    /// page does not move).
+    /// A finger dragging down on the Library or Updates: counts the drag when the page is at its
+    /// top, and the page follows it (see `pull_offset`). True when the drag was the pull's. The
+    /// check starts when the finger lets go, not before.
     pub(crate) fn library_pull_move(&mut self, dy: f32) -> bool {
         if !self.can_pull_to_check() {
             return false;
         }
-        if self.touch.start_y < self.library_pull_top() || !(self.lib_pull > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
+        if !self.lib_pull_armed || self.touch.start_y < self.library_pull_top() || !(self.lib_pull > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
             return false;
         }
         self.lib_pull = (self.lib_pull + dy).max(0.0);
-        if !self.lib_pull_fired && self.lib_pull >= self.pull_threshold() {
-            self.lib_pull_fired = true;
+        self.lib_spring = None;
+        self.scroll_y = -self.pull_offset();
+        true
+    }
+
+    /// How far the page is moved down by the pull: half the finger's travel, up to 96 dp.
+    pub fn pull_offset(&self) -> f32 {
+        (self.lib_pull * PULL_RESIST).min(PULL_CAP_DP * self.density)
+    }
+
+    /// How far the page must be moved down (72 dp) for letting go to start a check.
+    pub fn library_pull_threshold(&self) -> f32 {
+        PULL_THRESHOLD_DP * self.density
+    }
+
+    /// How full the spinner above the page is: 0 at rest, 1 once letting go would start a check.
+    pub fn pull_fill(&self) -> f32 {
+        (-self.scroll_y.min(0.0) / self.library_pull_threshold()).clamp(0.0, 1.0)
+    }
+
+    /// Where the page's content starts at rest, which the pull opens a gap above: the spinner
+    /// sits in that gap, centred.
+    pub fn pull_gap_top(&self) -> f32 {
+        self.library_pull_top()
+    }
+
+    /// How far the page is down from its top right now (a pull or the spring-back), in px.
+    pub fn pull_shown(&self) -> f32 {
+        (-self.scroll_y).max(0.0)
+    }
+
+    /// The finger lifted after a pull: a deliberate one (past the threshold, and not a flick)
+    /// starts the check; the page springs back either way.
+    pub(crate) fn library_pull_release(&mut self, now_ms: u64) {
+        let shown = self.pull_offset();
+        let deliberate = shown >= self.library_pull_threshold() && now_ms.saturating_sub(self.touch.down_ms) >= PULL_MIN_MS;
+        self.lib_pull = 0.0;
+        self.lib_spring = (shown > 0.0).then_some((shown, 0.0));
+        if deliberate {
             self.start_library_check();
         }
-        true
+    }
+
+    /// Moves the spring-back on by `dt` seconds: the page eases up to its top in about 200 ms.
+    /// Called every frame the host draws while `needs_scroll_frame` says so; at rest it does nothing.
+    pub fn step_pull_spring(&mut self, dt: f32) {
+        let Some((from, t)) = self.lib_spring else { return };
+        if self.touch.active || !self.can_pull_to_check() {
+            self.stop_pull_spring();
+            return;
+        }
+        let t = t + dt;
+        if t >= PULL_SPRING_S {
+            self.stop_pull_spring();
+            return;
+        }
+        let left = 1.0 - t / PULL_SPRING_S;
+        self.scroll_y = -from * left * left * left;
+        self.lib_spring = Some((from, t));
+    }
+
+    /// The page is at rest at its top again.
+    pub(crate) fn stop_pull_spring(&mut self) {
+        if self.lib_spring.take().is_some() || self.scroll_y < 0.0 {
+            self.scroll_y = 0.0;
+        }
     }
 
     /// A pull down may check the library: on a phone's Library (with titles, not while picking

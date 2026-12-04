@@ -51,6 +51,43 @@ pub(crate) fn measure_words(r: &mut Renderer, st: &AppState) {
     }
 }
 
+// ---- the pull ----
+
+/// The small spinner in the gap a pull opens above the page: its ring fills as the pull nears
+/// the threshold and is solid once letting go would start a check. Round in Modern, square in
+/// Classic. Draws nothing, and costs nothing, while the page is at rest.
+pub(crate) fn draw_pull_spinner(batch: &mut Batch, st: &AppState) {
+    let shown = st.pull_shown();
+    if shown <= 0.0 {
+        return;
+    }
+    let (pal, d) = (palette(st), st.density);
+    let (cx, cy) = (st.content_left() + st.content_width() * 0.5, st.pull_gap_top() + shown * 0.5);
+    // It fades in as the gap opens, so it never shows half hidden.
+    let appear = (shown / (32.0 * d)).min(1.0);
+    let fill = st.pull_fill();
+    let full = fill >= 1.0;
+    let lit = (fill * 12.0).round() as usize;
+    let half = 16.0 * d;
+    if pal.round {
+        batch.circle(cx, cy, half + d, Rgba::hex(pal.accent).with_alpha(0.35 * appear));
+        batch.circle(cx, cy, half, Rgba::hex(pal.bar).with_alpha(appear));
+    } else {
+        batch.rect(Rect::new(cx - half - d, cy - half - d, 2.0 * half + 2.0 * d, 2.0 * half + 2.0 * d), Rgba::hex(pal.accent).with_alpha(0.35 * appear), 0.0);
+        batch.rect(Rect::new(cx - half, cy - half, 2.0 * half, 2.0 * half), Rgba::hex(pal.bar).with_alpha(appear), 0.0);
+    }
+    for i in 0..12usize {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let alpha = if i < lit { if full { 1.0 } else { 0.75 } } else { 0.12 } * appear;
+        let (x, y) = (cx + a.cos() * 9.0 * d, cy + a.sin() * 9.0 * d);
+        if pal.round {
+            batch.circle(x, y, 2.2 * d, Rgba::hex(pal.accent).with_alpha(alpha));
+        } else {
+            batch.rect(Rect::new(x - 2.0 * d, y - 2.0 * d, 4.0 * d, 4.0 * d), Rgba::hex(pal.accent).with_alpha(alpha), 0.0);
+        }
+    }
+}
+
 // ---- the column ----
 
 /// Everything under the header: the switch, the chips, the notes, the Continue card, and the

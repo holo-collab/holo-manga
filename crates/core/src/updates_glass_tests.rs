@@ -208,20 +208,21 @@ fn a_tap_where_the_refresh_button_was_does_nothing_in_either_look() {
 // ---- pull to refresh, with the Library's pill ----
 
 #[test]
-fn pulling_updates_down_starts_one_check_and_the_page_does_not_move() {
+fn pulling_updates_down_starts_one_check_when_the_finger_lets_go() {
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = phone(look);
         st.max_scroll = 4000.0;
-        let th = st.pull_threshold();
+        let need = 2.0 * st.library_pull_threshold();
         let (x, y0) = (W * 0.5, st.height * 0.4);
-        drag(&mut st, &db, x, y0, y0 + th - 10.0);
+        drag(&mut st, &db, x, y0, y0 + need - 10.0);
+        st.on_touch_up_with_vel(x, y0 + need - 10.0, 0.0, 0.0, 900, &db);
         assert!(st.lib_sync.is_none(), "{look:?}: short of the threshold nothing starts");
-        drag(&mut st, &db, x, y0 + th - 10.0, y0 + th * 3.0);
+        drag(&mut st, &db, x, y0, y0 + need * 1.5);
+        assert!(st.lib_sync.is_none(), "{look:?}: the check waits for the finger to let go");
+        assert!(st.pull_shown() > 0.0, "{look:?}: the page follows the finger");
+        st.on_touch_up_with_vel(x, y0 + need * 1.5, 0.0, 0.0, 900, &db);
         assert!(st.lib_sync.is_some(), "{look:?}");
         assert_eq!(fetches(&st), 4, "{look:?}: every title asked once");
-        assert_eq!(st.scroll_y, 0.0, "{look:?}: the page stays put");
-        st.on_touch_up_with_vel(x, y0 + th * 3.0, 0.0, 0.0, 900, &db);
-        assert_eq!(fetches(&st), 4, "{look:?}");
     }
 }
 
@@ -229,7 +230,7 @@ fn pulling_updates_down_starts_one_check_and_the_page_does_not_move() {
 fn a_pull_on_updates_only_counts_from_the_top_and_never_while_a_check_runs() {
     let (db, mut st) = phone(Look::Modern);
     st.max_scroll = 4000.0;
-    let th = st.pull_threshold();
+    let th = 3.0 * st.library_pull_threshold();
     let (x, y0) = (W * 0.5, st.height * 0.4);
     st.scroll_y = 300.0;
     drag(&mut st, &db, x, y0, y0 + th * 2.0);
@@ -246,7 +247,7 @@ fn a_pull_on_updates_only_counts_from_the_top_and_never_while_a_check_runs() {
 #[test]
 fn a_pull_that_starts_on_the_header_is_not_a_pull() {
     let (db, mut st) = phone(Look::Modern);
-    let th = st.pull_threshold();
+    let th = 3.0 * st.library_pull_threshold();
     let y = st.top_ins + 10.0;
     drag(&mut st, &db, W * 0.5, y, y + th * 2.0);
     st.on_touch_up_with_vel(W * 0.5, y + th * 2.0, 0.0, 0.0, 900, &db);
@@ -257,7 +258,7 @@ fn a_pull_that_starts_on_the_header_is_not_a_pull() {
 fn a_computer_has_no_pull_on_updates() {
     let (db, mut st) = phone(Look::Modern);
     st.desktop = true;
-    let th = st.pull_threshold();
+    let th = 3.0 * st.library_pull_threshold();
     let (x, y0) = (W * 0.5, st.height * 0.4);
     drag(&mut st, &db, x, y0, y0 + th * 2.0);
     st.on_touch_up_with_vel(x, y0 + th * 2.0, 0.0, 0.0, 900, &db);

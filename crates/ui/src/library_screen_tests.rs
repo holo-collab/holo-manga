@@ -239,3 +239,32 @@ fn the_chips_are_drawn_where_the_page_has_them_and_where_a_tap_lands() {
         }
     }
 }
+
+#[test]
+fn a_pull_draws_the_spinner_in_the_gap_and_a_page_at_rest_draws_none() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, mut st) = state(21, true, look);
+        paint_covers(&gl, &mut r, &st);
+        let at = |px: &[u8], x: f32, y: f32| {
+            let i = (y as usize * W as usize + x as usize) * 4;
+            [px[i], px[i + 1], px[i + 2]]
+        };
+        let rest = shot(&gl, &mut r, &mut pages, &mut st);
+        // Pulled down 80 dp (past the threshold): the ring is solid in the gap above the page.
+        st.scroll_y = -80.0 * D;
+        let pulled = shot(&gl, &mut r, &mut pages, &mut st);
+        let (cx, cy) = (st.content_left() + st.content_width() * 0.5, st.pull_gap_top() + 40.0 * D);
+        // A lit dot of the ring, straight above the centre.
+        let dot = (cx, cy - 9.0 * D);
+        assert_eq!(st.pull_fill(), 1.0);
+        assert_ne!(at(&pulled, dot.0, dot.1), at(&rest, dot.0, dot.1), "{look:?}: no spinner in the gap");
+        save(&format!("pull-{look:?}"), &pulled);
+        // Back at rest: the same picture as before, nothing left behind.
+        st.scroll_y = 0.0;
+        assert_eq!(shot(&gl, &mut r, &mut pages, &mut st), rest, "{look:?}");
+    }
+}

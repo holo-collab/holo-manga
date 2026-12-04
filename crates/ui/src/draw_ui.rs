@@ -124,6 +124,9 @@ pub fn draw_app(
                 batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
                 draw_main_content(gl, r, batch, st, tab);
             }
+            if matches!(tab, MainTab::Library | MainTab::Updates) {
+                crate::library_draw::draw_pull_spinner(batch, st);
+            }
             // The shrunk bar's and the pill's words are measured before the frosted strips are
             // captured, so the strips are the size the bars will be.
             crate::library_draw::measure_words(r, st);

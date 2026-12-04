@@ -101,20 +101,22 @@ fn classic_has_no_refresh_button_either_and_its_two_icons_move_right() {
 // ---- pull to refresh ----
 
 #[test]
-fn a_pull_past_the_threshold_starts_one_check_and_the_page_does_not_move() {
+fn a_pull_past_the_threshold_starts_one_check_when_the_finger_lets_go() {
     let (db, mut st) = library(Look::Modern, 4);
     st.max_scroll = 4000.0;
     let (x, y0) = (W * 0.5, st.height * 0.4);
-    let th = st.pull_threshold();
-    drag(&mut st, &db, x, y0, y0 + th - 10.0, 8.0);
-    assert!(st.lib_sync.is_none(), "short of the threshold nothing starts");
-    // On past it, and well beyond: still exactly one check.
-    drag_on(&mut st, &db, x, y0 + th - 10.0, y0 + th * 3.0);
+    // The page follows at half the finger, so 72 dp of page is 144 dp of finger.
+    let need = 2.0 * st.library_pull_threshold();
+    drag(&mut st, &db, x, y0, y0 + need - 10.0, 8.0);
+    assert!(st.lib_sync.is_none());
+    release(&mut st, &db, x, y0 + need - 10.0);
+    assert!(st.lib_sync.is_none(), "letting go short of the threshold starts nothing");
+    // On past it, and well beyond: nothing starts while the finger is down.
+    drag(&mut st, &db, x, y0, y0 + need * 3.0, 8.0);
+    assert!(st.lib_sync.is_none(), "the check waits for the finger to let go");
+    release(&mut st, &db, x, y0 + need * 3.0);
     assert!(st.lib_sync.is_some());
     assert_eq!(fetches(&st), 4, "every title asked once");
-    assert_eq!(st.scroll_y, 0.0, "the page stays where it is");
-    release(&mut st, &db, x, y0 + th * 3.0);
-    assert_eq!(fetches(&st), 4);
 }
 
 /// More moves of a finger already down.
@@ -135,9 +137,9 @@ fn a_pull_while_a_check_runs_does_not_start_a_second() {
     assert_eq!(st.queue_library_sync(), 4);
     st.cmds.clear();
     let (x, y0) = (W * 0.5, st.height * 0.4);
-    let th = st.pull_threshold();
-    drag(&mut st, &db, x, y0, y0 + th * 2.0, 8.0);
-    release(&mut st, &db, x, y0 + th * 2.0);
+    let th = 3.0 * st.library_pull_threshold();
+    drag(&mut st, &db, x, y0, y0 + th, 8.0);
+    release(&mut st, &db, x, y0 + th);
     assert_eq!(fetches(&st), 0, "no second check while one runs");
     assert_eq!(st.lib_sync.as_ref().unwrap().total, 4);
 }
@@ -148,7 +150,7 @@ fn a_pull_only_counts_from_the_top_of_the_page_and_scrolling_up_never_starts_one
     st.max_scroll = 4000.0;
     st.scroll_y = 300.0;
     let (x, y0) = (W * 0.5, st.height * 0.4);
-    let th = st.pull_threshold();
+    let th = 3.0 * st.library_pull_threshold();
     drag(&mut st, &db, x, y0, y0 + th * 2.0, 8.0);
     release(&mut st, &db, x, y0 + th * 2.0);
     assert!(st.lib_sync.is_none(), "not at the top, so it only scrolls");
@@ -164,7 +166,7 @@ fn a_pull_only_counts_from_the_top_of_the_page_and_scrolling_up_never_starts_one
 fn classic_pulls_to_refresh_too_but_only_from_the_grid() {
     let (db, mut st) = library(Look::Classic, 4);
     st.max_scroll = 4000.0;
-    let th = st.pull_threshold();
+    let th = 3.0 * st.library_pull_threshold();
     // Started on the header: nothing.
     let y_head = st.top_ins + 20.0;
     drag(&mut st, &db, W * 0.5, y_head, y_head + th * 2.0, 8.0);
@@ -180,7 +182,7 @@ fn classic_pulls_to_refresh_too_but_only_from_the_grid() {
 fn an_empty_library_has_nothing_to_pull() {
     let (db, mut st) = library(Look::Modern, 0);
     let (x, y0) = (W * 0.5, st.height * 0.4);
-    let th = st.pull_threshold();
+    let th = 3.0 * st.library_pull_threshold();
     drag(&mut st, &db, x, y0, y0 + th * 2.0, 8.0);
     release(&mut st, &db, x, y0 + th * 2.0);
     assert!(st.lib_sync.is_none());
@@ -917,5 +919,227 @@ fn the_continue_card_notes_and_pull_still_work_in_the_list() {
     drag(&mut st, &db, x, y0, y0 + 600.0, 40.0);
     release(&mut st, &db, x, y0 + 600.0);
     assert!(st.library_pill_active(), "one check running");
-    assert_eq!(st.scroll_y, 0.0, "the page did not move");
+    st.step_pull_spring(1.0);
+    assert_eq!(st.scroll_y, 0.0, "the page springs back to its top");
+}
+
+// ---- the page follows a pull, and springs back ----
+
+/// A pull with its own clock: finger down at 0 ms, one move every 10 ms, finger up at `up_ms`.
+fn timed_pull(st: &mut AppState, db: &MangaDb, travel: f32, up_ms: u64) {
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    st.on_touch(0, x, y0, 0, db);
+    let (mut y, mut t) = (y0, 10);
+    while y < y0 + travel {
+        y = (y + 8.0).min(y0 + travel);
+        st.on_touch(1, x, y, t, db);
+        t += 10;
+    }
+    st.on_touch_up_with_vel(x, y, 0.0, 0.0, up_ms, db);
+}
+
+#[test]
+fn the_page_follows_half_the_finger_and_stops_at_96_dp() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    drag(&mut st, &db, x, y0, y0 + 200.0, 8.0);
+    assert!(st.lib_pull > 100.0, "the finger's travel is counted");
+    assert_eq!(st.pull_shown(), st.lib_pull * 0.5, "the page is down by half of it");
+    assert_eq!(st.scroll_y, -st.pull_shown(), "and the page's own positions move with it");
+    let cap = 96.0 * st.density;
+    drag_on(&mut st, &db, x, y0 + 200.0, y0 + 1000.0);
+    assert_eq!(st.pull_shown(), cap, "never more than 96 dp");
+}
+
+#[test]
+fn the_spinner_fills_as_the_pull_nears_the_threshold() {
+    let (_db, mut st) = library(Look::Modern, 4);
+    let thr = 72.0 * st.density;
+    assert_eq!(st.library_pull_threshold(), thr);
+    assert_eq!(st.pull_fill(), 0.0, "nothing at rest");
+    st.scroll_y = -thr * 0.25;
+    assert!((st.pull_fill() - 0.25).abs() < 1e-5);
+    st.scroll_y = -thr * 0.5;
+    assert!((st.pull_fill() - 0.5).abs() < 1e-5);
+    st.scroll_y = -thr;
+    assert_eq!(st.pull_fill(), 1.0, "solid when letting go starts a check");
+    st.scroll_y = -thr * 1.3;
+    assert_eq!(st.pull_fill(), 1.0);
+    st.scroll_y = 120.0;
+    assert_eq!(st.pull_fill(), 0.0, "a page scrolled down has no spinner");
+}
+
+#[test]
+fn letting_go_exactly_at_the_threshold_starts_and_a_hair_before_does_not() {
+    for (travel, starts) in [(2.0 * 72.0 * 3.0 - 8.0, false), (2.0 * 72.0 * 3.0 + 60.0, true)] {
+        let (db, mut st) = library(Look::Modern, 4);
+        st.max_scroll = 4000.0;
+        timed_pull(&mut st, &db, travel, 900);
+        assert_eq!(st.lib_sync.is_some(), starts, "travel {travel}");
+    }
+}
+
+#[test]
+fn letting_go_before_the_threshold_springs_back_and_starts_nothing() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    timed_pull(&mut st, &db, 150.0, 900);
+    assert!(st.lib_sync.is_none());
+    assert!(st.cmds.iter().all(|c| !matches!(c, AppCmd::FetchChapters { .. })), "nothing asked");
+    assert!(st.lib_spring.is_some(), "it springs back");
+}
+
+#[test]
+fn a_short_flick_at_the_top_never_starts_a_check() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    // Far enough, but over in 100 ms: a flick, not a pull.
+    timed_pull(&mut st, &db, 800.0, 100);
+    assert!(st.lib_sync.is_none());
+    assert!(st.lib_spring.is_some(), "the page still springs back");
+}
+
+#[test]
+fn the_spring_back_ends_at_zero_and_then_nothing_redraws() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    assert!(!st.needs_scroll_frame(), "idle: no frames");
+    timed_pull(&mut st, &db, 800.0, 900);
+    assert!(st.needs_scroll_frame(), "the spring-back asks for frames");
+    let mut last = st.pull_shown();
+    assert_eq!(last, 96.0 * st.density, "it starts from where the page was");
+    let mut t = 0.0;
+    while st.needs_scroll_frame() {
+        st.step_pull_spring(0.016);
+        t += 0.016;
+        assert!(st.pull_shown() <= last, "it only moves up");
+        last = st.pull_shown();
+        assert!(t < 0.3, "about 200 ms, not longer");
+    }
+    assert!(t >= 0.18, "a visible movement, not a jump ({t})");
+    assert_eq!(st.scroll_y, 0.0);
+    assert!(st.lib_spring.is_none());
+    // At rest, stepping changes nothing and nothing asks for frames.
+    st.step_pull_spring(0.016);
+    assert_eq!(st.scroll_y, 0.0);
+    assert!(!st.needs_scroll_frame());
+}
+
+#[test]
+fn a_pull_only_begins_when_the_finger_went_down_at_the_top() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    st.scroll_y = 100.0;
+    // Scrolls up to the top and keeps going: it is a scroll, never a pull.
+    timed_pull(&mut st, &db, 800.0, 900);
+    assert!(st.lib_sync.is_none());
+    assert!(st.scroll_y >= 0.0);
+    assert!(st.lib_spring.is_none());
+}
+
+#[test]
+fn a_finger_on_the_springing_page_stops_the_spring_and_leaving_the_tab_ends_it() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    timed_pull(&mut st, &db, 150.0, 900);
+    assert!(st.scroll_y < 0.0);
+    st.on_touch(0, 100.0, 600.0, 1000, &db);
+    assert_eq!((st.scroll_y, st.lib_spring), (0.0, None));
+    st.on_touch_up_with_vel(100.0, 600.0, 0.0, 0.0, 1010, &db);
+    timed_pull(&mut st, &db, 150.0, 900);
+    st.switch_main_tab(MainTab::Browse, &db);
+    assert_eq!((st.scroll_y, st.lib_spring), (0.0, None));
+}
+
+#[test]
+fn the_pulled_page_and_its_taps_move_together() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 4000.0;
+    let at_rest = st.library_flow_layout().unwrap().switch.unwrap();
+    let (x, y0) = (W * 0.5, st.height * 0.4);
+    drag(&mut st, &db, x, y0, y0 + 100.0, 8.0);
+    let pulled = st.library_flow_layout().unwrap().switch.unwrap();
+    assert_eq!(pulled.y, at_rest.y + st.pull_shown(), "the layout every tap uses is the drawn one");
+}
+
+#[test]
+fn a_computer_does_not_follow_a_pull() {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.desktop = true;
+    st.max_scroll = 4000.0;
+    timed_pull(&mut st, &db, 600.0, 900);
+    assert_eq!((st.scroll_y, st.lib_sync.is_none()), (0.0, true));
+}
+
+// ---- a finger lifting never starts a glide the user did not make ----
+
+/// A list gliding at 4000 px/s, then a finger goes down on it (to stop it) and moves like this.
+/// `moves` are (ms, dy since the last point); the finger lifts at `up_ms` with the platform's `vy`.
+fn stop_glide_then(moves: &[(u64, f32)], up_ms: u64, vy: f32) -> AppState {
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 40000.0;
+    st.scroll_y = 3000.0;
+    st.fling_vel = 4000.0;
+    let (x, mut y) = (W * 0.5, st.height * 0.5);
+    st.on_touch(0, x, y, 0, &db);
+    for (t, dy) in moves {
+        y += dy;
+        st.on_touch(1, x, y, *t, &db);
+    }
+    st.on_touch_up_with_vel(x, y, 0.0, vy, up_ms, &db);
+    st
+}
+
+#[test]
+fn a_finger_that_stops_a_glide_and_rests_leaves_the_list_still() {
+    // It moved past the slop, then rested before lifting.
+    let st = stop_glide_then(&[(10, 40.0), (20, 40.0)], 400, f32::NAN);
+    assert_eq!(st.fling_vel, 0.0);
+}
+
+#[test]
+fn a_finger_that_stops_a_glide_with_a_small_move_leaves_the_list_still() {
+    // It moved past the slop, then rested before lifting.
+    let st = stop_glide_then(&[(10, 40.0), (20, 40.0), (120, 3.0), (220, 3.0), (320, 3.0)], 360, f32::NAN);
+    assert_eq!(st.fling_vel, 0.0, "a few pixels is not a flick");
+}
+
+#[test]
+fn a_slow_drag_that_ends_still_never_glides_whatever_the_platform_says() {
+    // 3 px every 50 ms for a second, then a lift with the platform reporting a speed.
+    let moves: Vec<(u64, f32)> = (1..=20).map(|i| (i * 50, 3.0)).collect();
+    let st = stop_glide_then(&moves, 1020, 900.0);
+    assert_eq!(st.fling_vel, 0.0);
+    // A drag without an old glide behaves the same.
+    let (db, mut st) = library(Look::Modern, 4);
+    st.max_scroll = 40000.0;
+    st.scroll_y = 3000.0;
+    let (x, mut y) = (W * 0.5, st.height * 0.5);
+    st.on_touch(0, x, y, 0, &db);
+    for i in 1..=20u64 {
+        y += 3.0;
+        st.on_touch(1, x, y, i * 50, &db);
+    }
+    st.on_touch_up_with_vel(x, y, 0.0, 900.0, 1020, &db);
+    assert_eq!(st.fling_vel, 0.0);
+}
+
+#[test]
+fn a_jump_in_the_last_move_before_the_lift_is_not_a_fling() {
+    let mut moves: Vec<(u64, f32)> = (1..=20).map(|i| (i * 50, 3.0)).collect();
+    moves.push((1004, 6.0));
+    let st = stop_glide_then(&moves, 1008, f32::NAN);
+    assert_eq!(st.fling_vel, 0.0);
+}
+
+#[test]
+fn a_real_quick_flick_still_glides_and_adds_the_old_momentum_in_the_same_direction() {
+    let moves: Vec<(u64, f32)> = (1..=10).map(|i| (i * 10, 40.0)).collect();
+    let st = stop_glide_then(&moves, 105, f32::NAN);
+    assert!(st.fling_vel > 4000.0 * 0.7 + 1000.0, "the flick and 70% of the old glide: {}", st.fling_vel);
+    // The other way round: the old glide is not added.
+    let moves: Vec<(u64, f32)> = (1..=10).map(|i| (i * 10, -40.0)).collect();
+    let st = stop_glide_then(&moves, 105, f32::NAN);
+    assert!(st.fling_vel < -1000.0);
 }
