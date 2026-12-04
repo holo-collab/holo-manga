@@ -5445,7 +5445,9 @@ impl AppState {
         if vx.is_finite() {
             self.touch.vel_x = vx;
         }
-        if vy.is_finite() {
+        // The platform's reading remembers the last 100 ms or more, so just after a turn it can
+        // still point the old way. The finger's own latest speed wins when they disagree.
+        if vy.is_finite() && !(vy.signum() != self.touch.vel_y.signum() && self.touch.vel_y.abs() > 60.0) {
             self.touch.vel_y = vy;
         }
         self.on_touch(2, x, y, now_ms, db);

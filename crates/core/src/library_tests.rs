@@ -1143,3 +1143,54 @@ fn a_real_quick_flick_still_glides_and_adds_the_old_momentum_in_the_same_directi
     let st = stop_glide_then(&moves, 105, f32::NAN);
     assert!(st.fling_vel < -1000.0);
 }
+
+#[test]
+fn the_content_follows_the_finger_exactly_through_reversals() {
+    let (db, mut st) = library(Look::Modern, 40);
+    st.max_scroll = 40000.0;
+    st.scroll_y = 5000.0;
+    let (x, mut y) = (W * 0.5, st.height * 0.5);
+    st.on_touch(0, x, y, 0, &db);
+    let mut t = 0;
+    let mut sum = 0.0;
+    // Up, down, up, down in strokes of 120 px: after every move the page is exactly where
+    // the finger's travel puts it (once it is past the slop), with no smoothing or lag.
+    for stroke in 0..8 {
+        let dir = if stroke % 2 == 0 { -1.0 } else { 1.0 };
+        for _ in 0..6 {
+            t += 8;
+            y += dir * 20.0;
+            let before = st.scroll_y;
+            st.on_touch(1, x, y, t, &db);
+            sum += before - st.scroll_y;
+            if st.touch.moved {
+                assert_eq!(st.scroll_y, before - dir * 20.0, "stroke {stroke}: the page is where the finger put it");
+            }
+        }
+    }
+    assert!(st.touch.moved && sum.is_finite());
+}
+
+#[test]
+fn a_reversal_at_the_end_of_a_stroke_glides_the_way_the_finger_last_went() {
+    // The platform's speed still remembers the stroke before the turn (+9000, down); the finger
+    // has just gone back up. The list must not glide down.
+    let (db, mut st) = library(Look::Modern, 40);
+    st.max_scroll = 40000.0;
+    st.scroll_y = 5000.0;
+    let (x, mut y) = (W * 0.5, st.height * 0.3);
+    st.on_touch(0, x, y, 0, &db);
+    let mut t = 0;
+    for _ in 0..10 {
+        t += 10;
+        y += 40.0;
+        st.on_touch(1, x, y, t, &db);
+    }
+    for _ in 0..4 {
+        t += 10;
+        y -= 60.0;
+        st.on_touch(1, x, y, t, &db);
+    }
+    st.on_touch_up_with_vel(x, y, 0.0, 9000.0, t + 5, &db);
+    assert!(st.fling_vel <= 0.0, "the finger last went up, so the page must not glide the other way: {}", st.fling_vel);
+}
