@@ -106,3 +106,32 @@ fn nothing_pinned_means_no_sources_are_asked() {
     assert!(fetched(&st).is_empty());
     assert!(st.global_results.is_empty());
 }
+
+#[test]
+fn the_scope_chips_ask_nothing_until_there_are_words() {
+    let (db, mut st) = page();
+    st.global_query.clear();
+    st.global_results.clear();
+    let hb = st.header_bottom();
+    let chips = st.search_scope_chips();
+    tap(&mut st, &db, Rect::new(chips[1].x, hb, chips[1].w, 44.0 * 3.0));
+    assert!(st.search_pinned_only, "the choice is kept");
+    assert!(fetched(&st).is_empty(), "no search is sent with no words: {:?}", st.cmds);
+    assert!(st.global_results.is_empty());
+    st.set_search_pinned_only(false);
+    assert!(fetched(&st).is_empty());
+    // Only spaces is no words either.
+    st.global_query = "   ".into();
+    st.set_search_pinned_only(true);
+    assert!(fetched(&st).is_empty());
+}
+
+#[test]
+fn tapping_the_scope_already_chosen_does_not_ask_every_source_again() {
+    let (db, mut st) = page();
+    let hb = st.header_bottom();
+    let chips = st.search_scope_chips();
+    assert!(!st.search_pinned_only);
+    tap(&mut st, &db, Rect::new(chips[0].x, hb, chips[0].w, 44.0 * 3.0));
+    assert!(fetched(&st).is_empty(), "All sources was already chosen");
+}

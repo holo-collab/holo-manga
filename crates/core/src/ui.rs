@@ -2903,10 +2903,15 @@ impl AppState {
         out
     }
 
-    /// The Pinned (or All sources) chip: asks again for the same words.
+    /// The Pinned (or All sources) chip: asks again for the same words. With no words yet (or
+    /// the same choice tapped again) it only keeps the choice and asks nothing.
     pub fn set_search_pinned_only(&mut self, pinned_only: bool) {
+        let changed = self.search_pinned_only != pinned_only;
         self.search_pinned_only = pinned_only;
         let q = self.global_query.clone();
+        if !changed || q.trim().is_empty() {
+            return;
+        }
         self.start_global_search(q);
     }
 
