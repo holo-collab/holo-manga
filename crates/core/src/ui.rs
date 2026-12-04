@@ -402,6 +402,8 @@ pub enum AppCmd {
     SetPlayerSpeed { speed: f32 },
     /// Screen brightness for this window, 0..1.
     SetBrightness { frac: f32 },
+    /// The drawn look turned dark or light, so the phone's bar icons can be light or dark.
+    SystemBars { dark: bool },
     /// Media volume, 0..1.
     SetVolume { frac: f32 },
     InstallExtension {
@@ -830,6 +832,10 @@ pub struct AppState {
     pub system_dark: bool,
     /// The system's language code, such as "en".
     pub system_lang: String,
+    /// Something outside a touch changed what is drawn; the shell clears this after redrawing.
+    pub needs_redraw: bool,
+    /// What the phone's bars were last told: true when the drawn look is dark.
+    pub bars_dark: Option<bool>,
 
     // Inline top-bar live search (Mihon UX — no modal popups!)
     pub search_active: bool,
@@ -1129,6 +1135,8 @@ impl AppState {
             settings: AppSettings::default(),
             system_dark: true,
             system_lang: "en".into(),
+            needs_redraw: false,
+            bars_dark: None,
             search_active: false,
             search_text: String::new(),
             library: Vec::new(),
@@ -1297,6 +1305,24 @@ impl AppState {
             (Look::Classic, _) | (_, ThemeMode::Dark) => true,
             (_, ThemeMode::Light) => false,
             (_, ThemeMode::System) => self.system_dark,
+        }
+    }
+
+    /// The system's dark setting or language changed (or was read at start).
+    /// `lang` may be a full locale such as "id_ID.UTF-8"; only the two-letter code is kept.
+    pub fn on_system_look(&mut self, dark: bool, lang: &str) {
+        self.system_dark = dark;
+        let code: String = lang.chars().take_while(|c| c.is_ascii_alphabetic()).take(2).collect::<String>().to_lowercase();
+        self.system_lang = if code.len() == 2 { code } else { "en".into() };
+        self.needs_redraw = true;
+    }
+
+    /// Queues one bar-icon command when the drawn look's darkness differs from what the bars were last told.
+    pub fn note_bars(&mut self) {
+        let dark = self.dark();
+        if self.bars_dark != Some(dark) {
+            self.bars_dark = Some(dark);
+            self.cmds.push(AppCmd::SystemBars { dark });
         }
     }
 

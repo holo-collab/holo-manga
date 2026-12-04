@@ -29,6 +29,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 ureq = "3"
 arboard = { version = "3.7.0", default-features = false, features = ["wayland-data-control"] }
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+sys-locale = "0.3.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

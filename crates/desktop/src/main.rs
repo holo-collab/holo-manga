@@ -917,6 +917,17 @@ impl App {
         self.dirty = true;
     }
 
+    /// Tells the app whether the computer is in dark mode and which language it speaks.
+    /// `theme` is a change just reported by the window; `None` reads it from the window.
+    fn push_system_look(&mut self, theme: Option<winit::window::Theme>) {
+        let theme = theme.or_else(|| self.gfx.as_ref().and_then(|g| g.window.theme()));
+        // When the system gives no answer, keep the dark look the app started with.
+        let dark = theme.map(|t| t == winit::window::Theme::Dark).unwrap_or(self.state.system_dark);
+        let lang = sys_locale::get_locale().unwrap_or_else(|| "en".into());
+        self.state.on_system_look(dark, &lang);
+        self.dirty = true;
+    }
+
     fn set_density(&mut self) {
         if let Some(g) = self.gfx.as_ref() {
             self.state.set_base_density((g.window.scale_factor() as f32 * self.scale).max(0.5));
@@ -1488,6 +1499,7 @@ impl ApplicationHandler<Msg> for App {
                     self.gl_host = el.create_window(attrs).ok().map(Arc::new);
                 }
                 self.set_density();
+                self.push_system_look(None);
                 self.state.queue_reader_preloads();
                 self.dirty = true;
             }
@@ -1524,6 +1536,7 @@ impl ApplicationHandler<Msg> for App {
                 self.video_ctl(holo_rtx_player::engine::Ctl::Size(s.width.max(2), s.height.max(2)));
                 self.dirty = true;
             }
+            WindowEvent::ThemeChanged(theme) => self.push_system_look(Some(theme)),
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.set_density();
                 self.dirty = true;

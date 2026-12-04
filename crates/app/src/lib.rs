@@ -61,6 +61,7 @@ enum Msg {
     SurfaceReady(usize),
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
+    SystemLook { dark: bool, lang: String },
     Touch { kind: i32, x: f32, y: f32 },
     TouchUp { x: f32, y: f32, vx: f32, vy: f32 },
     Pinch { phase: i32, scale: f32, fx: f32, fy: f32 },
@@ -610,6 +611,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::Insets { top, bottom } => {
                     state.top_ins = top;
                     state.bot_ins = bottom;
+                    dirty = true;
+                }
+                Msg::SystemLook { dark, lang } => {
+                    state.on_system_look(dark, &lang);
                     dirty = true;
                 }
                 Msg::Touch { kind, x, y } => {
@@ -1168,6 +1173,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 }
 
 fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
+    state.note_bars();
     if state.cmds.is_empty() {
         return;
     }
@@ -1388,6 +1394,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::SetBrightness { frac } => {
                 env.call_method(obj, jni_str!("onSetBrightness"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;
+            }
+            AppCmd::SystemBars { dark } => {
+                env.call_method(obj, jni_str!("onSetSystemBars"), jni_sig!("(Z)V"), &[JValue::Bool(dark)])?;
             }
             AppCmd::SetVolume { frac } => {
                 env.call_method(obj, jni_str!("onSetVolume"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;
@@ -1937,6 +1946,19 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInsets(
     bottom: jint,
 ) {
     send(Msg::Insets { top: top.max(0) as f32, bottom: bottom.max(0) as f32 });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSetSystemLook(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    dark: jboolean,
+    lang: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::SystemLook { dark, lang: jstr(env, &lang) });
+        Ok(())
+    });
 }
 
 #[unsafe(no_mangle)]

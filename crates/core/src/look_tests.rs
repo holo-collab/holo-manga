@@ -437,3 +437,40 @@ fn modern_migrate_confirm_taps_hit_the_drawn_rows_and_buttons() {
         assert!(c.migrate_confirm.is_none(), "{look:?}: cancel button");
     }
 }
+
+#[test]
+fn a_system_switch_to_light_redraws_in_light() {
+    let mut st = AppState::new(3.0);
+    st.settings.look = Look::Modern;
+    st.settings.theme_mode = ThemeMode::System;
+    assert!(st.dark());
+    st.needs_redraw = false;
+    st.on_system_look(false, "id_ID.UTF-8");
+    assert!(!st.dark());
+    assert_eq!(st.system_lang, "id");
+    assert!(st.needs_redraw);
+}
+
+#[test]
+fn the_bars_are_told_when_the_drawn_look_turns_light() {
+    let bars = |st: &AppState| st.cmds.iter().filter(|c| matches!(c, AppCmd::SystemBars { .. })).count();
+    let mut st = AppState::new(3.0);
+    st.settings.look = Look::Modern;
+    st.settings.theme_mode = ThemeMode::System;
+    st.note_bars();
+    assert!(matches!(st.cmds.last(), Some(AppCmd::SystemBars { dark: true })), "told once at the start");
+    st.note_bars();
+    assert_eq!(bars(&st), 1, "not again while nothing changed");
+    st.on_system_look(false, "en");
+    st.note_bars();
+    assert_eq!(bars(&st), 2);
+    assert!(matches!(st.cmds.last(), Some(AppCmd::SystemBars { dark: false })));
+    st.note_bars();
+    st.on_system_look(false, "en");
+    st.note_bars();
+    assert_eq!(bars(&st), 2, "still light, nothing more to say");
+    st.settings.look = Look::Classic;
+    st.note_bars();
+    assert_eq!(bars(&st), 3);
+    assert!(matches!(st.cmds.last(), Some(AppCmd::SystemBars { dark: true })));
+}

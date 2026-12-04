@@ -308,6 +308,7 @@ class MainActivity : Activity() {
         }
 
         nativeInit(this, filesDir.absolutePath, density, resources.configuration.fontScale)
+        sendSystemLook(resources.configuration)
         nativePrivateCapabilities(canUseBiometrics(), hasPrivateBiometric())
         nativeInitNpu(
             applicationInfo.nativeLibraryDir,
@@ -819,6 +820,38 @@ class MainActivity : Activity() {
     fun onResumePlayer() { playerHost.resume() }
     fun onSeekPlayer(ms: Long) { playerHost.seekTo(ms) }
     fun onSetPlayerSpeed(speed: Float) { playerHost.setSpeed(speed) }
+
+    /** Tells the app whether the phone is in dark mode, and which language it speaks. */
+    private fun sendSystemLook(c: android.content.res.Configuration) {
+        val dark = (c.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val lang = if (Build.VERSION.SDK_INT >= 24) c.locales.get(0).language else @Suppress("DEPRECATION") c.locale.language
+        nativeSetSystemLook(dark, lang)
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        sendSystemLook(newConfig)
+    }
+
+    /** Dark icons on the status and navigation bars while the app draws a light look; light icons otherwise. */
+    fun onSetSystemBars(dark: Boolean) {
+        main.post {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val m = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                window.insetsController?.setSystemBarsAppearance(if (dark) 0 else m, m)
+            } else {
+                @Suppress("DEPRECATION")
+                var f = window.decorView.systemUiVisibility
+                var bits = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                if (Build.VERSION.SDK_INT >= 26) bits = bits or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                f = if (dark) f and bits.inv() else f or bits
+                @Suppress("DEPRECATION")
+                window.decorView.systemUiVisibility = f
+            }
+        }
+    }
 
     /** Window brightness only (the phone's own setting is left alone); 0..1. */
     fun onSetBrightness(frac: Float) {
@@ -1865,6 +1898,7 @@ class MainActivity : Activity() {
     private external fun nativeTranslatePackChanged()
     private external fun nativeSurfaceReady(surface: Surface)
     private external fun nativeSurfaceDestroyed()
+    private external fun nativeSetSystemLook(dark: Boolean, lang: String)
     private external fun nativeInsets(top: Int, bottom: Int)
     private external fun nativeTouch(kind: Int, x: Float, y: Float)
     private external fun nativeTouchUp(x: Float, y: Float, vx: Float, vy: Float)
