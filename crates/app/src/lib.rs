@@ -749,6 +749,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::RepoIndexLoaded { json, error } => {
                     if !error.is_empty() {
+                        state.on_setup_repo_loaded(Some(error.clone()));
                         state.toast(format!("Repo error: {error}"));
                     } else {
                         let list: Vec<RepoExtension> = serde_json::from_str(&json).unwrap_or_default();
@@ -757,6 +758,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             state.remember_repo_sides(d);
                             state.save_settings_if_changed(d);
                         }
+                        state.on_setup_repo_loaded(None);
                     }
                     dirty = true;
                 }

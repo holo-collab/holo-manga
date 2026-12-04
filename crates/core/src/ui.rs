@@ -530,6 +530,9 @@ pub const PROMPT_TRANSLATE_ADDRESS: i32 = 3;
 pub const PROMPT_TRANSLATE_KEY: i32 = 4;
 pub const PROMPT_TRANSLATE_MODEL: i32 = 5;
 pub const PROMPT_FILTER_TEXT: i32 = 6;
+pub const PROMPT_SETUP_MANGA_LIST: i32 = 7;
+pub const PROMPT_SETUP_ANIME_LIST: i32 = 8;
+pub const PROMPT_SETUP_LANG_SEARCH: i32 = 9;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -567,7 +570,7 @@ pub use ui_update_errors::*;
 mod ui_backup;
 #[path = "ui_setup.rs"]
 mod ui_setup;
-pub use ui_setup::SetupPage;
+pub use ui_setup::{tree_uri_to_path, ListStatus, SetupHit, SetupLang, SetupLayout, SetupPage, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO};
 #[path = "ui_scale.rs"]
 mod ui_scale;
 pub use ui_scale::{ui_scale_label, UI_SCALES, UI_SCALE_MAX, UI_SCALE_MIN};
@@ -837,6 +840,12 @@ pub struct AppState {
     pub system_dark: bool,
     /// The system's language code, such as "en".
     pub system_lang: String,
+    /// The setup guide's pasted lists: which box, what was pasted, how loading went.
+    pub setup_lists: Vec<(MediaKind, String, ListStatus)>,
+    /// Lines the guide's title, paragraph and notes take at their real width (set by drawing).
+    pub setup_lines: [u8; 4],
+    /// What the guide's language search looks for.
+    pub setup_lang_query: String,
     /// Something outside a touch changed what is drawn; the shell clears this after redrawing.
     pub needs_redraw: bool,
     /// What the phone's bars were last told: true when the drawn look is dark.
@@ -1140,6 +1149,9 @@ impl AppState {
             settings: AppSettings::default(),
             system_dark: true,
             system_lang: "en".into(),
+            setup_lists: Vec::new(),
+            setup_lines: [2, 3, 2, 1],
+            setup_lang_query: String::new(),
             needs_redraw: false,
             bars_dark: None,
             search_active: false,
@@ -2765,7 +2777,7 @@ impl AppState {
     /// the sidebar beside them; this is its width, 0 when it isn't there. The reader and the
     /// video player keep the whole window, and so does a window too narrow for labels.
     pub fn side_frame(&self) -> f32 {
-        if !self.desktop || self.window_width <= 0.0 || matches!(self.screen, Screen::Main(_) | Screen::Reader | Screen::Player) {
+        if !self.desktop || self.window_width <= 0.0 || matches!(self.screen, Screen::Main(_) | Screen::Reader | Screen::Player | Screen::Setup(_)) {
             return 0.0;
         }
         if self.window_width / self.density.max(0.01) < 900.0 {
@@ -5036,6 +5048,10 @@ impl AppState {
             self.choice_tap(x, y, db);
             return;
         }
+        if matches!(self.screen, Screen::Setup(_)) {
+            self.setup_tap(x, y, db);
+            return;
+        }
 
         // Modal bottom sheets first (Mihon Filter/Sort/Display sheet & Migration Confirm sheet)
         if self.lib_sheet_open {
@@ -6493,6 +6509,11 @@ impl AppState {
             self.on_filter_text(text);
             return;
         }
+        if kind == PROMPT_SETUP_LANG_SEARCH {
+            self.setup_lang_query = text.trim().to_string();
+            self.scroll_y = 0.0;
+            return;
+        }
         let trimmed = text.trim().to_string();
         if trimmed.is_empty() {
             return;
@@ -6505,6 +6526,8 @@ impl AppState {
                 self.cmds.push(AppCmd::FetchRepoIndex { repo_url: trimmed });
                 self.toast("Repo added — fetching index...");
             }
+            PROMPT_SETUP_MANGA_LIST => self.setup_add_list(MediaKind::Manga, trimmed, db),
+            PROMPT_SETUP_ANIME_LIST => self.setup_add_list(MediaKind::Anime, trimmed, db),
             PROMPT_TRANSLATE_ADDRESS | PROMPT_TRANSLATE_KEY | PROMPT_TRANSLATE_MODEL => {
                 self.on_translate_prompt(kind, trimmed, db);
             }

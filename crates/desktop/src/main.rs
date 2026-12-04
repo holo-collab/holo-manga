@@ -1126,8 +1126,12 @@ impl App {
                 st.merge_repo_extensions(list);
                 st.remember_repo_sides(db);
                 st.save_settings_if_changed(db);
+                st.on_setup_repo_loaded(None);
             }
-            Msg::Repo(Err(e)) => st.toast(format!("Repo error: {e}")),
+            Msg::Repo(Err(e)) => {
+                st.on_setup_repo_loaded(Some(e.to_string()));
+                st.toast(format!("Repo error: {e}"));
+            }
             Msg::RepoMeta(url, text) => st.on_repo_meta(&url, &text, db),
             Msg::Installed { pkg, ok, msg } => st.on_extension_installed(&pkg, ok, &msg),
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),

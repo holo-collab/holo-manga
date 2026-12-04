@@ -1145,6 +1145,7 @@ impl MangaDb {
         if self.get_setting("look").is_none() && self.is_fresh() {
             s.look = Look::Modern;
             s.setup_done = false;
+            s.setup_langs_seeded = false;
         }
         let (mut old_anime4k, mut saw_upscaler) = (false, false);
         if let Ok(mut stmt) = self.conn.prepare("SELECT key, value FROM settings") {
@@ -1156,6 +1157,7 @@ impl MangaDb {
                         "frosted_glass" => s.frosted_glass = row.1 == "1",
                         "setup_done" => s.setup_done = row.1 == "1",
                         "setup_page" => s.setup_page = row.1.parse().unwrap_or(0),
+                        "setup_langs_seeded" => s.setup_langs_seeded = row.1 == "1",
                         "new_look_note_seen" => s.new_look_note_seen = row.1 == "1",
                         "default_reader_mode" => s.default_reader_mode = ReaderMode::from_str(&row.1),
                         "show_nsfw_sources" => s.show_nsfw_sources = row.1 == "1",
@@ -1248,6 +1250,7 @@ impl MangaDb {
             ("frosted_glass", if s.frosted_glass { "1" } else { "0" }.to_string()),
             ("setup_done", if s.setup_done { "1" } else { "0" }.to_string()),
             ("setup_page", s.setup_page.to_string()),
+            ("setup_langs_seeded", if s.setup_langs_seeded { "1" } else { "0" }.to_string()),
             ("new_look_note_seen", if s.new_look_note_seen { "1" } else { "0" }.to_string()),
             ("default_reader_mode", s.default_reader_mode.as_str().to_string()),
             ("show_nsfw_sources", if s.show_nsfw_sources { "1" } else { "0" }.to_string()),

@@ -113,6 +113,9 @@ impl AppState {
             }
             return out;
         }
+        if matches!(self.screen, Screen::Setup(_)) {
+            return self.setup_hits().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }).collect();
+        }
         if self.screen == Screen::Reader {
             if self.reader_sheet_open {
                 out.extend(self.reader_sheet_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));

@@ -476,6 +476,8 @@ pub struct AppSettings {
     pub setup_done: bool,
     /// Which page of the setup guide was last shown.
     pub setup_page: u8,
+    /// The guide has already ticked the phone's language and English once.
+    pub setup_langs_seeded: bool,
     /// The one-time note about the new look was shown.
     pub new_look_note_seen: bool,
     pub default_reader_mode: ReaderMode,
@@ -603,6 +605,7 @@ impl Default for AppSettings {
             frosted_glass: false,
             setup_done: true,
             setup_page: 0,
+            setup_langs_seeded: true,
             new_look_note_seen: false,
             default_reader_mode: ReaderMode::Rtl,
             // Fresh installs start with 18+ off; an install that saved a choice keeps it.

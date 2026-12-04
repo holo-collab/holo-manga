@@ -66,6 +66,9 @@ fn skip_moves_on_without_changing_anything() {
     assert_eq!(page(&st), SetupPage::Done, "Done has Finish, not Skip");
     let mut after = st.settings.clone();
     after.setup_page = before.setup_page;
+    // Reaching Languages ticks the phone's language and English (their own test); Skip itself adds nothing.
+    after.source_langs = before.source_langs.clone();
+    after.setup_langs_seeded = before.setup_langs_seeded;
     assert_eq!(format!("{after:?}"), format!("{before:?}"));
     assert!(!st.settings.setup_done);
 }
@@ -159,4 +162,269 @@ fn back_on_welcome_after_run_again_returns_to_settings() {
     st.handle_back(&db);
     assert_eq!(st.screen, Screen::Settings);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ExitApp)));
+}
+
+fn into_the_guide_at(st: &mut AppState, db: &MangaDb, page: SetupPage) {
+    st.width = 1080.0;
+    st.height = 2400.0;
+    while self::page(st) != page {
+        st.setup_next(db);
+    }
+}
+
+fn tap_hit(st: &mut AppState, db: &MangaDb, which: SetupHit) {
+    let r = st.setup_hits().into_iter().find(|(_, h)| *h == which).map(|(r, _)| r).unwrap_or_else(|| panic!("no {which:?} on this page"));
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, 1000, db);
+    st.on_touch(2, x, y, 1030, db);
+}
+
+#[test]
+fn the_storage_pick_sets_backups_and_local_manga() {
+    let dir = std::env::temp_dir().join(format!("holo-setup-pick-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (mut st, db) = fresh();
+    st.desktop = true;
+    into_the_guide_at(&mut st, &db, SetupPage::Storage);
+    let pick = dir.display().to_string();
+    st.on_auto_backup_folder(pick.clone(), &db);
+    assert_eq!(st.settings.auto_backup_folder, pick);
+    assert_eq!(st.settings.local_dir, format!("{pick}/local"));
+    assert!(dir.join("local").is_dir(), "the local folder is made when it is missing");
+    let saved = db.load_settings();
+    assert_eq!((saved.auto_backup_folder, saved.local_dir), (pick.clone(), format!("{pick}/local")));
+    assert_eq!(page(&st), SetupPage::Storage, "picking does not move the guide on");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_phones_tree_pick_gives_a_local_folder_from_its_path() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Storage);
+    let uri = "content://com.android.externalstorage.documents/tree/primary%3AHolo%20Manga";
+    st.on_auto_backup_folder(uri.into(), &db);
+    assert_eq!(st.settings.auto_backup_folder, uri);
+    assert_eq!(st.settings.local_dir, "/storage/emulated/0/Holo Manga/local");
+}
+
+#[test]
+fn a_folder_pick_outside_the_guide_leaves_the_local_folder_alone() {
+    let (mut st, db) = fresh();
+    st.setup_finish(&db);
+    st.on_auto_backup_folder("/somewhere".into(), &db);
+    assert_eq!(st.settings.auto_backup_folder, "/somewhere");
+    assert_eq!(st.settings.local_dir, "");
+}
+
+#[test]
+fn tree_addresses_turn_into_paths_only_on_the_main_storage() {
+    let tree = |t: &str| format!("content://com.android.externalstorage.documents/tree/{t}");
+    assert_eq!(tree_uri_to_path(&tree("primary%3AHolo%20Manga")).as_deref(), Some("/storage/emulated/0/Holo Manga"));
+    assert_eq!(tree_uri_to_path(&tree("primary%3ADocuments%2FHolo%20Manga")).as_deref(), Some("/storage/emulated/0/Documents/Holo Manga"));
+    assert_eq!(tree_uri_to_path(&tree("primary%3A")).as_deref(), Some("/storage/emulated/0"));
+    assert_eq!(tree_uri_to_path(&format!("{}/document/primary%3AMangaX", tree("primary%3AManga"))).as_deref(), Some("/storage/emulated/0/Manga"));
+    assert_eq!(tree_uri_to_path(&tree("1A2B-3C4D%3AManga")), None, "an SD card has no fixed path here");
+    assert_eq!(tree_uri_to_path("/home/me/Manga"), None);
+    assert_eq!(tree_uri_to_path(""), None);
+}
+
+#[test]
+fn a_tree_on_an_sd_card_leaves_the_local_folder_unset() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Storage);
+    let uri = "content://com.android.externalstorage.documents/tree/1A2B-3C4D%3AManga";
+    st.on_auto_backup_folder(uri.into(), &db);
+    assert_eq!(st.settings.auto_backup_folder, uri, "backups still go there");
+    assert_eq!(st.settings.local_dir, "");
+}
+
+#[test]
+fn a_pasted_list_shows_loading_then_loaded() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Empty);
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "https://example.org/manga/index.min.json".into(), &db);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loading);
+    assert_eq!(st.setup_list_status(MediaKind::Anime), ListStatus::Empty);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { repo_url } if repo_url == "https://example.org/manga/index.min.json")));
+    assert_eq!(db.list_repos().unwrap().len(), 1);
+    st.on_setup_repo_loaded(None);
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Loaded);
+}
+
+#[test]
+fn a_list_that_fails_to_load_says_so_and_can_be_skipped() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    st.on_prompt_result(PROMPT_SETUP_ANIME_LIST, "https://example.org/anime/index.min.json".into(), &db);
+    st.on_setup_repo_loaded(Some("timed out".into()));
+    match st.setup_list_status(MediaKind::Anime) {
+        ListStatus::Failed(why) => assert!(why.contains("timed out"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    st.setup_skip(&db);
+    assert_eq!(page(&st), SetupPage::Languages);
+}
+
+#[test]
+fn something_that_is_not_an_address_fails_at_once_and_fetches_nothing() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Lists);
+    st.on_prompt_result(PROMPT_SETUP_MANGA_LIST, "hello there".into(), &db);
+    assert!(matches!(st.setup_list_status(MediaKind::Manga), ListStatus::Failed(_)));
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { .. })));
+    assert!(db.list_repos().unwrap().is_empty());
+}
+
+#[test]
+fn the_guide_never_suggests_a_list() {
+    let (mut st, db) = fresh();
+    for _ in 0..4 {
+        st.setup_next(&db);
+    }
+    assert!(db.list_repos().unwrap().is_empty());
+    assert_eq!(st.setup_list_status(MediaKind::Manga), ListStatus::Empty);
+    assert_eq!(st.setup_list_status(MediaKind::Anime), ListStatus::Empty);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchRepoIndex { .. })));
+}
+
+#[test]
+fn the_phones_language_and_english_start_ticked() {
+    let (mut st, db) = fresh();
+    st.on_system_look(true, "id_ID.UTF-8");
+    into_the_guide_at(&mut st, &db, SetupPage::Languages);
+    let ticked = |st: &AppState| st.setup_language_options().into_iter().filter(|o| o.selected).map(|o| o.code).collect::<Vec<_>>();
+    let t = ticked(&st);
+    assert!(t.contains(&"id".to_string()) && t.contains(&"en".to_string()), "{t:?}");
+    assert!(db.load_settings().source_langs.contains(&"id".to_string()), "saved to the source-language setting");
+    // Unticking one stays unticked when the page is visited again.
+    st.toggle_language(Some("id"), &db);
+    st.setup_back(&db);
+    st.setup_next(&db);
+    assert!(!ticked(&st).contains(&"id".to_string()));
+}
+
+#[test]
+fn the_phones_language_comes_first_with_a_note() {
+    let (mut st, db) = fresh();
+    st.on_system_look(true, "ja");
+    into_the_guide_at(&mut st, &db, SetupPage::Languages);
+    let o = st.setup_language_options();
+    assert_eq!((o[0].code.as_str(), o[0].name.as_str()), ("ja", "Japanese"));
+    assert!(o[0].hint);
+    assert_eq!(o[1].code, "en");
+    assert_eq!(o.iter().filter(|x| x.code == "ja").count(), 1, "no language twice");
+}
+
+#[test]
+fn a_restore_does_not_tick_anything_on_top_of_the_restored_languages() {
+    let dir = std::env::temp_dir().join(format!("holo-setup-restore-langs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("b.tachibk");
+    let (mut st, mut db) = fresh();
+    st.on_system_look(true, "id");
+    db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "M".into(), in_library: true, ..Default::default() }).unwrap();
+    st.settings.source_langs = vec!["ja".into()];
+    assert!(st.create_backup(&db, &file, false));
+    st.restore_backup(&mut db, &file, false);
+    assert_eq!(page(&st), SetupPage::Languages);
+    assert!(!st.settings.source_langs.contains(&"id".to_string()), "{:?}", st.settings.source_langs);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn ticking_a_language_on_the_page_saves_it() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Languages);
+    let i = st.setup_language_options().iter().position(|o| o.code == "fr").unwrap();
+    tap_hit(&mut st, &db, SetupHit::Language(i));
+    assert!(db.load_settings().source_langs.contains(&"fr".to_string()));
+}
+
+#[test]
+fn picking_a_look_on_welcome_changes_it_at_once() {
+    let (mut st, db) = fresh();
+    st.width = 1080.0;
+    st.height = 2400.0;
+    assert_eq!(st.settings.look, Look::Modern);
+    tap_hit(&mut st, &db, SetupHit::Look(Look::Classic));
+    assert_eq!(st.settings.look, Look::Classic);
+    assert_eq!(db.load_settings().look, Look::Classic);
+    tap_hit(&mut st, &db, SetupHit::Look(Look::Modern));
+    assert_eq!(st.settings.look, Look::Modern);
+    assert_eq!(page(&st), SetupPage::Welcome);
+}
+
+#[test]
+fn the_buttons_on_welcome_go_on_and_ask_for_a_backup() {
+    let (mut st, db) = fresh();
+    st.width = 1080.0;
+    st.height = 2400.0;
+    tap_hit(&mut st, &db, SetupHit::Restore);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToRestore { preset_private: false })));
+    tap_hit(&mut st, &db, SetupHit::Next);
+    assert_eq!(page(&st), SetupPage::Storage);
+    tap_hit(&mut st, &db, SetupHit::Skip);
+    assert_eq!(page(&st), SetupPage::Lists);
+    tap_hit(&mut st, &db, SetupHit::Back);
+    assert_eq!(page(&st), SetupPage::Storage);
+}
+
+#[test]
+fn switching_backups_on_defaults_to_daily_and_the_chips_and_keep_save() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Storage);
+    assert_eq!(st.settings.auto_backup_hours, 0);
+    tap_hit(&mut st, &db, SetupHit::ToggleBackups);
+    assert_eq!(st.settings.auto_backup_hours, 24);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickAutoBackupFolder)), "no folder yet: asks for one");
+    tap_hit(&mut st, &db, SetupHit::Every(168));
+    assert_eq!(db.load_settings().auto_backup_hours, 168);
+    tap_hit(&mut st, &db, SetupHit::Every(12));
+    assert_eq!(st.settings.auto_backup_hours, 12);
+    assert_eq!(st.settings.auto_backup_keep, 5);
+    tap_hit(&mut st, &db, SetupHit::KeepMore);
+    assert_eq!(db.load_settings().auto_backup_keep, 10);
+    tap_hit(&mut st, &db, SetupHit::KeepMore);
+    tap_hit(&mut st, &db, SetupHit::KeepMore);
+    assert_eq!(st.settings.auto_backup_keep, 20, "stops at the top");
+    for _ in 0..5 {
+        tap_hit(&mut st, &db, SetupHit::KeepLess);
+    }
+    assert_eq!(st.settings.auto_backup_keep, 3, "stops at the bottom");
+    tap_hit(&mut st, &db, SetupHit::ToggleBackups);
+    assert_eq!(st.settings.auto_backup_hours, 0);
+}
+
+#[test]
+fn start_reading_finishes_the_guide_in_browse() {
+    let (mut st, db) = fresh();
+    into_the_guide_at(&mut st, &db, SetupPage::Done);
+    tap_hit(&mut st, &db, SetupHit::Next);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+    assert!(db.load_settings().setup_done);
+}
+
+#[test]
+fn the_guide_has_no_sidebar_and_every_page_fits_a_phone() {
+    let (mut st, _db) = fresh();
+    st.desktop = true;
+    st.window_width = 1600.0;
+    assert_eq!(st.side_frame(), 0.0);
+    // A common phone and a small one (the test phone is about 330 by 660 dp).
+    for (w, h) in [(360.0, 780.0), (330.0, 660.0)] {
+        let (mut st, db) = fresh();
+        st.width = w * 3.0;
+        st.height = h * 3.0;
+        for p in [SetupPage::Welcome, SetupPage::Storage, SetupPage::Lists, SetupPage::Languages, SetupPage::Done] {
+            while page(&st) != p {
+                st.setup_next(&db);
+            }
+            let lay = st.setup_layout();
+            assert!(lay.content_bottom <= lay.view_bottom + 1.0, "{w}x{h} {p:?} runs {} past the buttons", lay.content_bottom - lay.view_bottom);
+            for (r, _) in st.setup_hits() {
+                assert!(r.x >= 0.0 && r.x + r.w <= st.width + 0.5, "{p:?}: {r:?} leaves the screen");
+            }
+        }
+    }
 }

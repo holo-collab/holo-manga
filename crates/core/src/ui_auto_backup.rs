@@ -2,7 +2,7 @@
 //! writing to Android (it runs with the app closed and needs only the database); a
 //! computer checks the clock while the app is open and writes the file itself.
 
-use super::{AppCmd, AppState};
+use super::{AppCmd, AppState, Screen, SetupPage};
 use crate::backup;
 use crate::db::MangaDb;
 use std::path::Path;
@@ -56,7 +56,7 @@ pub fn backup_folder_label(folder: &str) -> String {
     }
 }
 
-fn percent_decode(s: &str) -> String {
+pub(super) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -104,6 +104,11 @@ impl AppState {
     /// The folder picker answered.
     pub fn on_auto_backup_folder(&mut self, folder: String, db: &MangaDb) {
         if folder.is_empty() {
+            return;
+        }
+        // On the setup guide's Storage page the folder also becomes the local manga folder.
+        if self.screen == Screen::Setup(SetupPage::Storage) {
+            self.on_setup_folder(&folder, db);
             return;
         }
         self.settings.auto_backup_folder = folder;
