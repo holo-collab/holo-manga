@@ -42,22 +42,52 @@ pub(crate) fn draw_section_label(gl: &manga_platform::Gl, r: &mut Renderer, batc
     r.text_spaced(gl, batch, &up, x, baseline, em, 0.7 * d, max_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
 }
 
-/// A row's name and its grey line: the line may use two lines before it is cut, set from
-/// `top` (the row's top). `lines` is what `ui_parts::desc_lines` said, the same number the
-/// row's height was worked out from. Returns nothing; the rows' heights come from core.
+/// Sets `text` on at most two lines in `w_px` with the real font: `(lines, byte offset of
+/// the second line)`. Slices only, nothing is allocated.
+pub(crate) fn wrap_two(r: &mut Renderer, text: &str, em_px: f32, w_px: f32, weight: manga_platform::fonts::Weight) -> (usize, usize) {
+    if r.measure(text, em_px, w_px * 4.0, weight) <= w_px {
+        return (1, 0);
+    }
+    // The longest run of whole words that fits; at least one word.
+    let mut split = 0;
+    for (i, c) in text.char_indices() {
+        if c == ' ' && i > 0 {
+            if r.measure(&text[..i], em_px, w_px * 4.0, weight) <= w_px {
+                split = i + 1;
+            } else {
+                break;
+            }
+        }
+    }
+    if split == 0 {
+        split = text.find(' ').map_or(text.len(), |i| i + 1);
+    }
+    (2, split.min(text.len()))
+}
+
+/// Measures a description once for its room and size, and remembers it in the state, where
+/// the row layout reads it. Costs a lookup when it is already known.
+pub(crate) fn measure_desc(r: &mut Renderer, st: &manga_core::ui::AppState, pal: &Palette, text: &str, w_px: f32) {
+    if st.desc_measured(text, w_px).is_some() {
+        return;
+    }
+    let (lines, split) = wrap_two(r, text, st.desc_em_px(), w_px, pal.weight(Role::RowDesc));
+    st.set_desc_measured(text, w_px, lines, split);
+}
+
+/// A row's name and its grey line, which may use two lines before it is cut. `lines` and
+/// `split` are the measured answer the row's height was made from.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, x: f32, top: f32, w: f32, title: &str, desc: &str, lines: usize) {
+pub(crate) fn draw_row_text(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, x: f32, top: f32, w: f32, title: &str, desc: &str, lines: usize, split: usize) {
     let (te, de) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
-    let line_h = de * 1.3;
     r.text(gl, batch, title, x, top + 25.0 * d, te, w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     let base = top + 44.0 * d;
-    if lines <= 1 {
-        r.text(gl, batch, desc, x, base, de, w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    let col = Rgba::hex(pal.sub);
+    if lines <= 1 || split == 0 || split >= desc.len() {
+        r.text(gl, batch, desc, x, base, de, w, col, pal.weight(Role::RowDesc));
     } else {
-        let lines = crate::draw_ui::wrap_description(r, desc, de, w, lines, pal.weight(Role::RowDesc));
-        for (i, l) in lines.iter().enumerate() {
-            r.text(gl, batch, l, x, base + i as f32 * line_h, de, w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        }
+        r.text(gl, batch, desc[..split].trim_end(), x, base, de, w, col, pal.weight(Role::RowDesc));
+        r.text(gl, batch, &desc[split..], x, base + de * 1.3, de, w, col, pal.weight(Role::RowDesc));
     }
 }
 
@@ -118,5 +148,125 @@ mod tests {
             assert_eq!(pill_r(&MODERN_LIGHT, h), h * 0.5);
         }
         assert_eq!([CLASSIC.r_cover, CLASSIC.r_card, CLASSIC.r_button, CLASSIC.r_sheet], [0.0; 4]);
+    }
+}
+
+/// Tests that use the real font through a real (off-screen) renderer. Run with
+/// `VK_DRIVER_FILES=... cargo test -p manga-ui --features wgpu`; without a graphics card
+/// they say so and pass.
+#[cfg(all(test, feature = "wgpu"))]
+mod measured_tests {
+    use super::*;
+    use manga_core::model::Look;
+    use manga_core::ui::{AppState, MainTab, MoreRow, Screen, SettingsSection};
+    use manga_platform::gpu::Gl;
+    use manga_platform::render::{Renderer, RendererConfig};
+
+    fn phone(look: Look) -> AppState {
+        let mut st = AppState::new(3.0);
+        st.width = 1080.0;
+        st.height = 2400.0;
+        st.settings.look = look;
+        st.screen = Screen::Main(MainTab::More);
+        st
+    }
+
+    fn measure_all(r: &mut Renderer, st: &AppState, pal: &Palette) {
+        for info in st.more_infos().iter() {
+            measure_desc(r, st, pal, &info.desc, st.more_desc_width_px(info.row));
+        }
+        for sec in SettingsSection::HUB.iter() {
+            measure_desc(r, st, pal, sec.subtitle_for(st.desktop), st.hub_desc_width_px());
+        }
+    }
+
+    #[test]
+    fn rows_are_as_tall_as_the_lines_the_real_font_needs() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        for look in [Look::Modern, Look::Classic] {
+            let st = phone(look);
+            let pal = crate::palette::palette(&st);
+            assert!(!st.more_measured(), "nothing measured yet");
+            measure_all(&mut r, &st, pal);
+            assert!(st.more_measured() && st.hub_measured());
+            let d = st.density;
+            for info in st.more_infos().iter() {
+                let w = st.more_desc_width_px(info.row);
+                let em = st.desc_em_px();
+                let weight = pal.weight(Role::RowDesc);
+                let full = r.measure(&info.desc, em, w * 4.0, weight);
+                // One line only if the whole text really fits; else two, and the second
+                // line is what is left after the first, which fits or is the last line.
+                assert_eq!(info.lines == 1, full <= w, "{look:?} {}: {} px of {w}", info.title, full);
+                let want = 58.0 * d + (info.lines as f32 - 1.0) * 17.0 * d;
+                assert_eq!(info.h, want, "{look:?} {}", info.title);
+                if info.lines == 2 {
+                    let first = r.measure(info.desc[..info.split].trim_end(), em, w * 4.0, weight);
+                    assert!(first <= w, "{look:?} {}: first line {first} > {w}", info.title);
+                }
+            }
+            // Heights add up with no blank gap: each row starts where the one above ends.
+            let rows = st.more_infos();
+            for pair in rows.windows(2) {
+                let gap = pair[1].y - (pair[0].y + pair[0].h);
+                assert!(gap == 0.0 || (gap - 12.0 * d).abs() < 0.01, "gap {gap}");
+            }
+            // The Settings hub, the same way.
+            let hub = st.hub_info();
+            for (i, sec) in SettingsSection::HUB.iter().enumerate() {
+                let w = st.hub_desc_width_px();
+                let full = r.measure(sec.subtitle_for(false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
+                assert_eq!(hub.lines[i].0 == 1, full <= w, "{look:?} hub {}", sec.title());
+                assert_eq!(hub.tops[i + 1] - hub.tops[i], 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d);
+            }
+            // A tap in the last pixel row of the tallest More row still lands in it.
+            let tall = rows.iter().max_by(|a, b| a.h.total_cmp(&b.h)).unwrap();
+            assert_eq!(st.more_row_y(tall.row).1, tall.h);
+            let _ = MoreRow::About;
+        }
+    }
+
+    #[test]
+    fn a_text_the_guess_calls_one_line_but_is_wide_gets_its_second_line() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        let st = phone(Look::Modern);
+        let pal = crate::palette::palette(&st);
+        // Capital W is much wider than the average letter the guess assumes.
+        let text = "WWWWWWWW MMMMMMMM WWWW";
+        let w = 15.0 * 13.0 * st.density; // the guess: 22 letters * 0.46 * 13 dp = 131 dp < 195 dp
+        assert_eq!(manga_core::ui::ui_parts::desc_lines(text, 13.0, w / st.density), 1);
+        let (lines, split) = wrap_two(&mut r, text, st.desc_em_px(), w, pal.weight(Role::RowDesc));
+        assert_eq!(lines, 2, "the real font needs two lines");
+        assert!(split > 0 && split < text.len());
+        assert!(r.measure(text[..split].trim_end(), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc)) <= w);
+    }
+
+    #[test]
+    fn a_steady_frame_measures_and_builds_nothing_new() {
+        let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        let st = phone(Look::Modern);
+        let pal = crate::palette::palette(&st);
+        measure_all(&mut r, &st, pal);
+        let (a, generation) = (st.more_infos(), st.measure_gen.get());
+        let h = st.hub_info();
+        // Frames that change nothing: the same layout is handed back, nothing is measured.
+        for _ in 0..5 {
+            assert!(st.more_measured());
+            assert!(std::rc::Rc::ptr_eq(&a, &st.more_infos()));
+            assert!(std::rc::Rc::ptr_eq(&h, &st.hub_info()));
+            measure_all(&mut r, &st, pal); // every lookup is a hit
+            assert_eq!(st.measure_gen.get(), generation);
+        }
+        // A change that matters (the look) builds a new layout, and it needs measuring
+        // again at the other look's size.
+        let mut st2 = phone(Look::Classic);
+        measure_all(&mut r, &st2, crate::palette::palette(&st2));
+        let before = st2.more_infos();
+        st2.settings.look = Look::Modern;
+        assert!(!std::rc::Rc::ptr_eq(&before, &st2.more_infos()));
+        assert!(!st2.more_measured(), "Modern's text size was not measured yet");
     }
 }

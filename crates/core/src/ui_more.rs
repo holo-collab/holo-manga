@@ -29,11 +29,121 @@ const GAP: f32 = 12.0;
 const NOTE_H: f32 = 60.0;
 const NOTE_SPACE: f32 = 72.0;
 
+/// One More row as laid out: where it is, its words, and how its description was set.
+#[derive(Clone, Debug)]
+pub struct MoreRowInfo {
+    pub y: f32,
+    pub h: f32,
+    pub row: MoreRow,
+    pub title: &'static str,
+    pub desc: String,
+    /// 1 or 2 lines, and where the second line starts in `desc` (byte offset, 0 if one).
+    pub lines: usize,
+    pub split: usize,
+}
+
+/// The Settings hub's rows as laid out: tops (one more than the rows, the last being the
+/// total) and each description's lines.
+#[derive(Clone, Debug, Default)]
+pub struct HubInfo {
+    pub tops: [f32; 8],
+    pub lines: [(usize, usize); 7],
+}
+
+/// The rows' layout, worked out once and reused until something it depends on changes.
+#[derive(Default)]
+pub struct RowCache {
+    key: u64,
+    more: Option<std::rc::Rc<Vec<MoreRowInfo>>>,
+    more_complete: bool,
+    hub_key: u64,
+    hub: Option<std::rc::Rc<HubInfo>>,
+    hub_complete: bool,
+}
+
+/// The key a measured description is remembered under: its words, the room and the text
+/// size, and the look. The drawing side measures with the real font and stores the answer
+/// under this key; layout and drawing then read the same answer.
+pub fn desc_key(text: &str, em_px: f32, w_px: f32, modern: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (text, em_px.to_bits(), w_px.round().to_bits(), modern).hash(&mut h);
+    h.finish()
+}
+
 impl AppState {
-    /// The rows as drawn: `(y from the top of the page before scrolling, height, row)`.
-    /// A 12-point gap with a line marks each new group.
-    pub fn more_layout(&self) -> Vec<(f32, f32, MoreRow)> {
+    /// The grey line's size in pixels.
+    pub fn desc_em_px(&self) -> f32 {
+        (if self.modern() { 13.0 } else { 12.0 }) * self.density
+    }
+
+    /// A description's measured lines `(count, where the second starts)`, if the drawing
+    /// side has measured it at this room.
+    pub fn desc_measured(&self, text: &str, w_px: f32) -> Option<(usize, usize)> {
+        self.desc_measured.borrow().get(&desc_key(text, self.desc_em_px(), w_px, self.modern())).copied()
+    }
+
+    /// Remembers a measurement (called by the drawing side once per new text and room).
+    pub fn set_desc_measured(&self, text: &str, w_px: f32, lines: usize, split: usize) {
+        self.desc_measured.borrow_mut().insert(desc_key(text, self.desc_em_px(), w_px, self.modern()), (lines, split));
+        self.measure_gen.set(self.measure_gen.get() + 1);
+    }
+
+    /// The lines of a description: the measured answer, or (before any drawing) the estimate.
+    fn desc_result(&self, text: &str, w_px: f32) -> ((usize, usize), bool) {
+        match self.desc_measured(text, w_px) {
+            Some(m) => (m, true),
+            None => ((desc_lines(text, self.desc_em_px() / self.density, w_px / self.density), 0), false),
+        }
+    }
+
+    /// Where the grey text of a More row has room to run (pixels): the row's width less
+    /// the icon, the switch or arrow and the card's margin.
+    pub fn more_desc_width_px(&self, row: MoreRow) -> f32 {
+        let toggle = matches!(row, MoreRow::DownloadedOnly | MoreRow::Incognito);
+        (self.content_width() - 2.0 * self.card_shift_px() - if toggle { 130.0 } else { 92.0 } * self.density).max(8.0)
+    }
+
+    /// How far a Modern card's content sits in beyond the old 6 dp inset (the card is on the
+    /// shared 16 dp margin); zero in Classic.
+    pub fn card_shift_px(&self) -> f32 {
+        if self.modern() { (ui_parts::MARGIN_DP - 6.0) * self.density } else { 0.0 }
+    }
+
+    /// Where the Settings hub's grey text has room to run (pixels).
+    pub fn hub_desc_width_px(&self) -> f32 {
+        (self.width - 82.0 * self.density - 2.0 * self.card_shift_px()).max(8.0)
+    }
+
+    fn more_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let (mut running, mut failed) = (0usize, 0usize);
+        for j in &self.download_jobs {
+            match j.state {
+                DlState::Running => running += 1,
+                DlState::Failed(_) => failed += 1,
+                _ => {}
+            }
+        }
+        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get()).hash(&mut h);
+        (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
+        (self.categories.len(), self.translating.len(), running, failed).hash(&mut h);
+        h.finish()
+    }
+
+    /// The rows as laid out, worked out again only when something they depend on changes.
+    pub fn more_infos(&self) -> std::rc::Rc<Vec<MoreRowInfo>> {
         use MoreRow::*;
+        let key = self.more_key();
+        {
+            let c = self.row_cache.borrow();
+            if c.key == key {
+                if let Some(m) = &c.more {
+                    return m.clone();
+                }
+            }
+        }
         let d = self.density;
         let groups: [&[MoreRow]; 4] = [
             &[DownloadedOnly, Incognito],
@@ -41,19 +151,84 @@ impl AppState {
             &[Categories, DataStorage, Downloads, Translations, MoveLibrary],
             &[Settings, About],
         ];
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(10);
+        let mut complete = true;
         let mut y = self.more_top();
         for (gi, g) in groups.iter().enumerate() {
             if gi > 0 {
                 y += GAP * d;
             }
             for row in g.iter() {
-                let h = row_height_dp(ROW_H, self.more_row_lines(*row), DESC_LINE_DP) * d;
-                out.push((y, h, *row));
+                let (title, desc) = self.more_row_text(*row);
+                let ((lines, split), done) = self.desc_result(&desc, self.more_desc_width_px(*row));
+                complete &= done;
+                let h = row_height_dp(ROW_H, lines, DESC_LINE_DP) * d;
+                out.push(MoreRowInfo { y, h, row: *row, title, desc: desc.into_owned(), lines, split });
                 y += h;
             }
         }
-        out
+        let rc = std::rc::Rc::new(out);
+        let mut c = self.row_cache.borrow_mut();
+        c.key = key;
+        c.more = Some(rc.clone());
+        c.more_complete = complete;
+        rc
+    }
+
+    /// True once every More description has been measured (until then the layout uses the
+    /// estimate).
+    pub fn more_measured(&self) -> bool {
+        let _ = self.more_infos();
+        self.row_cache.borrow().more_complete
+    }
+
+    /// The rows as drawn: `(y from the top of the page before scrolling, height, row)`.
+    /// A 12-point gap with a line marks each new group.
+    pub fn more_layout(&self) -> Vec<(f32, f32, MoreRow)> {
+        self.more_infos().iter().map(|i| (i.y, i.h, i.row)).collect()
+    }
+
+    fn hub_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.measure_gen.get()).hash(&mut h);
+        h.finish()
+    }
+
+    /// The Settings hub's layout, worked out again only when the width, the look or a
+    /// measurement changes.
+    pub fn hub_info(&self) -> std::rc::Rc<HubInfo> {
+        let key = self.hub_key();
+        {
+            let c = self.row_cache.borrow();
+            if c.hub_key == key {
+                if let Some(m) = &c.hub {
+                    return m.clone();
+                }
+            }
+        }
+        let mut info = HubInfo::default();
+        let mut complete = true;
+        let mut y = 0.0;
+        for (i, sec) in SettingsSection::HUB.iter().enumerate() {
+            let ((lines, split), done) = self.desc_result(sec.subtitle_for(self.desktop), self.hub_desc_width_px());
+            complete &= done;
+            info.tops[i] = y;
+            info.lines[i] = (lines, split);
+            y += row_height_dp(HUB_ROW_H, lines, DESC_LINE_DP) * self.density;
+        }
+        info.tops[SettingsSection::HUB.len()] = y;
+        let rc = std::rc::Rc::new(info);
+        let mut c = self.row_cache.borrow_mut();
+        c.hub_key = key;
+        c.hub = Some(rc.clone());
+        c.hub_complete = complete;
+        rc
+    }
+
+    pub fn hub_measured(&self) -> bool {
+        let _ = self.hub_info();
+        self.row_cache.borrow().hub_complete
     }
 
     /// A row's name and the grey line under it.
@@ -87,40 +262,31 @@ impl AppState {
         }
     }
 
-    /// Lines (1 or 2) the row's description takes: the room is the row's width less the
-    /// icon on the left and the switch or arrow on the right.
-    pub fn more_row_lines(&self, row: MoreRow) -> usize {
-        let toggle = matches!(row, MoreRow::DownloadedOnly | MoreRow::Incognito);
-        let avail = self.content_width() / self.density - 58.0 - if toggle { 72.0 } else { 34.0 };
-        let em = if self.modern() { 13.0 } else { 12.0 };
-        desc_lines(&self.more_row_text(row).1, em, avail)
-    }
-
     /// Lines (1 or 2) the grey line of Settings hub row `i` takes.
     pub fn hub_row_lines(&self, i: usize) -> usize {
-        let Some(sec) = SettingsSection::HUB.get(i) else { return 1 };
-        let em = if self.modern() { 13.0 } else { 12.0 };
-        desc_lines(sec.subtitle_for(self.desktop), em, self.width / self.density - 58.0 - 24.0)
+        self.hub_info().lines.get(i).map_or(1, |l| l.0)
     }
 
     /// Height of Settings hub row `i` on screen.
     pub fn hub_row_h(&self, i: usize) -> f32 {
-        row_height_dp(HUB_ROW_H, self.hub_row_lines(i), DESC_LINE_DP) * self.density
+        let t = self.hub_info().tops;
+        t[i + 1] - t[i]
     }
 
     /// Top of Settings hub row `i`, from the top of the list.
     pub fn hub_row_top(&self, i: usize) -> f32 {
-        (0..i).map(|k| self.hub_row_h(k)).sum()
+        self.hub_info().tops[i.min(SettingsSection::HUB.len())]
     }
 
     /// Total height of the Settings hub list.
     pub fn hub_total_h(&self) -> f32 {
-        self.hub_row_top(SettingsSection::HUB.len())
+        self.hub_info().tops[SettingsSection::HUB.len()]
     }
 
     /// Which hub row a point `rel_y` down the list (before scrolling) is in.
     pub fn hub_row_at(&self, rel_y: f32) -> Option<usize> {
-        (0..SettingsSection::HUB.len()).find(|&i| rel_y >= self.hub_row_top(i) && rel_y < self.hub_row_top(i + 1))
+        let t = self.hub_info().tops;
+        (0..SettingsSection::HUB.len()).find(|&i| rel_y >= t[i] && rel_y < t[i + 1])
     }
 
     /// Where the first row starts, before scrolling: under the header, and under the
@@ -156,7 +322,7 @@ impl AppState {
 
     /// Where row `row` is on screen: `(top, height)`.
     pub fn more_row_y(&self, row: MoreRow) -> (f32, f32) {
-        let (y, h) = self.more_layout().into_iter().find(|(_, _, r)| *r == row).map_or((0.0, 0.0), |(y, h, _)| (y, h));
+        let (y, h) = self.more_infos().iter().find(|i| i.row == row).map_or((0.0, 0.0), |i| (i.y, i.h));
         (self.header_bottom() + y - self.scroll_y, h)
     }
 
@@ -173,7 +339,7 @@ impl AppState {
             }
         }
         let rel_y = y - self.header_bottom() + self.scroll_y;
-        let Some((_, _, row)) = self.more_layout().into_iter().find(|(ry, h, _)| rel_y >= *ry && rel_y < ry + h) else { return };
+        let Some(row) = self.more_infos().iter().find(|i| rel_y >= i.y && rel_y < i.y + i.h).map(|i| i.row) else { return };
         match row {
             MoreRow::DownloadedOnly => {
                 self.settings.downloaded_only = !self.settings.downloaded_only;

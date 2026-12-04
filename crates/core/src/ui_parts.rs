@@ -16,6 +16,12 @@ pub const BUTTON_H_DP: f32 = 36.0;
 /// The big button at the foot of a setup page.
 pub const PRIMARY_H_DP: f32 = 54.0;
 
+/// How far in from the page's sides a Modern card of rows sits: the shared margin. Classic's
+/// rows run edge to edge.
+pub fn card_inset_dp(modern: bool) -> f32 {
+    if modern { MARGIN_DP } else { 0.0 }
+}
+
 /// The three kinds of button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -65,6 +71,20 @@ pub fn row_height_dp(min_dp: f32, lines: usize, line_dp: f32) -> f32 {
 /// The reverse of [row_height_dp]: how many description lines a row of `h_dp` was made for.
 pub fn lines_of_height(min_dp: f32, h_dp: f32, line_dp: f32) -> usize {
     1 + ((h_dp - min_dp) / line_dp).round().max(0.0) as usize
+}
+
+/// The scroll (pixels from the start) that shows a chip spanning `left..right` (in the
+/// strip's own coordinates) fully, with `margin` to spare, in a view `view_w` wide;
+/// unchanged if it is already shown. Never past `max` or before 0.
+pub fn reveal_scroll(scroll: f32, view_w: f32, left: f32, right: f32, margin: f32, max: f32) -> f32 {
+    let s = if left - margin < scroll {
+        left - margin
+    } else if right + margin > scroll + view_w {
+        right + margin - view_w
+    } else {
+        scroll
+    };
+    s.clamp(0.0, max.max(0.0))
 }
 
 /// How far in from each end of the floating bar the slots start.

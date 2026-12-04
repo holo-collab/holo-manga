@@ -1091,6 +1091,13 @@ pub struct AppState {
     pub reader_wheel_acc: f32,
     /// The first category tab shown when they don't all fit.
     pub cat_first: usize,
+    /// Modern's chip strip scrolls sideways by this many pixels; the drawing side sets the
+    /// total width of the chips, where each chip is, and which choice it last scrolled to.
+    pub cat_scroll: f32,
+    pub cat_total_w: f32,
+    pub cat_chip_spans: Vec<(f32, f32)>,
+    pub cat_revealed: Option<Option<i64>>,
+    pub cat_drag_start: Option<f32>,
     /// Where the category tabs were drawn last frame (All, Default, then each category;
     /// a tab scrolled out of view is an empty rect). Empty until drawn: then the
     /// equal-width [AppState::category_strip] is used.
@@ -1103,6 +1110,10 @@ pub struct AppState {
     /// The Modern header title's width at its full size, with the key (title, width,
     /// density) it was measured for, so the header doesn't re-measure it every frame.
     pub header_title_width: (u64, f32),
+    /// Measured descriptions, and the rows' layout built from them (see ui_more.rs).
+    pub desc_measured: std::cell::RefCell<HashMap<u64, (usize, usize)>>,
+    pub measure_gen: std::cell::Cell<u32>,
+    pub row_cache: std::cell::RefCell<ui_more::RowCache>,
     pub last_secure_screen: bool,
 
     // Toast
@@ -1328,10 +1339,18 @@ impl AppState {
             pressed: None,
             reader_wheel_acc: 0.0,
             cat_first: 0,
+            cat_scroll: 0.0,
+            cat_total_w: 0.0,
+            cat_chip_spans: Vec::new(),
+            cat_revealed: None,
+            cat_drag_start: None,
             cat_tab_hits: Vec::new(),
             cat_strip_overflow: false,
             cat_label_widths: (0, Vec::new()),
             header_title_width: (0, 0.0),
+            desc_measured: Default::default(),
+            measure_gen: Default::default(),
+            row_cache: Default::default(),
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
@@ -4931,6 +4950,7 @@ impl AppState {
                 self.touch.last_ms = now_ms;
                 self.touch.down_ms = now_ms;
                 self.touch.long_fired = false;
+                self.cat_drag_start = self.cat_strip_hit(x, y).then_some(self.cat_scroll);
                 self.search_row_sideways = None;
                 self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 self.touch.vel_x = 0.0;
@@ -5012,6 +5032,8 @@ impl AppState {
                     if zoomed_pan {
                         self.clamp_reader_pan();
                     }
+                } else if self.touch.moved && self.drag_cat_strip(x, y) {
+                    // The chips follow the finger; the page stays put.
                 } else if self.touch.moved && self.drag_search_row(x, y) {
                     // A row of covers follows the finger; the page stays put.
                 } else if self.touch.moved {
@@ -5031,6 +5053,7 @@ impl AppState {
                     return;
                 }
                 self.touch.active = false;
+                self.cat_drag_start = None;
                 // A finger that rested before lifting has no speed left: an old reading must
                 // not start a glide.
                 if now_ms.saturating_sub(self.touch.last_ms) > 100 {
@@ -6588,8 +6611,12 @@ impl AppState {
         let cols = self.grid_cols() as f32;
         let (pad, pad_top, gap_x, gap_y, below) = if self.desktop {
             (32.0 * d, 24.0 * d, 20.0 * d, 28.0 * d, 66.0 * d)
+        } else if self.modern() {
+            // The board: a 16 dp margin on every side, 12 across and 16 down.
+            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 12.0 * d, 16.0 * d, 36.0 * d)
         } else {
-            (10.0 * d, 10.0 * d, 10.0 * d, 10.0 * d, if comfortable || self.modern() { 36.0 * d } else { 0.0 })
+            // Classic's board: 6 dp margin and gaps.
+            (6.0 * d, 6.0 * d, 6.0 * d, 6.0 * d, if comfortable { 36.0 * d } else { 0.0 })
         };
         let card_w = ((self.content_width() - pad * 2.0 - gap_x * (cols - 1.0)) / cols).max(40.0);
         GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * 1.48, below }
@@ -7222,9 +7249,11 @@ mod ui_site_error;
 pub use ui_site_error::ErrButton;
 #[path = "ui_parts.rs"]
 pub mod ui_parts;
+#[path = "ui_strip.rs"]
+mod ui_strip;
 #[path = "ui_more.rs"]
 mod ui_more;
-pub use ui_more::{MoreRow, DESC_LINE_DP as MORE_DESC_LINE_DP};
+pub use ui_more::{desc_key, HubInfo, MoreRow, MoreRowInfo, DESC_LINE_DP as MORE_DESC_LINE_DP};
 #[path = "ui_sources.rs"]
 mod ui_sources;
 pub use ui_sources::{SourceButton, SourceRow};

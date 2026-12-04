@@ -632,13 +632,24 @@ fn thumb_r(pal: &Palette, d: f32, w: f32) -> f32 {
 
 /// How far in from the page's sides Modern's grouped row cards sit.
 const CARD_INSET: f32 = 6.0;
+/// The page margin of the screens that have moved to the shared value (More, Settings,
+/// Categories); their rows' content sits this much further in than the old inset left it.
+const PAGE_INSET: f32 = manga_core::ui::ui_parts::MARGIN_DP;
+const INSET_SHIFT: f32 = PAGE_INSET - CARD_INSET;
 
 /// Modern: draws one rounded card behind each run of consecutive item rows
 /// (the dividers: see [draw_row_divider]). `rows` are `(top, height, is_item)` in screen
 /// positions; a row that is not an item (a heading) ends the run. `x`/`w` is the rows'
 /// full width. Nothing is allocated, and runs wholly off screen are skipped.
 #[allow(clippy::too_many_arguments)]
-fn draw_row_cards(
+fn draw_row_cards(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, clip: (f32, f32), rows: impl Iterator<Item = (f32, f32, bool)>) {
+    draw_row_cards_at(batch, pal, d, x, w, clip, rows, CARD_INSET);
+}
+
+/// As [draw_row_cards] with the card `inset_dp` in from each side (the shared page margin
+/// on the screens that have moved to it).
+#[allow(clippy::too_many_arguments)]
+fn draw_row_cards_at(
     batch: &mut Batch,
     pal: &Palette,
     d: f32,
@@ -646,8 +657,9 @@ fn draw_row_cards(
     w: f32,
     clip: (f32, f32),
     rows: impl Iterator<Item = (f32, f32, bool)>,
+    inset_dp: f32,
 ) {
-    let (cx, cw) = (x + CARD_INSET * d, w - 2.0 * CARD_INSET * d);
+    let (cx, cw) = (x + inset_dp * d, w - 2.0 * inset_dp * d);
     let mut run: Option<(f32, f32)> = None;
     let flush = |batch: &mut Batch, run: Option<(f32, f32)>| {
         if let Some((a, b)) = run {
@@ -701,8 +713,13 @@ fn draw_sheet_panel(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, 
 
 /// Modern: one rounded card behind `n` equal rows that run from `top` (screen position).
 fn draw_list_card(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, n: usize, row_h: f32) {
+    draw_list_card_at(batch, pal, d, w, top, n, row_h, CARD_INSET);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_list_card_at(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, n: usize, row_h: f32, inset_dp: f32) {
     if n > 0 {
-        let inset = CARD_INSET * d;
+        let inset = inset_dp * d;
         batch.rect(Rect::new(inset, top, w - 2.0 * inset, n as f32 * row_h - d), Rgba::hex(pal.card), pal.r_card * d);
     }
 }
@@ -710,7 +727,14 @@ fn draw_list_card(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, n:
 /// The thin lines between the rows of a Modern card; call once per item row after the first
 /// of its run, at the row's top `y`.
 fn draw_row_divider(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, div_x: f32, y: f32) {
-    batch.rect(Rect::new(x + (CARD_INSET + div_x) * d, y - d, w - (2.0 * CARD_INSET + div_x + 14.0) * d, d), Rgba::hex(pal.row_div), 0.0);
+    draw_row_divider_at(batch, pal, d, x, w, div_x, y, CARD_INSET);
+}
+
+/// A divider that starts at the text (`div_x` from the card's edge) and stops 16 dp short of
+/// the card's right edge.
+#[allow(clippy::too_many_arguments)]
+fn draw_row_divider_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, div_x: f32, y: f32, inset_dp: f32) {
+    batch.rect(Rect::new(x + (inset_dp + div_x) * d, y - d, w - (2.0 * inset_dp + div_x + 16.0) * d, d), Rgba::hex(pal.row_div), 0.0);
 }
 
 fn draw_holo_switch(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, on: bool) {
@@ -1304,33 +1328,57 @@ fn draw_check_circle_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba
     }
 }
 
+/// A tab's icon, drawn as the boards draw it: a 22 dp outline icon (stroke 1.9 on a 24 grid,
+/// round ends), the three dots of More filled. `iy` is the top of the icon's old 16 dp
+/// glyph; the 22 dp box is centred on it.
 fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: Rgba) {
+    let k = 22.0 * d / 24.0;
+    let (ox, oy) = (cx - 11.0 * d, iy - 3.0 * d);
+    let w = 1.9 * k;
+    // Polyline through points on the 24 grid.
+    let line = |batch: &mut Batch, pts: &[(f32, f32)]| {
+        for p in pts.windows(2) {
+            batch.stroke(ox + p[0].0 * k, oy + p[0].1 * k, ox + p[1].0 * k, oy + p[1].1 * k, w, col);
+        }
+    };
+    // An arc of a circle (angles in degrees, y down), as short strokes.
+    let arc = |batch: &mut Batch, (cx_, cy_, r): (f32, f32, f32), a0: f32, a1: f32| {
+        let n = 10;
+        let mut prev = None;
+        for i in 0..=n {
+            let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+            let p = (cx_ + r * a.cos(), cy_ + r * a.sin());
+            if let Some(q) = prev {
+                line(batch, &[q, p]);
+            }
+            prev = Some(p);
+        }
+    };
     match t {
         MainTab::Library => {
-            batch.rect(Rect::new(cx - 8.5 * d, iy + 2.0 * d, 4.0 * d, 13.0 * d), col, 0.8 * d);
-            batch.rect(Rect::new(cx - 2.0 * d, iy + 0.5 * d, 4.0 * d, 14.5 * d), col, 0.8 * d);
-            batch.rect(Rect::new(cx + 4.5 * d, iy + 3.0 * d, 4.0 * d, 12.0 * d), col, 0.8 * d);
+            // The book: its page block and the foot of its cover.
+            batch.outline(Rect::new(ox + 4.0 * k, oy + 3.0 * k, 15.0 * k, 16.0 * k), col, 2.0 * k, w);
+            line(batch, &[(4.0, 19.5), (5.0, 21.3), (6.6, 19.2)]);
+            line(batch, &[(8.0, 7.0), (15.0, 7.0)]);
         }
         MainTab::Updates => {
-            batch.outline(Rect::new(cx - 7.5 * d, iy + 1.0 * d, 15.0 * d, 14.0 * d), col, 3.0 * d, 1.8 * d);
-            batch.rect(Rect::new(cx - 1.0 * d, iy + 4.0 * d, 2.0 * d, 5.5 * d), col, 0.5 * d);
-            batch.rect(Rect::new(cx - 1.2 * d, iy + 11.0 * d, 2.4 * d, 2.2 * d), col, 1.0 * d);
+            // The bell: dome, flared sides, rim, and the clapper.
+            arc(batch, (12.0, 8.0, 6.0), 180.0, 360.0);
+            line(batch, &[(18.0, 8.0), (18.6, 11.5), (19.6, 14.8), (21.0, 17.0), (3.0, 17.0), (4.4, 14.8), (5.4, 11.5), (6.0, 8.0)]);
+            arc(batch, (12.0, 19.1, 1.9), 180.0, 0.0);
         }
         MainTab::History => {
-            batch.outline(Rect::new(cx - 7.5 * d, iy + 1.0 * d, 15.0 * d, 15.0 * d), col, 7.5 * d, 1.8 * d);
-            batch.rect(Rect::new(cx - 0.9 * d, iy + 4.0 * d, 1.8 * d, 5.2 * d), col, 0.4 * d);
-            batch.rect(Rect::new(cx - 0.5 * d, iy + 8.0 * d, 4.8 * d, 1.8 * d), col, 0.4 * d);
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(12.0, 7.0), (12.0, 12.0), (15.0, 14.0)]);
         }
         MainTab::Browse => {
-            batch.rect(Rect::new(cx - 7.5 * d, iy + 1.5 * d, 6.2 * d, 6.2 * d), col, 1.2 * d);
-            batch.rect(Rect::new(cx + 1.3 * d, iy + 1.5 * d, 6.2 * d, 6.2 * d), col, 1.2 * d);
-            batch.rect(Rect::new(cx - 7.5 * d, iy + 9.8 * d, 6.2 * d, 6.2 * d), col, 1.2 * d);
-            batch.outline(Rect::new(cx + 1.3 * d, iy + 9.8 * d, 6.2 * d, 6.2 * d), col, 1.2 * d, 1.6 * d);
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5), (15.5, 8.5)]);
         }
         MainTab::More => {
-            batch.rect(Rect::new(cx - 8.5 * d, iy + 7.0 * d, 3.6 * d, 3.6 * d), col, 1.8 * d);
-            batch.rect(Rect::new(cx - 1.8 * d, iy + 7.0 * d, 3.6 * d, 3.6 * d), col, 1.8 * d);
-            batch.rect(Rect::new(cx + 4.9 * d, iy + 7.0 * d, 3.6 * d, 3.6 * d), col, 1.8 * d);
+            for x in [5.0, 12.0, 19.0] {
+                batch.circle(ox + x * k, oy + 12.0 * k, 1.7 * k, col);
+            }
         }
     }
 }
@@ -1496,7 +1544,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             batch.rect(hl, Rgba::hex(pal.accent).with_alpha(pal.nav_pill_alpha), 22.0 * d);
         }
         let col = if is_act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
-        draw_tab_icon(batch, *t, cx, hl.y + 9.5 * d, d, col);
+        draw_tab_icon(batch, *t, cx, hl.y + 10.0 * d, d, col);
         r.text(gl, batch, lbl, cx - tw * 0.5, hl.y + (7.0 + NAV_ICON_DP + NAV_GAP_DP) * d + em * 0.78, em, slot.w, col, pal.weight(Role::NavLabel));
     }
 }
@@ -1521,12 +1569,6 @@ fn draw_wrapped_text(
         r.text(gl, batch, line, x, y_first_baseline + i as f32 * line_h, em_px, max_w, color, weight);
     }
     lines.len()
-}
-
-/// A description set on up to `max_lines` lines; the last line is cut with "..." if it
-/// still does not fit. Used by [crate::parts::draw_row_text].
-pub(crate) fn wrap_description(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, max_lines: usize, weight: Weight) -> Vec<String> {
-    wrap_lines(r, text, em_px, max_w, max_lines, weight)
 }
 
 /// Splits text into at most `max_lines` lines that fit `max_w`; the last line keeps the rest.
@@ -1616,8 +1658,16 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let widths = std::mem::take(&mut st.cat_label_widths.1);
     // Classic tabs are as wide as their words; arrows only when they don't all fit.
     let total: f32 = widths.iter().map(|w| w + pad).sum::<f32>() + gap * (tabs.len() - 1) as f32 + margin * 2.0;
-    let overflow = total > cw + 0.5;
-    let mut first = st.cat_first.min(tabs.len() - 1);
+    // Modern has no arrows: the chips slide sideways under a finger (or the wheel).
+    let overflow = total > cw + 0.5 && !pal.round;
+    if pal.round {
+        st.cat_total_w = total;
+        st.cat_scroll = st.cat_scroll.clamp(0.0, (total - cw).max(0.0));
+    } else {
+        st.cat_total_w = 0.0;
+        st.cat_scroll = 0.0;
+    }
+    let mut first = if pal.round { 0 } else { st.cat_first.min(tabs.len() - 1) };
     if overflow {
         // Never scroll past the point where the last tab is fully shown.
         let avail = cw - 2.0 * arrow_w;
@@ -1642,13 +1692,23 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     {
         // Classic: capitals, each tab as wide as its word, with a 2 dp accent
         // line under the active one. Modern: pill chips, 8 dp apart.
-        let limit = if overflow { strip.right - arrow_w } else { strip.right - margin };
-        let mut x = if overflow { cx + arrow_w } else { cx + margin };
+        let limit = if pal.round { strip.right } else if overflow { strip.right - arrow_w } else { strip.right - margin };
+        let mut x = if pal.round { cx + margin - st.cat_scroll } else if overflow { cx + arrow_w } else { cx + margin };
+        let mut spans = std::mem::take(&mut st.cat_chip_spans);
+        spans.clear();
         for (ti, (cid, name)) in tabs.iter().enumerate().skip(first) {
             upper(&mut label, name);
-            let lw = widths[ti].min((limit - x).max(8.0));
+            let lw = if pal.round { widths[ti] } else { widths[ti].min((limit - x).max(8.0)) };
             let w = lw + pad;
-            if ti > first && x + w > limit + 0.5 {
+            if pal.round {
+                // Where the chip is with the strip at rest, for scrolling it into view.
+                spans.push((x + st.cat_scroll - cx, w));
+                if x + w < cx || x > limit {
+                    // Wholly off to one side: not drawn, but its place is kept.
+                    x += w + gap;
+                    continue;
+                }
+            } else if ti > first && x + w > limit + 0.5 {
                 break;
             }
             let act = st.active_category == *cid;
@@ -1662,10 +1722,21 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
                 let chip = Rect::new(x, hb + (cat_h - 32.0 * d) * 0.5, w, 32.0 * d);
                 let (fill, col) = if act { (pal.accent, pal.on_accent) } else { (pal.raised, pal.sub) };
                 batch.rect(chip, Rgba::hex(fill), if pal.round { chip.h * 0.5 } else { 0.0 });
-                r.text(gl, batch, &label, x + pad * 0.5, chip.y + chip.h * 0.5 + 4.5 * d, em, (limit - x - pad * 0.5).max(8.0), Rgba::hex(col), pal.weight(Role::Chip));
+                r.text(gl, batch, &label, x + pad * 0.5, manga_core::ui::ui_parts::label_baseline(chip.y, chip.h, em), em, (w - pad).max(8.0), Rgba::hex(col), pal.weight(Role::Chip));
             }
             hits[ti] = Rect::new(x, hb, w, cat_h);
             x += w + gap;
+        }
+        st.cat_chip_spans = spans;
+        if pal.round {
+            // The chosen chip is brought fully into view when the choice changes.
+            if st.cat_revealed != Some(st.active_category) {
+                st.cat_revealed = Some(st.active_category);
+                let idx = tabs.iter().position(|(cid, _)| st.active_category == *cid);
+                if let Some((l, w)) = idx.and_then(|i| st.cat_chip_spans.get(i).copied()) {
+                    st.cat_scroll = manga_core::ui::ui_parts::reveal_scroll(st.cat_scroll, cw, l, l + w, 16.0 * d, (total - cw).max(0.0));
+                }
+            }
         }
     }
     if overflow {
@@ -1985,9 +2056,8 @@ fn draw_main_content(
 
                         let y2 = y1 + card_h + 12.0 * d;
                         batch.rect(Rect::new(cx + 14.0 * d, y2, cw - 28.0 * d, card_h), Rgba::hex(pal.card), pal.r_card * d);
-                        if pal.round {
-                            batch.rect(Rect::new(cx + 20.0 * d, y2 + 16.0 * d, 4.0 * d, card_h - 32.0 * d), Rgba::hex(pal.green), 2.0 * d);
-                        } else {
+                        // No coloured stripe in Modern.
+                        if !pal.round {
                             batch.rect(Rect::new(cx + 14.0 * d, y2, 4.0 * d, card_h), Rgba::hex(pal.green), 0.0);
                         }
                         r.text(gl, batch, "Your own manga files", cx + 30.0 * d, y2 + 31.0 * d, pal.px(Role::RowTitle, d), cw - 72.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
@@ -2116,8 +2186,13 @@ fn draw_main_content(
         MainTab::More => {
             // 1:1 Mihon More tab in clean Dark Holo style!
             let header_h = 92.0 * d;
-            let more = st.more_layout();
-            let total_h = more.last().map_or(header_h, |(y, h, _)| y + h) + 60.0 * d;
+            if !st.more_measured() {
+                for info in st.more_infos().iter() {
+                    crate::parts::measure_desc(r, st, pal, &info.desc, st.more_desc_width_px(info.row));
+                }
+            }
+            let more = st.more_infos();
+            let total_h = more.last().map_or(header_h, |i| i.y + i.h) + 60.0 * d;
             st.max_scroll = (total_h - view_h).max(0.0);
 
             let y = hb - st.scroll_y;
@@ -2150,15 +2225,17 @@ fn draw_main_content(
             if modern {
                 // Each group of rows is one rounded card.
                 let mut end = top;
-                let rows = more.iter().flat_map(|(ry, rh, _)| {
-                    let gap = *ry > end + 0.5;
+                let rows = more.iter().flat_map(|i| {
+                    let (ry, rh) = (i.y, i.h);
+                    let gap = ry > end + 0.5;
                     end = ry + rh;
-                    [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, *rh, true))]
+                    [gap.then_some((0.0, 0.0, false)), Some((page_top + ry, rh, true))]
                 });
-                draw_row_cards(batch, pal, d, cx, cw, (content_cull_top(st, hb), st.content_bottom()), rows.flatten());
+                draw_row_cards_at(batch, pal, d, cx, cw, (content_cull_top(st, hb), st.content_bottom()), rows.flatten(), PAGE_INSET);
             }
             let mut prev_end = top;
-            for (ry, rh, row) in more {
+            for info in more.iter() {
+                let (ry, rh, row) = (info.y, info.h, info.row);
                 let new_group = ry > prev_end + 0.5;
                 if new_group && !modern {
                     // A new group: a line in the gap.
@@ -2167,10 +2244,9 @@ fn draw_main_content(
                 prev_end = ry + rh;
                 let y = page_top + ry;
                 if modern && !new_group && ry > top + 0.5 {
-                    draw_row_divider(batch, pal, d, cx, cw, 52.0, y);
+                    draw_row_divider_at(batch, pal, d, cx, cw, 52.0, y, PAGE_INSET);
                 }
-                let (title, sub) = st.more_row_text(row);
-                let lines = manga_core::ui::ui_parts::lines_of_height(58.0, rh / d, manga_core::ui::MORE_DESC_LINE_DP);
+                let (title, sub, lines, split) = (info.title, info.desc.as_str(), info.lines, info.split);
                 let toggle = match row {
                     MoreRow::DownloadedOnly => Some(st.settings.downloaded_only),
                     MoreRow::Incognito => Some(st.settings.incognito_mode),
@@ -2187,7 +2263,8 @@ fn draw_main_content(
                     MoreRow::Settings => MenuIcon::Settings,
                     MoreRow::About => MenuIcon::About,
                 };
-                draw_more_row(gl, r, batch, pal, cx, cw, y, rh, d, icon, title, &sub, lines, toggle);
+                let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+                draw_more_row(gl, r, batch, pal, cx + sh, cw - 2.0 * sh, y, rh, d, icon, title, sub, (lines, split), toggle);
             }
         }
     }
@@ -2378,13 +2455,13 @@ fn draw_more_row(
     icon: MenuIcon,
     title: &str,
     sub: &str,
-    lines: usize,
+    lines: (usize, usize),
     toggle: Option<bool>,
 ) {
     let on = toggle == Some(true);
     draw_menu_icon(batch, pal, x0 + 30.0 * d, y + h * 0.5, d, icon, Rgba::hex(if toggle.is_some() && !on { pal.sub } else { pal.accent }));
     let tw = width - if toggle.is_some() { 130.0 } else { 92.0 } * d;
-    crate::parts::draw_row_text(gl, r, batch, pal, d, x0 + 58.0 * d, y, tw, title, sub, lines);
+    crate::parts::draw_row_text(gl, r, batch, pal, d, x0 + 58.0 * d, y, tw, title, sub, lines.0, lines.1);
     if let Some(on) = toggle {
         draw_holo_switch(batch, pal, x0 + width - 62.0 * d, y + (h - 22.0 * d) * 0.5, d, on);
     }
@@ -4264,20 +4341,21 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     st.max_scroll = (st.categories.len() as f32 * row_h - view_h).max(0.0);
     let modern = pal.round;
     if modern {
-        draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, st.categories.len(), row_h);
+        draw_list_card_at(batch, pal, d, st.width, hb - st.scroll_y, st.categories.len(), row_h, PAGE_INSET);
     }
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, cat) in st.categories.iter().enumerate() {
         let y = hb + i as f32 * row_h - st.scroll_y;
         if modern {
             if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 12.0, y);
+                draw_row_divider_at(batch, pal, d, 0.0, st.width, 12.0, y, PAGE_INSET);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(pal.card), 0.0);
         }
-        r.text(gl, batch, &cat.name, 18.0 * d, y + 35.0 * d, pal.px(Role::RowTitle, d), st.width - 76.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &cat.name, 18.0 * d + sh, y + 35.0 * d, pal.px(Role::RowTitle, d), st.width - 76.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         // A drawn cross (not the letter): grey in Modern, red in Classic.
-        draw_close_icon(batch, st.width - 28.0 * d, y + row_h * 0.5, d, Rgba::hex(if pal.round { pal.sub } else { pal.red }));
+        draw_close_icon(batch, st.width - 28.0 * d - sh, y + row_h * 0.5, d, Rgba::hex(if pal.round { pal.sub } else { pal.red }));
     }
 }
 
@@ -4285,23 +4363,30 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    st.max_scroll = (st.hub_total_h() - (st.height - st.bot_ins - hb)).max(0.0);
+    if !st.hub_measured() {
+        for sec in SettingsSection::HUB.iter() {
+            crate::parts::measure_desc(r, st, pal, sec.subtitle_for(st.desktop), st.hub_desc_width_px());
+        }
+    }
+    let hub = st.hub_info();
+    st.max_scroll = (hub.tops[SettingsSection::HUB.len()] - (st.height - st.bot_ins - hb)).max(0.0);
 
     let modern = pal.round;
     if modern {
-        let inset = CARD_INSET * d;
-        batch.rect(Rect::new(inset, hb - st.scroll_y, st.width - 2.0 * inset, st.hub_total_h() - d), Rgba::hex(pal.card), pal.r_card * d);
+        let inset = PAGE_INSET * d;
+        batch.rect(Rect::new(inset, hb - st.scroll_y, st.width - 2.0 * inset, hub.tops[SettingsSection::HUB.len()] - d), Rgba::hex(pal.card), pal.r_card * d);
     }
     for (i, sec) in SettingsSection::HUB.iter().enumerate() {
-        let (row_h, y) = (st.hub_row_h(i), hb + st.hub_row_top(i) - st.scroll_y);
+        let (row_h, y) = (hub.tops[i + 1] - hub.tops[i], hb + hub.tops[i] - st.scroll_y);
         if modern {
             if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 52.0, y);
+                draw_row_divider_at(batch, pal, d, 0.0, st.width, 52.0, y, PAGE_INSET);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
             batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
         }
+        let sh = if modern { INSET_SHIFT * d } else { 0.0 };
         let icon = match sec {
             SettingsSection::Appearance => MenuIcon::Appearance,
             SettingsSection::Library => MenuIcon::Library,
@@ -4312,8 +4397,8 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
             SettingsSection::About => MenuIcon::About,
         };
-        draw_menu_icon(batch, pal, 30.0 * d, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
-        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d, y + 4.0 * d, st.width - 82.0 * d, sec.title(), sec.subtitle_for(st.desktop), st.hub_row_lines(i));
+        draw_menu_icon(batch, pal, 30.0 * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
+        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
     }
 }
 
@@ -4553,13 +4638,14 @@ fn draw_settings_sub(
     }
     let modern = pal.round;
     if modern {
-        draw_list_card(batch, pal, d, st.width, hb + head - st.scroll_y, rows.len(), row_h);
+        draw_list_card_at(batch, pal, d, st.width, hb + head - st.scroll_y, rows.len(), row_h, PAGE_INSET);
     }
+    let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let y = hb + head + i as f32 * row_h - st.scroll_y;
         if modern {
             if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 12.0, y);
+                draw_row_divider_at(batch, pal, d, 0.0, st.width, 12.0, y, PAGE_INSET);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
@@ -4570,20 +4656,20 @@ fn draw_settings_sub(
             RowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
             _ => 0.0,
         };
-        let text_w = (st.width - 110.0 * d).min(st.width - value_w - 50.0 * d);
+        let text_w = (st.width - 110.0 * d - 2.0 * sh).min(st.width - value_w - 50.0 * d - 2.0 * sh);
         // The grey line is a size larger than it was, so it may run closer to the switch.
-        let sub_w = (st.width - 80.0 * d).min(st.width - value_w - 34.0 * d).max(text_w);
-        r.text(gl, batch, title, 18.0 * d, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        r.text(gl, batch, sub, 18.0 * d, y + 49.0 * d, pal.px(Role::RowDesc, d), sub_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        let sub_w = (st.width - 80.0 * d - 2.0 * sh).min(st.width - value_w - 34.0 * d - 2.0 * sh).max(text_w);
+        r.text(gl, batch, title, 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, sub, 18.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), sub_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         match kind {
-            RowKind::Toggle(on) => draw_holo_switch(batch, pal, st.width - 62.0 * d, y + (row_h - 22.0 * d) * 0.5, d, *on),
+            RowKind::Toggle(on) => draw_holo_switch(batch, pal, st.width - 62.0 * d - sh, y + (row_h - 22.0 * d) * 0.5, d, *on),
             RowKind::Value(v) => {
-                r.text(gl, batch, v, st.width - value_w - 18.0 * d, y + 38.0 * d, pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
+                r.text(gl, batch, v, st.width - value_w - 18.0 * d - sh, y + 38.0 * d, pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
             }
             RowKind::Action(a) if !a.is_empty() => {
                 let aw = r.measure(a, pal.px(Role::RowValue, d), 84.0 * d, pal.weight(Role::RowValue));
                 // Modern: the button sits inside the card, which stops 6 dp short of the screen edge.
-                let shift = if modern { 14.0 * d } else { 0.0 };
+                let shift = if modern { 14.0 * d + sh } else { 0.0 };
                 if modern {
                     batch.rect(Rect::new(st.width - aw - 32.0 * d - shift, y + row_h * 0.5 - 15.0 * d, aw + 28.0 * d, 30.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 15.0 * d);
                 }

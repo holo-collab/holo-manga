@@ -50,11 +50,39 @@ fn desktop_cards_sit_in_the_design_s_grid_with_room_for_two_title_lines_and_the_
 }
 
 #[test]
-fn the_phone_grid_is_unchanged() {
-    let st = library(false, 400.0);
+fn the_phone_grid_follows_each_looks_board() {
+    // Classic: 6 dp margin and gaps, names on the cover unless comfortable.
+    let mut st = library(false, 400.0);
+    st.settings.look = Look::Classic;
     let g = st.grid_metrics(false);
-    assert_eq!((g.pad, g.gap_x, g.below), (10.0 * 1.5, 10.0 * 1.5, 0.0));
+    assert_eq!((g.pad, g.gap_x, g.gap_y, g.below), (6.0 * 1.5, 6.0 * 1.5, 6.0 * 1.5, 0.0));
     assert_eq!(st.grid_metrics(true).below, 36.0 * 1.5);
+    // Modern: a 16 dp margin and 12 across, 16 down.
+    st.settings.look = Look::Modern;
+    let g = st.grid_metrics(false);
+    assert_eq!((g.pad, g.gap_x, g.gap_y, g.below), (16.0 * 1.5, 12.0 * 1.5, 16.0 * 1.5, 36.0 * 1.5));
+}
+
+#[test]
+fn modern_cards_and_grids_start_at_the_shared_margin_at_every_phone_width() {
+    use ui_parts::MARGIN_DP;
+    for width in [330.0_f32, 360.0, 412.0] {
+        let mut st = AppState::new(1.0);
+        st.width = width;
+        st.height = 800.0;
+        st.settings.look = Look::Modern;
+        // The grid's first card and the right edge of the last column.
+        let first = st.grid_card_rect(0, 100.0, false);
+        assert!((first.x - MARGIN_DP).abs() < 0.01, "{width}: grid starts at {}", first.x);
+        let last = st.grid_card_rect(st.grid_cols() - 1, 100.0, false);
+        assert!((width - (last.x + last.w) - MARGIN_DP).abs() < 0.01, "{width}: right margin");
+        // The repo cards (already on the margin) and the theme track agree.
+        assert!((st.repo_card_rect(0).x - MARGIN_DP).abs() < 0.01);
+        assert!((st.theme_option_rects()[0].x - MARGIN_DP).abs() < 0.01);
+        // The card behind More and Settings rows.
+        assert_eq!(ui_parts::card_inset_dp(true), MARGIN_DP);
+    }
+    assert_eq!(ui_parts::card_inset_dp(false), 0.0, "Classic rows run edge to edge");
 }
 
 fn tap_more_row(desktop: bool, rows_down: f32) -> Screen {

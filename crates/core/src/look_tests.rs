@@ -634,3 +634,77 @@ fn a_repo_card_gives_its_status_a_line_and_its_buttons_a_row() {
     // The next card starts below this one.
     assert!(st.repo_card_rect(1).y >= c.y + c.h);
 }
+
+fn modern_strip() -> (AppState, f32) {
+    let (mut st, y) = strip_state(false);
+    st.settings.look = Look::Modern;
+    st.screen = Screen::Main(MainTab::Library);
+    // Four chips 300 px wide with 24 px gaps and a 48 px margin: 1368 px in a 1080 px view.
+    st.cat_total_w = 48.0 * 2.0 + 4.0 * 300.0 + 3.0 * 24.0;
+    st.cat_tab_hits = (0..4).map(|i| Rect::new(48.0 + i as f32 * 324.0, y - 40.0, 300.0, 120.0)).collect();
+    (st, y)
+}
+
+fn drag(st: &mut AppState, db: &MangaDb, from: (f32, f32), to: (f32, f32)) {
+    st.on_touch(0, from.0, from.1, 0, db);
+    for i in 1..=6 {
+        let t = i as f32 / 6.0;
+        st.on_touch(1, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t, 10 * i, db);
+    }
+    st.on_touch(2, to.0, to.1, 80, db);
+}
+
+#[test]
+fn modern_chips_slide_sideways_with_no_arrows_and_clamp_to_their_content() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, y) = modern_strip();
+    assert_eq!(st.cat_max_scroll(), 288.0);
+    // Dragging left moves the chips, and the page does not scroll.
+    st.scroll_y = 0.0;
+    drag(&mut st, &db, (800.0, y), (600.0, y));
+    assert!((st.cat_scroll - 200.0).abs() < 0.5, "{}", st.cat_scroll);
+    assert_eq!(st.scroll_y, 0.0);
+    // Past the end it stops; past the start too.
+    drag(&mut st, &db, (800.0, y), (100.0, y));
+    assert_eq!(st.cat_scroll, 288.0);
+    drag(&mut st, &db, (100.0, y), (1000.0, y));
+    assert_eq!(st.cat_scroll, 0.0);
+    // On the desktop, a wheel turn (a vertical drag) slides it too.
+    st.desktop = true;
+    drag(&mut st, &db, (800.0, y), (800.0, y - 150.0));
+    assert!((st.cat_scroll - 150.0).abs() < 0.5);
+}
+
+#[test]
+fn a_short_tap_still_picks_a_chip_and_a_long_drag_does_not() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let (mut st, y) = modern_strip();
+    assert_eq!(st.active_category, None);
+    // The chip at 372..672 is "Default" (index 1 -> category 0 "Default" means Some(0)).
+    tap(&mut st, &db, 500.0, y);
+    assert_eq!(st.active_category, Some(0));
+    // A drag that starts on a chip slides the strip and picks nothing.
+    st.active_category = None;
+    drag(&mut st, &db, (500.0, y), (300.0, y));
+    assert_eq!(st.active_category, None);
+    assert!(st.cat_scroll > 100.0);
+}
+
+#[test]
+fn the_chosen_chip_is_scrolled_fully_into_view() {
+    use ui_parts::reveal_scroll;
+    // A chip already in view leaves the strip alone.
+    assert_eq!(reveal_scroll(0.0, 1080.0, 48.0, 348.0, 48.0, 312.0), 0.0);
+    // One cut off at the right edge brings the strip along, with the margin to spare.
+    assert_eq!(reveal_scroll(0.0, 1080.0, 1020.0, 1320.0, 48.0, 312.0), 288.0);
+    // One cut off at the left goes back, never past the start; never past the end.
+    assert_eq!(reveal_scroll(300.0, 1080.0, 48.0, 348.0, 48.0, 312.0), 0.0);
+    assert_eq!(reveal_scroll(0.0, 1080.0, 1100.0, 1500.0, 48.0, 312.0), 312.0);
+    // Whatever the scroll, the result shows the chip when it fits.
+    for scroll in [0.0_f32, 100.0, 250.0, 312.0] {
+        for (l, r) in [(48.0_f32, 348.0), (372.0, 672.0), (696.0, 996.0), (1020.0, 1320.0)] {
+            let s = reveal_scroll(scroll, 1080.0, l, r, 48.0, 312.0);
+            assert!(l >= s && r <= s + 1080.0, "{scroll} {l}: {s}");
+        }
+    }
+}
