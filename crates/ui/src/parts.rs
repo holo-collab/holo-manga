@@ -214,7 +214,8 @@ mod measured_tests {
                 // line only if the whole text really fits; else two, and the second line is
                 // what is left after the first, which fits or is the last line.
                 if look == Look::Modern {
-                    assert_eq!(info.lines, 1, "{}", info.title);
+                    // (A row with no grey line, like Settings and About, has none and is 52 high.)
+                    assert_eq!(info.lines, if info.desc.is_empty() { 0 } else { 1 }, "{}", info.title);
                 } else {
                     assert_eq!(info.lines == 1, full <= w, "{look:?} {}: {} px of {w}", info.title, full);
                 }
