@@ -183,7 +183,13 @@ fn the_whole_of_a_longer_results_chip_opens_the_languages() {
     st.start_global_search("solo".into());
     st.close_inline_search();
     let d = st.density;
-    st.handle_tap(116.0 * d, st.header_bottom() + 22.0 * d, 0, &db);
+    if st.glass_page() {
+        // The glass page's language chip is the third, after All sources and Pinned: its far end counts.
+        let c = st.search_scope_chips()[2];
+        st.handle_tap(c.x + c.w - 4.0 * d, st.header_bottom() + 22.0 * d, 0, &db);
+    } else {
+        st.handle_tap(116.0 * d, st.header_bottom() + 22.0 * d, 0, &db);
+    }
     assert_eq!(st.screen, Screen::Languages);
 }
 

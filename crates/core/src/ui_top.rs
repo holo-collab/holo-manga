@@ -19,7 +19,33 @@ pub const TITLE_SWAP_DP: f32 = 26.0;
 pub const SWITCH_TOP_DP: f32 = 7.0;
 const SWITCH_BELOW_DP: f32 = 6.0;
 
+/// How strongly each part of the scrolling top shows, 0 to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TopFade {
+    /// The big title: gone by 12 dp of scroll, before it reaches the clock.
+    pub big: f32,
+    /// The small title: comes in from 8 dp (where the frosted edge starts) and is solid at 26.
+    pub small: f32,
+    /// The Manga | Anime control: gone by 18 dp, so it never shows through the strip at full strength.
+    pub switch: f32,
+}
+
+/// The fade at a scroll of `dp` dp (pure, so it is easy to test).
+pub fn top_fade_at(dp: f32) -> TopFade {
+    let ramp = |from: f32, to: f32| ((dp - from) / (to - from)).clamp(0.0, 1.0);
+    TopFade { big: 1.0 - ramp(0.0, 12.0), small: ramp(8.0, TITLE_SWAP_DP), switch: 1.0 - ramp(0.0, 18.0) }
+}
+
 impl AppState {
+    /// The fade of the title and the control at the page's scroll now; full strength (and no
+    /// small title) where the top does not scroll.
+    pub fn top_fade(&self) -> TopFade {
+        if !self.title_scrolls() {
+            return TopFade { big: 1.0, small: 0.0, switch: 1.0 };
+        }
+        top_fade_at(self.scroll_y / self.density.max(0.01))
+    }
+
     /// True when the window is under 760 dp tall (a short phone or a short desktop window).
     pub fn short_screen(&self) -> bool {
         self.height < SHORT_SCREEN_DP * self.density.max(0.01)
@@ -34,6 +60,11 @@ impl AppState {
     /// Updates, History, Browse and the Private library.
     pub fn top_scrolls(&self) -> bool {
         self.media_switch_below()
+    }
+
+    /// Pages whose big title scrolls away under the header: the tab pages above, and More.
+    pub fn title_scrolls(&self) -> bool {
+        self.top_scrolls() || (self.modern() && self.phone_layout() && !self.use_nav_rail() && self.screen == Screen::Main(MainTab::More))
     }
 
     /// How far down the first thing under the header row starts, at the top of the page.
@@ -59,16 +90,16 @@ impl AppState {
 
     /// The page has reached the header: it shows its small title and frosted edge.
     pub fn top_scrolled(&self) -> bool {
-        self.top_scrolls() && self.scroll_y > (self.switch_gap() / self.density.max(0.01) + 1.0) * self.density
+        self.title_scrolls() && self.scroll_y > (self.switch_gap() / self.density.max(0.01) + 1.0) * self.density
     }
 
     /// The small header title (17 dp) has taken over from the big one.
     pub fn title_is_small(&self) -> bool {
-        self.top_scrolls() && self.scroll_y >= TITLE_SWAP_DP * self.density
+        self.title_scrolls() && self.scroll_y >= TITLE_SWAP_DP * self.density
     }
 
     /// How far the big title has moved up with the page (zero once the small one has taken over).
     pub fn big_title_dy(&self) -> f32 {
-        if !self.top_scrolls() || self.title_is_small() { 0.0 } else { -self.scroll_y }
+        if !self.title_scrolls() || self.title_is_small() { 0.0 } else { -self.scroll_y }
     }
 }

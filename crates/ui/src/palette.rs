@@ -703,6 +703,25 @@ mod tests {
     }
 
     #[test]
+    fn small_controls_use_the_boards_lifts_shadow_in_each_theme() {
+        use crate::glass::shadow_parts;
+        assert_eq!(shadow_parts(&MODERN_DARK, false), (4.0, 12.0, 0.32), "dark: 0 4px 12px .32");
+        assert_eq!(shadow_parts(&MODERN_LIGHT, false), (3.0, 10.0, 0.12 * 0.55), "light: 3 down, 10 soft, lighter");
+        assert_eq!(shadow_parts(&MODERN_LIGHT, true), (10.0, 28.0, 0.14), "bars keep --lift");
+    }
+
+    #[test]
+    fn the_typing_box_ink_is_the_palettes_text_colour_in_every_look() {
+        use manga_core::model::ThemeMode;
+        let mut st = AppState::new(3.0);
+        for (look, mode) in [(Look::Classic, ThemeMode::Light), (Look::Modern, ThemeMode::Dark), (Look::Modern, ThemeMode::Light)] {
+            st.settings.look = look;
+            st.settings.theme_mode = mode;
+            assert_eq!(st.search_ink().0, palette(&st).text, "{look:?} {mode:?}");
+        }
+    }
+
+    #[test]
     fn classic_keeps_todays_colours() {
         let c = CLASSIC;
         assert_eq!(

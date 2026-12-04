@@ -43,12 +43,38 @@ impl AppState {
         Some((head, tip))
     }
 
+    /// Modern's failure page, set in the empty page's parts: a tile, the headline, the help
+    /// (all centred), then two grey 44 dp pills. None in Classic, which keeps its wide buttons.
+    pub fn browse_error_layout(&self) -> Option<EmptyLayout> {
+        if !self.modern() || self.screen != Screen::SourceBrowse {
+            return None;
+        }
+        let d = self.density;
+        let (left, width) = self.empty_column();
+        let tip = self.browse_error_words().map_or(String::new(), |(_, t)| t);
+        let lines = empty_text_lines(&tip, width - 4.0 * glass_parts::SIDE_DP * d, d);
+        let has_site = self.active_source.as_ref().is_some_and(|s| !s.base_url.is_empty());
+        let top = self.header_bottom() + self.browse_bar_h() + 40.0 * d;
+        let second_h = if has_site { glass_parts::BTN_STAND_DP } else { 0.0 };
+        Some(EmptyLayout::build(left, width, top, d, lines, glass_parts::BTN_STAND_DP, second_h))
+    }
+
     /// The failure page's buttons (only while the page has nothing else to show).
     pub fn browse_error_buttons(&self) -> Vec<(Rect, ErrButton)> {
         if self.screen != Screen::SourceBrowse || self.browse_error.is_none() || !self.browse_items.is_empty() || self.browse_loading {
             return Vec::new();
         }
         let d = self.density;
+        if let Some(e) = self.browse_error_layout() {
+            let mut out = vec![(e.open, ErrButton::TryAgain)];
+            let mut bottom = e.open.y + e.open.h;
+            if e.second.h > 0.0 {
+                out.push((e.second, ErrButton::Website));
+                bottom = e.second.y + e.second.h;
+            }
+            out.push((Rect::new(e.open.x, bottom + 8.0 * d, e.open.w, 36.0 * d), ErrButton::Details));
+            return out;
+        }
         // A computer's window is wide: the buttons stay a button's width, not the whole page.
         let (x, w) = (16.0 * d, (self.width - 32.0 * d).min(if self.desktop { 360.0 * d } else { f32::MAX }));
         let mut y = self.header_bottom() + self.browse_bar_h() + 128.0 * d;

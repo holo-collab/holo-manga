@@ -254,3 +254,41 @@ fn the_third_page_waits_until_the_second_comes_into_view() {
     st.maybe_load_more_browse(1000.0);
     assert_eq!(page_asks(&st), vec![3]);
 }
+
+fn ink_cmds(st: &AppState) -> Vec<(u32, u32)> {
+    st.cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::SearchBoxInk { text, hint } => Some((*text, *hint)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_typing_box_is_told_its_ink_and_told_again_only_when_the_look_changes() {
+    let mut st = AppState::new(3.0);
+    st.settings.look = Look::Modern;
+    st.settings.theme_mode = ThemeMode::Dark;
+    st.note_search_ink();
+    let dark = ink_cmds(&st);
+    assert_eq!(dark.len(), 1, "told once at the start");
+    st.note_search_ink();
+    assert_eq!(ink_cmds(&st).len(), 1, "nothing changed, nothing sent");
+    st.settings.theme_mode = ThemeMode::Light;
+    st.note_search_ink();
+    let all = ink_cmds(&st);
+    assert_eq!(all.len(), 2);
+    assert_ne!(all[1], dark[0], "light ink differs from dark ink");
+    // Dark words on a light page: the text is darker than the hint's page-white.
+    assert!(all[1].0 & 0xFF < 0x80, "light theme text is dark: {:06X}", all[1].0);
+    assert!(dark[0].0 & 0xFF > 0x80, "dark theme text is light: {:06X}", dark[0].0);
+    st.settings.look = Look::Classic;
+    st.note_search_ink();
+    let all = ink_cmds(&st);
+    assert_eq!(all.len(), 3, "Classic is dark whatever the theme says");
+    assert!(all[2].0 & 0xFF > 0x80);
+    st.forget_bars();
+    st.note_search_ink();
+    assert_eq!(ink_cmds(&st).len(), 4, "a new window is told again");
+}

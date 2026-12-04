@@ -47,9 +47,23 @@ pub(crate) fn on_fill(pal: &Palette) -> Rgba {
     Rgba::hex(pal.on_tint).with_alpha(pal.on_alpha)
 }
 
+/// The board's shadows as (down, soft, strength): `--lift` 10 down and 28 soft for bars; for
+/// small controls `--lifts`, 4 down and 12 soft on dark pages and the lighter 3 and 10 on light.
+pub(crate) fn shadow_parts(pal: &Palette, big: bool) -> (f32, f32, f32) {
+    if big {
+        (10.0, 28.0, pal.shadow_big)
+    } else if pal.shadow_small > 0.2 {
+        (4.0, 12.0, pal.shadow_small)
+    } else {
+        // The halo falls off harder than the board's blur, so a light page gets about half of
+        // the board's .12 to look the same (checked side by side on the phone).
+        (3.0, 10.0, pal.shadow_small * 0.55)
+    }
+}
+
 /// The soft shadow under glass: small controls are 4 down and 12 soft, bars 10 down and 28.
 pub(crate) fn shadow(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, big: bool) {
-    let (dy, blur, a) = if big { (10.0, 28.0, pal.shadow_big) } else { (4.0, 12.0, pal.shadow_small) };
+    let (dy, blur, a) = shadow_parts(pal, big);
     if a <= 0.0 {
         return;
     }

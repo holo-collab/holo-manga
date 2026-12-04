@@ -194,3 +194,32 @@ fn the_title_page_in_each_of_the_boards_states() {
     save("loading-classic", &shot(&gl, &mut r, &mut pages, &mut cl));
     let _ = (MainTab::Library, Screen::MangaDetail);
 }
+
+#[test]
+fn every_tray_label_fits_on_one_line_at_360_dp_with_five_actions() {
+    use crate::palette::{palette, Role};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    for look in [Look::Modern] {
+        for dark in [true, false] {
+            let (_db, mut st) = title_state(dark, look);
+            st.width = 360.0 * D;
+            st.height = 720.0 * D;
+            let rows = st.title_rows();
+            let i = rows.iter().position(|c| c.name == "Chapter 106").unwrap();
+            let rect = st.title_row_rect(i).unwrap();
+            st.select_chapter_at(rect.x + 60.0, rect.y + 10.0);
+            let bar = st.selection_bar();
+            assert_eq!(bar.len(), 5, "Mark read, Mark unread, Download, Delete, Earlier read");
+            let pal = palette(&st);
+            let em = pal.px(Role::NavLabel, D);
+            for (item, act) in bar {
+                let label = act.tray_label(false);
+                let w = r.measure(label, em, 10_000.0, pal.weight(Role::NavLabel));
+                assert!(w <= item.w - 4.0 * D, "{look:?} dark {dark}: \"{label}\" is {w} px in a {} px slot", item.w);
+                assert!(item.w >= 44.0 * D && item.h >= 44.0 * D, "{act:?} keeps a 44 dp tap: {item:?}");
+            }
+        }
+    }
+}

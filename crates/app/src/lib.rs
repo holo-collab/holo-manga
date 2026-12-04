@@ -1185,6 +1185,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 
 fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
     state.note_bars();
+    state.note_search_ink();
     if state.cmds.is_empty() {
         return;
     }
@@ -1408,6 +1409,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::SystemBars { dark } => {
                 env.call_method(obj, jni_str!("onSetSystemBars"), jni_sig!("(Z)V"), &[JValue::Bool(dark)])?;
+            }
+            AppCmd::SearchBoxInk { text, hint } => {
+                env.call_method(obj, jni_str!("onSetSearchInk"), jni_sig!("(II)V"), &[JValue::Int(text as i32), JValue::Int(hint as i32)])?;
             }
             AppCmd::SetVolume { frac } => {
                 env.call_method(obj, jni_str!("onSetVolume"), jni_sig!("(F)V"), &[JValue::Float(frac)])?;

@@ -480,7 +480,7 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         let danger = act == SelAction::DeleteDownloads;
         let ink = if danger { Rgba::hex(pal.red) } else { glass::glass_ink(pal, false) };
         let ink = if on { ink } else { ink.with_alpha(0.38) };
-        let label = act.label(false);
+        let label = act.tray_label(st.desk_title());
         let room = (item.w - 4.0 * d).max(8.0);
         let lines: [&str; 2] = if r.measure(label, em, room * 4.0, weight) > room { label.split_once(' ').map_or([label, ""], |(a, b)| [a, b]) } else { [label, ""] };
         let n = if lines[1].is_empty() { 1.0 } else { 2.0 };
@@ -500,19 +500,34 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 
 /// What is drawn over the page: the download sheet (both looks, on a phone) or the glass menu.
 pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let screen = (st.window_w() as i32, st.height as i32);
     if let Some(sheet) = st.dl_sheet() {
-        draw_dl_sheet(gl, r, batch, st, &sheet);
+        draw_dl_sheet(gl, r, batch, st, &sheet, screen);
     } else if st.title_flow_on() && st.title_menu.is_some() {
-        draw_glass_menu(gl, r, batch, st);
+        draw_glass_menu(gl, r, batch, st, screen);
     }
 }
 
-fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet) {
+/// How a sheet or menu lying over the page is filled: with Frosted glass on, the page behind
+/// it is blurred into it (captured now, for this one piece, and only while it is open);
+/// otherwise the plain glass colour.
+fn frost_over_page(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, rect: Rect, screen: (i32, i32)) -> glass::Fill {
+    if crate::draw_ui::glass_on(st) {
+        r.frost_radius = 22.0 * st.density;
+        r.capture_backdrop(gl, batch, screen, &[rect]);
+        glass::Fill::Frost
+    } else {
+        control_glass(st)
+    }
+}
+
+fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet, screen: (i32, i32)) {
     let pal = palette(st);
     let d = st.density;
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
     if pal.round {
-        glass::draw_sheet_frame(batch, pal, d, sh.sheet, control_glass(st), bg(st));
+        let fill = frost_over_page(gl, r, batch, st, sh.sheet, screen);
+        glass::draw_sheet_frame(batch, pal, d, sh.sheet, fill, bg(st));
     } else {
         batch.rect(sh.sheet, Rgba::hex(pal.menu), 0.0);
         batch.outline(sh.sheet, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
@@ -564,11 +579,12 @@ fn menu_icon(act: TitleAct) -> Option<LineIcon> {
 
 /// The glass menu of the header's More (and of the filter): icon, words, a rule before
 /// the red line, a tick at the end of a line that is on.
-fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, screen: (i32, i32)) {
     let pal = palette(st);
     let d = st.density;
     let Some(m) = st.title_menu_rect() else { return };
-    glass::draw_menu_frame(batch, pal, d, m, control_glass(st), bg(st));
+    let fill = frost_over_page(gl, r, batch, st, m, screen);
+    glass::draw_menu_frame(batch, pal, d, m, fill, bg(st));
     let em = pal.px(Role::RowTitle, d);
     for (rect, item) in st.title_menu_rows() {
         if item.rule_before {

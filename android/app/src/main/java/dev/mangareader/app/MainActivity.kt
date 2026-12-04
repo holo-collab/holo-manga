@@ -834,6 +834,19 @@ class MainActivity : Activity() {
         sendSystemLook(newConfig)
     }
 
+    /** The typing box's text, hint and cursor colours follow the drawn look (0xRRGGBB each). */
+    fun onSetSearchInk(text: Int, hint: Int) {
+        main.post {
+            val t = 0xFF000000.toInt() or text
+            inlineSearch.setTextColor(t)
+            inlineSearch.setHintTextColor(0xFF000000.toInt() or hint)
+            if (Build.VERSION.SDK_INT >= 29) {
+                inlineSearch.textCursorDrawable?.setTint(t)
+            }
+            inlineSearch.highlightColor = (0x55000000 or (text and 0xFFFFFF))
+        }
+    }
+
     /** Dark icons on the status and navigation bars while the app draws a light look; light icons otherwise. */
     fun onSetSystemBars(dark: Boolean) {
         main.post {

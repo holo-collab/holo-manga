@@ -105,6 +105,24 @@ impl AppState {
         Some(Rect::new(f.x + f.w - 44.0 * self.density, f.y, 44.0 * self.density, f.h))
     }
 
+    /// The glass page's three chips under the field, as on screen now: All sources, Pinned,
+    /// then the language. Widths are estimated from the words, as the chips fit their text.
+    pub fn search_scope_chips(&self) -> [Rect; 3] {
+        let d = self.density;
+        // A letter is about 7.2 dp wide in the phone's font and 8.4 in the computer's wider one.
+        let per = if self.desktop { 8.4 } else { 7.2 };
+        let est = |label: &str| (label.chars().count() as f32 * per + 2.0 * super::glass_parts::CHIP_PAD_DP) * d;
+        let y = self.header_bottom() - self.scroll_y + (CHIPS_H - super::glass_parts::SEG_H_DP) * 0.5 * d;
+        let mut x = self.content_left() + ROW_PAD * d;
+        let labels = ["All sources".to_string(), "Pinned".to_string(), self.lang_chip_text()];
+        std::array::from_fn(|i| {
+            let w = est(&labels[i]);
+            let r = Rect::new(x, y, w, super::glass_parts::SEG_H_DP * d);
+            x += w + super::glass_parts::CHIP_GAP_DP * d;
+            r
+        })
+    }
+
     /// The page as drawn: `(y, height, row)` from just under the top bar.
     pub fn search_page_layout(&self, migrate: bool) -> Vec<(f32, f32, SearchRow)> {
         let d = self.density;
@@ -204,6 +222,17 @@ impl AppState {
         };
         let groups = self.search_groups(migrate).to_vec();
         match row {
+            SearchRow::Chips if !migrate && self.glass_page() => {
+                let chips = self.search_scope_chips();
+                // Each chip's tap spans its own width and half the gap beside it.
+                let half = super::glass_parts::CHIP_GAP_DP * 0.5 * d;
+                match chips.iter().position(|c| x >= c.x - half && x < c.x + c.w + half) {
+                    Some(0) => self.set_search_pinned_only(false),
+                    Some(1) => self.set_search_pinned_only(true),
+                    Some(_) => self.open_language_picker(),
+                    None => {}
+                }
+            }
             SearchRow::Chips => {
                 if x < self.search_card_x(0) + self.lang_chip_dp(LANG_RESULTS_CHIP_EM) * d {
                     self.open_language_picker();

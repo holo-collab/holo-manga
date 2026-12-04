@@ -222,3 +222,66 @@ fn a_short_desktop_window_has_a_tighter_chip_strip_too() {
     assert_eq!(desk(759.0).cat_strip_h(), 43.0, "4 above and below the chips, which stay 36 high");
     assert!(desk(759.0).short_screen() && !desk(760.0).short_screen());
 }
+
+// ---- the stretch between the edge starting and the small title taking over ----
+
+#[test]
+fn the_big_title_fades_out_as_the_small_one_fades_in() {
+    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+        let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
+        let d = st.density;
+        st.max_scroll = 100_000.0;
+        st.scroll_y = 0.0;
+        let f = st.top_fade();
+        assert_eq!((f.big, f.small, f.switch), (1.0, 0.0, 1.0), "{screen:?}: at rest only the big title and the control show");
+        let mut last = st.top_fade();
+        for dp in 1..=30 {
+            st.scroll_y = dp as f32 * d;
+            let f = st.top_fade();
+            assert!(f.big <= last.big && f.small >= last.small && f.switch <= last.switch, "{screen:?}: {dp} dp moves one way only");
+            // Once the edge is on, nothing of the big title or the control is at full strength.
+            if st.top_scrolled() {
+                assert!(f.big < 0.5 + 0.01, "{screen:?}: big title at {dp} dp is {}", f.big);
+                assert!(f.switch < 0.9, "{screen:?}: control at {dp} dp is {}", f.switch);
+            }
+            last = f;
+        }
+        st.scroll_y = 26.0 * d;
+        let f = st.top_fade();
+        assert_eq!((f.big, f.small, f.switch), (0.0, 1.0, 0.0), "{screen:?}: by the swap the small title is solid");
+    }
+}
+
+#[test]
+fn classic_and_pages_with_a_fixed_top_have_no_fade() {
+    let (_db, mut st) = library(844.0);
+    st.settings.look = Look::Classic;
+    scroll_to(&mut st, 200.0);
+    let f = st.top_fade();
+    assert_eq!((f.big, f.small, f.switch), (1.0, 0.0, 1.0));
+}
+
+// ---- More scrolls its big title away too ----
+
+#[test]
+fn more_gets_the_same_edge_and_small_title_when_scrolled() {
+    let (_db, mut st) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
+    let d = st.density;
+    st.max_scroll = 100_000.0;
+    assert!(st.title_scrolls());
+    assert_eq!(st.page_top(), st.header_bottom(), "no control row on More");
+    st.scroll_y = 0.0;
+    assert!(!st.top_scrolled());
+    assert_eq!(st.top_fade().big, 1.0);
+    st.scroll_y = 10.0 * d;
+    assert!(st.top_scrolled(), "the edge washes from the first rows passing under");
+    assert!(st.top_fade().big < 0.5);
+    assert_eq!(st.big_title_dy(), -10.0 * d, "the big title goes up with the page");
+    st.scroll_y = 26.0 * d;
+    assert!(st.title_is_small());
+    assert_eq!(st.top_fade().small, 1.0);
+    // Classic and a computer keep More as it was.
+    let (_db, mut c) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
+    c.settings.look = Look::Classic;
+    assert!(!c.title_scrolls());
+}

@@ -40,6 +40,23 @@ impl SelAction {
     }
 }
 
+impl SelAction {
+    /// The word under the icon in the bottom tray: short enough for one line in a fifth of a
+    /// 360 dp phone (the full `label` is the computer's, where columns are wide).
+    pub fn tray_label(self, desktop: bool) -> &'static str {
+        if desktop {
+            return self.label(true);
+        }
+        match self {
+            SelAction::MarkRead => "Mark read",
+            SelAction::MarkUnread => "Unread",
+            SelAction::EarlierRead => "Earlier",
+            SelAction::Download => "Download",
+            SelAction::DeleteDownloads => "Delete",
+        }
+    }
+}
+
 impl AppState {
     pub fn selecting_chapters(&self) -> bool {
         self.chapter_selection.is_some()

@@ -1009,7 +1009,10 @@ impl AppState {
         let d = self.density;
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let rows_h = 5.0 * row_h;
-        let mut sheet = gp::sheet(self.width, self.height - self.bot_ins, rows_h, d);
+        // It floats 8 dp above the screen's bottom edge (the board's gap); only a tall button
+        // bar (over 32 dp) lifts it, so the Cancel button stays clear of the bar.
+        let lift = (self.bot_ins - 32.0 * d).max(0.0);
+        let mut sheet = gp::sheet(self.width, self.height - lift, rows_h, d);
         if self.desk_title() {
             // A computer: the same sheet, hung from the Download button (above it when there
             // is no room under it) instead of the bottom edge.

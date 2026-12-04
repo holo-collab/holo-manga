@@ -407,6 +407,9 @@ pub enum AppCmd {
     SetBrightness { frac: f32 },
     /// The drawn look turned dark or light, so the phone's bar icons can be light or dark.
     SystemBars { dark: bool },
+    /// The colours of the typing box's text and hint (0xRRGGBB), so it reads on the page the
+    /// drawn look has now. Sent at the start and again whenever they change.
+    SearchBoxInk { text: u32, hint: u32 },
     /// Media volume, 0..1.
     SetVolume { frac: f32 },
     InstallExtension {
@@ -880,9 +883,13 @@ pub struct AppState {
     pub needs_redraw: bool,
     /// What the phone's bars were last told: true when the drawn look is dark.
     pub bars_dark: Option<bool>,
+    /// The typing box's ink last handed to the window.
+    pub search_ink_sent: Option<(u32, u32)>,
 
     // Inline top-bar live search (Mihon UX — no modal popups!)
     pub search_active: bool,
+    /// The Search page's "Pinned" chip is on: only the pinned sites are asked.
+    pub search_pinned_only: bool,
     pub search_text: String,
 
     // Library + Categories + Filter/Sort/Display Sheet
@@ -1330,7 +1337,9 @@ impl AppState {
             setup_lang_query: String::new(),
             needs_redraw: false,
             bars_dark: None,
+            search_ink_sent: None,
             search_active: false,
+            search_pinned_only: false,
             search_text: String::new(),
             library: Vec::new(),
             categories: Vec::new(),
@@ -1583,6 +1592,27 @@ impl AppState {
     /// A new window took over, so the next `note_bars` tells it the bar colour again.
     pub fn forget_bars(&mut self) {
         self.bars_dark = None;
+        self.search_ink_sent = None;
+    }
+
+    /// The typing box's text and hint colours in the drawn look: light on dark pages (Classic
+    /// and Modern dark), dark on the Modern light page. The same values as the palettes' text
+    /// and dimmed text (a test in manga-ui keeps them equal).
+    pub fn search_ink(&self) -> (u32, u32) {
+        match (self.settings.look, self.dark()) {
+            (Look::Classic, _) => (0xF5F5F5, 0x7A7A7A),
+            (_, true) => (0xEEF2F7, 0x8E97A5),
+            (_, false) => (0x11151C, 0x7C8594),
+        }
+    }
+
+    /// Queues one command when the typing box's ink differs from what the window was last told.
+    pub fn note_search_ink(&mut self) {
+        let ink = self.search_ink();
+        if self.search_ink_sent != Some(ink) {
+            self.search_ink_sent = Some(ink);
+            self.cmds.push(AppCmd::SearchBoxInk { text: ink.0, hint: ink.1 });
+        }
     }
 
     pub fn load_from_db(&mut self, db: &MangaDb) {
@@ -2389,17 +2419,18 @@ impl AppState {
         let d = self.density;
         self.search_active = true;
         self.search_text = initial.clone();
-        self.cmds.push(AppCmd::ShowInlineSearch {
-            show: true,
-            focus,
-            initial,
-            hint: hint.to_string(),
-            top_px: (self.top_ins + 4.0 * d).round() as i32,
-            height_px: (46.0 * d).round() as i32,
-            // Modern: between Back's round button and the cross (each 44 dp, 16 from the edge).
-            left_px: (self.content_left() + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
-            right_px: (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
-        });
+        let (top_px, height_px, left_px, right_px) = match (self.search_field_rect(), self.search_clear_rect()) {
+            // The Search page's pill: the box sits between its magnifier and its cross.
+            (Some(f), Some(c)) => ((f.y).round() as i32, f.h.round() as i32, (f.x + 46.0 * d).round() as i32, (self.width - c.x).round() as i32),
+            _ => (
+                (self.top_ins + 4.0 * d).round() as i32,
+                (46.0 * d).round() as i32,
+                // Modern: between Back's round button and the cross (each 44 dp, 16 from the edge).
+                (self.content_left() + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
+                (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
+            ),
+        };
+        self.cmds.push(AppCmd::ShowInlineSearch { show: true, focus, initial, hint: hint.to_string(), top_px, height_px, left_px, right_px });
     }
 
     /// The search applied to the screen showing now, and the box's hint
@@ -2835,11 +2866,15 @@ impl AppState {
     }
 
     pub fn start_global_search(&mut self, query: String) {
+        if self.screen != Screen::GlobalSearch {
+            // A search begun from elsewhere asks every source again.
+            self.search_pinned_only = false;
+        }
         self.global_query = query.clone();
         self.global_results.clear();
         self.search_row_offsets.clear();
         self.scroll_y = 0.0;
-        let targets: Vec<SourceInfo> = self.all_searchable_sources();
+        let targets: Vec<SourceInfo> = self.global_search_sources();
         for src in &targets {
             self.global_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
             self.cmds.push(AppCmd::FetchGlobalSearch { source_id: src.id, query: query.clone() });
@@ -2849,6 +2884,30 @@ impl AppState {
         } else {
             self.sync_inline_search();
         }
+    }
+
+    /// The sources the Search page asks: every searchable one, or with the Pinned chip on only
+    /// the pinned sites (a pinned site brings its other languages that are shown).
+    pub fn global_search_sources(&self) -> Vec<SourceInfo> {
+        let mut out = self.all_searchable_sources();
+        if self.search_pinned_only {
+            let pinned: Vec<String> = self
+                .settings
+                .pinned_sources
+                .iter()
+                .filter_map(|id| self.sources.iter().find(|s| s.id == *id))
+                .map(|s| s.name.to_lowercase())
+                .collect();
+            out.retain(|s| pinned.contains(&s.name.to_lowercase()));
+        }
+        out
+    }
+
+    /// The Pinned (or All sources) chip: asks again for the same words.
+    pub fn set_search_pinned_only(&mut self, pinned_only: bool) {
+        self.search_pinned_only = pinned_only;
+        let q = self.global_query.clone();
+        self.start_global_search(q);
     }
 
     pub fn start_migrate_for_manga(&mut self, manga: MangaItem) {
@@ -5942,6 +6001,7 @@ impl AppState {
                             self.source_query.clear();
                             self.global_query.clear();
                             self.global_results.clear();
+                            self.search_pinned_only = false;
                             self.push_screen(Screen::GlobalSearch);
                             self.open_inline_search(String::new(), "Search all sources...");
                         }
@@ -8000,6 +8060,9 @@ mod translate_tests;
 #[path = "search_tests.rs"]
 mod search_tests;
 #[cfg(test)]
+#[path = "search_chips_tests.rs"]
+mod search_chips_tests;
+#[cfg(test)]
 #[path = "visible_library_tests.rs"]
 mod visible_library_tests;
 #[cfg(test)]
@@ -8058,7 +8121,7 @@ pub use ui_continue::ContinueItem;
 mod updates_glass_tests;
 #[path = "ui_top.rs"]
 mod ui_top;
-pub use ui_top::{GAP_TIGHTEN_DP, SHORT_SCREEN_DP, SWITCH_TOP_DP, TITLE_SWAP_DP};
+pub use ui_top::{top_fade_at, TopFade, GAP_TIGHTEN_DP, SHORT_SCREEN_DP, SWITCH_TOP_DP, TITLE_SWAP_DP};
 #[cfg(test)]
 #[path = "top_scroll_tests.rs"]
 mod top_scroll_tests;

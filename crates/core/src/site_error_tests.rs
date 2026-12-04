@@ -59,3 +59,61 @@ fn try_again_and_website() {
     tap(&mut st, &db, again);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { .. })));
 }
+
+fn modern_failed(err: &str, desktop: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = failed(err);
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.top_ins = 72.0;
+    st.bot_ins = 48.0;
+    st.desktop = desktop;
+    if desktop {
+        st.width = 3840.0;
+        st.height = 2400.0;
+    }
+    (db, st)
+}
+
+#[test]
+fn modern_says_it_in_the_empty_page_parts_with_two_grey_44_pills() {
+    for desktop in [false, true] {
+        let (_db, st) = modern_failed("timeout", desktop);
+        let e = st.browse_error_layout().expect("the glass page has the empty-page layout");
+        let (cl, cw) = (st.content_left(), st.content_width());
+        let centre = |r: Rect| r.x + r.w * 0.5;
+        assert!((centre(e.icon) - (cl + cw * 0.5)).abs() < 1.0, "icon centred, desktop {desktop}");
+        assert!((centre(e.title) - (cl + cw * 0.5)).abs() < 1.0, "words centred, desktop {desktop}");
+        let bs = st.browse_error_buttons();
+        let again = bs.iter().find(|(_, b)| *b == ErrButton::TryAgain).unwrap().0;
+        let web = bs.iter().find(|(_, b)| *b == ErrButton::Website).unwrap().0;
+        assert_eq!(again, e.open);
+        assert_eq!(web, e.second);
+        assert_eq!(again.h, 44.0 * 3.0);
+        assert_eq!(web.h, 44.0 * 3.0);
+        assert!(again.w <= 440.0 * 3.0 + 0.5, "a button's width, not the page: {}", again.w);
+        assert!(web.y >= again.y + again.h + 12.0 * 3.0 - 0.1);
+        let details = bs.iter().find(|(_, b)| *b == ErrButton::Details).unwrap().0;
+        assert!(details.y >= web.y + web.h && details.h >= 36.0 * 3.0);
+    }
+}
+
+#[test]
+fn classic_keeps_its_wide_square_buttons() {
+    let (_db, st) = failed("timeout");
+    assert!(st.browse_error_layout().is_none());
+    let again = st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::TryAgain).unwrap().0;
+    assert_eq!(again.x, 16.0 * 3.0);
+    assert_eq!(again.w, st.width - 32.0 * 3.0);
+}
+
+#[test]
+fn modern_taps_work_on_the_new_buttons() {
+    let (db, mut st) = modern_failed("timeout", false);
+    let web = st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::Website).unwrap().0;
+    tap(&mut st, &db, web);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenWebView { .. })));
+    st.cmds.clear();
+    let again = st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::TryAgain).unwrap().0;
+    tap(&mut st, &db, again);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { .. })));
+}

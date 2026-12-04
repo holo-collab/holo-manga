@@ -917,3 +917,19 @@ fn rows_under_the_header_are_not_tapped_through_it() {
     assert_eq!(st.screen, Screen::MangaDetail);
     assert!(st.cmds.is_empty());
 }
+
+#[test]
+fn the_download_sheet_floats_8_dp_from_the_sides_and_the_bottom() {
+    let (db, mut st) = phone(Look::Modern);
+    let f = st.title_flow();
+    tap_rect(&mut st, &db, f.download);
+    let d = st.density;
+    let sh = st.dl_sheet().unwrap().sheet;
+    assert_eq!(sh.x, 8.0 * d);
+    assert_eq!(sh.x + sh.w, st.width - 8.0 * d);
+    assert!((sh.y + sh.h - (st.height - 8.0 * d)).abs() < 0.01, "8 dp above the screen's bottom edge, not above the bar: {}", st.height - (sh.y + sh.h));
+    // A three-button bar (48 dp) is cleared: the sheet sits on it.
+    st.bot_ins = 48.0 * d;
+    let sh = st.dl_sheet().unwrap().sheet;
+    assert!((st.height - (sh.y + sh.h) - 24.0 * d).abs() < 0.01);
+}

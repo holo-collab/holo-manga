@@ -843,11 +843,26 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
         let (fill, under) = (control_glass(st), bg(st));
         let back = gp::round_button(cx + gp::SIDE_DP * d, cy, d);
         let clear = gp::capsule(cx + cw - gp::SIDE_DP * d, cy, 1, d).rect;
-        for b in [back, clear] {
-            glass::draw_capsule(batch, pal, d, b, fill, under);
+        if st.search_field_rect().is_none() {
+            for b in [back, clear] {
+                glass::draw_capsule(batch, pal, d, b, fill, under);
+            }
+            glass::draw_back_chevron(batch, back.x + back.w * 0.5, cy, d, glass::glass_ink(pal, false));
+            glass::draw_cross(batch, clear.x + clear.w * 0.5, cy, d, glass::glass_ink(pal, false));
         }
-        glass::draw_back_chevron(batch, back.x + back.w * 0.5, cy, d, glass::glass_ink(pal, false));
-        glass::draw_cross(batch, clear.x + clear.w * 0.5, cy, d, glass::glass_ink(pal, false));
+        if let (Some(field), Some(cross)) = (st.search_field_rect(), st.search_clear_rect()) {
+            // The Search page: the field is a pill with a magnifier, the cross inside its right
+            // end; the system's text box sits over the middle. (Back is drawn above; the
+            // second round button is not wanted here.)
+            batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
+            glass::draw_capsule(batch, pal, d, back, fill, under);
+            glass::draw_back_chevron(batch, back.x + back.w * 0.5, cy, d, glass::glass_ink(pal, false));
+            glass::draw_capsule(batch, pal, d, field, fill, under);
+            let ink = glass::glass_ink(pal, false);
+            draw_search_icon(batch, field.x + 26.0 * d, field.y + field.h * 0.5, d, ink);
+            glass::draw_cross(batch, cross.x + cross.w * 0.5 - 4.0 * d, cross.y + cross.h * 0.5, d, ink);
+            return;
+        }
         let (x0, x1) = (back.x + back.w + 12.0 * d, clear.x - 12.0 * d);
         batch.rect(Rect::new(x0, cy + 14.0 * d, (x1 - x0).max(20.0), 1.5 * d), Rgba::hex(pal.accent).with_alpha(0.6), 0.0);
         return;
@@ -973,7 +988,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // The other glass tab pages are the same: the big title, the switch and what is under it
     // scroll with the page, and the header washes once they are under it.
     let flow = st.library_flow();
-    let top_scrolls = st.top_scrolls();
+    let top_scrolls = st.title_scrolls();
     let scrolled = st.top_scrolled();
     if flow && st.selecting_titles() {
         crate::library_draw::draw_selection_header(gl, r, batch, st, scrolled);
@@ -1006,13 +1021,15 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     } else {
         (pal.ty.size(Role::PageTitle), h.title_room)
     };
-    if st.title_is_small() {
-        // The big title has gone up under the header: the small title (17) on the left.
-        glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
-    } else {
-        // The big title scrolls with the page.
+    // The big title scrolls with the page and fades out before it reaches the clock; the small
+    // title (17) fades in on the left as the edge comes on.
+    let fade = st.top_fade();
+    if fade.small > 0.0 {
+        glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text).with_alpha(fade.small));
+    }
+    if fade.big > 0.0 && !st.title_is_small() {
         let hh = gp::HeaderRects { title_room: room, cy: h.cy + st.big_title_dy(), ..h };
-        glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
+        glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text).with_alpha(fade.big));
     }
     if st.shows_media_switch() && !top_scrolls {
         draw_media_switch(gl, r, batch, st);
@@ -1124,6 +1141,12 @@ pub(crate) fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch
     if pal.round {
         let seg = gp::segmented(p.x, p.y, p.w, 2, d);
         glass::draw_segmented(gl, r, batch, pal, d, &seg, &["Manga", "Anime"], anime as usize);
+        // Going up under the header it fades into the page, so it never shows through the
+        // strip at full strength.
+        let a = st.top_fade().switch;
+        if a < 1.0 {
+            batch.rect(Rect::new(p.x - d, p.y - d, p.w + 2.0 * d, p.h + 2.0 * d), Rgba::hex(bg(st)).with_alpha(1.0 - a), (p.h + 2.0 * d) * 0.5);
+        }
         return;
     }
     let half = p.w * 0.5;
@@ -3219,6 +3242,20 @@ fn draw_source_browse(
         // What went wrong in words; the raw error only on request.
         let (head, tip) = st.browse_error_words().unwrap_or_default();
         let tw = st.width - 32.0 * d;
+        if let Some(e) = st.browse_error_layout() {
+            // Modern: the empty page's parts, centred, with two grey pills and a quiet link.
+            crate::library_draw::draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Alert, &head, &tip, [Some(("Try again", ButtonKind::Quiet)), (e.second.h > 0.0).then_some(("Open in browser", ButtonKind::Quiet))]);
+            let details = st.browse_error_buttons().into_iter().find(|(_, k)| *k == ErrButton::Details).map(|(b, _)| b);
+            if let Some(b) = details {
+                let l = if st.browse_error_details_open { "Hide the technical details" } else { "Show the technical details" };
+                let em = pal.px(Role::Meta, d);
+                let lw = r.measure(l, em, b.w, pal.weight(Role::Meta));
+                r.text(gl, batch, l, b.x + (b.w - lw) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+                if st.browse_error_details_open {
+                    draw_wrapped_text(gl, r, batch, &err, b.x, b.y + b.h + 20.0 * d, pal.px(Role::RowDesc, d), 17.0 * d, b.w, 6, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                }
+            }
+        } else {
         draw_wrapped_text(gl, r, batch, &head, 16.0 * d, grid_top + 44.0 * d, pal.px(Role::Heading, d), 24.0 * d, tw, 2, Rgba::hex(pal.text), pal.weight(Role::Heading));
         draw_wrapped_text(gl, r, batch, &tip, 16.0 * d, grid_top + 92.0 * d, pal.px(Role::Body, d), 19.0 * d, tw, 2, Rgba::hex(pal.sub), pal.weight(Role::Body));
         let buttons = st.browse_error_buttons();
@@ -3242,6 +3279,7 @@ fn draw_source_browse(
         if st.browse_error_details_open {
             let y = buttons.last().map_or(grid_top + 240.0 * d, |(b, _)| b.y + b.h + 20.0 * d);
             draw_wrapped_text(gl, r, batch, &err, 16.0 * d, y, pal.px(Role::RowDesc, d), 17.0 * d, tw, 6, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        }
         }
     }
     if st.browse_loading && st.browse_items.is_empty() {
@@ -3644,6 +3682,14 @@ fn draw_grouped_search(
             continue;
         }
         match row {
+            SearchRow::Chips if !is_migrate && st.glass_page() => {
+                // All sources, Pinned, then the language: grey chips, the chosen scope tinted.
+                let labels = ["All sources".to_string(), "Pinned".to_string(), st.lang_chip_text()];
+                let chosen = [!st.search_pinned_only, st.search_pinned_only, false];
+                for (i, chip) in st.search_scope_chips().into_iter().enumerate() {
+                    glass::draw_chip(gl, r, batch, pal, d, chip, &labels[i], chosen[i]);
+                }
+            }
             SearchRow::Chips => {
                 // The chip fits its words; the summary beside it gives way.
                 let lbl = st.lang_chip_text();
@@ -3708,7 +3754,13 @@ fn draw_grouped_search(
     }
 
     if groups.is_empty() {
-        let msg = if query.trim().is_empty() { "Type a title to search every source" } else { "No installed sources to search" };
+        let msg = if query.trim().is_empty() {
+            "Type a title to search every source"
+        } else if !is_migrate && st.search_pinned_only {
+            "No pinned sources yet. Pin some in Browse."
+        } else {
+            "No installed sources to search"
+        };
         let mw = r.measure(msg, pal.px(Role::Body, d), st.width, pal.weight(Role::Body));
         r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.4, pal.px(Role::Body, d), st.width, Rgba::hex(pal.sub), pal.weight(Role::Body));
     }
