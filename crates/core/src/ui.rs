@@ -1024,6 +1024,12 @@ pub struct AppState {
     /// Whether each chapter has a finished translation on disk, as last read;
     /// forgotten when a chapter is downloaded, translated or deleted.
     pub translated_marks: std::cell::RefCell<HashMap<i64, bool>>,
+    /// The last visible Library list and the fingerprint of what it was made from.
+    list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
+    private_list_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<MangaItem>>)>>,
+    list_rebuilds: std::cell::Cell<usize>,
+    /// Bumped whenever a Library list is reloaded, so the cached view is dropped.
+    list_generation: u64,
     pub npu_ready: bool,
     pub npu_installing: bool,
 
@@ -1134,6 +1140,29 @@ pub struct AppState {
     /// Desktop: where pages were last sharpened, a graphics card's name or "" for the
     /// processor; None before the first page.
     pub sharpen_device: Option<String>,
+}
+
+/// A quick, allocation-free fingerprint (not for security): mixes numbers in.
+#[derive(Default)]
+struct Fingerprint(u64);
+
+impl Fingerprint {
+    fn num(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+
+    fn bytes(&mut self, b: &[u8]) {
+        self.num(b.len() as u64);
+        let mut chunks = b.chunks_exact(8);
+        for c in &mut chunks {
+            self.num(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let mut tail = 0u64;
+        for &x in chunks.remainder() {
+            tail = tail << 8 | x as u64;
+        }
+        self.num(tail);
+    }
 }
 
 impl AppState {
@@ -1256,6 +1285,10 @@ impl AppState {
             translate_models: None,
             translate_model_query: String::new(),
             translated_marks: Default::default(),
+            list_cache: Default::default(),
+            private_list_cache: Default::default(),
+            list_rebuilds: Default::default(),
+            list_generation: 0,
             npu_ready: false,
             npu_installing: false,
             scroll_y: 0.0,
@@ -1433,14 +1466,84 @@ impl AppState {
     /// Returns the Library items filtered by active category, search query, Mihon filter sheet,
     /// and sorted by the user's chosen `LibrarySort` + direction!
     pub fn visible_library(&self) -> Vec<MangaItem> {
-        self.filter_and_sort_manga(&self.library, self.active_category, &self.library_query)
+        (*self.visible_library_shared()).clone()
+    }
+
+    /// The same list, shared: worked out once and handed out again until something it
+    /// depends on changes. Drawing uses this every frame.
+    pub fn visible_library_shared(&self) -> std::sync::Arc<Vec<MangaItem>> {
+        self.cached_list(&self.library, self.active_category, &self.library_query, true, false)
+    }
+
+    /// How many titles are showing, without copying any of them.
+    pub fn visible_library_count(&self) -> usize {
+        self.visible_library_shared().len()
     }
 
     pub fn visible_private_library(&self) -> Vec<MangaItem> {
-        if !self.private_unlocked {
-            return Vec::new();
+        (*self.visible_private_library_shared()).clone()
+    }
+
+    pub fn visible_private_library_shared(&self) -> std::sync::Arc<Vec<MangaItem>> {
+        self.cached_list(&self.private_library, None, &self.private_query, false, !self.private_unlocked)
+    }
+
+    /// How many times a visible list has been worked out from scratch.
+    #[cfg(test)]
+    pub(crate) fn library_rebuilds(&self) -> usize {
+        self.list_rebuilds.get()
+    }
+
+    /// Reuses the last result while a fingerprint of every input (the list, category,
+    /// search, filters, sort, downloaded-only and the downloaded ids) is unchanged.
+    /// The fingerprint is a few number mixes, whatever the list's size, and allocates nothing.
+    fn cached_list(
+        &self,
+        items: &[MangaItem],
+        category: Option<i64>,
+        query: &str,
+        open_side: bool,
+        hidden: bool,
+    ) -> std::sync::Arc<Vec<MangaItem>> {
+        let mut fp = Fingerprint::default();
+        fp.num(hidden as u64);
+        fp.num(category.map_or(u64::MAX, |c| c as u64));
+        fp.bytes(query.trim().as_bytes());
+        let f = &self.library_filter;
+        fp.num(f.unread_only as u64 | (f.started_only as u64) << 1 | (f.completed_only as u64) << 2);
+        fp.num(self.settings.downloaded_only as u64);
+        fp.num(self.settings.library_sort as u64);
+        fp.num(self.settings.library_sort_asc as u64);
+        if self.settings.downloaded_only {
+            let (mut sum, mut xor) = (0u64, 0u64);
+            for id in &self.downloaded_manga_ids {
+                sum = sum.wrapping_add(*id as u64);
+                xor ^= (*id as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            }
+            fp.num(self.downloaded_manga_ids.len() as u64);
+            fp.num(sum);
+            fp.num(xor);
         }
-        self.filter_and_sort_manga(&self.private_library, None, &self.private_query)
+        // The lists are only ever replaced whole (a reload bumps `list_generation`, a
+        // new list has a new place in memory); nothing edits a title inside one.
+        fp.num(self.list_generation);
+        fp.num(items.len() as u64);
+        fp.num(items.as_ptr() as u64);
+        let fp = fp.0;
+        let slot = if open_side { &self.list_cache } else { &self.private_list_cache };
+        if let Some((key, list)) = &*slot.borrow() {
+            if *key == fp {
+                return list.clone();
+            }
+        }
+        let list = std::sync::Arc::new(if hidden {
+            Vec::new()
+        } else {
+            self.list_rebuilds.set(self.list_rebuilds.get() + 1);
+            self.filter_and_sort_manga(items, category, query)
+        });
+        *slot.borrow_mut() = Some((fp, list.clone()));
+        list
     }
 
     fn filter_and_sort_manga(
@@ -3554,6 +3657,7 @@ impl AppState {
         let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();
         self.apply_dedup_counts(&mut lib, db);
         self.library = lib;
+        self.list_generation += 1;
         self.other_side_count = db.count_library(1 - self.kind());
         self.reload_continue_items(db);
     }
@@ -3599,6 +3703,7 @@ impl AppState {
         let mut lib = db.list_private_library("", self.kind()).unwrap_or_default();
         self.apply_dedup_counts(&mut lib, db);
         self.private_library = lib;
+        self.list_generation += 1;
     }
 
     fn apply_dedup_counts(&self, list: &mut [MangaItem], db: &MangaDb) {
@@ -5321,7 +5426,7 @@ impl AppState {
                 }
                 content_top = self.library_grid_top();
 
-                let visible = self.visible_library();
+                let visible = self.visible_library_shared();
                 if visible.is_empty() && self.library.is_empty() {
                     let [browse, second] = self.empty_library_buttons();
                     if browse.contains(x, y) {
@@ -5408,7 +5513,7 @@ impl AppState {
                     }
                     content_top += bh;
                 }
-                let visible = self.visible_private_library();
+                let visible = self.visible_private_library_shared();
                 if visible.is_empty() && self.private_library.is_empty() {
                     let view_h = (self.height - self.bot_ins - content_top).max(1.0);
                     let btn_y = content_top + view_h * 0.40 + 64.0 * d;
@@ -7056,6 +7161,9 @@ mod translate_tests;
 #[cfg(test)]
 #[path = "search_tests.rs"]
 mod search_tests;
+#[cfg(test)]
+#[path = "visible_library_tests.rs"]
+mod visible_library_tests;
 #[cfg(test)]
 #[path = "update_errors_tests.rs"]
 mod update_errors_tests;

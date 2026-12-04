@@ -849,7 +849,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
 
     match tab {
         MainTab::Library => {
-            let cnt_val = st.visible_library().len();
+            let cnt_val = st.visible_library_count();
             // The count goes after the switch where there's room for it (not on a phone).
             let sw = st.media_switch_rect();
             let cnt = manga_core::ui::titles_label(cnt_val);
@@ -1692,7 +1692,7 @@ fn draw_main_content(
                 content_top += st.cat_strip_h();
                 content_h = (view_h - st.cat_strip_h()).max(1.0);
             }
-            let items = st.visible_library();
+            let items = st.visible_library_shared();
             let show_banner = st.has_library_banner() && !st.library.is_empty();
             let banner_y = content_top;
             if show_banner {
@@ -2237,7 +2237,7 @@ fn draw_private_library(
     let hb = st.header_bottom();
     let strip_h = 40.0 * d;
     let mut content_top = hb + strip_h;
-    let visible = st.visible_private_library();
+    let visible = st.visible_private_library_shared();
     let show_banner = st.has_library_banner() && !st.private_library.is_empty();
     let banner_y = content_top;
     if show_banner {

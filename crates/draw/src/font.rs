@@ -1,6 +1,9 @@
 //! A chain of fonts: each character comes from the first font that has it.
 //! Glyphs are rasterised one at a time, when first needed.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use ab_glyph::{Font, FontRef, GlyphId, PxScale, ScaleFont, point};
 
 use crate::text::GlyphMetrics;
@@ -16,14 +19,30 @@ pub struct GlyphBitmap {
     pub coverage: Vec<u8>,
 }
 
+/// Past this many remembered letters the memory is dropped and refilled as needed.
+const CACHE_LIMIT: usize = 4096;
+
+/// What is remembered about one character: which font draws it, with which glyph,
+/// and its advance per unit of scale (the advance is linear in the size).
+#[derive(Clone, Copy)]
+struct Looked {
+    font: usize,
+    id: GlyphId,
+    advance_per_px: f32,
+}
+
 pub struct FontSet {
     fonts: Vec<FontRef<'static>>,
+    /// Character to its font, glyph and unscaled advance; `None` when no font has it.
+    looked: RefCell<HashMap<char, Option<Looked>>>,
+    /// The same for plain ASCII, by index: most text, and no hashing.
+    ascii: RefCell<[Option<Option<Looked>>; 128]>,
 }
 
 impl FontSet {
     /// `fonts` in fallback order.
     pub fn new(fonts: Vec<FontRef<'static>>) -> FontSet {
-        FontSet { fonts }
+        FontSet { fonts, looked: RefCell::new(HashMap::new()), ascii: RefCell::new([None; 128]) }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -31,9 +50,40 @@ impl FontSet {
     }
 
     fn find(&self, c: char) -> Option<(&FontRef<'static>, GlyphId)> {
-        self.fonts.iter().find_map(|f| {
+        self.look(c).map(|l| (&self.fonts[l.font], l.id))
+    }
+
+    /// The font lookup and the unscaled advance, worked out once per character.
+    fn look(&self, c: char) -> Option<Looked> {
+        if c.is_ascii() {
+            let i = c as usize;
+            if let Some(hit) = self.ascii.borrow()[i] {
+                return hit;
+            }
+            let found = self.search(c);
+            self.ascii.borrow_mut()[i] = Some(found);
+            return found;
+        }
+        if let Some(hit) = self.looked.borrow().get(&c) {
+            return *hit;
+        }
+        let found = self.search(c);
+        let mut map = self.looked.borrow_mut();
+        if map.len() >= CACHE_LIMIT {
+            map.clear();
+        }
+        map.insert(c, found);
+        found
+    }
+
+    fn search(&self, c: char) -> Option<Looked> {
+        self.fonts.iter().enumerate().find_map(|(i, f)| {
             let id = f.glyph_id(c);
-            (id.0 != 0).then_some((f, id))
+            (id.0 != 0).then(|| {
+                let h = f.height_unscaled();
+                let advance_per_px = if h > 0.0 { f.h_advance_unscaled(id) / h } else { 0.0 };
+                Looked { font: i, id, advance_per_px }
+            })
         })
     }
 
@@ -74,7 +124,7 @@ impl FontSet {
 
 impl GlyphMetrics for FontSet {
     fn advance(&self, c: char, px: f32) -> f32 {
-        self.find(c).map_or(0.0, |(f, id)| f.as_scaled(PxScale::from(px)).h_advance(id))
+        self.look(c).map_or(0.0, |l| l.advance_per_px * px)
     }
 }
 
@@ -92,6 +142,41 @@ mod tests {
         };
         let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
         Some(ab_glyph::FontRef::try_from_slice(bytes).unwrap())
+    }
+
+    /// The advance as the font itself gives it, with no remembering.
+    fn measured(set: &FontSet, c: char, px: f32) -> f32 {
+        set.fonts.iter().find_map(|f| {
+            let id = f.glyph_id(c);
+            (id.0 != 0).then(|| f.as_scaled(PxScale::from(px)).h_advance(id))
+        }).unwrap_or(0.0)
+    }
+
+    #[test]
+    fn cached_advances_match_uncached() {
+        let Some(f) = dejavu() else { return };
+        let set = FontSet::new(vec![f]);
+        for _ in 0..2 {
+            for c in "AWiy m.,0Q設é".chars() {
+                for px in [9.0, 13.5, 20.0, 31.7, 64.0] {
+                    let (a, b) = (set.advance(c, px), measured(&set, c, px));
+                    assert!((a - b).abs() < 1e-3, "{c} at {px}: {a} vs {b}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_remembered_letters_stay_bounded() {
+        let Some(f) = dejavu() else { return };
+        let set = FontSet::new(vec![f]);
+        for n in 0..(CACHE_LIMIT as u32 * 2) {
+            if let Some(c) = char::from_u32(0x4E00 + n) {
+                set.advance(c, 12.0);
+            }
+        }
+        assert!(set.looked.borrow().len() <= CACHE_LIMIT);
+        assert!(set.advance('A', 20.0) > 0.0);
     }
 
     #[test]
