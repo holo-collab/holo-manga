@@ -92,7 +92,7 @@ fn metainfo() -> String {
   <summary>Read manga and watch anime from Mihon and Aniyomi extensions</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <developer id="io.github.adiirfan">
-    <name>adiirfan</name>
+    <name>holo-collab</name>
   </developer>
   <description>
     <p>Holo Manga keeps your manga and anime library, reads chapters, plays episodes inside the
@@ -100,7 +100,7 @@ fn metainfo() -> String {
   </description>
   <launchable type="desktop-id">holo-manga.desktop</launchable>
   <icon type="stock">holo-manga</icon>
-  <url type="homepage">https://github.com/adiirfan/manga-reader-rs</url>
+  <url type="homepage">https://github.com/holo-collab/holo-manga</url>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="{}"/>

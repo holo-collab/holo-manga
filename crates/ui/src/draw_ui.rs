@@ -1578,7 +1578,7 @@ fn draw_main_content(
                     }
                     MoreRow::MoveLibrary => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Browse, "Move library to another source", "When a site closes or another has better copies"),
                     MoreRow::Settings => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::Settings, "Settings", "Appearance, Library, Reader, Player, Browse"),
-                    MoreRow::About => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::About, "About", "Version 0.6.0"),
+                    MoreRow::About => draw_more_nav_row(gl, r, batch, cx, cw, y, rh, d, MenuIcon::About, "About", "Version 0.6.1"),
                 }
             }
         }
@@ -3716,7 +3716,7 @@ fn draw_settings_sub(
             ),
         ],
         SettingsSection::About => vec![
-            ("Holo Manga (manga-reader-rs)", "Version 0.6.0".into(), RowKind::Action("")),
+            ("Holo Manga", "Version 0.6.1".into(), RowKind::Action("")),
             ("Renderer", "OpenGL ES 3.0 · Single-call instanced batch + 16-slot LRU PagePass".into(), RowKind::Action("")),
             ("Library stats", format!("{} library manga · {} installed sources", st.library.len(), st.sources.len()), RowKind::Action("")),
             ("Open-source licenses", "The open-source software this app is built with".into(), RowKind::Action("View")),

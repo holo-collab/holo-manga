@@ -32,7 +32,7 @@ Maintainer: Holo Manga <noreply@github.com>
 Depends: libc6 (>= 2.39), libmpv2, libvulkan1
 Section: graphics
 Priority: optional
-Homepage: https://github.com/adiirfan/manga-reader-rs
+Homepage: https://github.com/holo-collab/holo-manga
 Description: $summary
  Holo Manga for the desktop: library, reader, translation and the video player.
 EOF
@@ -51,7 +51,7 @@ version = "$version"
 edition = "2021"
 license = "LicenseRef-not-specified"
 description = "$summary"
-homepage = "https://github.com/adiirfan/manga-reader-rs"
+homepage = "https://github.com/holo-collab/holo-manga"
 
 [workspace]
 
@@ -86,7 +86,7 @@ pkgver=$version
 pkgrel=1
 pkgdesc="$summary"
 arch=(x86_64)
-url="https://github.com/adiirfan/manga-reader-rs"
+url="https://github.com/holo-collab/holo-manga"
 license=(LicenseRef-not-specified)
 depends=(glibc mpv vulkan-icd-loader)
 options=(!strip !debug)
