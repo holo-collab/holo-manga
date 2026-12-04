@@ -3234,6 +3234,11 @@ impl AppState {
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         self.ext_view_cache = None;
+        // A search typed on one side's extensions means nothing on the other's.
+        if !self.ext_query.is_empty() {
+            self.ext_query.clear();
+            self.close_inline_search();
+        }
     }
 
     /// The MANGA | ANIME pill that takes the title's place on the main headers.
@@ -3379,6 +3384,18 @@ impl AppState {
         self.library = lib;
         self.other_side_count = db.count_library(1 - self.kind());
         self.reload_continue_items(db);
+    }
+
+    /// "2 manga and 1 anime in your library", for the More page: both sides, whichever shows.
+    pub fn library_summary(&self) -> String {
+        let (here, there) = (self.library.len(), self.other_side_count);
+        let (manga, anime) = if self.kind() == 1 { (there, here) } else { (here, there) };
+        match (manga, anime) {
+            (0, 0) => "Nothing in your library yet".into(),
+            (m, 0) => format!("{m} manga in your library"),
+            (0, a) => format!("{a} anime in your library"),
+            (m, a) => format!("{m} manga and {a} anime in your library"),
+        }
     }
 
     /// On an empty side, the button that switches to the side with titles.

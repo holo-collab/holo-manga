@@ -1536,7 +1536,7 @@ fn draw_main_content(
             let title = "Holo Manga";
             let tw = r.measure(title, 20.0 * d, cw, Weight::Bold);
             r.text(gl, batch, title, cx + (cw - tw) * 0.5, y + 44.0 * d, 20.0 * d, cw, Rgba::hex(HOLO), Weight::Bold);
-            let sub = format!("{} in your library", manga_core::ui::titles_label(st.library.len()));
+            let sub = st.library_summary();
             let sw = r.measure(&sub, 12.0 * d, cw - 32.0 * d, Weight::Regular);
             r.text(gl, batch, &sub, cx + (cw - sw) * 0.5, y + 68.0 * d, 12.0 * d, cw - 32.0 * d, Rgba::hex(SUB), Weight::Regular);
             batch.rect(Rect::new(cx, y + header_h - d, cw, d), Rgba::hex(DIV), 0.0);
