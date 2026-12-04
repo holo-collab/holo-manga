@@ -274,3 +274,60 @@ fn the_glass_pages_in_each_of_the_boards_states() {
     let _ = tile_pixels(0, 'M');
     let _ = db;
 }
+
+/// The top of each tab page scrolls away: the big title, the control and the note go up with
+/// the rows, the small title takes over, and the header washes. (`PAGES_SHOTS=prefix` saves
+/// `updates-scrolled-*`, `updates-moving-*`, `private-scrolled-*` and `browse-ext-scrolled-*`.)
+#[test]
+fn the_tab_pages_scroll_their_top_away() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let suffix = if dark { "dark" } else { "light" };
+        // Updates with enough rows to scroll, at the top, moving and scrolled.
+        let (_db, mut u) = updates_state(dark, Look::Modern);
+        let first = u.updates.clone();
+        for k in 1..4 {
+            for e in &first {
+                let mut e = e.clone();
+                e.chapter_id += 1000 * k;
+                e.date_fetch_ms -= k * DAY;
+                u.updates.push(e);
+            }
+        }
+        paint(&gl, &mut r, &u);
+        let top = shot(&gl, &mut r, &mut pages, &mut u);
+        u.scroll_y = 14.0 * D;
+        let moving = shot(&gl, &mut r, &mut pages, &mut u);
+        u.scroll_y = 120.0 * D;
+        let scrolled = shot(&gl, &mut r, &mut pages, &mut u);
+        assert!(u.max_scroll > 120.0 * D, "the page has enough rows to scroll");
+        assert_eq!(u.scroll_y, 120.0 * D, "the page was left where it was put");
+        assert!(top != moving && moving != scrolled, "each state is a different picture");
+        save(&format!("updates-moving-{suffix}"), &moving);
+        save(&format!("updates-scrolled-{suffix}"), &scrolled);
+    }
+    let (_db, mut pv) = browse_state(true, Look::Modern, false);
+    pv.screen = Screen::PrivateLibrary;
+    pv.private_unlocked = true;
+    pv.private_library = items(0, 21);
+    pv.categories = vec![manga_core::model::Category { id: 11, name: "Reading".into(), sort_order: 1 }];
+    for (i, m) in pv.private_library.iter_mut().enumerate() {
+        m.category_id = if i % 3 == 0 { 11 } else { 0 };
+    }
+    paint_items(&gl, &mut r, &pv.private_library.clone(), 0);
+    let top = shot(&gl, &mut r, &mut pages, &mut pv);
+    pv.scroll_y = 150.0 * D;
+    let scrolled = shot(&gl, &mut r, &mut pages, &mut pv);
+    assert!(top != scrolled);
+    save("private-scrolled-dark", &scrolled);
+    let (_db, mut e) = browse_state(true, Look::Modern, true);
+    let before = shot(&gl, &mut r, &mut pages, &mut e);
+    e.scroll_y = 60.0 * D;
+    let after = shot(&gl, &mut r, &mut pages, &mut e);
+    assert!(before != after);
+    save("browse-ext-scrolled-dark", &after);
+}
+
