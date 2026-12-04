@@ -82,7 +82,7 @@ impl AppState {
         let d = self.density;
         let mut out = Vec::new();
         let mut y = 0.0;
-        if self.repos.is_empty() {
+        if !self.side_has_repo() {
             y += 10.0 * d;
             out.push((y, 42.0 * d, ExtRow::RepoCard));
             y += 48.0 * d;

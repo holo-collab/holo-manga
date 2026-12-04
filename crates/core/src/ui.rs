@@ -3361,6 +3361,17 @@ impl AppState {
         }
     }
 
+    /// Whether an added list gives extensions for the side showing. A list that hasn't
+    /// loaded yet counts, so the box doesn't flash up while lists come in.
+    pub fn side_has_repo(&self) -> bool {
+        let anime = self.media_kind() == MediaKind::Anime;
+        self.repos.iter().any(|r| match self.repo_kind_label(r) {
+            "" | "Manga + anime" => true,
+            "Anime" => anime,
+            _ => !anime,
+        })
+    }
+
     /// Reloads the library; with DEDUP on, badges count each chapter once.
     pub(crate) fn reload_library(&mut self, db: &MangaDb) {
         let mut lib = db.list_library(None, "", self.kind()).unwrap_or_default();

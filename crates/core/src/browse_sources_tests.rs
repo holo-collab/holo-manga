@@ -274,3 +274,18 @@ fn the_extension_lists_verdict_is_remembered_for_the_next_start() {
     let shown: Vec<String> = st.filtered_sources().into_iter().map(|s| s.name).collect();
     assert!(shown.contains(&"FlaggedDex".to_string()));
 }
+
+#[test]
+fn the_anime_side_offers_the_address_box_when_only_a_manga_list_is_added() {
+    let (db, mut st) = browse();
+    st.browse_subtab = BrowseSubTab::Extensions;
+    st.repos = vec![ExtensionRepo { id: 1, url: "https://k/repo/index.min.json".into(), name: "k".into() }];
+    st.repo_extensions = vec![RepoExtension { pkg: "m".into(), repo_base_url: "https://k/repo".into(), kind: 0, ..Default::default() }];
+    let has_box = |st: &AppState| st.ext_top_rows().iter().any(|(_, _, r)| matches!(r, ExtRow::RepoCard));
+    assert!(!has_box(&st), "the manga side already has its list");
+    st.set_media_kind(MediaKind::Anime, &db);
+    assert!(has_box(&st), "no anime list yet: show where to paste one");
+    st.repo_extensions.push(RepoExtension { pkg: "a".into(), repo_base_url: "https://a/repo".into(), kind: 1, ..Default::default() });
+    st.repos.push(ExtensionRepo { id: 2, url: "https://a/repo/index.min.json".into(), name: "a".into() });
+    assert!(!has_box(&st));
+}
