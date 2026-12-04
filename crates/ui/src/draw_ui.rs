@@ -27,7 +27,7 @@ pub(crate) fn bg(st: &AppState) -> u32 {
 /// Frosted glass is drawn on the main screens (the ones with the bars), in Modern with the
 /// switch on. Anywhere else, and in Classic, nothing about it runs.
 pub(crate) fn glass_on(st: &AppState) -> bool {
-    st.settings.frosted_glass && st.settings.look == Look::Modern && matches!(st.screen, Screen::Main(_))
+    st.settings.frosted_glass && st.settings.look == Look::Modern && (matches!(st.screen, Screen::Main(_)) || st.title_flow_on())
 }
 
 /// How a bar the page scrolls under (the tab bar, the desktop's sidebar) is filled: frosted
@@ -59,7 +59,7 @@ fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
         out[n] = st.nav_bar_rect();
         n += 1;
         // A scrolled header frosts the covers that pass under it.
-        if st.library_scrolled() {
+        if st.library_scrolled() || st.title_scrolled() {
             out[n] = crate::library_draw::edge_rect(st);
             n += 1;
         }
@@ -185,6 +185,7 @@ pub fn draw_app(
             draw_search_header_with_lang(gl, r, batch, st, &title);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
+        Screen::MangaDetail if st.title_flow_on() => crate::title_draw::draw_title_glass(gl, r, batch, st, screen),
         Screen::MangaDetail => {
             draw_manga_detail(gl, r, batch, st);
             let title = st
@@ -302,6 +303,9 @@ pub fn draw_app(
     if st.history_dialog.is_some() {
         crate::pages_draw::draw_history_dialog(gl, r, batch, st);
     }
+    if st.screen == Screen::MangaDetail {
+        crate::title_draw::draw_title_overlays(gl, r, batch, st);
+    }
     draw_toast(gl, r, batch, st);
     let side = st.side_frame();
     if side > 0.0 {
@@ -372,7 +376,7 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
 
 /// Holo loading spinner: twelve dots round a circle, the bright one moving.
 /// Marks the frame as animated so the host keeps drawing while it is shown.
-fn draw_spinner(batch: &mut Batch, pal: &Palette, animating: &mut bool, cx: f32, cy: f32, radius: f32) {
+pub(crate) fn draw_spinner(batch: &mut Batch, pal: &Palette, animating: &mut bool, cx: f32, cy: f32, radius: f32) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     *animating = true;
     let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
@@ -507,7 +511,7 @@ enum MenuIcon {
 /// The translate circle on a chapter row: "TL" in a ring, its progress while
 /// translating, green once translated.
 #[allow(clippy::too_many_arguments)]
-fn draw_translate_circle(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, ch: &manga_core::model::ChapterItem, cx: f32, cy: f32, d: f32, text: Option<&str>) {
+pub(crate) fn draw_translate_circle(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, ch: &manga_core::model::ChapterItem, cx: f32, cy: f32, d: f32, text: Option<&str>) {
     let pal = palette(st);
     if let Some(&(done, total)) = st.translating.get(&ch.id) {
         let lbl = if total > 0 { format!("{done}/{total}") } else { "...".to_string() };
@@ -1277,7 +1281,7 @@ fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     let d = st.density;
     let hb = st.header_bottom();
     batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-    let title = format!("{} selected", st.selected_count());
+    let title = st.selected_words();
     if pal.round {
         // The same skeleton as every opened page: Close in the round button, the title, and
         // "Select all" in a text capsule.
@@ -1331,14 +1335,15 @@ fn draw_selection_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         let top = rect.y + rect.h * 0.5 - line_h * lines.len() as f32 * 0.5 + 12.0 * d;
         for (i, line) in lines.iter().enumerate() {
             let lw = r.measure(line, size, room, pal.weight(Role::Chip));
-            r.text(gl, batch, line, rect.x + (rect.w - lw) * 0.5, top + i as f32 * line_h, size, room, Rgba::hex(pal.accent), pal.weight(Role::Chip));
+            let alpha = if st.selection_enabled(action) { 1.0 } else { 0.4 };
+            r.text(gl, batch, line, rect.x + (rect.w - lw) * 0.5, top + i as f32 * line_h, size, room, Rgba::hex(pal.accent).with_alpha(alpha), pal.weight(Role::Chip));
         }
     }
 }
 
 /// The size (pixels) of a sub-page title: 22 dp, stepping down when the controls beside it
 /// leave too little room. Measured once per title, room and density, then remembered.
-fn sub_title_px(r: &mut Renderer, st: &mut AppState, pal: &Palette, title: &str, room: f32) -> f32 {
+pub(crate) fn sub_title_px(r: &mut Renderer, st: &mut AppState, pal: &Palette, title: &str, room: f32) -> f32 {
     let d = st.density;
     let key = crate::palette::title_width_key("sub", title, room, d, pal.round, pal.ty.size(Role::SubTitle));
     if st.header_title_width.0 != key {
@@ -1640,7 +1645,7 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
 
 /// The floating bar on the pages under Browse and More (the glass phone): the page colour washed
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
-fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, screen: (i32, i32)) {
+pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, screen: (i32, i32)) {
     let Some(tab) = st.bar_tab().filter(|_| st.subpage_bar() && st.floating_bar()) else { return };
     let pal = palette(st);
     crate::library_draw::measure_words(r, st);
@@ -1796,6 +1801,10 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let d = st.density;
     if st.library_flow() && st.selecting_titles() {
         crate::library_draw::draw_tray(gl, r, batch, st);
+        return;
+    }
+    if st.title_tray_on() {
+        crate::title_draw::draw_title_tray(gl, r, batch, st);
         return;
     }
     if st.bar_is_mini() {
@@ -3915,6 +3924,9 @@ fn draw_manga_detail(
             sub.push_str("Downloaded");
         } else if anime_row && let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
             sub.push_str(&AppState::episode_download_text(done, total).1);
+        } else {
+            // Waiting, downloading or didn't finish, in words, as the Modern rows say it.
+            st.chapter_status(ch).write_words_if_download(&mut sub);
         }
         let tl_text = if tl_circle { st.chapter_translate_text(ch) } else { None };
         if let Some(t) = tl_text.as_deref() {
@@ -3963,26 +3975,15 @@ fn draw_manga_detail(
                 let b = Rect::new(btn_cx - 10.5 * d, btn_cy - 10.5 * d, 21.0 * d, 21.0 * d);
                 batch.outline(b, Rgba::hex(pal.sub), 10.5 * d, 1.6 * d);
             }
-        } else if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id) {
-            let pct_lbl = if anime_row {
-                AppState::episode_download_text(done, total).0
-            } else if total > 0 {
-                format!("{done}/{total}")
-            } else {
-                "...".to_string()
-            };
-            batch.rect(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(pal.accent).with_alpha(0.20), pill(pal, 26.0 * d));
-            batch.outline(Rect::new(st.width - 54.0 * d, cy + 16.0 * d, 44.0 * d, 26.0 * d), Rgba::hex(pal.accent), pill(pal, 26.0 * d), 1.0 * d);
-            let plw = r.measure(&pct_lbl, pal.px(Role::Badge, d), 40.0 * d, pal.weight(Role::Badge));
-            r.text(gl, batch, &pct_lbl, st.width - 54.0 * d + (44.0 * d - plw) * 0.5, cy + 33.0 * d, pal.px(Role::Badge, d), 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Badge));
-            if total > 0 {
+        } else {
+            // One end glyph for the chapter's download state, as the Modern rows have.
+            crate::title_draw::draw_end_glyph(batch, pal, d, st.chapter_end(ch), btn_cx, btn_cy);
+            if let Some(&(done, total)) = st.downloading_chapters.get(&ch.id)
+                && total > 0
+            {
                 let frac = (done as f32 / total as f32).clamp(0.05, 1.0);
                 batch.rect(Rect::new(ch_x + 16.0 * d, cy + ch_h - 3.0 * d, (ch_w - 32.0 * d) * frac, 2.5 * d), Rgba::hex(pal.accent), 0.0);
             }
-        } else if !ch.downloaded_path.is_empty() {
-            draw_check_circle_icon(batch, btn_cx, btn_cy, d, Rgba::hex(pal.green));
-        } else {
-            draw_menu_icon(batch, pal, btn_cx, btn_cy, d, MenuIcon::Download, Rgba::hex(pal.sub));
         }
         if tl_circle {
             draw_translate_circle(gl, r, batch, st, ch, btn_cx - 48.0 * d, btn_cy, d, tl_text.as_deref());
@@ -4052,7 +4053,24 @@ fn draw_manga_detail(
         r.text(gl, batch, &flbl, b.x + (b.w - flw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), room, Rgba::hex(pal.on_main), pal.weight(Role::Button));
     }
 
-    if st.title_menu.is_some() {
+    match st.title_body() {
+        manga_core::ui::TitleBody::Loading => {
+            // Grey bars where the chapters will be, while they load.
+            let t = Rgba::hex(pal.track).with_alpha(pal.track_alpha);
+            for k in 0..4 {
+                let y = ch_list_top_y + k as f32 * ch_h;
+                batch.rect(Rect::new(ch_x + 16.0 * d, y + 14.0 * d, ch_w * 0.5, 14.0 * d), t, 0.0);
+                batch.rect(Rect::new(ch_x + 16.0 * d, y + 36.0 * d, ch_w * 0.3, 10.0 * d), t, 0.0);
+            }
+        }
+        manga_core::ui::TitleBody::Failed => {
+            batch.rect(Rect::new(0.0, hb, st.width, (st.height - hb).max(0.0)), Rgba::hex(bg(st)), 0.0);
+            crate::title_draw::draw_failed(gl, r, batch, st, pal);
+        }
+        manga_core::ui::TitleBody::Content => {}
+    }
+
+    if st.title_menu.is_some() && st.dl_sheet().is_none() {
         draw_title_menu(gl, r, batch, st);
     }
 
@@ -5815,7 +5833,7 @@ pub fn fit_picture(w: u32, h: u32, area_w: f32, area_h: f32) -> Rect {
     Rect::new(((area_w - dw) / 2.0).floor(), ((area_h - dh) / 2.0).floor(), dw, dh)
 }
 
-fn fmt_ms(ms: i64) -> String {
+pub(crate) fn fmt_ms(ms: i64) -> String {
     let t = ms.max(0) / 1000;
     let (h, m, sec) = (t / 3600, (t / 60) % 60, t % 60);
     if h > 0 { format!("{h}:{m:02}:{sec:02}") } else { format!("{m:02}:{sec:02}") }

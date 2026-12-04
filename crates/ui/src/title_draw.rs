@@ -1,0 +1,569 @@
+//! Drawing for the title page: the glass phone page (the cover with the name beside it, the
+//! buttons, the description, the chapter rows with one end glyph each, the placeholders and
+//! the failed page) and the parts both looks share (the download sheet, the glass menu and
+//! the tray). Every place comes from `manga_core::ui` (see `ui_title.rs`), so a tap lands
+//! where a thing is drawn. Text is wrapped and measured once and kept.
+
+use std::fmt::Write;
+
+use manga_core::ui::glass_parts as gp;
+use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
+use manga_core::ui::{cap_name_lines, AppState, ChapterEnd, DlChoice, GenreChip, RowStatus, SelAction, TitleAct, TitleBody, TitleMenu, TitleRowGeom, TITLE_NAME_LINE_DP, TITLE_NAME_MAX_LINES};
+use manga_draw::batch::Batch;
+use manga_draw::{Rect, Rgba};
+use manga_platform::render::Renderer;
+
+use crate::draw_ui::{bar_glass, bg, control_glass, wrap_lines};
+use crate::glass::{self, Fill, LineIcon};
+use crate::palette::{palette, Palette, Role};
+use crate::parts::draw_book_mark;
+
+const FILTER_LIT: f32 = 1.0;
+
+/// The track colour of a placeholder or an empty ring.
+fn track(pal: &Palette) -> Rgba {
+    Rgba::hex(pal.track).with_alpha(pal.track_alpha)
+}
+
+/// The whole glass title page: the body for its state, the tab bar (or the tray) with the
+/// page frosted into it, then the header on top.
+pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, screen: (i32, i32)) {
+    let pal = palette(st);
+    match st.title_body() {
+        TitleBody::Content => draw_content(gl, r, batch, st, pal),
+        TitleBody::Loading => draw_skeleton(batch, st, pal),
+        TitleBody::Failed => draw_failed(gl, r, batch, st, pal),
+    }
+    st.max_scroll = st.title_max_scroll();
+    // The bar, or the tray in its place; the page passing under it is what it blurs.
+    crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
+    draw_header(gl, r, batch, st, pal);
+    draw_pull(batch, st, pal);
+}
+
+// ---- the page ----
+
+/// The cover: placeholder, the book mark, then the picture once it is in.
+fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, key: &str) {
+    let d = st.density;
+    let rad = pal.r_cover * d;
+    batch.rect(rect, Rgba::hex(pal.placeholder), rad);
+    if let Some(uv) = r.icon_uv(key) {
+        batch.image(rect, uv, rad, 1.0);
+        return;
+    }
+    draw_book_mark(batch, pal, rect);
+    let ask = st.detail_manga.as_ref().map(|m| (m.source_id, m.thumbnail_url.clone()));
+    if let Some((sid, url)) = ask {
+        st.request_cover_if_needed(sid, key, &url);
+    }
+}
+
+/// A button with an icon and its words centred together.
+#[allow(clippy::too_many_arguments)]
+fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, label: &str, fill: Rgba, ink: Rgba, icon: impl FnOnce(&mut Batch, f32, f32)) {
+    let d = st.density;
+    batch.rect(rect, fill, rect.h * 0.5);
+    let (em, weight) = (pal.px(Role::Button, d), pal.weight(Role::Button));
+    let room = (rect.w - 2.0 * 14.0 * d - 28.0 * d).max(8.0);
+    let tw = st.cached_text_w(label, em, || r.measure(label, em, room, weight)).min(room);
+    let total = 20.0 * d + 8.0 * d + tw;
+    let x0 = rect.x + (rect.w - total) * 0.5;
+    icon(batch, x0 + 10.0 * d, rect.y + rect.h * 0.5);
+    r.text(gl, batch, label, x0 + 28.0 * d, label_baseline(rect.y, rect.h, em), em, room, ink, weight);
+}
+
+fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
+    let d = st.density;
+    let f = st.title_flow();
+    let view = st.title_rows_view();
+    let ts = st.title_static();
+    let hb = st.header_bottom();
+    let ink = Rgba::hex(pal.text);
+    let sub = Rgba::hex(pal.sub);
+
+    let picking_now = st.selecting_chapters();
+    if picking_now {
+        // Picking: the hero is gone, the name is one plain line.
+        let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
+        r.text(gl, batch, &ts.name, f.name.x, label_baseline(f.name.y, f.name.h, nem), nem, f.name.w, ink, nweight);
+    }
+    if !picking_now {
+    draw_cover(r, batch, st, pal, f.cover, &ts.cover_key);
+
+    // The name: top-aligned beside the cover, three lines at most, kept by width.
+    let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
+    let key = st.title_text_key(0, f.name.w, nem);
+    let lines = match st.wrap_get(key) {
+        Some(l) => l,
+        None => {
+            let name = ts.name.clone();
+            let lines = cap_name_lines(wrap_lines(r, &name, nem, f.name.w, TITLE_NAME_MAX_LINES + 1, nweight), TITLE_NAME_MAX_LINES);
+            st.wrap_put(key, lines)
+        }
+    };
+    for (i, line) in lines.iter().enumerate() {
+        r.text(gl, batch, line, f.name.x, label_baseline(f.name.y + i as f32 * TITLE_NAME_LINE_DP * d, TITLE_NAME_LINE_DP * d, nem), nem, f.name.w, ink, nweight);
+    }
+    let (author, status) = AppState::title_meta_in(&f, lines.len(), d);
+    let mem = pal.px(Role::RowDesc, d);
+    if let Some(m) = st.detail_manga.as_ref().filter(|m| !m.author.is_empty()) {
+        r.text(gl, batch, &m.author, author.x, label_baseline(author.y, author.h, mem), mem, author.w, sub, pal.weight(Role::RowDesc));
+    }
+    r.text(gl, batch, &ts.status, status.x, label_baseline(status.y, status.h, mem), mem, status.w, sub, pal.weight(Role::RowDesc));
+
+    // Continue (the page's one main action), or "You're up to date".
+    if let (Some(main), Some((start, end))) = (f.main, view.main.as_ref()) {
+        batch.rect(main, Rgba::hex(pal.main), main.h * 0.5);
+        let (em, weight) = (pal.px(Role::PrimaryButton, d), pal.weight(Role::PrimaryButton));
+        let room = (main.w - 2.0 * 20.0 * d - 26.0 * d).max(8.0);
+        let key = st.title_text_key(3, room, em);
+        let words = match st.wrap_get(key) {
+            Some(w) => w,
+            None => st.wrap_put(key, vec![r.shorten_keeping_end(start, end, em, room, weight)]),
+        };
+        let tw = st.cached_text_w(&words[0], em, || r.measure(&words[0], em, room, weight)).min(room);
+        let x0 = main.x + (main.w - (26.0 * d + tw)) * 0.5;
+        let on = Rgba::hex(pal.on_main);
+        glass::draw_line_icon(batch, LineIcon::PlayOutline, x0 + 9.0 * d, main.y + main.h * 0.5, 18.0 * d, on);
+        r.text(gl, batch, &words[0], x0 + 26.0 * d, label_baseline(main.y, main.h, em), em, room, on, weight);
+    } else if let Some(n) = f.note {
+        let msg = "You're up to date";
+        let em = pal.px(Role::Body, d);
+        let w = st.cached_text_w(msg, em, || r.measure(msg, em, n.w, pal.weight(Role::Body)));
+        r.text(gl, batch, msg, n.x + (n.w - w) * 0.5, label_baseline(n.y, n.h, em), em, n.w, sub, pal.weight(Role::Body));
+    }
+
+    // In library (tinted when on) and Download.
+    let on = st.title_library_on();
+    let (fill, text) = if on { (glass::on_fill(pal), Rgba::hex(pal.accent)) } else { (glass::ctl_fill(pal), ink) };
+    if on {
+        draw_icon_button(gl, r, batch, st, pal, f.library, "In library", fill, text, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, text));
+    } else {
+        draw_icon_button(gl, r, batch, st, pal, f.library, "Add to library", fill, text, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, text));
+    }
+    draw_icon_button(gl, r, batch, st, pal, f.download, "Download", glass::ctl_fill(pal), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+
+    // The description: two lines folded, all of it open.
+    if let Some(dr) = f.desc {
+        let (em, weight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
+        let (kfull, kfold) = (st.title_text_key(2, dr.w, em), st.title_text_key(1, dr.w, em));
+        let full = match st.wrap_get(kfull) {
+            Some(l) => l,
+            None => {
+                let text = st.detail_manga.as_ref().map(|m| m.description.trim().to_string()).unwrap_or_default();
+                st.wrap_put(kfull, wrap_lines(r, &text, em, dr.w, manga_core::ui::TITLE_DESC_MAX_LINES, weight))
+            }
+        };
+        let shown = if st.detail_desc_expanded {
+            full.clone()
+        } else {
+            match st.wrap_get(kfold) {
+                Some(l) => l,
+                None => {
+                    let text = st.detail_manga.as_ref().map(|m| m.description.trim().to_string()).unwrap_or_default();
+                    st.wrap_put(kfold, wrap_lines(r, &text, em, dr.w, manga_core::ui::TITLE_DESC_FOLDED_LINES, weight))
+                }
+            }
+        };
+        if st.title_desc_total_lines() != full.len() {
+            // The layout was made from a guess: now it is measured, draw once more.
+            st.set_desc_lines_measured(full.len());
+            st.spinner_drawn = true;
+        }
+        let lh = manga_core::ui::TITLE_DESC_LINE_DP * d;
+        for (i, line) in shown.iter().enumerate() {
+            r.text(gl, batch, line, dr.x, label_baseline(dr.y + i as f32 * lh, lh, em), em, dr.w, sub, weight);
+        }
+    }
+    if let Some(g) = f.genre {
+        draw_genre(gl, r, batch, st, pal, g);
+    }
+    }
+
+    // "142 chapters" and the filter.
+    let (cl, cw) = (st.content_left(), st.content_width());
+    let mut buf = std::mem::take(&mut st.note_buf);
+    buf.clear();
+    let unit = st.detail_unit_plural();
+    if st.detail_unread_only {
+        let _ = write!(buf, "{} {}", view.rows.len(), if unit == "episodes" { "unwatched" } else { "unread" });
+    } else {
+        let _ = write!(buf, "{} {}", view.rows.len(), if view.rows.len() == 1 { unit.trim_end_matches('s') } else { unit });
+    }
+    glass::draw_label(gl, r, batch, pal, d, cl, f.label.y, cw - 2.0 * gp::LABEL_X_DP * d - 44.0 * d, &buf);
+    if !picking_now {
+        let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
+        let fc = if lit { Rgba::hex(pal.accent) } else { sub };
+        glass::draw_line_icon(batch, LineIcon::Filter, f.filter.x + f.filter.w * 0.5, f.filter.y + f.filter.h * 0.5, 20.0 * d, fc);
+    }
+    let _ = FILTER_LIT;
+
+    // The card and its rows.
+    batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
+    if view.rows.is_empty() {
+        let msg = if st.kind() == 1 { "No episodes yet. Pull down to load them." } else { "No chapters yet. Pull down to load them." };
+        let em = pal.px(Role::Body, d);
+        let w = r.measure(msg, em, f.card.w - 32.0 * d, pal.weight(Role::Body));
+        r.text(gl, batch, msg, f.card.x + (f.card.w - w) * 0.5, label_baseline(f.card.y, f.card.h, em), em, f.card.w - 32.0 * d, sub, pal.weight(Role::Body));
+        st.note_buf = buf;
+        return;
+    }
+    let bottom = st.height;
+    let picking = st.selecting_chapters();
+    let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+    let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
+    let (t_off, d_off) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
+    let first = (((hb - f.card.y) / f.row_h).floor().max(0.0)) as usize;
+    for i in first..view.rows.len() {
+        let g = st.title_row_geom_in(&f, i);
+        if g.row.y > bottom {
+            break;
+        }
+        let ch = &view.rows[i];
+        if i > 0 {
+            batch.rect(Rect::new(g.row.x, g.row.y, g.row.w, d), Rgba::hex(pal.row_div), 0.0);
+        }
+        draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
+        // The name (grey once read) and the line under it: the date, then the state.
+        let status = st.chapter_status(ch);
+        buf.clear();
+        buf.push_str(&view.subs[i]);
+        if status != RowStatus::None {
+            if !buf.is_empty() {
+                buf.push_str(" · ");
+            }
+            status.write_words(&mut buf);
+        }
+        if let Some(frac) = AppState::episode_progress(ch) {
+            let _ = frac;
+            if !buf.is_empty() {
+                buf.push_str(" · ");
+            }
+            let _ = write!(buf, "Stopped at {} of {}", crate::draw_ui::fmt_ms(ch.position_ms), crate::draw_ui::fmt_ms(ch.duration_ms));
+        }
+        let name_ink = if ch.read { sub } else { ink };
+        r.text(gl, batch, &ch.name, g.text_x, g.row.y + t_off * d, tem, g.text_w, name_ink, tw);
+        r.text(gl, batch, &buf, g.text_x, g.row.y + d_off * d, dem, g.text_w, sub, dw);
+        if let Some(t) = g.translate {
+            let text = st.chapter_translate_text(ch);
+            crate::draw_ui::draw_translate_circle(gl, r, batch, st, ch, t.x + t.w * 0.5, t.y + t.h * 0.5, d, text.as_deref());
+        }
+    }
+    st.note_buf = buf;
+}
+
+/// The lead (a tick while picking) and the one end glyph of a row.
+fn draw_row_lead_end(batch: &mut Batch, st: &AppState, pal: &Palette, g: &TitleRowGeom, id: i64, end: ChapterEnd, picking: bool) {
+    let d = st.density;
+    if picking {
+        if let Some(l) = g.lead {
+            glass::draw_tick(batch, pal, d, l.x + l.w * 0.5, l.y + l.h * 0.5, st.chapter_is_selected(id));
+        }
+        return;
+    }
+    let Some(b) = g.end else { return };
+    draw_end_glyph(batch, pal, d, end, b.x + b.w * 0.5, b.y + b.h * 0.5);
+}
+
+/// One end glyph, 20 across, centred at (cx, cy).
+pub(crate) fn draw_end_glyph(batch: &mut Batch, pal: &Palette, d: f32, end: ChapterEnd, cx: f32, cy: f32) {
+    let sub = Rgba::hex(pal.sub);
+    match end {
+        ChapterEnd::Download => glass::draw_line_icon(batch, LineIcon::Down, cx, cy, 20.0 * d, sub),
+        ChapterEnd::Waiting => glass::draw_line_icon(batch, LineIcon::Clock, cx, cy, 20.0 * d, sub),
+        ChapterEnd::Done => glass::draw_downloaded_mark(batch, pal, d, cx, cy),
+        ChapterEnd::Retry => glass::draw_line_icon(batch, LineIcon::Retry, cx, cy, 20.0 * d, Rgba::hex(pal.red)),
+        ChapterEnd::Ring(p) => {
+            // A ring: the track, then the share downloaded from the top, clockwise.
+            let r = 8.5 * d;
+            let w = 2.0 * d;
+            batch.outline(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), track(pal), r, w);
+            if p > 0 {
+                let n = ((p as usize * 36) / 100).max(2);
+                let col = Rgba::hex(pal.switch_on);
+                let mut prev = (cx, cy - r);
+                for i in 1..=n {
+                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (p as f32 / 100.0) * i as f32 / n as f32;
+                    let next = (cx + r * a.cos(), cy + r * a.sin());
+                    batch.stroke(prev.0, prev.1, next.0, next.1, w * 1.2, col);
+                    prev = next;
+                }
+            }
+        }
+    }
+}
+
+/// The genre chips under an open description, laid out once for this width.
+fn draw_genre(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, area: Rect) {
+    let d = st.density;
+    let em = pal.px(Role::Chip, d);
+    if !st.genre_chips_ready() {
+        let tags: Vec<String> = st.detail_manga.as_ref().map(|m| m.genre.split(',').map(str::trim).filter(|t| !t.is_empty()).take(16).map(str::to_string).collect()).unwrap_or_default();
+        let (mut x, mut y, mut rows) = (0.0f32, 0.0f32, 1usize);
+        let mut chips = Vec::with_capacity(tags.len());
+        for tag in tags {
+            let tw = r.measure(&tag, em, area.w, pal.weight(Role::Chip));
+            let rect = gp::chip_rect(0.0, 0.0, tw, d);
+            if x + rect.w > area.w && x > 0.0 {
+                x = 0.0;
+                y += 44.0 * d;
+                rows += 1;
+            }
+            chips.push(GenreChip { rel: Rect::new(x, y, rect.w, rect.h), tag });
+            x += rect.w + gp::CHIP_GAP_DP * d;
+        }
+        st.set_genre_chips(rows, chips);
+        st.spinner_drawn = true;
+    }
+    let Some(chips) = st.title_genre_chips() else { return };
+    for c in chips.iter() {
+        let rect = Rect::new(area.x + c.rel.x, area.y + c.rel.y, c.rel.w, c.rel.h);
+        glass::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
+    }
+}
+
+// ---- placeholders and the failed page ----
+
+fn draw_skeleton(batch: &mut Batch, st: &AppState, pal: &Palette) {
+    let d = st.density;
+    let sk = st.title_skeleton();
+    let t = track(pal);
+    let radii = [12.0, 10.0, 10.0, 6.0, 6.0, 24.0, 22.0, 22.0, 7.0, 7.0];
+    for (rect, rad) in sk.iter().zip(radii) {
+        batch.rect(*rect, t, rad * d);
+    }
+    batch.rect(sk[10], Rgba::hex(pal.card), pal.r_card * d);
+    let row_h = gp::ROW_MIN_TWO_DP * d;
+    for k in 1..4 {
+        batch.rect(Rect::new(sk[10].x, sk[10].y + k as f32 * row_h, sk[10].w, d), Rgba::hex(pal.row_div), 0.0);
+    }
+    for (k, rect) in sk[11..].iter().enumerate() {
+        batch.rect(*rect, t, if k % 2 == 0 { 7.0 } else { 6.0 } * d);
+    }
+}
+
+/// The failed page: an icon, the headline, the help, Try again and Open in browser.
+pub(crate) fn draw_failed(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
+    let d = st.density;
+    let (Some(e), Some((head, tip))) = (st.title_error_layout(), st.title_error_words()) else { return };
+    if pal.round {
+        batch.rect(e.icon, glass::ctl_fill(pal), 20.0 * d);
+    } else {
+        batch.rect(e.icon, Rgba::hex(pal.raised), 0.0);
+    }
+    glass::draw_line_icon(batch, LineIcon::Alert, e.icon.x + e.icon.w * 0.5, e.icon.y + e.icon.h * 0.5, 28.0 * d, Rgba::hex(pal.sub));
+    let cx = e.title.x + e.title.w * 0.5;
+    let (tem, bem) = (pal.px(Role::SubTitle, d), pal.px(Role::Body, d));
+    let tw = r.measure(&head, tem, e.title.w, pal.weight(Role::SubTitle));
+    r.text(gl, batch, &head, cx - tw * 0.5, label_baseline(e.title.y, e.title.h, tem), tem, e.title.w, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    for (i, line) in wrap_lines(r, &tip, bem, e.text.w, e.lines, pal.weight(Role::Body)).iter().enumerate() {
+        let lw = r.measure(line, bem, e.text.w, pal.weight(Role::Body));
+        r.text(gl, batch, line, cx - lw * 0.5, label_baseline(e.text.y + i as f32 * 21.0 * d, 21.0 * d, bem), bem, e.text.w, Rgba::hex(pal.sub), pal.weight(Role::Body));
+    }
+    crate::parts::draw_button(gl, r, batch, pal, d, e.open, "Try again", ButtonKind::Primary, false);
+    crate::parts::draw_button(gl, r, batch, pal, d, e.second, "Open in browser", ButtonKind::Quiet, false);
+}
+
+// ---- the header ----
+
+fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
+    let d = st.density;
+    let scrolled = st.title_scrolled();
+    let frosted = st.settings.frosted_glass;
+    if scrolled {
+        // The rows passing under the header are blurred and washed with the page colour.
+        glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), st.header_bottom(), frosted, bg(st));
+    }
+    let fill = if scrolled && frosted { Fill::Frost } else { control_glass(st) };
+    let under = bg(st);
+    let ink = glass::glass_ink(pal, false);
+    if st.selecting_chapters() {
+        let w = glass::text_capsule_words(r, pal, d, "Select all");
+        st.set_header_words_w(w);
+        let h = st.header_rects();
+        let close = h.lead.unwrap_or_default();
+        glass::draw_capsule(batch, pal, d, close, fill, under);
+        glass::draw_cross(batch, close.x + close.w * 0.5, close.y + close.h * 0.5, d, ink);
+        glass::draw_text_capsule(gl, r, batch, pal, d, h.boxes[0], "Select all", fill, under, ink);
+        let words = st.selected_words();
+        glass::draw_header_title(gl, r, batch, pal, d, &h, &words, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text));
+        return;
+    }
+    let h = st.header_rects();
+    let back = h.lead.unwrap_or_default();
+    glass::draw_capsule(batch, pal, d, back, fill, under);
+    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, ink);
+    if let Some(t) = h.trailing {
+        glass::draw_capsule(batch, pal, d, t, fill, under);
+        let b = h.boxes[0];
+        glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, ink);
+    }
+    if st.title_header_name().is_some() {
+        let name = st.title_static().name.clone();
+        let em = crate::draw_ui::sub_title_px(r, st, pal, &name, h.title_room);
+        glass::draw_header_title(gl, r, batch, pal, d, &h, &name, Role::SubTitle, em, Rgba::hex(pal.text));
+    }
+}
+
+/// Pulling the page down: a circle that fills, then spins while the refresh runs.
+fn draw_pull(batch: &mut Batch, st: &mut AppState, pal: &Palette) {
+    let pull = st.pull_dist;
+    if pull <= 0.0 && !(st.detail_loading && st.title_body() == TitleBody::Content) {
+        return;
+    }
+    let d = st.density;
+    let hb = st.header_bottom();
+    let thr = st.pull_threshold();
+    let cx = st.width * 0.5;
+    let cy = if pull > 0.0 { hb + pull.min(thr * 1.5) - 4.0 * d } else { hb + 36.0 * d };
+    batch.circle(cx, cy, 21.0 * d, Rgba::hex(pal.accent).with_alpha(0.35));
+    batch.circle(cx, cy, 20.0 * d, Rgba::hex(pal.bar));
+    if pull > 0.0 {
+        let lit = ((pull / thr).min(1.0) * 12.0).round() as usize;
+        let full = pull >= thr;
+        for i in 0..12usize {
+            let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let alpha = if i < lit { if full { 1.0 } else { 0.75 } } else { 0.12 };
+            batch.circle(cx + a.cos() * 11.0 * d, cy + a.sin() * 11.0 * d, 2.4 * d, Rgba::hex(pal.accent).with_alpha(alpha));
+        }
+    } else {
+        crate::draw_ui::draw_spinner(batch, pal, &mut st.spinner_drawn, cx, cy, 11.0 * d);
+    }
+}
+
+// ---- the tray ----
+
+fn tray_icon(a: SelAction) -> LineIcon {
+    match a {
+        SelAction::MarkRead => LineIcon::Eye,
+        SelAction::MarkUnread => LineIcon::EyeOff,
+        SelAction::Download => LineIcon::Down,
+        SelAction::DeleteDownloads => LineIcon::Trash,
+        SelAction::EarlierRead => LineIcon::Clock,
+    }
+}
+
+/// The tray that takes the tab bar's place while chapters are picked. An action that cannot
+/// do anything for what is picked is dim; a word too wide for its column goes on two lines.
+pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    glass::draw_bar(batch, pal, d, st.nav_bar_rect(), bar_glass(st), bg(st));
+    let em = pal.px(Role::NavLabel, d);
+    let weight = pal.weight(Role::NavLabel);
+    for (item, act) in st.selection_bar() {
+        let on = st.selection_enabled(act);
+        let danger = act == SelAction::DeleteDownloads;
+        let ink = if danger { Rgba::hex(pal.red) } else { glass::glass_ink(pal, false) };
+        let ink = if on { ink } else { ink.with_alpha(0.38) };
+        let label = act.label(false);
+        let room = (item.w - 4.0 * d).max(8.0);
+        let lines: [&str; 2] = if r.measure(label, em, room * 4.0, weight) > room { label.split_once(' ').map_or([label, ""], |(a, b)| [a, b]) } else { [label, ""] };
+        let n = if lines[1].is_empty() { 1.0 } else { 2.0 };
+        let group = (gp::BAR_ICON_DP + gp::BAR_GAP_DP) * d + n * gp::BAR_WORD_H_DP * d;
+        let top = item.y + (item.h - group) * 0.5;
+        let cx = item.x + item.w * 0.5;
+        glass::draw_line_icon(batch, tray_icon(act), cx, top + gp::BAR_ICON_DP * d * 0.5, gp::BAR_ICON_DP * d, ink);
+        for (i, line) in lines.iter().filter(|l| !l.is_empty()).enumerate() {
+            let lw = r.measure(line, em, room, weight);
+            let wy = top + (gp::BAR_ICON_DP + gp::BAR_GAP_DP) * d + i as f32 * gp::BAR_WORD_H_DP * d;
+            r.text(gl, batch, line, cx - lw * 0.5, label_baseline(wy, gp::BAR_WORD_H_DP * d, em), em, room, ink, weight);
+        }
+    }
+}
+
+// ---- the sheet and the menu ----
+
+/// What is drawn over the page: the download sheet (both looks, on a phone) or the glass menu.
+pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    if let Some(sheet) = st.dl_sheet() {
+        draw_dl_sheet(gl, r, batch, st, &sheet);
+    } else if st.title_flow_on() && st.title_menu.is_some() {
+        draw_glass_menu(gl, r, batch, st);
+    }
+}
+
+fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet) {
+    let pal = palette(st);
+    let d = st.density;
+    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
+    if pal.round {
+        glass::draw_sheet_frame(batch, pal, d, sh.sheet, control_glass(st), bg(st));
+    } else {
+        batch.rect(sh.sheet, Rgba::hex(pal.menu), 0.0);
+        batch.outline(sh.sheet, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
+    }
+    let ink = Rgba::hex(pal.text);
+    let gink = glass::glass_ink(pal, false);
+    let em = pal.px(Role::SubTitle, d);
+    r.text(gl, batch, "Download", sh.sheet.x + 20.0 * d, label_baseline(sh.sheet.y + (8.0 + gp::GRAB_H_DP + 8.0 + 4.0) * d, 21.0 * d, em), em, sh.sheet.w - 40.0 * d, ink, pal.weight(Role::SubTitle));
+    let rows = st.dl_rows();
+    let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+    for (i, (row, c)) in sh.rows.iter().zip(rows.iter()).enumerate() {
+        let pick = c.choice == DlChoice::Pick;
+        let g = gp::row_grid(*row, gp::RowLead::Icon, if pick { gp::RowEnd::Glyph } else { gp::RowEnd::None }, d);
+        let alpha = if c.enabled { 1.0 } else { 0.4 };
+        if i > 0 {
+            batch.rect(Rect::new(row.x, row.y, row.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
+        }
+        if let Some(l) = g.lead {
+            let icon = if pick { LineIcon::Select } else { LineIcon::Down };
+            glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, ink.with_alpha(alpha));
+        }
+        if let Some(e) = g.end {
+            glass::draw_line_icon(batch, LineIcon::Chev, e.x + e.w * 0.5, e.y + e.h * 0.5, 18.0 * d, gink);
+        }
+        if c.sub.is_empty() {
+            let (t, _) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 0);
+            r.text(gl, batch, &c.title, g.text_x, row.y + t * d, tem, g.text_w, ink.with_alpha(alpha), pal.weight(Role::RowTitle));
+        } else {
+            let (t, ds) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
+            r.text(gl, batch, &c.title, g.text_x, row.y + t * d, tem, g.text_w, ink.with_alpha(alpha), pal.weight(Role::RowTitle));
+            r.text(gl, batch, &c.sub, g.text_x, row.y + ds * d, dem, g.text_w, gink.with_alpha(alpha), pal.weight(Role::RowDesc));
+        }
+    }
+    crate::parts::draw_button(gl, r, batch, pal, d, sh.cancel, "Cancel", ButtonKind::Quiet, false);
+}
+
+fn menu_icon(act: TitleAct) -> Option<LineIcon> {
+    Some(match act {
+        TitleAct::AddToCategory => LineIcon::Tag,
+        TitleAct::MarkAllRead => LineIcon::Eye,
+        TitleAct::OpenWebsite => LineIcon::Globe,
+        TitleAct::FindElsewhere => LineIcon::Search,
+        TitleAct::RemoveFromLibrary => LineIcon::Trash,
+        TitleAct::Migrate => LineIcon::Retry,
+        TitleAct::CopyTitle | TitleAct::SelectText => LineIcon::Copy,
+        _ => return None,
+    })
+}
+
+/// The glass menu of the header's More (and of the filter): icon, words, a rule before
+/// the red line, a tick at the end of a line that is on.
+fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let Some(m) = st.title_menu_rect() else { return };
+    glass::draw_menu_frame(batch, pal, d, m, control_glass(st), bg(st));
+    let em = pal.px(Role::RowTitle, d);
+    for (rect, item) in st.title_menu_rows() {
+        if item.rule_before {
+            glass::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d);
+        }
+        let col = if item.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) };
+        let mut x = rect.x + 16.0 * d;
+        if let Some(icon) = menu_icon(item.act) {
+            glass::draw_line_icon(batch, icon, x + 10.0 * d, rect.y + rect.h * 0.5, 20.0 * d, col);
+            x += 32.0 * d;
+        } else if item.act == TitleAct::TogglePrivate {
+            glass::draw_lock(batch, x + 10.0 * d, rect.y + rect.h * 0.5, d, col);
+            x += 32.0 * d;
+        }
+        let room = (rect.x + rect.w - 16.0 * d - x - if item.tick.is_some() { 26.0 * d } else { 0.0 }).max(8.0);
+        r.text(gl, batch, &item.label, x, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::RowTitle));
+        if item.tick == Some(true) {
+            glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent));
+        }
+    }
+}

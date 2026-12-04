@@ -248,7 +248,6 @@ pub(crate) fn draw_tick(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f
 }
 
 /// The mark of a downloaded chapter: a grey circle with a tick (a state, not a choice).
-#[allow(dead_code)] // built with its tests; the screens that use it come in later tasks
 pub(crate) fn draw_downloaded_mark(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
     let s = 20.0 * d;
     let col = Rgba::hex(pal.sub);
@@ -386,6 +385,18 @@ pub(crate) enum LineIcon {
     /// A pin, outlined; and a filled one for a pinned source.
     Pin,
     PinFilled,
+    /// An arrow round a circle (try again).
+    Retry,
+    /// A circle with an exclamation mark.
+    Alert,
+    /// A chevron pointing right.
+    Chev,
+    Plus,
+    Search,
+    /// A play triangle, outlined.
+    PlayOutline,
+    /// Two sheets (copy).
+    Copy,
 }
 
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
@@ -422,7 +433,22 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(8.0, 12.5), (11.0, 15.5), (16.0, 9.0)]);
         }
         LineIcon::Eye | LineIcon::EyeOff => {
-            batch.outline(Rect::new(ox + 2.5 * k, oy + 6.0 * k, 19.0 * k, 12.0 * k), col, 6.0 * k, w);
+            // M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6z: a lens, upper then lower edge.
+            let cubic = |p: [(f32, f32); 4]| -> Vec<(f32, f32)> {
+                (0..=10)
+                    .map(|i| {
+                        let t = i as f32 / 10.0;
+                        let u = 1.0 - t;
+                        let (b0, b1, b2, b3) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
+                        (b0 * p[0].0 + b1 * p[1].0 + b2 * p[2].0 + b3 * p[3].0, b0 * p[0].1 + b1 * p[1].1 + b2 * p[2].1 + b3 * p[3].1)
+                    })
+                    .collect()
+            };
+            let mut upper = cubic([(2.5, 12.0), (2.5, 12.0), (6.0, 6.0), (12.0, 6.0)]);
+            upper.extend(cubic([(12.0, 6.0), (18.0, 6.0), (21.5, 12.0), (21.5, 12.0)]));
+            let lower: Vec<(f32, f32)> = upper.iter().rev().map(|&(x, y)| (x, 24.0 - y)).collect();
+            line(batch, &upper);
+            line(batch, &lower);
             batch.outline(Rect::new(ox + 9.5 * k, oy + 9.5 * k, 5.0 * k, 5.0 * k), col, 2.5 * k, w);
             if icon == LineIcon::EyeOff {
                 line(batch, &[(3.0, 3.0), (21.0, 21.0)]);
@@ -501,6 +527,31 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             }
             line(batch, &outline);
             line(batch, &[(12.0, 14.0), (12.0, 21.0)]);
+        }
+        LineIcon::Retry => {
+            // M4.5 12a7.5 7.5 0 1 0 2.2-5.3 M4.5 4v4h4: three quarters of a circle, then the head.
+            let arc = arc_pts(12.0, 12.0, 7.5, PI, -0.75 * PI, 24);
+            line(batch, &arc);
+            line(batch, &[(4.5, 4.0), (4.5, 8.0), (8.5, 8.0)]);
+        }
+        LineIcon::Alert => {
+            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            line(batch, &[(12.0, 7.5), (12.0, 13.0)]);
+            batch.circle(ox + 12.0 * k, oy + 16.5 * k, 1.1 * k, col);
+        }
+        LineIcon::Chev => line(batch, &[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
+        LineIcon::Plus => {
+            line(batch, &[(12.0, 5.0), (12.0, 19.0)]);
+            line(batch, &[(5.0, 12.0), (19.0, 12.0)]);
+        }
+        LineIcon::Search => {
+            batch.outline(Rect::new(ox + 4.0 * k, oy + 4.0 * k, 14.0 * k, 14.0 * k), col, 7.0 * k, w);
+            line(batch, &[(16.4, 16.4), (20.0, 20.0)]);
+        }
+        LineIcon::PlayOutline => line(batch, &[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0), (8.0, 5.0)]),
+        LineIcon::Copy => {
+            batch.outline(Rect::new(ox + 9.0 * k, oy + 9.0 * k, 11.0 * k, 11.0 * k), col, 2.0 * k, w);
+            line(batch, &[(5.0, 15.0), (5.0, 5.0), (15.0, 5.0)]);
         }
         LineIcon::Arc => {
             // From the top, clockwise, round to the left of the top: 289 degrees.
