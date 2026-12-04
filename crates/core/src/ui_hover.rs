@@ -44,11 +44,11 @@ impl AppState {
             };
             return Some(HoverSpot { rect, tip: "" });
         }
-        let lx = x - side;
+        let lx = x - self.frame_shift();
         self.hover_spots()
             .into_iter()
             .find(|s| s.rect.contains(lx, y))
-            .map(|s| HoverSpot { rect: Rect::new(s.rect.x + side, s.rect.y, s.rect.w, s.rect.h), ..s })
+            .map(|s| HoverSpot { rect: Rect::new(s.rect.x + self.frame_shift(), s.rect.y, s.rect.w, s.rect.h), ..s })
     }
 
     /// The pointer moved to (x, y). True when the spot under it changed, so the window
@@ -140,7 +140,7 @@ impl AppState {
         }
         match &self.screen {
             Screen::Main(tab) => {
-                if self.use_nav_rail() {
+                if self.use_nav_rail() && !self.framed_main() {
                     let (start, item) = self.nav_rail_layout();
                     let rail = self.nav_rail_width();
                     let names = ["Library", "Updates", "History", "Browse", "More"];

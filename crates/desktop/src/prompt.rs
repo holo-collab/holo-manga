@@ -284,7 +284,7 @@ impl Prompt {
     /// Where the text line is drawn: the search bar, or the line inside the dialog. The
     /// input method puts its word list just below it.
     pub fn field_rect(&self, st: &AppState) -> Rect {
-        if let Some(r) = self.inline_rect(st.window_w(), st.side_frame()) {
+        if let Some(r) = self.inline_rect(st.window_w(), st.frame_shift()) {
             return r;
         }
         let (b, d) = (Self::dialog_box(st), st.density);
@@ -296,7 +296,7 @@ impl Prompt {
     pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
         let d = st.density;
         batch.clear();
-        match self.inline_rect(st.window_w(), st.side_frame()) {
+        match self.inline_rect(st.window_w(), st.frame_shift()) {
             Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d),
             None => {
                 batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);

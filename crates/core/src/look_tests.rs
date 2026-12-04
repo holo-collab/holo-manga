@@ -767,3 +767,22 @@ fn buttons_inside_modern_cards_move_in_with_the_card_edge_and_classic_stays() {
     let modern = st.history_remove_rect(0).unwrap();
     assert_eq!(classic.x - modern.x, 10.0 * d, "the cross moves in with the card's right edge");
 }
+
+#[test]
+fn the_look_cards_keep_their_shape_on_a_wide_page() {
+    // A phone's cards (about 156 to 182 dp wide) are as they were; a wide page never
+    // stretches them past the board's 200 dp, so the small preview keeps its proportions.
+    for dp in [330.0_f32, 360.0, 412.0, 720.0, 1048.0, 2328.0] {
+        let mut st = AppState::new(2.0);
+        st.width = dp * 2.0;
+        st.height = 1600.0;
+        st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+        let [classic, modern] = st.look_card_rects();
+        let half = (dp - 48.0) / 2.0 * 2.0;
+        assert!((classic.w - half.min(400.0)).abs() < 0.01, "{dp}: width {}", classic.w / 2.0);
+        assert_eq!(classic.w, modern.w);
+        assert_eq!(classic.x, 32.0, "the first card is on the 16 dp margin");
+        assert!((modern.x - (classic.x + classic.w + 32.0)).abs() < 0.01, "16 dp between");
+        assert!(classic.w / classic.h < 1.45, "{dp}: never a flat strip ({} by {})", classic.w, classic.h);
+    }
+}

@@ -1552,7 +1552,7 @@ impl ApplicationHandler<Msg> for App {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let (x, y) = self.cursor;
                     if let Some(p) = self.prompt.as_mut() {
-                        match p.inline_rect(self.state.window_w(), self.state.side_frame()) {
+                        match p.inline_rect(self.state.window_w(), self.state.frame_shift()) {
                             // A click in the search box types into it.
                             Some(r) if r.contains(x, y) => {
                                 p.focused = true;

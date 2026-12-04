@@ -50,7 +50,9 @@ impl AppState {
     /// The Classic and Modern cards, in that order.
     pub fn look_card_rects(&self) -> [Rect; 2] {
         let d = self.density;
-        let w = (self.width - 48.0 * d) * 0.5;
+        // Never wider than the board's 200 dp, so the small preview inside keeps its shape on
+        // a wide page (a phone's cards are narrower than that already).
+        let w = ((self.width - 48.0 * d) * 0.5).min(200.0 * d);
         let y = self.appearance_top() + 12.0 * d;
         let h = self.look_cards_h() - 24.0 * d;
         [Rect::new(16.0 * d, y, w, h), Rect::new(32.0 * d + w, y, w, h)]

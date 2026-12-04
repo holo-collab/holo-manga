@@ -11,9 +11,10 @@ pub enum HistoryRow {
 }
 
 impl AppState {
-    /// How wide History's rows are: the full width on a phone, a readable width on a computer.
+    /// How wide History's rows are: the page's width. On a computer that is the one list
+    /// column (see `ui_parts::list_column`), the same as every other list and settings page.
     pub fn history_row_w(&self) -> f32 {
-        self.content_width().min(820.0 * self.density)
+        self.content_width()
     }
 
     /// The list as drawn, in screen positions: `(y, height, row)`.

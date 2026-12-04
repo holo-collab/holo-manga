@@ -55,7 +55,7 @@ fn solid_strip_under_header(st: &AppState) -> bool {
 /// Where the glass header ends: under the category row when there is one.
 fn glass_header_bottom(st: &AppState) -> f32 {
     let hb = st.header_bottom();
-    if matches!(st.screen, Screen::Main(MainTab::Library)) && st.has_category_tabs() { hb + st.cat_strip_h() } else { hb }
+    if matches!(st.screen, Screen::Main(MainTab::Library)) && st.library_strip() { hb + st.cat_strip_h() } else { hb }
 }
 
 /// Where a list or grid stops drawing its rows at the top: normally where its area starts
@@ -139,14 +139,25 @@ pub fn draw_app(
                 batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(bg(st)), 0.0);
                 draw_main_content(gl, r, batch, st, tab);
             }
+            let shift = st.frame_shift();
             if glass_on(st) {
-                // What is drawn so far is what the glass bars blur; they come next.
-                let (regions, n) = glass_regions(st);
+                // What is drawn so far is what the glass bars blur; they come next. A page
+                // laid out beside the sidebar is moved to where it will be seen for this.
+                let (mut regions, n) = glass_regions(st);
                 r.frost_radius = 22.0 * st.density;
+                if shift > 0.0 {
+                    batch.shift_x(0, shift);
+                    if glass_header(st) {
+                        regions[0].x += shift; // the header strip is the page's; the sidebar's is the window's
+                    }
+                }
                 r.capture_backdrop(gl, batch, screen, &regions[..n]);
+                if shift > 0.0 {
+                    batch.shift_x(0, -shift);
+                }
             }
             draw_main_header(gl, r, batch, st, tab);
-            if tab == MainTab::Library && glass_header(st) && st.has_category_tabs() {
+            if tab == MainTab::Library && glass_header(st) && st.library_strip() {
                 draw_category_strip(gl, r, batch, st);
             }
             if tab == MainTab::Library {
@@ -296,8 +307,11 @@ pub fn draw_app(
     draw_toast(gl, r, batch, st);
     let side = st.side_frame();
     if side > 0.0 {
-        // Everything above was laid out beside the sidebar: move it there, then draw it.
-        batch.shift_x(0, side);
+        // Everything above was laid out beside the sidebar, in the column: move it there,
+        // fill the gutters of the header and the page, then draw the sidebar.
+        let shift = st.frame_shift();
+        batch.shift_x(0, shift);
+        fill_gutters(batch, st, side, shift - side);
         draw_sidebar(gl, r, batch, st, st.home_tab(), side);
     }
     draw_hover(gl, r, batch, st);
@@ -306,6 +320,30 @@ pub fn draw_app(
         batch.rect(p, Rgba::hex(pal.text).with_alpha(0.12), wash_r(pal, st.density, p));
     }
     r.draw(gl, batch, screen);
+}
+
+/// A list page is narrower than the room beside the sidebar: the strips left and right of its
+/// column get the page colour and the header band's colour and line, so the header runs the
+/// whole way across.
+fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
+    if inset <= 0.0 {
+        return;
+    }
+    let pal = palette(st);
+    let d = st.density;
+    let ww = st.window_w();
+    let hb = st.header_bottom();
+    for x in [side, ww - inset] {
+        batch.rect(Rect::new(x, 0.0, inset, st.height), Rgba::hex(bg(st)), 0.0);
+        if st.settings.look == Look::Classic && !glass_header(st) {
+            batch.rect(Rect::new(x, 0.0, inset, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
+            if st.framed_main() {
+                batch.rect(Rect::new(x, hb - d, inset, d), Rgba::hex(pal.div), 0.0);
+            } else {
+                batch.rect(Rect::new(x, hb - 2.0 * d, inset, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+            }
+        }
+    }
 }
 
 /// Desktop: a light wash over the button under the mouse, and after a moment, for a
@@ -867,7 +905,7 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
             let sw = st.media_switch_rect();
             let cnt = manga_core::ui::titles_label(cnt_val);
             let cw_pill = (r.measure(&cnt, pal.px(Role::Badge, d), 100.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
-            if !modern && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
+            if !modern && !st.desktop && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - 146.0 * d {
                 let px = sw.x + sw.w + 8.0 * d;
                 batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
                 r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, pal.px(Role::Badge, d), cw_pill, Rgba::hex(pal.accent), pal.weight(Role::Badge));
@@ -943,65 +981,63 @@ fn draw_media_switch(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
 }
 
-/// The Library's Continue reading cards: cover, title, where it carries on, and how far into
-/// that chapter. Drawn over the covers that scroll up beneath it.
+/// The Library's one Continue reading item: Modern's small card at the right of the chip row
+/// (cover, "Continue reading", where it carries on, a round play button), or Classic's flat
+/// strip under the tabs. `top` and `bottom` are the strip's band (Classic only).
 fn draw_continue_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, top: f32, bottom: f32) {
     let pal = palette(st);
     let d = st.density;
-    batch.rect(Rect::new(st.content_left(), top, st.content_width(), bottom - top), Rgba::hex(bg(st)), 0.0);
     let classic = st.settings.look == Look::Classic;
+    let Some(card) = st.continue_card() else { return };
+    let Some(item) = st.continue_items.first() else { return };
+    let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.frame_shift(), card.y, card.w, card.h));
     if classic {
-        batch.rect(Rect::new(st.content_left() + 16.0 * d, bottom - d, st.content_width() - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
-    }
-    let cards = st.continue_cards();
-    let items = st.continue_items.clone();
-    for (card, item) in cards.into_iter().zip(items.iter()) {
-        let hovered = st.hover.is_some_and(|(h, _)| h.rect == Rect::new(card.x + st.side_frame(), card.y, card.w, card.h));
-        let card_r = pal.r_card * d;
-        let cov_r = if classic { 0.0 } else { 10.0 * d };
-        batch.rect(card, Rgba::hex(pal.card), card_r);
+        // The board's flat strip: a lighter band, a line under it, "CONTINUE" in accent, the
+        // title and place in one line, and a bare play mark at the right.
+        batch.rect(Rect::new(st.content_left(), top, st.content_width(), bottom - top), Rgba::hex(pal.card), 0.0);
+        batch.rect(Rect::new(st.content_left(), bottom - d, st.content_width(), d), Rgba::hex(pal.div), 0.0);
         if hovered {
-            batch.outline(card, Rgba::hex(pal.accent).with_alpha(0.6), card_r, 1.0 * d);
+            batch.rect(card, Rgba::hex(pal.text).with_alpha(0.05), 0.0);
         }
-        let cov = Rect::new(card.x + 6.0 * d, card.y + 6.0 * d, 46.0 * d, card.h - 12.0 * d);
-        batch.rect(cov, Rgba::hex(pal.placeholder), cov_r);
-        if pal.round {
-            crate::parts::draw_book_mark(batch, pal, cov);
+        let cy = card.y + card.h * 0.5;
+        let lead = pal.px(Role::SectionLabel, d);
+        let tx = card.x + 20.0 * d;
+        let head = "CONTINUE";
+        if st.continue_head_w.0 != d {
+            st.continue_head_w = (d, r.measure(head, lead, 200.0 * d, pal.weight(Role::SectionLabel)));
         }
-        let key = item.manga.cover_key();
-        if let Some(uv) = r.icon_uv(&key) {
-            batch.image(cov, uv, cov_r, 1.0);
-        } else {
-            st.request_cover_if_needed(item.manga.source_id, &key, &item.manga.thumbnail_url);
-        }
-        let tx = cov.x + cov.w + 12.0 * d;
-        // The round play button needs room: on narrow cards the words keep it.
-        let show_play = !classic && card.w >= 220.0 * d;
-        let play = if show_play { 56.0 * d } else { 0.0 };
-        let tw = (card.x + card.w - tx - 12.0 * d - play).max(40.0);
-        if classic {
-            // "CONTINUE" in accent, then the title and where it carries on.
-            r.text(gl, batch, "CONTINUE", tx, card.y + 20.0 * d, pal.px(Role::SectionLabel, d), tw, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-            r.text(gl, batch, &item.title, tx, card.y + 38.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            r.text(gl, batch, &item.label, tx, card.y + 56.0 * d, pal.px(Role::RowDesc, d), tw, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        } else {
-            let head = if tw >= 120.0 * d { "CONTINUE READING" } else { "CONTINUE" };
-            r.text(gl, batch, head, tx, card.y + 20.0 * d, pal.px(Role::SectionLabel, d), tw, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-            r.text(gl, batch, &item.title, tx, card.y + 38.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            r.text(gl, batch, &item.label, tx, card.y + 55.0 * d, pal.px(Role::RowDesc, d), tw, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-            if show_play {
-                // The round play button: a triangle on the accent colour.
-                let (px, py) = (card.x + card.w - 12.0 * d - 22.0 * d, card.y + card.h * 0.5);
-                batch.circle(px, py, 22.0 * d, Rgba::hex(pal.accent));
-                draw_play_triangle(batch, px, py, d, Rgba::hex(pal.on_accent));
-            }
-        }
-        let bar = Rect::new(tx, card.y + card.h - if classic { 18.0 } else { 12.0 } * d, tw, 4.0 * d);
-        batch.rect(bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), 2.0 * d);
-        if item.progress > 0.0 {
-            batch.rect(Rect::new(bar.x, bar.y, (bar.w * item.progress).max(4.0 * d), bar.h), Rgba::hex(pal.accent), 2.0 * d);
-        }
+        let hw = st.continue_head_w.1;
+        r.text(gl, batch, head, tx, cy + 4.5 * d, lead, hw + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+        let lx = tx + hw + 14.0 * d;
+        let room = (card.x + card.w - 64.0 * d - lx).max(40.0);
+        r.text(gl, batch, &item.line, lx, cy + 5.0 * d, pal.px(Role::Body, d), room, Rgba::hex(pal.text), pal.weight(Role::Body));
+        draw_play_triangle(batch, card.x + card.w - 32.0 * d, cy, d * 1.5, Rgba::hex(pal.accent));
+        return;
     }
+    // Modern: the strip's own background shows through; the card is a raised rounded box.
+    let card_r = pal.r_card * d;
+    batch.rect(card, Rgba::hex(pal.card), card_r);
+    if hovered {
+        batch.outline(card, Rgba::hex(pal.accent).with_alpha(0.6), card_r, 1.0 * d);
+    }
+    let cov = Rect::new(card.x + 14.0 * d, card.y + (card.h - 42.0 * d) * 0.5, 30.0 * d, 42.0 * d);
+    batch.rect(cov, Rgba::hex(pal.placeholder), 7.0 * d);
+    let key = item.manga.cover_key();
+    if let Some(uv) = r.icon_uv(&key) {
+        batch.image(cov, uv, 7.0 * d, 1.0);
+    } else {
+        let (sid, thumb) = (item.manga.source_id, item.manga.thumbnail_url.clone());
+        st.request_cover_if_needed(sid, &key, &thumb);
+    }
+    let Some(item) = st.continue_items.first() else { return };
+    let tx = cov.x + cov.w + 12.0 * d;
+    let play_d = 38.0 * d;
+    let tw = (card.x + card.w - 8.0 * d - play_d - 12.0 * d - tx).max(40.0);
+    r.text_spaced(gl, batch, "CONTINUE READING", tx, card.y + 22.0 * d, pal.px(Role::SectionLabel, d), 0.6 * d, tw, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+    r.text(gl, batch, &item.line, tx, card.y + 40.0 * d, pal.px(Role::RowTitle, d), tw, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let (px, py) = (card.x + card.w - 8.0 * d - play_d * 0.5, card.y + card.h * 0.5);
+    batch.circle(px, py, play_d * 0.5, Rgba::hex(pal.accent));
+    draw_play_triangle(batch, px, py, d * 0.8, Rgba::hex(pal.on_accent));
 }
 
 /// A right-pointing triangle centred on (cx, cy), drawn as thin vertical slices.
@@ -1384,6 +1420,10 @@ fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: f32, col: R
 }
 
 fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    if st.framed_main() {
+        // The sidebar is drawn beside the page, after it is moved into place.
+        return;
+    }
     if st.wide_sidebar() {
         draw_sidebar(gl, r, batch, st, active, st.nav_rail_width());
     } else if st.use_nav_rail() {
@@ -1611,14 +1651,23 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let d = st.density;
     let hb = st.header_bottom();
     let cx = st.content_left();
-    let cw = st.content_width();
+    let full_w = st.content_width();
+    // The chips have the row less the Continue card (and its gaps) at the right.
+    let cw = full_w - st.continue_reserve();
     let cat_h = st.cat_strip_h();
     let classic = st.settings.look == Look::Classic;
     if classic {
-        batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
-        batch.rect(Rect::new(cx, hb + cat_h - d, cw, d), Rgba::hex(pal.div), 0.0);
+        batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
+        batch.rect(Rect::new(cx, hb + cat_h - d, full_w, d), Rgba::hex(pal.div), 0.0);
     } else if !glass_header(st) {
-        batch.rect(Rect::new(cx, hb, cw, cat_h), Rgba::hex(bg(st)), 0.0);
+        batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bg(st)), 0.0);
+    }
+    if !st.has_category_tabs() {
+        // No chips, only the Continue card at the right of the row.
+        st.cat_total_w = 0.0;
+        st.cat_scroll = 0.0;
+        draw_continue_row(gl, r, batch, st, 0.0, 0.0);
+        return;
     }
     let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into()), (Some(0), "Default".into())];
     for c in &st.categories {
@@ -1758,6 +1807,14 @@ fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     }
     st.cat_label_widths.1 = widths;
     st.cat_tab_hits = hits;
+    if st.continue_on_strip() {
+        // Chips that slide under the card's side are hidden by the page colour.
+        if let Some(card) = st.continue_card() {
+            let gap = manga_core::ui::ui_parts::MARGIN_DP * d;
+            batch.rect(Rect::new(card.x - gap, hb, full_w - (card.x - gap - cx), cat_h), Rgba::hex(bg(st)), 0.0);
+        }
+        draw_continue_row(gl, r, batch, st, 0.0, 0.0);
+    }
 }
 
 // --- Main 5 Mihon Tabs ---
@@ -1780,7 +1837,7 @@ fn draw_main_content(
         MainTab::Library => {
             let mut content_top = hb;
             let mut content_h = view_h;
-            let show_cats = st.has_category_tabs();
+            let show_cats = st.library_strip();
             if show_cats {
                 content_top += st.cat_strip_h();
                 content_h = (view_h - st.cat_strip_h()).max(1.0);
@@ -1837,7 +1894,7 @@ fn draw_main_content(
                 draw_manga_grid(gl, r, batch, st, &items, content_top, content_h, false, comfortable);
             }
 
-            if st.shows_continue_row() {
+            if st.shows_continue_row() && !pal.round {
                 draw_continue_row(gl, r, batch, st, continue_top, content_top);
             }
 
@@ -2525,29 +2582,24 @@ fn draw_manga_grid(
             batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.45), cov_r);
         }
 
-        if st.desktop {
-            // The desktop design: two lines of title under the cover, then the source.
-            draw_wrapped_text(gl, r, batch, &item.title, rect.x, rect.y + rect.h + 24.0 * d, pal.px(Role::CoverTitleWide, d), 19.0 * d, rect.w, 2, Rgba::hex(pal.text), pal.weight(Role::CoverTitleWide));
-            if matches!(st.screen, Screen::Main(_)) {
-                if let Some(src) = st.resolve_source_info(item.source_id) {
-                    r.text(gl, batch, &src.name, rect.x, rect.y + rect.h + 62.0 * d, pal.px(Role::Meta, d), rect.w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
-                }
-            }
-        } else if comfortable || st.settings.look != Look::Classic {
-            // Mihon Comfortable Grid: clean cover with 2-line title below!
+        let title_role = if st.desktop { Role::CoverTitleWide } else { Role::CoverTitle };
+        if comfortable || st.settings.look != Look::Classic {
+            // Clean cover with a two-line title below: the phone's 12.5 text under 14.5 lines,
+            // the computer's board 13 text under 17 lines, a little further from the cover.
+            let (first, line) = if st.desktop { (21.0, 17.0) } else { (14.0, 14.5) };
             draw_wrapped_text(
                 gl,
                 r,
                 batch,
                 &item.title,
-                rect.x + 2.0 * d,
-                rect.y + rect.h + 14.0 * d,
-                pal.px(Role::CoverTitle, d),
-                14.5 * d,
-                rect.w - 4.0 * d,
+                rect.x + if st.desktop { 0.0 } else { 2.0 * d },
+                rect.y + rect.h + first * d,
+                pal.px(title_role, d),
+                line * d,
+                rect.w - if st.desktop { 0.0 } else { 4.0 * d },
                 2,
                 Rgba::hex(pal.text),
-                pal.weight(Role::CoverTitle),
+                pal.weight(title_role),
             );
         } else {
             // Mihon Compact Grid: 2-line title over dark bottom scrim
@@ -2564,12 +2616,12 @@ fn draw_manga_grid(
                 &item.title,
                 rect.x + 6.0 * d,
                 rect.y + rect.h - 28.0 * d,
-                pal.px(Role::CoverTitle, d),
+                pal.px(title_role, d),
                 15.0 * d,
                 rect.w - 12.0 * d,
                 2,
                 Rgba::hex(pal.text),
-                pal.weight(Role::CoverTitle),
+                pal.weight(title_role),
             );
         }
 
@@ -5615,6 +5667,7 @@ mod glass_tests {
             label: "L".into(),
             progress: 0.5,
             chapter_id: 1,
+            line: "T · L".into(),
         });
         assert!(st.shows_continue_row());
         assert!(!glass_header(&st), "the solid row sits right under the header");

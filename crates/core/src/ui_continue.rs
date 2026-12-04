@@ -13,20 +13,23 @@ pub struct ContinueItem {
     /// How far into that chapter, 0 to 1.
     pub progress: f32,
     pub chapter_id: i64,
+    /// The title and where it carries on on one line, built once when the list is loaded.
+    pub line: String,
 }
 
-const ROW_H: f32 = 100.0;
-const CARD_H: f32 = 80.0;
-
+/// Classic's flat Continue strip, under the category tabs.
+const STRIP_H: f32 = 56.0;
+/// Modern's small Continue card, on the chip row.
+const CARD_H: f32 = 54.0;
 impl AppState {
-    /// Rebuilds the row from reading history: the newest few library series, skipping any
-    /// read to the end. (Built whatever the window size: the window can widen later.)
+    /// Rebuilds the row from reading history: the newest library series that still has
+    /// something left, skipping any read to the end. (Built whatever the window size: the window can widen later.)
     pub(crate) fn reload_continue_items(&mut self, db: &MangaDb) {
         self.continue_items.clear();
         let Ok(history) = db.list_history(40, self.kind()) else { return };
         let mut seen = HashSet::new();
         for h in history {
-            if self.continue_items.len() >= 3 {
+            if !self.continue_items.is_empty() {
                 break;
             }
             if !seen.insert(h.manga_id) {
@@ -49,7 +52,8 @@ impl AppState {
                 (c.id, c.name.clone(), 0.0)
             };
             let title = m.title.clone();
-            self.continue_items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target });
+            let line = format!("{title} · {label}");
+            self.continue_items.push(ContinueItem { manga: m, title, label, progress, chapter_id: target, line });
         }
     }
 
@@ -66,11 +70,32 @@ impl AppState {
             && !self.search_active
     }
 
-    /// The Library's top, under the category tabs and the filter banner.
+    /// Modern shows the card on the chip row, at the right.
+    pub fn continue_on_strip(&self) -> bool {
+        self.modern() && self.shows_continue_row()
+    }
+
+    /// True when there is a row under the header for chips, the Continue card, or both.
+    pub fn library_strip(&self) -> bool {
+        self.has_category_tabs() || self.continue_on_strip()
+    }
+
+    /// How wide Modern's Continue card is: 38% of the page, from 260 to 400 dp.
+    pub fn continue_card_w(&self) -> f32 {
+        let d = self.density;
+        (self.content_width() * 0.38).clamp(260.0 * d, 400.0 * d)
+    }
+
+    /// What the chips give up on their row: the card and the gaps around it.
+    pub fn continue_reserve(&self) -> f32 {
+        if self.continue_on_strip() { self.continue_card_w() + 2.0 * ui_parts::MARGIN_DP * self.density } else { 0.0 }
+    }
+
+    /// The Library's top, under the chip row and the filter banner.
     fn library_top(&self) -> f32 {
         let d = self.density;
         let mut top = self.header_bottom();
-        if self.has_category_tabs() {
+        if self.library_strip() {
             top += self.cat_strip_h();
         }
         if self.has_library_banner() && !self.library.is_empty() {
@@ -79,36 +104,50 @@ impl AppState {
         top
     }
 
-    /// Where the covers (or list) start, below the Continue reading row when it shows.
+    /// Where the covers (or list) start. Classic's flat strip sits above them; Modern's card
+    /// is already on the chip row.
     pub fn library_grid_top(&self) -> f32 {
-        self.library_top() + if self.shows_continue_row() { ROW_H * self.density } else { 0.0 }
+        self.library_top() + if self.shows_continue_row() && !self.modern() { STRIP_H * self.density } else { 0.0 }
     }
 
-    /// The cards, left to right.
-    pub fn continue_cards(&self) -> Vec<Rect> {
-        if !self.shows_continue_row() {
-            return Vec::new();
+    /// The Continue card: one small card at the right of Modern's chip row, or Classic's flat
+    /// strip across the page. None when nothing shows.
+    pub fn continue_card(&self) -> Option<Rect> {
+        if !self.shows_continue_row() || self.continue_items.is_empty() {
+            return None;
         }
         let d = self.density;
-        let gap = 12.0 * d;
-        let w = ((self.content_width() - 32.0 * d - 2.0 * gap) / 3.0).min(380.0 * d);
-        let y = self.library_top() + 12.0 * d;
-        (0..self.continue_items.len())
-            .map(|i| Rect::new(self.content_left() + 16.0 * d + i as f32 * (w + gap), y, w, CARD_H * d))
-            .collect()
+        if self.modern() {
+            let w = self.continue_card_w();
+            let x = self.content_left() + self.content_width() - ui_parts::MARGIN_DP * d - w;
+            let y = self.header_bottom() + (self.cat_strip_h() - CARD_H * d) * 0.5;
+            return Some(Rect::new(x, y, w, CARD_H * d));
+        }
+        Some(Rect::new(self.content_left(), self.library_top(), self.content_width(), STRIP_H * d))
     }
 
-    /// A tap in the row's band. True when it was in the band (handled or not).
+    /// The same as a list, for the hover spots.
+    pub fn continue_cards(&self) -> Vec<Rect> {
+        self.continue_card().into_iter().collect()
+    }
+
+    /// Opens the reader where the Continue card says.
+    pub(crate) fn open_continue(&mut self, db: &MangaDb) {
+        let Some(item) = self.continue_items.first().cloned() else { return };
+        let chs = db.list_chapters(item.manga.id).unwrap_or_default();
+        if let Some(ci) = chs.iter().position(|c| c.id == item.chapter_id) {
+            self.open_reader(item.manga, chs, ci);
+        }
+    }
+
+    /// A tap in Classic's flat strip. True when it was in the strip's band (handled or not).
+    /// Modern's card is on the chip row, where the chips' own taps look for it first.
     pub(crate) fn continue_row_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
-        if !self.shows_continue_row() || y >= self.library_grid_top() {
+        if !self.shows_continue_row() || self.modern() || y >= self.library_grid_top() {
             return false;
         }
-        let hit = self.continue_cards().into_iter().position(|r| r.contains(x, y));
-        if let Some(item) = hit.and_then(|i| self.continue_items.get(i).cloned()) {
-            let chs = db.list_chapters(item.manga.id).unwrap_or_default();
-            if let Some(ci) = chs.iter().position(|c| c.id == item.chapter_id) {
-                self.open_reader(item.manga, chs, ci);
-            }
+        if self.continue_card().is_some_and(|r| r.contains(x, y)) {
+            self.open_continue(db);
         }
         true
     }

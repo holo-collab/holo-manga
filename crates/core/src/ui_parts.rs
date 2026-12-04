@@ -22,6 +22,37 @@ pub fn card_inset_dp(modern: bool) -> f32 {
     if modern { MARGIN_DP } else { 0.0 }
 }
 
+/// The widest a list or settings page's cards get on a computer.
+pub const LIST_WIDTH_DP: f32 = 720.0;
+
+/// The one width rule for every list and settings page on a computer. `avail` is the room
+/// beside the sidebar. Returns `(left gutter, column width)`: the column is centred, holds
+/// cards at most `LIST_WIDTH_DP` wide (Modern keeps its 16 dp margin inside the column, so
+/// the column itself is 2 margins wider), and never gets narrower than the room less
+/// two margins.
+pub fn list_column(avail: f32, d: f32, modern: bool) -> (f32, f32) {
+    let max = (LIST_WIDTH_DP + if modern { 2.0 * MARGIN_DP } else { 0.0 }) * d;
+    let w = avail.min(max).max(1.0);
+    (((avail - w) * 0.5).max(0.0), w)
+}
+
+/// A computer's cover grid: `(columns, cover width, gap across)` for `avail` of room with
+/// `pad` margins and at least `gap` between covers. Covers stay 140 to 160 dp wide: as many
+/// columns as fit at 140, and any room left over beyond 160 is shared evenly between the
+/// gaps.
+pub fn desktop_grid(avail: f32, d: f32, pad: f32, gap: f32) -> (usize, f32, f32) {
+    let (min_w, max_w) = (140.0 * d, 160.0 * d);
+    let inner = (avail - 2.0 * pad).max(1.0);
+    let cols = (((inner + gap) / (min_w + gap)).floor() as usize).max(1);
+    let ideal = (inner - gap * (cols as f32 - 1.0)) / cols as f32;
+    if cols == 1 {
+        return (1, ideal.max(40.0), gap);
+    }
+    let w = ideal.min(max_w).max(min_w.min(ideal));
+    let spare = inner - w * cols as f32;
+    (cols, w, spare / (cols as f32 - 1.0))
+}
+
 /// The three kinds of button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
@@ -124,6 +155,48 @@ mod tests {
 
     fn bar(width: f32, d: f32) -> Rect {
         Rect::new(14.0 * d, 700.0, width * d - 28.0 * d, 64.0 * d)
+    }
+
+    #[test]
+    fn the_list_column_is_centred_and_never_wider_than_720_of_cards() {
+        // Modern: the column is two margins wider than its cards.
+        for (avail, want) in [(668.0_f32, 668.0), (900.0, 752.0), (1048.0, 752.0), (2328.0, 752.0)] {
+            let (left, w) = list_column(avail, 1.0, true);
+            assert_eq!(w, want, "{avail}");
+            assert!((left * 2.0 + w - avail).abs() < 0.01, "centred at {avail}");
+            assert!(w - 2.0 * MARGIN_DP <= 720.0 + 0.01);
+            assert!(w - 2.0 * MARGIN_DP >= avail.min(752.0) - 2.0 * MARGIN_DP - 0.01);
+        }
+        let (left, w) = list_column(2328.0, 1.0, false);
+        assert_eq!((w, left), (720.0, 804.0), "Classic rows are the column itself");
+        // Density scales it.
+        assert_eq!(list_column(2000.0, 2.0, true).1, 752.0 * 2.0);
+    }
+
+    #[test]
+    fn covers_stay_between_140_and_160_and_the_leftover_is_shared() {
+        // (window, room beside the 232 dp sidebar, Modern's 16 margin and 14 gap)
+        for (win, want_cols) in [(900.0_f32, 4), (1280.0, 6), (1920.0, 10), (2560.0, 15)] {
+            let avail = win - 232.0;
+            let (cols, w, gap) = desktop_grid(avail, 1.0, 16.0, 14.0);
+            assert_eq!(cols, want_cols, "columns at {win}");
+            assert!((140.0..=160.0 + 0.01).contains(&w), "cover {w} at {win}");
+            assert!(gap >= 14.0 - 0.01);
+            let used = 32.0 + w * cols as f32 + gap * (cols as f32 - 1.0);
+            assert!((used - avail).abs() < 0.01, "fills the room at {win}");
+        }
+        // Classic: 8 dp margin and gaps, so one more fits at 1280.
+        assert_eq!(desktop_grid(1280.0 - 232.0, 1.0, 8.0, 8.0).0, 7);
+        // Few columns would otherwise swell past 160: the cover stops there.
+        let (cols, w, gap) = desktop_grid(400.0, 1.0, 16.0, 14.0);
+        assert_eq!(cols, 2);
+        assert!(w <= 160.0 + 0.01 && gap > 14.0, "{w} {gap}");
+        // A window too narrow for even one cover still gives one.
+        assert_eq!(desktop_grid(100.0, 1.0, 16.0, 14.0).0, 1);
+        // Density: the dp rule holds in pixels.
+        let (c1, w1, _) = desktop_grid(1048.0 * 1.5, 1.5, 24.0, 21.0);
+        assert_eq!(c1, 6);
+        assert!(w1 / 1.5 >= 140.0 && w1 / 1.5 <= 160.01);
     }
 
     #[test]

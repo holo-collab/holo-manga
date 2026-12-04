@@ -149,7 +149,7 @@ impl AppState {
     /// A right-click on the computer, at window position (x, y). True when it picked a row.
     pub fn on_secondary_click(&mut self, x: f32, y: f32, _db: &MangaDb) -> bool {
         self.fit_frame();
-        let x = x - self.side_frame();
+        let x = x - self.frame_shift();
         if self.screen != Screen::MangaDetail || self.detail_row_at(x, y).is_none() {
             return false;
         }

@@ -6,7 +6,7 @@ use super::*;
 impl AppState {
     /// The strip's place on screen.
     pub fn cat_strip_rect(&self) -> Rect {
-        Rect::new(self.content_left(), self.header_bottom(), self.content_width(), self.cat_strip_h())
+        Rect::new(self.content_left(), self.header_bottom(), self.content_width() - self.continue_reserve(), self.cat_strip_h())
     }
 
     /// True when the sliding strip is on screen: Modern, the library, with category tabs.
@@ -16,7 +16,7 @@ impl AppState {
 
     /// How far the strip can slide.
     pub fn cat_max_scroll(&self) -> f32 {
-        (self.cat_total_w - self.content_width()).max(0.0)
+        (self.cat_total_w - (self.content_width() - self.continue_reserve())).max(0.0)
     }
 
     pub(super) fn cat_strip_hit(&self, x: f32, y: f32) -> bool {

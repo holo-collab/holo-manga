@@ -11,11 +11,25 @@ fn library(desktop: bool, width_pts: f32) -> AppState {
 }
 
 #[test]
-fn desktop_cards_are_about_156_points_wide_so_a_wider_window_shows_more() {
-    // 1280 points less the 232-point sidebar leaves 1048: five cards with their gaps.
-    assert_eq!(library(true, 1280.0).grid_cols(), 5);
-    assert_eq!(library(true, 1920.0).grid_cols(), 9);
-    assert_eq!(library(true, 500.0).grid_cols(), 2, "a narrow window, no rail");
+fn desktop_covers_are_140_to_160_points_wide_so_a_wider_window_shows_more() {
+    // The window less the 232-point sidebar, in Classic (8 point margin and gaps) ...
+    let cols = |look: Look, win: f32| {
+        let mut st = library(true, win);
+        st.settings.look = look;
+        st.grid_cols()
+    };
+    assert_eq!(cols(Look::Classic, 1280.0), 7, "the Classic board's seven");
+    assert_eq!(cols(Look::Classic, 1920.0), 11);
+    assert_eq!(cols(Look::Classic, 500.0), 3, "a narrow window still fits what it can");
+    // ... and Modern (16 point margin, 14 gaps): 4, 6, 10 and 15 across at four sizes.
+    for (win, want) in [(900.0, 4), (1280.0, 6), (1920.0, 10), (2560.0, 15)] {
+        let mut st = library(true, win);
+        st.settings.look = Look::Modern;
+        assert_eq!(st.grid_cols(), want, "{win}");
+        let g = st.grid_metrics(false);
+        let w = g.card_w / 1.5;
+        assert!((140.0..=160.01).contains(&w), "{win}: a cover {w} wide");
+    }
 }
 
 #[test]
@@ -38,15 +52,40 @@ fn the_sidebar_lists_its_tabs_from_under_the_app_name() {
 }
 
 #[test]
-fn desktop_cards_sit_in_the_design_s_grid_with_room_for_two_title_lines_and_the_source() {
-    let st = library(true, 1280.0);
+fn desktop_covers_sit_on_the_boards_grid_with_room_for_two_title_lines() {
+    let mut st = library(true, 1280.0);
+    st.settings.look = Look::Modern;
     let g = st.grid_metrics(false);
-    // (1048 - 2 * 32 - 4 * 20) / 5 = 180.8 points a card.
-    assert!((g.card_w - 180.8 * 1.5).abs() < 0.01, "{}", g.card_w / 1.5);
-    assert_eq!(g.below, 66.0 * 1.5, "titles go under the cover, even if the setting says compact");
-    let r = st.grid_card_rect(6, 100.0, false);
-    assert!((r.x - (232.0 + 32.0 + 180.8 + 20.0) * 1.5).abs() < 0.01, "second column");
-    assert!((r.y - (100.0 + 24.0 * 1.5 + g.cover_h + g.below + 28.0 * 1.5)).abs() < 0.01, "second row");
+    // 1048 points less 2 * 16 margin: six covers with 14 points between.
+    assert!((g.card_w - (1016.0 - 5.0 * 14.0) / 6.0 * 1.5).abs() < 0.01, "{}", g.card_w / 1.5);
+    assert_eq!((g.pad, g.gap_y, g.below), (16.0 * 1.5, 18.0 * 1.5, 44.0 * 1.5), "titles go under the cover");
+    let r = st.grid_card_rect(7, 100.0, false);
+    let want_x = (232.0 + 16.0) * 1.5 + g.card_w + g.gap_x;
+    assert!((r.x - want_x).abs() < 0.01, "second column");
+    assert!((r.y - (100.0 + 16.0 * 1.5 + g.cover_h + g.below + 18.0 * 1.5)).abs() < 0.01, "second row");
+    // Classic: names are on a band over the cover, unless the comfortable layout is chosen.
+    st.settings.look = Look::Classic;
+    assert_eq!(st.grid_metrics(false).below, 0.0);
+    assert_eq!(st.grid_metrics(true).below, 44.0 * 1.5);
+    assert_eq!((st.grid_metrics(false).pad, st.grid_metrics(false).gap_x.max(8.0 * 1.5)), (8.0 * 1.5, st.grid_metrics(false).gap_x.max(8.0 * 1.5)));
+}
+
+#[test]
+fn desktop_covers_start_and_end_on_the_margin() {
+    for look in [Look::Modern, Look::Classic] {
+        for win in [900.0_f32, 1280.0, 1920.0, 2560.0] {
+            let mut st = library(true, win);
+            st.settings.look = look;
+            let g = st.grid_metrics(false);
+            let cols = st.grid_cols();
+            let first = st.grid_card_rect(0, 100.0, false);
+            let last = st.grid_card_rect(cols - 1, 100.0, false);
+            let left = (first.x - st.content_left()).abs();
+            assert!((left - g.pad).abs() < 0.01, "{look:?} {win}: starts at the margin");
+            let right = st.content_left() + st.content_width() - (last.x + last.w);
+            assert!((right - g.pad).abs() < 0.01, "{look:?} {win}: ends at the margin ({right})");
+        }
+    }
 }
 
 #[test]
@@ -386,7 +425,12 @@ fn a_click_on_the_sidebar_of_a_page_opens_that_tab() {
     st.on_touch(2, 40.0, y, 50, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::History));
     st.fit_frame();
-    assert_eq!(st.width, 1280.0 * 1.5, "a tab gets the whole window back");
+    assert_eq!(st.width, (1280.0 - 232.0) * 1.5 - 2.0 * st.col_inset(), "a list tab sits in the column beside the sidebar");
+    st.on_touch(0, 40.0, 72.0 * 1.5 + 24.0, 100, &db);
+    st.on_touch(2, 40.0, 72.0 * 1.5 + 24.0, 150, &db);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    assert_eq!(st.width, 1280.0 * 1.5, "the Library gets the whole window back");
 }
 
 #[test]
@@ -394,9 +438,10 @@ fn a_click_on_a_page_lands_where_the_page_was_drawn() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = on_a_page(1280.0, Screen::Settings);
     let y = st.top_ins + 27.0 * 1.5;
-    // The page's back arrow sits just right of the sidebar.
-    st.on_touch(0, 232.0 * 1.5 + 24.0, y, 0, &db);
-    st.on_touch(2, 232.0 * 1.5 + 24.0, y, 50, &db);
+    // The page's back arrow sits at the left of its column, right of the sidebar.
+    let x = st.frame_shift() + 24.0;
+    st.on_touch(0, x, y, 0, &db);
+    st.on_touch(2, x, y, 50, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::Library), "back to where it was opened from");
 }
 
@@ -518,9 +563,9 @@ fn the_back_arrow_beside_the_sidebar_is_found_where_it_is_drawn() {
     let side = st.side_frame();
     assert!(side > 0.0);
     let d = st.density;
-    let s = st.hover_spot_at(side + 20.0 * d, st.top_ins + 27.0 * d).expect("back arrow");
+    let s = st.hover_spot_at(st.frame_shift() + 20.0 * d, st.top_ins + 27.0 * d).expect("back arrow");
     assert_eq!(s.tip, "Back (Esc)");
-    assert!(s.rect.x >= side, "in window positions");
+    assert!(s.rect.x >= st.frame_shift(), "in window positions");
     let tab = st.hover_spot_at(40.0 * d, st.sidebar_layout().0 + 10.0 * d).expect("a sidebar tab");
     assert_eq!(tab.tip, "", "the sidebar has its labels already");
 }
@@ -620,4 +665,99 @@ fn apples_metalfx_is_a_video_upscaler_on_a_mac_only() {
     let mut phone = library(false, 1080.0);
     phone.metalfx = true;
     assert!(!offered(&mut phone).contains(&"metalfx".to_string()), "the phone's player has its own list");
+}
+
+/// A computer window `win` points wide showing `screen` (a tab, or a page opened from one).
+fn column_page(win: f32, screen: Screen, look: Look) -> AppState {
+    let mut st = library(true, win);
+    st.settings.look = look;
+    st.set_window_width(win * 1.5);
+    match screen {
+        Screen::Main(t) => st.screen = Screen::Main(t),
+        other => st.push_screen(other),
+    }
+    st.fit_frame();
+    st
+}
+
+#[test]
+fn every_list_page_shares_one_centred_column_at_every_window_size() {
+    let pages = [
+        Screen::Main(MainTab::More),
+        Screen::Main(MainTab::Updates),
+        Screen::Main(MainTab::History),
+        Screen::Main(MainTab::Browse),
+        Screen::Settings,
+        Screen::SettingsSub(SettingsSection::Appearance),
+        Screen::Downloads,
+        Screen::Languages,
+    ];
+    for look in [Look::Modern, Look::Classic] {
+        for win in [900.0_f32, 1280.0, 2560.0] {
+            let want_w = ui_parts::list_column((win - 232.0) * 1.5, 1.5, look == Look::Modern);
+            for page in &pages {
+                let st = column_page(win, page.clone(), look);
+                let tag = format!("{look:?} {win} {page:?}");
+                assert_eq!(st.side_frame(), 232.0 * 1.5, "{tag}");
+                assert_eq!(st.width, want_w.1, "{tag}: the same width on every list page");
+                assert_eq!(st.col_inset(), want_w.0, "{tag}");
+                assert!((st.frame_shift() + st.width + st.col_inset() - win * 1.5).abs() < 0.01, "{tag}: centred in the room");
+                let cards = st.width - if look == Look::Modern { 2.0 * 16.0 * 1.5 } else { 0.0 };
+                assert!(cards <= 720.0 * 1.5 + 0.01, "{tag}: cards at most 720 wide ({})", cards / 1.5);
+                assert_eq!(st.content_left(), 0.0, "{tag}: the page starts at its own left");
+            }
+        }
+    }
+    // Not list pages: a title's page and the Library use the room as before.
+    let detail = column_page(2560.0, Screen::MangaDetail, Look::Modern);
+    assert_eq!((detail.col_inset(), detail.width), (0.0, (2560.0 - 232.0) * 1.5));
+    let lib = column_page(2560.0, Screen::Main(MainTab::Library), Look::Modern);
+    assert_eq!((lib.side_frame(), lib.col_inset(), lib.width), (0.0, 0.0, 2560.0 * 1.5));
+    // And a window under 900 points has no sidebar and so no column.
+    assert_eq!(column_page(800.0, Screen::Settings, Look::Modern).col_inset(), 0.0);
+}
+
+#[test]
+fn a_tap_on_a_column_page_lands_where_the_page_was_drawn_and_the_gutter_is_empty() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = column_page(2560.0, Screen::Settings, Look::Modern);
+    let d = st.density;
+    let (side, shift) = (st.side_frame(), st.frame_shift());
+    assert!(shift > side + 200.0 * d, "a wide gutter at 2560");
+    let y = st.top_ins + 27.0 * d;
+    // Where the back arrow was before the column: now in the gutter, so nothing happens.
+    st.on_touch(0, side + 24.0 * d, y, 0, &db);
+    st.on_touch(2, side + 24.0 * d, y, 50, &db);
+    assert_eq!(st.screen, Screen::Settings);
+    // Where it is drawn: 24 dp into the column.
+    st.on_touch(0, shift + 24.0 * d, y, 100, &db);
+    st.on_touch(2, shift + 24.0 * d, y, 150, &db);
+    assert_ne!(st.screen, Screen::Settings, "back");
+    // The hub's first row is hit at the column's middle, not the window's.
+    let mut st = column_page(2560.0, Screen::Settings, Look::Modern);
+    let (shift, top) = (st.frame_shift(), st.header_bottom());
+    let mid = shift + st.width * 0.5;
+    st.on_touch(0, mid, top + 40.0 * d, 200, &db);
+    st.on_touch(2, mid, top + 40.0 * d, 250, &db);
+    assert!(matches!(st.screen, Screen::SettingsSub(_)), "{:?}", st.screen);
+}
+
+#[test]
+fn a_tab_in_the_column_still_answers_the_sidebar_and_its_own_rows() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = column_page(1920.0, Screen::Main(MainTab::More), Look::Modern);
+    let d = st.density;
+    // A sidebar row: Browse.
+    let y = st.sidebar_layout().0 + st.sidebar_layout().1 * 3.5;
+    st.on_touch(0, 60.0 * d, y, 0, &db);
+    st.on_touch(2, 60.0 * d, y, 50, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+    // A More row, at the middle of the column.
+    let mut st = column_page(1920.0, Screen::Main(MainTab::More), Look::Modern);
+    st.settings.new_look_note_seen = true;
+    let y = st.header_bottom() + 92.0 * d + 58.0 * d * 3.0 + 24.0 * d + 58.0 * d * 2.0 + 20.0 * d;
+    let x = st.frame_shift() + st.width * 0.5;
+    st.on_touch(0, x, y, 100, &db);
+    st.on_touch(2, x, y, 140, &db);
+    assert!(matches!(st.screen, Screen::Downloads), "{:?}", st.screen);
 }

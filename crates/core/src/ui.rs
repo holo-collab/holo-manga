@@ -1109,6 +1109,8 @@ pub struct AppState {
     /// Measured widths of the category labels, kept while the names, width, density and look
     /// stay the same (the key), so the strip doesn't re-measure every frame.
     pub cat_label_widths: (u64, Vec<f32>),
+    /// The width of Classic's "CONTINUE" word, measured once per density: (density, width).
+    pub continue_head_w: (f32, f32),
     /// The Modern header title's width at its full size, with the key (title, width,
     /// density) it was measured for, so the header doesn't re-measure it every frame.
     pub header_title_width: (u64, f32),
@@ -1350,6 +1352,7 @@ impl AppState {
             cat_tab_hits: Vec::new(),
             cat_strip_overflow: false,
             cat_label_widths: (0, Vec::new()),
+            continue_head_w: (0.0, 0.0),
             header_title_width: (0, 0.0),
             desc_measured: Default::default(),
             measure_gen: Default::default(),
@@ -2211,7 +2214,7 @@ impl AppState {
             top_px: (self.top_ins + 4.0 * d).round() as i32,
             height_px: (46.0 * d).round() as i32,
             left_px: (self.content_left() + 48.0 * d).round() as i32,
-            right_px: (48.0 * d).round() as i32,
+            right_px: (48.0 * d + self.col_inset()).round() as i32,
         });
     }
 
@@ -2750,7 +2753,7 @@ impl AppState {
     }
 
     pub fn nav_rail_width(&self) -> f32 {
-        if !self.use_nav_rail() {
+        if !self.use_nav_rail() || self.framed_main() {
             0.0
         } else if self.wide_sidebar() {
             232.0 * self.density
@@ -2905,9 +2908,14 @@ impl AppState {
 
     /// On the desktop, pages opened from a tab (a title's page, settings, search...) keep
     /// the sidebar beside them; this is its width, 0 when it isn't there. The reader and the
-    /// video player keep the whole window, and so does a window too narrow for labels.
+    /// video player keep the whole window, and so does a window too narrow for labels. The
+    /// Updates, History, Browse and More tabs are laid out the same way (the sidebar beside
+    /// a page of their own); the Library keeps the sidebar inside its own layout.
     pub fn side_frame(&self) -> f32 {
-        if !self.desktop || self.window_width <= 0.0 || matches!(self.screen, Screen::Main(_) | Screen::Reader | Screen::Player | Screen::Setup(_)) {
+        if !self.desktop || self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
+            return 0.0;
+        }
+        if matches!(self.screen, Screen::Main(t) if t == MainTab::Library) {
             return 0.0;
         }
         if self.window_width / self.density.max(0.01) < 900.0 {
@@ -2916,15 +2924,61 @@ impl AppState {
         232.0 * self.density
     }
 
-    /// Gives the page its width: the window less the sidebar beside it, if any.
+    /// A tab page beside the desktop's sidebar, drawn in the frame like a sub-page.
+    pub fn framed_main(&self) -> bool {
+        matches!(self.screen, Screen::Main(_)) && self.side_frame() > 0.0
+    }
+
+    /// The pages that are lists or settings: on a computer they share one centred column.
+    fn column_screen(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Main(_)
+                | Screen::Settings
+                | Screen::SettingsSub(_)
+                | Screen::Downloads
+                | Screen::Translations
+                | Screen::TranslationLog
+                | Screen::TranslateModels
+                | Screen::TranslateLanguages
+                | Screen::Languages
+                | Screen::SourceFilters
+                | Screen::UpdateErrors
+                | Screen::Extensions
+                | Screen::Categories
+                | Screen::MigrateList
+                | Screen::MigrateSource
+        )
+    }
+
+    /// How far the page's column starts in from the sidebar's edge, so that a list page's
+    /// cards are never wider than 720 dp and sit in the middle of the room beside the sidebar.
+    pub fn col_inset(&self) -> f32 {
+        let side = self.side_frame();
+        if side <= 0.0 || !self.column_screen() {
+            return 0.0;
+        }
+        ui_parts::list_column(self.window_width - side, self.density, self.modern()).0
+    }
+
+    /// Where a page's own left edge is in the window: past the sidebar and the column's gutter.
+    /// Drawing shifts by it, and every position coming in is moved back by it.
+    pub fn frame_shift(&self) -> f32 {
+        self.side_frame() + self.col_inset()
+    }
+
+    /// Gives the page its width: the window less the sidebar and the column's gutters.
     pub fn fit_frame(&mut self) {
         if self.window_width > 0.0 {
-            self.width = (self.window_width - self.side_frame()).max(1.0);
+            self.width = (self.window_width - self.side_frame() - 2.0 * self.col_inset()).max(1.0);
         }
     }
 
     /// The tab a page was opened from, which the sidebar beside it shows as current.
     pub fn home_tab(&self) -> MainTab {
+        if let Screen::Main(t) = self.screen {
+            return t;
+        }
         self.back_stack.iter().find_map(|(s, _)| if let Screen::Main(t) = s { Some(*t) } else { None }).unwrap_or(MainTab::Library)
     }
 
@@ -2954,7 +3008,7 @@ impl AppState {
     }
 
     pub fn wide_sidebar(&self) -> bool {
-        self.desktop && self.use_nav_rail() && self.width / self.density.max(0.01) >= 900.0
+        self.desktop && self.use_nav_rail() && self.window_w() / self.density.max(0.01) >= 900.0
     }
 
     /// Returns `(start_y, item_h)` for the 5 vertically centered navigation rail tabs.
@@ -3014,7 +3068,13 @@ impl AppState {
 
     /// Height of the category chips strip.
     pub fn cat_strip_h(&self) -> f32 {
-        if self.modern() { 48.0 * self.density } else { 38.0 * self.density }
+        if self.continue_on_strip() {
+            64.0 * self.density
+        } else if self.modern() {
+            48.0 * self.density
+        } else {
+            38.0 * self.density
+        }
     }
 
     /// True when the reader should display a 2-page spread:
@@ -3056,10 +3116,8 @@ impl AppState {
 
     pub fn grid_cols(&self) -> usize {
         if self.desktop {
-            // As many cards of at least 156 points as fit, with 20-point gaps and
-            // 32-point margins (the approved desktop design).
-            let pts = self.content_width() / self.density;
-            return (((pts - 64.0 + 20.0) / 176.0) as usize).clamp(2, 12);
+            let (pad, _, gap, _) = self.desktop_grid_spacing();
+            return ui_parts::desktop_grid(self.content_width(), self.density, pad, gap).0;
         }
         let base = self.settings.library_columns.clamp(2, 5) as usize;
         let dp_w = self.content_width() / self.density;
@@ -3070,11 +3128,22 @@ impl AppState {
         }
     }
 
+    /// A computer's grid margin, least gap across, top margin and gap down, in pixels: the
+    /// Modern board's 16 and 14 (18 down), Classic's 8 all round.
+    fn desktop_grid_spacing(&self) -> (f32, f32, f32, f32) {
+        let d = self.density;
+        if self.modern() {
+            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 14.0 * d, 18.0 * d)
+        } else {
+            (8.0 * d, 8.0 * d, 8.0 * d, 8.0 * d)
+        }
+    }
+
     /// The library's category tabs (All, Default, then each category): their width, which
     /// are shown, and whether arrows at the ends scroll them.
     pub fn category_strip(&self) -> CategoryStrip {
         let d = self.density;
-        let (cx, cw) = (self.content_left(), self.content_width());
+        let (cx, cw) = (self.content_left(), self.content_width() - self.continue_reserve());
         let n = self.categories.len() + 2;
         let tab_w = (cw / n.min(5) as f32).max(64.0 * d);
         if n as f32 * tab_w <= cw + 0.5 {
@@ -3506,8 +3575,9 @@ impl AppState {
     /// Room for a main tab's name ("Library", "History"...) at the left of its header.
     pub fn main_title_slot(&self) -> f32 {
         let d = self.density;
-        if self.modern() {
-            // The big title only when the switch, set against the buttons, leaves it room.
+        if self.modern() || self.desktop {
+            // Modern: the big title only when the switch, set against the buttons, leaves it
+            // room. Classic on a computer sets it there too, the board's way.
             let _ = d;
             return (self.media_switch_rect().x - self.content_left()).max(1.0);
         }
@@ -3555,6 +3625,12 @@ impl AppState {
             let (w, h) = (100.0 * d, ui_parts::HEADER_CONTROL_H_DP * d);
             let x = (self.content_left() + self.content_width() - self.header_right_w() - 4.0 * d - w).max(self.content_left() + 12.0 * d);
             return Rect::new(x, self.top_ins + (54.0 * d - h) * 0.5, w, h);
+        }
+        if self.desktop {
+            // The board's Classic computer header: the switch at the right, 6 dp before the buttons.
+            let w = 108.0 * d;
+            let x = (self.content_left() + self.content_width() - self.header_right_w() - 6.0 * d - w).max(self.content_left() + 12.0 * d);
+            return Rect::new(x, self.top_ins + 12.0 * d, w, 30.0 * d);
         }
         let x = self.main_title_slot().max(12.0 * d);
         Rect::new(self.content_left() + x, self.top_ins + 12.0 * d, 108.0 * d, 30.0 * d)
@@ -4923,7 +4999,7 @@ impl AppState {
                 return;
             }
         }
-        let x = x - side;
+        let x = x - self.frame_shift();
         if self.toast_touch(kind, x, y, db) {
             return;
         }
@@ -5168,6 +5244,10 @@ impl AppState {
     }
 
     fn handle_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        // The empty strips either side of a list page's column are not part of the page.
+        if self.col_inset() > 0.0 && (x < 0.0 || x >= self.width) {
+            return;
+        }
         let d = self.density;
         let hb = self.header_bottom();
 
@@ -5401,9 +5481,16 @@ impl AppState {
             Screen::Main(MainTab::Library) => {
                 let mut content_top = hb;
                 // Category tabs strip if categories exist
-                if self.has_category_tabs() {
+                if self.library_strip() {
                     let cat_h = self.cat_strip_h();
                     if y < content_top + cat_h {
+                        if self.continue_card().is_some_and(|r| self.modern() && r.contains(x, y)) {
+                            self.open_continue(db);
+                            return;
+                        }
+                        if !self.has_category_tabs() {
+                            return;
+                        }
                         let strip = self.category_strip();
                         let drawn = !self.cat_tab_hits.is_empty();
                         let arrows = if drawn { self.cat_strip_overflow } else { strip.arrows };
@@ -6610,14 +6697,20 @@ impl AppState {
         }
     }
 
-    /// The cover grid's measurements. On the desktop titles always go under the covers
-    /// (the approved design); on the phone only in the comfortable layout.
+    /// The cover grid's measurements. Modern puts titles under the covers; Classic on a band
+    /// over them unless the comfortable layout is chosen.
     pub fn grid_metrics(&self, comfortable: bool) -> GridMetrics {
         let d = self.density;
         let cols = self.grid_cols() as f32;
-        let (pad, pad_top, gap_x, gap_y, below) = if self.desktop {
-            (32.0 * d, 24.0 * d, 20.0 * d, 28.0 * d, 66.0 * d)
-        } else if self.modern() {
+        if self.desktop {
+            // Covers 140 to 160 dp wide; Modern's titles sit under them (two lines, no site
+            // name), Classic's on a band over the bottom unless the setting asks for room below.
+            let (pad, pad_top, gap, gap_y) = self.desktop_grid_spacing();
+            let (_, card_w, gap_x) = ui_parts::desktop_grid(self.content_width(), d, pad, gap);
+            let below = if self.modern() || comfortable { 44.0 * d } else { 0.0 };
+            return GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * 1.48, below };
+        }
+        let (pad, pad_top, gap_x, gap_y, below) = if self.modern() {
             // The board: a 16 dp margin on every side, 12 across and 16 down.
             (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 12.0 * d, 16.0 * d, 36.0 * d)
         } else {
