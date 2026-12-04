@@ -118,7 +118,7 @@ fn the_cover_wash_is_only_drawn_with_desktop_glass() {
     st.settings.look = Look::Modern;
     st.settings.frosted_glass = true;
     assert!(st.cover_wash_wanted(), "desktop, Modern, glass on");
-    assert_eq!(st.cover_wash_key(), Some("wash:cov:5:/A"), "taken from the newest Continue title");
+    assert_eq!(st.cover_wash_key(), Some("wash:dark:cov:5:/A"), "taken from the newest Continue title");
 
     st.settings.frosted_glass = false;
     assert!(!st.cover_wash_wanted(), "glass off");
@@ -158,9 +158,46 @@ fn the_wash_asks_for_the_cover_once_and_follows_the_title() {
     st.cmds.clear();
     st.request_cover_wash();
     st.request_cover_wash();
-    let asked: Vec<_> = st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchCoverImage { cover_key, .. } if cover_key == "wash:cov:5:/A")).collect();
+    let asked: Vec<_> = st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchCoverImage { cover_key, .. } if cover_key == "wash:dark:cov:5:/A")).collect();
     assert_eq!(asked.len(), 1, "asked once while the answer is on its way");
     read(&db, &ms[1], "Ch 1", 3, false, 50);
     st.reload_library(&db);
-    assert_eq!(st.cover_wash_key(), Some("wash:cov:5:/B"), "a new Continue title gets its own wash");
+    assert_eq!(st.cover_wash_key(), Some("wash:dark:cov:5:/B"), "a new Continue title gets its own wash");
+}
+
+#[test]
+fn a_pending_or_failed_wash_is_not_asked_for_again_every_frame() {
+    let (db, mut st, ms) = library(true);
+    read(&db, &ms[0], "Ch 2", 4, false, 10);
+    st.reload_library(&db);
+    st.settings.look = Look::Modern;
+    st.settings.frosted_glass = true;
+    st.continue_items[0].manga.thumbnail_url = "https://c/a.png".into();
+    let asks = |st: &AppState| st.cmds.iter().filter(|c| matches!(c, AppCmd::FetchCoverImage { cover_key, .. } if cover_key.starts_with("wash:"))).count();
+    st.cmds.clear();
+    for _ in 0..50 {
+        st.request_cover_wash();
+    }
+    assert_eq!(asks(&st), 1, "one ask for fifty frames while the answer is pending");
+    st.on_cover_result("wash:dark:cov:5:/A", false);
+    for _ in 0..50 {
+        st.request_cover_wash();
+    }
+    assert_eq!(asks(&st), 1, "a failure waits for its retry time");
+    st.clock_ms += 31_000;
+    st.request_cover_wash();
+    assert_eq!(asks(&st), 2, "and asks again once that time is up");
+}
+
+#[test]
+fn the_wash_follows_the_dark_or_light_look() {
+    let (db, mut st, ms) = library(true);
+    read(&db, &ms[0], "Ch 2", 4, false, 10);
+    st.reload_library(&db);
+    st.settings.look = Look::Modern;
+    st.settings.frosted_glass = true;
+    st.settings.theme_mode = ThemeMode::Dark;
+    assert_eq!(st.cover_wash_key(), Some("wash:dark:cov:5:/A"));
+    st.settings.theme_mode = ThemeMode::Light;
+    assert_eq!(st.cover_wash_key(), Some("wash:light:cov:5:/A"));
 }

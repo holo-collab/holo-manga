@@ -132,6 +132,33 @@ pub fn wash(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
     out
 }
 
+/// The wash for one cover, kept dim enough that text stays readable over it whatever the
+/// cover is: in a dark look the colours are scaled down so no channel passes a ceiling, in a
+/// light look they are lifted so none falls under a floor (a pastel). Made once per cover.
+pub fn wash_for(rgba: &[u8], w: u32, h: u32, dark: bool) -> Vec<u8> {
+    let mut out = wash(rgba, w, h);
+    for px in out.chunks_mut(4) {
+        if dark {
+            let top = px[0].max(px[1]).max(px[2]) as u32;
+            if top > WASH_DARK_CEILING {
+                for c in &mut px[..3] {
+                    *c = (*c as u32 * WASH_DARK_CEILING / top) as u8;
+                }
+            }
+        } else {
+            for c in &mut px[..3] {
+                *c = (WASH_LIGHT_FLOOR + *c as u32 * (255 - WASH_LIGHT_FLOOR) / 255) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// The brightest any colour channel of a dark-look wash may be.
+pub const WASH_DARK_CEILING: u32 = 96;
+/// The darkest any colour channel of a light-look wash may be.
+pub const WASH_LIGHT_FLOOR: u32 = 216;
+
 /// A 16 by 16 wash smoothly enlarged to a `size` square, so it fills a picture-atlas slot
 /// and the graphics chip can draw it with no special case. Done once per cover.
 pub fn wash_to_square(wash: &[u8], size: u32) -> Vec<u8> {

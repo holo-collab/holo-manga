@@ -7209,7 +7209,7 @@ mod ui_title_menu;
 pub use ui_title_menu::{shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
 #[path = "ui_continue.rs"]
 mod ui_continue;
-pub use ui_continue::{ContinueItem, COVER_WASH_PREFIX};
+pub use ui_continue::{ContinueItem, COVER_WASH_DARK, COVER_WASH_PREFIX};
 #[path = "ui_history.rs"]
 mod ui_history;
 pub use ui_history::HistoryRow;

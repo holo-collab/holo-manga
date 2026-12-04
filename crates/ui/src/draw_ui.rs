@@ -4676,8 +4676,13 @@ fn draw_appearance_head(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     }
     let g = st.frosted_row_rect();
     r.text(gl, batch, "Frosted glass", 18.0 * d, g.y + 28.0 * d, 15.0 * d, st.width - 110.0 * d, Rgba::hex(pal.text), Weight::Bold);
-    r.text(gl, batch, "Blurs the page behind the top and bottom bars.", 18.0 * d, g.y + 49.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
-    r.text(gl, batch, "Scrolling may be less smooth on older phones.", 18.0 * d, g.y + 66.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
+    let (line1, line2) = if st.desktop {
+        ("Blurs the page behind the top bar and the side menu.", "The cover you are reading shows through as a soft colour.")
+    } else {
+        ("Blurs the page behind the top and bottom bars.", "Scrolling may be less smooth on older phones.")
+    };
+    r.text(gl, batch, line1, 18.0 * d, g.y + 49.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
+    r.text(gl, batch, line2, 18.0 * d, g.y + 66.0 * d, 12.0 * d, st.width - 90.0 * d, Rgba::hex(pal.sub), Weight::Regular);
     draw_holo_switch(batch, pal, st.width - 62.0 * d, g.y + (g.h - 22.0 * d) * 0.5, d, st.settings.frosted_glass);
 }
 
@@ -5552,6 +5557,45 @@ mod glass_tests {
         assert_eq!(batch.len(), 1, "one quad for the whole window");
         wash_over(&mut batch, &st, Rect::new(500.0, 0.0, 500.0, 250.0));
         assert_eq!(batch.len(), 2);
+    }
+
+    #[test]
+    fn the_wash_never_breaks_reading_contrast() {
+        use crate::palette::{contrast, MODERN_DARK, MODERN_LIGHT};
+        // Covers at the extremes: white, black, every saturated colour, greys, a busy mix.
+        let flat = |c: [u8; 3]| -> Vec<u8> { (0..64 * 64).flat_map(|_| [c[0], c[1], c[2], 255]).collect() };
+        let mut covers: Vec<Vec<u8>> = [
+            [255, 255, 255], [0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255], [128, 128, 128], [255, 200, 120],
+        ]
+        .into_iter()
+        .map(flat)
+        .collect();
+        let mut busy = flat([0, 0, 0]);
+        for (i, px) in busy.chunks_mut(4).enumerate() {
+            let c = [[255, 255, 255], [255, 0, 0], [0, 0, 0], [0, 255, 0]][(i / 7 + i / 64) % 4];
+            px[..3].copy_from_slice(&c);
+        }
+        covers.push(busy);
+        for (dark, pal) in [(true, &MODERN_DARK), (false, &MODERN_LIGHT)] {
+            let mut worst = f32::MAX;
+            for cover in &covers {
+                let wash = manga_draw::shape::wash_for(cover, 64, 64, dark);
+                for px in wash.chunks(4) {
+                    // Exactly as drawn: the wash at its opacity over the desktop's page colour.
+                    let mix = |shift: u32, c: u8| {
+                        let page = ((pal.bg_desktop >> shift) & 0xFF) as f32;
+                        (page * (1.0 - WASH_OPACITY) + c as f32 * WASH_OPACITY).round() as u32
+                    };
+                    let page = (mix(16, px[0]) << 16) | (mix(8, px[1]) << 8) | mix(0, px[2]);
+                    for (name, ink) in [("text", pal.text), ("sub", pal.sub)] {
+                        let ratio = contrast(ink, page);
+                        worst = worst.min(ratio);
+                        assert!(ratio >= 4.5, "{name} over {page:06X} in {} is only {ratio:.2}:1", if dark { "dark" } else { "light" });
+                    }
+                }
+            }
+            println!("worst reading contrast ({}): {worst:.2}", if dark { "dark" } else { "light" });
+        }
     }
 }
 
