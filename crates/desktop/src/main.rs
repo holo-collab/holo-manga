@@ -197,6 +197,30 @@ fn window_app_id(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> String {
     env("FLATPAK_ID").map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "holo-manga".into())
 }
 
+/// The graphics systems to try, in order, one at a time (`None` = whatever wgpu picks, or what
+/// `WGPU_BACKEND` names). On Windows, with nothing forced: Vulkan, then DX12, then OpenGL.
+fn graphics_tries(windows: bool, forced: bool) -> Vec<Option<wgpu::Backends>> {
+    if windows && !forced {
+        vec![Some(wgpu::Backends::VULKAN), Some(wgpu::Backends::DX12), Some(wgpu::Backends::GL)]
+    } else {
+        vec![None]
+    }
+}
+
+/// Runs `start` for each system in turn and keeps the first that works. A system fails when it
+/// has no graphics chip to offer or the window can't be drawn into; either way the next one
+/// gets its turn, and the one before it is gone (dropped) by then.
+fn first_graphics_that_works<T>(tries: &[Option<wgpu::Backends>], mut start: impl FnMut(Option<wgpu::Backends>) -> Result<T, String>) -> Result<T, String> {
+    let mut last = Err("no graphics system".to_string());
+    for t in tries {
+        last = start(*t);
+        if last.is_ok() {
+            break;
+        }
+    }
+    last
+}
+
 /// How to start the extension helper: Java and the helper's jars, looked for beside the
 /// program first, then where a source checkout builds them.
 fn helper_launch(data: &Path, parts: Option<&Path>) -> Launch {
@@ -395,6 +419,38 @@ impl WindowPlace {
 }
 
 #[cfg(test)]
+mod graphics_start_tests {
+    use super::{first_graphics_that_works, graphics_tries};
+    use wgpu::Backends;
+
+    #[test]
+    fn windows_tries_vulkan_then_dx12_then_opengl_and_a_forced_choice_is_left_alone() {
+        assert_eq!(graphics_tries(true, false), vec![Some(Backends::VULKAN), Some(Backends::DX12), Some(Backends::GL)]);
+        assert_eq!(graphics_tries(true, true), vec![None]);
+        assert_eq!(graphics_tries(false, false), vec![None]);
+    }
+
+    #[test]
+    fn a_system_that_cannot_draw_into_the_window_hands_over_to_the_next_one_at_a_time() {
+        let tries = graphics_tries(true, false);
+        let mut seen = Vec::new();
+        let got = first_graphics_that_works(&tries, |b| {
+            seen.push(b);
+            if b == Some(Backends::GL) { Ok("gl") } else { Err("can't draw into the window".to_string()) }
+        });
+        assert_eq!(got, Ok("gl"));
+        assert_eq!(seen, tries);
+        let mut calls = 0;
+        let first = first_graphics_that_works(&tries, |_| {
+            calls += 1;
+            Ok(calls)
+        });
+        assert_eq!(first, Ok(1));
+        assert_eq!(first_graphics_that_works::<()>(&tries, |_| Err("none".into())), Err("none".to_string()));
+    }
+}
+
+#[cfg(test)]
 mod window_tests {
     #[test]
     fn the_window_comes_back_the_size_it_was_closed_at_and_maximised_if_it_was() {
@@ -453,31 +509,24 @@ impl Gfx {
         };
         let window = Arc::new(el.create_window(attrs).map_err(|e| format!("the window wasn't made: {e}"))?);
         // WGPU_BACKEND=vulkan|dx12|metal|gl picks the graphics system when the default misbehaves.
-        // On Windows one system at a time (Vulkan, then DX12): with both started together the
+        // On Windows one system at a time (Vulkan, DX12, then OpenGL): with both started together the
         // task bar shows Windows' plain program picture instead of ours.
         let handle = || Box::new(el.owned_display_handle());
-        let tries: Vec<Option<wgpu::Backends>> = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
-            vec![Some(wgpu::Backends::VULKAN), Some(wgpu::Backends::DX12)]
-        } else {
-            vec![None]
-        };
-        let mut found = Err("no graphics system".to_string());
-        for backends in tries {
+        let tries = graphics_tries(cfg!(windows), std::env::var_os("WGPU_BACKEND").is_some());
+        let found = first_graphics_that_works(&tries, |backends| {
             let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(handle());
             if let Some(b) = backends {
                 desc.backends = b;
             }
             let instance = wgpu::Instance::new(desc.with_env());
-            found = instance
-                .create_surface(window.clone())
-                .map_err(|e| format!("can't draw into the window: {e}"))
-                .and_then(|surface| {
-                    pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface))).map(|(a, d, q)| (instance.clone(), surface, a, d, q))
-                });
-            if found.is_ok() {
-                break;
+            let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't draw into the window: {e}"))?;
+            let (a, d, q) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
+            let size = window.inner_size();
+            if surface.get_default_config(&a, size.width.max(1), size.height.max(1)).is_none() {
+                return Err("this graphics chip can't draw into the window".to_string());
             }
-        }
+            Ok((instance, surface, a, d, q))
+        });
         let (_instance, surface, adapter, device, queue) = found?;
         let info = adapter.get_info();
         log::info!("drawing with {} on {:?}", info.name, info.backend);
