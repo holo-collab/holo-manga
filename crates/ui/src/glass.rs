@@ -234,18 +234,24 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let tone = |c: Rgba| Rgba([c.0[0], c.0[1], c.0[2], c.0[3] * fade]);
     batch.rect(seg.track, tone(ctl_fill(pal)), seg.track.h * 0.5);
     let em = pal.px(Role::TabLabel, d);
+    // The raised thumb is one piece that slides to the chosen part with the tab mark's spring
+    // (Modern only; it is already there the first time the control is seen).
+    let place = if pal.round { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
+    let t0 = seg.thumbs[0];
+    let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
+    // The thumb has a small shadow of its own (the mockup's lift2).
+    let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
+    batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * fade), thumb.h * 0.5, blur * d);
+    batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), thumb.h * 0.5);
     for (i, label) in labels.iter().enumerate().take(seg.n) {
         let t = seg.thumbs[i];
-        let on = i == active;
-        if on {
-            // The thumb has a small shadow of its own (the mockup's lift2).
-            let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
-            batch.glow(Rect::new(t.x, t.y + dy * d, t.w, t.h), Rgba::hex(pal.shadow).with_alpha(a * fade), t.h * 0.5, blur * d);
-            batch.rect(t, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), t.h * 0.5);
-        }
+        // The words take the chosen colour as the thumb arrives under them.
+        let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
+        let (on_c, off_c) = (Rgba::hex(pal.text), Rgba::hex(pal.sub));
+        let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * near;
         let room = (t.w - 8.0 * d).max(8.0);
         let tw = r.measure(label, em, room, pal.weight(Role::TabLabel));
-        let col = tone(Rgba::hex(if on { pal.text } else { pal.sub }));
+        let col = tone(Rgba([mix(0), mix(1), mix(2), mix(3)]));
         r.text(gl, batch, label, t.x + (t.w - tw) * 0.5, label_baseline(t.y, t.h, em), em, room, col, pal.weight(Role::TabLabel));
     }
 }
@@ -308,9 +314,15 @@ pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: R
 /// A switch, 51 by 31: the track is the on colour or the off grey, the knob white with a
 /// small shadow.
 pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
-    let track = if on { Rgba::hex(pal.switch_on) } else { Rgba::hex(pal.off).with_alpha(pal.off_alpha) };
-    batch.rect(sw, track, sw.h * 0.5);
-    let (kx, ky, kr) = gp::switch_knob(sw, on, d);
+    // Modern's knob slides from one end to the other with the tab mark's spring, the track
+    // changing colour on the way (it is already at rest the first time the switch is seen).
+    let t = if pal.round { manga_core::motion::knob_at(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else if on { 1.0 } else { 0.0 };
+    let (on_c, off_c) = (Rgba::hex(pal.switch_on), Rgba::hex(pal.off).with_alpha(pal.off_alpha));
+    let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
+    batch.rect(sw, Rgba([mix(0), mix(1), mix(2), mix(3)]), sw.h * 0.5);
+    let (ox, ky, kr) = gp::switch_knob(sw, false, d);
+    let (nx, _, _) = gp::switch_knob(sw, true, d);
+    let kx = ox + (nx - ox) * t;
     batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25), kr, 4.0 * d);
     batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
 }
