@@ -439,20 +439,9 @@ impl Gfx {
         let attrs = {
             use winit::dpi::PhysicalSize;
             use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-            // HOLO_ICON_MODE picks how the pictures are made, to find what the task bar takes:
-            // 0 drawn at 256, 1 from the program's own resource, 2 drawn at 32, 3 drawn at 48.
-            let mode = std::env::var("HOLO_ICON_MODE").ok().and_then(|m| m.parse::<u32>().ok()).unwrap_or(1);
-            let drawn = |n: u32| winit::window::Icon::from_rgba(icon::rgba(n), n, n).ok();
-            let (small, big) = match mode {
-                0 => (drawn(64), drawn(256)),
-                2 => (drawn(16), drawn(32)),
-                3 => (drawn(32), drawn(48)),
-                _ => (
-                    winit::window::Icon::from_resource(1, Some(PhysicalSize::new(24, 24))).ok().or_else(|| drawn(64)),
-                    winit::window::Icon::from_resource(1, Some(PhysicalSize::new(48, 48))).ok().or_else(|| drawn(256)),
-                ),
-            };
-            log::info!("window pictures: mode {mode}, small {}, big {}", small.is_some(), big.is_some());
+            let from_file = |n: u32| winit::window::Icon::from_resource(1, Some(PhysicalSize::new(n, n))).ok();
+            let small = from_file(24).or_else(|| winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok());
+            let big = from_file(48).or_else(|| winit::window::Icon::from_rgba(icon::rgba(256), 256, 256).ok());
             WindowAttributesExtWindows::with_taskbar_icon(attrs.with_window_icon(small), big)
         };
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
@@ -463,9 +452,32 @@ impl Gfx {
         };
         let window = Arc::new(el.create_window(attrs).map_err(|e| format!("the window wasn't made: {e}"))?);
         // WGPU_BACKEND=vulkan|dx12|metal|gl picks the graphics system when the default misbehaves.
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(el.owned_display_handle())));
-        let surface = instance.create_surface(window.clone()).map_err(|e| format!("can't draw into the window: {e}"))?;
-        let (adapter, device, queue) = pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface)))?;
+        // On Windows one system at a time (Vulkan, then DX12): with both started together the
+        // task bar shows Windows' plain program picture instead of ours.
+        let handle = || Box::new(el.owned_display_handle());
+        let tries: Vec<Option<wgpu::Backends>> = if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            vec![Some(wgpu::Backends::VULKAN), Some(wgpu::Backends::DX12)]
+        } else {
+            vec![None]
+        };
+        let mut found = Err("no graphics system".to_string());
+        for backends in tries {
+            let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(handle());
+            if let Some(b) = backends {
+                desc.backends = b;
+            }
+            let instance = wgpu::Instance::new(desc.with_env());
+            found = instance
+                .create_surface(window.clone())
+                .map_err(|e| format!("can't draw into the window: {e}"))
+                .and_then(|surface| {
+                    pollster::block_on(manga_platform::gpu::adapter(&instance, Some(&surface))).map(|(a, d, q)| (instance.clone(), surface, a, d, q))
+                });
+            if found.is_ok() {
+                break;
+            }
+        }
+        let (_instance, surface, adapter, device, queue) = found?;
         let info = adapter.get_info();
         log::info!("drawing with {} on {:?}", info.name, info.backend);
         let size = window.inner_size();
