@@ -183,12 +183,11 @@ fn a_reason_that_did_not_fit_one_line_is_set_on_two_and_measured_once() {
     assert_eq!(st.measure_gen.get(), before);
 }
 
-/// A grey note beside a button is never cut: at a 360 dp phone, in both looks, every Settings
-/// row with a button has a note that fits before it. (Notes that show the user's own folder
+/// A grey note beside a button, a switch or a value is never cut: at a 360 dp phone, in both
+/// looks, every Settings row has a note that fits before its end part. (Notes that show the user's own folder
 /// path are as long as the path and are left out.)
 #[test]
 fn a_note_beside_a_button_is_never_cut_on_a_phone() {
-    use manga_core::ui::SetRowKind;
     use crate::palette::{palette, Role};
     use manga_draw::Rect;
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
@@ -207,8 +206,7 @@ fn a_note_beside_a_button_is_never_cut_on_a_phone() {
         let pal = palette(&st);
         for sec in secs {
             for (i, (title, sub, kind)) in st.settings_rows(sec).into_iter().enumerate() {
-                let SetRowKind::Action(a) = &kind else { continue };
-                if a.is_empty() || title.ends_with("folder") {
+                if title.ends_with("folder") {
                     continue;
                 }
                 let card = st.card_row_rect(Rect::new(0.0, 0.0, st.width, 60.0 * d));
