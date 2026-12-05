@@ -8481,6 +8481,9 @@ mod addons_tests;
 #[cfg(test)]
 #[path = "settings_notes_tests.rs"]
 mod settings_notes_tests;
+#[cfg(test)]
+#[path = "settings_seam_tests.rs"]
+mod settings_seam_tests;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;

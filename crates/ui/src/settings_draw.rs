@@ -398,6 +398,17 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             }
             rule(batch, pal, d, f, f.y + f.h);
         }
+        if let Some(f) = &b.reduce {
+            let f = at(f);
+            let grid = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
+            let (tb, db) = gp::row_baselines_dp(f.h / d, 1);
+            r.text(gl, batch, "Reduce motion", grid.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), grid.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            r.text(gl, batch, st.reduce_motion_text(), grid.text_x, f.y + db * d, pal.px(Role::RowDesc, d), grid.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+            if let Some(e) = grid.end {
+                glass::draw_switch(batch, pal, d, e, st.reduced_motion());
+            }
+            rule(batch, pal, d, f, f.y + f.h);
+        }
         let rows = st.settings_rows(b.sec);
         let frame_inset = if modern { gp::SIDE_DP * d } else { 0.0 };
         for (k, ((title, sub, kind), rc)) in rows.iter().zip(b.rows.iter()).enumerate() {

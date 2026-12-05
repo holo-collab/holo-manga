@@ -37,6 +37,8 @@ pub struct SecBox {
     pub theme: Option<(Rect, [Rect; 3])>,
     /// Appearance, Modern: the Frosted glass row.
     pub frosted: Option<Rect>,
+    /// Appearance, Modern: the Reduce motion row, right under Frosted glass.
+    pub reduce: Option<Rect>,
 }
 
 /// The wide Settings page: its columns and every section's card.
@@ -533,7 +535,7 @@ impl AppState {
             if sec != SettingsSection::Appearance {
                 0.0
             } else if modern {
-                (16.0 + gp::LOOK_CARD_H_DP + 16.0 + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP + gp::SEG_H_DP + 12.0 + MODERN_ROW_DP) * d
+                (16.0 + gp::LOOK_CARD_H_DP + 16.0 + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP + gp::SEG_H_DP + 12.0 + 2.0 * MODERN_ROW_DP) * d
             } else {
                 176.0 * d
             }
@@ -556,7 +558,7 @@ impl AppState {
             let card = Rect::new(card_x, y + above, col_w, card_hs[i]);
             let head = head_h(*sec);
             let rows: Vec<Rect> = layouts[i].iter().map(|&(t, h, _)| Rect::new(card.x, card.y + head + t, col_w, h)).collect();
-            let (mut look, mut theme, mut frosted) = (None, None, None);
+            let (mut look, mut theme, mut frosted, mut reduce) = (None, None, None, None);
             if *sec == SettingsSection::Appearance {
                 if modern {
                     let w = (col_w - 32.0 * d - 12.0 * d) * 0.5;
@@ -566,14 +568,16 @@ impl AppState {
                     let name = Rect::new(card.x + 16.0 * d, ty, col_w - 32.0 * d, gp::LABEL_H_DP * d);
                     let track_y = ty + (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
                     theme = Some((name, gp::segmented(card.x + 16.0 * d, track_y, col_w - 32.0 * d, 3, d).taps));
-                    frosted = Some(Rect::new(card.x, track_y + (gp::SEG_H_DP + 12.0) * d, col_w, MODERN_ROW_DP * d));
+                    let fy = track_y + (gp::SEG_H_DP + 12.0) * d;
+                    frosted = Some(Rect::new(card.x, fy, col_w, MODERN_ROW_DP * d));
+                    reduce = Some(Rect::new(card.x, fy + MODERN_ROW_DP * d, col_w, MODERN_ROW_DP * d));
                 } else {
                     let w = ((col_w - 48.0 * d) * 0.5).min(200.0 * d);
                     let (ly, lh) = (card.y + 12.0 * d, 176.0 * d - 24.0 * d);
                     look = Some([Rect::new(card.x + 16.0 * d, ly, w, lh), Rect::new(card.x + 32.0 * d + w, ly, w, lh)]);
                 }
             }
-            boxes.push(SecBox { sec: *sec, col: c, label, card, rows, look, theme, frosted });
+            boxes.push(SecBox { sec: *sec, col: c, label, card, rows, look, theme, frosted, reduce });
             ys[c] = card.y + card.h + between;
         }
         let bottom = ys.iter().fold(0.0_f32, |m, y| m.max(*y - between));
@@ -617,6 +621,10 @@ impl AppState {
         }
         if b.frosted.is_some_and(|f| f.contains(x, ry)) {
             self.toggle_frosted_glass(db);
+            return;
+        }
+        if b.reduce.is_some_and(|f| f.contains(x, ry)) {
+            self.toggle_reduce_motion(db);
             return;
         }
         if let Some(k) = b.rows.iter().position(|r| r.contains(x, ry)) {

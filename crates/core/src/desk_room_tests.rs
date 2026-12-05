@@ -509,7 +509,7 @@ fn settings_is_one_page_of_every_section_in_columns_of_at_least_400() {
                 ends[b.col] = ends[b.col].max(b.card.y + b.card.h);
             }
             let (tallest, shortest) = (ends.iter().cloned().fold(0.0, f32::max), ends.iter().cloned().filter(|e| *e > 0.0).fold(f32::MAX, f32::min));
-            assert!(lay.cols == 1 || tallest - shortest < 560.0, "{tag}: columns end about level: {ends:?}");
+            assert!(lay.cols == 1 || tallest - shortest < 640.0, "{tag}: columns end about level: {ends:?}");
             for (i, b) in lay.boxes.iter().enumerate() {
                 // Its name sits above the card, never inside it.
                 assert!(b.label.y + b.label.h <= b.card.y + 0.01 && b.label.x == b.card.x, "{tag}: {:?}", b.sec);
