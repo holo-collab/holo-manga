@@ -143,6 +143,21 @@ fn the_filter_menu_does_not_take_the_button_glass_and_classic_never_does() {
 }
 
 #[test]
+fn the_search_list_of_a_tag_grows_out_of_the_chip_and_is_there_when_settled() {
+    let (_db, mut st) = title(Look::Modern);
+    let chip = Rect::new(48.0, 900.0, 220.0, 108.0);
+    st.open_title_search("Comedy".into(), false, chip);
+    assert!(st.needs_scroll_frame(), "a frame is due to start the growth");
+    st.advance_motion_ms(0.0);
+    let v = st.title_menu_view().unwrap();
+    assert_eq!(v.anchor, chip, "it hangs from the chip");
+    run_to_rest(&mut st);
+    let s = st.title_menu_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h], "fully grown, not left collapsed");
+    assert_eq!(s.words, 1.0);
+}
+
+#[test]
 fn in_the_middle_the_menu_is_one_shape_between_the_two() {
     let (_db, mut st) = title(Look::Modern);
     st.open_title_menu(TitleMenu::More);
