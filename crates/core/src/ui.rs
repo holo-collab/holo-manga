@@ -2209,10 +2209,11 @@ impl AppState {
             self.detail_manga = None;
             self.detail_chapters.clear();
         }
-        self.back_stack.retain(|(s, _)| {
-            !matches!(s, Screen::PrivateLibrary)
-                && !(detail_private && matches!(s, Screen::MangaDetail))
-        });
+        if detail_private {
+            // Its words are the private title's own (a name, a tag).
+            self.close_title_menu();
+        }
+        self.forget_private_titles_in_back_list(detail_private, db);
         if self.screen == Screen::PrivateLibrary
             || (reading_private && self.screen == Screen::Reader)
             || (detail_private && self.screen == Screen::MangaDetail)
@@ -2223,6 +2224,33 @@ impl AppState {
             self.scroll_y = 0.0;
         }
         self.refresh_secure_screen();
+    }
+
+    /// Takes every way Back could show a private title out of the back list: the private
+    /// library's own page, the pages of titles that are private (the open one too, when
+    /// `drop_all_title_pages`), and the remembered titles that point at them. The places the
+    /// other remembered titles point at move up with the entries in front of them.
+    fn forget_private_titles_in_back_list(&mut self, drop_all_title_pages: bool, db: &MangaDb) {
+        let returns = std::mem::take(&mut self.detail_return);
+        let is_private = |m: &MangaItem| m.is_private || db.get_manga_by_id(m.id).ok().flatten().is_some_and(|f| f.is_private);
+        let private_places: Vec<usize> = returns.iter().filter(|(_, m)| is_private(m)).map(|(i, _)| *i).collect();
+        let mut kept_before = Vec::with_capacity(self.back_stack.len());
+        let mut kept = 0usize;
+        let mut index = 0usize;
+        self.back_stack.retain(|(s, _)| {
+            let keep = !matches!(s, Screen::PrivateLibrary)
+                && !(drop_all_title_pages && matches!(s, Screen::MangaDetail))
+                && !private_places.contains(&index);
+            kept_before.push(if keep { Some(kept) } else { None });
+            kept += usize::from(keep);
+            index += 1;
+            keep
+        });
+        self.detail_return = returns
+            .into_iter()
+            .filter(|(_, m)| !is_private(m))
+            .filter_map(|(i, m)| kept_before.get(i).copied().flatten().map(|n| (n, m)))
+            .collect();
     }
 
     fn apply_toggle_detail_private(&mut self, db: &MangaDb) {
