@@ -448,6 +448,9 @@ pub(crate) enum LineIcon {
     Play,
     /// A captions box.
     List,
+    /// Four corners pointing out (go full screen) and in (leave it).
+    Expand,
+    Shrink,
 }
 
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
@@ -589,6 +592,18 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(12.0, 7.5), (12.0, 13.0)]);
             batch.circle(ox + 12.0 * k, oy + 16.5 * k, 1.1 * k, col);
+        }
+        LineIcon::Expand => {
+            line(batch, &[(4.0, 9.0), (4.0, 4.0), (9.0, 4.0)]);
+            line(batch, &[(15.0, 4.0), (20.0, 4.0), (20.0, 9.0)]);
+            line(batch, &[(20.0, 15.0), (20.0, 20.0), (15.0, 20.0)]);
+            line(batch, &[(9.0, 20.0), (4.0, 20.0), (4.0, 15.0)]);
+        }
+        LineIcon::Shrink => {
+            line(batch, &[(4.0, 9.0), (9.0, 9.0), (9.0, 4.0)]);
+            line(batch, &[(15.0, 4.0), (15.0, 9.0), (20.0, 9.0)]);
+            line(batch, &[(20.0, 15.0), (15.0, 15.0), (15.0, 20.0)]);
+            line(batch, &[(9.0, 20.0), (9.0, 15.0), (4.0, 15.0)]);
         }
         LineIcon::Chev => line(batch, &[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
         LineIcon::Plus => {

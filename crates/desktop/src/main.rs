@@ -1352,6 +1352,7 @@ impl App {
         let hdr = self.hdr_video && g.hdr_format.is_some();
         g.set_hdr(hdr);
         g.resize((w, h));
+        self.state.window_full = g.window.fullscreen().is_some();
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
         // The page may have changed, scrolled or opened a menu under a resting mouse: the light

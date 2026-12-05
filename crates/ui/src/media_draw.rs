@@ -204,6 +204,11 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     }
     icon(batch, LineIcon::Sliders, sets, d, if open { Rgba::hex(pal.accent) } else { soft });
 
+    if st.desktop {
+        let fs = st.player_fullscreen_rect();
+        icon(batch, if st.window_full { LineIcon::Shrink } else { LineIcon::Expand }, fs, d, soft);
+    }
+
     // Middle: back some seconds, play or pause, forward. The seconds are written in the
     // two small buttons, under the glyph.
     // The "can't play" card takes the middle, so the buttons step aside for it.

@@ -6065,6 +6065,11 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             let l = st.player_lock_rect();
             draw_menu_icon(batch, &CLASSIC, l.x + l.w * 0.5, l.y + l.h * 0.5, d, MenuIcon::Lock, Rgba::hex(0xF5F5F5));
         }
+        if st.desktop {
+            let f = st.player_fullscreen_rect();
+            let ic = if st.window_full { crate::glass::LineIcon::Shrink } else { crate::glass::LineIcon::Expand };
+            crate::glass::draw_line_icon(batch, ic, f.x + f.w * 0.5, f.y + f.h * 0.5, 22.0 * d, Rgba::hex(0xF5F5F5));
+        }
         // Speed ("1x", lit when not normal) and the episode list.
         let sp = st.player_speed_rect();
         let fast = st.player.as_ref().is_some_and(|p| (p.speed - 1.0).abs() > 0.01);

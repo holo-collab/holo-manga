@@ -46,6 +46,21 @@ impl AppState {
         Rect::new(self.width - 60.0 * d, self.top_ins + 8.0 * d, 48.0 * d, 48.0 * d)
     }
 
+    /// A computer's full-screen button, last in the top bar (Classic: where the padlock sits
+    /// on a phone). Empty on a phone.
+    pub fn player_fullscreen_rect(&self) -> Rect {
+        if !self.desktop {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        self.player_lock_rect()
+    }
+
+    /// Modern, on a computer: the room the full-screen button takes at the end of the bar,
+    /// which the other buttons stand left of.
+    fn player_end_room(&self) -> f32 {
+        if self.desktop && self.modern() { MEDIA_BTN_DP * self.density } else { 0.0 }
+    }
+
     /// Folded phones get a narrower quality button showing only "1080p".
     pub fn player_narrow_bar(&self) -> bool {
         self.width / self.density.max(0.1) < 480.0
@@ -67,7 +82,7 @@ impl AppState {
             return Rect::new(0.0, 0.0, 0.0, 0.0);
         }
         let (d, bar) = (self.density, self.player_top_bar());
-        self.player_top_box(bar.x + bar.w - MEDIA_PAD_DP * d - MEDIA_BTN_DP * d, MEDIA_BTN_DP * d)
+        self.player_top_box(bar.x + bar.w - MEDIA_PAD_DP * d - MEDIA_BTN_DP * d - self.player_end_room(), MEDIA_BTN_DP * d)
     }
 
     /// The CC button left of the quality button (Modern: left of the settings button); in
@@ -449,6 +464,7 @@ impl AppState {
         let drawer = self.player_drawer_rect();
         let error_card = self.player_error_rect();
         let (modern, settings) = (self.modern(), self.player_settings_rect());
+        let fullscreen = self.player_fullscreen_rect();
         if self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open) && error_card.contains(x, y) {
             if let Some(p) = self.player.as_mut() {
                 p.error = None;
@@ -605,6 +621,11 @@ impl AppState {
         }
 
         if desktop {
+            if p.osd_visible && fullscreen.contains(x, y) {
+                p.osd_until = now + OSD_MS;
+                self.cmds.push(AppCmd::ToggleFullscreen);
+                return;
+            }
             // As in other video players: a click plays or pauses, a double click is full screen.
             let double = p.last_tap.is_some_and(|(_, at, _)| now.saturating_sub(at) <= DOUBLE_TAP_MS);
             let cmd = if p.playing { AppCmd::PausePlayer } else { AppCmd::ResumePlayer };

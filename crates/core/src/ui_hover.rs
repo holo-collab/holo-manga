@@ -131,8 +131,15 @@ impl AppState {
     }
 
     fn player_spots(&self, out: &mut Vec<HoverSpot>) {
-        let Some(p) = self.player.as_ref().filter(|p| p.osd_visible && !p.drawer_open) else { return };
+        if self.player.as_ref().is_some_and(|p| p.drawer_open) {
+            self.player_panel_spots(out);
+            return;
+        }
+        let Some(p) = self.player.as_ref().filter(|p| p.osd_visible) else { return };
         out.push(HoverSpot { rect: self.player_back_rect(), tip: "Back (Esc)" });
+        if self.desktop {
+            out.push(HoverSpot { rect: self.player_fullscreen_rect(), tip: "Full screen (F)" });
+        }
         if self.modern() {
             out.push(HoverSpot { rect: self.player_settings_rect(), tip: "Settings" });
         } else {
@@ -158,6 +165,27 @@ impl AppState {
         }
         if !self.modern() && p.has_prev_episode() {
             out.push(HoverSpot { rect: self.player_prev_rect(), tip: "" });
+        }
+    }
+
+    /// The player's side panel: each line that does something (a heading, or a Modern line
+    /// scrolled out of the glass, has none).
+    fn player_panel_spots(&self, out: &mut Vec<HoverSpot>) {
+        let Some(p) = self.player.as_ref() else { return };
+        let acts: Vec<bool> = if p.panel == crate::player::PlayerPanel::Quality {
+            p.drawer_rows().iter().map(|&(si, vi)| vi.is_some() || p.servers[si].lazy).collect()
+        } else {
+            self.player_panel_items().iter().map(|(_, _, act)| act.is_some()).collect()
+        };
+        let dr = self.player_drawer_rect();
+        for (i, live) in acts.into_iter().enumerate() {
+            let row = self.player_drawer_row_rect(i);
+            // Classic rows run past the panel when scrolled; keep the light inside it.
+            let y0 = row.y.max(dr.y);
+            let y1 = (row.y + row.h).min(dr.y + dr.h);
+            if live && self.player_drawer_row_shown(row) && y1 - y0 > 1.0 {
+                out.push(HoverSpot { rect: Rect::new(row.x, y0, row.w, y1 - y0), tip: "" });
+            }
         }
     }
 

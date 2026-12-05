@@ -1290,6 +1290,8 @@ pub struct AppState {
     pub rtx_hdr: bool,
     /// Whether the screen is showing HDR now (Windows' HDR switch); None when unknown.
     pub hdr_screen: Option<bool>,
+    /// A computer's window fills the screen now (told by the host; draws the player's mark).
+    pub window_full: bool,
     /// RTX video needs NVIDIA's libraries downloaded first (Linux).
     pub rtx_files_needed: bool,
     /// The computer can sharpen pages with NVIDIA's RTX Video Super Resolution.
@@ -1571,6 +1573,7 @@ impl AppState {
             rtx_video: false,
             rtx_hdr: false,
             hdr_screen: None,
+            window_full: false,
             rtx_files_needed: false,
             rtx_pages: false,
             rtx_frames: false,
@@ -8346,6 +8349,9 @@ mod hover_tests;
 #[cfg(test)]
 #[path = "reader_hud_tests.rs"]
 mod reader_hud_tests;
+#[cfg(test)]
+#[path = "player_fullscreen_tests.rs"]
+mod player_fullscreen_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

@@ -11,7 +11,7 @@ const SERVERS: &str = r#"[
  {"name":"SEV (English)","lazy":true,"token":"9|1","videos":[]}
 ]"#;
 
-fn anime_state() -> (MangaDb, AppState, MangaItem) {
+pub(crate) fn anime_state() -> (MangaDb, AppState, MangaItem) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(3.0);
     st.width = 2208.0;
@@ -32,7 +32,7 @@ fn anime_state() -> (MangaDb, AppState, MangaItem) {
     (db, st, m)
 }
 
-fn open_episode(st: &mut AppState, db: &MangaDb, m: &MangaItem, idx: usize) {
+pub(crate) fn open_episode(st: &mut AppState, db: &MangaDb, m: &MangaItem, idx: usize) {
     let chs = db.list_chapters(m.id).unwrap();
     st.open_reader(m.clone(), chs, idx);
 }
@@ -147,7 +147,7 @@ fn playback_reports_update_the_player() {
     assert!(!p.playing && !p.buffering);
 }
 
-fn playing_state() -> (MangaDb, AppState) {
+pub(crate) fn playing_state() -> (MangaDb, AppState) {
     let (db, mut st, m) = anime_state();
     open_episode(&mut st, &db, &m, 1);
     st.on_videos_loaded(SERVERS, "");
