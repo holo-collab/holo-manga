@@ -2,6 +2,7 @@
 
 
 use manga_core::model::{Look, ThemeMode, LibraryDisplay, LibrarySort, MangaItem, MediaKind, ReaderMode};
+use manga_core::addons::Feature;
 use manga_core::ui::{DoneMark, SetupPage, ListStatus, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, LANG_CHIP_RIGHT, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, DataRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, LibSheetTab, MainTab, Screen,
     SettingsSection, UpdateErrorRow, UpdatesRow,
@@ -206,6 +207,11 @@ pub fn draw_app(
             draw_sub_header(gl, r, batch, st, "Downloads", &[]);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
+        Screen::Addons => {
+            crate::addons_draw::draw_addons(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Add-ons", &[]);
+            draw_subpage_bar(gl, r, batch, st, screen);
+        }
         Screen::TranslateModels => {
             draw_model_picker(gl, r, batch, st);
             draw_sub_header_with_search(gl, r, batch, st, "Model", false, true);
@@ -289,6 +295,9 @@ pub fn draw_app(
     }
     if st.history_dialog.is_some() {
         crate::pages_draw::draw_history_dialog(gl, r, batch, st);
+    }
+    if st.addons.asking_delete.is_some() {
+        crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
     }
     if st.screen == Screen::MangaDetail {
         crate::title_draw::draw_title_overlays(gl, r, batch, st);
@@ -1265,7 +1274,21 @@ fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let d = st.density;
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.35), 0.0);
     draw_popup_panel(batch, pal, d, b);
-    for (row, label, on) in st.choice_rows() {
+    let kind = st.choice_menu.map(|(c, _)| c);
+    for (i, (row, label, on)) in st.choice_rows().into_iter().enumerate() {
+        // A line that needs an add-on that is not here: grey, its note under it.
+        let blocked = kind.and_then(|c| st.choice_blocked(c, i));
+        if let Some(a) = blocked {
+            let line_h = 48.0 * d;
+            r.text(gl, batch, &label, row.x + 16.0 * d, row.y + line_h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), row.w - 32.0 * d, Rgba::hex(pal.sub).with_alpha(0.6), pal.weight(Role::RowTitle));
+            let em = pal.px(Role::Meta, d);
+            let note = a.needs_line();
+            let lines = wrap_lines(r, &note, em, row.w - 32.0 * d, 2, pal.weight(Role::Meta));
+            for (k, line) in lines.iter().enumerate() {
+                r.text(gl, batch, line, row.x + 16.0 * d, row.y + line_h + 2.0 * d + k as f32 * 14.0 * d, em, row.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+            }
+            continue;
+        }
         let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
         r.text(gl, batch, &label, row.x + 16.0 * d, row.y + row.h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), row.w - 60.0 * d, col, pal.weight(Role::RowTitle));
         if on {
@@ -2556,6 +2579,7 @@ fn draw_main_content(
                 };
                 let icon = match row {
                     MoreRow::DownloadedOnly | MoreRow::Downloads => MenuIcon::Download,
+                    MoreRow::Addons => MenuIcon::Storage,
                     MoreRow::Incognito => MenuIcon::Incognito,
                     MoreRow::PrivateLibrary => MenuIcon::Lock,
                     MoreRow::Categories => MenuIcon::Categories,
@@ -2570,6 +2594,7 @@ fn draw_main_content(
                     MoreRow::PrivateLibrary => LineIcon::Lock,
                     MoreRow::Categories => LineIcon::Tag,
                     MoreRow::Downloads => LineIcon::Down,
+                    MoreRow::Addons => LineIcon::Puzzle,
                     MoreRow::Translations => LineIcon::Translate,
                     MoreRow::Settings => LineIcon::Gear,
                     MoreRow::About => LineIcon::Info,
@@ -5163,7 +5188,9 @@ fn draw_settings_sub(
             ("Sharpen pages", "Clearer pages, a little slower".into(), RowKind::Toggle(st.settings.npu_upscale)),
             (
                 "Sharpening model",
-                if st.sharpen_with_rtx() {
+                if let Some(note) = st.feature_note(Feature::RtxPages).filter(|_| st.sharpen_with_rtx()) {
+                    note
+                } else if st.sharpen_with_rtx() {
                     "Fastest, on the graphics card".into()
                 } else if st.settings.npu_model_realesrgan {
                     "Sharper ink and text".into()
@@ -5182,11 +5209,11 @@ fn draw_settings_sub(
                 "Qualcomm AI chip (optional)",
                 st.npu_status_text.clone(),
                 RowKind::Action(if st.npu_installing {
-                    "Wait…"
+                    "Downloading"
                 } else if st.npu_ready {
                     "Ready"
                 } else {
-                    "Install"
+                    "Add-ons"
                 }),
             )
             },
@@ -5217,8 +5244,8 @@ fn draw_settings_sub(
             ("Subtitles by default", "On when a video has them".into(), RowKind::Toggle(st.settings.player_subs_on)),
             (
                 "Video upscaler",
-                if st.desktop && st.rtx_video && st.rtx_frames && st.rtx_files_needed {
-                    "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler; choosing it downloads NVIDIA's files once (443 MB)".into()
+                if let Some(note) = st.feature_note(Feature::RtxUpscaler).filter(|_| st.desktop && st.settings.player_upscaler == "rtx") {
+                    note
                 } else if st.desktop && st.rtx_video {
                     "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler".into()
                 } else if st.desktop {
@@ -5230,7 +5257,7 @@ fn draw_settings_sub(
             ),
             (
                 "Smooth motion",
-                if st.rtx_frames && st.settings.player_upscaler == "rtx" {
+                if st.rtx_frames && st.settings.player_upscaler == "rtx" && st.feature_blocked(Feature::RtxUpscaler).is_none() {
                     "NVIDIA RTX makes the frames between: 24 a second become 48 at 2x, 120 at 5x".into()
                 } else {
                     "Makes motion smoother".into()
@@ -5245,7 +5272,10 @@ fn draw_settings_sub(
                 let (names, at) = st.choice_options(manga_core::ui::Choice::PlayerSmoothMethod);
                 rows.push((
                     "Smooth motion method",
-                    "Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
+                    match st.feature_note(Feature::RtxFrames).filter(|_| st.settings.player_smooth_method == manga_core::model::SmoothMethod::Rtx) {
+                        Some(note) => note,
+                        None => "Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
+                    },
                     RowKind::Value(names.get(at).cloned().unwrap_or_default()),
                 ));
             }
@@ -5349,7 +5379,8 @@ fn draw_settings_sub(
             let g = gp::row_grid(card, gp::RowLead::None, end, d);
             let room = if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };
             let (tb, db) = gp::row_baselines_dp(row_h / d, 1);
-            r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            let tcol = if st.settings_row_blocked(sec, i).is_some() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
+            r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, tcol, pal.weight(Role::RowTitle));
             r.text(gl, batch, sub, g.text_x, y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             if let Some(e) = g.end {
                 match kind {
@@ -5372,7 +5403,8 @@ fn draw_settings_sub(
         let text_w = (st.width - 110.0 * d - 2.0 * sh).min(st.width - value_w - 50.0 * d - 2.0 * sh);
         // The grey line is a size larger than it was, so it may run closer to the switch.
         let sub_w = (st.width - 80.0 * d - 2.0 * sh).min(st.width - value_w - 34.0 * d - 2.0 * sh).max(text_w);
-        r.text(gl, batch, title, 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let tcol = if st.settings_row_blocked(sec, i).is_some() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
+        r.text(gl, batch, title, 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, tcol, pal.weight(Role::RowTitle));
         r.text(gl, batch, sub, 18.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), sub_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         match kind {
             RowKind::Toggle(on) => draw_holo_switch(batch, pal, st.width - 62.0 * d - sh, y + (row_h - 22.0 * d) * 0.5, d, *on),
@@ -6203,6 +6235,15 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
                 r.text(gl, batch, &label, row.x + 20.0 * d, row.y + 32.0 * d, 13.0 * d, row.w - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
                 continue;
             }
+            if let Some(manga_core::ui::PanelAct::NeedsAddon(_)) = act {
+                // The line under a greyed choice: what it needs, small and grey.
+                let em = 11.0 * d;
+                for (k, line) in wrap_lines(r, &label, em, row.w - 64.0 * d, 2, Weight::Regular).iter().enumerate() {
+                    r.text(gl, batch, line, row.x + 32.0 * d, row.y + 14.0 * d + k as f32 * 15.0 * d, em, row.w - 64.0 * d, Rgba::hex(0x9A9A9A), Weight::Regular);
+                }
+                continue;
+            }
+            let blocked = act.is_some_and(|a| st.panel_act_blocked(a));
             if on {
                 batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(0x33B5E5).with_alpha(0.2), 0.0);
             }
@@ -6211,7 +6252,8 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
             if let Some(v) = &value {
                 r.text(gl, batch, v, row.x + row.w - 20.0 * d - vw, row.y + 32.0 * d, 13.0 * d, vw + 2.0, Rgba::hex(0x33B5E5), Weight::Regular);
             }
-            r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 64.0 * d - vw, Rgba::hex(if on { 0x33B5E5 } else { 0xF5F5F5 }), Weight::Regular);
+            let label_col = if blocked { 0x8A8A8A } else if on { 0x33B5E5 } else { 0xF5F5F5 };
+            r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 64.0 * d - vw, Rgba::hex(label_col), Weight::Regular);
         }
         return;
     }
