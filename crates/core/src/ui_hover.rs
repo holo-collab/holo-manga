@@ -117,6 +117,9 @@ impl AppState {
         }
         if self.search_active {
             self.inline_search_spots(&mut out);
+            // The search pages keep their field in use all the time, and what they list under
+            // it is clickable the whole while.
+            self.search_page_spots(&mut out);
             return out;
         }
         self.nav_spots(&mut out);
@@ -307,6 +310,53 @@ impl AppState {
             return true;
         }
         false
+    }
+
+    /// What the search pages list under the field, where it is drawn and where a tap acts: the
+    /// scope chips (or Classic's language chip), a source's name row, a failed source's line and
+    /// each cover. Rows that have gone up under the header light only where they show.
+    fn search_page_spots(&self, out: &mut Vec<HoverSpot>) {
+        let migrate = match self.screen {
+            Screen::GlobalSearch => false,
+            Screen::MigrateSearch => true,
+            _ => return,
+        };
+        let d = self.density;
+        let top = self.header_bottom() - self.scroll_y;
+        let groups = if migrate { &self.migrate_results } else { &self.global_results };
+        for (ry, rh, row) in self.search_page_layout(migrate) {
+            let y = top + ry;
+            match row {
+                SearchRow::Chips if !migrate && self.glass_page() => {
+                    for c in self.search_scope_chips() {
+                        self.push_clipped(out, c, "");
+                    }
+                }
+                SearchRow::Chips => {
+                    let w = self.search_card_x(0) + self.lang_chip_dp(LANG_RESULTS_CHIP_EM) * d - 16.0 * d;
+                    self.push_clipped(out, Rect::new(16.0 * d, y + 8.0 * d, w.max(1.0), (rh - 16.0 * d).max(1.0)), "");
+                }
+                SearchRow::Header(_) if !migrate => self.push_clipped(out, Rect::new(0.0, y, self.width, rh), ""),
+                SearchRow::Header(_) => {}
+                SearchRow::Line(i) => {
+                    if groups.get(i).is_some_and(|g| g.error.is_some()) {
+                        self.push_clipped(out, Rect::new(0.0, y, self.width, rh), "");
+                    }
+                }
+                SearchRow::Carousel(i) => {
+                    let Some(g) = groups.get(i) else { continue };
+                    let off = self.search_row_offset(g.source_id);
+                    let w = self.search_card_w();
+                    for k in 0..g.items.len() {
+                        let x = self.search_card_x(k) - off;
+                        let (x0, x1) = (x.max(0.0), (x + w).min(self.width));
+                        if x1 - x0 > 1.0 {
+                            self.push_clipped(out, Rect::new(x0, y, x1 - x0, rh), "");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The inline search's Back and Clear.
@@ -582,6 +632,7 @@ impl AppState {
                 }
             }
             Screen::MangaDetail => self.title_body_spots(out, probe),
+            Screen::GlobalSearch | Screen::MigrateSearch => self.search_page_spots(out),
             Screen::SourceBrowse => {
                 let hb = self.header_bottom();
                 let bar_h = self.browse_bar_h();

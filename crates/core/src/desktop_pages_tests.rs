@@ -471,3 +471,67 @@ fn the_repositories_page_with_no_lists_still_has_the_field() {
     assert!(st.repo_paste_rect().is_some());
     assert_eq!(st.repo_rows_total_h(), 0.0, "no rows, just the field and a sentence");
 }
+
+// ---- the search page lights what is clickable, with the field in use or not ----
+
+/// The window point at the middle of a page rectangle.
+fn mid(st: &AppState, r: Rect) -> (f32, f32) {
+    (st.frame_shift() + r.x + r.w * 0.5, r.y + r.h * 0.5)
+}
+
+fn lit(st: &AppState, r: Rect) -> bool {
+    let (x, y) = mid(st, r);
+    st.hover_spot_at(x, y).is_some()
+}
+
+/// The first cover of the first source's row, as drawn.
+fn first_cover(st: &AppState) -> Rect {
+    let (ry, rh, _) = st.search_page_layout(false).into_iter().find(|(_, _, r)| matches!(r, SearchRow::Carousel(0))).unwrap();
+    Rect::new(st.search_card_x(0), st.header_bottom() - st.scroll_y + ry, st.search_card_w(), rh)
+}
+
+fn search_page(look: Look, field_in_use: bool) -> AppState {
+    let (_db, mut st) = desk_search(1280.0);
+    st.settings.look = look;
+    st.fit_frame();
+    st.search_active = field_in_use;
+    st
+}
+
+#[test]
+fn on_the_modern_search_page_back_the_cross_the_chips_and_the_covers_light_with_the_field_in_use_or_not() {
+    for in_use in [true, false] {
+        let st = search_page(Look::Modern, in_use);
+        assert!(st.glass_page() && st.desktop);
+        let back = st.back_rect().expect("Back is drawn");
+        assert!(lit(&st, back), "in_use={in_use}: Back lights where it is drawn");
+        let (x, y) = mid(&st, back);
+        assert_eq!(st.hover_spot_at(x, y).unwrap().tip, "Back (Esc)", "in_use={in_use}: and says so");
+        let cross = st.search_clear_rect().unwrap();
+        assert!(lit(&st, cross), "in_use={in_use}: the cross lights");
+        for (i, c) in st.search_scope_chips().into_iter().enumerate() {
+            assert!(lit(&st, c), "in_use={in_use}: chip {i} lights");
+        }
+        let cover = first_cover(&st);
+        assert!(lit(&st, cover), "in_use={in_use}: a result cover lights");
+        // Where nothing is drawn nothing lights: the gap between two covers, and below the rows.
+        let gap = Rect::new(cover.x + cover.w + 2.0, cover.y + 40.0, 4.0, 10.0);
+        assert!(!lit(&st, gap), "in_use={in_use}: the gap between covers does not light");
+        assert!(!lit(&st, Rect::new(cover.x, st.height - 6.0, cover.w, 2.0)), "in_use={in_use}: nor the empty bottom of the page");
+    }
+}
+
+#[test]
+fn on_the_classic_search_page_back_the_covers_and_the_language_chip_light_with_the_field_in_use_or_not() {
+    for in_use in [true, false] {
+        let st = search_page(Look::Classic, in_use);
+        let back = st.back_rect().expect("Back is drawn");
+        assert!(lit(&st, Rect::new(back.x, back.y, 40.0, 40.0)), "in_use={in_use}: Back lights");
+        let cover = first_cover(&st);
+        assert!(lit(&st, cover), "in_use={in_use}: a result cover lights");
+        let (ry, rh, _) = st.search_page_layout(false).into_iter().find(|(_, _, r)| matches!(r, SearchRow::Chips)).unwrap();
+        let chip = Rect::new(st.search_card_x(0), st.header_bottom() - st.scroll_y + ry + 8.0, 40.0, rh - 16.0);
+        assert!(lit(&st, chip), "in_use={in_use}: the language chip lights");
+        assert!(!lit(&st, Rect::new(cover.x + cover.w + 2.0, cover.y + 40.0, 4.0, 10.0)), "in_use={in_use}: the gap between covers does not");
+    }
+}
