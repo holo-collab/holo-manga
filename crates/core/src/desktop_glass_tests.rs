@@ -309,13 +309,13 @@ fn the_download_choices_hang_from_the_button_and_the_more_menu_from_its_button()
     // Cancel closes it.
     tap_rect(&mut st, &db, Rect::new(sh + sheet.cancel.x, sheet.cancel.y, sheet.cancel.w, sheet.cancel.h));
     assert_eq!(st.title_menu, None);
-    // The header's capsule is Refresh and More; the list hangs under More.
+    // The header's capsule is Refresh and More; the menu turns the whole capsule into itself.
     let h = st.header_rects();
     assert_eq!(h.n_boxes, 2);
     tap_rect(&mut st, &db, Rect::new(sh + h.boxes[1].x, h.boxes[1].y, h.boxes[1].w, h.boxes[1].h));
     assert_eq!(st.title_menu, Some(TitleMenu::More));
     let m = st.title_menu_rect().unwrap();
-    assert!(m.y >= h.boxes[1].y + h.boxes[1].h && (m.x + m.w - (h.trailing.unwrap().x + h.trailing.unwrap().w)).abs() < 0.01);
+    assert!((m.y - h.trailing.unwrap().y).abs() < 0.01 && (m.x + m.w - (h.trailing.unwrap().x + h.trailing.unwrap().w)).abs() < 0.01);
 }
 
 #[test]
