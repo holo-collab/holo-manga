@@ -22,10 +22,10 @@ use crate::parts::{draw_book_mark, wrap_two};
 
 /// The strip a scrolled header washes: from the top of the screen to 30 dp under the controls.
 pub(crate) fn edge_rect(st: &AppState) -> Rect {
-    Rect::new(0.0, 0.0, st.width, st.top_ins + 79.0 * st.density)
+    Rect::new(0.0, 0.0, st.width, st.top_ins + 118.0 * st.density)
 }
 
-/// The scrolled header's edge over the covers passing under it.
+/// The scrolled header's edge over the covers passing under it (the mockup's 118 dp).
 pub(crate) fn draw_edge(batch: &mut Batch, st: &AppState) {
     glass::draw_header_edge(batch, palette(st), edge_rect(st), st.header_bottom(), glass_on(st), bg(st));
 }
