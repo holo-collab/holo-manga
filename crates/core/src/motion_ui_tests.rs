@@ -82,8 +82,8 @@ fn the_more_menu_is_its_button_when_it_opens_and_the_menu_when_it_has_grown() {
     assert!(st.needs_scroll_frame(), "a frame is due to start the growth");
     st.advance_motion_ms(0.0);
     let v = st.title_menu_view().unwrap();
-    let button = st.header_rects().boxes[0];
-    assert_eq!(v.anchor, button, "it hangs from the header's More button");
+    let button = st.header_rects().trailing.unwrap();
+    assert_eq!(v.anchor, button, "it hangs from the header's More capsule");
     let s = st.title_menu_shape(&v);
     assert_eq!([s.x, s.y, s.w, s.h], [button.x, button.y, button.w, button.h], "it starts as the button");
     assert_eq!(s.radius, button.h * 0.5, "a capsule at the start");
@@ -91,7 +91,55 @@ fn the_more_menu_is_its_button_when_it_opens_and_the_menu_when_it_has_grown() {
     let s = st.title_menu_shape(&v);
     assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h]);
     assert_eq!((s.thickness, s.words), (1.5, 1.0));
+    assert_eq!(s.radius, gp::MENU_GROWN_R_DP * st.density, "the approved end corner");
     assert!(!st.needs_scroll_frame(), "settled: no more frames");
+}
+
+#[test]
+fn the_finished_menu_covers_its_button_with_their_top_right_corners_together() {
+    for wide in [false, true] {
+        let (_db, mut st) = title(Look::Modern);
+        if wide {
+            st.desktop = true;
+            st.width = 1280.0 * st.density;
+            st.height = 800.0 * st.density;
+            st.set_window_width(st.width);
+        }
+        let cap = st.header_rects().trailing.unwrap();
+        st.open_title_menu(TitleMenu::More);
+        let v = st.title_menu_view().unwrap();
+        assert_eq!(v.anchor, cap, "the whole capsule is what grows");
+        assert!((v.rect.x + v.rect.w - (cap.x + cap.w)).abs() < 0.01, "right edges together (wide {wide})");
+        assert!((v.rect.y - cap.y).abs() < 0.01, "top edges together (wide {wide})");
+        assert!(v.rect.w >= cap.w && v.rect.h >= cap.h, "it covers the capsule");
+    }
+}
+
+#[test]
+fn no_button_glass_is_drawn_once_the_menu_glass_is_and_the_button_returns_after() {
+    let (_db, mut st) = title(Look::Modern);
+    assert!(!st.more_capsule_is_menu());
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(0.0);
+    assert!(!st.more_capsule_is_menu(), "at the very start the button is all there is");
+    run_to_rest(&mut st);
+    assert!(st.more_capsule_is_menu(), "open: the menu is the button's glass");
+    st.close_title_menu_animated();
+    assert!(st.more_capsule_is_menu(), "closing: still the menu's glass");
+    run_to_rest(&mut st);
+    assert!(!st.more_capsule_is_menu(), "closed: the button is back");
+}
+
+#[test]
+fn the_filter_menu_does_not_take_the_button_glass_and_classic_never_does() {
+    let (_db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::Filter);
+    run_to_rest(&mut st);
+    assert!(!st.more_capsule_is_menu());
+    let (_db, mut st) = title(Look::Classic);
+    st.open_title_menu(TitleMenu::More);
+    run_to_rest(&mut st);
+    assert!(!st.more_capsule_is_menu());
 }
 
 #[test]
@@ -103,10 +151,10 @@ fn in_the_middle_the_menu_is_one_shape_between_the_two() {
     for p in [0.25, 0.55] {
         st.motion.menu.x = p;
         let s = st.title_menu_shape(&v);
-        let want = menu_shape(p, false, [v.anchor.x, v.anchor.y, v.anchor.w, v.anchor.h], v.anchor.h * 0.5, [v.rect.x, v.rect.y, v.rect.w, v.rect.h], gp::MENU_R_DP * st.density);
+        let want = menu_shape(p, false, [v.anchor.x, v.anchor.y, v.anchor.w, v.anchor.h], v.anchor.h * 0.5, [v.rect.x, v.rect.y, v.rect.w, v.rect.h], gp::MENU_GROWN_R_DP * st.density);
         assert_eq!(s, want);
         assert!(s.w > v.anchor.w && s.w < v.rect.w, "size, place and corner move together at {p}");
-        assert!(s.radius > gp::MENU_R_DP * st.density * 0.99 || s.radius < v.anchor.h * 0.5);
+        assert!(s.radius > v.anchor.h * 0.5 * 0.99 - 1.0 && s.radius < gp::MENU_GROWN_R_DP * st.density + 0.01);
     }
 }
 

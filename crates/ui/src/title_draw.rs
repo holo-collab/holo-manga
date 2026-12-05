@@ -421,7 +421,10 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     glass::draw_capsule(batch, pal, d, back, fill, under);
     glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, ink);
     if let Some(t) = h.trailing {
-        glass::draw_capsule(batch, pal, d, t, fill, under);
+        // While the menu is drawn it IS the capsule's glass: no button glass under it.
+        if !st.more_capsule_is_menu() {
+            glass::draw_capsule(batch, pal, d, t, fill, under);
+        }
         let b = h.boxes[h.n_boxes.saturating_sub(1)];
         let more = st.more_button_ink();
         glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, ink.with_alpha(more));
@@ -593,7 +596,7 @@ fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let shape = st.title_menu_shape(&view);
     // Not yet formed (or just gone): the button is all there is; a half-formed pale bubble over
     // it would only hide its dots.
-    if shape.materialise < 0.15 {
+    if shape.materialise < manga_core::motion::MENU_DRAWN_FROM {
         return;
     }
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);

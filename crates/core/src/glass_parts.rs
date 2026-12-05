@@ -531,6 +531,8 @@ pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rec
 // ---- Menu ----
 
 pub const MENU_R_DP: f32 = 20.0;
+/// The grown menu's corner (the approved look), a little rounder than a still menu's.
+pub const MENU_GROWN_R_DP: f32 = 26.0;
 pub const MENU_PAD_Y_DP: f32 = 6.0;
 pub const MENU_ITEM_H_DP: f32 = 44.0;
 /// A rule between groups: 1 dp with 4 dp above and below.

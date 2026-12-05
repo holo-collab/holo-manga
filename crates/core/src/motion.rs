@@ -187,6 +187,9 @@ pub struct MenuShape {
     pub words: f32,
 }
 
+/// The menu's glass is drawn from this `materialise` on (before it, the button is all there is).
+pub const MENU_DRAWN_FROM: f32 = 0.15;
+
 pub fn menu_shape(m: f32, reduced: bool, from: [f32; 4], r_from: f32, to: [f32; 4], r_to: f32) -> MenuShape {
     let mm = if reduced { 1.0 } else { m };
     MenuShape {

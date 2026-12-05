@@ -5,7 +5,7 @@
 //! on where things are heading, not where they are in the middle of moving).
 
 use super::*;
-use crate::motion::{self, bar_rect, menu_shape, MenuShape};
+use crate::motion::{self, bar_rect, menu_shape, MenuShape, MENU_DRAWN_FROM};
 
 /// The glass menu as drawn: the button it grew from, its finished place, its lines.
 #[derive(Clone, Debug)]
@@ -126,7 +126,8 @@ impl AppState {
         match self.title_menu? {
             TitleMenu::More => {
                 let hr = self.header_rects();
-                hr.trailing.map(|_| hr.boxes[hr.n_boxes.saturating_sub(1)])
+                // The whole capsule (Refresh and More on a computer) turns into the menu.
+                hr.trailing
             }
             TitleMenu::Filter => Some(self.title_flow().filter),
             // The tag or the author's name that was tapped.
@@ -150,7 +151,17 @@ impl AppState {
         let d = self.density;
         let a = [v.anchor.x, v.anchor.y, v.anchor.w, v.anchor.h];
         let t = [v.rect.x, v.rect.y, v.rect.w, v.rect.h];
-        menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_R_DP * d)
+        menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_GROWN_R_DP * d)
+    }
+
+    /// True while the menu that grew out of the header's capsule is drawn as glass: the capsule's
+    /// own glass is not drawn then (the menu is that glass), so nothing empty is left behind.
+    pub fn more_capsule_is_menu(&self) -> bool {
+        if !self.modern() {
+            return false;
+        }
+        let Some(v) = self.title_menu_view() else { return false };
+        v.kind == TitleMenu::More && self.title_menu_shape(&v).materialise >= MENU_DRAWN_FROM
     }
 
     /// How visible the header's More button (its dots) is: it gives way to the menu growing out

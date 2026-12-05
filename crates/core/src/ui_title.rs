@@ -1134,7 +1134,12 @@ impl AppState {
         match self.title_menu? {
             TitleMenu::More => {
                 // A computer's capsule is Refresh and More: the list hangs from the last.
+                // The finished menu covers the capsule it grew from: their top right corners
+                // are together (the capsule turns into the menu).
                 let hr = self.header_rects();
+                if let Some(t) = hr.trailing {
+                    return Some(gp::menu(t.x + t.w - w, t.y, w, n, rules, d));
+                }
                 let b = hr.boxes[hr.n_boxes.saturating_sub(1)];
                 Some(gp::menu(self.width - gp::SIDE_DP * d - w, b.y + b.h + 8.0 * d, w, n, rules, d))
             }
