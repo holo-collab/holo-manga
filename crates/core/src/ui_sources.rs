@@ -574,7 +574,8 @@ impl AppState {
         if self.glass_page() {
             // One segmented control: Popular | Latest. The filter is a button in the header.
             let d = self.density;
-            let seg = super::glass_parts::segmented(self.content_left() + super::glass_parts::SIDE_DP * d, y + 7.0 * d, (self.content_width() - 2.0 * super::glass_parts::SIDE_DP * d).max(1.0).min(if self.desktop { 360.0 * d } else { f32::MAX }), 2, d);
+            // It goes up with the page, as the Manga | Anime control does.
+            let seg = super::glass_parts::segmented(self.content_left() + super::glass_parts::SIDE_DP * d, y + 7.0 * d - self.scroll_y.max(0.0), (self.content_width() - 2.0 * super::glass_parts::SIDE_DP * d).max(1.0).min(if self.desktop { 360.0 * d } else { f32::MAX }), 2, d);
             return (seg.taps[0], seg.taps[1], Rect::new(0.0, 0.0, 0.0, 0.0));
         }
         let fw = 104.0 * d;

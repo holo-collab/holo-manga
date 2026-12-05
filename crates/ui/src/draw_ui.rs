@@ -3135,7 +3135,7 @@ pub(crate) fn draw_manga_grid(
     // edge), so they are drawn to the top of the screen.
     let flow = st.library_flow();
     // The Private library's covers go up under the scrolled header too.
-    let cull_top = if flow || st.rows_under_header() { 0.0 } else { grid_top };
+    let cull_top = if flow || st.rows_under_header() || (st.screen == Screen::SourceBrowse && st.glass_page()) { 0.0 } else { grid_top };
     // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
     // neutral dark pill; a tick on every cover while several are being picked.
     let phone_modern = pal.round;
@@ -3511,8 +3511,11 @@ fn draw_source_browse(
     // Pinned Popular / Latest / Search sub-bar
     if st.glass_page() {
         // One segmented control under the header; the filter is a button in the header.
-        batch.rect(Rect::new(0.0, hb, st.width, bar_h), Rgba::hex(bg(st)), 0.0);
+        // No band behind it: it goes up with the page and the covers pass under it and the header.
         let (popular, latest, _) = st.browse_bar_parts();
+        if popular.y + popular.h < hb {
+            return;
+        }
         let seg = gp::segmented(popular.x, popular.y, latest.x + latest.w - popular.x, 2, d);
         glass::draw_segmented(gl, r, batch, pal, d, &seg, &["Popular", "Latest"], if st.browse_feed == BrowseFeed::Latest { 1 } else { 0 });
         return;
