@@ -28,6 +28,14 @@ fn is_body(i: &Instance, r: Rect) -> bool {
     i.rect[2] >= r.w * 0.9 && i.rect[3] >= r.h * 0.9
 }
 
+/// 1 when the middle of `i` is well inside `cap`, falling to 0 at its edge: an icon is not drawn
+/// outside the glass it sits on, whichever size the glass is at that moment.
+fn inside_factor(i: &Instance, cap: Rect) -> f32 {
+    let cx = i.rect[0] + i.rect[2] * 0.5;
+    let room = (cx - cap.x).min(cap.x + cap.w - cx);
+    (room / (i.rect[2] * 0.5).max(1.0)).clamp(0.0, 1.0)
+}
+
 fn faded(mut i: Instance, a: f32) -> Instance {
     for c in &mut i.color {
         *c *= a;
@@ -57,7 +65,7 @@ fn trailing_change(batch: &mut Batch, st: &AppState, now: Option<Rect>, q: f32) 
                 j.rect = [to.x + (i.rect[0] - t.x) * kx, to.y + (i.rect[1] - t.y) * ky, i.rect[2] * kx, i.rect[3] * ky];
                 faded(j, appear)
             } else {
-                faded(i, q)
+                faded(i, q * inside_factor(&i, to))
             }
         });
     }
@@ -66,7 +74,12 @@ fn trailing_change(batch: &mut Batch, st: &AppState, now: Option<Rect>, q: f32) 
         let gone = now.is_none();
         let n = batch.len();
         let _ = n;
-        batch.insert_at(usize::MAX, old_items.iter().filter(|i| gone || !is_body(i, o)).map(|i| faded(*i, 1.0 - q)));
+        // ... and only while they are still over the glass (the capsule's size now).
+        let cap = match now {
+            Some(t) => Rect::new(lerp(o.x, t.x, q), lerp(o.y, t.y, q), lerp(o.w, t.w, q), lerp(o.h, t.h, q)),
+            None => o,
+        };
+        batch.insert_at(usize::MAX, old_items.iter().filter(|i| gone || !is_body(i, o)).map(|i| faded(*i, (1.0 - q) * inside_factor(i, cap))));
     }
     let _ = st;
 }
@@ -139,7 +152,29 @@ mod tests {
         assert_eq!(it.len(), 4, "page, body, new icon, old icon");
         assert!(it[1].rect[2] > 60.0 && it[1].rect[2] < 100.0, "the body is between the two sizes: {}", it[1].rect[2]);
         assert!((it[2].color[3] - 0.5).abs() < 1e-6, "the new icon fades in");
-        assert!((it[3].color[3] - 0.5).abs() < 1e-6 && it[3].rect[0] > 340.0, "the old icon fades out where it was");
+        assert!(it[3].color[3] > 0.0 && it[3].color[3] <= 0.5 && it[3].rect[0] > 340.0, "the old icon fades out where it was");
+        // An old icon that the shrinking capsule has left behind is not drawn at all.
+        let mut b = Batch::new();
+        b.mark_controls();
+        capsule(&mut b, new);
+        trailing_change(&mut b, &st, Some(new), 0.5);
+        let old_icon_cx = 350.0;
+        let cap_left = lerp(300.0, 340.0, 0.5);
+        assert!(old_icon_cx > cap_left, "(the icon is inside at this moment)");
+        let mut b = Batch::new();
+        b.mark_controls();
+        let (far_old, far_new) = (Rect::new(300.0, 10.0, 100.0, 44.0), Rect::new(360.0, 10.0, 40.0, 44.0));
+        capsule(&mut b, far_new);
+        OLD_TRAIL.with(|o| {
+            let mut items = Vec::new();
+            let mut tmp = Batch::new();
+            tmp.circle(310.0, 32.0, 4.0, Rgba::hex(0x000000));
+            tmp.rect(far_old, Rgba::hex(0xffffff), 22.0);
+            items.extend_from_slice(tmp.instances());
+            *o.borrow_mut() = (Some(far_old), items);
+        });
+        trailing_change(&mut b, &st, Some(far_new), 0.8);
+        assert_eq!(b.instances().last().unwrap().color[3], 0.0, "an old icon outside the capsule is gone");
         // Done: the body is the new capsule and the old icon is gone.
         let mut b = Batch::new();
         b.mark_controls();

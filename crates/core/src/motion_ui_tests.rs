@@ -614,3 +614,40 @@ fn on_a_wide_window_the_light_under_the_mouse_is_the_menu_line_moved_by_the_side
     assert_eq!(gate, 0.0, "nothing grown under it yet: no light");
     assert!(page_rect.w <= row.w);
 }
+
+#[test]
+fn no_light_on_a_page_that_is_still_sliding_but_the_controls_that_stay_are_lit_throughout() {
+    let (db, mut st) = library_seen(Look::Modern);
+    st.desktop = true;
+    st.width = 1280.0 * st.density;
+    st.height = 800.0 * st.density;
+    st.set_window_width(st.width);
+    st.page_change_seen();
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    st.page_change_seen();
+    st.detail_loading = false;
+    st.advance_motion_ms(40.0);
+    assert!(st.page_slide_now(st.width).is_some(), "still sliding");
+    let shift = st.frame_shift();
+    let row = st.detail_row_rect(0).expect("a chapter row");
+    let on_row = Rect::new(row.x + shift, row.y, row.w, row.h);
+    assert!(!st.hover_light_allowed(on_row), "a row of the moving page is not lit");
+    let back = st.back_rect().unwrap();
+    assert!(st.hover_light_allowed(Rect::new(back.x + shift, back.y, back.w, back.h)), "Back stays still and is lit");
+    assert!(st.hover_light_allowed(Rect::new(10.0, 300.0, 100.0, 40.0)) || st.side_frame() == 0.0, "the side panel is lit");
+    run_to_rest(&mut st);
+    assert!(st.hover_light_allowed(on_row), "once it has settled the row can be lit");
+}
+
+#[test]
+fn no_light_on_the_lines_of_a_sheet_that_is_still_rising() {
+    let (_db, mut st) = library(Look::Modern);
+    st.lib_sheet_open = true;
+    st.advance_motion_ms(30.0);
+    assert!(st.overlay_form() < 0.999);
+    let line = Rect::new(100.0, st.height - 300.0, 600.0, 100.0);
+    assert!(!st.hover_light_allowed(line));
+    run_to_rest(&mut st);
+    assert!(st.hover_light_allowed(line));
+}
