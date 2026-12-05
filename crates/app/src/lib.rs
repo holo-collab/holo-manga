@@ -62,6 +62,7 @@ enum Msg {
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
     SystemLook { dark: bool, lang: String },
+    ReduceMotion(bool),
     Touch { kind: i32, x: f32, y: f32 },
     TouchUp { x: f32, y: f32, vx: f32, vy: f32 },
     Pinch { phase: i32, scale: f32, fx: f32, fy: f32 },
@@ -626,6 +627,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::SystemLook { dark, lang } => {
                     state.on_system_look(dark, &lang);
+                    dirty = true;
+                }
+                Msg::ReduceMotion(on) => {
+                    state.set_system_reduced(on);
                     dirty = true;
                 }
                 Msg::Touch { kind, x, y } => {
@@ -2014,6 +2019,11 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSetSystemLook
         send(Msg::SystemLook { dark, lang: jstr(env, &lang) });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSetReduceMotion(_env: EnvUnowned<'_>, _cls: JClass<'_>, on: jboolean) {
+    send(Msg::ReduceMotion(on));
 }
 
 #[unsafe(no_mangle)]

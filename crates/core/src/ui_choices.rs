@@ -132,12 +132,33 @@ impl AppState {
         glass_parts::row_min_dp(if self.frosted_row_two() { 2 } else { 1 })
     }
 
+    /// Where the Reduce motion row starts (dp from the top of the page): a card of its own
+    /// under Frosted glass, as tall as it.
+    fn reduce_row_y(&self) -> f32 {
+        FROSTED_Y + self.frosted_row_h() + 12.0
+    }
+
+    /// What Reduce motion says it does, and that the device decides until the switch is used.
+    pub fn reduce_motion_text(&self) -> &'static str {
+        if self.desktop {
+            "No bouncing or sliding. Follows this computer until you change it"
+        } else {
+            "No bouncing or sliding, only short fades. Follows your phone until you change it."
+        }
+    }
+
+    /// The Reduce motion row (Modern only).
+    pub fn reduce_row_rect(&self) -> Rect {
+        let d = self.density;
+        self.card_row_rect(Rect::new(0.0, self.appearance_top() + self.reduce_row_y() * d, self.width, self.frosted_row_h() * d))
+    }
+
     /// The glass Appearance page's layout: a label and the look cards, a label and the
     /// Theme track, the Frosted glass card, then Library (Display, Columns, Unread badges) and
     /// Size (Interface size) in cards of their own. A computer has no Columns row.
     pub fn appearance_geom(&self) -> AppearanceGeom {
         let d = self.density;
-        let library_label = FROSTED_Y + self.frosted_row_h() + glass_parts::LABEL_TOP_DP;
+        let library_label = self.reduce_row_y() + self.frosted_row_h() + glass_parts::LABEL_TOP_DP;
         let library_card = library_label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
         // Display and Columns have a second line (the value); Unread badges has none.
         let mut heights: Vec<f32> = vec![glass_parts::row_min_dp(1)];
@@ -281,6 +302,10 @@ impl AppState {
             }
             if self.frosted_row_rect().contains(x, y) {
                 self.toggle_frosted_glass(db);
+                return true;
+            }
+            if self.reduce_row_rect().contains(x, y) {
+                self.toggle_reduce_motion(db);
                 return true;
             }
         }

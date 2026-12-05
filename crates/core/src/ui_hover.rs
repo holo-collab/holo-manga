@@ -978,6 +978,7 @@ impl AppState {
                     }
                 }
                 self.push_clipped(out, self.frosted_row_rect(), "");
+                self.push_clipped(out, self.reduce_row_rect(), "");
             }
         }
         for idx in 0..self.settings_row_count(sec) {

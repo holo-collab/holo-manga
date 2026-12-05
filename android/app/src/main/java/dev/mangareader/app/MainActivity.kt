@@ -314,6 +314,7 @@ class MainActivity : Activity() {
 
         nativeInit(this, filesDir.absolutePath, density, resources.configuration.fontScale)
         sendSystemLook(resources.configuration)
+        sendReduceMotion()
         nativePrivateCapabilities(canUseBiometrics(), hasPrivateBiometric())
         nativeInitNpu(
             applicationInfo.nativeLibraryDir,
@@ -338,6 +339,8 @@ class MainActivity : Activity() {
         super.onResume()
         pickingDocument = false
         pipClosedByUser = false
+        // "Remove animations" (or the animation scale set to off) can change while the app is away.
+        sendReduceMotion()
     }
 
     override fun onStop() {
@@ -828,6 +831,14 @@ class MainActivity : Activity() {
     fun onResumePlayer() { playerHost.resume() }
     fun onSeekPlayer(ms: Long) { playerHost.seekTo(ms) }
     fun onSetPlayerSpeed(speed: Float) { playerHost.setSpeed(speed) }
+
+    /** Tells the app whether the phone asks for no animations (its animation scale is off). */
+    private fun sendReduceMotion() {
+        val g = android.provider.Settings.Global
+        val off = g.getFloat(contentResolver, g.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
+            g.getFloat(contentResolver, g.TRANSITION_ANIMATION_SCALE, 1f) == 0f
+        nativeSetReduceMotion(off)
+    }
 
     /** Tells the app whether the phone is in dark mode, and which language it speaks. */
     private fun sendSystemLook(c: android.content.res.Configuration) {
@@ -1964,6 +1975,7 @@ class MainActivity : Activity() {
     private external fun nativeSurfaceReady(surface: Surface)
     private external fun nativeSurfaceDestroyed()
     private external fun nativeSetSystemLook(dark: Boolean, lang: String)
+    private external fun nativeSetReduceMotion(on: Boolean)
     private external fun nativeInsets(top: Int, bottom: Int)
     private external fun nativeTouch(kind: Int, x: Float, y: Float)
     private external fun nativeTouchUp(x: Float, y: Float, vx: Float, vy: Float)

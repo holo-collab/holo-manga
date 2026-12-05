@@ -27,6 +27,7 @@ mod player;
 #[cfg(video)]
 mod video;
 mod prompt;
+mod reduce_motion;
 mod script;
 mod settings_panel;
 mod sharpen;
@@ -568,6 +569,8 @@ struct App {
     /// A test script's steps still to run, and when the next may run.
     script: VecDeque<Step>,
     next_step_ms: u64,
+    /// When the system's Reduce motion was last looked at.
+    reduce_checked: Instant,
     /// Save the next frame here.
     shot: Option<PathBuf>,
     /// For answers from threads the window starts (file choosers).
@@ -1789,6 +1792,11 @@ impl ApplicationHandler<Msg> for App {
             }
             WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => self.lock_private(),
             WindowEvent::Focused(true) => {
+                // The system's Reduce motion may have been changed while the app was behind.
+                if self.reduce_checked.elapsed() > Duration::from_secs(5) {
+                    self.reduce_checked = Instant::now();
+                    self.state.set_system_reduced(reduce_motion::system_reduces_motion());
+                }
                 self.redraw_after = None;
                 self.dirty = true;
             }
@@ -2174,6 +2182,7 @@ fn main() {
     let mut state = AppState::new(scale);
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
+    state.set_system_reduced(reduce_motion::system_reduces_motion());
     state.addons.pack_parts = addons::pack_parts();
     state.load_from_db(&db);
     state.show_setup_if_needed();
@@ -2225,6 +2234,7 @@ fn main() {
         quit: false,
         script,
         next_step_ms: 0,
+        reduce_checked: Instant::now(),
         shot: None,
         send: window_send,
         clipboard: None,

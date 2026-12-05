@@ -695,3 +695,32 @@ fn each_destructive_data_row_reaches_its_own_action_and_nothing_else() {
         }
     }
 }
+
+#[test]
+fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it() {
+    let (db, mut st) = appearance(Look::Modern, false);
+    let d = st.density;
+    let (f, r) = (st.frosted_row_rect(), st.reduce_row_rect());
+    assert_eq!(r.y, f.y + f.h + 12.0 * d, "12 dp under Frosted glass, as that is under Theme");
+    assert_eq!((r.x, r.w, r.h), (f.x, f.w, f.h));
+    let geom = st.appearance_geom();
+    assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 24.0 * d, "the Library label moved down by the new card");
+    assert!(!st.reduced_motion());
+    tap_rect(&mut st, &db, r);
+    assert!(st.reduced_motion() && st.settings.reduce_chosen);
+    assert!(db.load_settings().reduce_motion, "kept");
+    tap_rect(&mut st, &db, r);
+    assert!(!st.reduced_motion());
+    let words = st.reduce_motion_text();
+    assert!(words.contains("Follows your phone") && !words.to_lowercase().contains("computer"), "{words}");
+    let (_db, desk) = appearance(Look::Modern, true);
+    assert!(desk.reduce_motion_text().contains("this computer"));
+}
+
+#[test]
+fn the_reduce_motion_switch_shows_what_is_in_force_even_when_the_device_decides() {
+    let (_db, mut st) = appearance(Look::Modern, false);
+    st.set_system_reduced(true);
+    assert!(st.reduced_motion(), "the row's switch is drawn from this");
+    assert!(!st.settings.reduce_chosen);
+}

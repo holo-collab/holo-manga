@@ -93,31 +93,35 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     let opts = st.theme_option_rects();
     let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
     crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
-    // Frosted glass: a card of its own; on a phone its words use two lines.
-    let f = st.frosted_row_rect();
-    card(batch, pal, d, f);
-    let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
-    let words = st.glass_text();
-    let (lines, split) = if st.frosted_row_two() {
-        crate::parts::measure_desc(r, st, pal, words, fg.text_w);
-        st.desc_measured(words, fg.text_w).unwrap_or((2, 0))
-    } else {
-        (1, 0)
-    };
-    // The row is as tall as two lines; a description that fits on one is centred as one.
-    let rows_h = f.h;
-    let shown = if lines >= 2 { 2 } else { 1 };
-    let (tb, db) = gp::row_baselines_dp(rows_h / d, shown);
-    r.text(gl, batch, "Frosted glass", fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let (de, col, wt) = (pal.px(Role::RowDesc, d), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-    if shown == 2 && split > 0 && split < words.len() {
-        r.text(gl, batch, words[..split].trim_end(), fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
-        r.text(gl, batch, &words[split..], fg.text_x, f.y + (db + gp::ROW_DESC_LINE_DP) * d, de, fg.text_w, col, wt);
-    } else {
-        r.text(gl, batch, words, fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
-    }
-    if let Some(e) = fg.end {
-        glass::draw_switch(batch, pal, d, e, st.settings.frosted_glass);
+    // Frosted glass and Reduce motion: a card of their own each; on a phone the words use two
+    // lines.
+    let rows: [(Rect, &str, &str, bool); 2] = [
+        (st.frosted_row_rect(), "Frosted glass", st.glass_text(), st.settings.frosted_glass),
+        (st.reduce_row_rect(), "Reduce motion", st.reduce_motion_text(), st.reduced_motion()),
+    ];
+    for (f, name, words, on) in rows {
+        card(batch, pal, d, f);
+        let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
+        let (lines, split) = if st.frosted_row_two() {
+            crate::parts::measure_desc(r, st, pal, words, fg.text_w);
+            st.desc_measured(words, fg.text_w).unwrap_or((2, 0))
+        } else {
+            (1, 0)
+        };
+        // The row is as tall as two lines; a description that fits on one is centred as one.
+        let shown = if lines >= 2 { 2 } else { 1 };
+        let (tb, db) = gp::row_baselines_dp(f.h / d, shown);
+        r.text(gl, batch, name, fg.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), fg.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        let (de, col, wt) = (pal.px(Role::RowDesc, d), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        if shown == 2 && split > 0 && split < words.len() {
+            r.text(gl, batch, words[..split].trim_end(), fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
+            r.text(gl, batch, &words[split..], fg.text_x, f.y + (db + gp::ROW_DESC_LINE_DP) * d, de, fg.text_w, col, wt);
+        } else {
+            r.text(gl, batch, words, fg.text_x, f.y + db * d, de, fg.text_w, col, wt);
+        }
+        if let Some(e) = fg.end {
+            glass::draw_switch(batch, pal, d, e, on);
+        }
     }
     glass::draw_label(gl, r, batch, pal, d, left, top + g.library_label_y, label_w, "Library");
     let (first, last) = (st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, 0), st.settings_row_rect(manga_core::ui::SettingsSection::Appearance, g.n_rows - 2));
