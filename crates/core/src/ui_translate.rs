@@ -91,7 +91,7 @@ impl AppState {
             tick("ko", "Korean"),
             tick("zh", "Chinese"),
             tick("latin", "English, Indonesian and more"),
-            ("Translate into".into(), "Language the translation is written in".into(), RowEnd::Value(s.translate_language.clone())),
+            ("Translate into".into(), "Language of the translation".into(), RowEnd::Value(s.translate_language.clone())),
             ("AI service".into(), self.ai_service_summary(), RowEnd::Value(self.ai_service_state().into())),
             ("Pages sent at once".into(), "More pages per request keeps names consistent but waits longer".into(), RowEnd::Value(s.translate_pages.to_string())),
             (
@@ -139,7 +139,7 @@ impl AppState {
             ("4. Model".into(), if s.translate_model.is_empty() { "Not set".into() } else { s.translate_model.clone() }, RowEnd::Action("")),
             (
                 "5. Reasoning".into(),
-                "How long the model thinks first. Lower is faster and cheaper".into(),
+                "Lower is faster and cheaper".into(),
                 RowEnd::Value(EFFORT_CHOICES.iter().find(|e| e.0 == s.translate_effort).map_or("Default", |e| e.1).into()),
             ),
             (

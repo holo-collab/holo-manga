@@ -74,6 +74,69 @@ pub(crate) fn wrap_two(r: &mut Renderer, text: &str, em_px: f32, w_px: f32, weig
     (2, split.min(text.len()))
 }
 
+/// A Settings note broken into at most `max_lines` lines of whole words: each line's byte
+/// range in `text`. The last line is what is left, and the text drawing cuts it with an
+/// ellipsis if it is still too long. Empty text has no line.
+pub(crate) fn wrap_note(r: &mut Renderer, text: &str, em_px: f32, w_px: f32, weight: manga_platform::fonts::Weight, max_lines: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let rest = &text[start..];
+        if out.len() + 1 >= max_lines || r.measure(rest, em_px, w_px * 4.0, weight) <= w_px {
+            out.push((start, text.len()));
+            break;
+        }
+        // The longest run of whole words that fits; at least one word.
+        let mut split = 0;
+        for (i, c) in rest.char_indices() {
+            if c == ' ' && i > 0 {
+                if r.measure(&rest[..i], em_px, w_px * 4.0, weight) <= w_px {
+                    split = i;
+                } else {
+                    break;
+                }
+            }
+        }
+        if split == 0 {
+            split = rest.find(' ').unwrap_or(rest.len());
+        }
+        out.push((start, start + split));
+        start += split;
+        while text[start..].starts_with(' ') {
+            start += 1;
+        }
+    }
+    out
+}
+
+/// True when the last line of a wrapped note is still wider than its room (it will be cut).
+#[cfg(test)]
+pub(crate) fn note_is_cut(r: &mut Renderer, text: &str, lines: &[(usize, usize)], em_px: f32, w_px: f32, weight: manga_platform::fonts::Weight) -> bool {
+    lines.last().is_some_and(|&(a, b)| r.measure(text[a..b].trim_end(), em_px, f32::MAX, weight) > w_px)
+}
+
+/// Measures every note of a page's rows (in the frame `fx`, `fw` wide) once, and remembers
+/// each count in the state, where the rows' heights are worked out from it.
+pub(crate) fn measure_notes(r: &mut Renderer, st: &manga_core::ui::AppState, pal: &Palette, rows: &[(String, String, manga_core::ui::SetRowKind)], fx: f32, fw: f32) {
+    let d = st.density;
+    for (_, note, kind) in rows {
+        // The end word first: the room the note has depends on its real width.
+        if let Some((word, em_dp, cap_dp)) = st.settings_end_word(kind) {
+            if st.end_w_measured(word, em_dp).is_none() {
+                let role = if matches!(kind, manga_core::ui::SetRowKind::Action(_)) && pal.round { Role::Button } else { Role::RowValue };
+                let w = r.measure(word, pal.px(role, d), cap_dp * d, pal.weight(role));
+                st.set_end_w_measured(word, em_dp, w);
+            }
+        }
+        let room = st.settings_note_room_px(kind, fx, fw);
+        if note.is_empty() || st.note_measured(note, room).is_some() {
+            continue;
+        }
+        let lines = wrap_note(r, note, pal.px(Role::RowDesc, d), room, pal.weight(Role::RowDesc), manga_core::ui::NOTE_MAX_LINES);
+        st.set_note_measured(note, room, lines.len().max(1));
+    }
+}
+
 /// Measures a description once for its room and size, and remembers it in the state, where
 /// the row layout reads it. Costs a lookup when it is already known.
 pub(crate) fn measure_desc(r: &mut Renderer, st: &manga_core::ui::AppState, pal: &Palette, text: &str, w_px: f32) {

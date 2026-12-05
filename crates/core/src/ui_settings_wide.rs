@@ -56,13 +56,141 @@ pub enum SetRowKind {
     Toggle(bool),
     /// A small button (an empty word is a plain chevron).
     Action(&'static str),
+    /// Words only: nothing to tap, so no chevron and no hover.
+    Info,
 }
+
+/// The most grey lines a Settings note may use before it is cut with an ellipsis.
+pub const NOTE_MAX_LINES: usize = 3;
 
 /// A Modern settings row is 60 dp high, Classic's 68.
 const MODERN_ROW_DP: f32 = 60.0;
 const CLASSIC_ROW_DP: f32 = 68.0;
 
+/// Where Reader's "Qualcomm AI chip" row is on a phone.
+pub const QUALCOMM_ROW: usize = 5;
+
 impl AppState {
+    /// How wide `text` is at `em_dp`, capped at `cap_dp`: what the drawing side measured, or
+    /// (before any drawing) a guess a little wide on purpose, so a note never runs under an end
+    /// part. Core has no fonts; the drawing side measures every end word before it lays rows
+    /// out, so layout, drawing and the tests all read the same numbers.
+    fn end_est_px(&self, text: &str, em_dp: f32, cap_dp: f32) -> f32 {
+        match self.end_w_measured(text, em_dp) {
+            Some(px) => px.min(cap_dp * self.density),
+            None => (text.chars().count() as f32 * em_dp * 0.7).min(cap_dp) * self.density,
+        }
+    }
+
+    /// The word at a row's right end that takes room beside the note (a value, or a button's
+    /// word), with its text size and its widest room, both in dp.
+    pub fn settings_end_word<'a>(&self, kind: &'a SetRowKind) -> Option<(&'a str, f32, f32)> {
+        match kind {
+            SetRowKind::Value(v) => Some((v.as_str(), 13.0, 132.0)),
+            SetRowKind::Action(a) if !a.is_empty() => Some((*a, if self.modern() { 15.0 } else { 13.0 }, 84.0)),
+            _ => None,
+        }
+    }
+
+    /// How wide the grey note (and the name) of a row may run in the frame `fx`, `fw` wide
+    /// (pixels): it stops before the switch, value or button on the right.
+    pub fn settings_note_room_px(&self, kind: &SetRowKind, fx: f32, fw: f32) -> f32 {
+        let d = self.density;
+        if self.modern() {
+            let card = self.card_row_rect(Rect::new(fx, 0.0, fw, MODERN_ROW_DP * d));
+            let (end, value_w) = match kind {
+                SetRowKind::Toggle(_) => (gp::RowEnd::Switch, 0.0),
+                SetRowKind::Action(a) if !a.is_empty() => (gp::RowEnd::Button(self.end_est_px(a, 15.0, 84.0) + 32.0 * d), 0.0),
+                SetRowKind::Info => (gp::RowEnd::None, 0.0),
+                SetRowKind::Action(_) => (gp::RowEnd::Glyph, 0.0),
+                SetRowKind::Value(v) => (gp::RowEnd::Glyph, self.end_est_px(v, 13.0, 132.0)),
+            };
+            let g = gp::row_grid(card, gp::RowLead::None, end, d);
+            return if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };
+        }
+        match kind {
+            SetRowKind::Action(a) if !a.is_empty() => (fw - self.end_est_px(a, 13.0, 84.0) - 32.0 * d - 18.0 * d - 10.0 * d).max(40.0 * d),
+            SetRowKind::Value(v) => (fw - 80.0 * d).min(fw - self.end_est_px(v, 13.0, 132.0) - 44.0 * d).max(40.0 * d),
+            SetRowKind::Info => (fw - 36.0 * d).max(40.0 * d),
+            SetRowKind::Toggle(_) => (fw - 90.0 * d).max(40.0 * d),
+            _ => (fw - 80.0 * d).max(40.0 * d),
+        }
+    }
+
+    /// How many lines (1 to [NOTE_MAX_LINES]) a note needs in `room_px`: the drawing side's
+    /// measurement if it has made one, else a guess.
+    pub fn settings_note_lines(&self, note: &str, room_px: f32) -> usize {
+        if note.is_empty() {
+            return 1;
+        }
+        if let Some(n) = self.note_measured(note, room_px) {
+            return n.clamp(1, NOTE_MAX_LINES);
+        }
+        let em_dp = self.desc_em_px() / self.density;
+        let w = note.chars().count() as f32 * em_dp * 0.46;
+        ((w / (room_px / self.density).max(1.0)).ceil() as usize).clamp(1, NOTE_MAX_LINES)
+    }
+
+    /// A settings row's height (pixels) with `lines` lines of note: 60 dp with one in Modern,
+    /// 68 in Classic, each further line adding its own height.
+    pub fn settings_row_h_px(&self, lines: usize) -> f32 {
+        let dp = if self.modern() { gp::row_min_dp(lines) } else { ui_parts::row_height_dp(CLASSIC_ROW_DP, lines, ui_more::DESC_LINE_DP) };
+        dp * self.density
+    }
+
+    /// Each row's `(top from the first row's top, height, note lines)`, for rows in the frame
+    /// `fx`, `fw` wide. Drawing, taps, hover and the scroll length all read this.
+    pub fn settings_row_layout(&self, rows: &[(String, String, SetRowKind)], fx: f32, fw: f32) -> Vec<(f32, f32, usize)> {
+        let mut y = 0.0;
+        rows.iter()
+            .map(|(_, note, kind)| {
+                let lines = self.settings_note_lines(note, self.settings_note_room_px(kind, fx, fw));
+                let h = self.settings_row_h_px(lines);
+                let out = (y, h, lines);
+                y += h;
+                out
+            })
+            .collect()
+    }
+
+    /// The layout of a section's own page (the phone and the narrow window).
+    pub fn settings_sub_layout(&self, sec: SettingsSection) -> Vec<(f32, f32, usize)> {
+        self.settings_row_layout(&self.settings_rows(sec), 0.0, self.width)
+    }
+
+    /// The row of a section's own page at `rel_y` pixels below its first row's top.
+    pub fn settings_row_at(&self, sec: SettingsSection, rel_y: f32) -> Option<usize> {
+        if rel_y < 0.0 {
+            return None;
+        }
+        self.settings_sub_layout(sec).iter().position(|&(top, h, _)| rel_y >= top && rel_y < top + h)
+    }
+
+    /// True when the row does something when it is tapped: not About's first rows, which only
+    /// say what the app is, and not the Qualcomm row where the chip cannot be used.
+    pub fn settings_row_acts(&self, sec: SettingsSection, idx: usize) -> bool {
+        match sec {
+            SettingsSection::About => idx >= 3,
+            SettingsSection::Reader if !self.desktop && idx == QUALCOMM_ROW => !self.qualcomm_row().1.is_empty(),
+            _ => true,
+        }
+    }
+
+    /// Reader's "Qualcomm AI chip" row: the words and the button. The button (which leads to
+    /// the Add-ons page) is there only when that page lists the add-on on this device; where
+    /// the chip cannot be used the row says so and has no button.
+    pub fn qualcomm_row(&self) -> (String, &'static str) {
+        if self.npu_installing {
+            (self.npu_status_text.clone(), "Downloading")
+        } else if self.npu_ready {
+            (self.npu_status_text.clone(), "Ready")
+        } else if self.addon_usable(Addon::QualcommAi) {
+            (self.npu_status_text.clone(), "Add-ons")
+        } else {
+            ("Not available on this phone's chip".to_string(), "")
+        }
+    }
+
     /// The rows of a settings page, in order: the name, the grey line under it, and the end.
     /// Drawing, hover and clicks all read this one list.
     pub fn settings_rows(&self, sec: SettingsSection) -> Vec<(String, String, SetRowKind)> {
@@ -86,7 +214,7 @@ impl AppState {
                 let mut rows = vec![
                     ("Library display mode", self.settings.library_display.label().into(), SetRowKind::Value(self.settings.library_display.label().into())),
                     ("Grid columns", format!("{} columns on a phone; more when unfolded", self.settings.library_columns), SetRowKind::Value(format!("{}x", self.settings.library_columns))),
-                    ("Show unread count badges", "The number of unread chapters on each cover".into(), SetRowKind::Toggle(self.settings.show_unread_badges)),
+                    ("Show unread count badges", "Unread chapters on each cover".into(), SetRowKind::Toggle(self.settings.show_unread_badges)),
                     (
                         "Interface size",
                         if self.settings.ui_scale > 0.0 {
@@ -160,17 +288,10 @@ impl AppState {
                         ("Where sharpening runs", long, SetRowKind::Value(short))
                     }
                 } else {
-                (
-                    "Qualcomm AI chip (optional)",
-                    self.npu_status_text.clone(),
-                    SetRowKind::Action(if self.npu_installing {
-                        "Downloading"
-                    } else if self.npu_ready {
-                        "Ready"
-                    } else {
-                        "Add-ons"
-                    }),
-                )
+                {
+                    let (note, end) = self.qualcomm_row();
+                    ("Qualcomm AI chip (optional)", note, if end.is_empty() { SetRowKind::Info } else { SetRowKind::Action(end) })
+                }
                 },
                 (
                     "Detect webtoons automatically",
@@ -266,7 +387,7 @@ impl AppState {
                     }
                     DataRow::ClearCovers => ("Clear cover cache", "Free the space covers use".into(), SetRowKind::Action("Clear")),
                     DataRow::ClearHistory => ("Clear all history", "All your reading history".into(), SetRowKind::Action("Clear")),
-                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga with offline downloads", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
+                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga downloaded", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
                     DataRow::ClearPrivate => (
                         "Clear private library",
                         format!("{} in private. Your library stays", titles_label(self.private_count)),
@@ -339,6 +460,8 @@ impl AppState {
         for sec in WIDE_SECTIONS {
             self.settings_row_total(sec).hash(&mut h);
         }
+        // A new measurement of a note can change a row's height.
+        self.measure_gen.get().hash(&mut h);
         let key = h.finish();
         if let Some((k, v)) = &*self.settings_wide_cache.borrow() {
             if *k == key {
@@ -372,7 +495,11 @@ impl AppState {
                 176.0 * d
             }
         };
-        let card_hs: Vec<f32> = WIDE_SECTIONS.iter().map(|s| head_h(*s) + self.settings_row_total(*s) as f32 * row_h).collect();
+        // Each section's rows, as tall as their notes need in this column's width.
+        let frame_w = col_w + if modern { 2.0 * gp::SIDE_DP * d } else { 0.0 };
+        let layouts: Vec<Vec<(f32, f32, usize)>> = WIDE_SECTIONS.iter().map(|s| self.settings_row_layout(&self.settings_rows(*s), 0.0, frame_w)).collect();
+        let _ = row_h;
+        let card_hs: Vec<f32> = WIDE_SECTIONS.iter().zip(&layouts).map(|(s, l)| head_h(*s) + l.last().map_or(0.0, |&(t, h, _)| t + h)).collect();
         let heights: Vec<f32> = card_hs.iter().map(|h| above + h).collect();
         let col_of = fl::newspaper(&heights, cols, between);
         let mut ys = vec![top; cols];
@@ -385,7 +512,7 @@ impl AppState {
             let label = Rect::new(card_x, y, col_w, label_h);
             let card = Rect::new(card_x, y + above, col_w, card_hs[i]);
             let head = head_h(*sec);
-            let rows: Vec<Rect> = (0..self.settings_row_total(*sec)).map(|k| Rect::new(card.x, card.y + head + k as f32 * row_h, col_w, row_h)).collect();
+            let rows: Vec<Rect> = layouts[i].iter().map(|&(t, h, _)| Rect::new(card.x, card.y + head + t, col_w, h)).collect();
             let (mut look, mut theme, mut frosted) = (None, None, None);
             if *sec == SettingsSection::Appearance {
                 if modern {

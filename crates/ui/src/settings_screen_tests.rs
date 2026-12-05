@@ -182,3 +182,77 @@ fn a_reason_that_did_not_fit_one_line_is_set_on_two_and_measured_once() {
     crate::parts::measure_desc(&mut r, &st, pal, &text, parts.text_w);
     assert_eq!(st.measure_gen.get(), before);
 }
+
+/// No Settings note is cut at a 360 dp phone, in either look: a note that does not fit on one
+/// line wraps (three lines at most), the room it wraps in stops before the real switch, value
+/// or button, and the row's height was made from the number of lines drawn. Notes that show
+/// the user's own folder path are as long as the path and are left out.
+#[test]
+fn no_settings_note_is_cut_on_a_phone() {
+    use crate::draw_ui::{settings_row_grid, settings_value_w};
+    use crate::palette::{palette, Role};
+    use manga_core::ui::SetRowKind;
+    use manga_draw::Rect;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let d = D;
+    let secs = [
+        SettingsSection::Appearance, SettingsSection::Library, SettingsSection::Reader, SettingsSection::Player,
+        SettingsSection::Browse, SettingsSection::DataStorage, SettingsSection::Translation, SettingsSection::AiService, SettingsSection::About,
+    ];
+    let mut bad = Vec::new();
+    let mut wrapped = 0;
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, mut st) = base(false, look);
+        st.width = 360.0 * d;
+        st.private_count = 12;
+        let pal = palette(&st);
+        let (em, wt) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc));
+        for sec in secs {
+            let rows = st.settings_rows(sec);
+            crate::parts::measure_notes(&mut r, &st, pal, &rows, 0.0, st.width);
+            let layout = st.settings_row_layout(&rows, 0.0, st.width);
+            for (i, (title, sub, kind)) in rows.iter().enumerate() {
+                if title.ends_with("folder") {
+                    continue;
+                }
+                let room = st.settings_note_room_px(kind, 0.0, st.width);
+                let lines = crate::parts::wrap_note(&mut r, sub, em, room, wt, manga_core::ui::NOTE_MAX_LINES);
+                let name = format!("{look:?} {sec:?} row {i} \"{title}\"");
+                if lines.len() > 1 {
+                    wrapped += 1;
+                }
+                // Nothing is cut: the last line fits whole.
+                if crate::parts::note_is_cut(&mut r, sub, &lines, em, room, wt) {
+                    bad.push(format!("{name}: \"{sub}\" is still cut after {} lines in {:.0} dp", lines.len(), room / d));
+                }
+                // The row is as tall as the lines drawn.
+                if layout[i].2 != lines.len().max(1) || (layout[i].1 - st.settings_row_h_px(lines.len().max(1))).abs() > 0.5 {
+                    bad.push(format!("{name}: row made for {} lines, {} drawn", layout[i].2, lines.len()));
+                }
+                // The room stops before the real end part.
+                let value_w = settings_value_w(&mut r, pal, d, kind);
+                if look == Look::Modern {
+                    let card = st.card_row_rect(Rect::new(0.0, 0.0, st.width, 60.0 * d));
+                    let real = settings_row_grid(&mut r, pal, d, card, kind).text_w - if value_w > 0.0 { value_w + 14.0 * d } else { 0.0 };
+                    if room > real + 0.5 {
+                        bad.push(format!("{name}: room {:.0} dp runs under the end part ({:.0} dp)", room / d, real / d));
+                    }
+                } else {
+                    let end_start = match kind {
+                        SetRowKind::Action(a) if !a.is_empty() => st.width - 18.0 * d - r.measure(a, pal.px(Role::RowValue, d), 84.0 * d, pal.weight(Role::RowValue)),
+                        SetRowKind::Value(_) => st.width - 18.0 * d - value_w,
+                        SetRowKind::Toggle(_) => st.width - 62.0 * d,
+                        _ => st.width,
+                    };
+                    if 18.0 * d + room > end_start - 4.0 * d {
+                        bad.push(format!("{name}: note ends at {:.0} dp, the end part starts at {:.0} dp", (18.0 * d + room) / d, end_start / d));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrapped > 0, "some notes do wrap at this width");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

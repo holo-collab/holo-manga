@@ -6688,7 +6688,6 @@ impl AppState {
             }
             Screen::SettingsSub(sec) => {
                 let modern = self.modern();
-                let row_h = if modern { 60.0 } else { 68.0 } * d;
                 let mut rel_y = y - hb + self.scroll_y;
                 if rel_y < 0.0 {
                     return;
@@ -6706,14 +6705,12 @@ impl AppState {
                     let g = self.appearance_geom();
                     let Some(i) = g.rows[..g.n_rows].iter().position(|&(top, h)| rel_y >= top && rel_y < top + h) else { return };
                     i
-                } else if modern {
-                    let r = rel_y - glass_parts::PAGE_TOP_DP * d;
-                    if r < 0.0 {
-                        return;
-                    }
-                    (r / row_h) as usize
                 } else {
-                    (rel_y / row_h) as usize
+                    // Rows are as tall as their notes need: find the one tapped, whichever of
+                    // its lines was hit.
+                    let r = if modern { rel_y - glass_parts::PAGE_TOP_DP * d } else { rel_y };
+                    let Some(i) = self.settings_row_at(sec, r) else { return };
+                    i
                 };
                 self.settings_row_tap(sec, idx, db);
             }
@@ -8449,6 +8446,9 @@ pub use ui_addons::{AddonRowAt, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES};
 #[cfg(test)]
 #[path = "addons_tests.rs"]
 mod addons_tests;
+#[cfg(test)]
+#[path = "settings_notes_tests.rs"]
+mod settings_notes_tests;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
@@ -8469,7 +8469,7 @@ pub mod ui_flow;
 mod ui_deep;
 #[path = "ui_settings_wide.rs"]
 mod ui_settings_wide;
-pub use ui_settings_wide::{SecBox, SetRowKind, SettingsWide, WIDE_SECTIONS};
+pub use ui_settings_wide::{SecBox, SetRowKind, SettingsWide, NOTE_MAX_LINES, QUALCOMM_ROW, WIDE_SECTIONS};
 #[cfg(test)]
 #[path = "desk_room_tests.rs"]
 mod desk_room_tests;

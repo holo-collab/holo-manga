@@ -5033,7 +5033,14 @@ fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         let (msg, sub) = st.downloads_empty_words();
         let mw = r.measure(msg, pal.px(Role::Heading, d), cw, pal.weight(Role::Heading));
         r.text(gl, batch, msg, cx + (cw - mw) * 0.5, hb + view_h * 0.42, pal.px(Role::Heading, d), cw, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        draw_wrapped_text(gl, r, batch, sub, cx + 32.0 * d, hb + view_h * 0.42 + 28.0 * d, pal.px(Role::RowDesc, d), 18.0 * d, cw - 64.0 * d, 3, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        // The grey line is centred under the heading, line by line.
+        let (em, w) = (pal.px(Role::RowDesc, d), cw - 64.0 * d);
+        let lines = crate::parts::wrap_note(r, sub, em, w, pal.weight(Role::RowDesc), 3);
+        for (k, &(a, b)) in lines.iter().enumerate() {
+            let line = sub[a..b].trim_end();
+            let lw = r.measure(line, em, w, pal.weight(Role::RowDesc)).min(w);
+            r.text(gl, batch, line, cx + (cw - lw) * 0.5, hb + view_h * 0.42 + 28.0 * d + k as f32 * 18.0 * d, em, w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        }
         return;
     }
     st.max_scroll = st.downloads_max_scroll();
@@ -5341,12 +5348,15 @@ fn draw_settings_sub(
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    // The glass look's rows are 60 high (a name and a grey line) in one card; Classic's 68.
-    let row_h = if pal.round { 60.0 } else { 68.0 } * d;
 
     use manga_core::ui::SetRowKind as RowKind;
 
     let rows: Vec<(String, String, RowKind)> = st.settings_rows(sec);
+    // Measure every note first, so the rows below are laid out from the real line counts in
+    // this very frame (a note that wraps makes its row taller).
+    crate::parts::measure_notes(r, st, pal, &rows, 0.0, st.width);
+    let layout = st.settings_row_layout(&rows, 0.0, st.width);
+    let rows_h = layout.last().map_or(0.0, |&(t, h, _)| t + h);
 
     // Appearance starts with the look cards (and under Modern, the Theme and Frosted glass rows).
     let modern = pal.round;
@@ -5359,23 +5369,45 @@ fn draw_settings_sub(
     };
     // Modern's card ends with a little room under it, above the bar.
     let tail = if pal.round { 16.0 * d } else { 0.0 };
-    st.max_scroll = (head + rows.len() as f32 * row_h + tail - (st.page_bottom() - hb)).max(0.0);
+    st.max_scroll = (head + rows_h + tail - (st.page_bottom() - hb)).max(0.0);
     if sec == SettingsSection::Appearance && !modern {
         draw_appearance_head(gl, r, batch, st, pal);
     }
     if modern {
         let inset = PAGE_INSET * d;
-        batch.rect(Rect::new(inset, hb + head - st.scroll_y, st.width - 2.0 * inset, rows.len() as f32 * row_h), Rgba::hex(pal.card), pal.r_card * d);
+        batch.rect(Rect::new(inset, hb + head - st.scroll_y, st.width - 2.0 * inset, rows_h), Rgba::hex(pal.card), pal.r_card * d);
     }
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
-        let y = hb + head + i as f32 * row_h - st.scroll_y;
+        let (top, row_h, _) = layout[i];
+        let y = hb + head + top - st.scroll_y;
         draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, st.settings_row_blocked(sec, i).is_some());
     }
 }
 
-/// One row of a settings page: a name, a grey line and the end part (a value, a switch or a
-/// button), in the frame `fx`, `fw` wide with its top at `y`, `row_h` high. A section's own
-/// page and the wide Settings page draw their rows with this.
+pub(crate) fn settings_value_w(r: &mut Renderer, pal: &Palette, d: f32, kind: &manga_core::ui::SetRowKind) -> f32 {
+    match kind {
+        manga_core::ui::SetRowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
+        _ => 0.0,
+    }
+}
+
+/// A Modern row's grid: the words from 16 in, the end part (switch, chevron or a button as
+/// wide as its word) in its own box. A words-only row has no end part.
+pub(crate) fn settings_row_grid(r: &mut Renderer, pal: &Palette, d: f32, card: Rect, kind: &manga_core::ui::SetRowKind) -> gp::RowGrid {
+    use manga_core::ui::SetRowKind as RowKind;
+    let end = match kind {
+        RowKind::Toggle(_) => gp::RowEnd::Switch,
+        RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button(r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d),
+        RowKind::Info => gp::RowEnd::None,
+        _ => gp::RowEnd::Glyph,
+    };
+    gp::row_grid(card, gp::RowLead::None, end, d)
+}
+
+/// One row of a settings page: a name, a grey note (wrapped to as many as three lines, the
+/// row `row_h` high as tall as they need) and the end part (a value, a switch or a button),
+/// in the frame `fx`, `fw` wide with its top at `y`. A section's own page and the wide
+/// Settings page draw their rows with this.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_settings_row(
     gl: &manga_platform::Gl,
@@ -5397,6 +5429,11 @@ pub(crate) fn draw_settings_row(
     let modern = pal.round;
     let tcol = if blocked { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    // The room the note has before the end part: the same number the layout used to count
+    // its lines, and the drawing wraps in.
+    let room = st.settings_note_room_px(kind, fx, fw);
+    let lines = crate::parts::wrap_note(r, sub, pal.px(Role::RowDesc, d), room, pal.weight(Role::RowDesc), manga_core::ui::NOTE_MAX_LINES);
+    let step = st.settings_row_h_px(3) - st.settings_row_h_px(2);
     if modern {
         if i > 0 {
             let card = Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h);
@@ -5406,29 +5443,19 @@ pub(crate) fn draw_settings_row(
         batch.rect(Rect::new(fx, y, fw, row_h - d), Rgba::hex(bg(st)), 0.0);
         batch.rect(Rect::new(fx + 16.0 * d, y + row_h - d, fw - 32.0 * d, d), Rgba::hex(pal.row_div), 0.0);
     }
+    let (de, dcol, dwt) = (pal.px(Role::RowDesc, d), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     if modern {
-        // The row grid: the words from 16 in from the card, one grey line, and the end
+        // The row grid: the words from 16 in from the card, the grey lines, and the end
         // part (switch, chevron or a 36 dp button) in its own box; the words stop before it.
         let card = st.card_row_rect(Rect::new(fx, y, fw, row_h));
-        let value_w = match kind {
-            RowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
-            _ => 0.0,
-        };
-        let btn_w = match kind {
-            RowKind::Action(a) if !a.is_empty() => r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d,
-            _ => 0.0,
-        };
-        let end = match kind {
-            RowKind::Toggle(_) => gp::RowEnd::Switch,
-            RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button(btn_w),
-            _ => gp::RowEnd::Glyph,
-        };
-        let g = gp::row_grid(card, gp::RowLead::None, end, d);
-        let room = if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };
-        let (tb, db) = gp::row_baselines_dp(row_h / d, 1);
+        let g = settings_row_grid(r, pal, d, card, kind);
+        let (tb, db) = gp::row_baselines_dp(row_h / d, lines.len());
         r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, tcol, pal.weight(Role::RowTitle));
-        r.text(gl, batch, sub, g.text_x, y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        for (k, &(a, b)) in lines.iter().enumerate() {
+            r.text(gl, batch, sub[a..b].trim_end(), g.text_x, y + db * d + k as f32 * step, de, room, dcol, dwt);
+        }
         if let Some(e) = g.end {
+            let value_w = settings_value_w(r, pal, d, kind);
             match kind {
                 RowKind::Toggle(on) => glass::draw_switch(batch, pal, d, e, *on),
                 RowKind::Value(v) => {
@@ -5437,33 +5464,28 @@ pub(crate) fn draw_settings_row(
                 }
                 RowKind::Action(a) if !a.is_empty() => crate::parts::draw_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
                 RowKind::Action(_) => draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
+                RowKind::Info => {}
             }
         }
         return;
     }
     // The text on the left stops short of a long value on the right.
-    let value_w = match kind {
-        RowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
-        _ => 0.0,
-    };
+    let value_w = settings_value_w(r, pal, d, kind);
     let text_w = (fw - 110.0 * d - 2.0 * sh).min(fw - value_w - 50.0 * d - 2.0 * sh);
-    // The grey line is a size larger than it was, so it may run closer to the switch.
-    let sub_w = (fw - 80.0 * d - 2.0 * sh).min(fw - value_w - 34.0 * d - 2.0 * sh).max(text_w);
     r.text(gl, batch, title, fx + 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, tcol, pal.weight(Role::RowTitle));
-    r.text(gl, batch, sub, fx + 18.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), sub_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    for (k, &(a, b)) in lines.iter().enumerate() {
+        r.text(gl, batch, sub[a..b].trim_end(), fx + 18.0 * d + sh, y + 49.0 * d + k as f32 * step, de, room, dcol, dwt);
+    }
+    // The end part sits in the middle of the row, however tall it is.
+    let mid = y + row_h * 0.5 + 4.0 * d;
     match kind {
         RowKind::Toggle(on) => draw_holo_switch(batch, pal, fx + fw - 62.0 * d - sh, y + (row_h - 22.0 * d) * 0.5, d, *on),
         RowKind::Value(v) => {
-            r.text(gl, batch, v, fx + fw - value_w - 18.0 * d - sh, y + 38.0 * d, pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
+            r.text(gl, batch, v, fx + fw - value_w - 18.0 * d - sh, mid, pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
         }
         RowKind::Action(a) if !a.is_empty() => {
             let aw = r.measure(a, pal.px(Role::RowValue, d), 84.0 * d, pal.weight(Role::RowValue));
-            // Modern: the button sits inside the card, which stops 6 dp short of the screen edge.
-            let shift = if modern { 14.0 * d + sh } else { 0.0 };
-            if modern {
-                batch.rect(Rect::new(fx + fw - aw - 32.0 * d - shift, y + row_h * 0.5 - 15.0 * d, aw + 28.0 * d, 30.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 15.0 * d);
-            }
-            r.text(gl, batch, a, fx + fw - aw - 18.0 * d - shift, y + 38.0 * d, pal.px(Role::RowValue, d), 84.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
+            r.text(gl, batch, a, fx + fw - aw - 18.0 * d, mid, pal.px(Role::RowValue, d), 84.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
         }
         _ => {}
     }

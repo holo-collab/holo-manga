@@ -503,3 +503,45 @@ fn a_missing_translation_pack_sends_a_translate_press_to_add_ons() {
     assert_eq!(st.toast_action(), Some(ToastAction::Addons));
     assert_eq!(ToastAction::Addons.label(), "Add-ons");
 }
+
+// ---- Reader > Qualcomm AI chip row agrees with the Add-ons page ----
+
+fn qualcomm_row_of(st: &AppState) -> (String, String) {
+    let rows = st.settings_rows(SettingsSection::Reader);
+    let (_, note, kind) = rows.iter().find(|(t, _, _)| t == "Qualcomm AI chip (optional)").cloned().expect("the row");
+    match kind {
+        SetRowKind::Action(button) => (note, button.to_string()),
+        // Words only: no button and nothing to tap.
+        SetRowKind::Info => (note, String::new()),
+        other => panic!("not an action row: {other:?}"),
+    }
+}
+
+#[test]
+fn the_qualcomm_row_has_an_add_ons_button_only_when_the_add_ons_page_lists_it() {
+    // A phone whose chip can run the files: listed, so the button is there.
+    let (_db, st) = qualcomm_phone();
+    assert!(st.addons_listed().contains(&Addon::QualcommAi));
+    assert_eq!(qualcomm_row_of(&st).1, "Add-ons");
+    // A phone whose chip only runs in CPU mode (the Xperia): not listed, no button, plain words.
+    let (_db, st) = device(false);
+    assert!(!st.addons_listed().contains(&Addon::QualcommAi));
+    assert_eq!(qualcomm_row_of(&st), ("Not available on this phone's chip".to_string(), String::new()));
+    // Downloading and ready still show their state.
+    let (_db, mut st) = qualcomm_phone();
+    st.npu_installing = true;
+    assert_eq!(qualcomm_row_of(&st).1, "Downloading");
+    st.npu_installing = false;
+    st.npu_ready = true;
+    assert_eq!(qualcomm_row_of(&st).1, "Ready");
+}
+
+#[test]
+fn a_tap_on_the_qualcomm_row_opens_add_ons_only_where_it_is_listed() {
+    let (db, mut st) = qualcomm_phone();
+    st.settings_row_tap(SettingsSection::Reader, 5, &db);
+    assert_eq!(st.screen, Screen::Addons);
+    let (db, mut st) = device(false);
+    st.settings_row_tap(SettingsSection::Reader, 5, &db);
+    assert_ne!(st.screen, Screen::Addons);
+}
