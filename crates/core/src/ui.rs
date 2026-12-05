@@ -588,6 +588,8 @@ mod ui_extensions;
 pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS};
 #[path = "ui_hover.rs"]
 mod ui_hover;
+#[path = "ui_reader_hud.rs"]
+mod ui_reader_hud;
 pub use ui_hover::HoverSpot;
 #[path = "ui_keys.rs"]
 mod ui_keys;
@@ -758,6 +760,10 @@ pub struct ReaderState {
     pub open_at_end: bool,
     pub mode: ReaderMode,
     pub hud_visible: bool,
+    /// On a computer, when the bars shown by the mouse hide again (ms); None while they stay.
+    pub hud_until: Option<u64>,
+    /// On a computer, the mouse is resting on a bar.
+    pub hud_over: bool,
     /// The one-time guide over the first chapter ever opened.
     pub hint: bool,
     pub loading_pages: bool,
@@ -4709,6 +4715,8 @@ impl AppState {
             open_at_end: false,
             mode,
             hud_visible: false,
+            hud_until: None,
+            hud_over: false,
             hint: !self.settings.reader_hint_seen,
             loading_pages: true,
             error: None,
@@ -7477,6 +7485,8 @@ impl AppState {
     fn toggle_reader_hud(&mut self) {
         if let Some(r) = self.reader.as_mut() {
             r.hud_visible = !r.hud_visible;
+            // Shown or hidden by a click, the bars stay as they are until the next click.
+            r.hud_until = None;
         }
     }
 
@@ -8333,6 +8343,9 @@ mod back_tests;
 #[cfg(test)]
 #[path = "hover_tests.rs"]
 mod hover_tests;
+#[cfg(test)]
+#[path = "reader_hud_tests.rs"]
+mod reader_hud_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

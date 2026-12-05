@@ -796,6 +796,10 @@ impl App {
         if !self.pressed && self.state.player_pointer_moved(now_ms()) {
             self.dirty = true;
         }
+        // Over the reader the bars show while the mouse moves and hide when it rests.
+        if !self.pressed && self.prompt.is_none() && self.settings.is_none() && self.state.reader_pointer_moved(x, y, now_ms()) {
+            self.dirty = true;
+        }
         if self.pressed {
             self.vel.add(now_ms(), x, y);
             self.touch(Touch::Move(x, y));
@@ -1879,6 +1883,9 @@ impl ApplicationHandler<Msg> for App {
         self.state.tick_auto_backup((now / 1000) as i64, local_time(), &self.db);
         self.dirty |= toasts != self.state.active_toast().is_some();
         self.dirty |= checking != self.state.lib_sync.is_some();
+        // The reader's bars hide when their time is up: one wake-up, not a steady tick.
+        self.dirty |= self.state.reader_hud_tick(now);
+        let hud_wake = self.state.reader_hud_wake();
         let player_ticking = self.state.player_wants_tick();
         if player_ticking {
             let shown = self.state.player_osd_visible();
@@ -1921,6 +1928,8 @@ impl ApplicationHandler<Msg> for App {
         let waiting_on_time = animating || player_ticking || self.wheel.active() || self.state.needs_scroll_frame() || !self.script.is_empty();
         el.set_control_flow(if waiting_on_time {
             ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(16))
+        } else if let Some(at) = hud_wake {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(at.saturating_sub(now).max(1)))
         } else if self.state.settings.auto_update_hours > 0 || self.state.settings.auto_backup_hours > 0 {
             // Idle, but the automatic check and backup need the clock looked at now and then.
             ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(60))
