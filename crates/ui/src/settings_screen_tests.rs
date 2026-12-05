@@ -182,3 +182,43 @@ fn a_reason_that_did_not_fit_one_line_is_set_on_two_and_measured_once() {
     crate::parts::measure_desc(&mut r, &st, pal, &text, parts.text_w);
     assert_eq!(st.measure_gen.get(), before);
 }
+
+/// A grey note beside a button is never cut: at a 360 dp phone, in both looks, every Settings
+/// row with a button has a note that fits before it. (Notes that show the user's own folder
+/// path are as long as the path and are left out.)
+#[test]
+fn a_note_beside_a_button_is_never_cut_on_a_phone() {
+    use manga_core::ui::SetRowKind;
+    use crate::palette::{palette, Role};
+    use manga_draw::Rect;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let d = D;
+    let secs = [
+        SettingsSection::Appearance, SettingsSection::Library, SettingsSection::Reader, SettingsSection::Player,
+        SettingsSection::Browse, SettingsSection::DataStorage, SettingsSection::Translation, SettingsSection::AiService, SettingsSection::About,
+    ];
+    let mut cut = Vec::new();
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, mut st) = base(false, look);
+        st.width = 360.0 * d;
+        st.private_count = 12;
+        let pal = palette(&st);
+        for sec in secs {
+            for (i, (title, sub, kind)) in st.settings_rows(sec).into_iter().enumerate() {
+                let SetRowKind::Action(a) = &kind else { continue };
+                if a.is_empty() || title.ends_with("folder") {
+                    continue;
+                }
+                let card = st.card_row_rect(Rect::new(0.0, 0.0, st.width, 60.0 * d));
+                let room = crate::draw_ui::settings_sub_room(&mut r, pal, d, &st, (0.0, st.width), card, &kind);
+                let w = r.measure(&sub, pal.px(Role::RowDesc, d), f32::MAX, pal.weight(Role::RowDesc));
+                if w > room {
+                    cut.push(format!("{look:?} {sec:?} row {i} \"{title}\": \"{sub}\" needs {:.0} dp, room {:.0} dp", w / d, room / d));
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "cut notes:\n{}", cut.join("\n"));
+}

@@ -5329,6 +5329,47 @@ fn draw_settings_sub(
     }
 }
 
+fn settings_value_w(r: &mut Renderer, pal: &Palette, d: f32, kind: &manga_core::ui::SetRowKind) -> f32 {
+    match kind {
+        manga_core::ui::SetRowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
+        _ => 0.0,
+    }
+}
+
+/// A Modern row's grid: the words from 16 in, the end part (switch, chevron or a button as
+/// wide as its word) in its own box.
+fn settings_row_grid(r: &mut Renderer, pal: &Palette, d: f32, card: Rect, kind: &manga_core::ui::SetRowKind) -> gp::RowGrid {
+    use manga_core::ui::SetRowKind as RowKind;
+    let end = match kind {
+        RowKind::Toggle(_) => gp::RowEnd::Switch,
+        RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button(r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d),
+        _ => gp::RowEnd::Glyph,
+    };
+    gp::row_grid(card, gp::RowLead::None, end, d)
+}
+
+/// How wide the grey line of a settings row may be before it would run under the end part
+/// (a value, a switch or a button): a note beside a button is never cut by it.
+pub(crate) fn settings_sub_room(r: &mut Renderer, pal: &Palette, d: f32, st: &AppState, (_fx, fw): (f32, f32), card: Rect, kind: &manga_core::ui::SetRowKind) -> f32 {
+    use manga_core::ui::SetRowKind as RowKind;
+    let value_w = settings_value_w(r, pal, d, kind);
+    if pal.round {
+        let g = settings_row_grid(r, pal, d, card, kind);
+        return if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };
+    }
+    let sh = if pal.round { INSET_SHIFT * d } else { 0.0 };
+    let text_w = (fw - 110.0 * d - 2.0 * sh).min(fw - value_w - 50.0 * d - 2.0 * sh);
+    let _ = st;
+    match kind {
+        // The button spans its word plus 28 dp and starts a word + 32 dp from the edge: stop 10 dp before it (the text starts 18 dp in).
+        RowKind::Action(a) if !a.is_empty() => {
+            let aw = r.measure(a, pal.px(Role::RowValue, d), 84.0 * d, pal.weight(Role::RowValue));
+            (fw - aw - 32.0 * d - 18.0 * d - 10.0 * d).max(40.0 * d)
+        }
+        _ => (fw - 80.0 * d - 2.0 * sh).min(fw - value_w - 34.0 * d - 2.0 * sh).max(text_w),
+    }
+}
+
 /// One row of a settings page: a name, a grey line and the end part (a value, a switch or a
 /// button), in the frame `fx`, `fw` wide with its top at `y`, `row_h` high. A section's own
 /// page and the wide Settings page draw their rows with this.
@@ -5366,25 +5407,13 @@ pub(crate) fn draw_settings_row(
         // The row grid: the words from 16 in from the card, one grey line, and the end
         // part (switch, chevron or a 36 dp button) in its own box; the words stop before it.
         let card = st.card_row_rect(Rect::new(fx, y, fw, row_h));
-        let value_w = match kind {
-            RowKind::Value(v) => r.measure(v, pal.px(Role::RowValue, d), 132.0 * d, pal.weight(Role::RowValue)),
-            _ => 0.0,
-        };
-        let btn_w = match kind {
-            RowKind::Action(a) if !a.is_empty() => r.measure(a, pal.px(Role::Button, d), 84.0 * d, pal.weight(Role::Button)) + 32.0 * d,
-            _ => 0.0,
-        };
-        let end = match kind {
-            RowKind::Toggle(_) => gp::RowEnd::Switch,
-            RowKind::Action(a) if !a.is_empty() => gp::RowEnd::Button(btn_w),
-            _ => gp::RowEnd::Glyph,
-        };
-        let g = gp::row_grid(card, gp::RowLead::None, end, d);
-        let room = if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };
+        let g = settings_row_grid(r, pal, d, card, kind);
+        let room = settings_sub_room(r, pal, d, st, (fx, fw), card, kind);
         let (tb, db) = gp::row_baselines_dp(row_h / d, 1);
         r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, tcol, pal.weight(Role::RowTitle));
         r.text(gl, batch, sub, g.text_x, y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if let Some(e) = g.end {
+            let value_w = settings_value_w(r, pal, d, kind);
             match kind {
                 RowKind::Toggle(on) => glass::draw_switch(batch, pal, d, e, *on),
                 RowKind::Value(v) => {
@@ -5404,7 +5433,7 @@ pub(crate) fn draw_settings_row(
     };
     let text_w = (fw - 110.0 * d - 2.0 * sh).min(fw - value_w - 50.0 * d - 2.0 * sh);
     // The grey line is a size larger than it was, so it may run closer to the switch.
-    let sub_w = (fw - 80.0 * d - 2.0 * sh).min(fw - value_w - 34.0 * d - 2.0 * sh).max(text_w);
+    let sub_w = settings_sub_room(r, pal, d, st, (fx, fw), Rect::default(), kind);
     r.text(gl, batch, title, fx + 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, tcol, pal.weight(Role::RowTitle));
     r.text(gl, batch, sub, fx + 18.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), sub_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     match kind {
