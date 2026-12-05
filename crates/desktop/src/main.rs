@@ -569,6 +569,8 @@ struct App {
     /// A test script's steps still to run, and when the next may run.
     script: VecDeque<Step>,
     next_step_ms: u64,
+    /// Testing: the time the script's `tick` steps have moved on, for a held press.
+    script_skew_ms: u64,
     /// When the system's Reduce motion was last looked at.
     reduce_checked: Instant,
     /// Save the next frame here.
@@ -1556,7 +1558,14 @@ impl App {
                 Step::Up(x, y) => self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 }),
                 Step::Freeze => self.state.motion.frozen = true,
                 Step::Tick(ms) => {
+                    // A press that is held for these ticks counts as held that long.
+                    self.script_skew_ms += ms;
+                    // A message's time runs out by the ticks too.
+                    if let Some(t) = self.state.toast_until.as_mut() {
+                        *t = t.checked_sub(std::time::Duration::from_millis(ms)).unwrap_or(*t);
+                    }
                     self.state.advance_motion_ms(ms as f32);
+                    self.state.tick_taps(now_ms() + self.script_skew_ms);
                     self.dirty = true;
                 }
                 Step::Move(x, y) => self.pointer_moved(x * d, y * d),
@@ -2244,6 +2253,7 @@ fn main() {
         quit: false,
         script,
         next_step_ms: 0,
+        script_skew_ms: 0,
         reduce_checked: Instant::now(),
         shot: None,
         send: window_send,
