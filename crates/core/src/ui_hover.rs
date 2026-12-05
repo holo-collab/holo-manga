@@ -357,6 +357,10 @@ impl AppState {
             return;
         }
         let d = self.density;
+        // Gone from sight, gone from the mouse (a computer's control fades as the page goes up).
+        if !self.media_switch_tappable() {
+            return;
+        }
         let mut p = self.media_switch_rect();
         let scrolls = self.top_scrolls();
         if scrolls {

@@ -6223,7 +6223,7 @@ impl AppState {
                 self.handle_back(db);
                 return;
             }
-            if self.shows_media_switch() && !self.top_scrolls() {
+            if self.shows_media_switch() && !self.top_scrolls() && self.media_switch_tappable() {
                 let p = self.media_switch_rect();
                 if p.contains(x, y) {
                     let kind = if x < p.x + p.w * 0.5 { MediaKind::Manga } else { MediaKind::Anime };
