@@ -1549,6 +1549,16 @@ impl App {
                     self.touch(Touch::Down(x * d, y * d));
                     self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 });
                 }
+                Step::Down(x, y) => {
+                    self.cursor = (x * d, y * d);
+                    self.touch(Touch::Down(x * d, y * d));
+                }
+                Step::Up(x, y) => self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 }),
+                Step::Freeze => self.state.motion.frozen = true,
+                Step::Tick(ms) => {
+                    self.state.advance_motion_ms(ms as f32);
+                    self.dirty = true;
+                }
                 Step::Move(x, y) => self.pointer_moved(x * d, y * d),
                 Step::Scroll(turns) => {
                     let (x, y) = self.cursor;

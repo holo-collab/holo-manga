@@ -10,6 +10,11 @@
 //! drag 400 600 0 -300
 //! type One Piece
 //! key enter          # enter, esc, backspace
+//! down 120 300       # presses the button and holds it
+//! up 120 300         # lets it go
+//! freeze            # real time stops moving anything; only tick does
+//! tick 50            # moves every motion on by exactly 50 ms (and holds time still between
+//!                    # ticks), so a picture can be taken at an exact moment of a motion
 //! shot library.png   # a picture of the window
 //! quit
 //! ```
@@ -38,6 +43,12 @@ pub enum ScriptKey {
 pub enum Step {
     Wait(u64),
     Click(f32, f32),
+    Down(f32, f32),
+    Up(f32, f32),
+    /// From here on real time moves nothing; only `tick` does.
+    Freeze,
+    /// Moves the motion on by this many milliseconds exactly (time stands still otherwise).
+    Tick(u64),
     Move(f32, f32),
     Scroll(f32),
     Drag(f32, f32, f32, f32),
@@ -64,6 +75,10 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         let step = match word {
             "wait" => numbers(rest, 1, "wait needs a time").map(|v| Step::Wait(v[0] as u64)),
             "click" => numbers(rest, 2, "click needs x and y").map(|v| Step::Click(v[0], v[1])),
+            "down" => numbers(rest, 2, "down needs x and y").map(|v| Step::Down(v[0], v[1])),
+            "up" => numbers(rest, 2, "up needs x and y").map(|v| Step::Up(v[0], v[1])),
+            "freeze" => Ok(Step::Freeze),
+            "tick" => numbers(rest, 1, "tick needs a time").map(|v| Step::Tick(v[0] as u64)),
             "move" => numbers(rest, 2, "move needs x and y").map(|v| Step::Move(v[0], v[1])),
             "scroll" => numbers(rest, 1, "scroll needs a number of turns").map(|v| Step::Scroll(v[0])),
             "drag" => numbers(rest, 4, "drag needs x, y and how far").map(|v| Step::Drag(v[0], v[1], v[2], v[3])),
@@ -126,6 +141,12 @@ mod tests {
                 Step::Quit,
             ]
         );
+    }
+
+    #[test]
+    fn down_up_and_tick_are_steps() {
+        assert_eq!(parse("down 1 2\nfreeze\ntick 50\nup 1 2\n").unwrap(), vec![Step::Down(1.0, 2.0), Step::Freeze, Step::Tick(50), Step::Up(1.0, 2.0)]);
+        assert!(parse("tick").is_err());
     }
 
     #[test]
