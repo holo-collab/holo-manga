@@ -1186,6 +1186,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
     state.note_bars();
     state.note_search_ink();
+    state.refresh_secure_screen();
     if state.cmds.is_empty() {
         return;
     }

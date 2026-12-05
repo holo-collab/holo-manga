@@ -279,6 +279,7 @@ impl AppState {
         }
         if let Some((prev, _)) = self.back_stack.pop() {
             self.screen = prev;
+            self.refresh_secure_screen();
             self.sync_inline_search();
         }
         true

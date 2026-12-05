@@ -275,6 +275,7 @@ impl AppState {
             self.setup_free_bytes = self.setup_storage_path().and_then(|p| disk_free_bytes(&p));
         }
         self.screen = Screen::Setup(page);
+        self.refresh_secure_screen();
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;
         self.settings.setup_page = page.index();
@@ -367,6 +368,7 @@ impl AppState {
         } else {
             self.screen = Screen::Settings;
             self.scroll_y = 0.0;
+            self.refresh_secure_screen();
         }
         true
     }

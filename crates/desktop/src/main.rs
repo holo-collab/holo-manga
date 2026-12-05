@@ -564,6 +564,8 @@ struct App {
     rtx_files_arrived: bool,
     /// The window went full screen for the player, and goes back when it closes.
     player_fullscreen: bool,
+    /// The block on screenshots the app last asked for (a new window gets it again).
+    secure_on: bool,
     /// The pointer is hidden over the playing video.
     cursor_hidden: bool,
     /// Windows: a hidden window OpenGL sets up on, for the video engine.
@@ -1071,7 +1073,7 @@ impl App {
 
     /// Hands the app's requests to the extension host; the rest are the window's.
     fn flush(&mut self) {
-        let cmds: Vec<AppCmd> = self.state.cmds.drain(..).collect();
+        let cmds: Vec<AppCmd> = self.state.take_cmds();
         for cmd in cmds {
             let Some(cmd) = self.host.handle_local(cmd, &self.state.settings.local_dir) else { continue };
             let Some(cmd) = self.host.handle(cmd) else { continue };
@@ -1097,6 +1099,8 @@ impl App {
                 AppCmd::GetRtxFiles => self.get_rtx_files(),
                 AppCmd::SetKeepScreenOn(on) => self.awake.set(on),
                 AppCmd::SetSecureScreen(on) => {
+                    log::info!("screenshots blocked: {}, because {}", if on { "on" } else { "off" }, self.state.secure_reason());
+                    self.secure_on = on;
                     if let Some(g) = self.gfx.as_ref() {
                         hide_from_capture(&g.window, on);
                     }
@@ -1654,6 +1658,10 @@ impl ApplicationHandler<Msg> for App {
         }
         match Gfx::new(el) {
             Ok(g) => {
+                // A new window starts with no block: give it the one the app last asked for.
+                if self.secure_on {
+                    hide_from_capture(&g.window, true);
+                }
                 self.gfx = Some(g);
                 // Opened with the window: on Wayland it starts up in the background and
                 // must be ready (and know the window has the keyboard) before the first copy.
@@ -2139,6 +2147,7 @@ fn main() {
         video_rtx: false,
         rtx_files_arrived: false,
         player_fullscreen: false,
+        secure_on: false,
         cursor_hidden: false,
         #[cfg(windows)]
         gl_host: None,

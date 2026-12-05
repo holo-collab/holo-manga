@@ -1850,6 +1850,30 @@ impl AppState {
                 && self.detail_manga.as_ref().is_some_and(|m| m.is_private))
             || (self.screen == Screen::Reader
                 && self.reader.as_ref().is_some_and(|r| r.manga.is_private))
+            || (self.screen == Screen::Player
+                && self.player.as_ref().is_some_and(|p| p.manga.is_private))
+    }
+
+    /// Why the screen is (or is not) kept out of screenshots, for the log.
+    pub fn secure_reason(&self) -> &'static str {
+        match self.screen {
+            Screen::PrivateLibrary => "the private library is open",
+            Screen::MangaDetail if self.should_secure_screen() => "a private title is open",
+            Screen::Reader if self.should_secure_screen() => "a private title is being read",
+            Screen::Player if self.should_secure_screen() => "a private title is playing",
+            Screen::MangaDetail => "the title page is not private",
+            Screen::Reader => "the title being read is not private",
+            Screen::Player => "the title playing is not private",
+            _ => "nothing private is open",
+        }
+    }
+
+    /// Takes the app's requests for the host, once per turn. The block on screenshots is
+    /// re-checked here first, so no screen change can leave it out of step, and it goes out
+    /// only when the answer changed.
+    pub fn take_cmds(&mut self) -> Vec<AppCmd> {
+        self.refresh_secure_screen();
+        self.cmds.drain(..).collect()
     }
 
     pub fn refresh_secure_screen(&mut self) {
@@ -2099,6 +2123,11 @@ impl AppState {
         self.clear_private_armed = false;
         self.private_count = db.count_private_library(self.kind());
 
+        if self.player.as_ref().is_some_and(|p| p.manga.is_private) {
+            self.player = None;
+            self.cmds.push(AppCmd::StopPlayer);
+            self.cmds.push(AppCmd::PlayerScreen { on: false });
+        }
         let reading_private = self.reader.as_ref().is_some_and(|r| r.manga.is_private);
         if reading_private {
             self.reader = None;
@@ -3966,6 +3995,7 @@ impl AppState {
         if let Ok(saved) = db.upsert_manga(&manga) {
             if self.detail_manga.as_ref().is_some_and(|d| d.source_id == saved.source_id && d.url == saved.url) {
                 self.detail_manga = Some(saved);
+                self.refresh_secure_screen();
             }
         }
     }
@@ -4034,6 +4064,7 @@ impl AppState {
             if self.detail_manga.as_ref().is_some_and(|d| d.id == saved.id) {
                 self.detail_chapters = db.list_chapters(saved.id).unwrap_or_default();
                 self.detail_manga = db.get_manga_by_id(saved.id).unwrap_or(Some(saved));
+                self.refresh_secure_screen();
                 self.maybe_show_select_tip(db);
             }
             // A library update answers hundreds of times; rebuilding the whole list for
@@ -4432,6 +4463,7 @@ impl AppState {
             p.pip = was_pip;
         }
         self.screen = Screen::Player;
+        self.refresh_secure_screen();
         let saved = self
             .video_links
             .get(&(source_id, url.clone()))
@@ -4684,6 +4716,7 @@ impl AppState {
         if let Some(p) = self.player.take() {
             self.screen = p.return_to;
         }
+        self.refresh_secure_screen();
         self.cmds.push(AppCmd::StopPlayer);
         self.cmds.push(AppCmd::PlayerScreen { on: false });
         self.refresh_after_watching(db);
@@ -8349,6 +8382,9 @@ mod hover_tests;
 #[cfg(test)]
 #[path = "reader_hud_tests.rs"]
 mod reader_hud_tests;
+#[cfg(test)]
+#[path = "secure_screen_tests.rs"]
+mod secure_screen_tests;
 #[cfg(test)]
 #[path = "player_fullscreen_tests.rs"]
 mod player_fullscreen_tests;
