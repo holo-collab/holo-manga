@@ -801,3 +801,47 @@ fn a_short_card_in_a_tall_row_has_no_buttons_and_nothing_to_click_there() {
         }
     }
 }
+
+// ---- the side column's titles are only built when they can be shown ----
+
+#[test]
+fn the_phone_builds_no_side_column_titles() {
+    let (db, mut st) = room(1600.0, Look::Modern, Screen::Main(MainTab::History));
+    st.desktop = false;
+    st.history_pickups.clear();
+    st.history_pickups_key = None;
+    let before = st.history_pickup_builds;
+    st.reload_history(&db, 0);
+    assert!(st.history_pickups.is_empty());
+    assert_eq!(st.history_pickup_builds, before);
+}
+
+#[test]
+fn a_narrow_window_builds_none_and_widening_it_builds_them_once() {
+    let (db, mut st) = room(1600.0, Look::Modern, Screen::Main(MainTab::History));
+    assert!(!st.history_pickups.is_empty());
+    st.set_window_width(900.0);
+    st.reload_history(&db, 0);
+    assert!(st.history_pickups.is_empty(), "nothing shown, nothing built");
+    st.set_window_width(1600.0);
+    st.refresh_history_pickups_if_needed(&db);
+    assert!(!st.history_pickups.is_empty());
+    assert!(st.history_pickup_layout().is_some());
+    let built = st.history_pickup_builds;
+    st.refresh_history_pickups_if_needed(&db);
+    assert_eq!(st.history_pickup_builds, built, "already there");
+}
+
+#[test]
+fn the_titles_are_not_built_again_while_the_history_has_not_changed() {
+    let (db, mut st) = room(1600.0, Look::Modern, Screen::Main(MainTab::History));
+    st.reload_history(&db, 0);
+    let built = st.history_pickup_builds;
+    st.reload_history(&db, 0);
+    st.reload_history(&db, 0);
+    assert_eq!(st.history_pickup_builds, built, "same history, same titles");
+    let first = st.history[0].clone();
+    db.remove_history(first.chapter_id).unwrap();
+    st.reload_history(&db, 0);
+    assert_eq!(st.history_pickup_builds, built + 1, "the history changed");
+}

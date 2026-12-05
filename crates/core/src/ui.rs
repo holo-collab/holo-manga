@@ -1249,6 +1249,10 @@ pub struct AppState {
     pub settings_focus: Option<SettingsSection>,
     /// The few titles the wide History page offers to carry on (see `reload_history_pickups`).
     pub history_pickups: Vec<ContinueItem>,
+    /// What the pickups were built from (the history's entries), and how many times they were
+    /// built (for tests); a narrow window or the phone builds none.
+    pub history_pickups_key: Option<u64>,
+    pub history_pickup_builds: usize,
     /// The History entry the last Remove took out, for Undo.
     pub history_undo: Option<HistoryEntry>,
     /// The chapters the last Mark all read changed, for Undo.
@@ -1599,6 +1603,8 @@ impl AppState {
             settings_wide_cache: std::cell::RefCell::new(None),
             settings_focus: None,
             history_pickups: Vec::new(),
+            history_pickups_key: None,
+            history_pickup_builds: 0,
             history_undo: None,
             read_undo: Vec::new(),
             updates_query: String::new(),

@@ -1547,6 +1547,10 @@ impl App {
     /// (drawing and handing over to the screen), to compare two builds.
     fn draw(&mut self) {
         let t0 = std::time::Instant::now();
+        // The window may have been made wide since the history was last read.
+        if self.state.screen == manga_core::ui::Screen::Main(manga_core::ui::MainTab::History) {
+            self.state.refresh_history_pickups_if_needed(&self.db);
+        }
         self.draw_frame();
         if let Some(line) = self.frame_log.record(t0.elapsed().as_secs_f64() * 1000.0) {
             log::info!("{line}");
