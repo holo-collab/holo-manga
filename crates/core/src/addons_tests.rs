@@ -343,11 +343,11 @@ fn the_rtx_lines_in_the_settings_lists_are_greyed_and_a_click_opens_add_ons() {
     st.settings.player_smooth = 2;
     st.settings.player_upscaler = "off".into();
     assert!(list(&st, Choice::PlayerUpscaler).contains(&("NVIDIA RTX".to_string(), true)));
-    assert!(list(&st, Choice::PlayerSmoothMethod).contains(&("NVIDIA RTX frame generation".to_string(), true)));
+    assert!(list(&st, Choice::PlayerSmoothMethod).contains(&("NVIDIA RTX frames".to_string(), true)));
     assert!(list(&st, Choice::PageUpscaler).contains(&("NVIDIA RTX".to_string(), true)));
     assert!(list(&st, Choice::PlayerUpscaler).iter().filter(|(_, b)| *b).count() == 1, "only the RTX line is greyed");
     // Click each greyed line: Add-ons opens, nothing is set, nothing is downloaded.
-    for (c, name) in [(Choice::PlayerUpscaler, "NVIDIA RTX"), (Choice::PlayerSmoothMethod, "NVIDIA RTX frame generation"), (Choice::PageUpscaler, "NVIDIA RTX")] {
+    for (c, name) in [(Choice::PlayerUpscaler, "NVIDIA RTX"), (Choice::PlayerSmoothMethod, "NVIDIA RTX frames"), (Choice::PageUpscaler, "NVIDIA RTX")] {
         st.screen = Screen::SettingsSub(SettingsSection::Player);
         let before = format!("{:?}", st.settings);
         let i = st.choice_options(c).0.iter().position(|n| n == name).unwrap();
