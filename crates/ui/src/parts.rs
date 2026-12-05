@@ -119,7 +119,7 @@ pub(crate) fn note_is_cut(r: &mut Renderer, text: &str, lines: &[(usize, usize)]
 /// each count in the state, where the rows' heights are worked out from it.
 pub(crate) fn measure_notes(r: &mut Renderer, st: &manga_core::ui::AppState, pal: &Palette, rows: &[(String, String, manga_core::ui::SetRowKind)], fx: f32, fw: f32) {
     let d = st.density;
-    for (_, note, kind) in rows {
+    for (title, note, kind) in rows {
         // The end word first: the room the note has depends on its real width.
         if let Some((word, em_dp, cap_dp)) = st.settings_end_word(kind) {
             if st.end_w_measured(word, em_dp).is_none() {
@@ -127,6 +127,12 @@ pub(crate) fn measure_notes(r: &mut Renderer, st: &manga_core::ui::AppState, pal
                 let w = r.measure(word, pal.px(role, d), cap_dp * d, pal.weight(role));
                 st.set_end_w_measured(word, em_dp, w);
             }
+        }
+        // The name: at most two lines.
+        let name_room = st.settings_name_room_px(kind, fx, fw);
+        if st.name_measured(title, name_room).is_none() {
+            let lines = wrap_note(r, title, pal.px(Role::RowTitle, d), name_room, pal.weight(Role::RowTitle), manga_core::ui::NAME_MAX_LINES);
+            st.set_name_measured(title, name_room, lines.len().max(1));
         }
         let room = st.settings_note_room_px(kind, fx, fw);
         if note.is_empty() || st.note_measured(note, room).is_some() {

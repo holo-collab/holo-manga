@@ -85,6 +85,8 @@ pub struct RowCache {
 const NOTE_SALT: f32 = 0.37;
 /// The same for the width of a value or button word.
 const END_SALT: f32 = 0.71;
+/// The same for a row name's line count.
+const NAME_SALT: f32 = 0.53;
 
 /// The most measured descriptions kept at one window size (a page of settings is about 60).
 pub const DESC_CACHE_MAX: usize = 1024;
@@ -161,6 +163,15 @@ impl AppState {
     /// measured it at this room. Kept apart from the descriptions that may use two lines only.
     pub fn note_measured(&self, text: &str, w_px: f32) -> Option<usize> {
         self.desc_measured.borrow().get(&desc_key(text, self.desc_em_px() + NOTE_SALT, w_px, self.modern())).map(|m| m.0)
+    }
+
+    /// A Settings row name's measured line count (1 or 2) at this room.
+    pub fn name_measured(&self, text: &str, w_px: f32) -> Option<usize> {
+        self.desc_measured.borrow().get(&desc_key(text, self.desc_em_px() + NAME_SALT, w_px, self.modern())).map(|m| m.0)
+    }
+
+    pub fn set_name_measured(&self, text: &str, w_px: f32, lines: usize) {
+        self.store_measured(desc_key(text, self.desc_em_px() + NAME_SALT, w_px, self.modern()), lines, 0);
     }
 
     pub fn set_note_measured(&self, text: &str, w_px: f32, lines: usize) {
