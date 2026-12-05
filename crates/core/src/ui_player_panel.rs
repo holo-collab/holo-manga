@@ -100,7 +100,7 @@ impl AppState {
                 out.push(("Upscaler".to_string(), false, Some(PanelAct::Open(PlayerPanel::Upscaler))));
                 out.push(("Smooth motion".to_string(), false, Some(PanelAct::Open(PlayerPanel::Smooth))));
                 if self.player_method_row().is_some() {
-                    out.push(("Smooth motion method".to_string(), false, Some(PanelAct::Open(PlayerPanel::SmoothMethod))));
+                    out.push(("Motion method".to_string(), false, Some(PanelAct::Open(PlayerPanel::SmoothMethod))));
                 }
                 if self.desktop && self.rtx_hdr {
                     out.push(("NVIDIA RTX HDR".to_string(), false, Some(PanelAct::RtxHdr)));
@@ -110,7 +110,7 @@ impl AppState {
                 let (title, c) = match p.panel {
                     PlayerPanel::Upscaler => ("Upscaler", Choice::PlayerUpscaler),
                     PlayerPanel::Smooth => ("Smooth motion", Choice::PlayerSmooth),
-                    _ => ("Smooth motion method", Choice::PlayerSmoothMethod),
+                    _ => ("Motion method", Choice::PlayerSmoothMethod),
                 };
                 out.push((title.to_string(), false, None));
                 let (names, cur) = self.choice_options(c);

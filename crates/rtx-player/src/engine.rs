@@ -563,7 +563,31 @@ pub fn format_advice(codec: &str, missing: &[&str]) -> Option<String> {
     })
 }
 
+/// What the picture path cost over the last few seconds, written to the log.
+#[derive(Default)]
+struct Stats {
+    since: Option<Instant>,
+    draws: u32,
+    fresh: u32,
+    shown: u32,
+    late: u32,
+    copy: Duration,
+    gen_t: Duration,
+    up: Duration,
+    hdr: Duration,
+    dl: Duration,
+    swap: Duration,
+    total: Duration,
+    worst: Duration,
+}
+
 struct Player<'a> {
+    /// The picture's size or stages changed: draw the current frame again (a paused video would stay black).
+    redraw: bool,
+    /// Cost of the picture path since the last log line.
+    stats: std::cell::RefCell<Stats>,
+    /// The stages last written to the log: upscaler size, frames each, HDR.
+    told_stages: Option<(Option<(u32, u32)>, u32, bool)>,
     /// Formats the player library can't decode (see unplayable_formats).
     missing: Vec<&'static str>,
     /// Smooth motion: how often the screen refreshes, and when the last picture went out.
@@ -721,6 +745,9 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         ended: false,
         pace: None,
         last_swap: None,
+        stats: Default::default(),
+        told_stages: None,
+        redraw: false,
     };
     p.pace = screen_pace(&p.opts.set);
     let result = p.serve(&rx);
@@ -792,6 +819,14 @@ impl Player<'_> {
                 (self.note)(Note::Said(e));
             }
         }
+        (self.note)(Note::Said(format!(
+            "look changed while playing: mpv set {:?}, lists {:?}, RTX upscale {}, frames {}, HDR {:?}, app scales {}",
+            l.set, l.lists, l.vsr, l.frames, l.hdr, l.app_scales
+        )));
+        for name in ["glsl-shaders", "interpolation", "video-sync"] {
+            let now = self.mpv.get_string(name).unwrap_or_default();
+            (self.note)(Note::Said(format!("mpv now has {name} = {now:?}")));
+        }
         let has_rtx = self.rtx.is_some();
         self.opts.vsr = l.vsr && has_rtx;
         self.opts.frames = if has_rtx { l.frames } else { 0 };
@@ -851,6 +886,9 @@ impl Player<'_> {
         self.state.h = self.video.1;
         self.tell();
         self.fit()?;
+        if std::mem::take(&mut self.redraw) {
+            self.render()?;
+        }
         Ok(false)
     }
 
@@ -879,6 +917,7 @@ impl Player<'_> {
             }
             if let Some((w, h)) = want {
                 self.target = Some(target(&self.gl, cuda, w, h)?);
+                self.redraw = true;
             }
         }
         let Some(r) = &self.rtx else { return Ok(()) };
@@ -929,7 +968,54 @@ impl Player<'_> {
                 }
             }
         }
+        let now = (self.up.as_ref().map(|u| (u.w, u.h)), if self.frames.is_some() { self.live_frames } else { 0 }, self.hdr.is_some());
+        if self.told_stages != Some(now) && vw > 0 {
+            self.told_stages = Some(now);
+            let up = now.0.map_or("off".to_string(), |(w, h)| format!("on, {vw}x{vh} to {w}x{h}"));
+            let fr = if now.1 > 0 { format!("on, {}x", now.1) } else { "off".into() };
+            (self.note)(Note::Said(format!(
+                "stages: RTX upscale {up}; RTX frames {fr}; RTX HDR {}; mpv draws {}x{}{}",
+                if now.2 { "on" } else { "off" },
+                self.target.as_ref().map_or(0, |t| t.w),
+                self.target.as_ref().map_or(0, |t| t.h),
+                if self.rtx.is_some() { " (NVIDIA libraries loaded)" } else { " (no NVIDIA libraries)" }
+            )));
+        }
         Ok(())
+    }
+
+    /// One line in the log every five seconds of playing: what the picture path costs.
+    fn report_stats(&mut self) {
+        let mut st = self.stats.borrow_mut();
+        let since = *st.since.get_or_insert_with(Instant::now);
+        let secs = since.elapsed().as_secs_f64();
+        if secs < 5.0 {
+            return;
+        }
+        let per = |d: Duration| if st.draws > 0 { d.as_secs_f64() * 1000.0 / st.draws as f64 } else { 0.0 };
+        if st.draws > 0 {
+            let out = self.up.as_ref().map(|u| (u.w, u.h)).or(self.target.as_ref().map(|t| (t.w, t.h))).unwrap_or((0, 0));
+            (self.note)(Note::Said(format!(
+                "stats {secs:.1}s: mpv draws {:.1}/s ({:.1}/s new), pictures shown {:.1}/s; ms per draw: copy {:.2} frames {:.2} upscale {:.2} hdr {:.2} download {:.2} pace-wait {:.2} total {:.2} (worst {:.1}); late slots {}; {}x per frame; output {}x{}{}",
+                st.draws as f64 / secs,
+                st.fresh as f64 / secs,
+                st.shown as f64 / secs,
+                per(st.copy),
+                per(st.gen_t),
+                per(st.up),
+                per(st.hdr),
+                per(st.dl),
+                per(st.swap),
+                per(st.total),
+                st.worst.as_secs_f64() * 1000.0,
+                st.late,
+                self.live_frames.max(1),
+                out.0,
+                out.1,
+                if self.hdr.is_some() { " HDR" } else { "" }
+            )));
+        }
+        *st = Stats { since: Some(Instant::now()), ..Default::default() };
     }
 
     /// Tells mpv the picture is on screen. With smooth motion mpv keeps time by these, one
@@ -942,7 +1028,9 @@ impl Player<'_> {
                 Some(last) if now < last + pace * 2 => last + pace,
                 _ => now,
             };
+            let t = Instant::now();
             wait_until(next);
+            self.stats.borrow_mut().swap += t.elapsed();
             self.last_swap = Some(next);
         }
         self.mpv.swapped();
@@ -950,12 +1038,30 @@ impl Player<'_> {
 
     /// Draws mpv's frame and hands it (enlarged, and with the frames between) to the app.
     fn render(&mut self) -> Result<(), String> {
+        let start = Instant::now();
+        let r = self.render_inner();
+        {
+            let mut st = self.stats.borrow_mut();
+            let took = start.elapsed();
+            st.total += took;
+            st.worst = st.worst.max(took);
+        }
+        self.report_stats();
+        r
+    }
+
+    fn render_inner(&mut self) -> Result<(), String> {
         let Some(t) = &self.target else {
             // No picture yet: let mpv count the frame as drawn.
             return Ok(());
         };
         let fresh = self.mpv.next_is_new();
         self.mpv.draw(t.fbo.0.get(), t.w as i32, t.h as i32, false)?;
+        {
+            let mut st = self.stats.borrow_mut();
+            st.draws += 1;
+            st.fresh += u32::from(fresh);
+        }
         if self.rtx.is_none() {
             let (fbo, w, h) = (t.fbo, t.w, t.h);
             self.publish_fbo(fbo, w, h);
@@ -980,11 +1086,13 @@ impl Player<'_> {
                 }
             },
         };
+        let t_copy = Instant::now();
         let mut res = [shared];
         r.cuda.map(&mut res)?;
         let copied = r.cuda.array(shared).and_then(|a| r.cuda.texture_to_memory(a, now, (w * 4) as usize, (w * 4) as usize, h as usize));
         r.cuda.unmap(&mut res)?;
         copied?;
+        self.stats.borrow_mut().copy += t_copy.elapsed();
         if let Some(f) = &self.frames {
             let period = if self.fps > 0.0 { 1.0 / (self.fps * self.speed.max(0.01)) } else { 0.0 };
             if fresh && f.have_prev && !self.paused && period > 0.0 {
@@ -993,10 +1101,14 @@ impl Player<'_> {
                 let n = frames_for(self.live_frames, self.fps * self.speed, None);
                 let step = Duration::from_secs_f64(period / n as f64);
                 for k in 1..n {
+                    let t_gen = Instant::now();
                     f.effect.set_f32("Timestep", k as f32 / n as f32)?;
                     f.effect.run()?;
+                    self.stats.borrow_mut().gen_t += t_gen.elapsed();
                     self.publish_mem(f.mid, w, h)?;
-                    wait_until(start + step * k);
+                    if !wait_until(start + step * k) {
+                        self.stats.borrow_mut().late += 1;
+                    }
                 }
                 self.late_streak = if start.elapsed().as_secs_f64() > period * 0.95 { self.late_streak + 1 } else { 0 };
                 if self.late_streak >= 3 && self.live_frames > 2 {
@@ -1024,26 +1136,32 @@ impl Player<'_> {
         let r = self.rtx.as_ref().ok_or("no RTX")?;
         let (src, ow, oh) = match &self.up {
             Some(u) => {
+                let t_up = Instant::now();
                 if from != u.input {
                     r.cuda.copy(u.input, from, (w * h * 4) as usize)?;
                 }
                 u.effect.run()?;
+                self.stats.borrow_mut().up += t_up.elapsed();
                 (u.output, u.w, u.h)
             }
             None => (from, w, h),
         };
         let (src, hdr) = match &self.hdr {
             Some(t) if (t.w, t.h) == (ow, oh) => {
+                let t_hdr = Instant::now();
                 if src != t.input {
                     r.cuda.copy(t.input, src, (ow * oh * 4) as usize)?;
                 }
                 t.effect.run()?;
+                self.stats.borrow_mut().hdr += t_hdr.elapsed();
                 (t.output, true)
             }
             _ => (src, false),
         };
         let mut buf = self.buffer(ow, oh);
+        let t_dl = Instant::now();
         r.cuda.download(&mut buf, src)?;
+        self.stats.borrow_mut().dl += t_dl.elapsed();
         self.publish(Frame { w: ow, h: oh, rgba: buf, hdr });
         Ok(())
     }
@@ -1068,6 +1186,7 @@ impl Player<'_> {
     }
 
     fn publish(&self, f: Frame) {
+        self.stats.borrow_mut().shown += 1;
         let old = self.shared.frame.lock().unwrap().replace(f);
         if let Some(o) = old {
             let mut spare = self.shared.spare.lock().unwrap();
@@ -1125,10 +1244,14 @@ pub fn screen_pace(set: &[(String, String)]) -> Option<Duration> {
     Some(Duration::from_secs_f64(1.0 / hz))
 }
 
-fn wait_until(t: Instant) {
+/// Waits for `t`; false when it had already passed (the picture was late).
+fn wait_until(t: Instant) -> bool {
     let now = Instant::now();
     if t > now {
         std::thread::sleep(t - now);
+        true
+    } else {
+        false
     }
 }
 

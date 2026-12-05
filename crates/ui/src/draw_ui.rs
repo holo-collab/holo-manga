@@ -5245,7 +5245,7 @@ fn draw_settings_sub(
                 let (names, at) = st.choice_options(manga_core::ui::Choice::PlayerSmoothMethod);
                 rows.push((
                     "Smooth motion method",
-                    "How the in-between pictures are made. Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
+                    "Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
                     RowKind::Value(names.get(at).cloned().unwrap_or_default()),
                 ));
             }
