@@ -355,7 +355,7 @@ impl AppState {
     pub fn updates_parts_in(&self, x: f32, w: f32, ry: f32, rh: f32, grouped: bool) -> UpdRowParts {
         let d = self.density;
         let base = if grouped { GLASS_GROUP_H } else { GLASS_ROW_H } * d;
-        let row = Rect::new(x, self.page_top() + ry - self.scroll_y + (rh - base), w, base);
+        let row = Rect::new(x, self.page_top() + ry - self.scroll_y + if self.updates_columns().0 > 1 { 0.0 } else { rh - base }, w, base);
         // The grid lays out the top part; a card of several chapters has its buttons under it.
         let top = Rect::new(row.x, row.y, row.w, GLASS_ROW_H * d);
         let g = gp::row_grid(top, gp::RowLead::Slot, gp::RowEnd::Glyph, d);
@@ -473,6 +473,7 @@ impl AppState {
         self.updates_cells(0.0)
             .into_iter()
             .find(|c| c.row == UpdatesRow::Item(i))
+            .filter(|_| self.updates_group(i).len() > 1)
             .and_then(|c| self.updates_buttons_pair_in(c.x, c.y, c.h))
             .map_or_else(Vec::new, |p| p.to_vec())
     }
