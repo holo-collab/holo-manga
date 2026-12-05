@@ -382,6 +382,7 @@ fn a_failed_source_line_says_the_fault_once_in_plain_words() {
     assert_eq!(search_failure_words("timeout"), "Couldn't reach this site");
     assert_eq!(search_failure_words("Failed: parse error at line 3"), "Couldn't search: parse error at line 3");
     assert_eq!(search_failure_words("Cloudflare check needed"), "Couldn't search: Cloudflare check needed");
+    assert_eq!(search_failure_words("Failed to read the page"), "Couldn't read the page");
     for e in ["Failed to connect", "Failed: Failed to connect x", "boom"] {
         assert_eq!(search_failure_words(e).to_lowercase().matches("fail").count(), 0, "{e}");
     }

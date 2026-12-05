@@ -66,7 +66,11 @@ pub fn search_failure_words(error: &str) -> String {
     if ["connect", "timed out", "timeout", "resolve", "unknown host", "network"].iter().any(|w| low.contains(w)) {
         return "Couldn't reach this site".into();
     }
-    let rest = e.strip_prefix("Failed: ").or_else(|| e.strip_prefix("Failed to ")).or_else(|| e.strip_prefix("Failed ")).unwrap_or(e);
+    // "Failed to read the page" reads on as "Couldn't read the page".
+    if let Some(rest) = e.strip_prefix("Failed to ") {
+        return format!("Couldn't {rest}");
+    }
+    let rest = e.strip_prefix("Failed: ").or_else(|| e.strip_prefix("Failed ")).unwrap_or(e);
     format!("Couldn't search: {rest}")
 }
 
