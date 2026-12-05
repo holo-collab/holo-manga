@@ -166,8 +166,9 @@ fn opening_the_description_shows_every_tag_and_takes_plus_n_away() {
     assert!(hits.iter().all(|(_, h)| matches!(h, ChipHit::Tag(_))));
     assert!(st.title_flow().genre.unwrap().h > folded_h, "two rows now");
     // The chapters moved down by the extra row.
+    // The tags take two rows; "Show less" does not fit after the last one here, so it takes a third.
     let rows = st.title_genre_rows();
-    assert_eq!(rows, 2);
+    assert_eq!(rows, 3);
 }
 
 #[test]
@@ -650,4 +651,60 @@ fn searching_from_a_private_title_leaves_nothing_a_plain_search_would_not() {
     assert_eq!(format!("{:?}", st.settings), settings_before, "no setting changed");
     assert_eq!(db.list_history(50, 0).unwrap().len(), history_before, "no history entry");
     assert!(st.library_query.is_empty(), "no words are left in the Library's search");
+}
+
+// ---- "Show less" after "+N" ----
+
+#[test]
+fn after_plus_n_a_last_chip_folds_the_tags_again() {
+    for wide in [false, true] {
+        let (db, mut st) = page(Look::Modern, wide, TAGS, "A", true, false);
+        measured(&st);
+        assert!(st.title_less_hit().is_none(), "folded: nothing to fold");
+        let plus = st.title_chip_hits().into_iter().find(|(_, h)| matches!(h, ChipHit::More(_))).map(|(r, _)| r);
+        if let Some(plus) = plus {
+            tap_rect(&mut st, &db, plus);
+        } else {
+            st.detail_desc_expanded = true;
+        }
+        if st.title_genre_layout().unwrap().plus.is_none() {
+            continue; // everything fits folded in a window this wide: no "+N", no "Show less"
+        }
+        assert!(st.detail_desc_expanded);
+        let less = st.title_less_hit().expect("Show less once the tags are open");
+        let g = st.title_flow().genre.unwrap();
+        assert!(less.x >= g.x - 0.01 && less.x + less.w <= g.x + g.w + 0.01 && less.y + less.h <= g.y + g.h + 0.01, "inside the tags' area");
+        // It is after every tag, not on top of one.
+        for (r, _) in st.title_chip_hits() {
+            let apart = less.x + less.w <= r.x || r.x + r.w <= less.x || less.y + less.h <= r.y || r.y + r.h <= less.y;
+            assert!(apart, "{r:?} {less:?}");
+        }
+        assert!(st.hover_spot_at(less.x + less.w * 0.5, less.y + less.h * 0.5).is_some(), "it lights");
+        tap_rect(&mut st, &db, less);
+        assert!(!st.detail_desc_expanded, "folded again");
+        assert!(st.title_menu.is_none(), "it is not a search");
+        assert!(st.title_less_hit().is_none());
+    }
+}
+
+#[test]
+fn a_title_with_tags_but_no_description_can_fold_them_again() {
+    let (db, mut st) = page(Look::Modern, false, TAGS, "A", true, false);
+    st.detail_manga.as_mut().unwrap().description.clear();
+    measured(&st);
+    let plus = st.title_chip_hits().into_iter().find(|(_, h)| matches!(h, ChipHit::More(_))).unwrap().0;
+    tap_rect(&mut st, &db, plus);
+    let less = st.title_less_hit().expect("Show less");
+    tap_rect(&mut st, &db, less);
+    assert!(!st.detail_desc_expanded);
+}
+
+#[test]
+fn classics_show_less_folds_the_tags_too() {
+    let (db, mut st) = classic();
+    st.detail_desc_expanded = true;
+    st.detail_genre_less = Some(Rect::new(300.0, 520.0, 70.0, 24.0));
+    let r = st.detail_genre_less.unwrap();
+    tap_rect(&mut st, &db, r);
+    assert!(!st.detail_desc_expanded);
 }

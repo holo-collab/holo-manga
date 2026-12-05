@@ -213,7 +213,18 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let _ = FILTER_LIT;
 
     // The card and its rows.
-    batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
+    if f.cols > 1 && !view.rows.is_empty() {
+        // Side by side, each column is a card of its own, as tall as its rows.
+        for c in 0..f.cols {
+            let lines = (view.rows.len() + f.cols - 1 - c) / f.cols;
+            if lines > 0 {
+                let x = f.card.x + c as f32 * (f.col_w + f.gap);
+                batch.rect(Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), Rgba::hex(pal.card), pal.r_card * d);
+            }
+        }
+    } else {
+        batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
+    }
     if view.rows.is_empty() {
         let msg = if st.kind() == 1 { "No episodes yet. Pull down to load them." } else { "No chapters yet. Pull down to load them." };
         let em = pal.px(Role::Body, d);
@@ -227,14 +238,14 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
     let (t_off, d_off) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
-    let first = (((hb - f.card.y) / f.row_h).floor().max(0.0)) as usize;
+    let first = (((hb - f.card.y) / f.row_h).floor().max(0.0)) as usize * f.cols;
     for i in first..view.rows.len() {
         let g = st.title_row_geom_in(&f, i);
         if g.row.y > bottom {
             break;
         }
         let ch = &view.rows[i];
-        if i > 0 {
+        if i >= f.cols {
             batch.rect(Rect::new(g.row.x, g.row.y, g.row.w, d), Rgba::hex(pal.row_div), 0.0);
         }
         draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
@@ -338,7 +349,8 @@ fn draw_genre(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     }
     let Some(layout) = st.title_genre_layout() else { return };
     let (chips, plus, _) = layout.shown(st.detail_desc_expanded);
-    for c in chips.iter().chain(plus.map(|(c, _)| c)) {
+    let less = layout.less.as_ref().filter(|_| st.detail_desc_expanded);
+    for c in chips.iter().chain(plus.map(|(c, _)| c)).chain(less) {
         let rect = Rect::new(area.x + c.rel.x, area.y + c.rel.y, c.rel.w, c.rel.h);
         glass::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
     }

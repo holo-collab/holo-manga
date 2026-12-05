@@ -481,6 +481,7 @@ impl Gfx {
         let (_instance, surface, adapter, device, queue) = found?;
         let info = adapter.get_info();
         log::info!("drawing with {} on {:?}", info.name, info.backend);
+        GRAPHICS_NAME.with(|n| *n.borrow_mut() = graphics_system_name(info.backend).to_string());
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
@@ -1100,10 +1101,19 @@ impl App {
         use host::AddonNews;
         use manga_core::addons::Addon;
         let (send, dir) = (self.send.clone(), rtx_files::dir(&data_dir()));
-        std::thread::spawn(move || match std::fs::remove_dir_all(&dir) {
-            Ok(()) => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
-            Err(e) => send(Msg::Toast(format!("Couldn't delete NVIDIA's RTX video files: {e}"))),
+        std::thread::spawn(move || {
+            if !dir.exists() {
+                return send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx)));
+            }
+            // Moved aside first: Windows refuses to move a folder whose files a video has loaded,
+            // and then nothing is left half deleted.
+            let aside = dir.with_extension("deleting");
+            let _ = std::fs::remove_dir_all(&aside);
+            if std::fs::rename(&dir, &aside).is_err() {
+                return send(Msg::Toast("NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons.".into()));
+            }
+            let _ = std::fs::remove_dir_all(&aside);
+            send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx)));
         });
     }
 
@@ -1451,7 +1461,11 @@ impl App {
         let hdr = self.hdr_video && g.hdr_format.is_some();
         g.set_hdr(hdr);
         g.resize((w, h));
-        self.state.window_full = g.window.fullscreen().is_some();
+        let full_now = g.window.fullscreen().is_some();
+        if full_now != self.state.window_full {
+            log::info!("full screen is now {} (window {:?})", if full_now { "on" } else { "off" }, g.window.inner_size());
+        }
+        self.state.window_full = full_now;
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
         // The page may have changed, scrolled or opened a menu under a resting mouse: the light
@@ -1763,6 +1777,22 @@ impl App {
     }
 }
 
+thread_local! {
+    /// The graphics system the window started with, for Settings > About.
+    static GRAPHICS_NAME: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The graphics system's name in everyday words.
+fn graphics_system_name(b: wgpu::Backend) -> &'static str {
+    match b {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Dx12 => "DirectX 12",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Gl => "OpenGL",
+        _ => "Not known",
+    }
+}
+
 impl ApplicationHandler<Msg> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() {
@@ -1775,6 +1805,7 @@ impl ApplicationHandler<Msg> for App {
                     hide_from_capture(&g.window, true);
                 }
                 self.gfx = Some(g);
+                self.state.graphics_name = GRAPHICS_NAME.with(|n| n.borrow().clone());
                 // Opened with the window: on Wayland it starts up in the background and
                 // must be ready (and know the window has the keyboard) before the first copy.
                 self.clipboard();

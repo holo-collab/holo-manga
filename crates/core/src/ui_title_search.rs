@@ -11,6 +11,9 @@ use super::*;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
+/// The last chip once every tag is open: it folds them again.
+pub const SHOW_LESS: &str = "Show less";
+
 /// How many tags a title shows at most.
 const MAX_TAGS: usize = 16;
 
@@ -37,12 +40,16 @@ pub struct GenreLayout {
     pub fold_chips: Vec<GenreChip>,
     /// The "+N" chip (its tag is "+N") and how many tags it stands for.
     pub plus: Option<(GenreChip, usize)>,
+    /// "Show less", after the last tag once they are all open (only when "+N" was needed).
+    pub less: Option<GenreChip>,
+    /// Rows when every tag and "Show less" are shown.
+    pub open_rows: usize,
 }
 
 impl GenreLayout {
     /// The chips to show, the "+N" chip, and the rows they take.
     pub fn shown(&self, expanded: bool) -> (&[GenreChip], Option<&(GenreChip, usize)>, usize) {
-        if expanded { (&self.chips, None, self.rows.max(1)) } else { (&self.fold_chips, self.plus.as_ref(), self.fold_rows.max(1)) }
+        if expanded { (&self.chips, None, self.open_rows.max(self.rows).max(1)) } else { (&self.fold_chips, self.plus.as_ref(), self.fold_rows.max(1)) }
     }
 }
 
@@ -52,6 +59,8 @@ pub enum ChipHit {
     Tag(String),
     /// "+N": opens the description and with it every tag.
     More(usize),
+    /// "Show less": folds the tags (and the description) again.
+    Less,
 }
 
 /// One author name in the author line: `x` and `w` are from the line's left edge.
@@ -171,7 +180,17 @@ impl AppState {
         let (fold, plus, fold_rows) = fold_chips(&widths, area_w, self.title_fold_rows(), &mut plus_label, d);
         let fold_chips: Vec<GenreChip> = fold.iter().zip(&tags).map(|(r, t)| chip(*r, t)).collect();
         let plus = plus.map(|(r, n)| (chip(r, &format!("+{n}")), n));
-        *self.title_genre.borrow_mut() = (self.title_genre_key(), Arc::new(GenreLayout { rows, chips, fold_rows, fold_chips, plus }));
+        // "Show less" follows the last tag when some were folded away behind "+N".
+        let (less, open_rows) = if plus.is_some() {
+            let mut w2 = widths.clone();
+            w2.push(gp::chip_rect(0.0, 0.0, measure(SHOW_LESS), d).w.min(area_w));
+            let all2 = wrap_chips(&w2, area_w, d);
+            let (r, row) = *all2.last().expect("the chip");
+            (Some(chip(r, SHOW_LESS)), row + 1)
+        } else {
+            (None, rows)
+        };
+        *self.title_genre.borrow_mut() = (self.title_genre_key(), Arc::new(GenreLayout { rows, chips, fold_rows, fold_chips, plus, less, open_rows }));
     }
 
     /// The tag layout, if it has been made for this width.
@@ -204,6 +223,16 @@ impl AppState {
             out.push((at(c), ChipHit::More(*n)));
         }
         out
+    }
+
+    /// Where "Show less" is on the page now (the tags open and some were folded before).
+    pub fn title_less_hit(&self) -> Option<Rect> {
+        if !self.detail_desc_expanded || !self.title_flow_on() || self.title_body() != TitleBody::Content || self.selecting_chapters() {
+            return None;
+        }
+        let (g, layout) = (self.title_flow().genre?, self.title_genre_layout()?);
+        let c = layout.less.as_ref()?;
+        Some(Rect::new(g.x + c.rel.x, g.y + c.rel.y, c.rel.w, c.rel.h))
     }
 
     fn title_author_key(&self) -> u64 {
