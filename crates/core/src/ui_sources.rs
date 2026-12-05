@@ -494,10 +494,10 @@ impl AppState {
         self.screen == Screen::Main(MainTab::Browse) && self.browse_subtab == BrowseSubTab::Extensions
     }
 
-    /// Where the Extensions page has a Back button in its header: the glass phone. Elsewhere the
-    /// system Back, Esc and the Browse tab itself return to the sources.
+    /// The Extensions page is an opened page in every look and window: it has a Back button in
+    /// its header (Esc and the Browse tab itself also return to the sources).
     pub fn ext_has_back(&self) -> bool {
-        self.ext_page_open() && self.glass_page()
+        self.ext_page_open()
     }
 
     /// Site results use the Library's layout: titles under the covers unless it's "Compact".

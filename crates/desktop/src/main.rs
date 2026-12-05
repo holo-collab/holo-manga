@@ -521,6 +521,8 @@ struct App {
     batch: Batch,
     dirty: bool,
     cursor: (f32, f32),
+    /// The mouse is over the window (it has moved in and not left).
+    cursor_in: bool,
     pressed: bool,
     vel: Velocity,
     wheel: Wheel,
@@ -755,6 +757,7 @@ impl App {
     /// brings the controls back. Test scripts move it the same way.
     fn pointer_moved(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
+        self.cursor_in = true;
         if !self.pressed && self.prompt.is_none() && self.settings.is_none() {
             self.hover_at(Some((x, y)));
         }
@@ -1217,6 +1220,17 @@ impl App {
         g.resize((w, h));
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
+        // The page may have changed, scrolled or opened a menu under a resting mouse: the light
+        // is on what is under it now, not on what was.
+        let look_under_pointer = self.cursor_in && !self.pressed && self.prompt.is_none() && self.settings.is_none();
+        if look_under_pointer {
+            let (x, y) = self.cursor;
+            self.state.fit_frame();
+            if self.state.on_pointer_hover(x, y, now_ms()) {
+                let icon = if self.state.hover.is_some() { winit::window::CursorIcon::Pointer } else { winit::window::CursorIcon::Default };
+                g.window.set_cursor(icon);
+            }
+        }
         let frame = match g.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
@@ -1273,7 +1287,18 @@ impl App {
         if let Some(file) = self.shot.take() {
             save_shot(&g.gl, (w, h), &file);
         }
-        self.dirty = g.renderer.wants_redraw();
+        // The drawing may have moved a control (a button as wide as its words): look under the
+        // pointer again and, if the light should move, draw once more.
+        let mut hover_moved = false;
+        if look_under_pointer {
+            let (x, y) = self.cursor;
+            if self.state.on_pointer_hover(x, y, now_ms()) {
+                hover_moved = true;
+                let icon = if self.state.hover.is_some() { winit::window::CursorIcon::Pointer } else { winit::window::CursorIcon::Default };
+                g.window.set_cursor(icon);
+            }
+        }
+        self.dirty = g.renderer.wants_redraw() || hover_moved;
     }
 
     /// Runs the test script's steps that are due.
@@ -1549,7 +1574,10 @@ impl ApplicationHandler<Msg> for App {
             }
             WindowEvent::RedrawRequested => self.draw(),
             WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position.x as f32, position.y as f32),
-            WindowEvent::CursorLeft { .. } => self.hover_at(None),
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor_in = false;
+                self.hover_at(None)
+            }
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let (x, y) = self.cursor;
@@ -1943,6 +1971,7 @@ fn main() {
         batch: Batch::new(),
         dirty: true,
         cursor: (0.0, 0.0),
+        cursor_in: false,
         pressed: false,
         vel: Velocity::default(),
         wheel: Wheel::new(10.0),

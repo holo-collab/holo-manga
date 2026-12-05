@@ -1238,6 +1238,9 @@ pub struct AppState {
     pub desc_epoch: std::cell::Cell<u64>,
     /// The measured width of the header's text-capsule words, with the key of those words.
     pub header_text: std::cell::Cell<(u64, f32)>,
+    /// Classic: where the header's text control (Clear, Languages, Website...) was last drawn,
+    /// with the key of the page it was drawn on (see [AppState::hover_key]).
+    pub drawn_ctl: std::cell::Cell<(u64, Rect)>,
     pub measure_gen: std::cell::Cell<u32>,
     pub row_cache: std::cell::RefCell<ui_more::RowCache>,
     /// The Downloads page's lines, kept until the downloads or the window change.
@@ -1534,6 +1537,7 @@ impl AppState {
             desc_measured: Default::default(),
             desc_epoch: Default::default(),
             header_text: Default::default(),
+            drawn_ctl: Default::default(),
             measure_gen: Default::default(),
             row_cache: Default::default(),
             dl_cache: Default::default(),
@@ -4157,6 +4161,10 @@ impl AppState {
 
     /// True on the screens whose header shows the Manga / Anime pill.
     pub fn shows_media_switch(&self) -> bool {
+        // The Extensions page is an opened page: Back and its name, no Manga | Anime control.
+        if self.ext_page_open() {
+            return false;
+        }
         matches!(
             self.screen,
             Screen::Main(MainTab::Library) | Screen::Main(MainTab::Updates) | Screen::Main(MainTab::History) | Screen::Main(MainTab::Browse)
@@ -5993,13 +6001,13 @@ impl AppState {
                     }
                 }
                 Screen::Main(MainTab::History) => {
-                    if self.header_box_hit(0, x, y, x > self.width - 86.0 * d) {
+                    if self.header_box_hit(0, x, y, x > self.classic_zone_left(86.0)) {
                         self.request_clear_history(db);
                     }
                 }
                 Screen::Main(MainTab::Browse) => match self.browse_subtab {
                     BrowseSubTab::Sources => {
-                        if self.header_box_hit(1, x, y, x > self.width - 110.0 * d) {
+                        if self.header_box_hit(1, x, y, x > self.classic_zone_left(110.0)) {
                             // The Extensions button opens the page of extensions.
                             self.open_extensions_tab();
                         } else if self.header_box_hit(0, x, y, x > self.width - 170.0 * d) {
@@ -6013,7 +6021,7 @@ impl AppState {
                         }
                     }
                     BrowseSubTab::Extensions => {
-                        if self.header_box_hit(1, x, y, x > self.width - 84.0 * d) {
+                        if self.header_box_hit(1, x, y, x > self.classic_zone_left(84.0)) {
                             self.open_language_picker();
                         } else if self.header_box_hit(0, x, y, x > self.width - 140.0 * d) {
                             let cur = self.ext_query.clone();
@@ -8290,6 +8298,12 @@ mod empty_page_tests;
 #[cfg(test)]
 #[path = "setup_glass_tests.rs"]
 mod setup_glass_tests;
+#[cfg(test)]
+#[path = "back_tests.rs"]
+mod back_tests;
+#[cfg(test)]
+#[path = "hover_tests.rs"]
+mod hover_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

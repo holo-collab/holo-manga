@@ -114,14 +114,32 @@ impl AppState {
         i < h.n_boxes && h.boxes[i].contains(x, y)
     }
 
+    /// Where the Back button of an opened page is (in the page's own positions), `None` on a
+    /// main tab and on the pages that have their own controls (the reader, the player, the
+    /// first-start guide). A click on it goes back. Modern's is the header's round button;
+    /// Classic's is its 54 dp zone at the left of the header.
+    pub fn back_rect(&self) -> Option<Rect> {
+        if matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
+            return None;
+        }
+        if matches!(self.screen, Screen::Main(_)) && !self.ext_has_back() {
+            return None;
+        }
+        if self.modern() {
+            return self.header_rects().lead;
+        }
+        let d = self.density;
+        Some(Rect::new(self.content_left(), self.top_ins, 54.0 * d, 54.0 * d))
+    }
+
     /// How far right a tap still counts as Back on an opened page: Modern's Back is a 44 dp
     /// round button; a few dp past it still count. Classic's is the old 54 dp zone.
     pub(crate) fn back_zone_right(&self) -> f32 {
         let d = self.density;
         if !self.modern() {
-            return 54.0 * d;
+            return self.content_left() + 54.0 * d;
         }
-        self.header_rects().lead.map_or(54.0 * d, |l| l.x + l.w + 6.0 * d)
+        self.header_rects().lead.map_or(self.content_left() + 54.0 * d, |l| l.x + l.w + 6.0 * d)
     }
 }
 

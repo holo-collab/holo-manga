@@ -45,7 +45,7 @@ impl AppState {
             return Some(HoverSpot { rect, tip: "" });
         }
         let lx = x - self.frame_shift();
-        self.hover_spots()
+        self.hover_spots_at_probe(Some((lx, y)))
             .into_iter()
             .find(|s| s.rect.contains(lx, y))
             .map(|s| HoverSpot { rect: Rect::new(s.rect.x + self.frame_shift(), s.rect.y, s.rect.w, s.rect.h), ..s })
@@ -73,82 +73,435 @@ impl AppState {
         self.hover.is_some_and(|(s, since)| !s.tip.is_empty() && now_ms.saturating_sub(since) < TIP_DELAY_MS + 50)
     }
 
-    /// This screen's clickable spots, in the page's own positions.
+    /// This screen's clickable spots, in the page's own positions. Every rectangle comes from
+    /// the same helper the click code uses (the header's parts, the row layouts, the sheets),
+    /// so a wash sits exactly where a click acts. `probe` is the pointer, in page positions,
+    /// when only the spot under it is wanted: long lists then work out one row, not all.
+    #[cfg(test)]
     pub(crate) fn hover_spots(&self) -> Vec<HoverSpot> {
-        let d = self.density;
-        let w = self.width;
-        let icy = self.top_ins + 27.0 * d;
-        // An icon centred `from_right` from the window's right edge, in the header.
-        let icon = |from_right: f32, tip: &'static str| HoverSpot {
-            rect: Rect::new(w - from_right * d - 22.0 * d, icy - 22.0 * d, 44.0 * d, 44.0 * d),
-            tip,
-        };
-        let header = |left: f32, right: f32, tip: &'static str| HoverSpot {
-            rect: Rect::new(w - left * d, self.top_ins + 6.0 * d, (left - right) * d, 42.0 * d),
-            tip,
-        };
-        let anime = if self.screen == Screen::MangaDetail { self.detail_unit_plural() == "episodes" } else { self.kind() == 1 };
-        let check_new = if anime { "Check for new episodes (F5)" } else { "Check for new chapters (F5)" };
+        self.hover_spots_at_probe(None)
+    }
+
+    pub(crate) fn hover_spots_at_probe(&self, probe: Option<(f32, f32)>) -> Vec<HoverSpot> {
         let mut out = Vec::new();
         if self.screen == Screen::Player {
-            if let Some(p) = self.player.as_ref().filter(|p| p.osd_visible && !p.drawer_open) {
-                out.push(HoverSpot { rect: self.player_back_rect(), tip: "Back (Esc)" });
-                if self.modern() {
-                    out.push(HoverSpot { rect: self.player_settings_rect(), tip: "Settings" });
-                } else {
-                    out.push(HoverSpot { rect: self.player_quality_rect(), tip: "" });
-                }
-                if self.player_shows_subs_button() {
-                    out.push(HoverSpot { rect: self.player_subs_rect(), tip: "Subtitles" });
-                }
-                if !self.modern() {
-                    out.push(HoverSpot { rect: self.player_speed_rect(), tip: "Speed" });
-                }
-                if self.player_shows_episodes_button() {
-                    out.push(HoverSpot { rect: self.player_episodes_rect(), tip: "Episodes" });
-                }
-                out.push(HoverSpot { rect: self.player_play_rect(), tip: "Play or pause (Space)" });
-                out.push(HoverSpot { rect: self.player_skip_rect(-1), tip: "Skip back (Left arrow)" });
-                out.push(HoverSpot { rect: self.player_skip_rect(1), tip: "Skip forward (Right arrow)" });
-                if let Some(r) = self.player_skip_intro_rect() {
-                    out.push(HoverSpot { rect: r, tip: "" });
-                }
-                if !self.modern() && p.has_next_episode() {
-                    out.push(HoverSpot { rect: self.player_next_rect(), tip: "" });
-                }
-                if !self.modern() && p.has_prev_episode() {
-                    out.push(HoverSpot { rect: self.player_prev_rect(), tip: "" });
-                }
-            }
+            self.player_spots(&mut out);
             return out;
         }
         if matches!(self.screen, Screen::Setup(_)) {
             return self.setup_hits().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }).collect();
         }
         if self.screen == Screen::Reader {
-            if self.reader_sheet_open {
-                out.extend(self.reader_sheet_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
-            } else if self.reader.as_ref().is_some_and(|r| r.hud_visible) {
-                out.push(HoverSpot { rect: self.reader_back_button(), tip: "Back (Esc)" });
-                out.push(HoverSpot { rect: self.reader_chapter_button(true), tip: if self.reader_bar_rtl() { "Next chapter" } else { "Previous chapter" } });
-                out.push(HoverSpot { rect: self.reader_chapter_button(false), tip: if self.reader_bar_rtl() { "Previous chapter" } else { "Next chapter" } });
-                out.push(HoverSpot { rect: self.reader_settings_button(), tip: "Reader settings" });
-                if let Some(sw) = self.reader_translate_switch() {
-                    out.push(HoverSpot { rect: sw, tip: "Show the translated or the original pages" });
-                }
-            }
+            self.reader_spots(&mut out);
+            return out;
+        }
+        // What is open over the page covers it: only its own parts light up.
+        if self.overlay_spots(&mut out) {
             return out;
         }
         if self.search_active {
+            self.inline_search_spots(&mut out);
             return out;
+        }
+        self.nav_spots(&mut out);
+        self.media_switch_spots(&mut out);
+        if self.selecting_chapters() && self.screen == Screen::MangaDetail {
+            let (close, all) = self.selection_header_rects();
+            out.push(HoverSpot { rect: close, tip: "Stop selecting (Esc)" });
+            out.push(HoverSpot { rect: all, tip: "" });
+            out.extend(self.selection_bar().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+            self.title_body_spots(&mut out, probe);
+            return out;
+        }
+        if self.library_flow() && self.selecting_titles() {
+            if let Some(l) = self.header_rects().lead {
+                out.push(HoverSpot { rect: l, tip: "Stop selecting (Esc)" });
+            }
+            for (b, tip) in self.header_rects().boxes[..1].iter().zip([""]) {
+                out.push(HoverSpot { rect: *b, tip });
+            }
+        } else {
+            if let Some(b) = self.back_rect() {
+                out.push(HoverSpot { rect: b, tip: "Back (Esc)" });
+            }
+            self.header_spots(&mut out);
+        }
+        self.body_spots(&mut out, probe);
+        out
+    }
+
+    fn player_spots(&self, out: &mut Vec<HoverSpot>) {
+        let Some(p) = self.player.as_ref().filter(|p| p.osd_visible && !p.drawer_open) else { return };
+        out.push(HoverSpot { rect: self.player_back_rect(), tip: "Back (Esc)" });
+        if self.modern() {
+            out.push(HoverSpot { rect: self.player_settings_rect(), tip: "Settings" });
+        } else {
+            out.push(HoverSpot { rect: self.player_quality_rect(), tip: "" });
+        }
+        if self.player_shows_subs_button() {
+            out.push(HoverSpot { rect: self.player_subs_rect(), tip: "Subtitles" });
+        }
+        if !self.modern() {
+            out.push(HoverSpot { rect: self.player_speed_rect(), tip: "Speed" });
+        }
+        if self.player_shows_episodes_button() {
+            out.push(HoverSpot { rect: self.player_episodes_rect(), tip: "Episodes" });
+        }
+        out.push(HoverSpot { rect: self.player_play_rect(), tip: "Play or pause (Space)" });
+        out.push(HoverSpot { rect: self.player_skip_rect(-1), tip: "Skip back (Left arrow)" });
+        out.push(HoverSpot { rect: self.player_skip_rect(1), tip: "Skip forward (Right arrow)" });
+        if let Some(r) = self.player_skip_intro_rect() {
+            out.push(HoverSpot { rect: r, tip: "" });
+        }
+        if !self.modern() && p.has_next_episode() {
+            out.push(HoverSpot { rect: self.player_next_rect(), tip: "" });
+        }
+        if !self.modern() && p.has_prev_episode() {
+            out.push(HoverSpot { rect: self.player_prev_rect(), tip: "" });
+        }
+    }
+
+    fn reader_spots(&self, out: &mut Vec<HoverSpot>) {
+        if self.reader_sheet_open {
+            out.extend(self.reader_sheet_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+        } else if self.reader.as_ref().is_some_and(|r| r.hud_visible) {
+            out.push(HoverSpot { rect: self.reader_back_button(), tip: "Back (Esc)" });
+            out.push(HoverSpot { rect: self.reader_chapter_button(true), tip: if self.reader_bar_rtl() { "Next chapter" } else { "Previous chapter" } });
+            out.push(HoverSpot { rect: self.reader_chapter_button(false), tip: if self.reader_bar_rtl() { "Previous chapter" } else { "Next chapter" } });
+            out.push(HoverSpot { rect: self.reader_settings_button(), tip: "Reader settings" });
+            if let Some(sw) = self.reader_translate_switch() {
+                out.push(HoverSpot { rect: sw, tip: "Show the translated or the original pages" });
+            }
+        }
+    }
+
+    /// The parts of whatever is open over the page: a question, a menu, a sheet. True when
+    /// one is open (the page behind then has no spots at all).
+    fn overlay_spots(&self, out: &mut Vec<HoverSpot>) -> bool {
+        let d = self.density;
+        if let Some((_, [cancel, clear])) = self.history_dialog_rects() {
+            out.push(HoverSpot { rect: cancel, tip: "" });
+            out.push(HoverSpot { rect: clear, tip: "" });
+            return true;
+        }
+        if self.screen == Screen::MangaDetail && self.selecting_chapters() {
+            return false;
+        }
+        if self.screen == Screen::MangaDetail && self.title_menu.is_some() {
+            if self.title_menu == Some(TitleMenu::Download) && (self.phone_layout() || self.desk_title()) {
+                if let Some(sheet) = self.dl_sheet() {
+                    let rows = self.dl_choices();
+                    for (r, row) in sheet.rows.iter().zip(rows.iter()) {
+                        if row.enabled {
+                            out.push(HoverSpot { rect: *r, tip: "" });
+                        }
+                    }
+                    out.push(HoverSpot { rect: sheet.cancel, tip: "" });
+                }
+            } else {
+                out.extend(self.title_menu_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+            }
+            return true;
         }
         if self.choice_menu.is_some() {
             out.extend(self.choice_rows().into_iter().map(|(rect, _, _)| HoverSpot { rect, tip: "" }));
-            return out;
+            return true;
         }
-        if self.shows_media_switch() {
-            out.push(HoverSpot { rect: self.media_switch_rect(), tip: "" });
+        if let Some(m) = self.cover_menu.as_ref() {
+            out.extend(m.layout.items.iter().map(|(rect, _)| HoverSpot { rect: *rect, tip: "" }));
+            return true;
         }
+        if self.lib_sheet_open {
+            let sheet_h = 372.0 * d + self.bot_ins;
+            let top = self.height - sheet_h;
+            let (tab_h, body_off) = self.lib_sheet_offsets();
+            let third = self.width / 3.0;
+            for (i, t) in LibSheetTab::ALL.iter().enumerate() {
+                if *t == self.lib_sheet_tab {
+                    continue;
+                }
+                let x0 = i as f32 * third;
+                // Modern's tab is a chip, Classic's the whole third of the tab row.
+                let rect = if self.modern() { Rect::new(x0 + 8.0 * d, top + 16.0 * d, third - 16.0 * d, 30.0 * d) } else { Rect::new(x0, top, third, tab_h) };
+                out.push(HoverSpot { rect, tip: "" });
+            }
+            let body = top + body_off;
+            let row_h = 48.0 * d;
+            let n = match self.lib_sheet_tab {
+                LibSheetTab::Filter => 4,
+                LibSheetTab::Sort => LibrarySort::ALL.len(),
+                LibSheetTab::Display => 4,
+            };
+            for i in 0..n {
+                let y = body + i as f32 * row_h;
+                if self.lib_sheet_tab == LibSheetTab::Display && i == 0 {
+                    // The three display modes sit side by side, as chips.
+                    let cw = (self.width - 32.0 * d) / 3.0;
+                    for m in 0..3 {
+                        out.push(HoverSpot { rect: Rect::new(16.0 * d + m as f32 * cw + 3.0 * d, y + 6.0 * d, cw - 6.0 * d, 36.0 * d), tip: "" });
+                    }
+                } else {
+                    out.push(HoverSpot { rect: Rect::new(0.0, y, self.width, row_h), tip: "" });
+                }
+            }
+            return true;
+        }
+        if self.migrate_confirm.is_some() {
+            let (_, body_top, row_h, btn_top, btn_h) = self.migrate_confirm_layout();
+            for i in 0..3 {
+                out.push(HoverSpot { rect: Rect::new(0.0, body_top + i as f32 * row_h, self.width, row_h), tip: "" });
+            }
+            out.push(HoverSpot { rect: Rect::new(0.0, btn_top, self.width * 0.45, btn_h), tip: "" });
+            out.push(HoverSpot { rect: Rect::new(self.width * 0.45, btn_top, self.width * 0.55, btn_h), tip: "" });
+            return true;
+        }
+        false
+    }
+
+    /// The inline search's Back and Clear.
+    fn inline_search_spots(&self, out: &mut Vec<HoverSpot>) {
+        let d = self.density;
+        let cx = self.content_left();
+        if self.modern() {
+            let cy = glass_parts::header_cy(self.top_ins, d);
+            out.push(HoverSpot { rect: glass_parts::round_button(cx + glass_parts::SIDE_DP * d, cy, d), tip: "Back (Esc)" });
+            if self.search_field_rect().is_none() {
+                out.push(HoverSpot { rect: glass_parts::capsule(cx + self.content_width() - glass_parts::SIDE_DP * d, cy, 1, d).rect, tip: "Clear" });
+            } else if let Some(c) = self.search_clear_rect() {
+                out.push(HoverSpot { rect: c, tip: "" });
+            }
+            return;
+        }
+        let icy = self.top_ins + 27.0 * d;
+        out.push(HoverSpot { rect: Rect::new(cx, self.top_ins, 48.0 * d, 54.0 * d), tip: "Back (Esc)" });
+        out.push(HoverSpot { rect: Rect::new(self.width - 48.0 * d, icy - 27.0 * d, 48.0 * d, 54.0 * d), tip: "Clear" });
+    }
+
+    /// The tabs of the bottom bar on a phone-sized window (the side panel has gone).
+    fn nav_spots(&self, out: &mut Vec<HoverSpot>) {
+        let d = self.density;
+        if self.use_nav_rail() || !(matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) {
+            return;
+        }
+        let bar = self.nav_bar_rect();
+        if self.floating_bar() {
+            if self.bar_is_mini() {
+                out.push(HoverSpot { rect: bar, tip: "" });
+                return;
+            }
+            let n = MainTab::ALL.len();
+            for i in 0..n {
+                out.push(HoverSpot { rect: glass_parts::bar_item(bar, i, n, d), tip: "" });
+            }
+        } else {
+            let w = bar.w / MainTab::ALL.len() as f32;
+            for i in 0..MainTab::ALL.len() {
+                out.push(HoverSpot { rect: Rect::new(bar.x + i as f32 * w, bar.y, w, bar.h), tip: "" });
+            }
+        }
+    }
+
+    /// The Manga | Anime control: the half that is not chosen, where a click changes it.
+    fn media_switch_spots(&self, out: &mut Vec<HoverSpot>) {
+        if !self.shows_media_switch() {
+            return;
+        }
+        let d = self.density;
+        let mut p = self.media_switch_rect();
+        let scrolls = self.top_scrolls();
+        if scrolls {
+            // It scrolls with the page: clicks reach it only below the header, and only while
+            // it has not faded away.
+            if !self.media_switch_tappable() || (self.library_flow() && self.selecting_titles()) {
+                return;
+            }
+            let hb = self.header_bottom();
+            if p.y + p.h <= hb {
+                return;
+            }
+            if p.y < hb {
+                p = Rect::new(p.x, hb, p.w, p.y + p.h - hb);
+            }
+        }
+        let anime = self.media_kind() == MediaKind::Anime;
+        let half = if anime { 0 } else { 1 };
+        let rect = if self.modern() && p.h >= glass_parts::SEG_H_DP * d - 0.5 && p.y >= self.header_bottom() - 0.5 * d || self.modern() && !scrolls {
+            glass_parts::segmented(p.x, p.y, p.w, 2, d).thumbs[half]
+        } else if self.modern() {
+            let h = glass_parts::segmented(p.x, p.y, p.w, 2, d).thumbs[half];
+            Rect::new(h.x, h.y.max(p.y), h.w, (h.y + h.h).min(p.y + p.h) - h.y.max(p.y))
+        } else {
+            Rect::new(p.x + p.w * 0.5 * half as f32, p.y, p.w * 0.5, p.h)
+        };
+        if rect.h > 1.0 {
+            out.push(HoverSpot { rect, tip: "" });
+        }
+    }
+
+    /// The header's own controls, as they are drawn and as a click acts on them.
+    fn header_spots(&self, out: &mut Vec<HoverSpot>) {
+        let anime = if self.screen == Screen::MangaDetail { self.detail_unit_plural() == "episodes" } else { self.kind() == 1 };
+        let check_new = if anime { "Check for new episodes (F5)" } else { "Check for new chapters (F5)" };
+        if self.modern() {
+            let h = self.header_rects();
+            let tips = self.header_box_tips(check_new);
+            for (b, tip) in h.boxes[..h.n_boxes].iter().zip(tips) {
+                out.push(HoverSpot { rect: *b, tip });
+            }
+            if self.screen == Screen::GlobalSearch && self.glass_page() {
+                if let Some(f) = self.search_field_rect() {
+                    out.push(HoverSpot { rect: f, tip: "" });
+                }
+            }
+            return;
+        }
+        self.classic_header_spots(out, check_new);
+    }
+
+    /// What each box of Modern's header says, in the order of [AppState::header_rects]; the
+    /// same conditions as the clicks in `handle_tap`.
+    fn header_box_tips(&self, check_new: &'static str) -> Vec<&'static str> {
+        let desk = self.desktop;
+        match &self.screen {
+            Screen::Main(MainTab::Library) if desk => vec![find_tip!("Search library"), "Filter, sort and display", check_new],
+            Screen::Main(MainTab::Library) => vec![find_tip!("Search library"), "Filter, sort and display"],
+            Screen::Main(MainTab::Updates) if self.glass_page() && desk => vec![find_tip!("Search updates"), "Mark all as read", check_new],
+            Screen::Main(MainTab::Updates) if self.glass_page() => vec![find_tip!("Search updates"), "Mark all as read"],
+            Screen::Main(MainTab::Updates) if desk => vec![check_new],
+            Screen::Main(MainTab::History) if self.glass_page() => vec![find_tip!("Search history"), "Clear history"],
+            Screen::Main(MainTab::History) => vec![""],
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => vec![find_tip!("Search extensions"), "Languages"],
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => vec![find_tip!("Search all sources"), "Extensions"],
+            Screen::PrivateLibrary if self.glass_page() => vec![find_tip!("Search the private library"), "Lock the private library"],
+            Screen::PrivateLibrary => vec![find_tip!("Search the private library"), "Filter, sort and display", "Lock the private library"],
+            Screen::SourceBrowse if self.glass_page() => vec![find_tip!("Search this source"), "Filters", "Open the website"],
+            Screen::SourceBrowse => vec!["", find_tip!("Search this source")],
+            Screen::GlobalSearch | Screen::MigrateSearch if !self.glass_page() => vec!["Language", find_tip!("Search")],
+            Screen::Languages => vec![find_tip!("Find a language")],
+            Screen::TranslateModels => vec![find_tip!("Find a model")],
+            Screen::MangaDetail if self.selecting_chapters() => vec![""],
+            Screen::MangaDetail if self.desk_title() => vec![check_new, "More"],
+            Screen::MangaDetail if self.title_flow_on() => vec!["More"],
+            Screen::MangaDetail => vec![check_new],
+            Screen::Extensions if self.repos_glass() => vec![],
+            Screen::Extensions | Screen::Categories => vec![""],
+            _ => vec![],
+        }
+    }
+
+    /// Classic's header controls: icons 44 round their centre, text buttons as wide as they
+    /// were drawn (what the drawing last measured), else the click zone's width.
+    fn classic_header_spots(&self, out: &mut Vec<HoverSpot>, check_new: &'static str) {
+        let d = self.density;
+        let w = self.width;
+        let icy = self.top_ins + 27.0 * d;
+        let icon = |from_right: f32, tip: &'static str| HoverSpot { rect: Rect::new(w - from_right * d - 22.0 * d, icy - 22.0 * d, 44.0 * d, 44.0 * d), tip };
+        // A text control: the drawn one if the drawing has said where it is.
+        let text = |zone: f32, stop: f32, tip: &'static str| {
+            let rect = self.classic_text_rect().unwrap_or_else(|| Rect::new(w - zone * d, icy - 18.0 * d, (zone - stop) * d, 36.0 * d));
+            HoverSpot { rect, tip }
+        };
+        match &self.screen {
+            Screen::Main(MainTab::Library) if self.desktop => {
+                out.push(icon(132.0, find_tip!("Search library")));
+                out.push(icon(80.0, "Filter, sort and display"));
+                out.push(icon(28.0, check_new));
+            }
+            Screen::Main(MainTab::Updates) if self.desktop => out.push(icon(28.0, check_new)),
+            Screen::Main(MainTab::History) => out.push(text(86.0, 0.0, "")),
+            Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources || self.browse_subtab == BrowseSubTab::Extensions => {
+                let ext = self.browse_subtab == BrowseSubTab::Extensions;
+                let (tip, from_right, zone) = if ext { (find_tip!("Search extensions"), 112.0, 84.0) } else { (find_tip!("Search all sources"), 124.0, 110.0) };
+                let button = text(zone, 0.0, "");
+                // The magnifier's box stops where the button starts.
+                let mut s = icon(from_right, tip);
+                s.rect.w = s.rect.w.min((button.rect.x - 1.0 * d - s.rect.x).max(1.0));
+                out.push(s);
+                out.push(button);
+            }
+            Screen::SourceBrowse => {
+                out.push(icon(32.0, find_tip!("Search this source")));
+                out.push(text(128.0, 60.0, "Open the website"));
+            }
+            Screen::GlobalSearch | Screen::MigrateSearch => {
+                out.push(icon(30.0, find_tip!("Search")));
+                out.push(text(self.lang_chip_zone(), 60.0, "Language"));
+            }
+            Screen::Languages => out.push(icon(30.0, find_tip!("Find a language"))),
+            Screen::TranslateModels => out.push(icon(32.0, find_tip!("Find a model"))),
+            Screen::MangaDetail if !self.selecting_chapters() => out.push(icon(28.0, check_new)),
+            Screen::Extensions => out.push(text(78.0, 0.0, "")),
+            Screen::Categories => out.push(text(80.0, 0.0, "")),
+            Screen::PrivateLibrary => {
+                out.push(icon(154.0, find_tip!("Search the private library")));
+                out.push(icon(108.0, "Filter, sort and display"));
+                out.push(HoverSpot { rect: Rect::new(w - 80.0 * d, self.top_ins + 14.0 * d, 66.0 * d, 26.0 * d), tip: "Lock the private library" });
+            }
+            _ => {}
+        }
+    }
+
+    /// A key for the page and window as laid out: what the drawing records under it is valid
+    /// only while it stays the same.
+    pub fn hover_key(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let (a, b) = match &self.screen {
+            Screen::Main(t) => (0usize, *t as usize),
+            Screen::SettingsSub(s) => (1, *s as usize),
+            other => ({ let mut dh = std::collections::hash_map::DefaultHasher::new(); std::mem::discriminant(other).hash(&mut dh); 2 + (dh.finish() as usize & 0xffff) }, 0),
+        };
+        (a, b, self.browse_subtab as u8, self.modern(), self.width.to_bits(), self.density.to_bits()).hash(&mut h);
+        h.finish()
+    }
+
+    /// Where a Classic header's text button starts being clickable: its zone's left edge, or
+    /// the button's own left edge when the drawing made it wider than that.
+    pub(crate) fn classic_zone_left(&self, zone_dp: f32) -> f32 {
+        let zone = self.width - zone_dp * self.density;
+        self.classic_text_rect().map_or(zone, |r| zone.min(r.x))
+    }
+
+    /// The drawing says where a Classic header's text control is.
+    pub fn set_drawn_ctl(&self, r: Rect) {
+        self.drawn_ctl.set((self.hover_key(), r));
+    }
+
+    fn classic_text_rect(&self) -> Option<Rect> {
+        let (k, r) = self.drawn_ctl.get();
+        (k == self.hover_key() && r.w > 0.0).then_some(r)
+    }
+
+    /// How many rows a settings page has, as the drawing builds them.
+    fn settings_row_count(&self, sec: SettingsSection) -> usize {
+        match sec {
+            SettingsSection::Appearance if self.modern() => self.appearance_geom().n_rows,
+            SettingsSection::Appearance => if self.desktop { 3 } else { 4 },
+            SettingsSection::Library => if self.desktop { 8 } else { 10 },
+            SettingsSection::Reader => 8,
+            SettingsSection::Player => 6 + usize::from(self.desktop && self.rtx_hdr),
+            SettingsSection::Browse => 4,
+            SettingsSection::DataStorage => DataRow::ALL.len(),
+            SettingsSection::Translation => self.translation_rows().len(),
+            SettingsSection::AiService => self.ai_service_rows().len(),
+            SettingsSection::About => 5,
+        }
+    }
+
+    /// True when a click on row `idx` of a settings page does something (About's first three
+    /// rows only say what the app is).
+    fn settings_row_acts(sec: SettingsSection, idx: usize) -> bool {
+        !(sec == SettingsSection::About && idx < 3)
+    }
+
+    /// How far from the right the language chip's click zone starts, in dp.
+    fn lang_chip_zone(&self) -> f32 {
+        LANG_CHIP_RIGHT + self.lang_chip_dp(LANG_CHIP_EM)
+    }
+
+    /// The body of the page: its rows, cards, covers and buttons.
+    fn body_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
+        let d = self.density;
         match &self.screen {
             Screen::Main(tab) => {
                 if self.use_nav_rail() && !self.framed_main() {
@@ -168,110 +521,495 @@ impl AppState {
                     }
                 }
                 match tab {
-                    MainTab::Library => {
-                        out.extend(self.continue_cards().into_iter().map(|rect| HoverSpot { rect, tip: "" }));
-                        if self.modern() {
-                            // Modern's capsule: its three boxes are where they are drawn.
-                            let h = self.header_rects();
-                            for (b, tip) in h.boxes[..h.n_boxes].iter().zip([find_tip!("Search library"), "Filter, sort and display", check_new]) {
-                                out.push(HoverSpot { rect: *b, tip });
-                            }
-                        } else {
-                            out.push(icon(132.0, find_tip!("Search library")));
-                            out.push(icon(80.0, "Filter, sort and display"));
-                            out.push(icon(28.0, check_new));
-                        }
-                    }
-                    MainTab::Updates => {
-                        out.push(icon(28.0, check_new));
-                        for (ry, rh, _) in self.updates_layout(0.0) {
-                            out.extend(self.updates_buttons_at(ry, rh).into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
-                        }
-                    }
-                    MainTab::History => {
-                        out.push(header(86.0, 0.0, ""));
-                        for i in 0..self.history.len() {
-                            if let Some(rect) = self.history_remove_rect(i) {
-                                out.push(HoverSpot { rect, tip: "Remove from history" });
-                            }
-                        }
-                    }
+                    MainTab::Library => self.library_spots(out, probe),
+                    MainTab::Updates => self.updates_spots(out),
+                    MainTab::History => self.history_spots(out),
                     MainTab::Browse => match self.browse_subtab {
-                        BrowseSubTab::Sources => {
-                            out.push(icon(112.0, find_tip!("Search all sources")));
-                            out.push(header(86.0, 14.0, ""));
-                            for (i, (_, _, row)) in self.source_rows().into_iter().enumerate() {
-                                let SourceRow::Site(ids) = row else { continue };
-                                for (rect, b) in self.source_buttons(i) {
-                                    let tip = match b {
-                                        SourceButton::Pin if self.site_pinned(&ids) => "Unpin",
-                                        SourceButton::Pin => "Pin to the top",
-                                        SourceButton::Settings => "Site settings",
-                                        SourceButton::Latest => "Newest titles",
-                                    };
-                                    out.push(HoverSpot { rect, tip });
-                                }
-                                out.extend(self.source_chips(i).into_iter().map(|(rect, _, _)| HoverSpot { rect, tip: "" }));
-                            }
-                        }
-                        BrowseSubTab::Extensions => {
-                            out.push(icon(112.0, find_tip!("Search extensions")));
-                            out.push(header(86.0, 14.0, ""));
-                        }
+                        BrowseSubTab::Sources => self.sources_spots(out),
+                        BrowseSubTab::Extensions => self.extensions_spots(out, probe),
                         BrowseSubTab::Migrate => {}
                     },
-                    MainTab::More => {}
+                    MainTab::More => self.more_spots(out),
                 }
             }
-            Screen::MangaDetail if self.selecting_chapters() => {
-                let (close, all) = self.selection_header_rects();
-                out.push(HoverSpot { rect: close, tip: "Stop selecting (Esc)" });
-                out.push(HoverSpot { rect: all, tip: "" });
-                out.extend(self.selection_bar().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+            Screen::MangaDetail => self.title_body_spots(out, probe),
+            Screen::SourceBrowse => {
+                let hb = self.header_bottom();
+                let bar_h = self.browse_bar_h();
+                let (popular, latest, filter) = self.browse_bar_parts();
+                for r in [popular, latest, filter] {
+                    self.push_clipped(out, r, "");
+                }
+                let grid_top = hb + bar_h;
+                let comfortable = self.browse_comfortable();
+                self.grid_spots(out, probe, grid_top, self.browse_items.len(), comfortable);
             }
-            _ => {
-                out.push(HoverSpot { rect: Rect::new(0.0, self.top_ins, 54.0 * d, 54.0 * d), tip: "Back (Esc)" });
-                match &self.screen {
-                    Screen::MangaDetail => {
-                        if self.title_menu.is_some() {
-                            out.clear();
-                            out.extend(self.title_menu_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
-                            return out;
-                        }
-                        out.push(icon(28.0, check_new));
-                        out.extend(self.title_action_buttons().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
-                        if let Some(fab) = self.detail_fab_rect() {
-                            out.push(HoverSpot { rect: fab, tip: "" });
+            Screen::Settings => self.settings_hub_spots(out),
+            Screen::SettingsSub(sec) => self.settings_sub_spots(out, *sec),
+            Screen::Downloads => {
+                for (_, _, row) in self.downloads_layout() {
+                    if let DlRow::Job(i) = row {
+                        for (rect, b) in self.download_job_buttons(i) {
+                            let tip = match b {
+                                DlButton::Cancel => "Cancel this download",
+                                DlButton::Dismiss => "Take it off this list",
+                                DlButton::Retry => "",
+                            };
+                            self.push_clipped(out, rect, tip);
                         }
                     }
-                    Screen::SourceBrowse => {
-                        out.push(icon(30.0, find_tip!("Search this source")));
-                        out.push(icon(94.0, "Open the website"));
+                }
+            }
+            Screen::PrivateLibrary => {
+                if self.private_unlocked {
+                    let visible = self.visible_private_library_shared();
+                    let top = self.private_content_top();
+                    if self.settings.library_display != LibraryDisplay::List {
+                        let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+                        self.grid_spots(out, probe, top, visible.len(), comfortable);
                     }
-                    Screen::Languages => out.push(icon(30.0, find_tip!("Find a language"))),
-                    Screen::Downloads => {
-                        for (_, _, row) in self.downloads_layout() {
-                            if let DlRow::Job(i) = row {
-                                for (rect, b) in self.download_job_buttons(i) {
-                                    let tip = match b {
-                                        DlButton::Cancel => "Cancel this download",
-                                        DlButton::Dismiss => "Take it off this list",
-                                        DlButton::Retry => "",
-                                    };
-                                    out.push(HoverSpot { rect, tip });
-                                }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The page's visible band: from under the header to above the bottom bar.
+    fn hover_band(&self) -> (f32, f32) {
+        let bottom = if (matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) && !self.use_nav_rail() { self.nav_bar_rect().y } else { self.height - self.bot_ins };
+        (self.header_bottom(), bottom)
+    }
+
+    /// Adds `rect` cut to the visible band (a row half under the header lights only where it
+    /// shows); nothing when none of it shows.
+    fn push_clipped(&self, out: &mut Vec<HoverSpot>, rect: Rect, tip: &'static str) {
+        let (top, bottom) = self.hover_band();
+        let y0 = rect.y.max(top);
+        let y1 = (rect.y + rect.h).min(bottom);
+        if y1 - y0 > 1.0 && rect.w > 1.0 {
+            out.push(HoverSpot { rect: Rect::new(rect.x, y0, rect.w, y1 - y0), tip });
+        }
+    }
+
+    /// Rows `0..n` of a list whose row `i` starts at `y0 + i * h`: all of them, or only the
+    /// ones at the probe's height.
+    fn rows_near(probe: Option<(f32, f32)>, y0: f32, h: f32, n: usize) -> std::ops::Range<usize> {
+        match probe {
+            None => 0..n,
+            Some((_, py)) => {
+                let i = ((py - y0) / h.max(1.0)).floor();
+                if i < 0.0 || i as usize >= n { 0..0 } else { i as usize..i as usize + 1 }
+            }
+        }
+    }
+
+    /// A grid of covers (a source's titles, the private library): each cover and its name.
+    fn grid_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>, grid_top: f32, count: usize, comfortable: bool) {
+        if count == 0 {
+            return;
+        }
+        let g = self.grid_metrics(comfortable);
+        let cols = self.grid_cols().max(1);
+        let first = self.grid_card_rect(0, grid_top, comfortable);
+        let cell_h = g.cover_h + g.below + g.gap_y;
+        let rows = count.div_ceil(cols);
+        for row in Self::rows_near(probe, first.y, cell_h, rows) {
+            // Past the card's own height is the gap between rows: not a cover.
+            if let Some((_, py)) = probe {
+                if py - (first.y + row as f32 * cell_h) > g.cover_h + g.below {
+                    continue;
+                }
+            }
+            for col in 0..cols {
+                let i = row * cols + col;
+                if i >= count {
+                    break;
+                }
+                let r = self.grid_card_rect(i, grid_top, comfortable);
+                if r.y + r.h + g.below < grid_top {
+                    continue;
+                }
+                self.push_clipped(out, Rect::new(r.x, r.y, r.w, r.h + g.below), "");
+            }
+        }
+    }
+
+    fn library_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
+        let d = self.density;
+        if self.library_flow() {
+            let Some(f) = self.library_flow_layout() else { return };
+            let picking = self.selecting_titles();
+            if let Some(c) = f.chips {
+                self.chip_spots(out, c.y - 6.0 * d);
+            }
+            if !picking {
+                for (_, r) in f.notes.iter().flatten() {
+                    self.push_clipped(out, self.library_note_action_rect(*r), "");
+                }
+                if let Some(c) = f.continue_card {
+                    self.push_clipped(out, c, "");
+                }
+            }
+            if self.library.is_empty() {
+                if let Some(e) = self.empty_library_layout() {
+                    self.push_clipped(out, e.open, "");
+                    self.push_clipped(out, e.second, "");
+                }
+                return;
+            }
+            let n = self.visible_library_count();
+            if n == 0 {
+                return;
+            }
+            if self.library_is_list() {
+                let y0 = f.grid_top - self.scroll_y + 8.0 * d;
+                for i in Self::rows_near(probe, y0, LIST_ROW_DP * d, n) {
+                    if let Some(r) = self.library_list_row(i) {
+                        self.push_clipped(out, r.row, "");
+                    }
+                }
+            } else {
+                self.grid_spots(out, probe, f.grid_top, n, false);
+            }
+            return;
+        }
+        out.extend(self.continue_cards().into_iter().map(|rect| HoverSpot { rect, tip: "" }));
+        let hb = self.header_bottom();
+        let mut content_top = hb;
+        if self.library_strip() {
+            self.chip_spots(out, hb);
+            content_top += self.cat_strip_h();
+        }
+        let n = self.visible_library_count();
+        if self.library.is_empty() {
+            for r in self.empty_library_buttons() {
+                self.push_clipped(out, r, "");
+            }
+            return;
+        }
+        if n == 0 {
+            return;
+        }
+        content_top = self.library_grid_top().max(content_top);
+        if self.settings.library_display == LibraryDisplay::List {
+            let row_h = 68.0 * d;
+            for i in Self::rows_near(probe, content_top - self.scroll_y, row_h, n) {
+                let r = Rect::new(self.content_left(), content_top - self.scroll_y + i as f32 * row_h, self.content_width(), row_h);
+                self.push_clipped(out, r, "");
+            }
+        } else {
+            let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+            self.grid_spots(out, probe, content_top, n, comfortable);
+        }
+    }
+
+    /// The category chips, where the drawing left them (`strip_top` is the strip's top).
+    fn chip_spots(&self, out: &mut Vec<HoverSpot>, strip_top: f32) {
+        let d = self.density;
+        let limit = match self.continue_card() {
+            Some(c) if self.continue_on_strip() => c.x - ui_parts::MARGIN_DP * d,
+            _ => f32::MAX,
+        };
+        let active = self.active_category_index();
+        for (i, r) in self.cat_tab_hits.iter().enumerate() {
+            if r.w <= 0.0 || r.x >= limit || Some(i) == active {
+                continue;
+            }
+            let rect = if self.modern() {
+                // The pill is 36 high in the middle of the strip's row.
+                let row = if self.library_flow() { 48.0 * d } else { self.strip_top_pad() + self.strip_row_h() };
+                let top = if self.library_flow() { strip_top } else { strip_top + self.strip_top_pad() };
+                let h = glass_parts::SEG_H_DP * d;
+                let room = if self.library_flow() { row } else { self.strip_row_h() };
+                Rect::new(r.x, top + (room - h) * 0.5, r.w.min(limit - r.x), h)
+            } else {
+                Rect::new(r.x, r.y, r.w, r.h)
+            };
+            out.push(HoverSpot { rect, tip: "" });
+        }
+    }
+
+    /// The chip of the chosen category, which a click does not change.
+    fn active_category_index(&self) -> Option<usize> {
+        match self.active_category {
+            None => Some(0),
+            Some(0) => Some(1),
+            Some(id) => self.categories.iter().position(|c| c.id == id).map(|i| i + 2),
+        }
+    }
+
+    fn updates_spots(&self, out: &mut Vec<HoverSpot>) {
+        let d = self.density;
+        let banner = self.updates_banner_h();
+        if self.shows_update_errors_strip() && !self.glass_page() {
+            self.push_clipped(out, Rect::new(self.content_left(), self.page_top(), self.content_width(), banner), "");
+        }
+        for (ry, rh, row) in self.updates_layout(0.0) {
+            match row {
+                UpdatesRow::Item(i) => {
+                    for (rect, _) in self.updates_buttons_at(ry, rh) {
+                        self.push_clipped(out, rect, "");
+                    }
+                    let rect = match self.updates_row_parts(i) {
+                        Some(p) => {
+                            // The arrow saves the chapters; the cover opens the title.
+                            if self.updates_end_glyph(i) == UpdGlyph::Download {
+                                self.push_clipped(out, p.end, "");
                             }
+                            self.push_clipped(out, p.thumb, "");
+                            Rect::new(p.row.x, p.row.y, p.row.w, p.row.h)
                         }
+                        None => Rect::new(self.content_left(), self.page_top() + banner + ry - self.scroll_y, self.content_width(), rh),
+                    };
+                    self.push_clipped(out, rect, "");
+                }
+                UpdatesRow::Errors if self.glass_page() => {
+                    let x = self.content_left() + glass_parts::SIDE_DP * d;
+                    let w = (self.content_width() - 2.0 * glass_parts::SIDE_DP * d).max(1.0);
+                    self.push_clipped(out, Rect::new(x, self.page_top() + banner + ry - self.scroll_y, w, rh), "");
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn history_spots(&self, out: &mut Vec<HoverSpot>) {
+        for (y, h, row) in self.history_layout() {
+            let HistoryRow::Item(i) = row else { continue };
+            if let Some(rect) = self.history_remove_rect(i) {
+                self.push_clipped(out, rect, "Remove from history");
+            }
+            let rect = match self.history_row_parts(i) {
+                Some(p) => {
+                    // The cover opens the title.
+                    self.push_clipped(out, p.thumb, "");
+                    p.row
+                }
+                None => Rect::new(self.content_left(), y, self.history_row_w(), h),
+            };
+            self.push_clipped(out, rect, "");
+        }
+    }
+
+    fn sources_spots(&self, out: &mut Vec<HoverSpot>) {
+        let d = self.density;
+        let top = self.sources_list_top();
+        for (i, (ry, rh, row)) in self.source_rows().into_iter().enumerate() {
+            let rect = if self.modern() {
+                self.card_row_rect(Rect::new(self.content_left(), top + ry, self.content_width(), rh))
+            } else {
+                Rect::new(self.content_left(), top + ry, self.content_width(), rh)
+            };
+            match row {
+                SourceRow::Header(_) => {}
+                SourceRow::AddMore => {
+                    // The outlined button, 14 in from the sides (16 in Modern) and 8 off the row's top and bottom.
+                    let m = if self.modern() { ui_parts::MARGIN_DP } else { 14.0 } * d;
+                    self.push_clipped(out, Rect::new(self.content_left() + m, top + ry + 8.0 * d, self.content_width() - 2.0 * m, rh - 16.0 * d), "");
+                }
+                SourceRow::Site(ids) => {
+                    for (r, b) in self.source_buttons(i) {
+                        let tip = match b {
+                            SourceButton::Pin if self.site_pinned(&ids) => "Unpin",
+                            SourceButton::Pin => "Pin to the top",
+                            SourceButton::Settings => "Site settings",
+                            SourceButton::Latest => "Newest titles",
+                        };
+                        self.push_clipped(out, r, tip);
                     }
-                    Screen::PrivateLibrary => {
-                        out.push(icon(154.0, find_tip!("Search the private library")));
-                        out.push(icon(106.0, "Filter, sort and display"));
-                        out.push(header(84.0, 0.0, "Lock the private library"));
+                    for (r, _, _) in self.source_chips(i) {
+                        self.push_clipped(out, Rect::new(r.x, r.y, r.w, r.h), "");
                     }
-                    _ => {}
+                    self.push_clipped(out, rect, "");
                 }
             }
         }
-        out
+    }
+
+    fn extensions_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
+        let d = self.density;
+        let top = self.page_top();
+        let (cx, cw) = (self.content_left(), self.content_width());
+        for (ry, rh, row) in self.ext_top_rows() {
+            let y = top + ry - self.scroll_y;
+            match row {
+                ExtRow::RepoCard => self.push_clipped(out, Rect::new(cx, y, cw, rh), ""),
+                ExtRow::Chips => {
+                    let chip_w = (cw - 32.0 * d) / EXT_CHIPS.len() as f32;
+                    for i in 0..EXT_CHIPS.len() {
+                        self.push_clipped(out, Rect::new(cx + 16.0 * d + i as f32 * chip_w, y, chip_w, rh), "");
+                    }
+                }
+                ExtRow::Updates => self.push_clipped(out, self.ext_banner_button(y), ""),
+                ExtRow::Missing => {
+                    let r = self.ext_banner_button(y);
+                    self.push_clipped(out, r, "");
+                }
+                ExtRow::Header => {}
+            }
+        }
+        let filtered = self.filtered_repo_extensions();
+        let n = filtered.len();
+        let list_start = self.ext_list_start();
+        let counts = Self::ext_group_counts(&self.filtered_repo_extensions_counted());
+        let glass = self.glass_page();
+        let row_y = |i: usize| top + list_start - self.scroll_y + if glass { self.ext_item_y(i, counts) } else { i as f32 * EXT_ROW_H * d };
+        let (x, w) = if glass { (cx + 16.0 * d, cw - 32.0 * d) } else { (cx, cw) };
+        let y0 = row_y(0);
+        let pitch = EXT_ROW_H * d;
+        // The grouped list has labels between its rows; look at the probe's rows and a few
+        // either side.
+        let range = match probe {
+            None => 0..n,
+            Some((_, py)) => {
+                let est = ((py - y0) / pitch).floor() as i64;
+                let lo = (est - 4).clamp(0, n as i64) as usize;
+                let hi = (est + 4).clamp(0, n as i64) as usize;
+                lo..hi
+            }
+        };
+        for i in range {
+            self.push_clipped(out, Rect::new(x, row_y(i), w, pitch), "");
+        }
+        let manage_y = top + list_start - self.scroll_y + self.ext_manage_row_y(n) - list_start;
+        let _ = manage_y;
+        let manage = top - self.scroll_y + self.ext_manage_row_y(n);
+        self.push_clipped(out, Rect::new(cx, manage, cw, EXT_MANAGE_H * d), "");
+    }
+
+    fn more_spots(&self, out: &mut Vec<HoverSpot>) {
+        if self.new_look_note_shown() {
+            let note = self.new_look_note_rect();
+            self.push_clipped(out, note, "");
+        }
+        let hb = self.header_bottom();
+        for info in self.more_infos().iter() {
+            let rect = if self.modern() {
+                let r = self.more_card_rect(info);
+                Rect::new(r.x, hb - self.scroll_y + r.y, r.w, r.h)
+            } else {
+                Rect::new(self.content_left(), hb - self.scroll_y + info.y, self.content_width(), info.h)
+            };
+            self.push_clipped(out, rect, "");
+        }
+    }
+
+    fn settings_hub_spots(&self, out: &mut Vec<HoverSpot>) {
+        let hb = self.header_bottom();
+        let hub = self.hub_info();
+        for i in 0..SettingsSection::HUB.len() {
+            let rect = if self.modern() {
+                let r = self.hub_card_rect(i);
+                Rect::new(r.x, hb - self.scroll_y + r.y, r.w, r.h)
+            } else {
+                Rect::new(self.content_left(), hb - self.scroll_y + hub.tops[i], self.content_width(), hub.tops[i + 1] - hub.tops[i])
+            };
+            self.push_clipped(out, rect, "");
+        }
+    }
+
+    fn settings_sub_spots(&self, out: &mut Vec<HoverSpot>, sec: SettingsSection) {
+        let d = self.density;
+        if sec == SettingsSection::Appearance {
+            let [classic, modern] = self.look_card_rects();
+            let current = if self.modern() { 1 } else { 0 };
+            for (i, r) in [classic, modern].into_iter().enumerate() {
+                if i != current {
+                    self.push_clipped(out, r, "");
+                }
+            }
+            if self.modern() {
+                let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+                for (r, m) in self.theme_option_rects().into_iter().zip(modes) {
+                    if m != self.settings.theme_mode {
+                        self.push_clipped(out, r, "");
+                    }
+                }
+                self.push_clipped(out, self.frosted_row_rect(), "");
+            }
+        }
+        for idx in 0..self.settings_row_count(sec) {
+            if !Self::settings_row_acts(sec, idx) {
+                continue;
+            }
+            let mut r = self.settings_row_rect(sec, idx);
+            if self.modern() {
+                r = self.card_row_rect(r);
+            }
+            let _ = d;
+            self.push_clipped(out, r, "");
+        }
+    }
+
+    /// The title page's body: both layouts.
+    fn title_body_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
+        let d = self.density;
+        if self.title_flow_on() {
+            if self.title_body() != TitleBody::Content {
+                return;
+            }
+            let f = self.title_flow();
+            if self.selecting_chapters() {
+                self.title_rows_spots(out, probe);
+                return;
+            }
+            if let Some(m) = f.main {
+                out.push(HoverSpot { rect: m, tip: "" });
+            }
+            out.push(HoverSpot { rect: f.library, tip: "" });
+            out.push(HoverSpot { rect: f.download, tip: "" });
+            self.push_clipped(out, f.filter, "");
+            self.title_rows_spots(out, probe);
+            return;
+        }
+        // Classic's title page.
+        if self.title_body() == TitleBody::Content || self.title_body() == TitleBody::Loading {
+            if let Some(fab) = self.detail_fab_rect() {
+                out.push(HoverSpot { rect: fab, tip: "" });
+            }
+        }
+        for (rect, _) in self.title_action_buttons() {
+            self.push_clipped(out, rect, "");
+        }
+        if let Some(b) = self.detail_filter_button() {
+            self.push_clipped(out, b, "");
+        } else {
+            for i in 0..3 {
+                let (cx, cw) = self.detail_chip(i);
+                let y = self.detail_ch_header_y() + 6.0 * d;
+                self.push_clipped(out, Rect::new(cx, y, cw, 36.0 * d), "");
+            }
+        }
+        self.title_rows_spots(out, probe);
+    }
+
+    /// The chapter rows: the download and translate buttons at the end of a row, then the row.
+    fn title_rows_spots(&self, out: &mut Vec<HoverSpot>, probe: Option<(f32, f32)>) {
+        let d = self.density;
+        let n = if self.title_flow_on() { self.title_rows().len() } else { self.visible_detail_chapters().len() };
+        let Some(first) = self.detail_row_rect(0) else { return };
+        for i in Self::rows_near(probe, first.y, first.h, n) {
+            let Some(row) = self.detail_row_rect(i) else { continue };
+            if self.title_flow_on() {
+                if let Some(g) = self.title_row_geom(i) {
+                    if !self.selecting_chapters() {
+                        if let Some(t) = g.translate {
+                            self.push_clipped(out, t, "");
+                        }
+                        if let Some(e) = g.end {
+                            self.push_clipped(out, e, "");
+                        }
+                    }
+                }
+            } else {
+                // Classic: the end 58 dp is the download button, the 48 before it translate.
+                let dl = Rect::new(row.x + row.w - 58.0 * d, row.y, 58.0 * d, row.h);
+                self.push_clipped(out, dl, "");
+                if self.shows_translate_circle() {
+                    self.push_clipped(out, Rect::new(row.x + row.w - 106.0 * d, row.y, 48.0 * d, row.h), "");
+                }
+            }
+            self.push_clipped(out, row, "");
+        }
     }
 }

@@ -899,7 +899,13 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let title = if st.ext_page_open() { "Extensions" } else { main_tab_title(tab) };
     let ty = st.top_ins + 34.0 * d;
     let title_max = if st.shows_media_switch() { st.main_title_slot() - 24.0 * d } else { (cw - 180.0 * d).max(60.0) };
-    if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
+    if st.ext_page_open() {
+        // The Extensions page is an opened page: Back, then its name, like every other.
+        draw_back_arrow(batch, cx + 24.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent));
+        let room = (cw - 52.0 * d - 190.0 * d).max(60.0);
+        let em = sub_title_px(r, st, pal, title, room);
+        r.text(gl, batch, title, cx + 52.0 * d, ty, em, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    } else if !(st.shows_media_switch() && st.main_title_slot() == 0.0) {
         // A longer name ("Extensions") shrinks to fit beside the switch rather than being cut.
         let em = pal.px(Role::PageTitle, d);
         let w = st.cached_text_w(title, em, || r.measure(title, em, 4000.0 * d, pal.weight(Role::PageTitle)));
@@ -1134,6 +1140,7 @@ fn header_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
     let lw = r.measure(label, pal.px(Role::Button, d), 200.0 * d, pal.weight(Role::Button));
     let w = button_width(lw, min_dp, d);
     let rect = button_rect(st.width - 12.0 * d, st.top_ins + 27.0 * d, w, button_h_dp(ButtonSize::Standard, pal.round), d);
+    st.set_drawn_ctl(rect);
     draw_button(gl, r, batch, pal, d, rect, label, kind, danger);
 }
 
@@ -1457,6 +1464,7 @@ fn draw_sub_header(
         // A tinted button, header height, its words centred.
         let w = r.measure(act, pal.px(Role::Button, d), room, pal.weight(Role::Button));
         let rect = button_rect(right + 8.0 * d, st.top_ins + 27.0 * d, w + 16.0 * d, button_h_dp(ButtonSize::Standard, pal.round), d);
+        st.set_drawn_ctl(rect);
         draw_button(gl, r, batch, pal, d, rect, act, ButtonKind::Tinted, false);
     }
 }
@@ -1516,6 +1524,7 @@ fn draw_sub_header_with_search(
     r.text(gl, batch, title, 52.0 * d, ty, em, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
     if show_web {
         let w = r.measure("Website", pal.px(Role::Button, d), 54.0 * d, pal.weight(Role::Button));
+        st.set_drawn_ctl(Rect::new(st.width - 66.0 * d - w, st.top_ins + 27.0 * d - 18.0 * d, w + 16.0 * d, 36.0 * d));
         r.text(gl, batch, "Website", st.width - 58.0 * d - w, ty, pal.px(Role::Button, d), 54.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
     }
     if show_search {
@@ -1581,6 +1590,7 @@ fn draw_search_header_with_lang(
     let room = (px - 60.0 * d).max(60.0);
     let em_title = sub_title_px(r, st, pal, title, room);
     r.text(gl, batch, title, 52.0 * d, ty, em_title, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
+    st.set_drawn_ctl(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d));
     batch.rect(Rect::new(px, st.top_ins + 14.0 * d, cw, 26.0 * d), Rgba::hex(pal.accent).with_alpha(0.18), 0.0);
     r.text(gl, batch, &lbl, px + 8.0 * d, st.top_ins + 31.0 * d, em, lw + d, Rgba::hex(pal.accent), pal.weight(Role::Chip));
     draw_search_icon(batch, st.width - 30.0 * d, icy, d, Rgba::hex(pal.accent));
