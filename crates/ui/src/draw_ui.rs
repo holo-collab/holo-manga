@@ -87,6 +87,9 @@ pub fn draw_app(
     let pal = palette(st);
     // A page beside the desktop's sidebar is laid out in the narrower width it leaves.
     st.fit_frame();
+    // Reader, player and first-start pages keep the whole window; every other page is moved
+    // beside the side panel at the end of the frame, and a capture along the way moves it too.
+    r.page_shift = if matches!(st.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) { 0.0 } else { st.frame_shift() };
     let screen = (st.window_w() as i32, st.height as i32);
     let screen_u = (st.window_w() as u32, st.height as u32);
 
@@ -141,19 +144,12 @@ pub fn draw_app(
                 let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
                 glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
             }
-            let shift = st.frame_shift();
             let (regions, n) = backdrop_strips(st);
             if n > 0 {
                 // What is drawn so far is what the glass bars blur; they come next. A page
                 // laid out beside the sidebar is moved to where it will be seen for this.
                 r.frost_radius = 22.0 * st.density;
-                if shift > 0.0 {
-                    batch.shift_x(0, shift);
-                }
                 r.capture_backdrop(gl, batch, screen, &regions[..n]);
-                if shift > 0.0 {
-                    batch.shift_x(0, -shift);
-                }
             }
             draw_main_header(gl, r, batch, st, tab);
             if tab == MainTab::Library && !st.library_flow() {

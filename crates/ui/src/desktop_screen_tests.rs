@@ -286,3 +286,82 @@ fn a_title_with_no_name_does_not_ask_for_another_frame() {
         assert!(!st.spinner_drawn, "a nameless title ({title:?}) keeps redrawing with nothing changing");
     }
 }
+
+/// With something open over the page (a menu, the download sheet), the page behind it stays
+/// where it was: outside the thing itself every pixel is the closed page under the scrim, and
+/// the side panel is untouched. Frosted glass captures the page for the menu's blur; that
+/// capture once took the page before it was moved beside the side panel, so the page showed
+/// about a panel's width too far left under the menu.
+#[test]
+fn a_menu_over_the_title_page_leaves_the_page_and_the_side_panel_where_they_were() {
+    use manga_core::ui::TitleMenu;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (name, w_dp, look, frosted) in [
+        ("wide Modern, glass", 1280.0, Look::Modern, true),
+        ("wide Modern, no glass", 1280.0, Look::Modern, false),
+        ("narrow Modern, glass", 700.0, Look::Modern, true),
+        ("Classic", 1280.0, Look::Classic, true),
+    ] {
+        for menu in [TitleMenu::More, TitleMenu::Filter, TitleMenu::Download] {
+            let (_db, mut st) = title_state(true, look);
+            st.settings.frosted_glass = frosted;
+            desk(&mut st, w_dp, 800.0);
+            paint(&gl, &mut r, &st);
+            let size = (st.window_w() as u32, st.height as u32);
+            let closed = shot(&gl, &mut r, &mut pages, &mut st);
+            st.open_title_menu(menu);
+            let open = shot(&gl, &mut r, &mut pages, &mut st);
+            let shift = st.frame_shift();
+            let side = st.side_frame();
+            // What the thing covers, in the window's positions, with room for its shadow.
+            let mut hole = Vec::new();
+            if let Some(s) = st.dl_sheet() {
+                hole.push(s.sheet);
+            }
+            if let Some(m) = st.title_menu_rect() {
+                hole.push(m);
+            }
+            if menu == TitleMenu::Filter {
+                // The button that opened it lights up.
+                hole.push(st.title_flow().filter);
+            }
+            let pad = 130.0;
+            let covered = |x: f32, y: f32| hole.iter().any(|h| x >= h.x + shift - pad && x < h.x + h.w + shift + pad && y >= h.y - pad && y < h.y + h.h + pad);
+            // Only the download sheet dims the page behind it; the menus float over it.
+            let (sr, sa) = (0.0f32, if st.dl_sheet().is_some() { 0.5f32 } else { 0.0 });
+            let (mut bad, mut seen) = (0, 0);
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let i = ((y * size.0 + x) * 4) as usize;
+                    if (x as f32) < side {
+                        // The side panel: exactly as it was.
+                        if closed[i..i + 3] != open[i..i + 3] {
+                            bad += 1;
+                        }
+                        continue;
+                    }
+                    let (px, py) = (x as f32 - shift, y as f32);
+                    if px < 0.0 || px >= st.width || covered(x as f32, y as f32) {
+                        continue;
+                    }
+                    seen += 1;
+                    for c in 0..3 {
+                        let want = closed[i + c] as f32 * (1.0 - sa) + sr * 255.0 * sa;
+                        if (open[i + c] as f32 - want).abs() > 4.0 {
+                            bad += 1;
+                            if bad < 4 {
+                                eprintln!("{name} {menu:?}: pixel ({x}, {y}) page ({px}, {py}) was {:?} now {:?}", &closed[i..i + 3], &open[i..i + 3]);
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            assert!(seen > 1000, "{name} {menu:?}: nothing to compare");
+            assert_eq!(bad, 0, "{name}, {menu:?}: {bad} pixels of the page or the side panel moved when the menu opened");
+        }
+    }
+}

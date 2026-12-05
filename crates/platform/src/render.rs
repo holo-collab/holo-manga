@@ -95,6 +95,10 @@ pub struct Renderer {
     glyph_budget: Duration,
     /// How far the frosted glass blur reaches, in pixels (set by the drawing code each frame).
     pub frost_radius: f32,
+    /// How far right the page being drawn will be moved when the frame is finished (a page
+    /// laid out beside the desktop's side panel). A capture draws what is in the batch now, so
+    /// it moves that first, and its regions with it: the blurred copy then matches the screen.
+    pub page_shift: f32,
     /// `capture_backdrop` already started this frame's drawing.
     captured: bool,
 }
@@ -117,6 +121,7 @@ impl Renderer {
             spent_fonts: Duration::ZERO,
             glyph_budget: Duration::from_millis(3),
             frost_radius: 22.0,
+            page_shift: 0.0,
             captured: false,
         }
     }
@@ -349,19 +354,23 @@ impl Renderer {
     /// copy under their tint. Call it after the content and before the bars; the next
     /// `draw` carries on over what is already drawn. Never called when glass is off.
     pub fn capture_backdrop(&mut self, gl: &Gl, batch: &mut Batch, screen: (i32, i32), regions: &[Rect]) {
+        batch.shift_x(0, self.page_shift);
         self.draw_layer(gl, batch, screen, !self.captured);
         self.captured = true;
         batch.clear();
-        self.pass.capture_backdrop(gl, screen, regions, self.frost_radius);
+        let moved: Vec<Rect> = regions.iter().map(|r| Rect::new(r.x + self.page_shift, r.y, r.w, r.h)).collect();
+        self.pass.capture_backdrop(gl, screen, &moved, self.frost_radius);
     }
 
     /// As `capture_backdrop`, for a screen whose content was already drawn straight to the
     /// frame (the reader's pages): what is there is kept, not cleared.
     pub fn capture_backdrop_over(&mut self, gl: &Gl, batch: &mut Batch, screen: (i32, i32), regions: &[Rect]) {
+        batch.shift_x(0, self.page_shift);
         self.draw_layer(gl, batch, screen, false);
         self.captured = true;
         batch.clear();
-        self.pass.capture_backdrop(gl, screen, regions, self.frost_radius);
+        let moved: Vec<Rect> = regions.iter().map(|r| Rect::new(r.x + self.page_shift, r.y, r.w, r.h)).collect();
+        self.pass.capture_backdrop(gl, screen, &moved, self.frost_radius);
     }
 
     /// `clear: false` draws over what's already there (the gallery's photo).
