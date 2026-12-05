@@ -277,7 +277,7 @@ impl AppState {
             SettingsSection::About => vec![
                 ("Holo Manga", "Version 0.6.1".into(), SetRowKind::Action("")),
                 ("Renderer", self.renderer_words(), SetRowKind::Action("")),
-                ("Library stats", format!("{} titles · {} sources", self.library.len(), self.sources.len()), SetRowKind::Action("")),
+                ("Library stats", format!("{} · {}", titles_label(self.library.len()), if self.sources.len() == 1 { "1 source".to_string() } else { format!("{} sources", self.sources.len()) }), SetRowKind::Action("")),
                 ("Open-source licenses", "Software this app uses".into(), SetRowKind::Action("View")),
                 ("Run setup again", "The first-start guide again".into(), SetRowKind::Action("Start")),
             ],
