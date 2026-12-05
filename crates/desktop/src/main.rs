@@ -435,10 +435,25 @@ impl Gfx {
         // Windows takes the task bar's larger picture separately; without it the task bar shows
         // its plain program picture.
         #[cfg(windows)]
-        let attrs = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(
-            attrs,
-            winit::window::Icon::from_rgba(icon::rgba(256), 256, 256).ok(),
-        );
+        let attrs = {
+            use winit::dpi::PhysicalSize;
+            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+            // HOLO_ICON_MODE picks how the pictures are made, to find what the task bar takes:
+            // 0 drawn at 256, 1 from the program's own resource, 2 drawn at 32, 3 drawn at 48.
+            let mode = std::env::var("HOLO_ICON_MODE").ok().and_then(|m| m.parse::<u32>().ok()).unwrap_or(1);
+            let drawn = |n: u32| winit::window::Icon::from_rgba(icon::rgba(n), n, n).ok();
+            let (small, big) = match mode {
+                0 => (drawn(64), drawn(256)),
+                2 => (drawn(16), drawn(32)),
+                3 => (drawn(32), drawn(48)),
+                _ => (
+                    winit::window::Icon::from_resource(1, Some(PhysicalSize::new(24, 24))).ok().or_else(|| drawn(64)),
+                    winit::window::Icon::from_resource(1, Some(PhysicalSize::new(48, 48))).ok().or_else(|| drawn(256)),
+                ),
+            };
+            log::info!("window pictures: mode {mode}, small {}, big {}", small.is_some(), big.is_some());
+            WindowAttributesExtWindows::with_taskbar_icon(attrs.with_window_icon(small), big)
+        };
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
         #[cfg(target_os = "linux")]
         let attrs = {
@@ -746,7 +761,7 @@ impl App {
         let dir = data_dir().join("shaders");
         // HDR: NVIDIA's effect runs in the player; the window's HDR format was found at start.
         let screen = self.gfx.as_ref().map(|g| g.screen());
-        let hdr = (rtx.is_some() && self.state.rtx_hdr_on() && self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some()))
+        let hdr = (rtx.is_some() && self.state.rtx_hdr_on() && self.hdr_capable())
             .then(|| holo_rtx_player::engine::hdr_peak(screen.and_then(|s| s.peak)));
         if let Some(sc) = screen {
             self.sdr_white = sc.sdr_white;
@@ -799,6 +814,13 @@ impl App {
         }
     }
 
+    /// The window can show HDR pictures. HOLO_HDR_STAGE=1 says yes anyway, to measure what the
+    /// RTX HDR stage costs on a screen that isn't in HDR (the picture then looks wrong).
+    #[cfg(video)]
+    fn hdr_capable(&self) -> bool {
+        self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some()) || std::env::var_os("HOLO_HDR_STAGE").is_some()
+    }
+
     /// The picture settings as the player uses them: RTX HDR counts only where the window shows HDR.
     #[cfg(video)]
     fn current_look(&self) -> manga_core::model::VideoLook {
@@ -807,7 +829,7 @@ impl App {
             upscaler: s.player_upscaler.clone(),
             smooth: s.player_smooth,
             method: s.player_smooth_method,
-            hdr: self.state.rtx_hdr_on() && self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some()),
+            hdr: self.state.rtx_hdr_on() && self.hdr_capable(),
         }
     }
 
@@ -832,7 +854,9 @@ impl App {
         let (Some(old), true) = (self.video_look.clone(), self.video.is_some()) else { return };
         let new = self.current_look();
         let ready = self.rtx_ready();
-        match look_change(&old, &new, self.video_rtx, ready) {
+        let verdict = look_change(&old, &new, self.video_rtx, ready);
+        log::info!("video: picture settings {old:?} -> {new:?}: {verdict:?} (NVIDIA libraries in the player: {}, ready: {ready})", self.video_rtx);
+        match verdict {
             LookChange::Nothing => return,
             LookChange::Reopen => {
                 self.reopen_video();
@@ -878,6 +902,7 @@ impl App {
         let Some((url, title)) = self.video_src.clone() else { return };
         let Some(p) = self.state.player.as_ref() else { return };
         let (pos, playing, speed) = (p.position_ms, p.playing, p.speed);
+        log::info!("video: starting again at {pos} ms, playing {playing}, speed {speed}, subtitles {:?}", p.sub_track);
         // The relay stays up; only the player is replaced.
         let hold = self.video.take().and_then(|(engine, hold)| {
             std::thread::spawn(move || drop(engine));
@@ -993,7 +1018,7 @@ impl App {
     #[cfg(any(target_os = "linux", windows))]
     fn rtx_libs(&mut self) -> Option<PathBuf> {
         let st = &self.state;
-        let hdr = st.rtx_hdr_on() && self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some());
+        let hdr = st.rtx_hdr_on() && self.hdr_capable();
         let other = st.settings.player_upscaler == "rtx" || hdr;
         if !(st.rtx_video && st.settings.player_smooth_method.wants_rtx_libs(st.settings.player_smooth, other)) {
             return None;
