@@ -676,10 +676,12 @@ fn modern_chips_slide_sideways_with_no_arrows_and_clamp_to_their_content() {
     assert_eq!(st.cat_scroll, 288.0);
     drag(&mut st, &db, (100.0, y), (1000.0, y));
     assert_eq!(st.cat_scroll, 0.0);
-    // On the desktop, a wheel turn (a vertical drag) slides it too.
+    // On the desktop a sideways drag slides it too; a vertical wheel turn
+    // belongs to the page now (see the top_scroll tests).
     st.desktop = true;
+    st.cat_scroll = 0.0;
     let y = st.cat_strip_rect().y + 10.0; // no switch row on a computer
-    drag(&mut st, &db, (800.0, y), (800.0, y - 150.0));
+    drag(&mut st, &db, (800.0, y), (650.0, y));
     assert!((st.cat_scroll - 150.0).abs() < 0.5);
 }
 
@@ -727,8 +729,8 @@ fn a_strip_slide_never_flings_the_page() {
         // A little way down: on a phone the chips scroll with the page.
         st.scroll_y = if desktop { 1000.0 } else { 100.0 };
         let (start_scroll, y) = (st.scroll_y, st.cat_strip_rect().y + 10.0);
-        // A fast slide (on the desktop: a wheel turn, a vertical drag) with speed in both axes.
-        let to = if desktop { (800.0, y - 150.0) } else { (500.0, y) };
+        // A fast sideways slide with speed in both axes.
+        let to = (500.0, y);
         st.on_touch(0, 800.0, y, 0, &db);
         for i in 1..=6 {
             let t = i as f32 / 6.0;

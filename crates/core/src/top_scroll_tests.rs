@@ -352,3 +352,50 @@ fn on_a_wide_window_the_faded_manga_anime_control_takes_no_clicks_and_no_light()
         assert_eq!(st.media_kind(), before, "{tab:?}: a click on the faded control changed Manga/Anime");
     }
 }
+
+// ---- the mouse wheel over the category chips ----
+
+fn wide_chips() -> (MangaDb, AppState) {
+    let (db, mut st) = wide_on(MainTab::Library);
+    st.categories = vec![Category { id: 1, name: "Reading".into(), ..Default::default() }];
+    st.settings.show_category_tabs = true;
+    st.cat_total_w = 3000.0;
+    st.max_scroll = 100_000.0;
+    (db, st)
+}
+
+/// The window turns a wheel into a press, moves and a release at the pointer.
+fn wheel_drag(st: &mut AppState, db: &MangaDb, x: f32, y: f32, dx: f32, dy: f32) {
+    st.on_touch(0, x, y, 0, db);
+    for i in 1..=5 {
+        let f = i as f32 / 5.0;
+        st.on_touch(1, x + dx * f, y + dy * f, 10 * i as u64, db);
+    }
+    st.on_touch(2, x + dx, y + dy, 80, db);
+}
+
+#[test]
+fn a_vertical_wheel_over_the_chips_scrolls_the_page_and_a_sideways_one_slides_the_chips() {
+    let (db, mut st) = wide_chips();
+    let (strip, sh) = (st.cat_strip_rect(), st.frame_shift());
+    let (x, y) = (sh + strip.x + 200.0, strip.y + strip.h * 0.5);
+    assert!(st.cat_strip_hit(x - sh, y), "the pointer is on the chips");
+    wheel_drag(&mut st, &db, x, y, 0.0, -120.0);
+    assert!(st.scroll_y > 0.0, "a vertical wheel over the chips scrolls the page ({})", st.scroll_y);
+    assert_eq!(st.cat_scroll, 0.0, "and does not slide the chips");
+    st.scroll_y = 0.0;
+    let (strip, sh) = (st.cat_strip_rect(), st.frame_shift());
+    let (x, y) = (sh + strip.x + 200.0, strip.y + strip.h * 0.5);
+    wheel_drag(&mut st, &db, x, y, -150.0, 0.0);
+    assert!(st.cat_scroll > 0.0, "a sideways wheel slides the chips");
+    assert_eq!(st.scroll_y, 0.0, "and does not scroll the page");
+}
+
+#[test]
+fn chips_that_all_fit_never_take_a_gesture() {
+    let (db, mut st) = wide_chips();
+    st.cat_total_w = 10.0;
+    let (strip, sh) = (st.cat_strip_rect(), st.frame_shift());
+    wheel_drag(&mut st, &db, sh + strip.x + 50.0, strip.y + strip.h * 0.5, -150.0, 0.0);
+    assert_eq!(st.cat_scroll, 0.0);
+}
