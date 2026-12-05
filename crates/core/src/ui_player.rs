@@ -727,7 +727,7 @@ impl AppState {
             self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
         }
         self.reload_library(db);
-        self.history = db.list_history(120, self.kind()).unwrap_or_default();
+        self.reload_history(db, self.kind());
     }
 
     /// How far into a started, unfinished episode playback got (0..1), for the

@@ -79,6 +79,22 @@ pub fn ago_words(ms: i64) -> String {
 pub struct UpdatesView {
     pub groups: Vec<(String, Vec<Vec<usize>>)>,
     pub layout: Vec<(f32, f32, UpdatesRow)>,
+    /// The same rows with where each sits across the page (see `UpdCell`), and how far down
+    /// the last of them ends.
+    pub cells: Vec<UpdCell>,
+    pub content_h: f32,
+}
+
+/// One line of the Updates list with its place across the page: `x` and `w` are in the page's
+/// own positions. On a wide window the cards of a day flow into columns, so the cards of one
+/// grid row share a `y` and differ in `x`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UpdCell {
+    pub y: f32,
+    pub h: f32,
+    pub row: UpdatesRow,
+    pub x: f32,
+    pub w: f32,
 }
 
 impl AppState {
@@ -90,6 +106,7 @@ impl AppState {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
         (self.tz_offset_ms, self.density.to_bits(), self.width.to_bits(), self.glass_page(), self.shows_update_errors_strip()).hash(&mut h);
+        self.updates_columns().0.hash(&mut h);
         self.updates_query.hash(&mut h);
         self.updates.len().hash(&mut h);
         for u in &self.updates {
@@ -102,8 +119,10 @@ impl AppState {
             }
         }
         let groups = self.updates_groups();
-        let layout = self.updates_layout_of(0.0, &groups);
-        let v = std::sync::Arc::new(UpdatesView { groups, layout });
+        let cells = self.updates_cells_of(0.0, &groups);
+        let layout = cells.iter().map(|c| (c.y, c.h, c.row.clone())).collect();
+        let content_h = cells.iter().map(|c| c.y + c.h).fold(0.0, f32::max);
+        let v = std::sync::Arc::new(UpdatesView { groups, layout, cells, content_h });
         self.updates_view_cache = Some((key, v.clone()));
         self.updates_view_builds += 1;
         v
@@ -141,10 +160,53 @@ impl AppState {
 
     /// The same, from groups already made (drawing makes them once a frame).
     pub fn updates_layout_of(&self, top: f32, groups: &[(String, Vec<Vec<usize>>)]) -> Vec<(f32, f32, UpdatesRow)> {
+        self.updates_cells_of(top, groups).into_iter().map(|c| (c.y, c.h, c.row)).collect()
+    }
+
+    /// How many columns the Updates cards flow into and how wide each is. One column is today's
+    /// list (day cards on the glass look, edge to edge rows on Classic); a wide computer window
+    /// gives as many equal columns as fit, each at least 360 dp, 12 dp apart.
+    pub fn updates_columns(&self) -> (usize, f32) {
+        let d = self.density;
+        let (_, inner) = self.updates_inner();
+        if !self.desktop || self.side_frame() <= 0.0 {
+            return (1, inner);
+        }
+        ui_flow::flow(inner, ui_flow::UPDATES_COL_MIN_DP * d, ui_flow::GAP_DP * d)
+    }
+
+    /// Where the cards' room starts and how wide it is: the glass page has the 16 dp margins,
+    /// Classic's rows run edge to edge.
+    fn updates_inner(&self) -> (f32, f32) {
         let d = self.density;
         if self.glass_page() {
-            return self.glass_updates_layout(top, groups);
+            (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0))
+        } else {
+            (self.content_left(), self.content_width())
         }
+    }
+
+    /// The Updates list with each line's place across the page.
+    pub fn updates_cells(&self, top: f32) -> Vec<UpdCell> {
+        self.updates_cells_of(top, &self.updates_groups())
+    }
+
+    pub fn updates_cells_of(&self, top: f32, groups: &[(String, Vec<Vec<usize>>)]) -> Vec<UpdCell> {
+        let (x0, inner) = self.updates_inner();
+        let (cols, col_w) = self.updates_columns();
+        if cols < 2 {
+            let rows = if self.glass_page() { self.glass_updates_layout(top, groups) } else { self.classic_updates_layout(top, groups) };
+            return rows.into_iter().map(|(y, h, row)| UpdCell { y, h, row, x: x0, w: inner }).collect();
+        }
+        if self.glass_page() {
+            self.glass_updates_cells_wide(top, groups, cols, col_w)
+        } else {
+            self.classic_updates_cells_wide(top, groups, cols, col_w)
+        }
+    }
+
+    fn classic_updates_layout(&self, top: f32, groups: &[(String, Vec<Vec<usize>>)]) -> Vec<(f32, f32, UpdatesRow)> {
+        let d = self.density;
         let hdr_h = 36.0 * d;
         let mut out = Vec::with_capacity(self.updates.len() + 8);
         let mut y = top;
@@ -155,6 +217,62 @@ impl AppState {
                 let h = if g.len() > 1 { CARD_H } else { ROW_H } * d;
                 out.push((y, h, UpdatesRow::Item(g[0])));
                 y += h;
+            }
+        }
+        out
+    }
+
+    /// Wide Modern: the note line, then under each day's label its cards in a grid, one card
+    /// each, 12 dp apart down and across. A card keeps its own height (82, or 126 with the
+    /// buttons of several chapters) and the next grid row starts under the tallest of this one.
+    fn glass_updates_cells_wide(&self, top: f32, day_groups: &[(String, Vec<Vec<usize>>)], cols: usize, col_w: f32) -> Vec<UpdCell> {
+        let d = self.density;
+        let (x0, inner) = self.updates_inner();
+        let gap = ui_flow::GAP_DP * d;
+        let mut out = Vec::with_capacity(self.updates.len() + 10);
+        let mut y = top + 6.0 * d;
+        if self.shows_update_errors_strip() {
+            out.push(UpdCell { y, h: gp::NOTE_H_DP * d, row: UpdatesRow::Errors, x: x0, w: inner });
+            y += (gp::NOTE_H_DP + 12.0) * d;
+        }
+        out.push(UpdCell { y, h: gp::NOTE_H_DP * d, row: UpdatesRow::Note, x: x0, w: inner });
+        y += gp::NOTE_H_DP * d;
+        let mut first = true;
+        for (label, groups) in day_groups {
+            y += if first { 16.0 } else { gp::LABEL_TOP_DP } * d;
+            first = false;
+            out.push(UpdCell { y, h: gp::LABEL_H_DP * d, row: UpdatesRow::Header(label.clone()), x: x0, w: inner });
+            y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
+            for line in groups.chunks(cols) {
+                let h_of = |g: &Vec<usize>| (if g.len() > 1 { GLASS_GROUP_H } else { GLASS_ROW_H }) * d;
+                for (c, g) in line.iter().enumerate() {
+                    out.push(UpdCell { y, h: h_of(g), row: UpdatesRow::Item(g[0]), x: x0 + ui_flow::col_x(c, col_w, gap), w: col_w });
+                }
+                y += line.iter().map(h_of).fold(0.0, f32::max) + gap;
+            }
+            y -= gap;
+        }
+        out
+    }
+
+    /// Wide Classic: each day's label across the page, then its rows in the same grid; the
+    /// rows are square and edge to edge in their column, with a 12 dp gap between columns.
+    fn classic_updates_cells_wide(&self, top: f32, day_groups: &[(String, Vec<Vec<usize>>)], cols: usize, col_w: f32) -> Vec<UpdCell> {
+        let d = self.density;
+        let (x0, inner) = self.updates_inner();
+        let gap = ui_flow::GAP_DP * d;
+        let hdr_h = 36.0 * d;
+        let mut out = Vec::with_capacity(self.updates.len() + 8);
+        let mut y = top;
+        for (label, groups) in day_groups {
+            out.push(UpdCell { y, h: hdr_h, row: UpdatesRow::Header(label.clone()), x: x0, w: inner });
+            y += hdr_h;
+            for line in groups.chunks(cols) {
+                let h_of = |g: &Vec<usize>| (if g.len() > 1 { CARD_H } else { ROW_H }) * d;
+                for (c, g) in line.iter().enumerate() {
+                    out.push(UpdCell { y, h: h_of(g), row: UpdatesRow::Item(g[0]), x: x0 + ui_flow::col_x(c, col_w, gap), w: col_w });
+                }
+                y += line.iter().map(h_of).fold(0.0, f32::max);
             }
         }
         out
@@ -191,8 +309,13 @@ impl AppState {
     /// each run of rows under a label.
     pub fn updates_cards(&self) -> Vec<Rect> {
         let d = self.density;
-        let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
+        let (x, w) = self.updates_inner();
         let top = self.page_top() - self.scroll_y;
+        if self.updates_columns().0 > 1 {
+            // Wide: one card for each item.
+            return self.updates_cells(0.0).into_iter().filter(|c| matches!(c.row, UpdatesRow::Item(_))).map(|c| Rect::new(c.x, top + c.y, c.w, c.h)).collect();
+        }
+        let _ = d;
         let mut cards: Vec<Rect> = Vec::new();
         let mut open: Option<(f32, f32)> = None;
         for (y, h, row) in self.updates_layout(0.0) {
@@ -214,16 +337,21 @@ impl AppState {
         if !self.glass_page() {
             return None;
         }
-        let (ry, rh, _) = self.updates_layout(0.0).into_iter().find(|(_, _, r)| *r == UpdatesRow::Item(i))?;
-        Some(self.updates_parts_at(ry, rh, self.updates_group(i).len() > 1))
+        let c = self.updates_cells(0.0).into_iter().find(|c| c.row == UpdatesRow::Item(i))?;
+        Some(self.updates_parts_in(c.x, c.w, c.y, c.h, self.updates_group(i).len() > 1))
     }
 
     /// The parts of the glass row at list position `ry`, `rh` high (`grouped`: a card of
-    /// several chapters, with its buttons' line under the 82).
+    /// several chapters, with its buttons' line under the 82), in the one column.
     pub fn updates_parts_at(&self, ry: f32, rh: f32, grouped: bool) -> UpdRowParts {
+        let (x, w) = self.updates_inner();
+        self.updates_parts_in(x, w, ry, rh, grouped)
+    }
+
+    /// The same for a card `w` wide with its left edge at `x`.
+    pub fn updates_parts_in(&self, x: f32, w: f32, ry: f32, rh: f32, grouped: bool) -> UpdRowParts {
         let d = self.density;
         let base = if grouped { GLASS_GROUP_H } else { GLASS_ROW_H } * d;
-        let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
         let row = Rect::new(x, self.page_top() + ry - self.scroll_y + (rh - base), w, base);
         // The grid lays out the top part; a card of several chapters has its buttons under it.
         let top = Rect::new(row.x, row.y, row.w, GLASS_ROW_H * d);
@@ -339,10 +467,11 @@ impl AppState {
 
     /// The button line of a card that holds several chapters (none on a plain row), on screen.
     pub fn updates_buttons(&self, i: usize) -> Vec<(Rect, UpdButton)> {
-        self.updates_layout(0.0)
+        self.updates_cells(0.0)
             .into_iter()
-            .find(|(_, _, r)| *r == UpdatesRow::Item(i))
-            .map_or_else(Vec::new, |(ry, rh, _)| self.updates_buttons_at(ry, rh))
+            .find(|c| c.row == UpdatesRow::Item(i))
+            .and_then(|c| self.updates_buttons_pair_in(c.x, c.y, c.h))
+            .map_or_else(Vec::new, |p| p.to_vec())
     }
 
     /// The buttons of the row at list position `ry` with height `rh` (none on a plain row).
@@ -352,13 +481,18 @@ impl AppState {
 
     /// The same two buttons without a Vec (drawing asks for them every frame).
     pub fn updates_buttons_pair(&self, ry: f32, rh: f32) -> Option<[(Rect, UpdButton); 2]> {
+        self.updates_buttons_pair_in(self.updates_inner().0, ry, rh)
+    }
+
+    /// The two buttons of the card whose left edge is at `x`.
+    pub fn updates_buttons_pair_in(&self, x: f32, ry: f32, rh: f32) -> Option<[(Rect, UpdButton); 2]> {
         let d = self.density;
         if self.glass_page() {
             if rh < GLASS_GROUP_H * d {
                 return None;
             }
             // Under the cover, on the words' line: 36 high, 8 apart.
-            let x = self.content_left() + (gp::SIDE_DP + gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
+            let x = x + (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
             let y = self.page_top() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
             let read_w = 96.0 * d;
             return Some([(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, 140.0 * d, 36.0 * d), UpdButton::Download)]);
@@ -367,7 +501,7 @@ impl AppState {
             return None;
         }
         let y = self.page_top() + self.updates_banner_h() + ry - self.scroll_y + 66.0 * d;
-        let x = self.content_left() + 62.0 * d + self.card_shift_px();
+        let x = x + 62.0 * d + self.card_shift_px();
         Some([
             (Rect::new(x, y, 104.0 * d, 36.0 * d), UpdButton::Read),
             (Rect::new(x + 112.0 * d, y, 132.0 * d, 36.0 * d), UpdButton::Download),
@@ -389,19 +523,19 @@ impl AppState {
             return;
         }
         let rel_y = y - self.page_top() + self.scroll_y - self.updates_banner_h();
-        let layout = self.updates_layout(0.0);
+        let cells = self.updates_cells(0.0);
         if self.glass_page() {
             // The line that says some titles failed opens the reasons.
-            if layout.iter().any(|(ry, rh, r)| *r == UpdatesRow::Errors && rel_y >= *ry - 6.0 * self.density && rel_y < ry + rh + 6.0 * self.density) {
+            if cells.iter().any(|c| c.row == UpdatesRow::Errors && rel_y >= c.y - 6.0 * self.density && rel_y < c.y + c.h + 6.0 * self.density) {
                 self.push_screen(Screen::UpdateErrors);
                 return;
             }
         }
-        let hit = layout.into_iter().find_map(|(ry, rh, row)| match row {
-            UpdatesRow::Item(i) if rel_y >= ry && rel_y < ry + rh => Some(i),
+        let hit = cells.into_iter().find_map(|c| match c.row {
+            UpdatesRow::Item(i) if rel_y >= c.y && rel_y < c.y + c.h && x >= c.x && x < c.x + c.w => Some((i, c)),
             _ => None,
         });
-        let Some(idx) = hit else { return };
+        let Some((idx, cell)) = hit else { return };
         let Some(u) = self.updates.get(idx).cloned() else { return };
         if let Some((_, b)) = self.updates_buttons(idx).into_iter().find(|(r, _)| r.contains(x, y)) {
             match b {
@@ -422,7 +556,7 @@ impl AppState {
         // A card opens the title page; on a plain row only the cover does, the rest reads.
         let on_cover = match parts {
             Some(p) => x < p.text_x - 6.0 * self.density,
-            None => x < self.content_left() + 56.0 * self.density,
+            None => x < cell.x + 56.0 * self.density,
         };
         if on_cover || self.updates_group(idx).len() > 1 {
             self.open_manga_detail(m, db);

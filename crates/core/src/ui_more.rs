@@ -53,6 +53,10 @@ pub struct MoreRowInfo {
     /// 1 or 2 lines, and where the second line starts in `desc` (byte offset, 0 if one).
     pub lines: usize,
     pub split: usize,
+    /// The row's frame across the page: the page's own width in one column, its card's column
+    /// (with Modern's margin each side) in a wide window.
+    pub fx: f32,
+    pub fw: f32,
 }
 
 /// The Settings hub's rows as laid out: tops (one more than the rows, the last being the
@@ -110,7 +114,7 @@ impl AppState {
 
     /// Where a More row is on the page (its top from the top of the page, before scrolling).
     pub fn more_card_rect(&self, info: &MoreRowInfo) -> Rect {
-        self.card_row_rect(Rect::new(self.content_left(), info.y, self.content_width(), info.h))
+        self.card_row_rect(Rect::new(info.fx, info.y, info.fw, info.h))
     }
 
     /// The parts of a More row in Modern: the icon, the words' room and the end part. Drawing
@@ -171,13 +175,30 @@ impl AppState {
     /// Where the grey text of a More row has room to run (pixels): the row's width less
     /// the icon, the switch or arrow and the card's margin.
     pub fn more_desc_width_px(&self, row: MoreRow) -> f32 {
+        self.more_desc_width_in(row, self.content_left(), self.content_width())
+    }
+
+    /// The same for a row in the frame `fx`, `fw` wide.
+    pub fn more_desc_width_in(&self, row: MoreRow, fx: f32, fw: f32) -> f32 {
         if self.modern() {
             // The row grid's room: after the icon, before the switch or the end box.
-            let card = self.card_row_rect(Rect::new(self.content_left(), 0.0, self.content_width(), 60.0 * self.density));
+            let card = self.card_row_rect(Rect::new(fx, 0.0, fw, 60.0 * self.density));
             return super::glass_parts::row_grid(card, RowLead::Icon, self.more_row_end(row), self.density).text_w.max(8.0);
         }
         let toggle = matches!(row, MoreRow::DownloadedOnly | MoreRow::Incognito);
-        (self.content_width() - 2.0 * self.card_shift_px() - if toggle { 130.0 } else { 92.0 } * self.density).max(8.0)
+        (fw - 2.0 * self.card_shift_px() - if toggle { 130.0 } else { 92.0 } * self.density).max(8.0)
+    }
+
+    /// The columns the More groups sit in on a wide window and how wide each is: as many as
+    /// fit, each at least 360 dp, 12 dp apart. One column is the single list.
+    pub fn more_columns(&self) -> (usize, f32) {
+        let d = self.density;
+        let inset = ui_parts::card_inset_dp(self.modern()) * d;
+        let inner = (self.content_width() - 2.0 * inset).max(1.0);
+        if !self.desktop || self.side_frame() <= 0.0 {
+            return (1, inner);
+        }
+        ui_flow::flow(inner, ui_flow::MORE_COL_MIN_DP * d, ui_flow::GAP_DP * d)
     }
 
     /// How far a Modern card's content sits in beyond the old 6 dp inset (the card is on the
@@ -199,7 +220,7 @@ impl AppState {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         let (now, waiting, failed) = self.downloads_counts();
-        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get()).hash(&mut h);
+        (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get(), self.more_columns().0).hash(&mut h);
         (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
         (self.categories.len(), self.translating.len(), now, waiting, failed).hash(&mut h);
         h.finish()
@@ -225,11 +246,29 @@ impl AppState {
         let groups: &[&[MoreRow]] = if modern { &modern_groups } else { &all_groups };
         let mut out = Vec::with_capacity(8);
         let mut complete = true;
-        let mut y = self.more_top();
+        let (cols, col_w) = self.more_columns();
+        let wide = cols > 1;
+        let inset = ui_parts::card_inset_dp(self.modern()) * d;
+        let gap = ui_flow::GAP_DP * d;
+        let top = self.more_top();
+        let mut y = top;
+        // Wide: the groups are cards side by side, `cols` to a grid row, each row of cards as
+        // tall as its tallest.
+        let (mut row_top, mut row_bottom) = (top, top);
         for (gi, g) in groups.iter().enumerate() {
-            if gi > 0 {
-                y += GAP * d;
-            }
+            let (fx, fw) = if wide {
+                let c = gi % cols;
+                if c == 0 && gi > 0 {
+                    row_top = row_bottom + gap;
+                }
+                y = row_top;
+                (self.content_left() + ui_flow::col_x(c, col_w, gap), col_w + 2.0 * inset)
+            } else {
+                if gi > 0 {
+                    y += GAP * d;
+                }
+                (self.content_left(), self.content_width())
+            };
             for row in g.iter() {
                 let (title, desc) = self.more_row_text(*row);
                 // Modern: one line cut with an ellipsis, unless the row is marked two (then
@@ -237,13 +276,14 @@ impl AppState {
                 let ((lines, split), done) = if self.modern() && !self.more_row_two(*row) {
                     ((usize::from(!desc.is_empty()), 0), true)
                 } else {
-                    self.desc_result(&desc, self.more_desc_width_px(*row))
+                    self.desc_result(&desc, self.more_desc_width_in(*row, fx, fw))
                 };
                 complete &= done;
                 let h = if self.modern() { super::glass_parts::row_min_dp(lines) } else { row_height_dp(ROW_H, lines, DESC_LINE_DP) } * d;
-                out.push(MoreRowInfo { y, h, row: *row, title, desc: desc.into_owned(), lines, split });
+                out.push(MoreRowInfo { y, h, row: *row, title, desc: desc.into_owned(), lines, split, fx, fw });
                 y += h;
             }
+            row_bottom = row_bottom.max(y);
         }
         let rc = std::rc::Rc::new(out);
         let mut c = self.row_cache.borrow_mut();
@@ -380,18 +420,20 @@ impl AppState {
     /// Where the first row starts, before scrolling: under the header, and under the
     /// new-look note while it shows.
     pub fn more_top(&self) -> f32 {
+        let wide = self.more_columns().0 > 1;
         if self.modern() {
-            // The app row (60), then 12 to the first card.
-            return (super::glass_parts::PAGE_TOP_DP + 60.0 + GAP) * self.density;
+            // The app row (60), then 12 to the first card; a wide window has no app row (the
+            // side panel carries the app's name).
+            return (super::glass_parts::PAGE_TOP_DP + if wide { 0.0 } else { 60.0 + GAP }) * self.density;
         }
         let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
-        (HEADER_H + note) * self.density
+        (if wide { 12.0 } else { HEADER_H } + note) * self.density
     }
 
     /// Modern: the app row at the top of More (the icon tile, the name, the library count),
     /// on screen. Classic has its centred name instead.
     pub fn more_app_rect(&self) -> Option<Rect> {
-        if !self.modern() {
+        if !self.modern() || self.more_columns().0 > 1 {
             return None;
         }
         let d = self.density;
@@ -408,7 +450,7 @@ impl AppState {
     /// The note's card on screen.
     pub fn new_look_note_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(self.content_left() + 12.0 * d, self.header_bottom() + (HEADER_H + 6.0) * d - self.scroll_y, self.content_width() - 24.0 * d, NOTE_H * d)
+        Rect::new(self.content_left() + 12.0 * d, self.header_bottom() + (if self.more_columns().0 > 1 { 12.0 } else { HEADER_H } + 6.0) * d - self.scroll_y, self.content_width() - 24.0 * d, NOTE_H * d)
     }
 
     /// The close mark on the note's right end (a roomy touch target).
@@ -442,7 +484,7 @@ impl AppState {
             }
         }
         let rel_y = y - self.header_bottom() + self.scroll_y;
-        let Some(row) = self.more_infos().iter().find(|i| rel_y >= i.y && rel_y < i.y + i.h).map(|i| i.row) else { return };
+        let Some(row) = self.more_infos().iter().find(|i| rel_y >= i.y && rel_y < i.y + i.h && x >= i.fx && x < i.fx + i.fw).map(|i| i.row) else { return };
         match row {
             MoreRow::DownloadedOnly => {
                 self.settings.downloaded_only = !self.settings.downloaded_only;

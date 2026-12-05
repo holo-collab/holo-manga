@@ -192,20 +192,20 @@ fn a_tap_on_the_card_the_switch_and_a_cover_land_where_they_are_drawn() {
     assert_eq!(st.screen, Screen::MangaDetail);
 }
 
-// ---- the 720 column ----
+// ---- the page beside the panel ----
 
 #[test]
-fn settings_is_one_720_column_in_the_middle_of_the_room_beside_the_panel() {
-    // The board: at 1280 the cards run from 404 to 1124.
+fn settings_starts_right_beside_the_panel_and_takes_the_room_up_to_1560() {
+    // The page is no longer centred (the 720 column is gone): at 1280 the cards run from 280
+    // to the window's right gap.
     let st = desk(1280.0, 800.0, Screen::Settings);
     let cards_left = st.frame_shift() + 16.0;
-    assert_eq!(cards_left, 404.0);
-    assert_eq!(st.width - 32.0, 720.0);
-    // At 1920 the same 720 sits in the middle of the room, 16 less at the right.
+    assert_eq!(cards_left, 280.0);
+    assert_eq!(st.width, 1280.0 - 264.0 - 16.0);
+    // At 1920 it stops at 1560 of cards, still beside the panel.
     let wide = desk(1920.0, 1080.0, Screen::Settings);
-    assert_eq!(wide.width - 32.0, 720.0);
-    let (l, r) = (wide.frame_shift() + 16.0, wide.frame_shift() + wide.width - 16.0);
-    assert!(((l - 264.0) - (1920.0 - 16.0 - r)).abs() < 0.01, "even gutters either side of the cards");
+    assert_eq!(wide.width - 32.0, 1560.0);
+    assert_eq!(wide.frame_shift(), 264.0);
     // The header's Back is the column's first part, and its title comes next.
     let h = wide.header_rects();
     assert_eq!(h.lead.unwrap().x, 16.0);
