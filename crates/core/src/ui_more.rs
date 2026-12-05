@@ -80,6 +80,10 @@ pub struct RowCache {
     hub_complete: bool,
 }
 
+/// Added to the text size in the key of a Settings note, so a note's count (up to three
+/// lines) is never mixed up with a two-line description's.
+const NOTE_SALT: f32 = 0.37;
+
 /// The most measured descriptions kept at one window size (a page of settings is about 60).
 pub const DESC_CACHE_MAX: usize = 1024;
 
@@ -148,6 +152,20 @@ impl AppState {
 
     /// Remembers a measurement (called by the drawing side once per new text and room).
     pub fn set_desc_measured(&self, text: &str, w_px: f32, lines: usize, split: usize) {
+        self.store_measured(text, w_px, 0.0, lines, split);
+    }
+
+    /// A Settings note's measured line count (1 to [NOTE_MAX_LINES]), if the drawing side has
+    /// measured it at this room. Kept apart from the descriptions that may use two lines only.
+    pub fn note_measured(&self, text: &str, w_px: f32) -> Option<usize> {
+        self.desc_measured.borrow().get(&desc_key(text, self.desc_em_px() + NOTE_SALT, w_px, self.modern())).map(|m| m.0)
+    }
+
+    pub fn set_note_measured(&self, text: &str, w_px: f32, lines: usize) {
+        self.store_measured(text, w_px, NOTE_SALT, lines, 0);
+    }
+
+    fn store_measured(&self, text: &str, w_px: f32, em_extra: f32, lines: usize, split: usize) {
         // Entries are keyed by the room they were measured in. When the window, the density
         // or the look changes, none of the old ones can be asked for again: drop them (a
         // drag-resize on a computer would otherwise add a whole page of them per step).
@@ -161,7 +179,7 @@ impl AppState {
         if self.desc_epoch.replace(epoch) != epoch || map.len() >= DESC_CACHE_MAX {
             map.clear();
         }
-        map.insert(desc_key(text, self.desc_em_px(), w_px, self.modern()), (lines, split));
+        map.insert(desc_key(text, self.desc_em_px() + em_extra, w_px, self.modern()), (lines, split));
         drop(map);
         self.measure_gen.set(self.measure_gen.get() + 1);
     }

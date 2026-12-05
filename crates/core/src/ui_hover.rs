@@ -538,12 +538,6 @@ impl AppState {
         }
     }
 
-    /// True when a click on row `idx` of a settings page does something (About's first three
-    /// rows only say what the app is).
-    fn settings_row_acts(sec: SettingsSection, idx: usize) -> bool {
-        !(sec == SettingsSection::About && idx < 3)
-    }
-
     /// How far from the right the language chip's click zone starts, in dp.
     fn lang_chip_zone(&self) -> f32 {
         LANG_CHIP_RIGHT + self.lang_chip_dp(LANG_CHIP_EM)
@@ -989,7 +983,7 @@ impl AppState {
                 self.push_clipped(out, at(f), "");
             }
             for (k, r) in b.rows.iter().enumerate() {
-                if Self::settings_row_acts(b.sec, k) {
+                if self.settings_row_acts(b.sec, k) {
                     self.push_clipped(out, at(r), "");
                 }
             }
@@ -1032,7 +1026,7 @@ impl AppState {
             }
         }
         for idx in 0..self.settings_row_count(sec) {
-            if !Self::settings_row_acts(sec, idx) {
+            if !self.settings_row_acts(sec, idx) {
                 continue;
             }
             let mut r = self.settings_row_rect(sec, idx);

@@ -508,19 +508,22 @@ impl AppState {
             return r;
         }
         let d = self.density;
+        // The row's top and height on its own page: notes that wrap make a row taller.
+        let at = |layout: &[(f32, f32, usize)]| layout.get(idx).map(|&(t, h, _)| (t, h)).unwrap_or((idx as f32 * self.settings_row_h_px(1), self.settings_row_h_px(1)));
         if self.modern() {
             let hb = self.header_bottom() - self.scroll_y;
             let (y, h) = if sec == SettingsSection::Appearance {
                 let (y, h) = self.appearance_geom().rows[idx.min(3)];
                 (hb + y, h)
             } else {
-                (hb + (glass_parts::PAGE_TOP_DP + idx as f32 * 60.0) * d, 60.0 * d)
+                let (t, h) = at(&self.settings_sub_layout(sec));
+                (hb + glass_parts::PAGE_TOP_DP * d + t, h)
             };
             return Rect::new(self.content_left(), y, self.content_width(), h);
         }
         let head = if sec == SettingsSection::Appearance { self.appearance_head_h() } else { 0.0 };
-        let y = self.header_bottom() + head + idx as f32 * 68.0 * d - self.scroll_y;
-        Rect::new(self.content_left(), y, self.content_width(), 68.0 * d)
+        let (t, h) = at(&self.settings_sub_layout(sec));
+        Rect::new(self.content_left(), self.header_bottom() + head + t - self.scroll_y, self.content_width(), h)
     }
 
     /// The row in Data and storage that opens the sources to move titles between.

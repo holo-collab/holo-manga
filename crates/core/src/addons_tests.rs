@@ -509,8 +509,12 @@ fn a_missing_translation_pack_sends_a_translate_press_to_add_ons() {
 fn qualcomm_row_of(st: &AppState) -> (String, String) {
     let rows = st.settings_rows(SettingsSection::Reader);
     let (_, note, kind) = rows.iter().find(|(t, _, _)| t == "Qualcomm AI chip (optional)").cloned().expect("the row");
-    let SetRowKind::Action(button) = kind else { panic!("an action row") };
-    (note, button.to_string())
+    match kind {
+        SetRowKind::Action(button) => (note, button.to_string()),
+        // Words only: no button and nothing to tap.
+        SetRowKind::Info => (note, String::new()),
+        other => panic!("not an action row: {other:?}"),
+    }
 }
 
 #[test]

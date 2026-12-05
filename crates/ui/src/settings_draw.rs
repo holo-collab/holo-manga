@@ -346,6 +346,16 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
+    // Measure every section's notes before the layout, which makes a row as tall as its note
+    // needs: the cards are laid out from the real line counts in this very frame.
+    {
+        let (_, col_w) = st.settings_columns();
+        let frame_w = col_w + if pal.round { 2.0 * gp::SIDE_DP * d } else { 0.0 };
+        for sec in manga_core::ui::WIDE_SECTIONS {
+            let rows = st.settings_rows(sec);
+            crate::parts::measure_notes(r, st, pal, &rows, 0.0, frame_w);
+        }
+    }
     let lay = st.settings_wide_layout();
     st.max_scroll = (lay.total_h + 16.0 * d - (st.page_bottom() - hb)).max(0.0);
     st.settings_apply_focus();
