@@ -590,6 +590,7 @@ impl AppState {
                 let comfortable = self.browse_comfortable();
                 self.grid_spots(out, probe, grid_top, self.browse_items.len(), comfortable);
             }
+            Screen::Settings if self.settings_wide() => self.settings_wide_spots(out),
             Screen::Settings => self.settings_hub_spots(out),
             Screen::SettingsSub(sec) => self.settings_sub_spots(out, *sec),
             Screen::Downloads => {
@@ -797,10 +798,11 @@ impl AppState {
         if self.shows_update_errors_strip() && !self.glass_page() {
             self.push_clipped(out, Rect::new(self.content_left(), self.page_top(), self.content_width(), banner), "");
         }
-        for (ry, rh, row) in self.updates_layout(0.0) {
-            match row {
+        for c in self.updates_cells(0.0) {
+            let (ry, rh) = (c.y, c.h);
+            match c.row {
                 UpdatesRow::Item(i) => {
-                    for (rect, _) in self.updates_buttons_at(ry, rh) {
+                    for (rect, _) in self.updates_buttons_pair_in(c.x, ry, rh).filter(|_| self.updates_group(i).len() > 1).into_iter().flatten() {
                         self.push_clipped(out, rect, "");
                     }
                     let rect = match self.updates_row_parts(i) {
@@ -812,7 +814,7 @@ impl AppState {
                             self.push_clipped(out, p.thumb, "");
                             Rect::new(p.row.x, p.row.y, p.row.w, p.row.h)
                         }
-                        None => Rect::new(self.content_left(), self.page_top() + banner + ry - self.scroll_y, self.content_width(), rh),
+                        None => Rect::new(c.x, self.page_top() + banner + ry - self.scroll_y, c.w, rh),
                     };
                     self.push_clipped(out, rect, "");
                 }
@@ -827,6 +829,13 @@ impl AppState {
     }
 
     fn history_spots(&self, out: &mut Vec<HoverSpot>) {
+        if let Some(p) = self.history_pickup_layout() {
+            for c in &p.cards {
+                self.push_clipped(out, c.button, "");
+                self.push_clipped(out, c.thumb, "");
+                self.push_clipped(out, c.card, "");
+            }
+        }
         for (y, h, row) in self.history_layout() {
             let HistoryRow::Item(i) = row else { continue };
             if let Some(rect) = self.history_remove_rect(i) {
@@ -847,12 +856,10 @@ impl AppState {
     fn sources_spots(&self, out: &mut Vec<HoverSpot>) {
         let d = self.density;
         let top = self.sources_list_top();
-        for (i, (ry, rh, row)) in self.source_rows().into_iter().enumerate() {
-            let rect = if self.modern() {
-                self.card_row_rect(Rect::new(self.content_left(), top + ry, self.content_width(), rh))
-            } else {
-                Rect::new(self.content_left(), top + ry, self.content_width(), rh)
-            };
+        for (i, cell) in self.source_cells().into_iter().enumerate() {
+            let (ry, rh, row) = (cell.y, cell.h, cell.row);
+            let frame = Rect::new(cell.fx, top + ry, cell.fw, rh);
+            let rect = if self.modern() { self.card_row_rect(frame) } else { frame };
             match row {
                 SourceRow::Header(_) => {}
                 SourceRow::AddMore => {
@@ -904,30 +911,34 @@ impl AppState {
         let filtered = self.filtered_repo_extensions();
         let n = filtered.len();
         let list_start = self.ext_list_start();
-        let counts = Self::ext_group_counts(&self.filtered_repo_extensions_counted());
         let glass = self.glass_page();
-        let row_y = |i: usize| top + list_start - self.scroll_y + if glass { self.ext_item_y(i, counts) } else { i as f32 * EXT_ROW_H * d };
-        let (x, w) = if glass { (cx + 16.0 * d, cw - 32.0 * d) } else { (cx, cw) };
-        let y0 = row_y(0);
+        let counts = if glass { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
+        let row_y = |i: usize| top + list_start - self.scroll_y + self.ext_item_y(i, counts);
         let pitch = EXT_ROW_H * d;
+        let wide = self.ext_columns().0 > 1;
+        let y0 = row_y(0);
         // The grouped list has labels between its rows; look at the probe's rows and a few
-        // either side.
+        // either side (a wide window has several to a row: look at all).
         let range = match probe {
-            None => 0..n,
-            Some((_, py)) => {
+            Some((_, py)) if !wide => {
                 let est = ((py - y0) / pitch).floor() as i64;
                 let lo = (est - 4).clamp(0, n as i64) as usize;
                 let hi = (est + 4).clamp(0, n as i64) as usize;
                 lo..hi
             }
+            _ => 0..n,
         };
         for i in range {
+            let (fx, fw) = self.ext_item_frame(i, counts);
+            let (x, w) = if glass { (fx + 16.0 * d, fw - 32.0 * d) } else { (fx, fw) };
             self.push_clipped(out, Rect::new(x, row_y(i), w, pitch), "");
         }
         let manage_y = top + list_start - self.scroll_y + self.ext_manage_row_y(n) - list_start;
         let _ = manage_y;
         let manage = top - self.scroll_y + self.ext_manage_row_y(n);
-        self.push_clipped(out, Rect::new(cx, manage, cw, EXT_MANAGE_H * d), "");
+        let (mx, mw) = self.ext_manage_frame();
+        self.push_clipped(out, Rect::new(mx, manage, mw, EXT_MANAGE_H * d), "");
+        let _ = (cx, cw);
     }
 
     fn more_spots(&self, out: &mut Vec<HoverSpot>) {
@@ -941,9 +952,43 @@ impl AppState {
                 let r = self.more_card_rect(info);
                 Rect::new(r.x, hb - self.scroll_y + r.y, r.w, r.h)
             } else {
-                Rect::new(self.content_left(), hb - self.scroll_y + info.y, self.content_width(), info.h)
+                Rect::new(info.fx, hb - self.scroll_y + info.y, info.fw, info.h)
             };
             self.push_clipped(out, rect, "");
+        }
+    }
+
+    /// The wide Settings page: the look cards and Theme choices that are not chosen, the Frosted
+    /// glass row and every row that does something.
+    fn settings_wide_spots(&self, out: &mut Vec<HoverSpot>) {
+        let lay = self.settings_wide_layout();
+        let dy = self.header_bottom() - self.scroll_y;
+        let at = |r: &Rect| Rect::new(r.x, r.y + dy, r.w, r.h);
+        for b in lay.boxes.iter() {
+            if let Some(look) = &b.look {
+                let current = if self.modern() { 1 } else { 0 };
+                for (i, r) in look.iter().enumerate() {
+                    if i != current {
+                        self.push_clipped(out, at(r), "");
+                    }
+                }
+            }
+            if let Some((_, opts)) = &b.theme {
+                let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
+                for (r, m) in opts.iter().zip(modes) {
+                    if m != self.settings.theme_mode {
+                        self.push_clipped(out, at(r), "");
+                    }
+                }
+            }
+            if let Some(f) = &b.frosted {
+                self.push_clipped(out, at(f), "");
+            }
+            for (k, r) in b.rows.iter().enumerate() {
+                if Self::settings_row_acts(b.sec, k) {
+                    self.push_clipped(out, at(r), "");
+                }
+            }
         }
     }
 

@@ -141,12 +141,16 @@ fn tap_more_row(desktop: bool, row: MoreRow) -> Screen {
     let mut st = library(desktop, 1280.0);
     st.screen = Screen::Main(MainTab::More);
     st.settings.new_look_note_seen = true; // this test is about the rows, not the note
+    st.fit_frame();
     let d = st.density;
     let _ = d;
     let (top, h) = st.more_row_y(row);
     let y = top + h * 0.5;
-    st.on_touch(0, 600.0, y, 0, &db);
-    st.on_touch(2, 600.0, y, 40, &db);
+    // In the middle of the row's own column (a wide window puts the groups side by side).
+    let info = st.more_infos().iter().find(|i| i.row == row).cloned().unwrap();
+    let x = st.frame_shift() + info.fx + info.fw * 0.5;
+    st.on_touch(0, x, y, 0, &db);
+    st.on_touch(2, x, y, 40, &db);
     st.screen.clone()
 }
 
@@ -514,14 +518,17 @@ fn the_chapter_list_buttons_say_what_they_do_and_never_overlap() {
 fn computer_appearance_settings_leave_out_the_phone_grid_columns() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library(true, 1280.0);
-    st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+    st.screen = Screen::Settings;
     st.scroll_y = 0.0;
-    let d = st.density;
+    st.fit_frame();
     let (cols, badges) = (st.settings.library_columns, st.settings.show_unread_badges);
-    // The second row is the badges switch on a computer.
-    let y = st.header_bottom() + st.appearance_head_h() + 68.0 * d * 1.5;
-    st.on_touch(0, st.width * 0.6, y, 1000, &db);
-    st.on_touch(2, st.width * 0.6, y, 1040, &db);
+    // Appearance's card on the one Settings page: the second row is the badges switch on a
+    // computer (there is no grid-columns row).
+    let rows = st.settings_rows(SettingsSection::Appearance);
+    assert!(rows.iter().all(|(t, _, _)| !t.contains("columns")), "{:?}", rows.iter().map(|r| &r.0).collect::<Vec<_>>());
+    let r = st.settings_wide_row_rect(SettingsSection::Appearance, 1).unwrap();
+    st.on_touch(0, st.frame_shift() + r.x + r.w * 0.6, r.y + r.h * 0.5, 1000, &db);
+    st.on_touch(2, st.frame_shift() + r.x + r.w * 0.6, r.y + r.h * 0.5, 1040, &db);
     assert_eq!(st.settings.library_columns, cols);
     assert_ne!(st.settings.show_unread_badges, badges);
     assert!(!SettingsSection::Appearance.subtitle_for(true).contains("columns"));
@@ -702,32 +709,31 @@ fn column_page(win: f32, screen: Screen, look: Look) -> AppState {
 }
 
 #[test]
-fn every_list_page_shares_one_centred_column_at_every_window_size() {
+fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_window_size() {
+    // (page, widest its cards get in dp): the pages that flow into columns use the room up to
+    // 1560; the other list pages keep their rows to 760.
     let pages = [
-        Screen::Main(MainTab::More),
-        Screen::Main(MainTab::Updates),
-        Screen::Main(MainTab::History),
-        Screen::Main(MainTab::Browse),
-        Screen::Settings,
-        Screen::SettingsSub(SettingsSection::Appearance),
-        Screen::Downloads,
-        Screen::Languages,
+        (Screen::Main(MainTab::More), 1560.0),
+        (Screen::Main(MainTab::Updates), 1560.0),
+        (Screen::Main(MainTab::History), 1560.0),
+        (Screen::Main(MainTab::Browse), 1560.0),
+        (Screen::Settings, 1560.0),
+        (Screen::SettingsSub(SettingsSection::Appearance), 1560.0),
+        (Screen::Downloads, 1560.0), // jobs are independent: they flow into columns
+        (Screen::Languages, 1560.0), // independent items flow into columns (each tile well under 760)
     ];
     for look in [Look::Modern, Look::Classic] {
         for win in [900.0_f32, 1280.0, 2560.0] {
             // Modern: the panel and its 16 gap, and 16 more at the right; Classic's strip is 232.
             let room = if look == Look::Modern { win - 280.0 } else { win - 232.0 };
-            let want_w = ui_parts::list_column(room * 1.5, 1.5, look == Look::Modern);
-            for page in &pages {
+            let margins = if look == Look::Modern { 2.0 * 16.0 * 1.5 } else { 0.0 };
+            for (page, cap) in &pages {
                 let st = column_page(win, page.clone(), look);
                 let tag = format!("{look:?} {win} {page:?}");
                 assert_eq!(st.side_frame(), if look == Look::Modern { 264.0 } else { 232.0 } * 1.5, "{tag}");
-                assert_eq!(st.width, want_w.1, "{tag}: the same width on every list page");
-                assert_eq!(st.col_inset(), want_w.0, "{tag}");
-                let right_gap = if look == Look::Modern { 16.0 * 1.5 } else { 0.0 };
-                assert!((st.frame_shift() + st.width + st.col_inset() + right_gap - win * 1.5).abs() < 0.01, "{tag}: centred in the room");
-                let cards = st.width - if look == Look::Modern { 2.0 * 16.0 * 1.5 } else { 0.0 };
-                assert!(cards <= 720.0 * 1.5 + 0.01, "{tag}: cards at most 720 wide ({})", cards / 1.5);
+                assert_eq!(st.width, (room * 1.5).min(cap * 1.5 + margins), "{tag}: the room, up to the page's widest");
+                assert_eq!(st.col_inset(), 0.0, "{tag}: right beside the panel, not centred");
+                assert_eq!(st.frame_shift(), st.side_frame(), "{tag}");
                 assert_eq!(st.content_left(), 0.0, "{tag}: the page starts at its own left");
             }
         }
@@ -746,28 +752,30 @@ fn every_list_page_shares_one_centred_column_at_every_window_size() {
 }
 
 #[test]
-fn a_tap_on_a_column_page_lands_where_the_page_was_drawn_and_the_gutter_is_empty() {
+fn a_tap_on_a_column_page_lands_where_the_page_was_drawn_and_the_strip_past_it_is_empty() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = column_page(2560.0, Screen::Settings, Look::Modern);
     let d = st.density;
     let (side, shift) = (st.side_frame(), st.frame_shift());
-    assert!(shift > side + 200.0 * d, "a wide gutter at 2560");
+    assert_eq!(shift, side, "the page starts right beside the panel");
     let y = st.top_ins + 27.0 * d;
-    // Where the back arrow was before the column: now in the gutter, so nothing happens.
-    st.on_touch(0, side + 24.0 * d, y, 0, &db);
-    st.on_touch(2, side + 24.0 * d, y, 50, &db);
+    // Past the page's right edge (at 2560 the page stops at 1560 of cards): nothing there.
+    let past = shift + st.width + 40.0 * d;
+    st.on_touch(0, past, y, 0, &db);
+    st.on_touch(2, past, y, 50, &db);
     assert_eq!(st.screen, Screen::Settings);
-    // Where it is drawn: 24 dp into the column.
+    // Where the back arrow is drawn: 24 dp into the page.
     st.on_touch(0, shift + 24.0 * d, y, 100, &db);
     st.on_touch(2, shift + 24.0 * d, y, 150, &db);
     assert_ne!(st.screen, Screen::Settings, "back");
-    // The hub's first row is hit at the column's middle, not the window's.
+    // A row of the one Settings page is hit where it is drawn: the page's x, not the window's.
     let mut st = column_page(2560.0, Screen::Settings, Look::Modern);
-    let (shift, top) = (st.frame_shift(), st.header_bottom());
-    let mid = shift + st.width * 0.5;
-    st.on_touch(0, mid, top + 40.0 * d, 200, &db);
-    st.on_touch(2, mid, top + 40.0 * d, 250, &db);
-    assert!(matches!(st.screen, Screen::SettingsSub(_)), "{:?}", st.screen);
+    let row = st.settings_wide_row_rect(SettingsSection::Browse, 1).unwrap();
+    let before = st.settings.show_nsfw_sources;
+    let (x, y) = (st.frame_shift() + row.x + 30.0 * d, row.y + row.h * 0.5);
+    st.on_touch(0, x, y, 200, &db);
+    st.on_touch(2, x, y, 250, &db);
+    assert_ne!(st.settings.show_nsfw_sources, before, "the 18+ switch flipped");
 }
 
 #[test]
@@ -785,7 +793,8 @@ fn a_tab_in_the_column_still_answers_the_sidebar_and_its_own_rows() {
     st.settings.new_look_note_seen = true;
     let (top, h) = st.more_row_y(MoreRow::Downloads);
     let y = top + h * 0.5;
-    let x = st.frame_shift() + st.width * 0.5;
+    let info = st.more_infos().iter().find(|i| i.row == MoreRow::Downloads).cloned().unwrap();
+    let x = st.frame_shift() + info.fx + info.fw * 0.5;
     st.on_touch(0, x, y, 100, &db);
     st.on_touch(2, x, y, 140, &db);
     assert!(matches!(st.screen, Screen::Downloads), "{:?}", st.screen);

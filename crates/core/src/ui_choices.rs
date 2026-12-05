@@ -479,6 +479,9 @@ impl AppState {
     /// Where row `idx` of a settings page is on screen: Classic's rows run full width, 68 dp
     /// high; the glass look's are 60 high inside a card (Appearance's by its own layout).
     pub fn settings_row_rect(&self, sec: SettingsSection, idx: usize) -> Rect {
+        if let Some(r) = self.settings_wide_row_rect(sec, idx) {
+            return r;
+        }
         let d = self.density;
         if self.modern() {
             let hb = self.header_bottom() - self.scroll_y;

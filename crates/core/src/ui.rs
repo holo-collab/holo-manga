@@ -1228,6 +1228,11 @@ pub struct AppState {
     pub title_static: (u64, std::sync::Arc<TitleStatic>),
     /// The Library's Continue reading row (wide windows only).
     pub continue_items: Vec<ContinueItem>,
+    /// The wide Settings page's layout, and the section a link asked to scroll to.
+    pub settings_wide_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<ui_settings_wide::SettingsWide>)>>,
+    pub settings_focus: Option<SettingsSection>,
+    /// The few titles the wide History page offers to carry on (see `reload_history_pickups`).
+    pub history_pickups: Vec<ContinueItem>,
     /// The History entry the last Remove took out, for Undo.
     pub history_undo: Option<HistoryEntry>,
     /// The chapters the last Mark all read changed, for Undo.
@@ -1564,6 +1569,9 @@ impl AppState {
             wrap_cache: HashMap::new(),
             title_static: (0, std::sync::Arc::new(TitleStatic { cover_key: String::new(), status: String::new(), name: std::sync::Arc::from("") })),
             continue_items: Vec::new(),
+            settings_wide_cache: std::cell::RefCell::new(None),
+            settings_focus: None,
+            history_pickups: Vec::new(),
             history_undo: None,
             read_undo: Vec::new(),
             updates_query: String::new(),
@@ -1678,7 +1686,7 @@ impl AppState {
         self.reload_library(db);
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
         self.refresh_checked_ms(db);
-        self.history = db.list_history(120, self.kind()).unwrap_or_default();
+        self.reload_history(db, self.kind());
         self.repos = db.list_repos().unwrap_or_default();
         self.backup_source_names = db.list_source_names();
         self.downloaded_manga_ids = db.list_downloaded_manga_ids();
@@ -2120,7 +2128,7 @@ impl AppState {
         let armed = if everything { ClearWhat::AllHistory } else { ClearWhat::History };
         if self.second_click(armed, ask) {
             let _ = if everything { db.clear_history() } else { db.clear_history_of_kind(kind) };
-            self.history = db.list_history(120, kind).unwrap_or_default();
+            self.reload_history(db, kind);
             self.toast(format!("Deleted {n} history entries"));
         }
     }
@@ -2196,7 +2204,7 @@ impl AppState {
             m.in_library = true;
             m.is_private = next_private;
             self.reload_library(db);
-            self.history = db.list_history(120, self.kind()).unwrap_or_default();
+            self.reload_history(db, self.kind());
             self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
             self.private_count = db.count_private_library(self.kind());
             if self.private_unlocked {
@@ -3477,14 +3485,29 @@ impl AppState {
         )
     }
 
-    /// How far the page's column starts in from the sidebar's edge, so that a list page's
-    /// cards are never wider than 720 dp and sit in the middle of the room beside the sidebar.
+    /// How far the page's column starts in from the sidebar's edge. A page now starts right
+    /// beside the panel (no centring), so this is always 0; `frame_shift` still adds it.
     pub fn col_inset(&self) -> f32 {
-        let side = self.side_frame();
-        if side <= 0.0 || !self.column_screen() {
-            return 0.0;
-        }
-        ui_parts::list_column(self.frame_room(), self.density, self.modern()).0
+        0.0
+    }
+
+    /// The most the page is wide on a computer (dp of cards): the pages that lay their items
+    /// out in columns use the room up to 1560; every other list page keeps its rows to 760.
+    pub fn desk_page_cap_dp(&self) -> f32 {
+        if self.desk_columns_page() { ui_flow::PAGE_MAX_DP } else { ui_flow::LIST_MAX_DP }
+    }
+
+    /// The pages whose items flow into columns on a wide window.
+    pub fn desk_columns_page(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More) | Screen::Settings | Screen::Categories | Screen::Languages | Screen::Downloads
+        )
+    }
+
+    /// The page's width beside the sidebar: the room, up to `desk_page_cap_dp`.
+    fn desk_page_width(&self) -> f32 {
+        ui_flow::page_width(self.frame_room(), self.density, self.modern(), self.desk_page_cap_dp())
     }
 
     /// Where a page's own left edge is in the window: past the sidebar and the column's gutter.
@@ -3495,8 +3518,15 @@ impl AppState {
 
     /// Gives the page its width: the window less the sidebar and the column's gutters.
     pub fn fit_frame(&mut self) {
+        // A section's page in a window that became wide is the one Settings page, scrolled there.
+        if let Screen::SettingsSub(sec) = self.screen {
+            if sec != SettingsSection::AiService && self.settings_one_page() {
+                self.screen = Screen::Settings;
+                self.settings_focus = Some(sec);
+            }
+        }
         if self.window_width > 0.0 {
-            self.width = (self.frame_room() - 2.0 * self.col_inset()).max(1.0);
+            self.width = if self.side_frame() > 0.0 && self.column_screen() { self.desk_page_width() } else { (self.frame_room() - 2.0 * self.col_inset()).max(1.0) };
             if self.desktop {
                 // A value the host set is never lost: the page uses the larger of it and the
                 // Modern desktop's own top pad.
@@ -3784,6 +3814,15 @@ impl AppState {
     }
 
     pub fn push_screen(&mut self, next: Screen) {
+        // A computer's window has one Settings page of every section: a link to a section's
+        // page scrolls there. (The AI service form is its own page.)
+        let next = match next {
+            Screen::SettingsSub(sec) if sec != SettingsSection::AiService && self.settings_one_page() => {
+                self.settings_focus = Some(sec);
+                Screen::Settings
+            }
+            other => other,
+        };
         self.close_inline_search();
         self.lib_sheet_open = false;
         self.clear_private_armed = false;
@@ -3843,7 +3882,7 @@ impl AppState {
                 self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
             }
             MainTab::History => {
-                self.history = db.list_history(120, self.kind()).unwrap_or_default();
+                self.reload_history(db, self.kind());
             }
             MainTab::Browse => {
                 if self.browse_subtab == BrowseSubTab::Extensions && self.repo_extensions.is_empty() {
@@ -4190,7 +4229,7 @@ impl AppState {
         }
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
         self.refresh_checked_ms(db);
-        self.history = db.list_history(120, self.kind()).unwrap_or_default();
+        self.reload_history(db, self.kind());
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         self.ext_view_cache = None;
@@ -5505,7 +5544,7 @@ impl AppState {
                 self.reload_private_library(db);
             }
             self.private_count = db.count_private_library(self.kind());
-            self.history = db.list_history(120, self.kind()).unwrap_or_default();
+            self.reload_history(db, self.kind());
         }
         if let Some((prev, prev_scroll)) = self.back_stack.pop() {
             let from_languages = self.screen == Screen::Languages;
@@ -6009,7 +6048,7 @@ impl AppState {
 
     fn handle_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         // The empty strips either side of a list page's column are not part of the page.
-        if self.col_inset() > 0.0 && (x < 0.0 || x >= self.width) {
+        if self.side_frame() > 0.0 && self.column_screen() && (x < 0.0 || x >= self.width) {
             return;
         }
         let d = self.density;
@@ -6607,6 +6646,7 @@ impl AppState {
             }
             Screen::MigrateList => self.migrate_list_tap(x, y),
             Screen::Main(MainTab::More) => self.more_tap(x, y, db),
+            Screen::Settings if self.settings_wide() => self.settings_wide_tap(x, y, db),
             Screen::Settings => {
                 let rel_y = y - hb + self.scroll_y;
                 if rel_y >= 0.0 {
@@ -6644,218 +6684,22 @@ impl AppState {
                 } else {
                     (rel_y / row_h) as usize
                 };
-                if self.settings_row_choice(sec, idx) {
-                    return;
-                }
-                match sec {
-                    // A computer sizes its cards to the window, so the phone's column count isn't offered.
-                    SettingsSection::Appearance => match if self.desktop && idx >= 1 { idx + 1 } else { idx } {
-                        0 => {
-                            self.settings.library_display = match self.settings.library_display {
-                                LibraryDisplay::CompactGrid => LibraryDisplay::ComfortableGrid,
-                                LibraryDisplay::ComfortableGrid => LibraryDisplay::List,
-                                LibraryDisplay::List => LibraryDisplay::CompactGrid,
-                            };
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        1 => {
-                            self.settings.library_columns = match self.settings.library_columns {
-                                2 => 3,
-                                3 => 4,
-                                _ => 2,
-                            };
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        2 => {
-                            self.settings.show_unread_badges = !self.settings.show_unread_badges;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        3 => self.cycle_ui_scale(db),
-                        _ => {}
-                    },
-                    SettingsSection::Library => match idx {
-                        0 => {
-                            self.categories = db.list_categories().unwrap_or_default();
-                            self.push_screen(Screen::Categories);
-                        }
-                        1 => {
-                            let cur = LibrarySort::ALL
-                                .iter()
-                                .position(|&s| s == self.settings.library_sort)
-                                .unwrap_or(0);
-                            self.settings.library_sort = LibrarySort::ALL[(cur + 1) % LibrarySort::ALL.len()];
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        2 => {
-                            self.settings.library_sort_asc = !self.settings.library_sort_asc;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        3 => {
-                            self.settings.show_category_tabs = !self.settings.show_category_tabs;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        4 => {
-                            self.settings.update_skip_completed = !self.settings.update_skip_completed;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        5 => {
-                            self.settings.update_skip_not_started = !self.settings.update_skip_not_started;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        6 => {
-                            self.settings.update_skip_unread = !self.settings.update_skip_unread;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        7 => self.cycle_auto_update(db),
-                        8 if !self.desktop => {
-                            self.settings.auto_update_wifi_only = !self.settings.auto_update_wifi_only;
-                            let _ = db.save_settings(&self.settings);
-                            self.announce_auto_update();
-                        }
-                        9 if !self.desktop => {
-                            self.settings.auto_update_charging = !self.settings.auto_update_charging;
-                            let _ = db.save_settings(&self.settings);
-                            self.announce_auto_update();
-                        }
-                        _ => {}
-                    },
-                    SettingsSection::Reader => match idx {
-                        0 => {
-                            self.settings.default_reader_mode = self.settings.default_reader_mode.next();
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        1 => {
-                            self.settings.auto_dual_page = !self.settings.auto_dual_page;
-                            let _ = db.save_settings(&self.settings);
-                            self.toast(if self.settings.auto_dual_page {
-                                "Two pages side by side on a wide screen"
-                            } else {
-                                "One page at a time"
-                            });
-                        }
-                        2 => {
-                            self.settings.keep_screen_on = !self.settings.keep_screen_on;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        3 => {
-                            self.toggle_npu_upscale(db);
-                        }
-                        4 => self.cycle_page_upscaler(db),
-                        5 if self.desktop => {
-                            let t = self.sharpen_where().1;
-                            self.toast(t)
-                        }
-                        5 => {
-                            // The files are managed on the Add-ons page: downloading, cancelling, deleting.
-                            if self.npu_ready {
-                                self.toast(format!("AI chip ready: {}", self.npu_status_text));
-                            } else if self.addon_usable(Addon::QualcommAi) {
-                                self.open_addons();
-                            } else {
-                                self.toast(self.npu_status_text.clone());
-                            }
-                        }
-                        7 => {
-                            self.settings.download_sharpen = !self.settings.download_sharpen;
-                            let _ = db.save_settings(&self.settings);
-                            self.toast(if self.settings.download_sharpen {
-                                "New downloads will be sharpened and saved at 2x"
-                            } else {
-                                "Downloads are saved as they are"
-                            });
-                        }
-                        6 => {
-                            self.settings.auto_webtoon = !self.settings.auto_webtoon;
-                            let _ = db.save_settings(&self.settings);
-                            self.toast(if self.settings.auto_webtoon {
-                                "Webtoons open in webtoon mode"
-                            } else {
-                                "Webtoon detection off"
-                            });
-                        }
-                        _ => {}
-                    },
-                    SettingsSection::Browse => match idx {
-                        0 => self.open_extension_repos(),
-                        1 => {
-                            self.settings.show_nsfw_sources = !self.settings.show_nsfw_sources;
-                            let _ = db.save_settings(&self.settings);
-                        }
-                        2 => {
-                            self.open_language_picker();
-                        }
-                        3 => {
-                            self.cmds.push(AppCmd::ReloadExtensions);
-                            self.toast("Reloading Mihon extensions...");
-                        }
-                        _ => {}
-                    },
-                    SettingsSection::Translation => self.on_translation_row(idx, db),
-                    SettingsSection::AiService => self.on_ai_service_row(idx, db),
-                    SettingsSection::DataStorage => match DataRow::from_index(idx) {
-                        Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
-                        Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
-                        Some(DataRow::RestoreBackup) => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false }),
-                        Some(DataRow::AutoBackup) => self.cycle_auto_backup(db),
-                        Some(DataRow::BackupFolder) => self.cmds.push(AppCmd::PickAutoBackupFolder),
-                        Some(DataRow::BackupKeep) => self.cycle_auto_backup_keep(db),
-                        Some(DataRow::LocalFolder) => self.cmds.push(AppCmd::PickLocalFolder),
-                        // The sources your library uses, to move titles to another source.
-                        Some(DataRow::MoveLibrary) => self.open_migrate_list(),
-                        Some(DataRow::ClearCovers) => {
-                            self.requested_covers.clear();
-                            self.cmds.push(AppCmd::ClearCoverCache);
-                            self.toast("Cover cache cleared");
-                        }
-                        Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
-                        Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
-                        Some(DataRow::ClearPrivate) => {
-                            if self.private_count == 0 {
-                                self.clear_private_armed = false;
-                                self.toast("Private Library is already empty");
-                            } else if !self.clear_private_armed {
-                                self.clear_private_armed = true;
-                                self.toast(format!(
-                                    "{} Clear private library again to remove {} private manga",
-                                    self.click_word(),
-                                    self.private_count
-                                ));
-                            } else {
-                                self.clear_private_armed = false;
-                                if self.private_unlocked {
-                                    self.apply_clear_private_library(db);
-                                } else {
-                                    self.request_private_unlock(PendingPrivateAction::ClearPrivateLibrary);
-                                }
-                            }
-                        }
-                        _ => {}
-                    },
-                    SettingsSection::Player => self.player_settings_tap(idx, db),
-                    SettingsSection::About => {
-                        if idx == 3 {
-                            self.cmds.push(AppCmd::OpenWebView {
-                                url: "file:///android_asset/licenses.html".into(),
-                                title: "Open-source licenses".into(),
-                            });
-                        } else if idx == 4 {
-                            self.rerun_setup(db);
-                        }
-                    }
-                }
+                self.settings_row_tap(sec, idx, db);
             }
             Screen::Categories => {
                 let row_h = 58.0 * d;
                 let rel_y = y - hb + self.scroll_y;
                 if rel_y >= 0.0 {
-                    let idx = (rel_y / row_h) as usize;
-                    if let Some(cat) = self.categories.get(idx).cloned() {
+                    let hit = self.deep_hit(x, rel_y, self.categories.len(), row_h);
+                    if let Some(cat) = hit.and_then(|idx| self.categories.get(idx).cloned()) {
+                        // The bin is at the end of the row's own column.
+                        let (fx, fw, _) = self.deep_cell(hit.unwrap_or(0), row_h);
                         let q = format!(
                             "{} the bin again to delete \"{}\". Its titles stay in your library",
                             self.click_word(),
                             cat.name
                         );
-                        if x > self.width - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
+                        if x > fx + fw - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
                             let _ = db.delete_category(cat.id);
                             self.categories = db.list_categories().unwrap_or_default();
                             if self.active_category == Some(cat.id) {
@@ -7064,7 +6908,7 @@ impl AppState {
             }
             Screen::UpdateErrors => self.handle_update_errors_tap(y, db),
             Screen::SourceFilters => self.handle_filters_tap(x, y),
-            Screen::Languages => self.handle_languages_tap(y, db),
+            Screen::Languages => self.handle_languages_tap(x, y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
@@ -7262,23 +7106,221 @@ impl AppState {
         let filtered = self.filtered_repo_extensions();
         let manage_y = self.ext_manage_row_y(filtered.len());
         if rel_y >= manage_y {
-            if rel_y <= manage_y + EXT_MANAGE_H * d {
+            let (mx, mw) = self.ext_manage_frame();
+            if rel_y <= manage_y + EXT_MANAGE_H * d && x >= mx && x < mx + mw {
                 self.open_extension_repos();
             }
             return;
         }
-        let idx = if self.glass_page() {
-            let counts = Self::ext_group_counts(&self.filtered_repo_extensions_counted());
-            match self.ext_item_at(rel_y - list_start, filtered.len(), counts) {
-                Some(i) => i,
-                None => return,
-            }
-        } else {
-            ((rel_y - list_start) / (EXT_ROW_H * d)) as usize
-        };
+        let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
+        let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, filtered.len(), counts) else { return };
         if let Some(ext) = filtered.get(idx).cloned() {
             self.tap_repo_extension(ext);
         }
+    }
+
+    /// A tap on row `idx` of settings page `sec`: opens its list, flips it, or does what it says.
+    /// A section's own page and the wide Settings page both come here.
+    pub(crate) fn settings_row_tap(&mut self, sec: SettingsSection, idx: usize, db: &MangaDb) {
+    if self.settings_row_choice(sec, idx) {
+        return;
+    }
+    match sec {
+        // A computer sizes its cards to the window, so the phone's column count isn't offered.
+        SettingsSection::Appearance => match if self.desktop && idx >= 1 { idx + 1 } else { idx } {
+            0 => {
+                self.settings.library_display = match self.settings.library_display {
+                    LibraryDisplay::CompactGrid => LibraryDisplay::ComfortableGrid,
+                    LibraryDisplay::ComfortableGrid => LibraryDisplay::List,
+                    LibraryDisplay::List => LibraryDisplay::CompactGrid,
+                };
+                let _ = db.save_settings(&self.settings);
+            }
+            1 => {
+                self.settings.library_columns = match self.settings.library_columns {
+                    2 => 3,
+                    3 => 4,
+                    _ => 2,
+                };
+                let _ = db.save_settings(&self.settings);
+            }
+            2 => {
+                self.settings.show_unread_badges = !self.settings.show_unread_badges;
+                let _ = db.save_settings(&self.settings);
+            }
+            3 => self.cycle_ui_scale(db),
+            _ => {}
+        },
+        SettingsSection::Library => match idx {
+            0 => {
+                self.categories = db.list_categories().unwrap_or_default();
+                self.push_screen(Screen::Categories);
+            }
+            1 => {
+                let cur = LibrarySort::ALL
+                    .iter()
+                    .position(|&s| s == self.settings.library_sort)
+                    .unwrap_or(0);
+                self.settings.library_sort = LibrarySort::ALL[(cur + 1) % LibrarySort::ALL.len()];
+                let _ = db.save_settings(&self.settings);
+            }
+            2 => {
+                self.settings.library_sort_asc = !self.settings.library_sort_asc;
+                let _ = db.save_settings(&self.settings);
+            }
+            3 => {
+                self.settings.show_category_tabs = !self.settings.show_category_tabs;
+                let _ = db.save_settings(&self.settings);
+            }
+            4 => {
+                self.settings.update_skip_completed = !self.settings.update_skip_completed;
+                let _ = db.save_settings(&self.settings);
+            }
+            5 => {
+                self.settings.update_skip_not_started = !self.settings.update_skip_not_started;
+                let _ = db.save_settings(&self.settings);
+            }
+            6 => {
+                self.settings.update_skip_unread = !self.settings.update_skip_unread;
+                let _ = db.save_settings(&self.settings);
+            }
+            7 => self.cycle_auto_update(db),
+            8 if !self.desktop => {
+                self.settings.auto_update_wifi_only = !self.settings.auto_update_wifi_only;
+                let _ = db.save_settings(&self.settings);
+                self.announce_auto_update();
+            }
+            9 if !self.desktop => {
+                self.settings.auto_update_charging = !self.settings.auto_update_charging;
+                let _ = db.save_settings(&self.settings);
+                self.announce_auto_update();
+            }
+            _ => {}
+        },
+        SettingsSection::Reader => match idx {
+            0 => {
+                self.settings.default_reader_mode = self.settings.default_reader_mode.next();
+                let _ = db.save_settings(&self.settings);
+            }
+            1 => {
+                self.settings.auto_dual_page = !self.settings.auto_dual_page;
+                let _ = db.save_settings(&self.settings);
+                self.toast(if self.settings.auto_dual_page {
+                    "Two pages side by side on a wide screen"
+                } else {
+                    "One page at a time"
+                });
+            }
+            2 => {
+                self.settings.keep_screen_on = !self.settings.keep_screen_on;
+                let _ = db.save_settings(&self.settings);
+            }
+            3 => {
+                self.toggle_npu_upscale(db);
+            }
+            4 => self.cycle_page_upscaler(db),
+            5 if self.desktop => {
+                let t = self.sharpen_where().1;
+                self.toast(t)
+            }
+            5 => {
+                // The files are managed on the Add-ons page: downloading, cancelling, deleting.
+                if self.npu_ready {
+                    self.toast(format!("AI chip ready: {}", self.npu_status_text));
+                } else if self.addon_usable(Addon::QualcommAi) {
+                    self.open_addons();
+                } else {
+                    self.toast(self.npu_status_text.clone());
+                }
+            }
+            7 => {
+                self.settings.download_sharpen = !self.settings.download_sharpen;
+                let _ = db.save_settings(&self.settings);
+                self.toast(if self.settings.download_sharpen {
+                    "New downloads will be sharpened and saved at 2x"
+                } else {
+                    "Downloads are saved as they are"
+                });
+            }
+            6 => {
+                self.settings.auto_webtoon = !self.settings.auto_webtoon;
+                let _ = db.save_settings(&self.settings);
+                self.toast(if self.settings.auto_webtoon {
+                    "Webtoons open in webtoon mode"
+                } else {
+                    "Webtoon detection off"
+                });
+            }
+            _ => {}
+        },
+        SettingsSection::Browse => match idx {
+            0 => self.open_extension_repos(),
+            1 => {
+                self.settings.show_nsfw_sources = !self.settings.show_nsfw_sources;
+                let _ = db.save_settings(&self.settings);
+            }
+            2 => {
+                self.open_language_picker();
+            }
+            3 => {
+                self.cmds.push(AppCmd::ReloadExtensions);
+                self.toast("Reloading Mihon extensions...");
+            }
+            _ => {}
+        },
+        SettingsSection::Translation => self.on_translation_row(idx, db),
+        SettingsSection::AiService => self.on_ai_service_row(idx, db),
+        SettingsSection::DataStorage => match DataRow::from_index(idx) {
+            Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
+            Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
+            Some(DataRow::RestoreBackup) => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: false }),
+            Some(DataRow::AutoBackup) => self.cycle_auto_backup(db),
+            Some(DataRow::BackupFolder) => self.cmds.push(AppCmd::PickAutoBackupFolder),
+            Some(DataRow::BackupKeep) => self.cycle_auto_backup_keep(db),
+            Some(DataRow::LocalFolder) => self.cmds.push(AppCmd::PickLocalFolder),
+            // The sources your library uses, to move titles to another source.
+            Some(DataRow::MoveLibrary) => self.open_migrate_list(),
+            Some(DataRow::ClearCovers) => {
+                self.requested_covers.clear();
+                self.cmds.push(AppCmd::ClearCoverCache);
+                self.toast("Cover cache cleared");
+            }
+            Some(DataRow::ClearHistory) => self.clear_history_asked(db, true),
+            Some(DataRow::ClearDownloads) => self.clear_downloads_asked(db),
+            Some(DataRow::ClearPrivate) => {
+                if self.private_count == 0 {
+                    self.clear_private_armed = false;
+                    self.toast("Private Library is already empty");
+                } else if !self.clear_private_armed {
+                    self.clear_private_armed = true;
+                    self.toast(format!(
+                        "{} Clear private library again to remove {} private manga",
+                        self.click_word(),
+                        self.private_count
+                    ));
+                } else {
+                    self.clear_private_armed = false;
+                    if self.private_unlocked {
+                        self.apply_clear_private_library(db);
+                    } else {
+                        self.request_private_unlock(PendingPrivateAction::ClearPrivateLibrary);
+                    }
+                }
+            }
+            _ => {}
+        },
+        SettingsSection::Player => self.player_settings_tap(idx, db),
+        SettingsSection::About => {
+            if idx == 3 {
+                self.cmds.push(AppCmd::OpenWebView {
+                    url: "file:///android_asset/licenses.html".into(),
+                    title: "Open-source licenses".into(),
+                });
+            } else if idx == 4 {
+                self.rerun_setup(db);
+            }
+        }
+    }
     }
 
     /// The button on an extension's row: install or update it, once.
@@ -8367,6 +8409,16 @@ const DESK_WRAP_GAP_DP: f32 = 7.0;
 pub const MODERN_SWITCH_W_DP: f32 = 110.0;
 #[path = "ui_parts.rs"]
 pub mod ui_parts;
+#[path = "ui_flow.rs"]
+pub mod ui_flow;
+#[path = "ui_deep.rs"]
+mod ui_deep;
+#[path = "ui_settings_wide.rs"]
+mod ui_settings_wide;
+pub use ui_settings_wide::{SecBox, SetRowKind, SettingsWide, WIDE_SECTIONS};
+#[cfg(test)]
+#[path = "desk_room_tests.rs"]
+mod desk_room_tests;
 #[path = "glass_parts.rs"]
 pub mod glass_parts;
 #[cfg(test)]
@@ -8382,10 +8434,10 @@ mod ui_more;
 pub use ui_more::{desc_key, HubInfo, MoreRow, MoreRowInfo, DESC_LINE_DP as MORE_DESC_LINE_DP};
 #[path = "ui_sources.rs"]
 mod ui_sources;
-pub use ui_sources::{SourceButton, SourceRow};
+pub use ui_sources::{SourceButton, SourceRow, SrcCell};
 #[path = "ui_updates.rs"]
 mod ui_updates;
-pub use ui_updates::{ago_words, UpdButton, UpdGlyph, UpdRowParts};
+pub use ui_updates::{ago_words, UpdButton, UpdCell, UpdGlyph, UpdRowParts};
 #[path = "ui_chapter_card.rs"]
 mod ui_chapter_card;
 pub use ui_chapter_card::{CardButton, ChapterCard};

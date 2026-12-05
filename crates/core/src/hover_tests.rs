@@ -58,7 +58,16 @@ fn world(w: f32, h: f32, look: Look) -> (MangaDb, AppState) {
 }
 
 /// The three layouts of a computer window.
-const LAYOUTS: [(&str, f32, Look); 3] = [("wide Modern", 1280.0, Look::Modern), ("narrow Modern", 700.0, Look::Modern), ("Classic", 1280.0, Look::Classic)];
+const LAYOUTS: [(&str, f32, Look); 7] = [
+    ("wide Modern", 1280.0, Look::Modern),
+    ("narrow Modern", 700.0, Look::Modern),
+    ("Classic", 1280.0, Look::Classic),
+    // The pages flow into columns as the window widens: three, and the widest the pages go.
+    ("Modern at 1600", 1600.0, Look::Modern),
+    ("Modern at 2400", 2400.0, Look::Modern),
+    ("Classic at 1600", 1600.0, Look::Classic),
+    ("Classic at 2400", 2400.0, Look::Classic),
+];
 
 /// Pages worth probing, each as a way to reach it from a fresh world.
 #[derive(Clone, Copy, Debug)]
@@ -371,8 +380,10 @@ fn a_lit_row_has_the_shape_of_its_place_in_the_card() {
             for (i, r) in rows.iter().enumerate() {
                 let (top, bottom) = st.hover_wash_corners(*r);
                 let same = |o: &Rect| (o.x - r.x).abs() < 1.5 && (o.w - r.w).abs() < 1.5;
-                let above = i > 0 && same(&rows[i - 1]) && r.y - (rows[i - 1].y + rows[i - 1].h) < 3.0 * st.density;
-                let below = i + 1 < rows.len() && same(&rows[i + 1]) && rows[i + 1].y - (r.y + r.h) < 3.0 * st.density;
+                // Rows in the same column touching this one (columns side by side are not neighbours).
+                let above = rows.iter().any(|o| same(o) && (r.y - (o.y + o.h)).abs() < 3.0 * st.density);
+                let below = rows.iter().any(|o| same(o) && (o.y - (r.y + r.h)).abs() < 3.0 * st.density);
+                let _ = i;
                 assert_eq!((top, bottom), (!above, !below), "{look_name}, {sc:?}: row {i} {r:?}");
                 if above && below {
                     middles += 1;

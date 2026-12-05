@@ -135,11 +135,9 @@ impl AppState {
     pub fn ext_manage_row_y(&self, n: usize) -> f32 {
         // An empty list shows a sentence saying why: leave it room above this row.
         let reason = if n == 0 && !self.repo_extensions.is_empty() { 56.0 } else { 0.0 };
-        if self.glass_page() {
-            let counts = Self::ext_group_counts(&self.filtered_repo_extensions_counted());
-            return self.ext_list_start() + self.ext_list_h(n, counts) + (12.0 + reason) * self.density;
-        }
-        self.ext_list_start() + n as f32 * EXT_ROW_H * self.density + (12.0 + reason) * self.density
+        // Only the glass page's groups need the counts (they take a pass over the list).
+        let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
+        self.ext_list_start() + self.ext_list_h(n, counts) + (12.0 + reason) * self.density
     }
 
     /// Why the extension list is empty, so it never just looks broken. None when it has rows
@@ -187,6 +185,31 @@ impl AppState {
         (inst, need)
     }
 
+    /// How many columns of extension tiles there are and how wide each is: as many as fit on a
+    /// wide computer window, each at least 300 dp, 12 dp apart. One column is the list.
+    pub fn ext_columns(&self) -> (usize, f32) {
+        let d = self.density;
+        let inset = ui_parts::card_inset_dp(self.modern()) * d;
+        let inner = (self.content_width() - 2.0 * inset).max(1.0);
+        if !self.desktop || self.side_frame() <= 0.0 {
+            return (1, inner);
+        }
+        ui_flow::flow(inner, ui_flow::BROWSE_COL_MIN_DP * d, ui_flow::GAP_DP * d)
+    }
+
+    /// The space between a tile and the one under it: 12 dp between Modern's cards, none
+    /// between Classic's flat rows.
+    fn ext_vgap(&self) -> f32 {
+        if self.ext_columns().0 > 1 && self.glass_page() { ui_flow::GAP_DP * self.density } else { 0.0 }
+    }
+
+    /// The height of a group of `size` rows in this many columns, with its label above.
+    fn ext_group_h(&self, size: usize, with_label: bool) -> f32 {
+        let d = self.density;
+        let rows = size.div_ceil(self.ext_columns().0);
+        (if with_label { EXT_LABEL_H * d } else { 0.0 }) + rows as f32 * EXT_ROW_H * d + rows.saturating_sub(1) as f32 * self.ext_vgap()
+    }
+
     /// Top of group `g`'s label, from the list's start (None when the group is empty).
     pub fn ext_label_y(&self, g: usize, counts: (usize, usize), n: usize) -> Option<f32> {
         let d = self.density;
@@ -195,12 +218,11 @@ impl AppState {
             return None;
         }
         let mut y = 0.0;
-        for (k, size) in sizes.iter().enumerate().take(g) {
+        for size in sizes.iter().take(g) {
             if *size > 0 {
                 y += if y > 0.0 { EXT_GROUP_GAP * d } else { 0.0 };
-                y += EXT_LABEL_H * d + *size as f32 * EXT_ROW_H * d;
+                y += self.ext_group_h(*size, true);
             }
-            let _ = k;
         }
         if y > 0.0 {
             y += EXT_GROUP_GAP * d;
@@ -208,11 +230,39 @@ impl AppState {
         Some(y)
     }
 
-    /// Top of row `i` from the list's start, under its group's label.
+    /// Top of row `i` from the list's start: under its group's label on the glass page, down
+    /// the plain list on Classic's; in a wide window the rows of a grid row share a top.
     pub fn ext_item_y(&self, i: usize, counts: (usize, usize)) -> f32 {
         let d = self.density;
+        let cols = self.ext_columns().0;
+        if !self.glass_page() {
+            return (i / cols) as f32 * EXT_ROW_H * d;
+        }
         let (g, first) = if i < counts.0 { (0, 0) } else if i < counts.0 + counts.1 { (1, counts.0) } else { (2, counts.0 + counts.1) };
-        self.ext_label_y(g, counts, usize::MAX / 2).unwrap_or(0.0) + EXT_LABEL_H * d + (i - first) as f32 * EXT_ROW_H * d
+        self.ext_label_y(g, counts, usize::MAX / 2).unwrap_or(0.0) + EXT_LABEL_H * d + ((i - first) / cols) as f32 * (EXT_ROW_H * d + self.ext_vgap())
+    }
+
+    /// Where row `i`'s frame is across the page: `(left, width)`. The frame is the page's own
+    /// width on one column; in a column it has Modern's 16 dp margin each side, so the sums that
+    /// place a row in the page place it in its column.
+    pub fn ext_item_frame(&self, i: usize, counts: (usize, usize)) -> (f32, f32) {
+        let d = self.density;
+        let (cols, col_w) = self.ext_columns();
+        if cols < 2 {
+            return (self.content_left(), self.content_width());
+        }
+        let first = if !self.glass_page() || i < counts.0 { 0 } else if i < counts.0 + counts.1 { counts.0 } else { counts.0 + counts.1 };
+        let inset = ui_parts::card_inset_dp(self.modern()) * d;
+        (self.content_left() + ui_flow::col_x((i - first) % cols, col_w, ui_flow::GAP_DP * d), col_w + 2.0 * inset)
+    }
+
+    /// The "Extension repositories" row: the page's width, or one tile's in a wide window.
+    pub fn ext_manage_frame(&self) -> (f32, f32) {
+        let (cols, col_w) = self.ext_columns();
+        if cols < 2 {
+            return (self.content_left(), self.content_width());
+        }
+        (self.content_left(), col_w + 2.0 * ui_parts::card_inset_dp(self.modern()) * self.density)
     }
 
     /// Height of the whole grouped list.
@@ -225,6 +275,17 @@ impl AppState {
         (0..n).find(|i| {
             let y = self.ext_item_y(*i, counts);
             rel >= y && rel < y + EXT_ROW_H * self.density
+        })
+    }
+
+    /// The row under the point `x`, `rel` down the list (either look; a column in a wide window).
+    pub fn ext_item_at_xy(&self, x: f32, rel: f32, n: usize, counts: (usize, usize)) -> Option<usize> {
+        // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.
+        let inset = if self.ext_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
+        (0..n).find(|&i| {
+            let y = self.ext_item_y(i, counts);
+            let (fx, fw) = self.ext_item_frame(i, counts);
+            rel >= y && rel < y + EXT_ROW_H * self.density && x >= fx + inset && x < fx + fw - inset
         })
     }
 

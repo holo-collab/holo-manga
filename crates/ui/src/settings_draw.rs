@@ -181,7 +181,12 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
     // The cards behind each run of rows.
     let mut open: Option<(f32, f32)> = None;
     for at in view.rows.iter() {
-        if matches!(at.row, DlRow::Job(_)) {
+        if let (DlRow::Job(_), Some((x, w))) = (&at.row, at.cell) {
+            // Side by side, each job is a card of its own.
+            if top + at.y + at.h >= hb && top + at.y <= st.height {
+                card(batch, pal, d, Rect::new(x, top + at.y, w, at.h));
+            }
+        } else if matches!(at.row, DlRow::Job(_)) {
             open = Some((open.map_or(at.y, |(a, _)| a), at.y + at.h));
         } else if let Some((a, b)) = open.take() {
             if top + b >= hb && top + a <= st.height {
@@ -226,7 +231,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
             DlRow::Job(i) => {
                 let i = *i;
                 let Some(p) = st.download_job_parts_at(at) else { continue };
-                if after_job {
+                if after_job && at.cell.is_none() {
                     rule(batch, pal, d, p.row, p.row.y);
                 }
                 let rad = 8.0 * d;
@@ -279,4 +284,114 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
         }
     }
     st.note_buf = desc;
+}
+
+// ---- Settings on a wide window ----
+
+/// The look cards of Appearance on the wide page, in the card's own look: Modern's have a
+/// preview, a name and a line about it; Classic's a miniature of the whole page.
+fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, d: f32, cards: [Rect; 2]) {
+    use crate::palette::{CLASSIC, MODERN_DARK, MODERN_LIGHT};
+    if pal.round {
+        let looks = [("Classic", "Square, the original", Look::Classic), ("Modern", "Rounded, with glass", Look::Modern)];
+        for (c, (name, what, look)) in cards.iter().zip(looks) {
+            let on = st.settings.look == look;
+            let round = look == Look::Modern;
+            batch.rect(*c, Rgba::hex(bg(st)), pal.r_card * d);
+            let inner = Rect::new(c.x + 12.0 * d, c.y + 12.0 * d, c.w - 24.0 * d, 100.0 * d);
+            batch.rect(inner, Rgba::hex(pal.card), if round { 12.0 * d } else { 0.0 });
+            let (pad, gap, th) = (8.0 * d, 5.0 * d, 30.0 * d);
+            let tw = (inner.w - 2.0 * pad - 2.0 * gap) / 3.0;
+            for (k, col) in TILES.iter().enumerate() {
+                let (cx, cy) = ((k % 3) as f32, (k / 3) as f32);
+                batch.rect(Rect::new(inner.x + pad + cx * (tw + gap), inner.y + pad + cy * (th + gap), tw, th), Rgba::hex(*col), if round { 6.0 * d } else { 0.0 });
+            }
+            let y0 = c.y + 122.0 * d;
+            let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
+            r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+            if on {
+                batch.outline(*c, Rgba::hex(pal.switch_on), pal.r_card * d, 2.0 * d);
+                glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
+            } else {
+                batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
+            }
+        }
+        return;
+    }
+    let modern_pal = if st.dark() { &MODERN_DARK } else { &MODERN_LIGHT };
+    let looks = [("Classic", &CLASSIC, Look::Classic), ("Modern", modern_pal, Look::Modern)];
+    for (c, (name, p, look)) in cards.iter().zip(looks) {
+        let on = st.settings.look == look;
+        batch.rect(*c, Rgba::hex(pal.bg), 0.0);
+        let inner = Rect::new(c.x + 8.0 * d, c.y + 8.0 * d, c.w - 16.0 * d, c.h - 16.0 * d);
+        crate::draw_ui::draw_look_preview(batch, p, inner, d);
+        r.text(gl, batch, name, c.x + 14.0 * d, c.y + c.h - 14.0 * d, pal.px(Role::RowTitle, d), c.w - 56.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        if on {
+            batch.outline(*c, Rgba::hex(pal.accent), 0.0, 2.0 * d);
+            crate::draw_ui::draw_check_circle_icon(batch, c.x + c.w - 22.0 * d, c.y + c.h - 21.0 * d, d, Rgba::hex(pal.accent));
+        } else {
+            batch.outline(*c, Rgba::hex(pal.div), 0.0, 1.0 * d);
+        }
+    }
+}
+
+/// The wide Settings page: each section is a card in a column, its name a small muted label
+/// above it. Only the sections on screen are drawn.
+pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let hb = st.header_bottom();
+    let lay = st.settings_wide_layout();
+    st.max_scroll = (lay.total_h + 16.0 * d - (st.page_bottom() - hb)).max(0.0);
+    st.settings_apply_focus();
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
+    let top = hb - st.scroll_y;
+    let modern = pal.round;
+    let bottom = st.page_bottom();
+    for b in lay.boxes.iter() {
+        let (y0, y1) = (top + b.label.y, top + b.card.y + b.card.h);
+        if y1 < hb || y0 > bottom {
+            continue;
+        }
+        let title = b.sec.title();
+        if modern {
+            glass::draw_label(gl, r, batch, pal, d, b.label.x - gp::SIDE_DP * d, top + b.label.y, b.label.w, title);
+            card(batch, pal, d, Rect::new(b.card.x, top + b.card.y, b.card.w, b.card.h));
+        } else {
+            crate::parts::draw_section_label(gl, r, batch, pal, d, title, b.label.x + 16.0 * d, top + b.label.y + 25.0 * d, b.label.w - 32.0 * d);
+        }
+        let at = |rc: &Rect| Rect::new(rc.x, rc.y + top, rc.w, rc.h);
+        if let Some([c, m]) = b.look {
+            draw_wide_look_cards(gl, r, batch, st, pal, d, [at(&c), at(&m)]);
+        }
+        if let Some((name, opts)) = &b.theme {
+            let nm = at(name);
+            r.text(gl, batch, "Theme", nm.x, label_baseline(nm.y, nm.h, pal.px(Role::SectionLabel, d)), pal.px(Role::SectionLabel, d), nm.w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+            let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
+            let o = [at(&opts[0]), at(&opts[1]), at(&opts[2])];
+            let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
+            crate::parts::draw_segmented(gl, r, batch, pal, d, &o, &[modes[0].0, modes[1].0, modes[2].0], active);
+        }
+        if let Some(f) = &b.frosted {
+            let f = at(f);
+            let grid = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
+            let (tb, db) = gp::row_baselines_dp(f.h / d, 1);
+            r.text(gl, batch, "Frosted glass", grid.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), grid.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            r.text(gl, batch, crate::draw_ui::frosted_hint_modern(st.desktop), grid.text_x, f.y + db * d, pal.px(Role::RowDesc, d), grid.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+            if let Some(e) = grid.end {
+                glass::draw_switch(batch, pal, d, e, st.settings.frosted_glass);
+            }
+            rule(batch, pal, d, f, f.y + f.h);
+        }
+        let rows = st.settings_rows(b.sec);
+        let frame_inset = if modern { gp::SIDE_DP * d } else { 0.0 };
+        for (k, ((title, sub, kind), rc)) in rows.iter().zip(b.rows.iter()).enumerate() {
+            let rr = at(rc);
+            if rr.y + rr.h < hb || rr.y > bottom {
+                continue;
+            }
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, st.settings_row_blocked(b.sec, k).is_some());
+        }
+    }
 }
