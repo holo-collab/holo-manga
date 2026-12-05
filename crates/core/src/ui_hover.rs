@@ -51,6 +51,18 @@ impl AppState {
             .map(|s| HoverSpot { rect: Rect::new(s.rect.x + self.frame_shift(), s.rect.y, s.rect.w, s.rect.h), ..s })
     }
 
+    /// Which corners of a lit rectangle (window positions) are the card's: a row with another
+    /// light right above it is square on top, and one with another right under it square at
+    /// the bottom, so a lit row in the middle of a Modern card is square and the first and
+    /// last carry the card's corners. `(round top, round bottom)`.
+    pub fn hover_wash_corners(&self, rect: Rect) -> (bool, bool) {
+        let (d, cx) = (self.density, rect.x + rect.w * 0.5);
+        let next_to = |y: f32| {
+            self.hover_spot_at(cx, y).is_some_and(|n| n.rect != rect && (n.rect.x - rect.x).abs() < 1.5 && (n.rect.w - rect.w).abs() < 1.5)
+        };
+        (!next_to(rect.y - 2.0 * d), !next_to(rect.y + rect.h + 2.0 * d))
+    }
+
     /// The pointer moved to (x, y). True when the spot under it changed, so the window
     /// redraws and changes the pointer's shape.
     pub fn on_pointer_hover(&mut self, x: f32, y: f32, now_ms: u64) -> bool {

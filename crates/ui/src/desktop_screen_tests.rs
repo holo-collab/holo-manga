@@ -365,3 +365,52 @@ fn a_menu_over_the_title_page_leaves_the_page_and_the_side_panel_where_they_were
         }
     }
 }
+
+/// The light on a row in the middle of a Modern card is square; the first row's top corners
+/// and the last row's bottom corners follow the card's. (It used to round every row.)
+#[test]
+fn a_lit_row_is_square_in_the_middle_of_a_card_and_round_at_its_ends() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (_db, mut st) = pg::base(true, Look::Modern);
+    st.screen = Screen::Main(MainTab::More);
+    desk(&mut st, 1280.0, 800.0);
+    let size = (st.window_w() as u32, st.height as u32);
+    let plain = shot(&gl, &mut r, &mut pages, &mut st);
+    // The page's rows, found by asking what is lit at each height.
+    let x = st.side_frame() + (st.window_w() - st.side_frame()) * 0.5;
+    let mut rows: Vec<manga_draw::Rect> = Vec::new();
+    let mut y = 0.0;
+    while y < st.height {
+        if let Some(s) = st.hover_spot_at(x, y) {
+            if s.rect.w > 200.0 && rows.last().is_none_or(|l| *l != s.rect) {
+                rows.push(s.rect);
+            }
+        }
+        y += 3.0;
+    }
+    let px = |img: &[u8], x: f32, y: f32| {
+        let i = ((y as u32 * size.0 + x as u32) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    let (mut middle, mut first) = (false, false);
+    for (i, row) in rows.iter().enumerate() {
+        let (top, bottom) = st.hover_wash_corners(*row);
+        st.on_pointer_hover(row.x + row.w * 0.5, row.y + row.h * 0.5, 0);
+        let lit = shot(&gl, &mut r, &mut pages, &mut st);
+        let washed = |cx: f32, cy: f32| px(&lit, cx, cy) != px(&plain, cx, cy);
+        let d = st.density;
+        // The pixels one step in from each corner of the row.
+        let (l, rt, t, b) = (row.x + 1.0 * d, row.x + row.w - 1.5 * d, row.y + 1.0 * d, row.y + row.h - 1.5 * d);
+        assert!(washed(row.x + row.w * 0.5, row.y + row.h * 0.5), "row {i} {row:?}: not lit at all");
+        for (cx, name) in [(l, "left"), (rt, "right")] {
+            assert_eq!(washed(cx, t), !top, "row {i} {row:?}: the {name} top corner is {} but should be {}", if washed(cx, t) { "lit" } else { "bare" }, if top { "round" } else { "square" });
+            assert_eq!(washed(cx, b), !bottom, "row {i} {row:?}: the {name} bottom corner is {} but should be {}", if washed(cx, b) { "lit" } else { "bare" }, if bottom { "round" } else { "square" });
+        }
+        middle |= !top && !bottom;
+        first |= top && !bottom;
+    }
+    assert!(middle && first, "no middle row and no first row of a card were checked ({} rows)", rows.len());
+}

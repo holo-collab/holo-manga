@@ -371,7 +371,9 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let pal = palette(st);
     let Some((spot, _)) = st.hover else { return };
     let d = st.density;
-    batch.rect(spot.rect, Rgba::hex(pal.text).with_alpha(0.08), wash_r(pal, d, spot.rect));
+    let (top, bottom) = st.hover_wash_corners(spot.rect);
+    let rr = wash_r(pal, d, spot.rect);
+    batch.rect_tb(spot.rect, Rgba::hex(pal.text).with_alpha(0.08), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
     if st.hover_tip_pending(now) {
         st.spinner_drawn = true; // keep drawing until the tip is due

@@ -70,6 +70,12 @@ impl Batch {
         self.push(r, color.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
     }
 
+    /// A rectangle with one radius on its top corners and another on its bottom ones: a row
+    /// in the middle of a card is square, the first and last carry the card's corners.
+    pub fn rect_tb(&mut self, r: Rect, color: Rgba, top: f32, bottom: f32) {
+        self.push(r, color.premul(), [0.0; 4], [top, 0.0, 0.0, KIND_SHAPE], [0.0, 0.0, bottom, 1.0]);
+    }
+
     pub fn circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
         let r = Rect::new(cx - radius, cy - radius, radius * 2.0, radius * 2.0);
         self.rect(r, color, radius);

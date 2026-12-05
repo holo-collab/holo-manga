@@ -202,6 +202,13 @@ fn sd_round_rect(p: vec2<f32>, half_size: vec2<f32>, r0: f32) -> f32 {
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// The same with its own radius on the top corners and on the bottom ones (y runs down).
+fn sd_round_rect_tb(p: vec2<f32>, half_size: vec2<f32>, top: f32, bottom: f32) -> f32 {
+    let r = min(select(top, bottom, p.y > 0.0), min(half_size.x, half_size.y));
+    let q = abs(p) - half_size + r;
+    return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
 @fragment
 fn fs(v: VOut) -> @location(0) vec4<f32> {
     let half_size = v.size * 0.5;
@@ -227,7 +234,10 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
         }
         return c;
     }
-    let d = sd_round_rect(p, half_size, v.params.x);    // shape
+    var d = sd_round_rect(p, half_size, v.params.x);    // shape
+    if (v.extra.w > 0.5) {                              // own radii: top in params.x, bottom in extra.z
+        d = sd_round_rect_tb(p, half_size, v.params.x, v.extra.z);
+    }
     let soft = v.params.z;
     var a = clamp(0.5 - d, 0.0, 1.0);
     if (soft > 0.0) {

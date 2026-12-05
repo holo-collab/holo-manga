@@ -353,3 +353,35 @@ fn a_light_does_not_outlive_its_control() {
         }
     }
 }
+
+/// A lit row in the middle of a Modern card is square; the first row of a card carries the
+/// card's top corners and the last its bottom ones; a row alone is round all round.
+#[test]
+fn a_lit_row_has_the_shape_of_its_place_in_the_card() {
+    for (look_name, w, look) in LAYOUTS {
+        if look != Look::Modern {
+            continue;
+        }
+        for sc in [Scene::More, Scene::Settings, Scene::Sub(SettingsSection::Appearance), Scene::Sub(SettingsSection::Player)] {
+            let (_db, st) = scene(sc, w, look);
+            let fs = st.frame_shift();
+            let mut rows: Vec<Rect> = st.hover_spots().into_iter().map(|s| Rect::new(s.rect.x + fs, s.rect.y, s.rect.w, s.rect.h)).filter(|r| r.w > 200.0).collect();
+            rows.sort_by(|a, b| a.y.total_cmp(&b.y));
+            let (mut middles, mut firsts) = (0, 0);
+            for (i, r) in rows.iter().enumerate() {
+                let (top, bottom) = st.hover_wash_corners(*r);
+                let same = |o: &Rect| (o.x - r.x).abs() < 1.5 && (o.w - r.w).abs() < 1.5;
+                let above = i > 0 && same(&rows[i - 1]) && r.y - (rows[i - 1].y + rows[i - 1].h) < 3.0 * st.density;
+                let below = i + 1 < rows.len() && same(&rows[i + 1]) && rows[i + 1].y - (r.y + r.h) < 3.0 * st.density;
+                assert_eq!((top, bottom), (!above, !below), "{look_name}, {sc:?}: row {i} {r:?}");
+                if above && below {
+                    middles += 1;
+                }
+                if !above && below {
+                    firsts += 1;
+                }
+            }
+            assert!(middles + firsts > 0, "{look_name}, {sc:?}: no stacked rows found, so nothing was checked");
+        }
+    }
+}

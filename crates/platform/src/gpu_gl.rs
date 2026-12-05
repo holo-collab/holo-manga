@@ -124,6 +124,13 @@ float sd_round_rect(vec2 p, vec2 half_size, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
+// The same with its own radius on the top corners and on the bottom ones (y runs down).
+float sd_round_rect_tb(vec2 p, vec2 half_size, float top, float bottom) {
+    float r = min(p.y > 0.0 ? bottom : top, min(half_size.x, half_size.y));
+    vec2 q = abs(p) - half_size + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
 void main() {
     vec2 half_size = v_size * 0.5;
     vec2 p = v_local - half_size;
@@ -153,6 +160,9 @@ void main() {
         return;
     }
     float d = sd_round_rect(p, half_size, v_params.x);  // shape
+    if (v_extra.w > 0.5) {                              // own radii: top in params.x, bottom in extra.z
+        d = sd_round_rect_tb(p, half_size, v_params.x, v_extra.z);
+    }
     float soft = v_params.z;
     float a = soft > 0.0 ? 1.0 - smoothstep(-soft, 0.0, d) : clamp(0.5 - d, 0.0, 1.0);
     if (v_params.y > 0.0) {
