@@ -276,7 +276,7 @@ fn draw_app_frame(
         }
         Screen::Categories => {
             draw_categories(gl, r, batch, st);
-            draw_sub_header(gl, r, batch, st, "Categories", &["Add"]);
+            draw_sub_header(gl, r, batch, st, "Categories", &[manga_core::ui::CATEGORIES_ADD_WORD]);
         }
         Screen::MigrateList => {
             draw_migrate_list(gl, r, batch, st);
@@ -5266,7 +5266,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     if st.categories.is_empty() {
         st.max_scroll = 0.0;
         let msg = "No custom categories yet";
-        let sub = &says(st, "Tap + ADD above to organize your Library");
+        let sub = &st.categories_empty_words();
         let mw = r.measure(msg, pal.px(Role::Heading, d), st.width, pal.weight(Role::Heading));
         let sw = r.measure(sub, pal.px(Role::RowDesc, d), st.width - 36.0 * d, pal.weight(Role::RowDesc));
         r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), st.width, Rgba::hex(pal.text), pal.weight(Role::Heading));

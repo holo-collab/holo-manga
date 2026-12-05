@@ -711,7 +711,11 @@ fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it()
     assert!(db.load_settings().reduce_motion, "kept");
     tap_rect(&mut st, &db, r);
     assert!(!st.reduced_motion());
+    // Once the switch has been used by hand the note says only what it does.
     let words = st.reduce_motion_text();
+    assert!(!words.contains("Follows"), "{words}");
+    let (_db, fresh) = appearance(Look::Modern, false);
+    let words = fresh.reduce_motion_text();
     assert!(words.contains("Follows your phone") && !words.to_lowercase().contains("computer"), "{words}");
     let (_db, desk) = appearance(Look::Modern, true);
     assert!(desk.reduce_motion_text().contains("this computer"));

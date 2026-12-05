@@ -86,3 +86,28 @@ fn every_row_of_every_narrow_section_is_on_the_wide_page_and_does_the_same() {
         }
     }
 }
+
+#[test]
+fn the_reduce_motion_note_stops_saying_it_follows_the_device_once_the_switch_was_used() {
+    let db = MangaDb::open_in_memory().unwrap();
+    for desktop in [true, false] {
+        let mut st = AppState::new(1.0);
+        st.desktop = desktop;
+        assert!(st.reduce_motion_text().contains("Follows"), "before: it says the device decides");
+        st.toggle_reduce_motion(&db);
+        assert!(!st.reduce_motion_text().contains("Follows"), "{desktop}: {}", st.reduce_motion_text());
+        assert!(st.reduce_motion_text().starts_with("No bouncing or sliding"));
+        st.toggle_reduce_motion(&db);
+        assert!(!st.reduce_motion_text().contains("Follows"), "off by hand says the same");
+    }
+}
+
+#[test]
+fn the_empty_categories_page_names_the_button_it_has() {
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    assert_eq!(st.categories_empty_words(), "Click Add above to organize your Library");
+    st.desktop = false;
+    assert_eq!(st.categories_empty_words(), "Tap Add above to organize your Library");
+    assert_eq!(CATEGORIES_ADD_WORD, "Add", "the header's button");
+}

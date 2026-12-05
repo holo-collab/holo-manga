@@ -8499,7 +8499,7 @@ mod grid_fill_tests;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
-pub use ui_choices::{Choice, DataRow};
+pub use ui_choices::{Choice, DataRow, CATEGORIES_ADD_WORD};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
 pub use ui_site_error::ErrButton;
