@@ -490,6 +490,8 @@ pub enum AppCmd {
     DeleteTranslatePack,
     /// Desktop on Linux: download NVIDIA's video libraries for the RTX upscaler.
     GetRtxFiles,
+    /// The picture settings changed while a video plays: apply them to it.
+    PlayerLookChanged,
     PromptPrivateSetup {
         error: String,
     },
@@ -1151,6 +1153,9 @@ pub struct AppState {
     pub clear_armed: Option<ClearWhat>,
     /// The player's volume before M muted it.
     pub unmute_volume: f32,
+    /// The upscaler and smooth-motion strength before the U and I keys turned them off.
+    pub last_upscaler: String,
+    pub last_smooth: u32,
     /// Desktop: the button under the mouse, and since when.
     pub hover: Option<(HoverSpot, u64)>,
     /// Chapters picked on the title page (see ui_select.rs).
@@ -1494,6 +1499,8 @@ impl AppState {
             clear_private_armed: false,
             clear_armed: None,
             unmute_volume: 1.0,
+            last_upscaler: String::new(),
+            last_smooth: 0,
             hover: None,
             chapter_selection: None,
             shift_down: false,
@@ -2480,6 +2487,11 @@ impl AppState {
                 self.close_inline_search();
                 self.handle_back(db);
             }
+            Screen::SourceBrowse if self.source_opened_from_all_results() => {
+                // Straight back to the results it was opened from, as they were left.
+                self.close_inline_search();
+                self.handle_back(db);
+            }
             Screen::SourceBrowse => {
                 self.close_inline_search();
                 if self.browse_feed == BrowseFeed::Search {
@@ -2492,6 +2504,16 @@ impl AppState {
                 self.close_inline_search();
             }
         }
+    }
+
+    /// A source page that sits right on top of the all-sources results and still shows their
+    /// words: its search was applied from there, not typed here.
+    fn source_opened_from_all_results(&self) -> bool {
+        self.screen == Screen::SourceBrowse
+            && self.back_stack.last().is_some_and(|(s, _)| *s == Screen::GlobalSearch)
+            && self.browse_feed == BrowseFeed::Search
+            && !self.browse_query.trim().is_empty()
+            && self.browse_query.trim() == self.global_query.trim()
     }
 
     pub fn close_inline_search(&mut self) {
@@ -3136,13 +3158,17 @@ impl AppState {
                     _ => 0,
                 }
             }
-            6 if self.desktop && self.rtx_hdr => {
-                self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr;
-                if self.settings.player_rtx_hdr && self.rtx_frames && self.rtx_files_needed {
-                    self.cmds.push(AppCmd::GetRtxFiles);
-                }
-            }
+            i if i == self.player_hdr_row() && self.desktop && self.rtx_hdr => self.toggle_rtx_hdr(db),
             _ => return,
+        }
+        let _ = db.save_settings(&self.settings);
+    }
+
+    /// RTX HDR on or off; turning it on asks for NVIDIA's files if they are missing.
+    pub(crate) fn toggle_rtx_hdr(&mut self, db: &MangaDb) {
+        self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr;
+        if self.settings.player_rtx_hdr && self.rtx_frames && self.rtx_files_needed {
+            self.cmds.push(AppCmd::GetRtxFiles);
         }
         let _ = db.save_settings(&self.settings);
     }
@@ -3182,7 +3208,10 @@ impl AppState {
     /// through the app's own player.
     pub fn rtx_files_wanted(&self) -> bool {
         self.rtx_files_needed
-            && (self.sharpen_with_rtx() || (self.rtx_frames && (self.settings.player_upscaler == "rtx" || self.rtx_hdr_on())))
+            && (self.sharpen_with_rtx() || (self.rtx_frames
+                && (self.settings.player_upscaler == "rtx"
+                    || self.rtx_hdr_on()
+                    || (self.settings.player_smooth_method == crate::model::SmoothMethod::Rtx && self.settings.player_smooth >= 2))))
     }
 
     /// The page upscaler's short name.

@@ -14,6 +14,10 @@ pub enum PanelAct {
     Open(PlayerPanel),
     /// Modern settings list: lock the screen against stray touches.
     Lock,
+    /// A line of the upscaler, smooth motion or method list.
+    Pick(Choice, usize),
+    /// The picture list: turn RTX HDR on or off.
+    RtxHdr,
     PrevEpisode,
     NextEpisode,
 }
@@ -46,6 +50,17 @@ impl AppState {
         Rect::new(s.x - 56.0 * d, s.y, 48.0 * d, 40.0 * d)
     }
 
+    /// Classic: the picture button ("Picture"), left of the episode list's button (or the
+    /// speed button without one). Modern reaches it through the settings list.
+    pub fn player_look_rect(&self) -> Rect {
+        let d = self.density;
+        if self.modern() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        let left = if self.player_shows_episodes_button() { self.player_episodes_rect() } else { self.player_speed_rect() };
+        Rect::new(left.x - 76.0 * d, left.y, 68.0 * d, 40.0 * d)
+    }
+
     pub fn player_shows_episodes_button(&self) -> bool {
         // Modern has no such button; its list has the row (see `player_panel_items`).
         !self.modern() && self.player.as_ref().is_some_and(|p| p.episodes.len() > 1)
@@ -66,6 +81,7 @@ impl AppState {
                 out.push(("Player".to_string(), false, None));
                 out.push(("Quality".to_string(), false, Some(PanelAct::Open(PlayerPanel::Quality))));
                 out.push(("Speed".to_string(), false, Some(PanelAct::Open(PlayerPanel::Speed))));
+                out.push(("Picture".to_string(), false, Some(PanelAct::Open(PlayerPanel::Look))));
                 if p.episodes.len() > 1 {
                     out.push(("Episodes".to_string(), false, Some(PanelAct::Open(PlayerPanel::Episodes))));
                 }
@@ -77,6 +93,29 @@ impl AppState {
                 }
                 if self.player_shows_lock() {
                     out.push(("Lock the screen".to_string(), false, Some(PanelAct::Lock)));
+                }
+            }
+            PlayerPanel::Look => {
+                out.push(("Picture".to_string(), false, None));
+                out.push(("Upscaler".to_string(), false, Some(PanelAct::Open(PlayerPanel::Upscaler))));
+                out.push(("Smooth motion".to_string(), false, Some(PanelAct::Open(PlayerPanel::Smooth))));
+                if self.player_method_row().is_some() {
+                    out.push(("Smooth motion method".to_string(), false, Some(PanelAct::Open(PlayerPanel::SmoothMethod))));
+                }
+                if self.desktop && self.rtx_hdr {
+                    out.push(("NVIDIA RTX HDR".to_string(), false, Some(PanelAct::RtxHdr)));
+                }
+            }
+            PlayerPanel::Upscaler | PlayerPanel::Smooth | PlayerPanel::SmoothMethod => {
+                let (title, c) = match p.panel {
+                    PlayerPanel::Upscaler => ("Upscaler", Choice::PlayerUpscaler),
+                    PlayerPanel::Smooth => ("Smooth motion", Choice::PlayerSmooth),
+                    _ => ("Smooth motion method", Choice::PlayerSmoothMethod),
+                };
+                out.push((title.to_string(), false, None));
+                let (names, cur) = self.choice_options(c);
+                for (i, n) in names.into_iter().enumerate() {
+                    out.push((n, i == cur, Some(PanelAct::Pick(c, i))));
                 }
             }
             PlayerPanel::Subtitles => {
@@ -104,6 +143,95 @@ impl AppState {
             }
         }
         out
+    }
+
+    /// The words at the end of a picture-list line: what is set now.
+    pub fn player_panel_value(&self, act: PanelAct) -> Option<String> {
+        match act {
+            PanelAct::Open(PlayerPanel::Upscaler) => Some(crate::model::player_upscaler_name(&self.settings.player_upscaler).to_string()),
+            PanelAct::Open(PlayerPanel::Smooth) => {
+                Some(self.choice_options(Choice::PlayerSmooth)).map(|(n, i)| n.get(i).cloned().unwrap_or_default())
+            }
+            PanelAct::Open(PlayerPanel::SmoothMethod) => {
+                Some(self.choice_options(Choice::PlayerSmoothMethod)).map(|(n, i)| n.get(i).cloned().unwrap_or_default())
+            }
+            PanelAct::RtxHdr => Some(if self.settings.player_rtx_hdr { "On" } else { "Off" }.to_string()),
+            _ => None,
+        }
+    }
+
+    /// The panel's furthest scroll: how far its lines run past the panel's bottom.
+    pub fn player_drawer_max_scroll(&self) -> f32 {
+        let Some(p) = self.player.as_ref() else { return 0.0 };
+        let n = match p.panel {
+            PlayerPanel::Quality => p.drawer_rows().len(),
+            _ => self.player_panel_items().len(),
+        };
+        let dr = self.player_drawer_rect();
+        let top = self.player_drawer_row_rect(0).y + p.drawer_scroll;
+        (top + n as f32 * self.player_drawer_row_h() + 8.0 * self.density - (dr.y + dr.h)).max(0.0)
+    }
+
+    /// A choice made in the player: kept like the Settings page keeps it, and the video told.
+    fn player_look_pick(&mut self, c: Choice, i: usize, db: &MangaDb) {
+        self.apply_choice(c, i, db);
+        self.player_look_changed();
+    }
+
+    /// The picture settings changed while a video plays: the computer's player applies them now.
+    pub(crate) fn player_look_changed(&mut self) {
+        if self.desktop {
+            self.cmds.push(AppCmd::PlayerLookChanged);
+        }
+    }
+
+    /// U in the player: the upscaler off, and back on as it last was.
+    pub fn player_toggle_upscaler(&mut self, now: u64, db: &MangaDb) -> bool {
+        if self.screen != Screen::Player || self.player.as_ref().is_none_or(|p| p.locked) {
+            return false;
+        }
+        let cur = self.settings.player_upscaler.clone();
+        let keys: Vec<&str> = self.player_upscalers().into_iter().map(|(k, _)| k).collect();
+        let want = if cur != "off" {
+            self.last_upscaler = cur;
+            "off".to_string()
+        } else if keys.contains(&self.last_upscaler.as_str()) && self.last_upscaler != "off" {
+            self.last_upscaler.clone()
+        } else {
+            "anime4k".to_string()
+        };
+        if let Some(i) = keys.iter().position(|k| *k == want) {
+            self.apply_choice(Choice::PlayerUpscaler, i, db);
+        }
+        self.player_look_changed();
+        let name = crate::model::player_upscaler_name(&self.settings.player_upscaler);
+        if let Some(p) = self.player.as_mut() {
+            p.hud = Some((crate::player::Hud::Upscaler(name), now + 1_500));
+        }
+        true
+    }
+
+    /// I in the player: smooth motion off, and back on at the strength it last had.
+    pub fn player_toggle_smooth(&mut self, now: u64, db: &MangaDb) -> bool {
+        if self.screen != Screen::Player || self.player.as_ref().is_none_or(|p| p.locked) {
+            return false;
+        }
+        let cur = self.settings.player_smooth;
+        let want = if cur > 0 {
+            self.last_smooth = cur;
+            0
+        } else if self.last_smooth >= 2 {
+            self.last_smooth
+        } else {
+            2
+        };
+        let i = [0u32, 2, 3, 4, 5].iter().position(|n| *n == want).unwrap_or(0);
+        self.apply_choice(Choice::PlayerSmooth, i, db);
+        self.player_look_changed();
+        if let Some(p) = self.player.as_mut() {
+            p.hud = Some((crate::player::Hud::Smooth(self.settings.player_smooth), now + 1_500));
+        }
+        true
     }
 
     /// A tap while the subtitle, speed or episode panel is open: pick a line, or close it.
@@ -153,6 +281,11 @@ impl AppState {
             Some(PanelAct::PrevEpisode) => self.player_prev_episode(db),
             Some(PanelAct::NextEpisode) => self.player_next_episode(db),
             Some(PanelAct::Open(_)) => {}
+            Some(PanelAct::Pick(c, i)) => self.player_look_pick(c, i, db),
+            Some(PanelAct::RtxHdr) => {
+                self.toggle_rtx_hdr(db);
+                self.player_look_changed();
+            }
             Some(PanelAct::Subs(t)) => self.player_set_subs(t, now),
             Some(PanelAct::Speed(s)) => {
                 if let Some(p) = self.player.as_mut() {

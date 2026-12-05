@@ -1224,6 +1224,7 @@ impl MangaDb {
                                 _ => 0,
                             }
                         }
+                        "player_smooth_method" => s.player_smooth_method = crate::model::SmoothMethod::from_key(&row.1),
                         "player_upscaler" => {
                             s.player_upscaler = row.1.clone();
                             saw_upscaler = true;
@@ -1311,6 +1312,7 @@ impl MangaDb {
             ("player_subs_on", if s.player_subs_on { "1" } else { "0" }.to_string()),
             ("player_upscaler", s.player_upscaler.clone()),
             ("player_smooth", s.player_smooth.to_string()),
+            ("player_smooth_method", s.player_smooth_method.key().to_string()),
             ("player_rtx_hdr", if s.player_rtx_hdr { "1" } else { "0" }.to_string()),
             ("npu_upscale", if s.npu_upscale { "1" } else { "0" }.to_string()),
             ("npu_model_realesrgan", if s.npu_model_realesrgan { "1" } else { "0" }.to_string()),

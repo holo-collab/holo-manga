@@ -5263,6 +5263,14 @@ fn draw_settings_sub(
                 }),
             ),
             ];
+            if st.player_method_row().is_some() {
+                let (names, at) = st.choice_options(manga_core::ui::Choice::PlayerSmoothMethod);
+                rows.push((
+                    "Smooth motion method",
+                    "How the in-between pictures are made. Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
+                    RowKind::Value(names.get(at).cloned().unwrap_or_default()),
+                ));
+            }
             if st.desktop && st.rtx_hdr {
                 rows.push(("NVIDIA RTX HDR", st.rtx_hdr_note(), RowKind::Toggle(st.settings.player_rtx_hdr)));
             }
@@ -6049,7 +6057,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
         draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(0xF5F5F5));
         let subs_shown = st.player_shows_subs_button();
-        let right_edge = if st.player_shows_episodes_button() { st.player_episodes_rect().x } else { st.player_speed_rect().x };
+        let right_edge = st.player_look_rect().x;
         let tw = (right_edge - 72.0 * d).max(60.0 * d);
         r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, tw, Rgba::hex(0xF5F5F5), Weight::Bold);
         r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, tw, Rgba::hex(0x33B5E5), Weight::Regular);
@@ -6068,6 +6076,12 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         let sl = st.player_speed_label();
         let sw = r.measure(&sl, 12.5 * d, sp.w, Weight::Bold);
         r.text(gl, batch, &sl, sp.x + (sp.w - sw) * 0.5, sp.y + 25.0 * d, 12.5 * d, sp.w, Rgba::hex(0x33B5E5), Weight::Bold);
+        // Picture: the upscaler and smooth motion, lit while either is on.
+        let lk = st.player_look_rect();
+        let lit = st.settings.player_upscaler != "off" || st.settings.player_smooth > 0;
+        batch.rect(lk, Rgba::hex(0x33B5E5).with_alpha(if lit { 0.32 } else { 0.18 }), 0.0);
+        let lw = r.measure("Picture", 12.5 * d, lk.w - 8.0 * d, Weight::Bold);
+        r.text(gl, batch, "Picture", lk.x + ((lk.w - lw) * 0.5).max(4.0 * d), lk.y + 25.0 * d, 12.5 * d, lk.w - 8.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
         if st.player_shows_episodes_button() {
             let e = st.player_episodes_rect();
             let (ex, ey) = (e.x + e.w * 0.5, e.y + e.h * 0.5);
@@ -6157,6 +6171,9 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
             Hud::Brightness(v) => format!("Brightness  {}%", (v * 100.0).round() as i32),
             Hud::Volume(v) => format!("Volume  {}%", (v * 100.0).round() as i32),
             Hud::Speed(v) => format!("{} speed", manga_core::ui::speed_label(v)),
+            Hud::Upscaler(name) => format!("Upscaler: {name}"),
+            Hud::Smooth(0) => "Smooth motion: Off".to_string(),
+            Hud::Smooth(n) => format!("Smooth motion: {n}x"),
         };
         let tw = r.measure(&text, 16.0 * d, w, Weight::Bold) + 32.0 * d;
         let hr = Rect::new((w - tw) * 0.5, h * 0.22, tw, 44.0 * d);
@@ -6212,7 +6229,12 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
             if on {
                 batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(0x33B5E5).with_alpha(0.2), 0.0);
             }
-            r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 44.0 * d, Rgba::hex(if on { 0x33B5E5 } else { 0xF5F5F5 }), Weight::Regular);
+            let value = act.and_then(|a| st.player_panel_value(a));
+            let vw = value.as_ref().map_or(0.0, |v| r.measure(v, 13.0 * d, row.w * 0.4, Weight::Regular));
+            if let Some(v) = &value {
+                r.text(gl, batch, v, row.x + row.w - 20.0 * d - vw, row.y + 32.0 * d, 13.0 * d, vw + 2.0, Rgba::hex(0x33B5E5), Weight::Regular);
+            }
+            r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 64.0 * d - vw, Rgba::hex(if on { 0x33B5E5 } else { 0xF5F5F5 }), Weight::Regular);
         }
         return;
     }

@@ -292,3 +292,85 @@ fn the_typing_box_is_told_its_ink_and_told_again_only_when_the_look_changes() {
     st.note_search_ink();
     assert_eq!(ink_cmds(&st).len(), 4, "a new window is told again");
 }
+
+// ---- Back from a source opened out of the search-all-sources page ----
+
+fn from_all_sources() -> (MangaDb, AppState) {
+    let (db, mut st) = state_with_library();
+    st.switch_main_tab(MainTab::Browse, &db);
+    st.start_global_search("solo".into());
+    st.scroll_y = 240.0;
+    st.open_source_search(st.sources[0].clone(), "solo".into());
+    st.cmds.clear();
+    (db, st)
+}
+
+fn assert_on_all_sources(st: &AppState) {
+    assert_eq!(st.screen, Screen::GlobalSearch, "back lands on the all-sources results");
+    assert_eq!(st.global_query, "solo");
+    assert_eq!(last_box(st), Some((true, "solo".into(), false)), "the box still shows the same words");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchGlobalSearch { .. })), "no new search is started");
+    assert_eq!(st.scroll_y, 240.0, "the results stay where they were scrolled");
+}
+
+#[test]
+fn back_from_a_source_opened_from_all_sources_returns_to_the_results() {
+    let (db, mut st) = from_all_sources();
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    st.handle_back(&db);
+    assert_on_all_sources(&st);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse), "the next back leaves the results as before");
+}
+
+#[test]
+fn the_boxs_back_arrow_from_such_a_source_returns_to_the_results() {
+    let (db, mut st) = from_all_sources();
+    st.handle_tap(20.0 * st.density, st.top_ins + 27.0 * st.density, 0, &db);
+    assert_on_all_sources(&st);
+}
+
+#[test]
+fn back_after_a_title_opened_from_that_source_still_returns_to_the_results() {
+    let (db, mut st) = from_all_sources();
+    let m = MangaItem { source_id: 5, url: "/solo".into(), title: "Solo Leveling".into(), ..Default::default() };
+    st.open_manga_detail(m, &db);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert!(st.search_active, "the source page still shows its search");
+    st.cmds.clear();
+    st.handle_back(&db);
+    assert_on_all_sources(&st);
+}
+
+#[test]
+fn changed_words_in_such_a_source_keep_todays_back() {
+    let (db, mut st) = from_all_sources();
+    st.on_inline_search_changed("frieren".into());
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert_eq!(st.browse_feed, BrowseFeed::Popular);
+    assert!(!st.search_active);
+}
+
+#[test]
+fn a_source_opened_from_the_list_keeps_todays_back_even_with_same_words() {
+    let (db, mut st) = state_with_library();
+    st.global_query = "solo".into();
+    st.open_source(st.sources[0].clone());
+    st.open_inline_search(String::new(), "Search source...");
+    st.on_inline_search_submit("solo".into());
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::SourceBrowse);
+    assert_eq!(st.browse_feed, BrowseFeed::Popular);
+}
+
+#[test]
+fn the_migrate_search_page_has_no_source_to_open_and_back_leaves_it() {
+    let (db, mut st) = state_with_library();
+    st.switch_main_tab(MainTab::Browse, &db);
+    let prev = st.screen.clone();
+    st.push_screen(Screen::MigrateSearch);
+    st.handle_back(&db);
+    assert_eq!(st.screen, prev);
+}

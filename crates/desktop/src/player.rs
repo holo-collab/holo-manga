@@ -46,6 +46,26 @@ pub fn look_args(upscaler: &str, smooth: u32, shaders: &Path, rtx_frames: bool, 
     a
 }
 
+/// The same look as [`look_args`], for a video that is already playing: every part is said
+/// outright (mpv's shader list cleared first, blending explicitly off) so it replaces what was set.
+pub fn live_look_args(upscaler: &str, smooth: u32, shaders: &Path, rtx_frames: bool, refresh: Option<f64>) -> Vec<String> {
+    let mut a = vec!["--glsl-shaders-clr=".to_string()];
+    let files: &[&str] = match upscaler {
+        "anime4k" => &["Anime4K_Restore_CNN_S.glsl", "Anime4K_Upscale_CNN_x2_S.glsl"],
+        _ => &[],
+    };
+    a.extend(files.iter().map(|f| format!("--glsl-shaders-append={}", shaders.join(f).display())));
+    if smooth > 0 && !rtx_frames {
+        a.extend(["--video-sync=display-resample", "--interpolation=yes", "--tscale=oversample"].map(String::from));
+        if let Some(hz) = refresh {
+            a.push(format!("--display-fps-override={hz}"));
+        }
+    } else {
+        a.extend(["--video-sync=audio", "--interpolation=no"].map(String::from));
+    }
+    a
+}
+
 /// The upscaler the app runs itself on the graphics chip: FSR (also standing in for the
 /// phone's Snapdragon GSR) and NIS, on every computer. mpv's versions need its newer
 /// renderer (gpu-next) to read their settings, and an embedded mpv only uses that from
@@ -96,6 +116,19 @@ pub fn rtx_check() -> (bool, bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_playing_videos_look_is_said_outright_so_it_replaces_the_old_one() {
+        let dir = Path::new("/d");
+        let a = live_look_args("anime4k", 3, dir, false, Some(144.0));
+        assert_eq!(a[0], "--glsl-shaders-clr=");
+        assert!(a[1].ends_with("Anime4K_Restore_CNN_S.glsl") && a[2].ends_with("Anime4K_Upscale_CNN_x2_S.glsl"));
+        assert!(a.contains(&"--interpolation=yes".to_string()) && a.contains(&"--display-fps-override=144".to_string()));
+        let off = live_look_args("off", 0, dir, false, Some(144.0));
+        assert_eq!(off, ["--glsl-shaders-clr=", "--video-sync=audio", "--interpolation=no"]);
+        let rtx = live_look_args("off", 3, dir, true, None);
+        assert_eq!(rtx, ["--glsl-shaders-clr=", "--video-sync=audio", "--interpolation=no"], "NVIDIA makes those frames, mpv blends none");
+    }
 
     #[test]
     fn the_upscaler_setting_becomes_mpv_shaders_and_smooth_motion_blends_frames() {

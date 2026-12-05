@@ -82,7 +82,24 @@ pub enum Ctl {
     Subtitle(Option<PathBuf>),
     /// The video area's new size in pixels.
     Size(u32, u32),
+    /// The picture settings changed while it plays.
+    Look(LookCtl),
     Stop,
+}
+
+/// New picture settings for a running video, the same parts [`Options`] starts with. The
+/// NVIDIA stages (`vsr`, `frames`, `hdr`) switch on only if the player started with NVIDIA's
+/// libraries; without them they stay off, and the app starts the video again to get them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LookCtl {
+    /// mpv properties to set now, in order (`interpolation`, `video-sync`, ...).
+    pub set: Vec<(String, String)>,
+    /// mpv list options to change now (`glsl-shaders`).
+    pub lists: Vec<(String, String, String)>,
+    pub vsr: bool,
+    pub frames: u32,
+    pub hdr: Option<u32>,
+    pub app_scales: bool,
 }
 
 /// A finished picture, top row first.
@@ -733,6 +750,9 @@ impl Player<'_> {
     }
 
     fn control(&mut self, c: Ctl) -> Result<(), String> {
+        if let Ctl::Look(l) = c {
+            return self.change_look(l);
+        }
         let m = &self.mpv;
         let r = match c {
             Ctl::Pause(p) => m.command(&["set", "pause", if p { "yes" } else { "no" }]),
@@ -747,12 +767,42 @@ impl Player<'_> {
                 // Redraw at the new size even while paused.
                 self.render()
             }
-            Ctl::Stop => Ok(()),
+            Ctl::Stop | Ctl::Look(_) => Ok(()),
         };
         if let Err(e) = r {
             (self.note)(Note::Said(e));
         }
         Ok(())
+    }
+
+    /// Applies new picture settings to the video playing: mpv's own options now, the NVIDIA
+    /// stages built or freed by `fit`, and the picture drawn again so a paused video shows it.
+    fn change_look(&mut self, l: LookCtl) -> Result<(), String> {
+        for (k, v) in &l.set {
+            if let Err(e) = self.mpv.command(&["set", k, v]) {
+                (self.note)(Note::Said(e));
+            }
+            match self.opts.set.iter_mut().find(|(n, _)| n == k) {
+                Some(slot) => slot.1 = v.clone(),
+                None => self.opts.set.push((k.clone(), v.clone())),
+            }
+        }
+        for (k, how, v) in &l.lists {
+            if let Err(e) = self.mpv.command(&["change-list", k, how, v]) {
+                (self.note)(Note::Said(e));
+            }
+        }
+        let has_rtx = self.rtx.is_some();
+        self.opts.vsr = l.vsr && has_rtx;
+        self.opts.frames = if has_rtx { l.frames } else { 0 };
+        self.opts.hdr = l.hdr.filter(|_| has_rtx);
+        self.opts.app_scales = l.app_scales;
+        self.live_frames = self.opts.frames;
+        self.late_streak = 0;
+        self.pace = screen_pace(&self.opts.set);
+        self.last_swap = None;
+        self.fit()?;
+        self.render()
     }
 
     /// Reads mpv's news; true when the video is over.
