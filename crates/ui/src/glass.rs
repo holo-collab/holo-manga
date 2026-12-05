@@ -49,6 +49,7 @@ pub(crate) fn on_fill(pal: &Palette) -> Rgba {
 
 /// The board's shadows as (down, soft, strength): `--lift` 10 down and 28 soft for bars; for
 /// small controls `--lifts`, 4 down and 12 soft on dark pages and the lighter 3 and 10 on light.
+#[allow(dead_code)] // the board's own numbers, kept for the palette's tests
 pub(crate) fn shadow_parts(pal: &Palette, big: bool) -> (f32, f32, f32) {
     if big {
         (10.0, 28.0, pal.shadow_big)
@@ -61,32 +62,69 @@ pub(crate) fn shadow_parts(pal: &Palette, big: bool) -> (f32, f32, f32) {
     }
 }
 
-/// The soft shadow under glass: small controls are 4 down and 12 soft, bars 10 down and 28.
-pub(crate) fn shadow(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, big: bool) {
-    let (dy, blur, a) = shadow_parts(pal, big);
-    if a <= 0.0 {
+/// The soft shadow under glass, from the shared table (`manga_draw::glass::shadow`): deeper for
+/// larger glass. Classic has none.
+pub(crate) fn shadow(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, _big: bool) {
+    if !pal.round || (pal.shadow_small <= 0.0 && pal.shadow_big <= 0.0) {
         return;
     }
-    batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a), radius, blur * d);
+    let (dy, soft, a) = manga_draw::glass::shadow(rect.h / d);
+    batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a), radius, soft * d);
 }
 
-/// One piece of glass: its shadow, its fill, a 1 dp edge and the light along the top edge.
-/// `under` is the page colour a tinted piece lies on (it hides the shadow inside the piece).
+/// Whether the palette is a dark one (picks the glass tint and the light edge).
+pub(crate) fn is_dark(pal: &Palette) -> bool {
+    let lum = |c: u32| (((c >> 16) & 0xFF) as f32 * 0.299 + ((c >> 8) & 0xFF) as f32 * 0.587 + (c & 0xFF) as f32 * 0.114) / 255.0;
+    lum(pal.glass) < 0.5
+}
+
+/// The values the glass takes that move. Constant for now (no press light, fully formed, normal
+/// thickness); a control drawn pressed passes its press.
+pub(crate) fn live() -> manga_draw::glass::Live {
+    manga_draw::glass::Live::default()
+}
+
+/// One piece of glass. Modern's real glass (`Fill::Frost`): the page behind it bends at the
+/// rim, a soft blurred middle, the tint, a light edge that follows the shape, and a shadow that
+/// is deeper for larger glass (the numbers are `manga_draw::glass`, shared with both engines).
+/// Glass off (`Solid`) and over a picture (`Over`) draw the same shape and edge from the glass
+/// colour alone, with no capture. `under` is the page colour a plain tint lies on.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, fill: Fill, under: u32, big: bool) {
     shadow(batch, pal, d, rect, radius, big);
+    if !pal.round {
+        // Classic: square and flat, as it always was.
+        match fill {
+            Fill::Frost => batch.frost(rect, radius, glass_rgba(pal)),
+            Fill::Tint => {
+                batch.rect(rect, Rgba::hex(under), radius);
+                batch.rect(rect, glass_rgba(pal), radius);
+            }
+            Fill::Solid => batch.rect(rect, Rgba::hex(pal.glass), radius),
+            Fill::Over => batch.rect(rect, glass_rgba(pal), radius),
+        }
+        batch.outline(rect, Rgba::hex(pal.glass_edge).with_alpha(pal.glass_edge_alpha), radius, d);
+        return;
+    }
+    let dark = is_dark(pal);
     match fill {
-        Fill::Frost => batch.frost(rect, radius, glass_rgba(pal)),
+        Fill::Frost => {
+            let t = manga_draw::glass::tint(dark);
+            batch.glass(rect, radius, t, dark, d, live());
+        }
         Fill::Tint => {
             batch.rect(rect, Rgba::hex(under), radius);
             batch.rect(rect, glass_rgba(pal), radius);
+            batch.outline(rect, Rgba::hex(pal.glass_edge).with_alpha(pal.glass_edge_alpha), radius, d);
         }
-        Fill::Solid => batch.rect(rect, Rgba::hex(pal.glass), radius),
-        Fill::Over => batch.rect(rect, glass_rgba(pal), radius),
-    }
-    batch.outline(rect, Rgba::hex(pal.glass_edge).with_alpha(pal.glass_edge_alpha), radius, d);
-    if pal.glass_hi_alpha > 0.0 && rect.w > 2.0 * radius {
-        batch.rect(Rect::new(rect.x + radius, rect.y + d, rect.w - 2.0 * radius, d), Rgba::hex(pal.glass_edge).with_alpha(pal.glass_hi_alpha), 0.0);
+        // No page behind to bend: the glass colour, solid, with the same light edge.
+        Fill::Solid => batch.glass_flat(rect, radius, Rgba::hex(pal.glass).0, dark, d, live()),
+        // Over a picture: a steady translucent fill under a 35% dim, with the light edge.
+        Fill::Over => {
+            batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.35), radius);
+            let t = manga_draw::glass::tint(dark);
+            batch.glass_flat(rect, radius, [t[0], t[1], t[2], t[3] + 0.2], dark, d, live());
+        }
     }
 }
 

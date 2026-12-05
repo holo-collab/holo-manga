@@ -79,6 +79,27 @@ pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h:
     }
 }
 
+/// The phone's fragment shader: the drawing code with the glass table written in.
+fn fs_source() -> String {
+    FS.replacen("precision highp float;\n", &format!("precision highp float;\n{}", manga_draw::glass::consts_glsl()), 1)
+}
+
+#[cfg(test)]
+mod glass_source_tests {
+    #[test]
+    fn the_phones_shader_takes_its_glass_numbers_from_the_shared_table() {
+        let src = super::fs_source();
+        assert!(src.contains(&manga_draw::glass::consts_glsl()));
+        // No glass number is written into the shader by hand: it reads each constant by name.
+        for (name, _) in manga_draw::glass::TABLE {
+            assert!(src.matches(name).count() >= 2, "{name} is declared but never used");
+        }
+    }
+}
+
+/// The most strips one capture blurs.
+pub const MAX_REGIONS: usize = 4;
+
 const VS: &str = r#"#version 300 es
 layout(location = 0) in vec4 a_rect;
 layout(location = 1) in vec4 a_color;
@@ -92,6 +113,7 @@ flat out vec4 v_color;
 flat out vec4 v_params;
 flat out vec4 v_extra;
 flat out vec2 v_size;
+flat out vec4 v_live;
 void main() {
     vec2 c = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
     vec2 p = a_rect.xy + c * a_rect.zw;
@@ -100,6 +122,7 @@ void main() {
     v_color = a_color;
     v_params = a_params;
     v_extra = a_extra;
+    v_live = a_uv;
     v_size = a_rect.zw;
     gl_Position = vec4(p.x / u_screen.x * 2.0 - 1.0, 1.0 - p.y / u_screen.y * 2.0, 0.0, 1.0);
 }"#;
@@ -112,9 +135,12 @@ flat in vec4 v_color;
 flat in vec4 v_params;
 flat in vec4 v_extra;
 flat in vec2 v_size;
+flat in vec4 v_live;
 uniform sampler2D u_icons;
 uniform sampler2D u_glyphs;
 uniform sampler2D u_backdrop;
+uniform sampler2D u_grab;
+uniform vec2 u_screen;
 out vec4 o;
 
 // Signed distance to a rounded rectangle centred on 0 (negative inside), in px.
@@ -131,10 +157,73 @@ float sd_round_rect_tb(vec2 p, vec2 half_size, float top, float bottom) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 
+vec3 sat(vec3 c, float s) {
+    float l = dot(c, vec3(0.299, 0.587, 0.114));
+    return mix(vec3(l), c, s);
+}
+
+// Real glass. v_params.x radius, v_color the tint (alpha its strength), v_uv's flat pair is not
+// used: the live values ride in the instance's uv (thickness, materialise, press, dark) which the
+// vertex stage interpolates to the same value across the quad. Its numbers are the table in
+// manga_draw::glass; the mockup's shader is the reference.
+vec4 glass(vec2 p, vec2 half_size) {
+    float dens = max(v_extra.w, 0.01);
+    float thick = v_live.x;
+    float mat_ = v_live.y;
+    float press = v_live.z;
+    bool dark = v_live.w > 0.5;
+    float rad = min(v_params.x, min(half_size.x, half_size.y));
+    float d = sd_round_rect(p, half_size, rad);
+    float inside = 1.0 - smoothstep(-0.75, 0.75, d);
+    if (inside < 0.003) return vec4(0.0);
+    vec2 n = normalize(vec2(
+        sd_round_rect(p + vec2(1.0, 0.0), half_size, rad) - sd_round_rect(p - vec2(1.0, 0.0), half_size, rad),
+        sd_round_rect(p + vec2(0.0, 1.0), half_size, rad) - sd_round_rect(p - vec2(0.0, 1.0), half_size, rad)) + vec2(0.00001));
+    float h_dp = v_size.y / dens;
+    float big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
+    float bevel = clamp(G_BEVEL_FRAC * min(v_size.x, v_size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
+    float t = clamp(-d / bevel, 0.0, 1.0);
+    float hh = sqrt(2.0 * t - t * t);
+    float bend = (1.0 - hh) * (1.0 - hh);
+    bool flat_ = v_extra.z > 0.5;
+    vec3 g = v_color.rgb;
+    float a_out = v_color.a;
+    if (!flat_) {
+        // The pictures are stored from the bottom row up: work top down, then flip.
+        vec2 top = vec2(gl_FragCoord.x, u_screen.y - gl_FragCoord.y) - n * bend * G_BEND * thick * mat_ * dens;
+        vec2 at = vec2(top.x, u_screen.y - top.y) / u_screen;
+        vec3 sharp = texture(u_grab, at).rgb;
+        vec3 soft = texture(u_backdrop, at).rgb;
+        g = mix(sharp, soft, G_BLUR_MIX - G_BLUR_RIM * bend);
+        g = sat(g, G_SAT);
+        g = mix(g, v_color.rgb, min(v_color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP) * (1.0 - G_TINT_RIM * bend) * mat_);
+        a_out = 1.0;
+    }
+    float rim = pow(1.0 - t, G_RIM_POW);
+    float lit = dot(n, normalize(vec2(G_LIGHT_X, G_LIGHT_Y)));
+    float theme = dark ? 1.0 : G_RIM_LIGHT_THEME;
+    float light = rim * (G_RIM_BASE + (G_RIM_NEAR + G_RIM_TOWARD * max(lit, 0.0) + G_RIM_AWAY * max(-lit, 0.0)) * G_K) * theme * mat_;
+    if (!dark) {
+        light -= G_DARK_EDGE * pow(1.0 - t, G_DARK_EDGE_POW) * max(-lit, 0.0) * mat_;
+    }
+    float glow = exp(-length(p + half_size - v_extra.xy) / ((G_PRESS_REACH + G_PRESS_REACH_THICK * thick) * dens));
+    light += press * (G_PRESS_BASE + G_PRESS_GLOW * glow * G_K);
+    if (flat_) {
+        // Premultiplied: the colour at its strength, the light added on top of it.
+        float add = max(light, 0.0);
+        return vec4(clamp(g * a_out + vec3(add), 0.0, 1.0), clamp(a_out + add, 0.0, 1.0)) * inside;
+    }
+    return vec4(clamp(g + vec3(light), 0.0, 1.0) * inside, inside);
+}
+
 void main() {
     vec2 half_size = v_size * 0.5;
     vec2 p = v_local - half_size;
     float kind = v_params.w;
+    if (kind > 3.5) {                                   // real glass
+        o = glass(p, half_size);
+        return;
+    }
     if (kind > 2.5) {                                   // frosted glass
         float m = clamp(0.5 - sd_round_rect(p, half_size, v_params.x), 0.0, 1.0);
         // A fading frost (v_extra.y is where it starts to fade): full to there, nothing at the bottom.
@@ -236,7 +325,8 @@ impl UiPass {
     pub fn new(gl: &Gl) -> UiPass {
         unsafe {
             let program = gl.create_program().expect("program");
-            for (kind, src) in [(glow::VERTEX_SHADER, VS), (glow::FRAGMENT_SHADER, FS)] {
+            let fs = fs_source();
+            for (kind, src) in [(glow::VERTEX_SHADER, VS), (glow::FRAGMENT_SHADER, fs.as_str())] {
                 let sh = gl.create_shader(kind).expect("shader");
                 gl.shader_source(sh, src);
                 gl.compile_shader(sh);
@@ -253,6 +343,7 @@ impl UiPass {
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_icons").as_ref(), 0);
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_glyphs").as_ref(), 1);
             gl.uniform_1_i32(gl.get_uniform_location(program, "u_backdrop").as_ref(), 2);
+            gl.uniform_1_i32(gl.get_uniform_location(program, "u_grab").as_ref(), 3);
 
             let vao = gl.create_vertex_array().expect("vao");
             let vbo = gl.create_buffer().expect("vbo");
@@ -316,9 +407,9 @@ impl UiPass {
         let pad = blur_px * 1.4;
         // In quarter-size texels, rows from the bottom (how the picture is stored); two
         // strips at most.
-        let mut texels = [[0i32; 4]; 2];
+        let mut texels = [[0i32; 4]; MAX_REGIONS];
         let mut n = 0;
-        for r in regions.iter().take(2) {
+        for r in regions.iter().take(MAX_REGIONS) {
             let (x0, x1) = ((r.x - pad).max(0.0), (r.x + r.w + pad).min(sw as f32));
             let (y0, y1) = ((sh as f32 - (r.y + r.h) - pad).max(0.0), (sh as f32 - r.y + pad).min(sh as f32));
             let q = [(x0 / 4.0).floor() as i32, (y0 / 4.0).floor() as i32, ((x1 / 4.0).ceil() as i32).min(size.0), ((y1 / 4.0).ceil() as i32).min(size.1)];
@@ -384,6 +475,8 @@ impl UiPass {
             if let Some(f) = self.frost.as_ref() {
                 gl.active_texture(glow::TEXTURE2);
                 gl.bind_texture(glow::TEXTURE_2D, Some(f.out.tex));
+                gl.active_texture(glow::TEXTURE3);
+                gl.bind_texture(glow::TEXTURE_2D, Some(f.grab.tex));
             }
             gl.enable(glow::BLEND);
             gl.blend_func(glow::ONE, glow::ONE_MINUS_SRC_ALPHA);

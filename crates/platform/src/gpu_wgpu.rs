@@ -47,7 +47,9 @@ impl Format {
 type PageInstance = [f32; 8];
 
 enum Op {
-    Ui { bind: wgpu::BindGroup, first: u32, count: u32 },
+    /// `replay_bind` is the same with a blank picture for the backdrop and the sharp copy: the
+    /// capture draws the screen again into that very copy, which it may not also read.
+    Ui { bind: wgpu::BindGroup, replay_bind: wgpu::BindGroup, first: u32, count: u32 },
     Page { bind: wgpu::BindGroup, index: u32 },
     /// Clears a rectangle (whole pixels) to see-through: where the HDR video goes.
     Hole(Rect),
@@ -55,11 +57,14 @@ enum Op {
     Capture(Capture),
 }
 
-/// One backdrop capture: the padded strips (screen pixels, at most two) and how far apart
+/// The most strips one capture blurs.
+pub const MAX_REGIONS: usize = 4;
+
+/// One backdrop capture: the padded strips (screen pixels, at most `MAX_REGIONS`) and how far apart
 /// the blur's taps are. Small and `Copy`: the pictures it draws to live in `Gl::frost`.
 #[derive(Clone, Copy)]
 struct Capture {
-    regions: [[f32; 4]; 2],
+    regions: [[f32; 4]; MAX_REGIONS],
     count: usize,
     step: f32,
 }
@@ -138,6 +143,8 @@ pub struct Gl {
     hole_pipeline: wgpu::RenderPipeline,
     blur_pipeline: wgpu::RenderPipeline,
     frost: RefCell<FrostTargets>,
+    /// A 1x1 picture to bind where a pass must not read what it draws to.
+    blank: wgpu::TextureView,
     /// The four blur quads of a capture, written when the frame is encoded.
     blur_buf: wgpu::Buffer,
     smooth: wgpu::Sampler,
@@ -161,6 +168,31 @@ fn fs() -> @location(0) vec4<f32> {
 }
 "#;
 
+/// The computer's drawing shader with the glass table written in.
+fn ui_source() -> String {
+    format!("{}{}", manga_draw::glass::consts_wgsl(), UI_WGSL)
+}
+
+#[cfg(test)]
+mod glass_source_tests {
+    #[test]
+    fn the_computers_shader_takes_its_glass_numbers_from_the_shared_table() {
+        let src = super::ui_source();
+        assert!(src.contains(&manga_draw::glass::consts_wgsl()));
+        for (name, _) in manga_draw::glass::TABLE {
+            assert!(src.matches(name).count() >= 2, "{name} is declared but never used");
+        }
+    }
+
+    /// Both engines read the same constants by the same names: a number cannot differ.
+    #[test]
+    fn the_two_engines_use_the_same_constant_names() {
+        let (w, g) = (manga_draw::glass::consts_wgsl(), manga_draw::glass::consts_glsl());
+        let names = |s: &str, sep: &str| s.lines().map(|l| l.split(sep).next().unwrap().rsplit(' ').next().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&w, ":"), names(&g, " ="));
+    }
+}
+
 const UI_WGSL: &str = r#"
 struct Screen { size: vec2<f32>, pad: vec2<f32> };
 @group(0) @binding(0) var<uniform> screen: Screen;
@@ -168,6 +200,7 @@ struct Screen { size: vec2<f32>, pad: vec2<f32> };
 @group(1) @binding(1) var glyphs: texture_2d<f32>;
 @group(1) @binding(2) var samp: sampler;
 @group(1) @binding(3) var backdrop: texture_2d<f32>;
+@group(1) @binding(4) var grab: texture_2d<f32>;
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -177,6 +210,7 @@ struct VOut {
     @location(3) @interpolate(flat) params: vec4<f32>,
     @location(4) @interpolate(flat) extra: vec4<f32>,
     @location(5) @interpolate(flat) size: vec2<f32>,
+    @location(6) @interpolate(flat) live: vec4<f32>,
 };
 
 @vertex
@@ -192,6 +226,7 @@ fn vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @location(1)
     o.params = params;
     o.extra = extra;
     o.size = rect.zw;
+    o.live = uvr;
     return o;
 }
 
@@ -209,11 +244,71 @@ fn sd_round_rect_tb(p: vec2<f32>, half_size: vec2<f32>, top: f32, bottom: f32) -
     return length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
+
+fn sat(c: vec3<f32>, s: f32) -> vec3<f32> {
+    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    return mix(vec3<f32>(l), c, s);
+}
+
+// Real glass. params.x radius, color the tint (alpha its strength), uv = (thickness,
+// materialise, press, dark) kept flat in `live`, extra = (touch x, touch y, -, density). Its numbers are the table
+// in manga_draw::glass; the mockup's shader is the reference.
+fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
+    let dens = max(v.extra.w, 0.01);
+    let thick = v.live.x;
+    let mat = v.live.y;
+    let press = v.live.z;
+    let dark = v.live.w > 0.5;
+    let rad = min(v.params.x, min(half_size.x, half_size.y));
+    let d = sd_round_rect(p, half_size, rad);
+    let inside = 1.0 - smoothstep(-0.75, 0.75, d);
+    if (inside < 0.003) { return vec4<f32>(0.0); }
+    let n = normalize(vec2<f32>(
+        sd_round_rect(p + vec2<f32>(1.0, 0.0), half_size, rad) - sd_round_rect(p - vec2<f32>(1.0, 0.0), half_size, rad),
+        sd_round_rect(p + vec2<f32>(0.0, 1.0), half_size, rad) - sd_round_rect(p - vec2<f32>(0.0, 1.0), half_size, rad)) + vec2<f32>(0.00001));
+    let h_dp = v.size.y / dens;
+    let big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
+    let bevel = clamp(G_BEVEL_FRAC * min(v.size.x, v.size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
+    let t = clamp(-d / bevel, 0.0, 1.0);
+    let hh = sqrt(2.0 * t - t * t);
+    let bend = (1.0 - hh) * (1.0 - hh);
+    let flat = v.extra.z > 0.5;
+    var g = v.color.rgb;
+    var a_out = v.color.a;
+    if (!flat) {
+        let at = (v.pos.xy - n * bend * G_BEND * thick * mat * dens) / screen.size;
+        let sharp = textureSampleLevel(grab, samp, at, 0.0).rgb;
+        let soft = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
+        g = mix(sharp, soft, G_BLUR_MIX - G_BLUR_RIM * bend);
+        g = sat(g, G_SAT);
+        g = mix(g, v.color.rgb, min(v.color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP) * (1.0 - G_TINT_RIM * bend) * mat);
+        a_out = 1.0;
+    }
+    let rim = pow(1.0 - t, G_RIM_POW);
+    let lit = dot(n, normalize(vec2<f32>(G_LIGHT_X, G_LIGHT_Y)));
+    let theme = select(G_RIM_LIGHT_THEME, 1.0, dark);
+    var light = rim * (G_RIM_BASE + (G_RIM_NEAR + G_RIM_TOWARD * max(lit, 0.0) + G_RIM_AWAY * max(-lit, 0.0)) * G_K) * theme * mat;
+    if (!dark) {
+        light = light - G_DARK_EDGE * pow(1.0 - t, G_DARK_EDGE_POW) * max(-lit, 0.0) * mat;
+    }
+    let glow = exp(-length(p + half_size - v.extra.xy) / ((G_PRESS_REACH + G_PRESS_REACH_THICK * thick) * dens));
+    light = light + press * (G_PRESS_BASE + G_PRESS_GLOW * glow * G_K);
+    if (flat) {
+        // Premultiplied: the colour at its strength, the light added on top of it.
+        let add = max(light, 0.0);
+        return vec4<f32>(clamp(g * a_out + vec3<f32>(add), vec3<f32>(0.0), vec3<f32>(1.0)), clamp(a_out + add, 0.0, 1.0)) * inside;
+    }
+    return vec4<f32>(clamp(g + vec3<f32>(light), vec3<f32>(0.0), vec3<f32>(1.0)) * inside, inside);
+}
+
 @fragment
 fn fs(v: VOut) -> @location(0) vec4<f32> {
     let half_size = v.size * 0.5;
     let p = v.local - half_size;
     let kind = v.params.w;
+    if (kind > 3.5) {                                   // real glass
+        return glass(v, p, half_size);
+    }
     if (kind > 2.5) {                                   // frosted glass
         var m = clamp(0.5 - sd_round_rect(p, half_size, v.params.x), 0.0, 1.0);
         // A fading frost (extra.y is where it starts to fade): full to there, nothing at the bottom.
@@ -454,7 +549,7 @@ impl Gl {
         });
         let ui_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: None,
-            entries: &[texture_entry(0), texture_entry(1), sampler_entry(2), texture_entry(3)],
+            entries: &[texture_entry(0), texture_entry(1), sampler_entry(2), texture_entry(3), texture_entry(4)],
         });
         let page_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &[texture_entry(0), sampler_entry(1)] });
         let screen_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -469,8 +564,9 @@ impl Gl {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: screen_buf.as_entire_binding() }],
         });
         let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        let ui_src = ui_source();
         let ui_pipeline = pipeline(
-            &device, UI_WGSL, &[Some(&screen_layout), Some(&ui_layout)], &vec4_attrs(5),
+            &device, &ui_src, &[Some(&screen_layout), Some(&ui_layout)], &vec4_attrs(5),
             std::mem::size_of::<Instance>() as u64, format, blend, true,
         );
         let page_pipeline = pipeline(
@@ -502,10 +598,22 @@ impl Gl {
         let frost = frost_targets(&device, &page_layout, &smooth, format, (1, 1));
         let blur_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: (4 * std::mem::size_of::<BlurInstance>()) as u64,
+            size: (2 * MAX_REGIONS * std::mem::size_of::<BlurInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let blank = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
         let max_tex = device.limits().max_texture_dimension_2d.max(2048);
         Gl {
             device,
@@ -522,6 +630,7 @@ impl Gl {
             hole_pipeline,
             blur_pipeline,
             frost: RefCell::new(frost),
+            blank,
             blur_buf,
             smooth,
             trilinear,
@@ -594,9 +703,9 @@ impl Gl {
     fn play(&self, pass: &mut wgpu::RenderPass<'_>, ops: &[Op], ui: Option<&wgpu::Buffer>, pages: Option<&wgpu::Buffer>, size: (u32, u32), replay: bool) {
         for op in ops {
             match (op, ui, pages) {
-                (Op::Ui { bind, first, count }, Some(buf), _) => {
+                (Op::Ui { bind, replay_bind, first, count }, Some(buf), _) => {
                     pass.set_pipeline(&self.ui_pipeline);
-                    pass.set_bind_group(1, bind, &[]);
+                    pass.set_bind_group(1, if replay { replay_bind } else { bind }, &[]);
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..4, *first..first + count);
                 }
@@ -645,16 +754,16 @@ impl Gl {
                 }
             }
         }
-        // Four quads at most: across for each strip, then down for each.
-        let mut quads = [[0.0f32; 8]; 4];
+        // Two sets of quads: across for each strip, then down for each.
+        let mut quads = [[0.0f32; 8]; 2 * MAX_REGIONS];
         let dims = (qw as f32, qh as f32);
         for (i, r) in c.regions[..c.count].iter().enumerate() {
             quads[i] = [r[0], r[1], r[2], r[3], c.step, 0.0, dims.0, dims.1];
-            quads[2 + i] = [r[0], r[1], r[2], r[3], 0.0, c.step, dims.0, dims.1];
+            quads[MAX_REGIONS + i] = [r[0], r[1], r[2], r[3], 0.0, c.step, dims.0, dims.1];
         }
         self.queue.write_buffer(&self.blur_buf, 0, bytemuck::cast_slice(&quads));
         let n = c.count as u32;
-        for (view, bind, from, to) in [(&f.tmp, &f.grab_bind, 0, n), (&f.out, &f.tmp_bind, 2, 2 + n)] {
+        for (view, bind, from, to) in [(&f.tmp, &f.grab_bind, 0, n), (&f.out, &f.tmp_bind, MAX_REGIONS as u32, MAX_REGIONS as u32 + n)] {
             let mut pass = begin_pass(enc, view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             pass.set_pipeline(&self.blur_pipeline);
             pass.set_bind_group(0, &self.screen_bind, &[]);
@@ -789,7 +898,7 @@ pub fn grow(gl: &Gl, t: &mut Texture, format: Format, w: u32, old_h: u32, new_h:
 /// Every shape, icon and letter, in one instanced draw per call.
 pub struct UiPass {
     /// The textures last drawn with, and what points the drawing at them.
-    bound: Option<(u64, u64, u64, wgpu::BindGroup)>,
+    bound: Option<(u64, u64, u64, wgpu::BindGroup, wgpu::BindGroup)>,
 }
 
 impl UiPass {
@@ -806,28 +915,32 @@ impl UiPass {
             return;
         }
         let frost = gl.frost.borrow();
-        let bind = match &self.bound {
-            Some((i, g, f, bind)) if *i == icons.id && *g == glyphs.id && *f == frost.id => bind.clone(),
+        let (bind, replay_bind) = match &self.bound {
+            Some((i, g, f, bind, replay)) if *i == icons.id && *g == glyphs.id && *f == frost.id => (bind.clone(), replay.clone()),
             _ => {
-                let bind = gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: None,
-                    layout: &gl.ui_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&icons.view) },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glyphs.view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
-                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&frost.out) },
-                    ],
-                });
-                self.bound = Some((icons.id, glyphs.id, frost.id, bind.clone()));
-                bind
+                let make = |backdrop: &wgpu::TextureView, grab: &wgpu::TextureView| {
+                    gl.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &gl.ui_layout,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&icons.view) },
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&glyphs.view) },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&gl.smooth) },
+                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(backdrop) },
+                            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(grab) },
+                        ],
+                    })
+                };
+                let (bind, replay) = (make(&frost.out, &frost.grab), make(&gl.blank, &gl.blank));
+                self.bound = Some((icons.id, glyphs.id, frost.id, bind.clone(), replay.clone()));
+                (bind, replay)
             }
         };
         drop(frost);
         let mut frame = gl.frame.borrow_mut();
         let first = frame.ui.len() as u32;
         frame.ui.extend_from_slice(items);
-        frame.ops.push(Op::Ui { bind, first, count: items.len() as u32 });
+        frame.ops.push(Op::Ui { bind, replay_bind, first, count: items.len() as u32 });
     }
 
     /// Frosted glass: keeps a quarter-size blurred copy of what is drawn so far, only in the
@@ -843,8 +956,8 @@ impl UiPass {
         // Two passes of nine taps: a tap every `step` texels of the quarter-size copy.
         let step = (blur_px * 0.032).max(0.25);
         let pad = blur_px * 1.4;
-        let mut cap = Capture { regions: [[0.0; 4]; 2], count: 0, step };
-        for r in regions.iter().take(2) {
+        let mut cap = Capture { regions: [[0.0; 4]; MAX_REGIONS], count: 0, step };
+        for r in regions.iter().take(MAX_REGIONS) {
             let (x0, y0) = ((r.x - pad).max(0.0), (r.y - pad).max(0.0));
             let (x1, y1) = ((r.x + r.w + pad).min(sw), (r.y + r.h + pad).min(sh));
             if x1 > x0 && y1 > y0 {

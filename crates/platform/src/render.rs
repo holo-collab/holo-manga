@@ -374,9 +374,24 @@ impl Renderer {
     }
 
     /// `clear: false` draws over what's already there (the gallery's photo).
+    ///
+    /// Glass: when the batch holds frosted or real glass, everything before the first piece is
+    /// drawn, then the strips of the screen the glass covers are copied and blurred once (one
+    /// shared capture for all the glass on screen), then the rest is drawn over. Nothing is
+    /// captured when there is no glass, which is how glass off costs nothing.
     pub fn draw_layer(&mut self, gl: &Gl, batch: &Batch, screen: (i32, i32), clear: bool) {
         let items = batch.instances();
-        self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, items, screen, clear);
+        let first = if self.captured { None } else { items.iter().position(needs_backdrop) };
+        match first {
+            None => self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, items, screen, clear),
+            Some(k) => {
+                let regions = glass_strips(&items[k..], screen);
+                self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[..k], screen, clear);
+                self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                self.captured = true;
+                self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[k..], screen, false);
+            }
+        }
         if items.is_empty() {
             return;
         }
@@ -385,4 +400,65 @@ impl Renderer {
             self.last_log = Instant::now();
         }
     }
+}
+
+/// The strips of the screen glass shapes cover, as few as possible (at most four): shapes whose
+/// rows overlap share a strip, then the closest are joined until four are left. A shape's
+/// shadow is not glass and needs no strip.
+pub fn glass_strips(items: &[manga_draw::batch::Instance], screen: (i32, i32)) -> Vec<Rect> {
+    let mut strips: Vec<Rect> = Vec::new();
+    for i in items.iter().filter(|i| needs_backdrop(i)) {
+        let r = Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]);
+        if r.x + r.w <= 0.0 || r.y + r.h <= 0.0 || r.x >= screen.0 as f32 || r.y >= screen.1 as f32 {
+            continue;
+        }
+        match strips.iter_mut().find(|s| r.y < s.y + s.h && s.y < r.y + r.h) {
+            Some(s) => *s = union(*s, r),
+            None => strips.push(r),
+        }
+    }
+    // Rows that grew together may now overlap: join until none do, then down to four.
+    loop {
+        let mut joined = false;
+        'scan: for a in 0..strips.len() {
+            for b in a + 1..strips.len() {
+                if strips[a].y < strips[b].y + strips[b].h && strips[b].y < strips[a].y + strips[a].h {
+                    let u = union(strips[a], strips[b]);
+                    strips[a] = u;
+                    strips.remove(b);
+                    joined = true;
+                    break 'scan;
+                }
+            }
+        }
+        if !joined {
+            break;
+        }
+    }
+    strips.sort_by(|a, b| a.y.total_cmp(&b.y));
+    while strips.len() > crate::gpu::MAX_REGIONS {
+        // Join the two neighbours with the smallest gap.
+        let at = (0..strips.len() - 1).min_by(|&a, &b| gap(strips[a], strips[a + 1]).total_cmp(&gap(strips[b], strips[b + 1]))).unwrap_or(0);
+        let u = union(strips[at], strips[at + 1]);
+        strips[at] = u;
+        strips.remove(at + 1);
+    }
+    strips
+}
+
+/// Whether a shape shows the blurred page behind it (frost, or real glass that is not the flat
+/// kind). Flat glass (glass off, over a picture) needs no capture.
+pub fn needs_backdrop(i: &manga_draw::batch::Instance) -> bool {
+    use manga_draw::batch::{KIND_FROST, KIND_GLASS};
+    i.params[3] == KIND_FROST || (i.params[3] == KIND_GLASS && i.extra[2] < 0.5)
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+    let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+fn gap(a: Rect, b: Rect) -> f32 {
+    (b.y - (a.y + a.h)).max(0.0)
 }

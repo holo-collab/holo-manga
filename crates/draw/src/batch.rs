@@ -9,6 +9,9 @@ pub const KIND_IMAGE: f32 = 1.0;
 pub const KIND_GLYPH: f32 = 2.0;
 /// Shows the blurred copy of the screen behind it under a tint (see `Renderer::capture_backdrop`).
 pub const KIND_FROST: f32 = 3.0;
+/// Real glass: the page behind it bends at the rim, a soft blurred middle, tint, light edge (see
+/// `glass`). Needs the backdrop, which the renderer captures before the first glass shape.
+pub const KIND_GLASS: f32 = 4.0;
 
 /// One shape, image or glyph. The shader reads exactly this layout.
 #[repr(C)]
@@ -123,6 +126,31 @@ impl Batch {
     /// Frosted glass: the blurred screen behind `r`, under `tint`, clipped to the rounded rect.
     pub fn frost(&mut self, r: Rect, radius: f32, tint: Rgba) {
         self.push(r, tint.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_FROST], [0.0; 4]);
+    }
+
+    /// Real glass over the page behind it (see `glass`): `tint` is the glass colour (its alpha the
+    /// strength), `dark` the theme, `density` the screen's dp size in pixels, `live` the values
+    /// that move.
+    pub fn glass(&mut self, r: Rect, radius: f32, tint: [f32; 4], dark: bool, density: f32, live: crate::glass::Live) {
+        self.push(
+            r,
+            tint,
+            [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
+            [radius, 0.0, 0.0, KIND_GLASS],
+            [live.touch.0, live.touch.1, 0.0, density],
+        );
+    }
+
+    /// The same shape and light edge without a page behind it: `color` (its alpha how solid),
+    /// no bend and no blur. Glass off, and glass over a picture that is not ours to blur.
+    pub fn glass_flat(&mut self, r: Rect, radius: f32, color: [f32; 4], dark: bool, density: f32, live: crate::glass::Live) {
+        self.push(
+            r,
+            color,
+            [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
+            [radius, 0.0, 0.0, KIND_GLASS],
+            [live.touch.0, live.touch.1, 1.0, density],
+        );
     }
 
     /// Frosted glass that fades out downward: the blurred screen under `tint`, full strength

@@ -1,0 +1,116 @@
+//! The numbers of Modern's glass (the approved "Subtle" look of the glass mockup), kept in one
+//! table that both drawing engines take their shader constants from, so the two cannot drift.
+//! Lengths are in dp (the shaders scale them by the screen's density).
+
+/// The strength: 0.38 is Subtle, the default.
+pub const K: f32 = 0.38;
+
+/// `(name, value)`: every constant the glass shader reads. `consts_wgsl` and `consts_glsl` write
+/// these out for the two shader languages.
+pub const TABLE: &[(&str, f32)] = &[
+    ("G_K", K),
+    // The rim bevel: this share of the shorter side, kept between a minimum and a maximum.
+    ("G_BEVEL_FRAC", 0.42),
+    ("G_BEVEL_MIN", 9.0),
+    ("G_BEVEL_MAX", 20.0),
+    // How far the page sample moves toward the middle at the very rim.
+    ("G_BEND", 26.0 * K),
+    // How much of the middle is the blurred page (less at the rim, where it is sharper).
+    ("G_BLUR_MIX", 0.88),
+    ("G_BLUR_RIM", 0.25),
+    // The colour boost.
+    ("G_SAT", 1.0 + 0.35 * K),
+    // The tint: larger glass is thicker (more tint), never more than the cap, thinner at the rim.
+    ("G_TINT_BIG", 0.7),
+    ("G_TINT_CAP", 0.8),
+    ("G_TINT_RIM", 0.5),
+    // The light edge, in the mockup's terms.
+    ("G_RIM_POW", 3.0),
+    ("G_RIM_BASE", 0.05),
+    ("G_RIM_NEAR", 0.05),
+    ("G_RIM_TOWARD", 0.55),
+    ("G_RIM_AWAY", 0.22),
+    ("G_RIM_LIGHT_THEME", 0.8),
+    ("G_LIGHT_X", -0.55),
+    ("G_LIGHT_Y", -0.83),
+    // The dark return edge of the light theme.
+    ("G_DARK_EDGE", 0.10),
+    ("G_DARK_EDGE_POW", 6.0),
+    // Press light.
+    ("G_PRESS_BASE", 0.05),
+    ("G_PRESS_GLOW", 0.30),
+    ("G_PRESS_REACH", 40.0),
+    ("G_PRESS_REACH_THICK", 30.0),
+    // Glass this tall (dp) counts as large: the shadow and the tint are at their deepest.
+    ("G_BIG_H", 200.0),
+];
+
+/// The table as `const` lines of WGSL.
+pub fn consts_wgsl() -> String {
+    TABLE.iter().map(|(n, v)| format!("const {n}: f32 = {v:?};\n")).collect()
+}
+
+/// The table as `const` lines of GLSL ES.
+pub fn consts_glsl() -> String {
+    TABLE.iter().map(|(n, v)| format!("const float {n} = {v:?};\n")).collect()
+}
+
+/// The tint of the glass: dark `(0.10, 0.12, 0.15)` at 0.49, light white at 0.53.
+pub fn tint(dark: bool) -> [f32; 4] {
+    if dark { [0.10, 0.12, 0.15, 0.49] } else { [1.0, 1.0, 1.0, 0.53] }
+}
+
+/// How large glass of this height counts, 0 (a button) to 1 (a menu or sheet).
+pub fn big(h_dp: f32) -> f32 {
+    (h_dp / 200.0).clamp(0.0, 1.0)
+}
+
+/// The shadow under glass of this height: `(down in dp, softness in dp, strength)`. Deeper for
+/// larger glass.
+pub fn shadow(h_dp: f32) -> (f32, f32, f32) {
+    let big = big(h_dp);
+    (5.0 + 9.0 * big, 9.0 + 14.0 * big, (0.20 + 0.22 * big) * (0.55 + 0.45 * K))
+}
+
+/// The live values a glass shape takes: constants for now, except where a control is already
+/// drawn pressed. `press` 0..1 with the pointer at `touch` (shape-local px), `materialise` 0..1
+/// (the glass forms by its bend and tint growing in), `thickness` 1..1.5.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Live {
+    pub press: f32,
+    pub touch: (f32, f32),
+    pub materialise: f32,
+    pub thickness: f32,
+}
+
+impl Default for Live {
+    fn default() -> Live {
+        Live { press: 0.0, touch: (0.0, 0.0), materialise: 1.0, thickness: 1.0 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_writes_every_constant_for_both_languages() {
+        let (w, g) = (consts_wgsl(), consts_glsl());
+        for (n, v) in TABLE {
+            assert!(w.contains(&format!("const {n}: f32 = {v:?};")), "{n} missing in WGSL");
+            assert!(g.contains(&format!("const float {n} = {v:?};")), "{n} missing in GLSL");
+        }
+        assert_eq!(w.lines().count(), TABLE.len());
+    }
+
+    #[test]
+    fn the_numbers_are_the_approved_ones() {
+        let get = |n: &str| TABLE.iter().find(|(k, _)| *k == n).unwrap().1;
+        assert!((get("G_BEND") - 9.88).abs() < 0.01, "bend about 10 dp at the rim");
+        assert!((get("G_SAT") - 1.133).abs() < 0.001);
+        let (down, soft, s) = shadow(44.0);
+        assert!(down > 5.0 && down < 8.0 && soft > 9.0 && s > 0.15 && s < 0.20);
+        let (down_big, soft_big, s_big) = shadow(400.0);
+        assert!((down_big - 14.0).abs() < 0.01 && (soft_big - 23.0).abs() < 0.01 && (s_big - 0.42 * 0.721).abs() < 0.01, "deeper for larger glass");
+    }
+}
