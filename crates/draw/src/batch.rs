@@ -68,6 +68,35 @@ impl Batch {
         &self.items[..self.controls.unwrap_or(self.items.len()).min(self.items.len())]
     }
 
+    /// What was drawn from `from` up to `to`.
+    pub fn range(&self, from: usize, to: usize) -> &[Instance] {
+        let to = to.min(self.items.len());
+        &self.items[from.min(to)..to]
+    }
+
+    /// Changes everything drawn from `from` up to `to` with `f` (an overlay opening or closing
+    /// moves and fades what it drew).
+    pub fn map_range(&mut self, from: usize, to: usize, mut f: impl FnMut(Instance) -> Instance) {
+        let to = to.min(self.items.len());
+        for i in &mut self.items[from.min(to)..to] {
+            *i = f(*i);
+        }
+    }
+
+    /// Puts `items` in at `at`, as if they had been drawn there (a closing overlay's last
+    /// picture).
+    pub fn insert_at(&mut self, at: usize, items: impl Iterator<Item = Instance>) {
+        let at = at.min(self.items.len());
+        let n0 = self.items.len();
+        self.items.splice(at..at, items);
+        let added = self.items.len() - n0;
+        if let Some(c) = self.controls.as_mut() {
+            if *c >= at {
+                *c += added;
+            }
+        }
+    }
+
     /// A rectangle drawn under everything so far.
     pub fn rect_first(&mut self, r: Rect, color: Rgba, radius: f32) {
         let was = self.items.len();

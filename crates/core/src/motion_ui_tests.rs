@@ -537,3 +537,85 @@ fn the_mouse_light_on_a_menu_line_waits_for_the_glass_to_grow_under_it() {
     assert_eq!(st.menu_light_gate(row), 1.0);
     assert_eq!(st.menu_light_gate(Rect::new(1.0, 2.0, 3.0, 4.0)), 1.0, "other things are not gated");
 }
+
+// ---- sheets, dialogs and the message pill ----
+
+#[test]
+fn a_sheet_rises_with_the_menus_spring_and_goes_back_down_when_closed() {
+    let (_db, mut st) = library(Look::Modern);
+    assert_eq!(st.overlay_form(), 0.0);
+    st.lib_sheet_open = true;
+    assert!(st.needs_scroll_frame(), "a frame is due to start it");
+    st.advance_motion_ms(16.0);
+    let a = st.overlay_form();
+    assert!(a > 0.0 && a < 1.0, "on its way: {a}");
+    run_to_rest(&mut st);
+    assert_eq!(st.overlay_form(), 1.0);
+    st.lib_sheet_open = false;
+    assert_eq!(st.overlay_form(), 1.0, "closing starts from the whole sheet");
+    st.advance_motion_ms(16.0);
+    assert!(st.overlay_form() < 1.0);
+    run_to_rest(&mut st);
+    assert_eq!(st.overlay_form(), 0.0);
+    assert!(!st.needs_scroll_frame(), "idle again");
+}
+
+#[test]
+fn every_kind_of_sheet_and_dialog_counts_as_open() {
+    let (_db, mut st) = library(Look::Modern);
+    assert!(!st.overlay_open());
+    st.migrate_confirm = Some(Default::default());
+    assert!(st.overlay_open());
+    st.migrate_confirm = None;
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 1, title: "t".into(), text: "x".into() });
+    assert!(st.overlay_open());
+    st.history_dialog = None;
+    st.addons.asking_delete = Some(crate::addons::Addon::NvidiaRtx);
+    assert!(st.overlay_open());
+    st.addons.asking_delete = None;
+    assert!(!st.overlay_open());
+}
+
+#[test]
+fn a_sheet_never_overshoots_in_reduced_motion_and_classic_has_none() {
+    let (_db, mut st) = library(Look::Modern);
+    st.settings.reduce_chosen = true;
+    st.settings.reduce_motion = true;
+    st.lib_sheet_open = true;
+    let mut peak = 0.0f32;
+    for _ in 0..120 {
+        st.advance_motion_ms(16.0);
+        peak = peak.max(st.overlay_form());
+    }
+    assert!(peak <= 1.0001, "no bounce: {peak}");
+    let (_db, mut st) = library(Look::Classic);
+    st.lib_sheet_open = true;
+    st.advance_motion_ms(0.0);
+    assert!(!st.needs_scroll_frame());
+}
+
+#[test]
+fn the_message_pill_forms_and_leaves_without_a_bounce() {
+    let (_db, mut st) = library(Look::Modern);
+    assert_eq!(st.toast_form(), 0.0);
+    st.toast("Copied");
+    st.advance_motion_ms(0.0);
+    let mut last = 0.0;
+    let mut peak = 0.0f32;
+    for _ in 0..90 {
+        st.advance_motion_ms(16.0);
+        let f = st.toast_form();
+        assert!(f + 1e-4 >= last, "it only grows while it comes in");
+        last = f;
+        peak = peak.max(f);
+    }
+    assert!(peak <= 1.0 + 1e-4 && (st.toast_form() - 1.0).abs() < 1e-3, "whole, no bounce ({peak})");
+    st.toast_until = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+    st.advance_motion_ms(16.0);
+    assert!(st.toast_form() < 1.0, "leaving");
+    for _ in 0..90 {
+        st.advance_motion_ms(16.0);
+    }
+    assert_eq!(st.toast_form(), 0.0);
+    assert!(!st.needs_scroll_frame());
+}

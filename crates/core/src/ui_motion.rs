@@ -100,6 +100,40 @@ impl AppState {
         if open { 1.0 } else { 0.0 }
     }
 
+    /// A sheet or dialog is open over the page (the ones that rise or form: the Library's sheet,
+    /// the question sheet, the choice list, the hold menu on a cover, the Download list, the
+    /// History and Add-ons questions).
+    pub fn overlay_open(&self) -> bool {
+        self.lib_sheet_open
+            || self.migrate_confirm.is_some()
+            || self.choice_menu.is_some()
+            || self.cover_menu.is_some()
+            || self.history_dialog.is_some()
+            || self.addons.asking_delete.is_some()
+            || self.dl_sheet().is_some()
+    }
+
+    /// How far the sheet or dialog has come (0 gone, 1 whole). Reduced motion's spring has no
+    /// bounce, and the drawing only fades.
+    pub fn overlay_form(&self) -> f32 {
+        if !self.modern() { return if self.overlay_open() { 1.0 } else { 0.0 } }
+        self.motion.sheet.x.clamp(0.0, 1.0)
+    }
+
+    /// How far the message pill has formed (0 gone, 1 whole).
+    pub fn toast_form(&self) -> f32 {
+        if !self.modern() { return if self.active_toast().is_some() { 1.0 } else { 0.0 } }
+        self.motion.toast.x.clamp(0.0, 1.0)
+    }
+
+    fn overlay_goal(&self) -> f32 {
+        if self.overlay_open() { 1.0 } else { 0.0 }
+    }
+
+    fn toast_goal(&self) -> f32 {
+        if self.active_toast().is_some() { 1.0 } else { 0.0 }
+    }
+
     /// The tab the bar's mark is on, as a place (0 for the first tab).
     fn tab_goal(&self) -> Option<f32> {
         let t = self.bar_tab()?;
@@ -116,7 +150,7 @@ impl AppState {
         self.motion.reduced = self.reduced_motion();
         if !self.modern() {
             let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.tab_x, &mut m.mini] {
+            for s in [&mut m.menu, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
                 s.x = s.to;
                 s.v = 0.0;
             }
@@ -126,6 +160,13 @@ impl AppState {
         let goal = self.menu_goal();
         if goal != self.motion.menu.to {
             self.motion.menu.go(goal);
+        }
+        let (og, tg) = (self.overlay_goal(), self.toast_goal());
+        if og != self.motion.sheet.to {
+            self.motion.sheet.go(og);
+        }
+        if tg != self.motion.toast.to {
+            self.motion.toast.go(tg);
         }
         // The mark slides only while the bar is on screen; coming back to a screen with the bar,
         // it is already on its tab.
@@ -163,6 +204,8 @@ impl AppState {
             return false;
         }
         self.menu_goal() != self.motion.menu.to
+            || self.overlay_goal() != self.motion.sheet.to
+            || self.toast_goal() != self.motion.toast.to
             || self.mini_goal() != self.motion.mini.to
             || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }

@@ -314,6 +314,7 @@ fn draw_app_frame(
         Screen::Reader | Screen::Player => {}
     }
 
+    let over_from = batch.len();
     if st.lib_sheet_open {
         draw_lib_sheet(gl, r, batch, st);
     }
@@ -333,10 +334,18 @@ fn draw_app_frame(
     if st.addons.asking_delete.is_some() {
         crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
     }
+    // The Download list is a sheet like the others; the title's glass menus move on their own.
+    let mut over_to = batch.len();
     if st.screen == Screen::MangaDetail {
         crate::title_draw::draw_title_overlays(gl, r, batch, st);
+        if st.dl_sheet().is_some() {
+            over_to = batch.len();
+        }
     }
+    let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
+    let pill_to = batch.len();
+    crate::overlay_motion::finish(batch, st, (over_from, over_to), (pill_from, pill_to));
     crate::page_slide::finish(batch, st);
     let side = st.side_frame();
     if side > 0.0 {
