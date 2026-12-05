@@ -598,6 +598,9 @@ mod ui_extensions;
 pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS};
 #[path = "ui_hover.rs"]
 mod ui_hover;
+#[path = "ui_tip.rs"]
+mod ui_tip;
+pub use ui_tip::tip_box;
 #[path = "ui_reader_hud.rs"]
 mod ui_reader_hud;
 pub use ui_hover::HoverSpot;

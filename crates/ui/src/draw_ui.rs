@@ -450,9 +450,10 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let em = pal.px(Role::Meta, d);
     let tw = r.measure(tip, em, ww, pal.weight(Role::Meta));
     let (bw, bh) = (tw + 20.0 * d, 28.0 * d);
-    let bx = (at.x + (at.w - bw) * 0.5).clamp(4.0 * d, (ww - bw - 4.0 * d).max(4.0 * d));
-    let below = at.y + at.h + 6.0 * d;
-    let by = if below + bh < st.height - 4.0 * d { below } else { at.y - bh - 6.0 * d };
+    // Under the button, but never over another control (the chips under Back, say).
+    let avoid = st.tip_avoid_rects();
+    let tb = manga_core::ui::tip_box(at, (bw, bh), (ww, st.height), d, &avoid);
+    let (bx, by) = (tb.x, tb.y);
     batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(pal.tooltip).with_alpha(0.97), pill(pal, bh));
     batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(pal.div), pill(pal, bh), 1.0 * d);
     r.text(gl, batch, tip, bx + 10.0 * d, by + 18.5 * d, em, tw + 4.0 * d, Rgba::hex(pal.text), pal.weight(Role::Meta));
