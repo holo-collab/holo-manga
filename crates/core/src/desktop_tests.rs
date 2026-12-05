@@ -35,7 +35,8 @@ fn desktop_covers_are_140_to_160_points_wide_so_a_wider_window_shows_more() {
         assert_eq!(st.grid_cols(), want, "{win}");
         let g = st.grid_metrics(false);
         let w = g.card_w / 1.5;
-        assert!((140.0..=160.01).contains(&w), "{win}: a cover {w} wide");
+        // At least 140; a row with room left makes the covers wider, never the gap.
+        assert!((140.0..=190.0).contains(&w), "{win}: a cover {w} wide");
     }
 }
 

@@ -46,20 +46,15 @@ pub fn list_column(avail: f32, d: f32, modern: bool) -> (f32, f32) {
 }
 
 /// A computer's cover grid: `(columns, cover width, gap across)` for `avail` of room with
-/// `pad` margins and at least `gap` between covers. Covers stay 140 to 160 dp wide: as many
-/// columns as fit at 140, and any room left over beyond 160 is shared evenly between the
-/// gaps.
+/// `pad` margins and `gap` between covers. The gap is always the normal gutter and the covers
+/// fill the row: as many columns as fit at 140 dp, and whatever room is left over makes the
+/// covers wider (never the gap).
 pub fn desktop_grid(avail: f32, d: f32, pad: f32, gap: f32) -> (usize, f32, f32) {
-    let (min_w, max_w) = (140.0 * d, 160.0 * d);
+    let min_w = 140.0 * d;
     let inner = (avail - 2.0 * pad).max(1.0);
     let cols = (((inner + gap) / (min_w + gap)).floor() as usize).max(1);
-    let ideal = (inner - gap * (cols as f32 - 1.0)) / cols as f32;
-    if cols == 1 {
-        return (1, ideal.max(40.0), gap);
-    }
-    let w = ideal.min(max_w).max(min_w.min(ideal));
-    let spare = inner - w * cols as f32;
-    (cols, w, spare / (cols as f32 - 1.0))
+    let w = (inner - gap * (cols as f32 - 1.0)) / cols as f32;
+    (cols, if cols == 1 { w.max(40.0) } else { w }, gap)
 }
 
 /// The three kinds of button.
@@ -193,29 +188,29 @@ mod tests {
     }
 
     #[test]
-    fn covers_stay_between_140_and_160_and_the_leftover_is_shared() {
+    fn covers_fill_the_row_with_the_normal_gutter() {
         // (window, room beside the 232 dp sidebar, Modern's 16 margin and 14 gap)
         for (win, want_cols) in [(900.0_f32, 4), (1280.0, 6), (1920.0, 10), (2560.0, 15)] {
             let avail = win - 232.0;
             let (cols, w, gap) = desktop_grid(avail, 1.0, 16.0, 14.0);
             assert_eq!(cols, want_cols, "columns at {win}");
-            assert!((140.0..=160.0 + 0.01).contains(&w), "cover {w} at {win}");
-            assert!(gap >= 14.0 - 0.01);
+            assert!((140.0..=170.0).contains(&w), "cover {w} at {win}");
+            assert!((gap - 14.0).abs() < 0.001, "the gutter is the normal one");
             let used = 32.0 + w * cols as f32 + gap * (cols as f32 - 1.0);
             assert!((used - avail).abs() < 0.01, "fills the room at {win}");
         }
         // Classic: 8 dp margin and gaps, so one more fits at 1280.
         assert_eq!(desktop_grid(1280.0 - 232.0, 1.0, 8.0, 8.0).0, 7);
-        // Few columns would otherwise swell past 160: the cover stops there.
+        // Few columns: the covers grow to fill; the gap never stretches.
         let (cols, w, gap) = desktop_grid(400.0, 1.0, 16.0, 14.0);
         assert_eq!(cols, 2);
-        assert!(w <= 160.0 + 0.01 && gap > 14.0, "{w} {gap}");
+        assert!(w > 160.0 && (gap - 14.0).abs() < 0.001, "{w} {gap}");
         // A window too narrow for even one cover still gives one.
         assert_eq!(desktop_grid(100.0, 1.0, 16.0, 14.0).0, 1);
         // Density: the dp rule holds in pixels.
         let (c1, w1, _) = desktop_grid(1048.0 * 1.5, 1.5, 24.0, 21.0);
         assert_eq!(c1, 6);
-        assert!(w1 / 1.5 >= 140.0 && w1 / 1.5 <= 160.01);
+        assert!(w1 / 1.5 >= 140.0 && w1 / 1.5 <= 170.0);
     }
 
     #[test]
