@@ -38,7 +38,7 @@ const SOURCES: [(&str, Script, &str); 4] = [
     ("ja", Script::Japanese, "Japanese"),
     ("ko", Script::Korean, "Korean"),
     ("zh", Script::Chinese, "Chinese"),
-    ("latin", Script::Latin, "English, Indonesian and more"),
+    ("latin", Script::Latin, "English and others"),
 ];
 
 /// What the right-hand side of a settings row shows.
@@ -90,7 +90,7 @@ impl AppState {
             tick("ja", "Japanese"),
             tick("ko", "Korean"),
             tick("zh", "Chinese"),
-            tick("latin", "English, Indonesian and more"),
+            tick("latin", "English and others"),
             ("Translate into".into(), "Language of the translation".into(), RowEnd::Value(s.translate_language.clone())),
             ("AI service".into(), self.ai_service_summary(), RowEnd::Value(self.ai_service_state().into())),
             ("Pages sent at once".into(), "More keeps names consistent".into(), RowEnd::Value(s.translate_pages.to_string())),

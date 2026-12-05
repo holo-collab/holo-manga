@@ -212,6 +212,10 @@ fn a_note_beside_a_button_is_never_cut_on_a_phone() {
                 let card = st.card_row_rect(Rect::new(0.0, 0.0, st.width, 60.0 * d));
                 let room = crate::draw_ui::settings_sub_room(&mut r, pal, d, &st, (0.0, st.width), card, &kind);
                 let w = r.measure(&sub, pal.px(Role::RowDesc, d), f32::MAX, pal.weight(Role::RowDesc));
+                let tw = r.measure(&title, pal.px(Role::RowTitle, d), f32::MAX, pal.weight(Role::RowTitle));
+                if pal.round && tw > room {
+                    cut.push(format!("{look:?} {sec:?} row {i}: title \"{title}\" needs {:.0} dp, room {:.0} dp", tw / d, room / d));
+                }
                 if w > room {
                     cut.push(format!("{look:?} {sec:?} row {i} \"{title}\": \"{sub}\" needs {:.0} dp, room {:.0} dp", w / d, room / d));
                 }
