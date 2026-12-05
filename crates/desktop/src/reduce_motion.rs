@@ -11,6 +11,18 @@ pub fn system_reduces_motion() -> bool {
     platform()
 }
 
+/// Asks the system on a worker and sends the answer as `Msg::ReduceMotion` when it arrives: the
+/// check can run a program (gsettings, kreadconfig, defaults), which must never hold up the
+/// window.
+pub fn ask(send: &crate::host::Sender) {
+    ask_with(send, system_reduces_motion);
+}
+
+fn ask_with(send: &crate::host::Sender, read: impl FnOnce() -> bool + Send + 'static) {
+    let send = send.clone();
+    std::thread::spawn(move || send(crate::host::Msg::ReduceMotion(read())));
+}
+
 #[cfg(target_os = "linux")]
 fn platform() -> bool {
     use std::process::Command;
@@ -56,4 +68,29 @@ fn platform() -> bool {
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 fn platform() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::host::Msg;
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn asking_returns_at_once_and_the_answer_arrives_later() {
+        let (tx, rx) = mpsc::channel();
+        let tx = std::sync::Mutex::new(tx);
+        let send: crate::host::Sender = Arc::new(move |m| {
+            if let Msg::ReduceMotion(v) = m {
+                let _ = tx.lock().unwrap().send(v);
+            }
+        });
+        let started = Instant::now();
+        super::ask_with(&send, || {
+            std::thread::sleep(Duration::from_millis(400));
+            true
+        });
+        assert!(started.elapsed() < Duration::from_millis(150), "asking waited for the system ({:?})", started.elapsed());
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
 }

@@ -67,6 +67,8 @@ pub enum Msg {
     Filters { source_id: i64, json: String },
     Videos { json: String, err: String },
     Toast(String),
+    /// What the system's Reduce motion switch says (asked on a worker, never the window's thread).
+    ReduceMotion(bool),
 }
 
 /// What an add-on's host work reports to the Add-ons page.

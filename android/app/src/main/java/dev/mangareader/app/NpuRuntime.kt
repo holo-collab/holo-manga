@@ -117,6 +117,20 @@ object NpuRuntime {
         cacheDir(ctx).deleteRecursively()
     }
 
+    /** What really went wrong with an install, in words a person can act on (details are in the log). */
+    fun failureWords(t: Throwable): String {
+        val msg = t.message.orEmpty()
+        return when {
+            msg.contains("ENOSPC") || msg.contains("No space left", ignoreCase = true) -> "there isn't enough room on the phone"
+            t is java.net.UnknownHostException -> "there is no connection to the internet"
+            t is java.net.SocketTimeoutException -> "the connection took too long"
+            t is java.util.zip.ZipException -> "the download was damaged"
+            t is java.io.IOException -> "the connection broke off"
+            msg.startsWith("the server answered") -> msg
+            else -> "something went wrong while saving the files"
+        }
+    }
+
     /** What the installed files and what was compiled from them take, in bytes. */
     fun diskBytes(ctx: Context): Long = dirBytes(File(ctx.filesDir, "npu"))
 
@@ -127,7 +141,7 @@ object NpuRuntime {
     fun installFromMaven(ctx: Context, cancel: AtomicBoolean, onBytes: (Long, Long) -> Unit): Pair<Boolean, String> {
         val chip = detectChip()
         val hex = chip.hexVer
-            ?: return false to "Unsupported NPU chip (${chip.label}); LiteRT CPU 4x works automatically"
+            ?: return false to "This phone's AI chip (${chip.label}) isn't supported; its main processor is used instead"
         val outDir = npuDir(ctx)
         val tmpDir = File(ctx.filesDir, "npu/tmp_${hex}").apply {
             deleteRecursively()
@@ -194,7 +208,7 @@ object NpuRuntime {
             tmpDir.deleteRecursively()
             if (t is AddonCancelled || cancel.get()) return false to CANCELLED
             Log.e(TAG, "installFromMaven failed", t)
-            false to "the connection broke off (${t.message})"
+            false to failureWords(t)
         }
     }
 }

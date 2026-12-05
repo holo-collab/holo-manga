@@ -1249,6 +1249,10 @@ pub struct AppState {
     pub settings_focus: Option<SettingsSection>,
     /// The few titles the wide History page offers to carry on (see `reload_history_pickups`).
     pub history_pickups: Vec<ContinueItem>,
+    /// What the pickups were built from (the history's entries), and how many times they were
+    /// built (for tests); a narrow window or the phone builds none.
+    pub history_pickups_key: Option<u64>,
+    pub history_pickup_builds: usize,
     /// The History entry the last Remove took out, for Undo.
     pub history_undo: Option<HistoryEntry>,
     /// The chapters the last Mark all read changed, for Undo.
@@ -1513,7 +1517,7 @@ impl AppState {
             sharpening_chapters: HashSet::new(),
             download_cancel_armed: None,
             downloaded_manga_ids: HashSet::new(),
-            npu_status_text: "LiteRT CPU 4x".into(),
+            npu_status_text: "Using the phone's main processor".into(),
             translate_pack: Vec::new(),
             translate_key_set: false,
             translate_pack_busy: false,
@@ -1599,6 +1603,8 @@ impl AppState {
             settings_wide_cache: std::cell::RefCell::new(None),
             settings_focus: None,
             history_pickups: Vec::new(),
+            history_pickups_key: None,
+            history_pickup_builds: 0,
             history_undo: None,
             read_undo: Vec::new(),
             updates_query: String::new(),
@@ -2209,10 +2215,11 @@ impl AppState {
             self.detail_manga = None;
             self.detail_chapters.clear();
         }
-        self.back_stack.retain(|(s, _)| {
-            !matches!(s, Screen::PrivateLibrary)
-                && !(detail_private && matches!(s, Screen::MangaDetail))
-        });
+        if detail_private {
+            // Its words are the private title's own (a name, a tag).
+            self.close_title_menu();
+        }
+        self.forget_private_titles_in_back_list(detail_private, db);
         if self.screen == Screen::PrivateLibrary
             || (reading_private && self.screen == Screen::Reader)
             || (detail_private && self.screen == Screen::MangaDetail)
@@ -2223,6 +2230,33 @@ impl AppState {
             self.scroll_y = 0.0;
         }
         self.refresh_secure_screen();
+    }
+
+    /// Takes every way Back could show a private title out of the back list: the private
+    /// library's own page, the pages of titles that are private (the open one too, when
+    /// `drop_all_title_pages`), and the remembered titles that point at them. The places the
+    /// other remembered titles point at move up with the entries in front of them.
+    fn forget_private_titles_in_back_list(&mut self, drop_all_title_pages: bool, db: &MangaDb) {
+        let returns = std::mem::take(&mut self.detail_return);
+        let is_private = |m: &MangaItem| m.is_private || db.get_manga_by_id(m.id).ok().flatten().is_some_and(|f| f.is_private);
+        let private_places: Vec<usize> = returns.iter().filter(|(_, m)| is_private(m)).map(|(i, _)| *i).collect();
+        let mut kept_before = Vec::with_capacity(self.back_stack.len());
+        let mut kept = 0usize;
+        let mut index = 0usize;
+        self.back_stack.retain(|(s, _)| {
+            let keep = !matches!(s, Screen::PrivateLibrary)
+                && !(drop_all_title_pages && matches!(s, Screen::MangaDetail))
+                && !private_places.contains(&index);
+            kept_before.push(if keep { Some(kept) } else { None });
+            kept += usize::from(keep);
+            index += 1;
+            keep
+        });
+        self.detail_return = returns
+            .into_iter()
+            .filter(|(_, m)| !is_private(m))
+            .filter_map(|(i, m)| kept_before.get(i).copied().flatten().map(|n| (n, m)))
+            .collect();
     }
 
     fn apply_toggle_detail_private(&mut self, db: &MangaDb) {
@@ -3339,16 +3373,6 @@ impl AppState {
         self.desktop && self.rtx_pages && self.settings.sharpen_rtx
     }
 
-    /// NVIDIA's files are missing while a setting needs them: pages with RTX, or RTX video
-    /// through the app's own player.
-    pub fn rtx_files_wanted(&self) -> bool {
-        self.rtx_files_needed
-            && (self.sharpen_with_rtx() || (self.rtx_frames
-                && (self.settings.player_upscaler == "rtx"
-                    || self.rtx_hdr_on()
-                    || (self.settings.player_smooth_method == crate::model::SmoothMethod::Rtx && self.settings.player_smooth >= 2))))
-    }
-
     /// The page upscaler's short name.
     pub fn page_upscaler_name(&self) -> &'static str {
         if self.sharpen_with_rtx() {
@@ -3360,20 +3384,14 @@ impl AppState {
         }
     }
 
-    /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX where the computer has it.
-    pub fn cycle_page_upscaler(&mut self, db: &MangaDb) {
-        if self.desktop && self.rtx_pages && !self.settings.sharpen_rtx && self.settings.npu_model_realesrgan
-            && let Some(a) = self.feature_blocked(Feature::RtxPages)
-        {
-            // The next one is NVIDIA RTX, which needs its files: Add-ons opens, nothing changes.
-            self.needs_addon(a, db);
-            return;
-        }
+    /// Sets the page upscaler by its short name ("XLSR", "Real-ESRGAN" or "NVIDIA RTX"), saves
+    /// it and says which one it is.
+    pub(crate) fn set_page_upscaler(&mut self, name: &str, db: &MangaDb) {
         let s = &mut self.settings;
-        match (self.desktop && self.rtx_pages, s.sharpen_rtx, s.npu_model_realesrgan) {
-            (true, true, _) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, false),
-            (true, false, true) => s.sharpen_rtx = true,
-            (_, _, realesrgan) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, !realesrgan),
+        match name {
+            "NVIDIA RTX" => s.sharpen_rtx = true,
+            "Real-ESRGAN" => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, true),
+            _ => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, false),
         }
         let _ = db.save_settings(&self.settings);
         self.toast(match self.page_upscaler_name() {
@@ -3383,8 +3401,20 @@ impl AppState {
         });
     }
 
-    /// The player settings' next upscaler. The desktop has no Snapdragon GSR.
-    pub fn cycle_player_upscaler(&mut self, db: &MangaDb) {
+    /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX where the computer has it and
+    /// has its files. Stepping steps over a greyed NVIDIA RTX; it never opens Add-ons.
+    pub fn cycle_page_upscaler(&mut self, db: &MangaDb) {
+        let mut all = vec!["XLSR", "Real-ESRGAN"];
+        if self.desktop && self.rtx_pages && self.feature_blocked(Feature::RtxPages).is_none() {
+            all.push("NVIDIA RTX");
+        }
+        let cur = all.iter().position(|n| *n == self.page_upscaler_name()).unwrap_or(0);
+        self.set_page_upscaler(all[(cur + 1) % all.len()], db);
+    }
+
+    /// The player settings' next upscaler. The desktop has no Snapdragon GSR. A greyed NVIDIA RTX
+    /// (its files missing) is stepped over; stepping never opens Add-ons.
+    pub fn cycle_player_upscaler(&mut self, _db: &MangaDb) {
         let all: Vec<&str> = crate::model::PLAYER_UPSCALERS
             .iter()
             .map(|(k, _)| *k)
@@ -3394,14 +3424,14 @@ impl AppState {
                 "metalfx" => self.desktop && self.metalfx,
                 _ => true,
             })
+            .filter(|k| Self::upscaler_feature(k).and_then(|f| self.feature_blocked(f)).is_none())
             .collect();
-        let cur = all.iter().position(|k| *k == self.settings.player_upscaler).unwrap_or(0);
-        let next = all[(cur + 1) % all.len()];
-        if let Some(a) = Self::upscaler_feature(next).and_then(|f| self.feature_blocked(f)) {
-            // NVIDIA RTX needs its files: Add-ons opens, the upscaler stays as it was.
-            self.needs_addon(a, db);
+        if all.is_empty() {
             return;
         }
+        let cur = all.iter().position(|k| *k == self.settings.player_upscaler);
+        // When the current one is not in the list (RTX gone), start from the first.
+        let next = all[cur.map_or(0, |c| (c + 1) % all.len())];
         self.settings.player_upscaler = next.to_string();
     }
 

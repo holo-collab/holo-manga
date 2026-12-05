@@ -374,6 +374,11 @@ impl AppState {
     pub(crate) fn restore_title_after_back(&mut self, at: usize, db: &MangaDb) {
         let Some(k) = self.detail_return.iter().position(|(i, _)| *i == at) else { return };
         let (_, m) = self.detail_return.remove(k);
+        // A private title never comes back while the private library is locked.
+        let private = m.is_private || db.get_manga_by_id(m.id).ok().flatten().is_some_and(|f| f.is_private);
+        if private && !self.private_unlocked {
+            return;
+        }
         self.detail_chapters = db.list_chapters(m.id).unwrap_or_default();
         self.detail_manga = db.get_manga_by_id(m.id).ok().flatten().or(Some(m));
         self.chapter_selection = None;

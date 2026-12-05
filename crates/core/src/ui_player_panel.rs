@@ -193,7 +193,7 @@ impl AppState {
     }
 
     /// A choice made in the player: kept like the Settings page keeps it, and the video told.
-    fn player_look_pick(&mut self, c: Choice, i: usize, db: &MangaDb) {
+    pub(crate) fn player_look_pick(&mut self, c: Choice, i: usize, db: &MangaDb) {
         self.apply_choice(c, i, db);
         self.player_look_changed();
     }

@@ -157,12 +157,41 @@ impl AppState {
     /// Sets the history from the database, and with it the few titles the side column offers.
     pub(crate) fn reload_history(&mut self, db: &MangaDb, kind: i32) {
         self.history = db.list_history(120, kind).unwrap_or_default();
+        self.refresh_history_pickups_if_needed(db);
+    }
+
+    /// The side column can only be shown on a computer, in a window wide enough for it (or
+    /// before the window's width is known).
+    fn history_pickups_wanted(&self) -> bool {
+        self.desktop && (self.window_width <= 0.0 || self.window_width / self.density.max(0.01) >= 1100.0)
+    }
+
+    /// Builds the side column's titles when they can be shown and the history they came from
+    /// has changed (or they were never built); a narrow window or the phone builds none.
+    pub fn refresh_history_pickups_if_needed(&mut self, db: &MangaDb) {
+        if !self.history_pickups_wanted() {
+            self.history_pickups.clear();
+            self.history_pickups_key = None;
+            return;
+        }
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (self.kind(), self.history.len()).hash(&mut h);
+        for e in &self.history {
+            (e.manga_id, e.chapter_id, e.last_read_ms).hash(&mut h);
+        }
+        let key = h.finish();
+        if self.history_pickups_key == Some(key) {
+            return;
+        }
         self.reload_history_pickups(db);
+        self.history_pickups_key = Some(key);
     }
 
     /// The most recent titles in the history that still have something left, each saying where
     /// it carries on (a title read to its last chapter is left out).
     pub(crate) fn reload_history_pickups(&mut self, db: &MangaDb) {
+        self.history_pickup_builds += 1;
         self.history_pickups.clear();
         let anime = self.kind() == 1;
         let mut seen = HashSet::new();

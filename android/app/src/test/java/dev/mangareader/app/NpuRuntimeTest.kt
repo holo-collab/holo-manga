@@ -36,4 +36,14 @@ class NpuRuntimeTest {
         for (n in listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpV79Stub.so", "libQnnHtpV79Skel.so", "libQnnTFLiteDelegate.so")) File(dir, n).writeText("x")
         assertFalse(NpuRuntime.isComplete(dir, "V79"))
     }
+
+    @Test
+    fun anInstallThatFailedSaysWhatReallyFailed() {
+        assertEquals("there isn't enough room on the phone", NpuRuntime.failureWords(java.io.IOException("write failed: ENOSPC (No space left on device)")))
+        assertEquals("there is no connection to the internet", NpuRuntime.failureWords(java.net.UnknownHostException("repo1.maven.org")))
+        assertEquals("the connection took too long", NpuRuntime.failureWords(java.net.SocketTimeoutException("timeout")))
+        assertEquals("the connection broke off", NpuRuntime.failureWords(java.io.IOException("unexpected end of stream")))
+        assertEquals("the download was damaged", NpuRuntime.failureWords(java.util.zip.ZipException("invalid entry size")))
+        assertEquals("the server answered 404", NpuRuntime.failureWords(RuntimeException("the server answered 404")))
+    }
 }
