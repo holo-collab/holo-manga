@@ -5815,7 +5815,8 @@ fn draw_reader_screen(
         let lw = r.measure(lbl, 14.0 * d, w, Weight::Regular);
         r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, Rgba::hex(0x9A9A9A), Weight::Regular);
     } else if let Some(err) = reader.error.as_ref() {
-        r.text(gl, batch, err, 20.0 * d, h * 0.48, 14.0 * d, w - 40.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
+        // Wrapped over as many lines as it needs (a few at most), never cut.
+        draw_wrapped_text(gl, r, batch, err, 20.0 * d, h * 0.48, 14.0 * d, 20.0 * d, w - 40.0 * d, 6, Rgba::hex(0xFF4444), Weight::Regular);
     }
 
     if st.chapter_card().is_some() {
