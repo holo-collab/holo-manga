@@ -4890,7 +4890,10 @@ fn draw_downloads(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     let layout = st.downloads_layout();
     let rw = st.history_row_w();
     let jobs = st.download_jobs.clone();
-    for (y, row_h, row) in layout {
+    let view = st.downloads_view();
+    for (n, (y, row_h, row)) in layout.into_iter().enumerate() {
+        // Side by side, a job's card is its own column cell.
+        let (cx, rw) = view.rows.get(n).and_then(|a| a.cell).unwrap_or((cx, rw));
         if y + row_h < hb || y > st.height {
             continue;
         }

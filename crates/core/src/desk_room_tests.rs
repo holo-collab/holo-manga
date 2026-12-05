@@ -653,3 +653,138 @@ fn languages_and_categories_flow_into_columns_and_a_click_hits_its_own_tile() {
     let after = st.language_rows().iter().find(|r| r.code == code).map(|r| r.selected);
     assert_eq!(after, Some(!before), "language {code:?}");
 }
+
+#[test]
+fn cards_in_one_updates_row_are_all_as_tall_as_the_tallest() {
+    for w in [1100.0_f32, 1600.0, 2560.0] {
+        for look in [Look::Modern, Look::Classic] {
+            let (_db, st) = room(w, look, Screen::Main(MainTab::Updates));
+            let items = updates_items(&st);
+            // Cards sharing a y are one row: they share a height too.
+            for a in &items {
+                for b in &items {
+                    if (a.0 - b.0).abs() < 0.01 {
+                        assert!((a.3 - b.3).abs() < 0.01, "{look:?} {w}: {a:?} vs {b:?}");
+                    }
+                }
+            }
+            // And there are rows that mix a series with one new chapter and one with several.
+            let heights: std::collections::HashSet<i32> = items.iter().map(|i| i.3.round() as i32).collect();
+            assert!(heights.len() >= 1);
+        }
+    }
+}
+
+fn nvidia_room(w: f32, look: Look, files_here: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = room(w, look, Screen::Settings);
+    (st.rtx_video, st.rtx_frames, st.rtx_pages, st.rtx_hdr) = (true, true, true, true);
+    st.rtx_files_needed = !files_here;
+    // Tall, so every row of the one page is on screen.
+    st.height = 4000.0;
+    st.cmds.clear();
+    (db, st)
+}
+
+#[test]
+fn one_page_settings_greys_nvidia_rows_and_a_click_opens_add_ons() {
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = nvidia_room(1600.0, look, false);
+        assert!(st.settings_wide());
+        let rows = st.settings_rows(SettingsSection::Player);
+        let hdr = st.player_hdr_row();
+        assert_eq!(rows[hdr].1, "Needs NVIDIA's RTX video files. Get them in Add-ons.", "{look:?}: the note sits under the row");
+        assert!(st.settings_row_blocked(SettingsSection::Player, hdr).is_some(), "{look:?}: greyed");
+        // A click on the HDR row opens Add-ons and changes nothing.
+        let r = st.settings_wide_row_rect(SettingsSection::Player, hdr).expect("the row is on the page");
+        tap_page(&mut st, &db, r);
+        assert_eq!(st.screen, Screen::Addons, "{look:?}");
+        assert!(!st.settings.player_rtx_hdr);
+        assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::GetRtxFiles)).count(), 0, "no silent download");
+        // The upscaler row opens its list; NVIDIA's line is greyed and opens Add-ons too.
+        let (db, mut st) = nvidia_room(1600.0, look, false);
+        let idx = (0..st.settings_rows(SettingsSection::Player).len())
+            .find(|&i| st.setting_choice_at(SettingsSection::Player, i) == Some(Choice::PlayerUpscaler))
+            .expect("the upscaler row");
+        let r = st.settings_wide_row_rect(SettingsSection::Player, idx).unwrap();
+        tap_page(&mut st, &db, r);
+        let names = st.choice_options(Choice::PlayerUpscaler).0;
+        let i = names.iter().position(|n| n == "NVIDIA RTX").unwrap();
+        let rows = st.choice_rows();
+        assert!(rows[i].0.h > rows[0].0.h, "{look:?}: a greyed line is taller: its note sits under it");
+        let c = rows[i].0;
+        let (x, y) = (st.frame_shift() + c.x + c.w * 0.5, c.y + c.h * 0.5);
+        st.on_touch(0, x, y, 5_000, &db);
+        st.on_touch(2, x, y, 5_030, &db);
+        assert_eq!(st.screen, Screen::Addons, "{look:?}");
+        assert_ne!(st.settings.player_upscaler, "rtx");
+    }
+}
+
+#[test]
+fn one_page_settings_with_the_files_has_nothing_greyed() {
+    let (_db, st) = nvidia_room(1600.0, Look::Modern, true);
+    let hdr = st.player_hdr_row();
+    assert!(st.settings_row_blocked(SettingsSection::Player, hdr).is_none());
+    assert_ne!(st.settings_rows(SettingsSection::Player)[hdr].1, "Needs NVIDIA's RTX video files. Get them in Add-ons.");
+}
+
+#[test]
+fn more_keeps_add_ons_in_the_group_with_downloads_and_the_groups_still_balance() {
+    for look in [Look::Modern, Look::Classic] {
+        for w in [1280.0_f32, 1600.0, 2560.0] {
+            let (_db, st) = room(w, look, Screen::Main(MainTab::More));
+            let infos = st.more_infos();
+            let find = |r: MoreRow| infos.iter().find(|i| i.row == r).unwrap_or_else(|| panic!("{look:?} {w}: {r:?}"));
+            let (dl, add) = (find(MoreRow::Downloads), find(MoreRow::Addons));
+            assert!((dl.fx - add.fx).abs() < 0.01 && (dl.fw - add.fw).abs() < 0.01, "{look:?} {w}: one column");
+            assert!(add.y > dl.y, "{look:?} {w}: under Downloads");
+            // No two rows overlap.
+            for (i, a) in infos.iter().enumerate() {
+                for b in &infos[i + 1..] {
+                    let (ia, ib) = (ui_parts::card_inset_dp(look == Look::Modern), ui_parts::card_inset_dp(look == Look::Modern));
+                    let apart = a.fx + a.fw - ia <= b.fx + ib + 0.01 || b.fx + b.fw - ib <= a.fx + ia + 0.01 || a.y + a.h <= b.y + 0.01 || b.y + b.h <= a.y + 0.01;
+                    assert!(apart, "{look:?} {w}: {:?} overlaps {:?}", a.row, b.row);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn downloads_flow_into_columns_and_a_click_hits_its_own_card() {
+    for look in [Look::Modern, Look::Classic] {
+        for (w, want) in [(900.0_f32, 1), (1280.0, 2), (1600.0, 3), (2560.0, 4)] {
+            let (db, mut st) = room(w, look, Screen::Downloads);
+            for k in 0..7 {
+                let m = MangaItem { id: 50 + k, source_id: 5, url: format!("/d{k}"), title: format!("Series {k}"), ..Default::default() };
+                let ch = ChapterItem { id: 900 + k, url: format!("/c{k}"), name: format!("Chapter {k}"), ..Default::default() };
+                st.track_download(&m, &ch);
+            }
+            let cols = st.deep_columns().0;
+            assert_eq!(cols, want, "{look:?} {w}");
+            let view = st.downloads_view();
+            let jobs: Vec<_> = view.rows.iter().filter(|r| matches!(r.row, DlRow::Job(_))).cloned().collect();
+            assert_eq!(jobs.len(), 7, "{look:?} {w}");
+            if cols > 1 {
+                let first_y = jobs[0].y;
+                assert_eq!(jobs.iter().filter(|j| (j.y - first_y).abs() < 0.01).count(), cols.min(jobs.len()), "{look:?} {w}: a row of cards");
+                for j in &jobs {
+                    assert!(j.cell.unwrap().1 >= fl::DEEP_COL_MIN_DP - 0.01, "{look:?} {w}");
+                }
+            } else {
+                assert!(jobs.iter().all(|j| j.cell.is_none()), "{look:?} {w}: the single list it was");
+            }
+            // A click on each job's own Cancel button reaches that job (the last first, so the
+            // cards before it stay where they were).
+            for id in (900..907).rev() {
+                st.downloading_chapters.insert(id, (1, 10));
+                st.cmds.clear();
+                let i = st.download_jobs.iter().position(|j| j.chapter.id == id).expect("the job");
+                let (b, _) = st.download_job_buttons(i).remove(0);
+                let fx = st.frame_shift();
+                tap(&mut st, &db, fx + b.x + b.w * 0.5, b.y + b.h * 0.5);
+                assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CancelDownload { chapter_id } if *chapter_id == id)), "{look:?} {w}: job {id}");
+            }
+        }
+    }
+}

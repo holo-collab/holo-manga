@@ -11,7 +11,7 @@ impl AppState {
         let d = self.density;
         let inset = ui_parts::card_inset_dp(self.modern()) * d;
         let inner = (self.content_width() - 2.0 * inset).max(1.0);
-        if !self.desktop || self.side_frame() <= 0.0 || !matches!(self.screen, Screen::Languages | Screen::Categories) {
+        if !self.desktop || self.side_frame() <= 0.0 || !matches!(self.screen, Screen::Languages | Screen::Categories | Screen::Downloads) {
             return (1, inner);
         }
         fl::flow(inner, fl::DEEP_COL_MIN_DP * d, fl::GAP_DP * d)

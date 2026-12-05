@@ -3467,7 +3467,7 @@ impl AppState {
     pub fn desk_columns_page(&self) -> bool {
         matches!(
             self.screen,
-            Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More) | Screen::Settings | Screen::Categories | Screen::Languages
+            Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More) | Screen::Settings | Screen::Categories | Screen::Languages | Screen::Downloads
         )
     }
 

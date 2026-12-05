@@ -181,7 +181,12 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
     // The cards behind each run of rows.
     let mut open: Option<(f32, f32)> = None;
     for at in view.rows.iter() {
-        if matches!(at.row, DlRow::Job(_)) {
+        if let (DlRow::Job(_), Some((x, w))) = (&at.row, at.cell) {
+            // Side by side, each job is a card of its own.
+            if top + at.y + at.h >= hb && top + at.y <= st.height {
+                card(batch, pal, d, Rect::new(x, top + at.y, w, at.h));
+            }
+        } else if matches!(at.row, DlRow::Job(_)) {
             open = Some((open.map_or(at.y, |(a, _)| a), at.y + at.h));
         } else if let Some((a, b)) = open.take() {
             if top + b >= hb && top + a <= st.height {
@@ -226,7 +231,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
             DlRow::Job(i) => {
                 let i = *i;
                 let Some(p) = st.download_job_parts_at(at) else { continue };
-                if after_job {
+                if after_job && at.cell.is_none() {
                     rule(batch, pal, d, p.row, p.row.y);
                 }
                 let rad = 8.0 * d;

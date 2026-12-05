@@ -245,10 +245,12 @@ impl AppState {
             y += (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
             for line in groups.chunks(cols) {
                 let h_of = |g: &Vec<usize>| (if g.len() > 1 { GLASS_GROUP_H } else { GLASS_ROW_H }) * d;
+                // Every card in a row is as tall as the tallest one in it.
+                let line_h = line.iter().map(h_of).fold(0.0, f32::max);
                 for (c, g) in line.iter().enumerate() {
-                    out.push(UpdCell { y, h: h_of(g), row: UpdatesRow::Item(g[0]), x: x0 + ui_flow::col_x(c, col_w, gap), w: col_w });
+                    out.push(UpdCell { y, h: line_h, row: UpdatesRow::Item(g[0]), x: x0 + ui_flow::col_x(c, col_w, gap), w: col_w });
                 }
-                y += line.iter().map(h_of).fold(0.0, f32::max) + gap;
+                y += line_h + gap;
             }
             y -= gap;
         }
@@ -269,10 +271,11 @@ impl AppState {
             y += hdr_h;
             for line in groups.chunks(cols) {
                 let h_of = |g: &Vec<usize>| (if g.len() > 1 { CARD_H } else { ROW_H }) * d;
+                let line_h = line.iter().map(h_of).fold(0.0, f32::max);
                 for (c, g) in line.iter().enumerate() {
-                    out.push(UpdCell { y, h: h_of(g), row: UpdatesRow::Item(g[0]), x: x0 + ui_flow::col_x(c, col_w, gap), w: col_w });
+                    out.push(UpdCell { y, h: line_h, row: UpdatesRow::Item(g[0]), x: x0 + ui_flow::col_x(c, col_w, gap), w: col_w });
                 }
-                y += line.iter().map(h_of).fold(0.0, f32::max);
+                y += line_h;
             }
         }
         out
