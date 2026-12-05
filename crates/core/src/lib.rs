@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod db;
 pub mod local;
+pub mod motion;
 pub mod model;
 pub mod npu_paths;
 pub mod player;

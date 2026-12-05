@@ -1135,6 +1135,10 @@ pub struct AppState {
     pub fling_vel: f32,
     pub touch: TouchTracker,
     pub last_frame: Instant,
+    /// Modern's springs (press, menu, page, tab mark, ...); Classic never moves them.
+    pub motion: crate::motion::Motion,
+    /// Set by the drawing: the pointer is on a small piece of glass (Some(true) for a bar).
+    pub press_over: Option<bool>,
     pub pinching: bool,
     pub pinch_base_zoom: f32,
 
@@ -1490,6 +1494,8 @@ impl AppState {
             fling_vel: 0.0,
             touch: TouchTracker::default(),
             last_frame: Instant::now(),
+            motion: crate::motion::Motion::default(),
+            press_over: None,
             pinching: false,
             pinch_base_zoom: 1.0,
             private_vault_exists: false,
@@ -5467,13 +5473,34 @@ impl AppState {
                 return true;
             }
         }
-        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0
+        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.motion.moving() || self.glass_press_goal() != self.motion.press[0].to
+    }
+
+    /// Where the press light should be heading: lit while the pointer is held on a small piece of
+    /// glass (Modern only).
+    fn glass_press_goal(&self) -> f32 {
+        if self.modern() && self.touch.active && !self.touch.moved && self.press_over.is_some() { 1.0 } else { 0.0 }
+    }
+
+    /// Aims the press springs: the glass lights at once and grows 2.7% (a button) or 1% (a bar);
+    /// reduced motion and the reader or player keep the light but not the growth.
+    fn aim_press(&mut self) {
+        let on = self.glass_press_goal();
+        let grow = match self.press_over {
+            Some(true) => 0.01,
+            _ => 0.027,
+        };
+        let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::Player);
+        self.motion.press[0].go(on);
+        self.motion.scale[0].go(if on > 0.5 && !still { 1.0 + grow } else { 1.0 });
     }
 
     pub fn step_scroll(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.033);
         self.last_frame = now;
+        self.aim_press();
+        self.motion.step(dt);
         self.step_pull_spring(dt);
         if let Some(r) = self.reader.as_mut() {
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
@@ -8307,6 +8334,9 @@ mod chapter_card_tests;
 #[cfg(test)]
 #[path = "pressed_tests.rs"]
 mod pressed_tests;
+#[cfg(test)]
+#[path = "motion_press_tests.rs"]
+mod motion_press_tests;
 #[cfg(test)]
 #[path = "updates_group_tests.rs"]
 mod updates_group_tests;
