@@ -3433,7 +3433,7 @@ impl AppState {
     pub fn desk_columns_page(&self) -> bool {
         matches!(
             self.screen,
-            Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More) | Screen::Settings
+            Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More) | Screen::Settings | Screen::Categories | Screen::Languages
         )
     }
 
@@ -6582,14 +6582,16 @@ impl AppState {
                 let row_h = 58.0 * d;
                 let rel_y = y - hb + self.scroll_y;
                 if rel_y >= 0.0 {
-                    let idx = (rel_y / row_h) as usize;
-                    if let Some(cat) = self.categories.get(idx).cloned() {
+                    let hit = self.deep_hit(x, rel_y, self.categories.len(), row_h);
+                    if let Some(cat) = hit.and_then(|idx| self.categories.get(idx).cloned()) {
+                        // The bin is at the end of the row's own column.
+                        let (fx, fw, _) = self.deep_cell(hit.unwrap_or(0), row_h);
                         let q = format!(
                             "{} the bin again to delete \"{}\". Its titles stay in your library",
                             self.click_word(),
                             cat.name
                         );
-                        if x > self.width - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
+                        if x > fx + fw - 56.0 * d && self.second_click(ClearWhat::Category(cat.id), q) {
                             let _ = db.delete_category(cat.id);
                             self.categories = db.list_categories().unwrap_or_default();
                             if self.active_category == Some(cat.id) {
@@ -6800,7 +6802,7 @@ impl AppState {
             }
             Screen::UpdateErrors => self.handle_update_errors_tap(y, db),
             Screen::SourceFilters => self.handle_filters_tap(x, y),
-            Screen::Languages => self.handle_languages_tap(y, db),
+            Screen::Languages => self.handle_languages_tap(x, y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
@@ -8290,6 +8292,8 @@ pub const MODERN_SWITCH_W_DP: f32 = 110.0;
 pub mod ui_parts;
 #[path = "ui_flow.rs"]
 pub mod ui_flow;
+#[path = "ui_deep.rs"]
+mod ui_deep;
 #[path = "ui_settings_wide.rs"]
 mod ui_settings_wide;
 pub use ui_settings_wide::{SecBox, SetRowKind, SettingsWide, WIDE_SECTIONS};

@@ -712,7 +712,7 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
         (Screen::Settings, 1560.0),
         (Screen::SettingsSub(SettingsSection::Appearance), 1560.0),
         (Screen::Downloads, 760.0),
-        (Screen::Languages, 760.0),
+        (Screen::Languages, 1560.0), // independent items flow into columns (each tile well under 760)
     ];
     for look in [Look::Modern, Look::Classic] {
         for win in [900.0_f32, 1280.0, 2560.0] {

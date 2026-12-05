@@ -258,13 +258,11 @@ impl AppState {
         let _ = db.save_settings(&self.settings);
     }
 
-    pub(super) fn handle_languages_tap(&mut self, y: f32, db: &MangaDb) {
+    pub(super) fn handle_languages_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let rel = y - self.header_bottom() + self.scroll_y;
-        if rel < 0.0 {
-            return;
-        }
-        let i = (rel / (LANG_ROW_H * self.density)) as usize;
-        if let Some(row) = self.language_rows().get(i).cloned() {
+        let rows = self.language_rows();
+        let Some(i) = self.deep_hit(x, rel, rows.len(), LANG_ROW_H * self.density) else { return };
+        if let Some(row) = rows.get(i).cloned() {
             self.toggle_language(row.code.as_deref(), db);
         }
     }

@@ -4623,39 +4623,44 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     let view_h = (st.height - st.bot_ins - hb).max(1.0);
     let row_h = manga_core::ui::LANG_ROW_H * d;
     let rows = st.language_rows();
-    st.max_scroll = (rows.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
+    st.max_scroll = (st.deep_total_h(rows.len(), row_h) + 16.0 * d - view_h).max(0.0);
+    let wide = st.deep_columns().0 > 1;
     let modern = pal.round;
-    if modern {
+    if modern && !wide {
         draw_list_card_at(batch, pal, d, st.width, hb - st.scroll_y, rows.len(), row_h, PAGE_INSET);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, row) in rows.iter().enumerate() {
-        let y = hb + i as f32 * row_h - st.scroll_y;
+        let (fx, fw, ry) = st.deep_cell(i, row_h);
+        let y = hb + ry - st.scroll_y;
         if y + row_h < hb || y > st.height {
             continue;
         }
+        if modern && wide {
+            batch.rect(Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
+        }
         let cy = y + row_h * 0.5;
         if row.selected {
-            batch.rect(Rect::new(16.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), if pal.round { 9.0 * d } else { 0.0 });
-            batch.stroke(20.0 * d + sh, cy, 23.5 * d + sh, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
-            batch.stroke(23.5 * d + sh, cy + 4.0 * d, 30.0 * d + sh, cy - 4.5 * d, 2.2 * d, Rgba::hex(pal.bar));
+            batch.rect(Rect::new(fx + 16.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), if pal.round { 9.0 * d } else { 0.0 });
+            batch.stroke(fx + 20.0 * d + sh, cy, fx + 23.5 * d + sh, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
+            batch.stroke(fx + 23.5 * d + sh, cy + 4.0 * d, fx + 30.0 * d + sh, cy - 4.5 * d, 2.2 * d, Rgba::hex(pal.bar));
         } else {
-            batch.outline(Rect::new(16.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), if pal.round { 9.0 * d } else { 0.0 }, 1.8 * d);
+            batch.outline(Rect::new(fx + 16.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), if pal.round { 9.0 * d } else { 0.0 }, 1.8 * d);
         }
         let weight = pal.weight(if row.code.is_none() { Role::RowTitle } else { Role::Body });
-        r.text(gl, batch, &row.name, 50.0 * d + sh, cy + 5.5 * d, pal.px(Role::RowTitle, d), st.width - 150.0 * d - 2.0 * sh, Rgba::hex(pal.text), weight);
+        r.text(gl, batch, &row.name, fx + 50.0 * d + sh, cy + 5.5 * d, pal.px(Role::RowTitle, d), fw - 150.0 * d - 2.0 * sh, Rgba::hex(pal.text), weight);
         let meta = match &row.code {
             Some(c) => format!("{}  ·  {}", c.to_ascii_uppercase(), row.count),
             None => String::new(),
         };
         let mw = r.measure(&meta, pal.px(Role::Meta, d), 120.0 * d, pal.weight(Role::Meta));
-        r.text(gl, batch, &meta, st.width - 16.0 * d - sh - mw, cy + 5.0 * d, pal.px(Role::Meta, d), 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        r.text(gl, batch, &meta, fx + fw - 16.0 * d - sh - mw, cy + 5.0 * d, pal.px(Role::Meta, d), 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         if modern {
-            if i > 0 {
-                draw_row_divider_at(batch, pal, d, 0.0, st.width, 44.0, y, PAGE_INSET);
+            if i > 0 && !wide {
+                draw_row_divider_at(batch, pal, d, fx, fw, 44.0, y, PAGE_INSET);
             }
         } else {
-            batch.rect(Rect::new(16.0 * d, y + row_h - d, st.width - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
+            batch.rect(Rect::new(fx + 16.0 * d, y + row_h - d, fw - 32.0 * d, d), Rgba::hex(pal.div), 0.0);
         }
     }
 }
@@ -5054,24 +5059,32 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         return;
     }
     let row_h = 58.0 * d;
-    st.max_scroll = (st.categories.len() as f32 * row_h - view_h).max(0.0);
+    st.max_scroll = (st.deep_total_h(st.categories.len(), row_h) - view_h).max(0.0);
     let modern = pal.round;
-    if modern {
+    let wide = st.deep_columns().0 > 1;
+    if modern && !wide {
         draw_list_card_at(batch, pal, d, st.width, hb - st.scroll_y, st.categories.len(), row_h, PAGE_INSET);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     for (i, cat) in st.categories.iter().enumerate() {
-        let y = hb + i as f32 * row_h - st.scroll_y;
+        let (fx, fw, ry) = st.deep_cell(i, row_h);
+        let y = hb + ry - st.scroll_y;
+        if y + row_h < hb || y > st.height {
+            continue;
+        }
         if modern {
-            if i > 0 {
-                draw_row_divider_at(batch, pal, d, 0.0, st.width, 12.0, y, PAGE_INSET);
+            if wide {
+                // A tile in a column is its own card.
+                batch.rect(Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
+            } else if i > 0 {
+                draw_row_divider_at(batch, pal, d, fx, fw, 12.0, y, PAGE_INSET);
             }
         } else {
-            batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(pal.card), 0.0);
+            batch.rect(Rect::new(fx, y, fw, row_h - d), Rgba::hex(pal.card), 0.0);
         }
-        r.text(gl, batch, &cat.name, 18.0 * d + sh, y + 35.0 * d, pal.px(Role::RowTitle, d), st.width - 76.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &cat.name, fx + 18.0 * d + sh, y + 35.0 * d, pal.px(Role::RowTitle, d), fw - 76.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         // A drawn cross (not the letter): grey in Modern, red in Classic.
-        draw_close_icon(batch, st.width - 28.0 * d - sh, y + row_h * 0.5, d, Rgba::hex(if pal.round { pal.sub } else { pal.red }));
+        draw_close_icon(batch, fx + fw - 28.0 * d - sh, y + row_h * 0.5, d, Rgba::hex(if pal.round { pal.sub } else { pal.red }));
     }
 }
 

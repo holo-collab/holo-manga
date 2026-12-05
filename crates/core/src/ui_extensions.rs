@@ -280,10 +280,12 @@ impl AppState {
 
     /// The row under the point `x`, `rel` down the list (either look; a column in a wide window).
     pub fn ext_item_at_xy(&self, x: f32, rel: f32, n: usize, counts: (usize, usize)) -> Option<usize> {
+        // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.
+        let inset = if self.ext_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
         (0..n).find(|&i| {
             let y = self.ext_item_y(i, counts);
             let (fx, fw) = self.ext_item_frame(i, counts);
-            rel >= y && rel < y + EXT_ROW_H * self.density && x >= fx && x < fx + fw
+            rel >= y && rel < y + EXT_ROW_H * self.density && x >= fx + inset && x < fx + fw - inset
         })
     }
 

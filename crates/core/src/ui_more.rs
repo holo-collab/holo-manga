@@ -484,7 +484,9 @@ impl AppState {
             }
         }
         let rel_y = y - self.header_bottom() + self.scroll_y;
-        let Some(row) = self.more_infos().iter().find(|i| rel_y >= i.y && rel_y < i.y + i.h && x >= i.fx && x < i.fx + i.fw).map(|i| i.row) else { return };
+        // Side by side, groups' frames overlap by their margins: the card is what a click lands on.
+        let inset = if self.more_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
+        let Some(row) = self.more_infos().iter().find(|i| rel_y >= i.y && rel_y < i.y + i.h && x >= i.fx + inset && x < i.fx + i.fw - inset).map(|i| i.row) else { return };
         match row {
             MoreRow::DownloadedOnly => {
                 self.settings.downloaded_only = !self.settings.downloaded_only;

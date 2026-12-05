@@ -315,7 +315,9 @@ impl AppState {
     /// A tap on the Sources list at screen `(x, y)`.
     pub(crate) fn sources_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let top = self.sources_list_top();
-        let hit = self.source_cells().into_iter().enumerate().find(|(_, c)| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx && x < c.fx + c.fw)));
+        // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.
+        let inset = if self.source_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
+        let hit = self.source_cells().into_iter().enumerate().find(|(_, c)| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset)));
         let Some((i, SrcCell { row, .. })) = hit else { return };
         match row {
             SourceRow::Header(_) => {}

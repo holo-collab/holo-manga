@@ -603,3 +603,53 @@ fn a_link_to_a_section_page_goes_to_that_section_of_the_one_page() {
     narrow.push_screen(Screen::SettingsSub(SettingsSection::About));
     assert_eq!(narrow.screen, Screen::SettingsSub(SettingsSection::About));
 }
+
+// ---- the deep lists with independent items ----
+
+#[test]
+fn languages_and_categories_flow_into_columns_and_a_click_hits_its_own_tile() {
+    for look in [Look::Modern, Look::Classic] {
+        for screen in [Screen::Languages, Screen::Categories] {
+            for w in WIDTHS {
+                let (_db, mut st) = room(w, look, screen.clone());
+                st.sources.extend(["ko", "zh", "es", "fr", "de", "pt", "id", "it"].iter().enumerate().map(|(i, l)| SourceInfo { id: 900 + i as i64, name: format!("L{l}"), lang: l.to_string(), ..Default::default() }));
+                st.categories = (0..9).map(|i| Category { id: i + 1, name: format!("Shelf {i}"), ..Default::default() }).collect();
+                st.fit_frame();
+                let tag = format!("{look:?} {w} {screen:?}");
+                let inset = if look == Look::Modern { 16.0 } else { 0.0 };
+                let (cols, col_w) = st.deep_columns();
+                assert_eq!(cols, ui_flow::flow(st.width - 2.0 * inset, 380.0, 12.0).0, "{tag}");
+                if cols > 1 {
+                    assert!(col_w >= 380.0 - 0.01, "{tag}");
+                }
+                let row_h = if screen == Screen::Languages { LANG_ROW_H } else { 58.0 };
+                let n = if screen == Screen::Languages { st.language_rows().len() } else { st.categories.len() };
+                assert!(n >= 9, "{tag}: {n}");
+                for i in 0..n.min(24) {
+                    let (fx, fw, y) = st.deep_cell(i, row_h);
+                    assert!(fx + fw <= st.width + 0.01, "{tag}: tile {i} inside the page");
+                    // The middle of a tile finds the tile; the 12 dp gap beside it finds nothing.
+                    assert_eq!(st.deep_hit(fx + fw * 0.5, y + row_h * 0.5, n, row_h), Some(i), "{tag}: tile {i}");
+                    if cols > 1 && (i + 1) % cols != 0 && i + 1 < n {
+                        let gap_x = fx + fw - inset + 6.0;
+                        assert_eq!(st.deep_hit(gap_x, y + row_h * 0.5, n, row_h), None, "{tag}: gap after tile {i}");
+                    }
+                }
+                assert!(st.deep_total_h(n, row_h) >= row_h, "{tag}");
+            }
+        }
+    }
+    // Ticking a language in a later column ticks that one.
+    let (db, mut st) = room(1600.0, Look::Modern, Screen::Languages);
+    st.sources.extend(["ko", "zh", "es", "fr", "de", "pt", "id", "it"].iter().enumerate().map(|(i, l)| SourceInfo { id: 900 + i as i64, name: format!("L{l}"), lang: l.to_string(), ..Default::default() }));
+    assert!(st.deep_columns().0 >= 3);
+    let rows = st.language_rows();
+    let i = 5;
+    let code = rows[i].code.clone();
+    let before = rows[i].selected;
+    let (fx, fw, y) = st.deep_cell(i, LANG_ROW_H);
+    let top = st.header_bottom() - st.scroll_y;
+    tap_page(&mut st, &db, Rect::new(fx, top + y, fw, LANG_ROW_H));
+    let after = st.language_rows().iter().find(|r| r.code == code).map(|r| r.selected);
+    assert_eq!(after, Some(!before), "language {code:?}");
+}
