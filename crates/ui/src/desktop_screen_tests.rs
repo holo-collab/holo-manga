@@ -545,3 +545,48 @@ fn picking_covers_in_a_wide_window_draws_the_tray_in_the_middle_of_the_page() {
         assert!(changed > a.len() / 10, "dark={dark}: the tray is drawn where its buttons are ({changed} of {})", a.len());
     }
 }
+
+/// With Frosted glass off the page's header is a plain band. The big title is page content: it
+/// goes up with the page past the band, not gone at the first pixel of scroll.
+#[test]
+fn with_frosted_glass_off_the_big_title_goes_up_with_the_page() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        for frosted in [false, true] {
+            let (db, mut st) = state(40, dark, Look::Modern);
+            paint_covers(&gl, &mut r, &st);
+            reload(&mut st, &db, dark);
+            st.settings.frosted_glass = frosted;
+            desk(&mut st, 1700.0, 900.0);
+            let h = st.header_rects();
+            let w = st.window_w() as usize;
+            let fx = st.frame_shift();
+            let page = |px: &[u8]| [px[4 * (w - 6)], px[4 * (w - 6) + 1], px[4 * (w - 6) + 2]];
+            // How much of the title's row (the part past the first 8 dp of scroll) is not page colour.
+            let ink = |px: &[u8], dy: f32| -> usize {
+                let bg = page(px);
+                let (x0, x1) = ((fx + h.title_x) as usize, (fx + h.title_x) as usize + 110 * D as usize);
+                let (y0, y1) = (((h.cy + dy - 9.0 * D).max(2.0)) as usize, ((h.cy + dy + 9.0 * D).max(4.0)) as usize);
+                let mut n = 0;
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let p = &px[(y * w + x) * 4..(y * w + x) * 4 + 3];
+                        if (0..3).any(|i| (p[i] as i32 - bg[i] as i32).abs() > 60) {
+                            n += 1;
+                        }
+                    }
+                }
+                n
+            };
+            st.scroll_y = 0.0;
+            let rest = ink(&shot(&gl, &mut r, &mut pages, &mut st), 0.0);
+            assert!(rest > 50, "dark={dark}: the title is drawn at rest ({rest})");
+            st.scroll_y = 12.0 * D;
+            let moved = ink(&shot(&gl, &mut r, &mut pages, &mut st), -12.0 * D);
+            assert!(moved > 50, "dark={dark} frosted={frosted}: the title is still there 12 dp up ({moved} of {rest})");
+        }
+    }
+}

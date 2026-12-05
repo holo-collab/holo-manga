@@ -1105,6 +1105,14 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     } else {
         (pal.ty.size(Role::PageTitle), h.title_room)
     };
+    // Without Frosted glass the header's edge is a plain band. The big title and the control are
+    // page content, so the band goes down first and they go up over it (and off the top of the
+    // screen) instead of being wiped at the first pixel of scroll. What is under the band's lower
+    // edge, the covers, the chips, the part of the control that is still below it, passes under it.
+    let solid_band = scrolled && !glass_on(st) && (top_scrolls || st.desk_under_glass());
+    if solid_band {
+        crate::library_draw::draw_edge(batch, st);
+    }
     // The big title is page content (the mockup's): it goes up with the page and is drawn before
     // the header's fade, so the fade takes it. Only glass stays at the top.
     if top_scrolls {
@@ -1116,7 +1124,9 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
     if top_scrolls || st.desk_under_glass() {
         if scrolled {
-            crate::library_draw::draw_edge(batch, st);
+            if !solid_band {
+                crate::library_draw::draw_edge(batch, st);
+            }
             if glass_on(st) {
                 fill = Fill::Frost;
             }
