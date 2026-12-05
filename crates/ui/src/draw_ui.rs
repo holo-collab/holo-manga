@@ -5389,7 +5389,7 @@ pub(crate) fn draw_settings_row(
     // its lines, and the drawing wraps in.
     let room = st.settings_note_room_px(kind, fx, fw);
     let lines = crate::parts::wrap_note(r, sub, pal.px(Role::RowDesc, d), room, pal.weight(Role::RowDesc), manga_core::ui::NOTE_MAX_LINES);
-    let step = st.settings_row_h_px(2) - st.settings_row_h_px(1);
+    let step = st.settings_row_h_px(3) - st.settings_row_h_px(2);
     if modern {
         if i > 0 {
             let card = Rect::new(fx + PAGE_INSET * d, y, fw - 2.0 * PAGE_INSET * d, row_h);

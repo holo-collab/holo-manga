@@ -71,11 +71,25 @@ const CLASSIC_ROW_DP: f32 = 68.0;
 pub const QUALCOMM_ROW: usize = 5;
 
 impl AppState {
-    /// A guess at how wide `text` is at `em_dp`, a little wide on purpose, so a note never runs
-    /// under an end part it was only estimated for. Core has no fonts; the drawing side uses
-    /// this same guess for its rooms, so layout and drawing agree.
+    /// How wide `text` is at `em_dp`, capped at `cap_dp`: what the drawing side measured, or
+    /// (before any drawing) a guess a little wide on purpose, so a note never runs under an end
+    /// part. Core has no fonts; the drawing side measures every end word before it lays rows
+    /// out, so layout, drawing and the tests all read the same numbers.
     fn end_est_px(&self, text: &str, em_dp: f32, cap_dp: f32) -> f32 {
-        (text.chars().count() as f32 * em_dp * 0.7).min(cap_dp) * self.density
+        match self.end_w_measured(text, em_dp) {
+            Some(px) => px.min(cap_dp * self.density),
+            None => (text.chars().count() as f32 * em_dp * 0.7).min(cap_dp) * self.density,
+        }
+    }
+
+    /// The word at a row's right end that takes room beside the note (a value, or a button's
+    /// word), with its text size and its widest room, both in dp.
+    pub fn settings_end_word<'a>(&self, kind: &'a SetRowKind) -> Option<(&'a str, f32, f32)> {
+        match kind {
+            SetRowKind::Value(v) => Some((v.as_str(), 13.0, 132.0)),
+            SetRowKind::Action(a) if !a.is_empty() => Some((*a, if self.modern() { 15.0 } else { 13.0 }, 84.0)),
+            _ => None,
+        }
     }
 
     /// How wide the grey note (and the name) of a row may run in the frame `fx`, `fw` wide

@@ -83,6 +83,8 @@ pub struct RowCache {
 /// Added to the text size in the key of a Settings note, so a note's count (up to three
 /// lines) is never mixed up with a two-line description's.
 const NOTE_SALT: f32 = 0.37;
+/// The same for the width of a value or button word.
+const END_SALT: f32 = 0.71;
 
 /// The most measured descriptions kept at one window size (a page of settings is about 60).
 pub const DESC_CACHE_MAX: usize = 1024;
@@ -152,7 +154,7 @@ impl AppState {
 
     /// Remembers a measurement (called by the drawing side once per new text and room).
     pub fn set_desc_measured(&self, text: &str, w_px: f32, lines: usize, split: usize) {
-        self.store_measured(text, w_px, 0.0, lines, split);
+        self.store_measured(desc_key(text, self.desc_em_px(), w_px, self.modern()), lines, split);
     }
 
     /// A Settings note's measured line count (1 to [NOTE_MAX_LINES]), if the drawing side has
@@ -162,10 +164,20 @@ impl AppState {
     }
 
     pub fn set_note_measured(&self, text: &str, w_px: f32, lines: usize) {
-        self.store_measured(text, w_px, NOTE_SALT, lines, 0);
+        self.store_measured(desc_key(text, self.desc_em_px() + NOTE_SALT, w_px, self.modern()), lines, 0);
     }
 
-    fn store_measured(&self, text: &str, w_px: f32, em_extra: f32, lines: usize, split: usize) {
+    /// The measured width (pixels) of a Settings row's value or button word at `em_dp`, if the
+    /// drawing side has measured it. Stored in the same map, a tenth of a pixel to the unit.
+    pub fn end_w_measured(&self, text: &str, em_dp: f32) -> Option<f32> {
+        self.desc_measured.borrow().get(&desc_key(text, em_dp + END_SALT, 0.0, self.modern())).map(|m| m.0 as f32 / 10.0)
+    }
+
+    pub fn set_end_w_measured(&self, text: &str, em_dp: f32, w_px: f32) {
+        self.store_measured(desc_key(text, em_dp + END_SALT, 0.0, self.modern()), (w_px * 10.0).ceil() as usize, 0);
+    }
+
+    fn store_measured(&self, key: u64, lines: usize, split: usize) {
         // Entries are keyed by the room they were measured in. When the window, the density
         // or the look changes, none of the old ones can be asked for again: drop them (a
         // drag-resize on a computer would otherwise add a whole page of them per step).
@@ -179,7 +191,7 @@ impl AppState {
         if self.desc_epoch.replace(epoch) != epoch || map.len() >= DESC_CACHE_MAX {
             map.clear();
         }
-        map.insert(desc_key(text, self.desc_em_px() + em_extra, w_px, self.modern()), (lines, split));
+        map.insert(key, (lines, split));
         drop(map);
         self.measure_gen.set(self.measure_gen.get() + 1);
     }

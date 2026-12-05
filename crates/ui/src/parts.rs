@@ -120,6 +120,14 @@ pub(crate) fn note_is_cut(r: &mut Renderer, text: &str, lines: &[(usize, usize)]
 pub(crate) fn measure_notes(r: &mut Renderer, st: &manga_core::ui::AppState, pal: &Palette, rows: &[(String, String, manga_core::ui::SetRowKind)], fx: f32, fw: f32) {
     let d = st.density;
     for (_, note, kind) in rows {
+        // The end word first: the room the note has depends on its real width.
+        if let Some((word, em_dp, cap_dp)) = st.settings_end_word(kind) {
+            if st.end_w_measured(word, em_dp).is_none() {
+                let role = if matches!(kind, manga_core::ui::SetRowKind::Action(_)) && pal.round { Role::Button } else { Role::RowValue };
+                let w = r.measure(word, pal.px(role, d), cap_dp * d, pal.weight(role));
+                st.set_end_w_measured(word, em_dp, w);
+            }
+        }
         let room = st.settings_note_room_px(kind, fx, fw);
         if note.is_empty() || st.note_measured(note, room).is_some() {
             continue;
