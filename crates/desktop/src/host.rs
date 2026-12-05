@@ -26,9 +26,8 @@ pub enum Msg {
     /// What RTX can do here: video super resolution and HDR through the player, and whether
     /// there is an RTX card at all (for pages).
     Rtx { video: bool, hdr: bool, card: bool },
-    /// NVIDIA's RTX video files finished downloading, or why not.
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    RtxFiles(Result<(), String>),
+    /// News of an add-on's download, delete or size.
+    Addon(AddonNews),
     /// A sharpened page or chapter.
     Sharpened(crate::sharpen::Done),
     Sources(Vec<SourceInfo>),
@@ -68,6 +67,23 @@ pub enum Msg {
     Filters { source_id: i64, json: String },
     Videos { json: String, err: String },
     Toast(String),
+}
+
+/// What an add-on's host work reports to the Add-ons page.
+#[derive(Debug)]
+pub enum AddonNews {
+    /// Bytes that have arrived, of the total (0 if not known).
+    Progress { addon: manga_core::addons::Addon, done: u64, total: u64 },
+    /// It stopped, and why.
+    Failed(manga_core::addons::Addon, String),
+    /// Cancel went through and the partial file is gone.
+    Cancelled(manga_core::addons::Addon),
+    /// Everything arrived.
+    Done(manga_core::addons::Addon),
+    /// The files are deleted.
+    Deleted(manga_core::addons::Addon),
+    /// What the files take on disk.
+    Disk(manga_core::addons::Addon, u64),
 }
 
 pub type Sender = Arc<dyn Fn(Msg) + Send + Sync>;

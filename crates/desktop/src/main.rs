@@ -4,6 +4,7 @@
 // A window program on Windows: no console window opens beside it.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod addons;
 mod awake;
 mod browser;
 mod bundle;
@@ -577,6 +578,8 @@ struct App {
     video_rtx: bool,
     /// NVIDIA's files just arrived: a video waiting for them starts again.
     rtx_files_arrived: bool,
+    /// Cancel for NVIDIA's download going now.
+    rtx_stop: Arc<addons::Stop>,
     /// The window went full screen for the player, and goes back when it closes.
     player_fullscreen: bool,
     /// The block on screenshots the app last asked for (a new window gets it again).
@@ -875,10 +878,8 @@ impl App {
             LookChange::Live => {}
         }
         self.video_look = Some(new.clone());
-        if new.needs_rtx() && !self.video_rtx && !ready && self.state.rtx_video {
-            // Takes effect once NVIDIA's files are here (the video then starts again).
-            self.get_rtx_files();
-        }
+        // Without NVIDIA's files the picture goes on without RTX; they come from Add-ons, and the
+        // video then starts again (see `rtx_files_arrived`).
         let ctl = self.look_ctl(&new);
         self.video_ctl(holo_rtx_player::engine::Ctl::Look(ctl));
         self.dirty = true;
@@ -1035,38 +1036,58 @@ impl App {
         }
         let data = data_dir();
         if !rtx_files::ready(&data) {
-            let getting = self.rtx_getting;
-            self.get_rtx_files();
-            self.state.toast(if getting {
-                "NVIDIA's RTX video files are still downloading, so this plays without RTX"
+            // Nothing is downloaded behind the person's back: the video plays without RTX.
+            self.state.toast(if self.rtx_getting {
+                "NVIDIA's RTX video files are still downloading, so this plays without RTX".to_string()
             } else {
-                "Getting NVIDIA's RTX video files first, so this plays without RTX"
+                format!("{} This plays without RTX", manga_core::addons::Addon::NvidiaRtx.needs_line())
             });
             return None;
         }
         Some(rtx_files::libs(&data))
     }
 
-    /// Downloads NVIDIA's RTX video files once, from NVIDIA.
+    /// Downloads NVIDIA's RTX video files once, from NVIDIA. Only the Add-ons page asks for it.
+    /// Bytes are reported as they arrive; Cancel stops it and removes the partial file.
     fn get_rtx_files(&mut self) {
         #[cfg(any(target_os = "linux", windows))]
         {
+            use host::AddonNews;
+            use manga_core::addons::Addon;
             if self.rtx_getting || rtx_files::ready(&data_dir()) {
                 return;
             }
             self.rtx_getting = true;
-            self.state.toast(format!("Getting NVIDIA's RTX video files ({} MB, once)", rtx_files::PACKAGE_MB));
-            let send = self.send.clone();
+            self.rtx_stop.clear();
+            let (send, stop) = (self.send.clone(), self.rtx_stop.clone());
             std::thread::spawn(move || {
                 let r = (|| {
-                    let resp = ureq::get(rtx_files::PACKAGE).call().map_err(|e| e.to_string())?;
-                    let size = resp.body().content_length();
-                    let say = |t: String| send(Msg::Toast(t));
-                    rtx_files::install(&rtx_files::dir(&data_dir()), resp.into_body().into_reader(), size, rtx_files::PACKAGE_SHA256, &say)
+                    let resp = ureq::get(rtx_files::PACKAGE).call().map_err(|e| format!("couldn't reach NVIDIA: {e}"))?;
+                    let size = resp.body().content_length().unwrap_or(rtx_files::PACKAGE_MB as u64 * 1_000_000);
+                    let say = |done: u64, total: u64| send(Msg::Addon(AddonNews::Progress { addon: Addon::NvidiaRtx, done, total }));
+                    rtx_files::install(&rtx_files::dir(&data_dir()), resp.into_body().into_reader(), Some(size), rtx_files::PACKAGE_SHA256, &say, &stop)
                 })();
-                send(Msg::RtxFiles(r));
+                send(Msg::Addon(match r {
+                    Ok(()) => AddonNews::Done(Addon::NvidiaRtx),
+                    Err(e) if e == addons::CANCELLED => AddonNews::Cancelled(Addon::NvidiaRtx),
+                    Err(e) => AddonNews::Failed(Addon::NvidiaRtx, e),
+                }));
+                addons::report_disk(&data_dir(), &send);
             });
         }
+    }
+
+    /// Takes NVIDIA's RTX video files off the disk.
+    #[cfg(any(target_os = "linux", windows))]
+    fn delete_rtx_files(&mut self) {
+        use host::AddonNews;
+        use manga_core::addons::Addon;
+        let (send, dir) = (self.send.clone(), rtx_files::dir(&data_dir()));
+        std::thread::spawn(move || match std::fs::remove_dir_all(&dir) {
+            Ok(()) => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
+            Err(e) => send(Msg::Toast(format!("Couldn't delete NVIDIA's RTX video files: {e}"))),
+        });
     }
 
     fn back(&mut self) {
@@ -1123,6 +1144,10 @@ impl App {
                 }
                 AppCmd::ExitApp => self.quit = true,
                 AppCmd::GetRtxFiles => self.get_rtx_files(),
+                AppCmd::CancelAddon(manga_core::addons::Addon::NvidiaRtx) => self.rtx_stop.press(),
+                #[cfg(any(target_os = "linux", windows))]
+                AppCmd::DeleteAddon(manga_core::addons::Addon::NvidiaRtx) => self.delete_rtx_files(),
+                AppCmd::CancelAddon(_) | AppCmd::DeleteAddon(_) => {}
                 AppCmd::SetKeepScreenOn(on) => self.awake.set(on),
                 AppCmd::SetSecureScreen(on) => {
                     log::info!("screenshots blocked: {}, because {}", if on { "on" } else { "off" }, self.state.secure_reason());
@@ -1317,20 +1342,31 @@ impl App {
                 {
                     st.rtx_files_needed = st.rtx_pages && !rtx_files::ready(&data_dir());
                 }
-                if st.rtx_files_wanted() {
-                    st.cmds.push(AppCmd::GetRtxFiles);
-                }
             }
-            Msg::RtxFiles(r) => {
-                self.rtx_getting = false;
-                match r {
-                    Ok(()) => {
-                        st.rtx_files_needed = false;
-                        st.toast("NVIDIA's RTX video files are ready");
-                        self.rtx_files_arrived = true;
+            Msg::Addon(news) => {
+                use host::AddonNews::*;
+                use manga_core::addons::Addon;
+                match news {
+                    Progress { addon, done, total } => self.dirty |= st.on_addon_progress(addon, done, total),
+                    Failed(a, why) => {
+                        self.rtx_getting &= a != Addon::NvidiaRtx;
+                        st.on_addon_failed(a, why);
                     }
-                    Err(e) => st.toast(format!("Couldn't get NVIDIA's RTX video files: {e}")),
+                    Cancelled(a) => {
+                        self.rtx_getting &= a != Addon::NvidiaRtx;
+                        st.on_addon_cancelled(a);
+                    }
+                    Done(a) => {
+                        if a == Addon::NvidiaRtx {
+                            self.rtx_getting = false;
+                            self.rtx_files_arrived = true;
+                        }
+                        st.on_addon_done(a);
+                    }
+                    Deleted(a) => st.on_addon_deleted(a),
+                    Disk(a, bytes) => st.on_addon_disk(a, bytes),
                 }
+                self.dirty = true;
             }
             Msg::Translate(e) => {
                 use holo_translate::worker::Event;
@@ -2126,6 +2162,7 @@ fn main() {
     let mut state = AppState::new(scale);
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
+    state.addons.pack_parts = addons::pack_parts();
     state.load_from_db(&db);
     state.show_setup_if_needed();
     state.cmds.push(AppCmd::ReloadExtensions);
@@ -2145,6 +2182,7 @@ fn main() {
         None => VecDeque::new(),
     };
     let translator = translator::Translator::start(&data, &state, window_send.clone());
+    addons::report_disk(&data, &window_send);
     let rtx_send = window_send.clone();
     std::thread::spawn(move || {
         let (video, hdr, card) = player::rtx_check();
@@ -2188,6 +2226,7 @@ fn main() {
         video_look: None,
         video_rtx: false,
         rtx_files_arrived: false,
+        rtx_stop: Arc::new(addons::Stop::default()),
         player_fullscreen: false,
         secure_on: false,
         frame_ms: Vec::new(),

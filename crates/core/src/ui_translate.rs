@@ -2,6 +2,7 @@
 
 use super::*;
 use super::ui_translate_runs;
+use crate::addons::Addon;
 use holo_translate::lines::Script;
 
 /// Rows of Settings → Translation, in order. Drawing and taps both use these.
@@ -70,7 +71,11 @@ impl AppState {
     pub fn translation_rows(&self) -> Vec<(String, String, RowEnd)> {
         let s = &self.settings;
         let pack = if self.translate_pack_busy {
-            ("Downloading...".to_string(), RowEnd::Value("...".into()))
+            let how_far = match self.addons.run(Addon::TranslationPack) {
+                Some(crate::addons::AddonRun::Downloading { done, total }) if *total > 0 => format!("Downloading... {}", crate::addons::progress_words(*done, *total)),
+                _ => "Downloading...".to_string(),
+            };
+            (how_far, RowEnd::Value("...".into()))
         } else if self.translate_pack.is_empty() {
             (format!("Not downloaded. Needed to read the pages on this {}", self.device_word()), RowEnd::Action("Download"))
         } else {
@@ -255,8 +260,7 @@ impl AppState {
             }
             return;
         }
-        self.translate_pack_busy = true;
-        self.cmds.push(AppCmd::DownloadTranslatePack { langs: self.settings.translate_sources.clone() });
+        self.addon_get(Addon::TranslationPack);
         self.toast("Downloading the translation pack...");
     }
 
@@ -292,7 +296,7 @@ impl AppState {
     /// Whether translate buttons work, or the first thing missing.
     pub fn translate_ready(&self) -> Result<(), String> {
         if self.translate_pack.is_empty() {
-            return Err("Download the translation pack in Settings".into());
+            return Err(Addon::TranslationPack.needs_line());
         }
         self.service_filled_in()?;
         if !self.settings.translate_checked {
@@ -414,7 +418,8 @@ impl AppState {
             return;
         }
         if let Err(why) = self.translate_ready() {
-            self.toast_with(why, ToastAction::TranslateSettings);
+            let action = if self.translate_pack.is_empty() { ToastAction::Addons } else { ToastAction::TranslateSettings };
+            self.toast_with(why, action);
             return;
         }
         let dl = ch.downloaded_path.as_str();

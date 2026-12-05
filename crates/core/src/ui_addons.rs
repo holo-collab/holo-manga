@@ -1,0 +1,398 @@
+//! More > Add-ons: every extra download this device can use, one row each, with its size,
+//! how far a download is, and the buttons for its state. Also the rule for features that
+//! need an add-on: greyed until it is here, and a click on them opens this page.
+
+use super::glass_parts as gp;
+use super::*;
+use crate::addons::*;
+
+/// A row (a card) is this high, dp; rows are 12 apart.
+pub const ADDON_ROW_DP: f32 = 136.0;
+const ADDON_GAP_DP: f32 = 12.0;
+const ADDON_SIDE_DP: f32 = 16.0;
+const BUTTON_H_DP: f32 = 36.0;
+const BUTTON_W_DP: f32 = 108.0;
+const BUTTON_ROOM_DP: f32 = 14.0;
+
+/// What Qualcomm's two files weigh to download (both archives, as Maven Central lists them).
+pub const QUALCOMM_DOWNLOAD_BYTES: u64 = 75_957_725;
+
+/// One add-on's row on the page, where it is on screen now.
+#[derive(Clone, Debug)]
+pub struct AddonRowAt {
+    pub addon: Addon,
+    pub card: Rect,
+    /// The buttons on its bottom line.
+    pub buttons: Vec<(Rect, AddonButton)>,
+    /// Where the progress bar goes (a downloading row), full text width.
+    pub bar: Rect,
+    pub text_x: f32,
+    pub text_w: f32,
+}
+
+impl AppState {
+    /// This device can use the add-on at all (a row that it cannot use is never listed).
+    pub fn addon_usable(&self, a: Addon) -> bool {
+        match a {
+            Addon::NvidiaRtx => self.desktop && (self.rtx_pages || self.rtx_frames),
+            Addon::QualcommAi => !self.desktop && self.addons.qualcomm_chip,
+            Addon::TranslationPack => true,
+        }
+    }
+
+    /// The add-ons this device can use, in the page's order.
+    pub fn addons_listed(&self) -> Vec<Addon> {
+        Addon::ALL.into_iter().filter(|a| self.addon_usable(*a)).collect()
+    }
+
+    /// The files are on this device (whatever a download is doing).
+    pub fn addon_here(&self, a: Addon) -> bool {
+        match a {
+            Addon::NvidiaRtx => !self.rtx_files_needed,
+            Addon::QualcommAi => self.npu_ready,
+            Addon::TranslationPack => !self.translate_pack.is_empty(),
+        }
+    }
+
+    /// Every language ticked in Settings has its reader in the pack.
+    fn translate_pack_complete(&self) -> bool {
+        let ticked = self.settings.translate_sources.split(',').map(str::trim).filter(|c| !c.is_empty());
+        let have: Vec<&str> = self.translate_pack.iter().map(|s| script_of_code(script_code(*s))).collect();
+        ticked.into_iter().all(|c| have.contains(&script_of_code(c)))
+    }
+
+    /// What the download of the add-on costs, in bytes (0 when not known yet).
+    pub fn addon_download_bytes(&self, a: Addon) -> u64 {
+        match a {
+            Addon::NvidiaRtx => nvidia_mb() as u64 * 1_000_000,
+            Addon::QualcommAi => if self.addons.qualcomm_bytes > 0 { self.addons.qualcomm_bytes } else { QUALCOMM_DOWNLOAD_BYTES },
+            Addon::TranslationPack => pack_bytes(&self.addons.pack_parts, &self.settings.translate_sources),
+        }
+    }
+
+    /// The row's state.
+    pub fn addon_state(&self, a: Addon) -> AddonState {
+        match self.addons.run(a) {
+            Some(AddonRun::Downloading { done, total }) => AddonState::Downloading { done: *done, total: *total },
+            Some(AddonRun::Failed(why)) if !self.addon_here(a) || a == Addon::TranslationPack => AddonState::Failed(why.clone()),
+            _ if self.addon_here(a) && (a != Addon::TranslationPack || self.translate_pack_complete()) => {
+                AddonState::Ready { bytes: self.addons.disk.get(&a).copied().unwrap_or(0) }
+            }
+            _ => AddonState::Missing,
+        }
+    }
+
+    /// The add-on a feature needs when this device could use the feature but it is not here.
+    pub fn feature_blocked(&self, f: Feature) -> Option<Addon> {
+        let usable = match f {
+            Feature::RtxUpscaler | Feature::RtxFrames | Feature::RtxHdr => self.desktop && self.rtx_frames,
+            Feature::RtxPages => self.desktop && self.rtx_pages,
+            Feature::Translate => true,
+        };
+        let a = f.addon();
+        (usable && !self.addon_here(a)).then_some(a)
+    }
+
+    /// The line under a greyed feature.
+    pub fn feature_note(&self, f: Feature) -> Option<String> {
+        self.feature_blocked(f).map(|a| a.needs_line())
+    }
+
+    /// A row of a settings page that is greyed for want of an add-on: the add-on it needs.
+    pub fn settings_row_blocked(&self, sec: SettingsSection, idx: usize) -> Option<Addon> {
+        match sec {
+            SettingsSection::Player if self.desktop && self.rtx_hdr && idx == self.player_hdr_row() && !self.settings.player_rtx_hdr => {
+                self.feature_blocked(Feature::RtxHdr)
+            }
+            _ => None,
+        }
+    }
+
+    /// The feature behind a video upscaler's setting key.
+    pub fn upscaler_feature(key: &str) -> Option<Feature> {
+        (key == "rtx").then_some(Feature::RtxUpscaler)
+    }
+
+    /// The page's second line on More.
+    pub fn addons_summary(&self) -> String {
+        let listed = self.addons_listed();
+        let going = listed.iter().filter(|a| matches!(self.addon_state(**a), AddonState::Downloading { .. })).count();
+        if going > 0 {
+            return format!("{going} downloading");
+        }
+        let ready = listed.iter().filter(|a| matches!(self.addon_state(**a), AddonState::Ready { .. })).count();
+        format!("{ready} of {} downloaded", listed.len())
+    }
+
+    pub fn open_addons(&mut self) {
+        self.addons.asking_delete = None;
+        self.push_screen(Screen::Addons);
+    }
+
+    /// A greyed choice was clicked: say what it needs and open the page. Nothing is turned on
+    /// and nothing is downloaded.
+    pub fn needs_addon(&mut self, a: Addon, db: &MangaDb) {
+        if self.screen == Screen::Player {
+            // The video stops (its place is kept) so it does not play behind another page.
+            self.close_player(db);
+        }
+        self.toast(a.needs_line());
+        self.open_addons();
+    }
+
+    // ---- the buttons ----
+
+    /// Download (or Try again): sends the host off, and the row shows the bar at once.
+    pub fn addon_get(&mut self, a: Addon) {
+        if matches!(self.addon_state(a), AddonState::Downloading { .. }) || !self.addon_usable(a) {
+            return;
+        }
+        match a {
+            Addon::NvidiaRtx => self.cmds.push(AppCmd::GetRtxFiles),
+            Addon::QualcommAi => {
+                self.npu_installing = true;
+                self.cmds.push(AppCmd::InstallNpuRuntime);
+            }
+            Addon::TranslationPack => {
+                let langs = self.settings.translate_sources.clone();
+                self.translate_pack_busy = true;
+                self.cmds.push(AppCmd::DownloadTranslatePack { langs });
+            }
+        }
+        let total = self.addon_download_bytes(a);
+        self.addons.set_run(a, AddonRun::Downloading { done: 0, total });
+    }
+
+    /// Cancel: stops the transfer and removes what it had saved.
+    pub fn addon_cancel(&mut self, a: Addon) {
+        if matches!(self.addon_state(a), AddonState::Downloading { .. }) {
+            self.cmds.push(AppCmd::CancelAddon(a));
+        }
+    }
+
+    /// Delete was pressed: asks first.
+    pub fn addon_ask_delete(&mut self, a: Addon) {
+        if matches!(self.addon_state(a), AddonState::Ready { .. }) {
+            self.addons.asking_delete = Some(a);
+        }
+    }
+
+    /// The question's Delete: takes the files off the device. What needed them turns off.
+    pub fn addon_delete(&mut self, a: Addon) {
+        self.addons.asking_delete = None;
+        match a {
+            Addon::TranslationPack => {
+                self.translate_pack_busy = true;
+                self.cmds.push(AppCmd::DeleteTranslatePack);
+            }
+            _ => self.cmds.push(AppCmd::DeleteAddon(a)),
+        }
+    }
+
+    // ---- what the hosts report ----
+
+    /// Bytes arrived. True when the page on screen changes.
+    pub fn on_addon_progress(&mut self, a: Addon, done: u64, total: u64) -> bool {
+        let new = AddonRun::Downloading { done, total };
+        if self.addons.run(a) == Some(&new) {
+            return false;
+        }
+        self.addons.set_run(a, new);
+        self.screen == Screen::Addons
+    }
+
+    /// The download stopped before the end, and why.
+    pub fn on_addon_failed(&mut self, a: Addon, why: String) {
+        match a {
+            Addon::QualcommAi => self.npu_installing = false,
+            Addon::TranslationPack => self.translate_pack_busy = false,
+            Addon::NvidiaRtx => {}
+        }
+        self.addons.set_run(a, AddonRun::Failed(why.clone()));
+        self.toast(format!("Couldn't download {}: {why}", a.short()));
+    }
+
+    /// Cancel went through: the partial file is gone.
+    pub fn on_addon_cancelled(&mut self, a: Addon) {
+        match a {
+            Addon::QualcommAi => self.npu_installing = false,
+            Addon::TranslationPack => self.translate_pack_busy = false,
+            Addon::NvidiaRtx => {}
+        }
+        self.addons.clear_run(a);
+        self.toast(format!("Stopped. {} wasn't kept", capital(a.short())));
+    }
+
+    /// The files are all here. The features that waited can be chosen now; none is switched on.
+    pub fn on_addon_done(&mut self, a: Addon) {
+        self.addons.clear_run(a);
+        match a {
+            Addon::NvidiaRtx => self.rtx_files_needed = false,
+            Addon::QualcommAi => {
+                self.npu_installing = false;
+                self.npu_ready = true;
+            }
+            Addon::TranslationPack => self.translate_pack_busy = false,
+        }
+        let what = match a {
+            Addon::NvidiaRtx => "RTX upscaling, RTX HDR and RTX frame generation can be chosen now.",
+            Addon::QualcommAi => "Sharpening and translation can use the AI chip now.",
+            Addon::TranslationPack => "You can translate chapters now.",
+        };
+        self.toast(format!("{} ready. {what}", capital(a.short())));
+    }
+
+    /// The files were deleted: what needed them is greyed again.
+    pub fn on_addon_deleted(&mut self, a: Addon) {
+        self.addons.clear_run(a);
+        self.addons.disk.remove(&a);
+        match a {
+            Addon::NvidiaRtx => self.rtx_files_needed = self.rtx_pages,
+            Addon::QualcommAi => {
+                self.npu_installing = false;
+                self.npu_ready = false;
+            }
+            Addon::TranslationPack => self.translate_pack_busy = false,
+        }
+        self.toast(format!("Deleted {}", a.short()));
+    }
+
+    /// What a ready add-on takes on disk.
+    pub fn on_addon_disk(&mut self, a: Addon, bytes: u64) {
+        self.addons.disk.insert(a, bytes);
+    }
+
+    // ---- the page ----
+
+    /// The rows as drawn, in screen positions.
+    pub fn addon_rows(&self) -> Vec<AddonRowAt> {
+        let d = self.density;
+        let top = self.header_bottom() - self.scroll_y + if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } * d;
+        let (x, w) = (self.content_left() + ADDON_SIDE_DP * d, (self.content_width() - 2.0 * ADDON_SIDE_DP * d).max(1.0));
+        self.addons_listed()
+            .into_iter()
+            .enumerate()
+            .map(|(i, addon)| {
+                let card = Rect::new(x, top + i as f32 * (ADDON_ROW_DP + ADDON_GAP_DP) * d, w, ADDON_ROW_DP * d);
+                let state = self.addon_state(addon);
+                let by = card.y + card.h - (BUTTON_ROOM_DP - 4.0 + BUTTON_H_DP) * d;
+                let buttons = state
+                    .buttons()
+                    .into_iter()
+                    .map(|b| {
+                        let bw = BUTTON_W_DP * d;
+                        (Rect::new(card.x + card.w - 16.0 * d - bw, by, bw, BUTTON_H_DP * d), b)
+                    })
+                    .collect();
+                let text_x = card.x + 16.0 * d;
+                let text_w = (card.w - 32.0 * d).max(1.0);
+                AddonRowAt { addon, card, buttons, bar: Rect::new(text_x, card.y + 82.0 * d, text_w, 4.0 * d), text_x, text_w }
+            })
+            .collect()
+    }
+
+    /// How far the page scrolls.
+    pub fn addons_max_scroll(&self) -> f32 {
+        let d = self.density;
+        let n = self.addons_listed().len() as f32;
+        let h = (if self.modern() { gp::PAGE_TOP_DP } else { 12.0 } + n * (ADDON_ROW_DP + ADDON_GAP_DP) + 16.0) * d;
+        (h - (self.page_bottom() - self.header_bottom())).max(0.0)
+    }
+
+    /// The words on a row's bottom line (left of the button): its size, how far, why it
+    /// stopped, or what it takes. Second value: true for a problem (drawn in red).
+    pub fn addon_state_line(&self, a: Addon) -> (String, bool) {
+        match self.addon_state(a) {
+            AddonState::Missing => {
+                let bytes = self.addon_download_bytes(a);
+                if a == Addon::TranslationPack && !self.translate_pack.is_empty() {
+                    (format!("Reads {}. Download adds the languages ticked in Settings", self.translate_pack_names()), false)
+                } else {
+                    (if bytes > 0 { format!("Not downloaded · {}", size_words(bytes)) } else { "Not downloaded".to_string() }, false)
+                }
+            }
+            AddonState::Downloading { done, total } => (progress_words(done, total), false),
+            AddonState::Failed(why) => (why, true),
+            AddonState::Ready { bytes } => {
+                let mut s = String::from("Ready");
+                if a == Addon::TranslationPack && !self.translate_pack.is_empty() {
+                    s = format!("Ready · reads {}", self.translate_pack_names());
+                }
+                if bytes > 0 {
+                    s.push_str(&format!(" · takes {}", size_words(bytes)));
+                }
+                (s, false)
+            }
+        }
+    }
+
+    fn translate_pack_names(&self) -> String {
+        self.translate_pack.iter().map(|s| ui_translate::script_name(*s)).collect::<Vec<_>>().join(", ")
+    }
+
+    /// 0 to 1 for a downloading row's bar.
+    pub fn addon_share(&self, a: Addon) -> Option<f32> {
+        match self.addon_state(a) {
+            AddonState::Downloading { done, total } => Some(share(done, total)),
+            _ => None,
+        }
+    }
+
+    /// Where the delete question's box and its two buttons are: Cancel, then Delete.
+    pub fn addon_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
+        self.addons.asking_delete?;
+        let d = self.density;
+        let w = self.width.min(460.0 * d);
+        let (b, [c, x]) = gp::dialog(w, self.height, 3, d);
+        let dx = (self.width - w) * 0.5;
+        let shift = |r: Rect| Rect::new(r.x + dx, r.y, r.w, r.h);
+        Some((shift(b), [shift(c), shift(x)]))
+    }
+
+    /// A tap while the question is up: Delete deletes, anything else closes it.
+    pub(crate) fn addon_dialog_tap(&mut self, x: f32, y: f32) {
+        let Some((_, [_, del])) = self.addon_dialog_rects() else { return };
+        let Some(a) = self.addons.asking_delete else { return };
+        if del.contains(x, y) {
+            self.addon_delete(a);
+        } else {
+            self.addons.asking_delete = None;
+        }
+    }
+
+    pub(crate) fn addons_tap(&mut self, x: f32, y: f32) {
+        let rows = self.addon_rows();
+        for row in rows {
+            if !row.card.contains(x, y) {
+                continue;
+            }
+            let Some(b) = row.buttons.iter().find(|(r, _)| r.contains(x, y)).map(|(_, b)| *b) else { return };
+            match b {
+                AddonButton::Download | AddonButton::TryAgain => self.addon_get(row.addon),
+                AddonButton::Cancel => self.addon_cancel(row.addon),
+                AddonButton::Delete => self.addon_ask_delete(row.addon),
+            }
+            return;
+        }
+    }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn script_code(s: holo_translate::lines::Script) -> &'static str {
+    use holo_translate::lines::Script;
+    match s {
+        Script::Japanese => "ja",
+        Script::Korean => "ko",
+        Script::Chinese => "zh",
+        Script::Latin => "latin",
+    }
+}
+
+/// zh and latin share one reader, so ticking either is met by either.
+fn script_of_code(c: &str) -> &str {
+    if c == "latin" { "zh" } else { c }
+}

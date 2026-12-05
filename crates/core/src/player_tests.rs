@@ -1009,15 +1009,19 @@ fn the_method_row_shows_only_with_smooth_motion_on_a_computer_that_has_a_choice(
 }
 
 #[test]
-fn choosing_a_method_is_kept_and_rtx_asks_for_its_files() {
+fn choosing_a_method_is_kept_and_rtx_without_its_files_opens_add_ons() {
     let (db, mut st) = desktop_with_rtx(true);
     st.rtx_files_needed = true;
     st.apply_choice(Choice::PlayerSmoothMethod, 2, &db);
     assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Blend);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
     st.apply_choice(Choice::PlayerSmoothMethod, 1, &db);
+    assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Blend, "RTX waits for its files");
+    assert_eq!(st.screen, Screen::Addons);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)), "nothing is fetched on a choice");
+    st.rtx_files_needed = false;
+    st.apply_choice(Choice::PlayerSmoothMethod, 1, &db);
     assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Rtx);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
     st.cmds.clear();
     st.apply_choice(Choice::PlayerSmoothMethod, 0, &db);
     assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Automatic);
@@ -1148,15 +1152,16 @@ fn choosing_in_the_player_saves_the_same_setting_and_tells_the_computer_host() {
 }
 
 #[test]
-fn choosing_rtx_in_the_player_asks_for_nvidias_files_when_missing() {
+fn choosing_rtx_in_the_player_without_nvidias_files_opens_add_ons() {
     use crate::player::PlayerPanel::*;
     let (db, mut st) = playing_state();
     st.desktop = true;
     (st.rtx_video, st.rtx_frames, st.rtx_files_needed) = (true, true, true);
     open_panel(&mut st, Upscaler);
     pick(&mut st, &db, "NVIDIA RTX", 1_000);
-    assert_eq!(db.load_settings().player_upscaler, "rtx");
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
+    assert_ne!(db.load_settings().player_upscaler, "rtx", "greyed: not switched on");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)), "and nothing is downloaded");
+    assert_eq!(st.screen, Screen::Addons);
 }
 
 #[test]

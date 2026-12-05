@@ -51,7 +51,7 @@ fn settings_round_trip() {
 #[test]
 fn not_ready_until_pack_service_and_check() {
     let (_db, mut st) = state();
-    assert_eq!(st.translate_ready().unwrap_err(), "Download the translation pack in Settings");
+    assert_eq!(st.translate_ready().unwrap_err(), "Needs the translation pack. Get it in Add-ons.");
     st.on_translate_pack(vec![Script::Korean], false);
     assert_eq!(st.translate_ready().unwrap_err(), "Set up a translation service in Settings");
     st.settings.translate_kind = "openai".into();

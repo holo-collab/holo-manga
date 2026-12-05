@@ -1,0 +1,505 @@
+//! The Add-ons page and the rule for features that need one: which rows a device has, what
+//! each state offers, how far a download is, cancel and delete, greyed features, a click on
+//! a greyed choice, and what finishing a download changes.
+
+use super::*;
+use crate::addons::*;
+use holo_translate::lines::Script;
+
+fn device(desktop: bool) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.desktop = desktop;
+    st.width = if desktop { 1280.0 } else { 780.0 };
+    st.height = if desktop { 820.0 } else { 1688.0 };
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.settings.new_look_note_seen = true;
+    if desktop {
+        st.set_window_width(st.width);
+    }
+    st.cmds.clear();
+    (db, st)
+}
+
+/// A computer with an NVIDIA card that plays video through the app's own player.
+fn nvidia(files_here: bool) -> (MangaDb, AppState) {
+    let (db, mut st) = device(true);
+    (st.rtx_video, st.rtx_frames, st.rtx_pages, st.rtx_hdr) = (true, true, true, true);
+    st.rtx_files_needed = !files_here;
+    (db, st)
+}
+
+fn qualcomm_phone() -> (MangaDb, AppState) {
+    let (db, mut st) = device(false);
+    st.addons.qualcomm_chip = true;
+    (db, st)
+}
+
+fn cmds(st: &AppState, f: impl Fn(&AppCmd) -> bool) -> usize {
+    st.cmds.iter().filter(|c| f(c)).count()
+}
+
+fn tap(st: &mut AppState, db: &MangaDb, r: Rect, now: u64) {
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, now, db);
+    st.on_touch(2, x, y, now + 30, db);
+}
+
+fn button(st: &AppState, a: Addon, b: AddonButton) -> Rect {
+    let row = st.addon_rows().into_iter().find(|r| r.addon == a).expect("the row is listed");
+    row.buttons.iter().find(|(_, x)| *x == b).map(|(r, _)| *r).unwrap_or_else(|| panic!("{a:?} has no {b:?} button: {:?}", row.buttons))
+}
+
+// ---- which rows a device has ----
+
+#[test]
+fn a_device_lists_only_the_add_ons_it_can_use() {
+    let (_, phone) = device(false);
+    assert_eq!(phone.addons_listed(), [Addon::TranslationPack], "no Snapdragon, no NVIDIA");
+    let (_, snap) = qualcomm_phone();
+    assert_eq!(snap.addons_listed(), [Addon::QualcommAi, Addon::TranslationPack]);
+    let (_, mac) = device(true);
+    assert_eq!(mac.addons_listed(), [Addon::TranslationPack], "a computer without an NVIDIA card (a Mac)");
+    let (_, rtx) = nvidia(false);
+    assert_eq!(rtx.addons_listed(), [Addon::NvidiaRtx, Addon::TranslationPack]);
+    let (_, mut phone_rtx) = device(false);
+    (phone_rtx.rtx_pages, phone_rtx.rtx_frames) = (true, true);
+    assert_eq!(phone_rtx.addons_listed(), [Addon::TranslationPack], "NVIDIA is never on a phone");
+    let (_, mut computer_qc) = device(true);
+    computer_qc.addons.qualcomm_chip = true;
+    assert_eq!(computer_qc.addons_listed(), [Addon::TranslationPack], "Qualcomm is never on a computer");
+}
+
+#[test]
+fn more_has_an_add_ons_row_next_to_downloads_that_opens_the_page() {
+    let (db, mut st) = device(false);
+    st.screen = Screen::Main(MainTab::More);
+    let rows: Vec<MoreRow> = st.more_infos().iter().map(|i| i.row).collect();
+    let at = |r| rows.iter().position(|x| *x == r).unwrap();
+    assert_eq!(at(MoreRow::Addons), at(MoreRow::Downloads) + 1);
+    let (y, h) = st.more_row_y(MoreRow::Addons);
+    st.on_touch(0, 300.0, y + h * 0.5, 1_000, &db);
+    st.on_touch(2, 300.0, y + h * 0.5, 1_030, &db);
+    assert_eq!(st.screen, Screen::Addons);
+    let info = st.more_infos().iter().find(|i| i.row == MoreRow::Addons).cloned().unwrap();
+    assert_eq!((info.title, info.desc.as_str()), ("Add-ons", "0 of 1 downloaded"));
+}
+
+// ---- each state and its buttons ----
+
+#[test]
+fn each_state_has_its_own_buttons() {
+    assert_eq!(AddonState::Missing.buttons(), [AddonButton::Download]);
+    assert_eq!(AddonState::Downloading { done: 1, total: 2 }.buttons(), [AddonButton::Cancel]);
+    assert_eq!(AddonState::Failed("no network".into()).buttons(), [AddonButton::TryAgain]);
+    assert_eq!(AddonState::Ready { bytes: 5 }.buttons(), [AddonButton::Delete]);
+    assert_eq!(AddonButton::TryAgain.label(), "Try again");
+}
+
+#[test]
+fn a_row_goes_from_missing_to_downloading_to_ready() {
+    let (_, mut st) = nvidia(false);
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Missing);
+    st.addon_get(Addon::NvidiaRtx);
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Downloading { done: 0, total: nvidia_mb() as u64 * 1_000_000 });
+    st.on_addon_progress(Addon::NvidiaRtx, 123_000_000, 436_000_000);
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Downloading { done: 123_000_000, total: 436_000_000 });
+    st.on_addon_done(Addon::NvidiaRtx);
+    st.on_addon_disk(Addon::NvidiaRtx, 440_000_000);
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Ready { bytes: 440_000_000 });
+    let (line, bad) = st.addon_state_line(Addon::NvidiaRtx);
+    assert_eq!((line.as_str(), bad), ("Ready · takes 440 MB", false));
+}
+
+#[test]
+fn the_state_line_says_size_progress_reason_or_space() {
+    let (_, mut st) = nvidia(false);
+    let want = format!("Not downloaded · {} MB", nvidia_mb());
+    assert_eq!(st.addon_state_line(Addon::NvidiaRtx).0, want);
+    st.on_addon_progress(Addon::NvidiaRtx, 123_000_000, 436_000_000);
+    assert_eq!(st.addon_state_line(Addon::NvidiaRtx).0, "123 of 436 MB");
+    st.on_addon_failed(Addon::NvidiaRtx, "the network dropped".into());
+    assert_eq!(st.addon_state_line(Addon::NvidiaRtx), ("the network dropped".to_string(), true));
+}
+
+// ---- progress maths ----
+
+#[test]
+fn progress_is_worked_out_from_real_byte_counts() {
+    assert_eq!(share(0, 0), 0.0, "no total yet: nothing is drawn");
+    assert_eq!(share(109_000_000, 436_000_000), 0.25);
+    assert_eq!(share(900, 436), 1.0, "never past the end");
+    assert_eq!(progress_words(123_400_000, 436_000_000), "123 of 436 MB");
+    assert_eq!(progress_words(0, 436_000_000), "0 of 436 MB");
+    assert_eq!(progress_words(1_240_000_000, 2_000_000_000), "1.2 of 2.0 GB");
+    assert_eq!(progress_words(2_000, 0), "2 KB so far");
+    assert_eq!(size_words(436_000_000), "436 MB");
+    assert_eq!(size_words(820_000), "820 KB");
+    assert_eq!(size_words(1_500_000_000), "1.5 GB");
+}
+
+#[test]
+fn the_bar_follows_each_report_and_a_report_that_changes_nothing_draws_nothing() {
+    let (_, mut st) = nvidia(false);
+    st.screen = Screen::Addons;
+    st.addon_get(Addon::NvidiaRtx);
+    assert!(st.on_addon_progress(Addon::NvidiaRtx, 10_000_000, 436_000_000), "the page on screen changed");
+    assert!(!st.on_addon_progress(Addon::NvidiaRtx, 10_000_000, 436_000_000), "the same count again: nothing to draw");
+    let before = st.addon_share(Addon::NvidiaRtx).unwrap();
+    st.on_addon_progress(Addon::NvidiaRtx, 200_000_000, 436_000_000);
+    assert!(st.addon_share(Addon::NvidiaRtx).unwrap() > before);
+    st.screen = Screen::Main(MainTab::Library);
+    assert!(!st.on_addon_progress(Addon::NvidiaRtx, 300_000_000, 436_000_000), "off the page nothing needs drawing");
+    st.screen = Screen::Addons;
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Downloading { done: 300_000_000, total: 436_000_000 }, "a download goes on while the page is away");
+}
+
+#[test]
+fn the_translation_pack_costs_each_file_once() {
+    let part = |n: &str, b: u64, l: &[&str]| PackPart { name: n.into(), bytes: b, langs: l.iter().map(|x| x.to_string()).collect() };
+    let parts = vec![part("sorter", 40, &[]), part("tracer", 50, &[]), part("ja", 20, &["ja"]), part("ko", 10, &["ko"]), part("zh", 7, &["zh", "latin"])];
+    assert_eq!(pack_bytes(&parts, "ja"), 110);
+    assert_eq!(pack_bytes(&parts, "ja,ko"), 120);
+    assert_eq!(pack_bytes(&parts, "zh,latin"), 97, "Chinese and Latin share one reader");
+    assert_eq!(pack_bytes(&parts, ""), 90, "only what every language needs");
+}
+
+#[test]
+fn the_phone_lists_its_pack_files_in_one_line() {
+    let parts = pack_parts_from_spec("sorter.tflite,43242136,;reader-ja.tflite,21151728,ja;zh.tflite,100,zh|latin;broken;x,notanumber,");
+    assert_eq!(parts.len(), 3, "a part that can't be read is skipped");
+    assert_eq!(parts[0], PackPart { name: "sorter.tflite".into(), bytes: 43_242_136, langs: vec![] });
+    assert_eq!(parts[2].langs, ["zh", "latin"]);
+    assert_eq!(pack_bytes(&parts, "ja"), 43_242_136 + 21_151_728);
+}
+
+// ---- download, cancel, try again, delete ----
+
+#[test]
+fn download_asks_the_host_once_and_shows_the_bar_at_once() {
+    let (db, mut st) = nvidia(false);
+    st.screen = Screen::Addons;
+    let r = button(&st, Addon::NvidiaRtx, AddonButton::Download);
+    tap(&mut st, &db, r, 1_000);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::GetRtxFiles)), 1);
+    assert!(matches!(st.addon_state(Addon::NvidiaRtx), AddonState::Downloading { .. }));
+    assert!(st.addon_rows()[0].buttons.iter().any(|(_, b)| *b == AddonButton::Cancel), "the button became Cancel");
+    st.addon_get(Addon::NvidiaRtx);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::GetRtxFiles)), 1, "a second press does not start a second download");
+}
+
+#[test]
+fn each_add_on_asks_its_own_host_command() {
+    let (_, mut st) = qualcomm_phone();
+    st.addon_get(Addon::QualcommAi);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::InstallNpuRuntime)), 1);
+    st.settings.translate_sources = "ja,ko".into();
+    st.addon_get(Addon::TranslationPack);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::DownloadTranslatePack { langs } if langs == "ja,ko")), 1);
+    assert_eq!(st.addon_download_bytes(Addon::QualcommAi), QUALCOMM_DOWNLOAD_BYTES);
+}
+
+#[test]
+fn cancel_asks_the_host_to_stop_and_the_row_goes_back_when_it_has() {
+    let (db, mut st) = nvidia(false);
+    st.screen = Screen::Addons;
+    st.addon_get(Addon::NvidiaRtx);
+    st.on_addon_progress(Addon::NvidiaRtx, 50_000_000, 436_000_000);
+    st.cmds.clear();
+    let r = button(&st, Addon::NvidiaRtx, AddonButton::Cancel);
+    tap(&mut st, &db, r, 2_000);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::CancelAddon(Addon::NvidiaRtx))), 1);
+    st.on_addon_cancelled(Addon::NvidiaRtx);
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Missing);
+    assert!(st.rtx_files_needed, "nothing was kept");
+    assert!(st.active_toast().unwrap().starts_with("Stopped."), "{:?}", st.active_toast());
+}
+
+#[test]
+fn a_download_that_stopped_says_why_and_try_again_starts_it_over() {
+    let (db, mut st) = nvidia(false);
+    st.screen = Screen::Addons;
+    st.addon_get(Addon::NvidiaRtx);
+    st.on_addon_failed(Addon::NvidiaRtx, "the connection dropped".into());
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Failed("the connection dropped".into()));
+    st.cmds.clear();
+    let r = button(&st, Addon::NvidiaRtx, AddonButton::TryAgain);
+    tap(&mut st, &db, r, 3_000);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::GetRtxFiles)), 1);
+    assert!(matches!(st.addon_state(Addon::NvidiaRtx), AddonState::Downloading { done: 0, .. }));
+}
+
+#[test]
+fn delete_asks_first_in_the_words_it_was_given_then_removes_the_files() {
+    let (db, mut st) = nvidia(true);
+    st.screen = Screen::Addons;
+    let r = button(&st, Addon::NvidiaRtx, AddonButton::Delete);
+    tap(&mut st, &db, r, 1_000);
+    assert_eq!(st.addons.asking_delete, Some(Addon::NvidiaRtx));
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::DeleteAddon(_))), 0, "pressing Delete deletes nothing");
+    let (title, text) = Addon::NvidiaRtx.delete_question();
+    assert_eq!(title, "Delete NVIDIA's RTX video files?");
+    assert_eq!(text, "RTX upscaling, RTX HDR and RTX frame generation will stop working until you download them again.");
+    let (_, [_, del]) = st.addon_dialog_rects().unwrap();
+    tap(&mut st, &db, del, 2_000);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::DeleteAddon(Addon::NvidiaRtx))), 1);
+    assert!(st.addons.asking_delete.is_none());
+    st.on_addon_deleted(Addon::NvidiaRtx);
+    assert_eq!(st.addon_state(Addon::NvidiaRtx), AddonState::Missing);
+    assert!(st.rtx_files_needed, "the features that need them are greyed again");
+}
+
+#[test]
+fn the_delete_question_can_be_turned_down_and_back_closes_it_first() {
+    let (db, mut st) = nvidia(true);
+    st.screen = Screen::Addons;
+    st.addon_ask_delete(Addon::NvidiaRtx);
+    let (_, [cancel, _]) = st.addon_dialog_rects().unwrap();
+    tap(&mut st, &db, cancel, 1_000);
+    assert!(st.addons.asking_delete.is_none());
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::DeleteAddon(_))), 0);
+    st.addon_ask_delete(Addon::NvidiaRtx);
+    st.handle_back(&db);
+    assert!(st.addons.asking_delete.is_none());
+    assert_eq!(st.screen, Screen::Addons, "Back closed the question, not the page");
+    st.addon_ask_delete(Addon::QualcommAi);
+    assert!(st.addons.asking_delete.is_none(), "only a ready add-on asks");
+}
+
+#[test]
+fn the_translation_pack_deletes_through_its_own_command() {
+    let (_, mut st) = device(false);
+    st.settings.translate_sources = "ja,ko".into();
+    st.on_translate_pack(vec![Script::Japanese, Script::Korean], false);
+    st.addon_ask_delete(Addon::TranslationPack);
+    assert_eq!(st.addons.asking_delete, Some(Addon::TranslationPack));
+    st.addon_delete(Addon::TranslationPack);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::DeleteTranslatePack)), 1);
+}
+
+#[test]
+fn the_translation_row_follows_the_languages_ticked() {
+    let (_, mut st) = device(false);
+    st.settings.translate_sources = "ja".into();
+    assert_eq!(st.addon_state(Addon::TranslationPack), AddonState::Missing);
+    st.on_translate_pack(vec![Script::Japanese], false);
+    assert!(matches!(st.addon_state(Addon::TranslationPack), AddonState::Ready { .. }));
+    assert_eq!(st.addon_state_line(Addon::TranslationPack).0, "Ready · reads Japanese");
+    st.settings.translate_sources = "ja,ko".into();
+    assert_eq!(st.addon_state(Addon::TranslationPack), AddonState::Missing, "Korean is ticked and not here");
+    assert!(st.addon_state_line(Addon::TranslationPack).0.starts_with("Reads Japanese."));
+    assert!(st.addon_here(Addon::TranslationPack), "translating Japanese still works");
+}
+
+// ---- features that need an add-on ----
+
+fn notes() -> (String, String) {
+    (Addon::NvidiaRtx.needs_line(), Addon::TranslationPack.needs_line())
+}
+
+#[test]
+fn the_line_under_a_greyed_feature_names_what_it_needs() {
+    let (rtx, tr) = notes();
+    assert_eq!(rtx, "Needs NVIDIA's RTX video files. Get them in Add-ons.");
+    assert_eq!(tr, "Needs the translation pack. Get it in Add-ons.");
+    assert_eq!(Addon::QualcommAi.needs_line(), "Needs Qualcomm's AI chip files. Get them in Add-ons.");
+}
+
+#[test]
+fn every_rtx_feature_is_greyed_without_the_files_and_free_with_them() {
+    let (_, mut st) = nvidia(false);
+    for f in [Feature::RtxUpscaler, Feature::RtxFrames, Feature::RtxHdr, Feature::RtxPages] {
+        assert_eq!(st.feature_blocked(f), Some(Addon::NvidiaRtx), "{f:?}");
+        assert_eq!(st.feature_note(f).as_deref(), Some("Needs NVIDIA's RTX video files. Get them in Add-ons."));
+    }
+    st.on_addon_done(Addon::NvidiaRtx);
+    for f in [Feature::RtxUpscaler, Feature::RtxFrames, Feature::RtxHdr, Feature::RtxPages] {
+        assert_eq!(st.feature_blocked(f), None, "{f:?} can be chosen once the files are here");
+    }
+    // A computer with no card has no such feature to grey at all.
+    let (_, mac) = device(true);
+    assert_eq!(mac.feature_blocked(Feature::RtxUpscaler), None);
+    assert_eq!(mac.feature_blocked(Feature::RtxPages), None);
+}
+
+#[test]
+fn the_translate_feature_is_greyed_until_the_pack_is_here() {
+    let (_, mut st) = device(false);
+    assert_eq!(st.feature_blocked(Feature::Translate), Some(Addon::TranslationPack));
+    st.on_translate_pack(vec![Script::Japanese], false);
+    assert_eq!(st.feature_blocked(Feature::Translate), None);
+}
+
+/// The choices of a list, as (label, blocked).
+fn list(st: &AppState, c: Choice) -> Vec<(String, bool)> {
+    let (labels, _) = st.choice_options(c);
+    labels.into_iter().enumerate().map(|(i, l)| (l, st.choice_blocked(c, i).is_some())).collect()
+}
+
+#[test]
+fn the_rtx_lines_in_the_settings_lists_are_greyed_and_a_click_opens_add_ons() {
+    let (db, mut st) = nvidia(false);
+    st.settings.player_smooth = 2;
+    st.settings.player_upscaler = "off".into();
+    assert!(list(&st, Choice::PlayerUpscaler).contains(&("NVIDIA RTX".to_string(), true)));
+    assert!(list(&st, Choice::PlayerSmoothMethod).contains(&("NVIDIA RTX frames".to_string(), true)));
+    assert!(list(&st, Choice::PageUpscaler).contains(&("NVIDIA RTX".to_string(), true)));
+    assert!(list(&st, Choice::PlayerUpscaler).iter().filter(|(_, b)| *b).count() == 1, "only the RTX line is greyed");
+    // Click each greyed line: Add-ons opens, nothing is set, nothing is downloaded.
+    for (c, name) in [(Choice::PlayerUpscaler, "NVIDIA RTX"), (Choice::PlayerSmoothMethod, "NVIDIA RTX frames"), (Choice::PageUpscaler, "NVIDIA RTX")] {
+        st.screen = Screen::SettingsSub(SettingsSection::Player);
+        let before = format!("{:?}", st.settings);
+        let i = st.choice_options(c).0.iter().position(|n| n == name).unwrap();
+        st.apply_choice(c, i, &db);
+        assert_eq!(st.screen, Screen::Addons, "{c:?}");
+        assert_eq!(format!("{:?}", st.settings), before, "{c:?} was not switched on");
+        assert_eq!(cmds(&st, |c| matches!(c, AppCmd::GetRtxFiles)), 0, "no silent download");
+        assert_eq!(st.active_toast().unwrap(), "Needs NVIDIA's RTX video files. Get them in Add-ons.");
+    }
+}
+
+#[test]
+fn a_real_click_on_a_greyed_line_of_the_open_list_opens_add_ons() {
+    let (db, mut st) = nvidia(false);
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    let idx = 4;
+    assert_eq!(st.setting_choice_at(SettingsSection::Player, idx), Some(Choice::PlayerUpscaler));
+    assert!(st.settings_row_choice(SettingsSection::Player, idx));
+    let rows = st.choice_rows();
+    let names = st.choice_options(Choice::PlayerUpscaler).0;
+    let i = names.iter().position(|n| n == "NVIDIA RTX").unwrap();
+    let plain = rows[0].0.h;
+    assert!(rows[i].0.h > plain, "a greyed line is taller: its note sits under it");
+    tap(&mut st, &db, rows[i].0, 5_000);
+    assert_eq!(st.screen, Screen::Addons);
+    assert_ne!(st.settings.player_upscaler, "rtx");
+}
+
+#[test]
+fn with_the_files_the_same_lines_are_choosable() {
+    let (db, mut st) = nvidia(true);
+    st.settings.player_smooth = 2;
+    for c in [Choice::PlayerUpscaler, Choice::PlayerSmoothMethod, Choice::PageUpscaler] {
+        assert!(list(&st, c).iter().all(|(_, b)| !*b), "{c:?}");
+    }
+    let i = st.choice_options(Choice::PlayerUpscaler).0.iter().position(|n| n == "NVIDIA RTX").unwrap();
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    st.apply_choice(Choice::PlayerUpscaler, i, &db);
+    assert_eq!(st.settings.player_upscaler, "rtx");
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Player), "it just worked");
+    st.apply_choice(Choice::PlayerSmoothMethod, 1, &db);
+    assert_eq!(st.settings.player_smooth_method, crate::model::SmoothMethod::Rtx);
+}
+
+#[test]
+fn rtx_hdr_stays_off_and_opens_add_ons_without_the_files() {
+    let (db, mut st) = nvidia(false);
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    assert_eq!(st.rtx_hdr_note(), "Needs NVIDIA's RTX video files. Get them in Add-ons.");
+    st.toggle_rtx_hdr(&db);
+    assert!(!st.settings.player_rtx_hdr);
+    assert_eq!(st.screen, Screen::Addons);
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::GetRtxFiles)), 0);
+    // Turning it off is never held back.
+    st.settings.player_rtx_hdr = true;
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    st.toggle_rtx_hdr(&db);
+    assert!(!st.settings.player_rtx_hdr);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Player));
+}
+
+#[test]
+fn stepping_through_the_upscalers_skips_nothing_but_stops_at_a_greyed_one() {
+    let (db, mut st) = nvidia(false);
+    st.settings.npu_model_realesrgan = true;
+    st.screen = Screen::SettingsSub(SettingsSection::Reader);
+    st.cycle_page_upscaler(&db);
+    assert!(!st.settings.sharpen_rtx, "the RTX step is held back");
+    assert_eq!(st.screen, Screen::Addons);
+    let (db, mut st) = nvidia(false);
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    for _ in 0..8 {
+        st.cycle_player_upscaler(&db);
+        assert_ne!(st.settings.player_upscaler, "rtx");
+        if st.screen == Screen::Addons {
+            break;
+        }
+    }
+    assert_eq!(st.screen, Screen::Addons);
+}
+
+#[test]
+fn the_players_picture_list_greys_rtx_with_its_note_and_a_click_opens_add_ons() {
+    use crate::player::PlayerPanel::*;
+    let (db, mut st) = super::player_tests::playing_state();
+    st.desktop = true;
+    (st.rtx_video, st.rtx_frames, st.rtx_hdr) = (true, true, true);
+    st.rtx_files_needed = true;
+    st.settings.player_smooth = 2;
+    let panel = |st: &mut AppState, p| {
+        let pl = st.player.as_mut().unwrap();
+        (pl.drawer_open, pl.panel, pl.drawer_scroll) = (true, p, 0.0);
+    };
+    let labels = |st: &AppState| st.player_panel_items().into_iter().map(|(l, _, _)| l).collect::<Vec<_>>();
+    panel(&mut st, Upscaler);
+    let l = labels(&st);
+    let at = l.iter().position(|n| n == "NVIDIA RTX").unwrap();
+    assert_eq!(l[at + 1], "Needs NVIDIA's RTX video files. Get them in Add-ons.", "the note is right under the line");
+    panel(&mut st, SmoothMethod);
+    assert!(labels(&st).contains(&"Needs NVIDIA's RTX video files. Get them in Add-ons.".to_string()));
+    panel(&mut st, Look);
+    let l = labels(&st);
+    let at = l.iter().position(|n| n == "NVIDIA RTX HDR").unwrap();
+    assert!(l[at + 1].starts_with("Needs NVIDIA's RTX video files"));
+    // A click on the greyed HDR row: no HDR, the video stops, Add-ons opens.
+    let r = st.player_drawer_row_rect(at);
+    tap(&mut st, &db, r, 10_000);
+    assert!(!st.settings.player_rtx_hdr);
+    assert_eq!(st.screen, Screen::Addons);
+    assert!(st.player.is_none(), "the video stopped so it does not play behind another page");
+    assert_eq!(cmds(&st, |c| matches!(c, AppCmd::GetRtxFiles)), 0);
+}
+
+#[test]
+fn finishing_a_download_unlocks_what_waited_without_switching_anything_on() {
+    let (db, mut st) = nvidia(false);
+    st.settings.player_smooth = 2;
+    st.addon_get(Addon::NvidiaRtx);
+    let before = format!("{:?}", st.settings);
+    st.on_addon_done(Addon::NvidiaRtx);
+    assert_eq!(format!("{:?}", st.settings), before, "nothing was switched on");
+    assert_eq!(st.feature_blocked(Feature::RtxUpscaler), None);
+    assert!(list(&st, Choice::PlayerUpscaler).iter().all(|(_, b)| !*b), "no restart: the line is choosable at once");
+    assert!(st.active_toast().unwrap().starts_with("NVIDIA's RTX video files ready."), "{:?}", st.active_toast());
+    let i = st.choice_options(Choice::PlayerUpscaler).0.iter().position(|n| n == "NVIDIA RTX").unwrap();
+    st.apply_choice(Choice::PlayerUpscaler, i, &db);
+    assert_eq!(st.settings.player_upscaler, "rtx");
+}
+
+#[test]
+fn qualcomm_and_the_pack_report_through_the_same_calls() {
+    let (_, mut st) = qualcomm_phone();
+    st.addon_get(Addon::QualcommAi);
+    assert!(st.npu_installing);
+    st.on_addon_done(Addon::QualcommAi);
+    assert!(st.npu_ready && !st.npu_installing);
+    assert!(matches!(st.addon_state(Addon::QualcommAi), AddonState::Ready { .. }));
+    st.on_addon_deleted(Addon::QualcommAi);
+    assert!(!st.npu_ready);
+    st.addon_get(Addon::TranslationPack);
+    assert!(st.translate_pack_busy);
+    st.on_addon_failed(Addon::TranslationPack, "no network".into());
+    assert!(!st.translate_pack_busy, "the Translation page's Download works again");
+}
+
+#[test]
+fn a_missing_translation_pack_sends_a_translate_press_to_add_ons() {
+    let (db, mut st) = device(false);
+    let ch = ChapterItem { id: 7, name: "Ch 1".into(), ..Default::default() };
+    let m = MangaItem { id: 3, ..Default::default() };
+    st.press_translate(&ch, &m, &db, 1_000, false);
+    assert_eq!(st.active_toast().unwrap(), "Needs the translation pack. Get it in Add-ons.");
+    assert_eq!(st.toast_action(), Some(ToastAction::Addons));
+    assert_eq!(ToastAction::Addons.label(), "Add-ons");
+}

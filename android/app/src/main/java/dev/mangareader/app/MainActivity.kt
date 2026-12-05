@@ -89,6 +89,11 @@ class MainActivity : Activity() {
     // Dedicated pools so reading pages NEVER waits behind covers or library sync,
     // while ExtensionHost enforces safe per-source rate limits (1/source updates, 3/source pages).
     private val ioPool = Executors.newFixedThreadPool(4)
+    // Add-on downloads (Qualcomm's files, the translation pack) have their own threads, so a
+    // long one never holds up chapters, pages or covers.
+    private val addonPool = Executors.newFixedThreadPool(2)
+    private val npuCancel = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val packCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pagePool = Executors.newFixedThreadPool(4)
     private val updatePool = Executors.newFixedThreadPool(6)
     /**
@@ -316,7 +321,10 @@ class MainActivity : Activity() {
             NpuRuntime.cacheDir(this).absolutePath,
             NpuRuntime.statusSummary(this),
             NpuRuntime.isInstalled(this),
+            NpuRuntime.detectChip().isQualcomm,
         )
+        nativeSetPackFiles(TranslatePack.spec())
+        reportAddonDisk()
         onReloadExtensions()
         handleBackupIntent(intent)
     }
@@ -1408,33 +1416,74 @@ class MainActivity : Activity() {
         main.post { finish() }
     }
 
+    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk. */
+    private fun addonNews(kind: Int, addon: String, a: Long = 0, b: Long = 0, text: String = "") =
+        nativeAddonNews(kind, addon, a, b, text)
+
+    /** What each add-on takes on this phone, off the main thread. */
+    private fun reportAddonDisk() {
+        addonPool.execute {
+            addonNews(5, "translate", TranslatePack.diskBytes(this))
+            addonNews(5, "qualcomm", NpuRuntime.diskBytes(this))
+        }
+    }
+
     fun onInstallNpuRuntime() {
-        ioPool.execute {
-            val (ok, msg) = NpuRuntime.installFromMaven(this) { status ->
-                nativeToast(status)
+        npuCancel.set(false)
+        addonPool.execute {
+            val (ok, msg) = NpuRuntime.installFromMaven(this, npuCancel) { done, total -> addonNews(0, "qualcomm", done, total) }
+            when {
+                ok -> {
+                    nativeNpuUpdated(NpuRuntime.statusSummary(this), NpuRuntime.isInstalled(this))
+                    addonNews(3, "qualcomm")
+                    reportAddonDisk()
+                }
+                msg == NpuRuntime.CANCELLED -> addonNews(2, "qualcomm")
+                else -> addonNews(1, "qualcomm", text = msg)
             }
-            nativeNpuUpdated(
-                if (ok) NpuRuntime.statusSummary(this) else msg,
-                NpuRuntime.isInstalled(this),
-            )
-            nativeToast(msg)
         }
     }
 
     fun onDownloadTranslatePack(langs: String) {
-        ioPool.execute {
+        packCancel.set(false)
+        addonPool.execute {
             val want = langs.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-            val (_, msg) = TranslatePack.download(this, want) { status -> nativeToast(status) }
+            val (ok, msg) = TranslatePack.download(this, want, packCancel, { done, total -> addonNews(0, "translate", done, total) }) { }
             nativeTranslatePackChanged()
-            nativeToast(msg)
+            when {
+                ok -> {
+                    addonNews(3, "translate")
+                    reportAddonDisk()
+                }
+                msg == TranslatePack.CANCELLED -> addonNews(2, "translate")
+                else -> addonNews(1, "translate", text = msg.removePrefix("Translation pack download failed: "))
+            }
         }
     }
 
     fun onDeleteTranslatePack() {
-        ioPool.execute {
+        addonPool.execute {
             TranslatePack.delete(this)
             nativeTranslatePackChanged()
-            nativeToast("Translation pack deleted")
+            addonNews(4, "translate")
+        }
+    }
+
+    /** Cancel on the Add-ons page: stops the download and removes what it saved. */
+    fun onCancelAddon(addon: String) {
+        when (addon) {
+            "qualcomm" -> npuCancel.set(true)
+            "translate" -> packCancel.set(true)
+        }
+    }
+
+    /** Delete on the Add-ons page (the translation pack has onDeleteTranslatePack). */
+    fun onDeleteAddon(addon: String) {
+        if (addon != "qualcomm") return
+        addonPool.execute {
+            NpuRuntime.delete(this)
+            nativeNpuUpdated(NpuRuntime.statusSummary(this), false)
+            addonNews(4, "qualcomm")
         }
     }
 
@@ -1906,8 +1955,11 @@ class MainActivity : Activity() {
         cacheDir: String,
         status: String,
         ready: Boolean,
+        chip: Boolean,
     )
     private external fun nativeNpuUpdated(status: String, ready: Boolean)
+    private external fun nativeAddonNews(kind: Int, addon: String, a: Long, b: Long, text: String)
+    private external fun nativeSetPackFiles(spec: String)
     private external fun nativeTranslatePackChanged()
     private external fun nativeSurfaceReady(surface: Surface)
     private external fun nativeSurfaceDestroyed()

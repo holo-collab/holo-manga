@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
 /**
@@ -107,7 +108,23 @@ object NpuRuntime {
         }
     }
 
-    fun installFromMaven(ctx: Context, onProgress: (String) -> Unit): Pair<Boolean, String> {
+    /** The message of an install that was stopped by Cancel. */
+    const val CANCELLED = "cancelled"
+
+    /** Takes the AI chip files off the phone (and the compiled models made from them). */
+    fun delete(ctx: Context) {
+        npuDir(ctx).deleteRecursively()
+        cacheDir(ctx).deleteRecursively()
+    }
+
+    /** What the installed files and what was compiled from them take, in bytes. */
+    fun diskBytes(ctx: Context): Long = dirBytes(File(ctx.filesDir, "npu"))
+
+    /**
+     * Downloads both archives and keeps the chip's files. [onBytes] hears the bytes that have
+     * arrived and the total of the two archives (0 if it could not be asked); [cancel] stops it.
+     */
+    fun installFromMaven(ctx: Context, cancel: AtomicBoolean, onBytes: (Long, Long) -> Unit): Pair<Boolean, String> {
         val chip = detectChip()
         val hex = chip.hexVer
             ?: return false to "Unsupported NPU chip (${chip.label}); LiteRT CPU 4x works automatically"
@@ -117,21 +134,33 @@ object NpuRuntime {
             mkdirs()
         }
         return try {
-            onProgress("Downloading QNN 2.51.0 runtime for Hexagon $hex...")
             val client = OkHttpClient.Builder()
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(120, TimeUnit.SECONDS)
                 .build()
+            // The two archives' sizes, asked first so the bar knows the whole.
+            val total = downloads(hex).keys.sumOf { url ->
+                try {
+                    client.newCall(Request.Builder().url(url).head().build()).execute().use { it.header("Content-Length")?.toLongOrNull() ?: 0L }
+                } catch (_: Exception) {
+                    0L
+                }
+            }
+            var got = 0L
+            val throttle = Throttle()
+            onBytes(0, total)
             val extracted = HashSet<String>()
             for ((url, wanted) in downloads(hex)) client.newCall(Request.Builder().url(url).build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw RuntimeException("HTTP ${resp.code}")
-                val body = resp.body.byteStream()
+                if (!resp.isSuccessful) throw RuntimeException("the server answered ${resp.code}")
+                val body = CountingStream(resp.body.byteStream(), cancel) { n ->
+                    got += n
+                    if (throttle.due(got, total)) onBytes(got, total)
+                }
                 ZipInputStream(body.buffered(64 * 1024)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         if (entry.name in wanted) {
                             val name = entry.name.substringAfterLast('/')
-                            onProgress("Extracting $name...")
                             val dst = File(tmpDir, name)
                             dst.outputStream().use { out -> zis.copyTo(out, 64 * 1024) }
                             dst.setReadable(true, false)
@@ -159,11 +188,13 @@ object NpuRuntime {
             }
             tmpDir.deleteRecursively()
             Log.i(TAG, "Installed QNN NPU ($hex) libs: $extracted")
+            onBytes(total, total)
             true to "Qualcomm Hexagon $hex NPU ready!"
         } catch (t: Throwable) {
             tmpDir.deleteRecursively()
+            if (t is AddonCancelled || cancel.get()) return false to CANCELLED
             Log.e(TAG, "installFromMaven failed", t)
-            false to "NPU install failed: ${t.message}"
+            false to "the connection broke off (${t.message})"
         }
     }
 }
