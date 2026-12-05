@@ -474,3 +474,26 @@ fn a_short_desktop_window_has_a_tighter_chip_strip_too() {
     assert_eq!(desk(759.0).cat_strip_h(), 43.0, "4 above and below the chips, which stay 36 high");
     assert!(desk(759.0).short_screen() && !desk(760.0).short_screen());
 }
+
+#[test]
+fn chips_scrolled_under_the_header_light_only_where_they_show() {
+    let (_db, mut st) = wide_on(MainTab::Library);
+    st.categories = vec![Category { id: 1, name: "Reading".into(), ..Default::default() }];
+    st.settings.show_category_tabs = true;
+    let d = st.density;
+    let hb = st.header_bottom();
+    // Where the drawing leaves the chips: in a row at the strip, the second one is lit.
+    let mut seen = 0;
+    for dp in [0.0, 20.0, 40.0, 60.0, 90.0, 140.0] {
+        st.scroll_y = dp * d;
+        let Some(c) = st.library_flow_layout().and_then(|f| f.chips) else { continue };
+        st.cat_tab_hits = (0..4).map(|i| Rect::new(c.x + i as f32 * 120.0 * d, c.y, 110.0 * d, c.h)).collect();
+        for s in st.hover_spots() {
+            if st.cat_tab_hits.iter().any(|h| h.x == s.rect.x) {
+                seen += 1;
+                assert!(s.rect.y >= hb - 0.01, "scroll {dp}: a chip lights at y {} above the header's edge {hb}", s.rect.y);
+            }
+        }
+    }
+    assert!(seen > 0, "the chips light when they are on show");
+}

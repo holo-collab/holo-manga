@@ -787,7 +787,7 @@ impl AppState {
             } else {
                 Rect::new(r.x, r.y, r.w, r.h)
             };
-            out.push(HoverSpot { rect, tip: "" });
+            self.push_clipped(out, rect, "");
         }
     }
 
