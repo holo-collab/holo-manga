@@ -93,7 +93,7 @@ fn unknown_source_language_is_refused() {
         st.script_for_manga(&m(7)).unwrap_err(),
         "Translation works on Japanese, Korean, Chinese and Latin-letter sources such as English and Indonesian"
     );
-    assert!(st.script_for_manga(&m(6)).unwrap_err().contains("Tick Read English and others"));
+    assert!(st.script_for_manga(&m(6)).unwrap_err().contains("Tick Read English, Indonesian and more"));
     st.on_translate_pack(vec![Script::Chinese, Script::Latin], true);
     assert_eq!(st.script_for_manga(&m(6)), Ok(Script::Latin), "an English source reads with the Latin reader");
     st.on_translate_pack(vec![Script::Korean], true);
