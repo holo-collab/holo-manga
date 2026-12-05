@@ -72,6 +72,23 @@ impl AppState {
         self.media_switch_below()
     }
 
+    /// A computer's Modern window beside its side panel: every page's content scrolls under the
+    /// floating glass controls at the top, as the phone's does, and the header washes it.
+    pub fn desk_under_glass(&self) -> bool {
+        self.desktop && self.modern() && self.side_frame() > 0.0 && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+    }
+
+    /// The pages whose rows may go up under the header (drawn to the top of the screen):
+    /// the phone's scrolling tab pages and, on a computer, every page.
+    pub fn rows_under_header(&self) -> bool {
+        self.top_scrolls() || self.desk_under_glass()
+    }
+
+    /// The header's soft edge shows: the page has moved under it.
+    pub fn header_edge_on(&self) -> bool {
+        self.top_scrolled() || (self.desk_under_glass() && self.scroll_y > self.density)
+    }
+
     /// Pages whose big title scrolls away under the header: the tab pages above, and More.
     pub fn title_scrolls(&self) -> bool {
         self.top_scrolls() || (self.modern() && self.phone_layout() && !self.use_nav_rail() && self.screen == Screen::Main(MainTab::More))

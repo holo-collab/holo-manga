@@ -106,8 +106,8 @@ fn the_desktop_in_each_of_the_boards_states() {
     let _ = ThemeMode::Dark;
 }
 
-/// The header of a computer's page is plain page right across the window: what scrolls up
-/// under it is cut off at its bottom edge, with no band whose ends show beside the gutters.
+/// What scrolls up under a computer's header is washed to nearly the page colour (the phone's
+/// 97% wash, eased out), so no row's edge shows there and no band's ends show by the gutters.
 #[test]
 fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
@@ -131,9 +131,11 @@ fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
         let page = at(w - 4, 4);
         let hb = st.header_bottom() as usize;
         let (x0, x1) = ((st.side_frame() + st.frame_shift()) as usize / 2 + 200 * D as usize, w - 200 * D as usize);
-        for y in (4..hb - 6).step_by(3) {
+        for y in (4..hb * 6 / 10).step_by(3) {
             for x in (x0..x1).step_by(7) {
-                assert_eq!(at(x, y), page, "dark={dark}: ({x}, {y}) above the header's bottom edge {hb} is not plain page");
+                let p = at(x, y);
+                let off = (0..3).map(|i| (p[i] as i32 - page[i] as i32).abs()).max().unwrap();
+                assert!(off <= 12, "dark={dark}: ({x}, {y}) above the header's bottom edge {hb} is {p:?}, not nearly page {page:?}");
             }
         }
         // Below the header the rows are really there.
@@ -420,4 +422,46 @@ fn a_lit_row_is_square_in_the_middle_of_a_card_and_round_at_its_ends() {
         first |= top && !bottom;
     }
     assert!(middle && first, "no middle row and no first row of a card were checked ({} rows)", rows.len());
+}
+
+/// On a wide Modern window the covers scroll under the floating capsule: its pixels change with
+/// what is behind it. With Frosted glass off the header is solid and they do not.
+#[test]
+fn covers_scrolled_under_the_capsule_show_through_it_only_with_frosted_glass() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for frosted in [true, false] {
+        let (db, mut st) = state(40, true, Look::Modern);
+        paint_covers(&gl, &mut r, &st);
+        reload(&mut st, &db, true);
+        st.settings.frosted_glass = frosted;
+        desk(&mut st, 1700.0, 900.0);
+        let cap = st.header_rects().trailing.unwrap();
+        let w = st.window_w() as usize;
+        let fx = st.frame_shift();
+        let region = |px: &[u8]| -> Vec<u8> {
+            let (x0, y0) = (((fx + cap.x) as usize), cap.y as usize);
+            let mut v = Vec::new();
+            for y in (y0..y0 + cap.h as usize).step_by(2) {
+                for x in (x0..x0 + cap.w as usize).step_by(2) {
+                    v.extend_from_slice(&px[(y * w + x) * 4..(y * w + x) * 4 + 3]);
+                }
+            }
+            v
+        };
+        st.scroll_y = 0.0;
+        let rest = region(&shot(&gl, &mut r, &mut pages, &mut st));
+        // Scrolled so the first covers sit behind the capsule.
+        st.scroll_y = st.library_grid_top() - cap.y - cap.h * 0.5 + 40.0 * D;
+        let under = region(&shot(&gl, &mut r, &mut pages, &mut st));
+        let diff = rest.iter().zip(&under).filter(|(a, b)| a != b).count();
+        let big = rest.iter().zip(&under).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+        if frosted {
+            assert!(diff > 200 && big >= 8, "the capsule shows nothing of the covers behind it ({diff} of {}, largest step {big})", rest.len());
+        } else {
+            assert_eq!(diff, 0, "Frosted glass off: the capsule must not change ({diff} pixels)");
+        }
+    }
 }

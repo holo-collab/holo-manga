@@ -1077,12 +1077,12 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // scroll with the page, and the header washes once they are under it.
     let flow = st.library_flow();
     let top_scrolls = st.title_scrolls();
-    let scrolled = st.top_scrolled();
+    let scrolled = st.header_edge_on();
     if flow && st.selecting_titles() {
         crate::library_draw::draw_selection_header(gl, r, batch, st, scrolled);
         return;
     }
-    if top_scrolls {
+    if top_scrolls || st.desk_under_glass() {
         if scrolled {
             crate::library_draw::draw_edge(batch, st);
             if glass_on(st) {
@@ -1489,10 +1489,10 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     let d = st.density;
     batch.mark_controls();
     let (mut fill, under) = (control_glass(st), bg(st));
-    if st.top_scrolls() {
-        // A page that scrolls its top (the Extensions page, the Private library): plain until
-        // the page is under the header, then the header's edge.
-        if st.top_scrolled() {
+    if st.rows_under_header() {
+        // A page that scrolls its top (the Extensions page, the Private library) or a computer's
+        // page: plain until the page is under the header, then the header's edge.
+        if st.header_edge_on() {
             crate::library_draw::draw_edge(batch, st);
             if glass_on(st) {
                 fill = Fill::Frost;
@@ -2268,7 +2268,7 @@ fn draw_main_content(
     // scrolls with the page. Rows go up under the scrolled header (it washes them), so they
     // are drawn to the top of the screen.
     let hb = st.page_top();
-    let cull = if st.top_scrolls() { 0.0 } else { hb };
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let cx = st.content_left();
     let cw = st.content_width();
@@ -3109,7 +3109,7 @@ pub(crate) fn draw_manga_grid(
     // edge), so they are drawn to the top of the screen.
     let flow = st.library_flow();
     // The Private library's covers go up under the scrolled header too.
-    let cull_top = if flow || st.top_scrolls() { 0.0 } else { grid_top };
+    let cull_top = if flow || st.rows_under_header() { 0.0 } else { grid_top };
     // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
     // neutral dark pill; a tick on every cover while several are being picked.
     let phone_modern = pal.round;
@@ -3237,7 +3237,7 @@ fn draw_manga_list(
     }
     for (i, item) in items.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
-        if y + row_h < if st.top_scrolls() { 0.0 } else { top } || y > st.content_bottom() {
+        if y + row_h < if st.rows_under_header() { 0.0 } else { top } || y > st.content_bottom() {
             continue;
         }
         if modern {
@@ -4498,7 +4498,7 @@ fn draw_extensions_body(
     let cw = st.content_width();
     let y0 = top - st.scroll_y;
     // Rows may go up under the scrolled header.
-    let cull = if st.top_scrolls() { 0.0 } else { top };
+    let cull = if st.rows_under_header() { 0.0 } else { top };
 
     let missing = st.missing_extensions();
     let updates = st.extension_updates();

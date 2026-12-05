@@ -215,7 +215,7 @@ impl AppState {
 
     /// The phone Library in Modern: the one that flows under a one-row header.
     pub fn library_flow(&self) -> bool {
-        self.modern() && self.phone_layout() && !self.use_nav_rail() && self.screen == Screen::Main(MainTab::Library)
+        self.modern() && self.screen == Screen::Main(MainTab::Library) && ((self.phone_layout() && !self.use_nav_rail()) || self.desk_under_glass())
     }
 
     /// The page has reached the header: it shows its small title and frosted edge.
@@ -284,7 +284,8 @@ impl AppState {
             return None;
         }
         let d = self.density;
-        let o = self.top_ins + gp::HEADER_ROW_DP * d;
+        // A computer's header may have the switch on a row of its own: the page starts under it.
+        let o = if self.desktop { self.header_bottom() } else { self.top_ins + gp::HEADER_ROW_DP * d };
         let s = self.scroll_y;
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
         let mut f = LibFlow { origin: o, ..Default::default() };
@@ -292,7 +293,8 @@ impl AppState {
         let tight = self.gap_tight();
         let mut y = self.switch_gap();
         let mut any = false;
-        if self.shows_media_switch() {
+        // On a computer the switch is in the header row, not in the column.
+        if self.shows_media_switch() && self.media_switch_below() {
             f.switch = Some(Rect::new(x, o + y - s, w, gp::SEG_H_DP * d));
             y += gp::SEG_H_DP * d;
             any = true;
