@@ -70,7 +70,9 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let view = st.updates_view();
     let (groups, layout) = (&view.groups, &view.layout);
-    let content_h = layout.last().map_or(0.0, |(y, h, _)| y + h);
+    let content_h = view.content_h;
+    // A wide window flows the cards into columns: each is its own card, with no rules.
+    let wide = st.updates_columns().0 > 1;
     st.max_scroll = (content_h + 16.0 * d - view_h).max(0.0);
     let (top, bottom) = (hb - st.scroll_y, st.content_bottom());
     let (left, cw) = (st.content_left(), st.content_width());
@@ -78,7 +80,12 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let draw_clock: &dyn Fn(&mut Batch, Rect, Rgba) = &|b, rect, col| glass::draw_line_icon(b, LineIcon::Clock, rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, rect.w, col);
     // The day cards behind their rows.
     let mut open: Option<(f32, f32)> = None;
-    for (ry, rh, row) in layout.iter() {
+    for c in view.cells.iter().filter(|_| wide) {
+        if matches!(c.row, UpdatesRow::Item(_)) && top + c.y + c.h >= cull && top + c.y <= bottom {
+            draw_card(batch, pal, d, Rect::new(c.x, top + c.y, c.w, c.h));
+        }
+    }
+    for (ry, rh, row) in layout.iter().filter(|_| !wide) {
         if matches!(row, UpdatesRow::Item(_)) {
             open = Some((open.map_or(*ry, |(a, _)| a), ry + rh));
         } else if let Some((a, b)) = open.take() {
@@ -100,7 +107,8 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let see_why_w = st.cached_text_w(see_why, aem, || r.measure(see_why, aem, 200.0 * d, pal.weight(Role::SectionLabel)));
     let mut next_group = groups.iter().flat_map(|(_, g)| g.iter());
     let mut first_in_day = true;
-    for (ry, rh, row) in layout.iter() {
+    for cell in view.cells.iter() {
+        let (ry, rh, row) = (&cell.y, &cell.h, &cell.row);
         let y = top + ry;
         let on_screen = y + rh >= cull && y <= bottom;
         match row {
@@ -141,8 +149,8 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 first_in_day = false;
                 let Some(g) = g.filter(|_| on_screen) else { continue };
                 let grouped = g.len() > 1;
-                let parts = st.updates_parts_at(*ry, *rh, grouped);
-                if !was_first {
+                let parts = st.updates_parts_in(cell.x, cell.w, *ry, *rh, grouped);
+                if !was_first && !wide {
                     draw_rule(batch, pal, d, card_x, card_w, y);
                 }
                 let u = &st.updates[*i];
@@ -159,7 +167,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 glass::draw_line_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, cx, cy, 20.0 * d, Rgba::hex(pal.sub));
                 // A card of several chapters has its two buttons under the words.
                 if grouped {
-                    for (b, kind) in st.updates_buttons_pair(*ry, *rh).into_iter().flatten() {
+                    for (b, kind) in st.updates_buttons_pair_in(cell.x, *ry, *rh).into_iter().flatten() {
                         let label: &str = match kind {
                             UpdButton::Read if st.kind() == 1 => "Watch",
                             UpdButton::Read => "Read",
@@ -215,10 +223,11 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
     let view = st.history_view();
     let layout = &view.rows;
-    if let Some(&(ly, lh, _)) = layout.last() {
-        st.max_scroll = (ly + lh + 16.0 * d - view_h).max(0.0);
-    }
     let base = hb - st.scroll_y;
+    let side_h = st.history_pickup_layout().map_or(0.0, |p| p.bottom - base);
+    if let Some(&(ly, lh, _)) = layout.last() {
+        st.max_scroll = ((ly + lh).max(side_h) + 16.0 * d - view_h).max(0.0);
+    }
     let bottom = st.content_bottom();
     let rw = st.history_row_w();
     let (card_x, card_w) = (left + gp::SIDE_DP * d, (rw - 2.0 * gp::SIDE_DP * d).max(1.0));
@@ -278,6 +287,44 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
     st.key_buf = key;
     st.note_buf = line;
+    draw_pickups(gl, r, batch, st, pal, d, cull, bottom);
+}
+
+/// "Pick up where you left off", the wide History page's side column, in either look: a label,
+/// then a card for each title with its cover, the words and a Continue button.
+pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, d: f32, cull: f32, bottom: f32) {
+    let Some(layout) = st.history_pickup_layout() else { return };
+    if layout.label.y + layout.label.h >= cull && layout.label.y <= bottom {
+        if pal.round {
+            glass::draw_label(gl, r, batch, pal, d, layout.label.x - gp::SIDE_DP * d, layout.label.y, layout.label.w, "Pick up where you left off");
+        } else {
+            crate::parts::draw_section_label(gl, r, batch, pal, d, "Pick up where you left off", layout.label.x + 16.0 * d, layout.label.y + 25.0 * d, layout.label.w - 32.0 * d);
+        }
+    }
+    let mut key = std::mem::take(&mut st.key_buf);
+    for c in &layout.cards {
+        if c.card.y + c.card.h < cull || c.card.y > bottom {
+            continue;
+        }
+        let Some(item) = st.history_pickups.get(c.idx) else { continue };
+        if pal.round {
+            draw_card(batch, pal, d, c.card);
+        } else {
+            batch.rect(c.card, Rgba::hex(pal.card), 0.0);
+        }
+        key.clear();
+        let _ = write!(key, "cov:{}:{}", item.manga.source_id, item.manga.url);
+        let missing = !draw_thumb(r, batch, pal, d, c.thumb, &key);
+        let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
+        r.text(gl, batch, &item.title, c.text_x, label_baseline(c.card.y + 12.0 * d, 22.0 * d, tem), tem, c.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &item.label, c.text_x, label_baseline(c.card.y + 34.0 * d, 18.0 * d, dem), dem, c.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        crate::parts::draw_button(gl, r, batch, pal, d, c.button, "Continue", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+        if missing {
+            let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());
+            st.request_cover_if_needed(sid, &key, &url);
+        }
+    }
+    st.key_buf = key;
 }
 
 // ---- the box that asks before History clears ----

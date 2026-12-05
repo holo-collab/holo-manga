@@ -129,6 +129,8 @@ impl AppState {
                 hr.trailing.map(|_| hr.boxes[hr.n_boxes.saturating_sub(1)])
             }
             TitleMenu::Filter => Some(self.title_flow().filter),
+            // The tag or the author's name that was tapped.
+            TitleMenu::Search => self.title_search.as_ref().map(|s| s.anchor),
             TitleMenu::Download => None,
         }
     }
@@ -167,6 +169,7 @@ impl AppState {
             self.menu_ghost = self.title_menu_view();
         }
         self.title_menu = None;
+        self.title_search = None;
         self.dl_snapshot = None;
     }
 

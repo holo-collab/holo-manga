@@ -21,6 +21,33 @@ pub struct HistoryDialog {
     pub text: String,
 }
 
+/// "Pick up where you left off": how many titles, and a card's size (dp): 12 in, a 52 by 78
+/// cover, the words and a Continue button of 34 high.
+pub const PICKUPS_MAX: usize = 3;
+const PICKUP_H_DP: f32 = 108.0;
+const PICKUP_COVER_W_DP: f32 = 52.0;
+const PICKUP_COVER_H_DP: f32 = 78.0;
+
+/// One card of the side column, in screen positions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickupCard {
+    /// Its place in `history_pickups`.
+    pub idx: usize,
+    pub card: Rect,
+    pub thumb: Rect,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub button: Rect,
+}
+
+/// The side column: its label, the cards and where the last one ends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoryPickups {
+    pub label: Rect,
+    pub bottom: f32,
+    pub cards: Vec<PickupCard>,
+}
+
 /// The glass row: 8 above, the 66 cover, 8 below.
 const GLASS_ROW_H: f32 = 82.0;
 /// The most a History row is wide on a tablet or a wide window (dp).
@@ -62,7 +89,32 @@ impl AppState {
     /// How wide History's rows are: the page's width, but never past 820 dp. On a computer
     /// the page is the one list column (see `ui_parts::list_column`), narrower than that.
     pub fn history_row_w(&self) -> f32 {
+        if let Some((list, _, _)) = self.history_split() {
+            // With the side column the list is its share of the page; the glass page's cards
+            // stand in 16 dp from each side of the row.
+            return list + if self.glass_page() { 2.0 * gp::SIDE_DP * self.density } else { 0.0 };
+        }
         self.content_width().min(ROW_MAX_DP * self.density)
+    }
+
+    /// The room History's cards have: the glass page's 16 dp margins each side, Classic's rows
+    /// edge to edge.
+    fn history_inner(&self) -> (f32, f32) {
+        let d = self.density;
+        if self.glass_page() {
+            (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0))
+        } else {
+            (self.content_left(), self.content_width())
+        }
+    }
+
+    /// On a wide window (a page at least 1100 dp of cards wide) the list takes about 62% and
+    /// "Pick up where you left off" the rest: `(list width, gap, side width)`. None: the list alone.
+    pub fn history_split(&self) -> Option<(f32, f32, f32)> {
+        if !self.desktop || self.side_frame() <= 0.0 || self.screen != Screen::Main(MainTab::History) {
+            return None;
+        }
+        ui_flow::history_split(self.history_inner().1, self.density)
     }
 
     /// The list as drawn, in screen positions: `(y, height, row)`.
@@ -100,6 +152,93 @@ impl AppState {
             in_card = true;
         }
         out
+    }
+
+    /// Sets the history from the database, and with it the few titles the side column offers.
+    pub(crate) fn reload_history(&mut self, db: &MangaDb, kind: i32) {
+        self.history = db.list_history(120, kind).unwrap_or_default();
+        self.reload_history_pickups(db);
+    }
+
+    /// The most recent titles in the history that still have something left, each saying where
+    /// it carries on (a title read to its last chapter is left out).
+    pub(crate) fn reload_history_pickups(&mut self, db: &MangaDb) {
+        self.history_pickups.clear();
+        let anime = self.kind() == 1;
+        let mut seen = HashSet::new();
+        for h in &self.history {
+            if self.history_pickups.len() >= PICKUPS_MAX {
+                break;
+            }
+            if !seen.insert(h.manga_id) {
+                continue;
+            }
+            let Ok(Some(m)) = db.get_manga_by_id(h.manga_id) else { continue };
+            let chs = db.list_chapters(m.id).unwrap_or_default();
+            let Some(i) = chs.iter().position(|c| c.id == h.chapter_id) else { continue };
+            let c = &chs[i];
+            // The list is newest first, so the chapter after this one is at i - 1.
+            let (target, label, progress) = if c.read {
+                match i.checked_sub(1).map(|j| &chs[j]) {
+                    Some(next) => (next.id, format!("Next: {}", next.name), 0.0),
+                    None => continue,
+                }
+            } else if !anime && c.last_page_read > 0 && c.total_pages > 0 {
+                let p = (c.last_page_read as f32 / c.total_pages as f32).clamp(0.0, 1.0);
+                (c.id, format!("{} · {}% read", c.name, (p * 100.0).round() as i32), p)
+            } else {
+                (c.id, c.name.clone(), 0.0)
+            };
+            let title = m.title.clone();
+            let line = format!("{title} · {label}");
+            self.history_pickups.push(ContinueItem { manga: m, title, label, progress, chapter_id: target, line });
+        }
+    }
+
+    /// "Pick up where you left off", in screen positions: the label's rectangle and a card
+    /// for each title. None unless the page is wide enough for the side column and there is
+    /// something to offer.
+    pub fn history_pickup_layout(&self) -> Option<HistoryPickups> {
+        let (list, gap, side) = self.history_split()?;
+        if self.history_pickups.is_empty() || self.history_empty_page_hint() {
+            return None;
+        }
+        let d = self.density;
+        let glass = self.glass_page();
+        let x = self.history_inner().0 + list + gap;
+        let top = self.page_top() - self.scroll_y + if glass { 10.0 * d } else { 0.0 };
+        let (label_h, after) = if glass { (gp::LABEL_H_DP, gp::LABEL_BOTTOM_DP) } else { (36.0, 0.0) };
+        let label = Rect::new(x, top, side, label_h * d);
+        let mut y = top + (label_h + after) * d;
+        let mut cards = Vec::with_capacity(self.history_pickups.len());
+        for idx in 0..self.history_pickups.len() {
+            let card = Rect::new(x, y, side, PICKUP_H_DP * d);
+            let thumb = Rect::new(x + 12.0 * d, y + (PICKUP_H_DP - PICKUP_COVER_H_DP) * 0.5 * d, PICKUP_COVER_W_DP * d, PICKUP_COVER_H_DP * d);
+            let text_x = thumb.x + thumb.w + 12.0 * d;
+            let button = Rect::new(text_x, y + (PICKUP_H_DP - 12.0 - 34.0) * d, 96.0 * d, 34.0 * d);
+            cards.push(PickupCard { idx, card, thumb, text_x, text_w: (x + side - 12.0 * d - text_x).max(1.0), button });
+            y += (PICKUP_H_DP + ui_flow::GAP_DP) * d;
+        }
+        Some(HistoryPickups { label, bottom: y - ui_flow::GAP_DP * d, cards })
+    }
+
+    /// True when there is nothing in the list (no side column then either).
+    fn history_empty_page_hint(&self) -> bool {
+        !self.history.iter().any(|h| self.history_matches(h))
+    }
+
+    /// Carries on reading (or watching) at pickup card `idx`.
+    pub(crate) fn open_history_pickup(&mut self, idx: usize, on_cover: bool, db: &MangaDb) {
+        let Some(item) = self.history_pickups.get(idx).cloned() else { return };
+        if on_cover {
+            self.open_manga_detail(item.manga, db);
+            return;
+        }
+        let chs = db.list_chapters(item.manga.id).unwrap_or_default();
+        match chs.iter().position(|c| c.id == item.chapter_id) {
+            Some(ci) => self.open_reader(item.manga, chs, ci),
+            None => self.open_manga_detail(item.manga, db),
+        }
     }
 
     /// True when the typed search (if any) is in the entry's title or chapter name.
@@ -192,6 +331,12 @@ impl AppState {
         if self.empty_page_tap(x, y, db) {
             return;
         }
+        if let Some(p) = self.history_pickup_layout() {
+            if let Some(c) = p.cards.iter().find(|c| c.card.contains(x, y)) {
+                self.open_history_pickup(c.idx, c.thumb.contains(x, y), db);
+                return;
+            }
+        }
         let Some(i) = self.history_layout().into_iter().find_map(|(ry, h, r)| match r {
             HistoryRow::Item(i) if y >= ry && y < ry + h => Some(i),
             _ => None,
@@ -227,7 +372,7 @@ impl AppState {
         if db.remove_history(h.chapter_id).is_err() {
             return;
         }
-        self.history = db.list_history(120, self.kind()).unwrap_or_default();
+        self.reload_history(db, self.kind());
         // The glass page says it short, as the Message board does; Classic names the chapter.
         let msg = if self.glass_page() { "Removed from history".to_string() } else { format!("Removed {} from history", h.chapter_name) };
         self.toast_with(msg, ToastAction::UndoHistory);
@@ -238,7 +383,7 @@ impl AppState {
     pub(crate) fn undo_history_removal(&mut self, db: &MangaDb) {
         let Some(h) = self.history_undo.take() else { return };
         let _ = db.restore_history(h.chapter_id, h.manga_id, h.last_read_ms);
-        self.history = db.list_history(120, self.kind()).unwrap_or_default();
+        self.reload_history(db, self.kind());
     }
 
     // ---- clear asks first ----
@@ -278,7 +423,7 @@ impl AppState {
             let n = self.history_dialog.as_ref().map_or(0, |d| d.count);
             self.history_dialog = None;
             let _ = db.clear_history_of_kind(kind);
-            self.history = db.list_history(120, kind).unwrap_or_default();
+            self.reload_history(db, kind);
             self.scroll_y = 0.0;
             self.toast(format!("Deleted {n} history entries"));
             return;

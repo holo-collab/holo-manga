@@ -24,7 +24,7 @@ pub const TITLE_DESC_MAX_LINES: usize = 14;
 const TOP_GAP_DP: f32 = 16.0;
 /// The header row is 44 high with 5 above it inside the header's 54.
 const HEADER_REST_DP: f32 = 5.0;
-const GENRE_ROW_DP: f32 = 44.0;
+pub const GENRE_ROW_DP: f32 = 44.0;
 /// A computer's two columns: the left (cover, name, buttons) is 280 wide with a 200 by 300
 /// cover; the right (description, chapters) starts 32 past it.
 pub const DESK_LEFT_DP: f32 = 280.0;
@@ -495,34 +495,15 @@ impl AppState {
         ((text.chars().count() as f32 / per_line).ceil() as usize).clamp(1, TITLE_DESC_MAX_LINES)
     }
 
-    fn title_genre_key(&self) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.detail_manga.as_ref().map(|m| m.genre.as_str()), self.width.to_bits(), self.density.to_bits()).hash(&mut h);
-        h.finish()
-    }
-
-    /// The drawing side lays the genre chips out and keeps them.
-    pub fn set_genre_chips(&self, rows: usize, chips: Vec<GenreChip>) {
-        *self.title_genre.borrow_mut() = (self.title_genre_key(), rows, Arc::new(chips));
-    }
-
-    pub fn genre_chips_ready(&self) -> bool {
-        self.title_genre.borrow().0 == self.title_genre_key()
-    }
-
-    fn title_genre_rows(&self) -> usize {
-        let g = self.title_genre.borrow();
-        if g.0 == self.title_genre_key() { g.1.max(1) } else { 1 }
-    }
-
-    pub fn title_has_genre(&self) -> bool {
-        self.detail_manga.as_ref().is_some_and(|m| m.genre.split(',').any(|t| !t.trim().is_empty()))
-    }
-
-    /// The chip layout, if it has been made for this width.
-    pub fn title_genre_chips(&self) -> Option<Arc<Vec<GenreChip>>> {
-        let g = self.title_genre.borrow();
-        (g.0 == self.title_genre_key()).then(|| g.2.clone())
+    /// The width the tags are laid out in: the page's, or a computer's right column.
+    pub(crate) fn genre_area_w(&self) -> f32 {
+        let (d, x0) = (self.density, gp::SIDE_DP * self.density);
+        if self.desk_title() {
+            let x1 = x0 + DESK_LEFT_DP * d + DESK_COLS_GAP_DP * d;
+            (self.width - x0 - x1).max(1.0)
+        } else {
+            (self.width - 2.0 * x0).max(1.0)
+        }
     }
 
     /// Continue, Start reading: the words, and the end that is always kept whole (" · page 3").
@@ -593,7 +574,7 @@ impl AppState {
             desc = Some(r);
         }
         let mut genre = None;
-        if self.detail_desc_expanded && self.title_has_genre() {
+        if self.title_has_genre() {
             y += 12.0 * d;
             let rows = self.title_genre_rows() as f32;
             let r = Rect::new(x0, y, w, rows * GENRE_ROW_DP * d - 8.0 * d);
@@ -651,7 +632,7 @@ impl AppState {
             desc = Some(r);
         }
         let mut genre = None;
-        if self.detail_desc_expanded && self.title_has_genre() {
+        if self.title_has_genre() {
             ry += 12.0 * d;
             let rows = self.title_genre_rows() as f32;
             let r = Rect::new(x1, ry, w1, rows * GENRE_ROW_DP * d - 8.0 * d);
@@ -923,19 +904,16 @@ impl AppState {
             }
             return;
         }
-        if let (Some(g), Some(chips)) = (f.genre, self.title_genre_chips()) {
-            if let Some(c) = chips.iter().find(|c| Rect::new(g.x + c.rel.x, g.y + c.rel.y, c.rel.w, c.rel.h).contains(x, y)) {
-                let tag = c.tag.clone();
-                if !self.all_searchable_sources().is_empty() {
-                    self.toast(format!("Searching genre: {tag}"));
-                    self.start_global_search(tag);
-                } else {
-                    self.library_query = tag.clone();
-                    self.switch_main_tab(MainTab::Library, db);
-                    self.toast(format!("Filtered library by \"{tag}\""));
-                }
-                return;
+        if let Some((rect, name)) = self.title_author_hits().into_iter().find(|(r, _)| r.contains(x, y)) {
+            self.open_title_search(name, true, rect);
+            return;
+        }
+        if let Some((rect, hit)) = self.title_chip_hits().into_iter().find(|(r, _)| r.contains(x, y)) {
+            match hit {
+                ChipHit::Tag(tag) => self.open_title_search(tag, false, rect),
+                ChipHit::More(_) => self.detail_desc_expanded = true,
             }
+            return;
         }
         let Some(i) = self.title_row_at(x, y) else { return };
         let (Some(g), Some(ch)) = (self.title_row_geom(i), self.title_rows().get(i).cloned()) else { return };
@@ -1109,6 +1087,7 @@ impl AppState {
     /// `close_title_menu_animated`, which lets the menu shrink back into its button.
     pub(crate) fn close_title_menu(&mut self) {
         self.title_menu = None;
+        self.title_search = None;
         self.dl_snapshot = None;
         self.menu_ghost = None;
         self.motion.menu.x = 0.0;
@@ -1167,6 +1146,11 @@ impl AppState {
                     y = (f.y - h - 4.0 * d).max(self.top_ins + 8.0 * d);
                 }
                 Some(gp::menu(self.width - gp::SIDE_DP * d - w, y, w, n, rules, d))
+            }
+            TitleMenu::Search => {
+                let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
+                let b = self.title_search_box(w, h)?;
+                Some(gp::menu(b.x, b.y, w, n, rules, d))
             }
             TitleMenu::Download => None,
         }

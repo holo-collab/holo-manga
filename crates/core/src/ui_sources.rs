@@ -12,6 +12,16 @@ pub enum SourceRow {
     AddMore,
 }
 
+/// One line of the Sources list with its frame across the page (see `source_cells`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SrcCell {
+    pub y: f32,
+    pub h: f32,
+    pub row: SourceRow,
+    pub fx: f32,
+    pub fw: f32,
+}
+
 /// A button at the right of a site's row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceButton {
@@ -53,33 +63,15 @@ impl AppState {
         ids.iter().any(|id| self.settings.pinned_sources.contains(id))
     }
 
-    /// The list as drawn: `(y, height, row)` from the top of the list (before scrolling).
-    pub fn source_rows(&self) -> Vec<(f32, f32, SourceRow)> {
-        let d = self.density;
+    /// The sites in the groups they are listed under, in order: Modern has "Pinned" (only when
+    /// something is) and one group per language; Classic has "Last used", "Pinned" and the
+    /// rest. The flag is true when the list ends with "Add more sources" (Classic only).
+    fn source_groups(&self) -> (Vec<(String, Vec<Vec<i64>>)>, bool) {
         let sites = self.source_sites();
-        let mut out = Vec::new();
-        let mut y = 0.0;
-        let mut section = |out: &mut Vec<(f32, f32, SourceRow)>, title: String, sites: Vec<Vec<i64>>, count: bool| {
-            let _ = count;
-            if sites.is_empty() {
-                return;
-            }
-            // Modern: a later group starts a little lower, as the label sits between cards.
-            if self.modern() && y > 0.0 {
-                y += 12.0 * d;
-            }
-            out.push((y, SEC_H * d, SourceRow::Header(title)));
-            y += SEC_H * d;
-            for ids in sites {
-                let h = ROW_H * d + self.site_chip_layout(&ids, 0.0).1 as f32 * CHIP_LINE * d;
-                out.push((y, h, SourceRow::Site(ids)));
-                y += h;
-            }
-        };
+        let mut out: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
         if self.modern() {
-            // The board: "Pinned" (only when something is), then one label per language.
             let (pinned, rest): (Vec<_>, Vec<_>) = sites.into_iter().partition(|ids| self.site_pinned(ids));
-            section(&mut out, "Pinned".into(), pinned, false);
+            out.push(("Pinned".into(), pinned));
             let mut groups: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
             for ids in rest {
                 let lang = self.site_lang_label(&ids);
@@ -88,10 +80,9 @@ impl AppState {
                     None => groups.push((lang, vec![ids])),
                 }
             }
-            for (lang, v) in groups {
-                section(&mut out, lang, v, false);
-            }
-            return out;
+            out.extend(groups);
+            out.retain(|(_, v)| !v.is_empty());
+            return (out, false);
         }
         // This side's most recently opened site.
         let last_used = self.settings.recent_sources.iter().find_map(|id| sites.iter().position(|ids| ids.contains(id)));
@@ -105,11 +96,73 @@ impl AppState {
                 rest.push(ids);
             }
         }
-        section(&mut out, "Last used".into(), last, false);
-        section(&mut out, "Pinned".into(), pinned, false);
         let n = rest.len();
-        section(&mut out, format!("{} ({n})", self.sources_heading()), rest, true);
-        out.push((y, ADD_H * d, SourceRow::AddMore));
+        out.push(("Last used".into(), last));
+        out.push(("Pinned".into(), pinned));
+        out.push((format!("{} ({n})", self.sources_heading()), rest));
+        out.retain(|(_, v)| !v.is_empty());
+        (out, true)
+    }
+
+    /// The list as drawn: `(y, height, row)` from the top of the list (before scrolling).
+    pub fn source_rows(&self) -> Vec<(f32, f32, SourceRow)> {
+        self.source_cells().into_iter().map(|c| (c.y, c.h, c.row)).collect()
+    }
+
+    /// How many columns of tiles the sources flow into and how wide each tile is: as many as
+    /// fit on a wide computer window, each at least 300 dp, 12 dp apart. One column is the list.
+    pub fn source_columns(&self) -> (usize, f32) {
+        let d = self.density;
+        let inset = ui_parts::card_inset_dp(self.modern()) * d;
+        let inner = (self.content_width() - 2.0 * inset).max(1.0);
+        if !self.desktop || self.side_frame() <= 0.0 {
+            return (1, inner);
+        }
+        ui_flow::flow(inner, ui_flow::BROWSE_COL_MIN_DP * d, ui_flow::GAP_DP * d)
+    }
+
+    /// The list as drawn with each line's frame across the page: the page's own width on a
+    /// single column, a tile's column (with Modern's card margin each side, so the same sums
+    /// that place a row in the page place it in its column) on a wide window.
+    pub fn source_cells(&self) -> Vec<SrcCell> {
+        let d = self.density;
+        let (cols, col_w) = self.source_columns();
+        let (page_x, page_w) = (self.content_left(), self.content_width());
+        let inset = ui_parts::card_inset_dp(self.modern()) * d;
+        let gap = ui_flow::GAP_DP * d;
+        let (groups, add_more) = self.source_groups();
+        let mut out = Vec::new();
+        let mut y = 0.0;
+        for (title, sites) in groups {
+            // Modern: a later group starts a little lower, as the label sits between cards.
+            if self.modern() && y > 0.0 {
+                y += 12.0 * d;
+            }
+            out.push(SrcCell { y, h: SEC_H * d, row: SourceRow::Header(title), fx: page_x, fw: page_w });
+            y += SEC_H * d;
+            for line in sites.chunks(cols) {
+                let (fw, mut tallest) = (col_w + 2.0 * inset, 0.0_f32);
+                for (c, ids) in line.iter().enumerate() {
+                    let fx = if cols > 1 { page_x + ui_flow::col_x(c, col_w, gap) } else { page_x };
+                    let fw = if cols > 1 { fw } else { page_w };
+                    let h = ROW_H * d + self.site_chip_layout(ids, 0.0, fx, fw).1 as f32 * CHIP_LINE * d;
+                    out.push(SrcCell { y, h, row: SourceRow::Site(ids.clone()), fx, fw });
+                    tallest = tallest.max(h);
+                    if cols == 1 {
+                        y += h;
+                    }
+                }
+                if cols > 1 {
+                    y += tallest + gap;
+                }
+            }
+            if cols > 1 {
+                y -= gap;
+            }
+        }
+        if add_more {
+            out.push(SrcCell { y, h: ADD_H * d, row: SourceRow::AddMore, fx: page_x, fw: page_w });
+        }
         out
     }
 
@@ -162,23 +215,24 @@ impl AppState {
         self.page_top() + search - self.scroll_y
     }
 
-    fn source_row_at(&self, i: usize) -> Option<(f32, Vec<i64>)> {
-        match self.source_rows().into_iter().nth(i) {
-            Some((y, _, SourceRow::Site(ids))) => Some((self.sources_list_top() + y, ids)),
+    fn source_row_at(&self, i: usize) -> Option<(f32, Vec<i64>, f32, f32)> {
+        match self.source_cells().into_iter().nth(i) {
+            Some(SrcCell { y, row: SourceRow::Site(ids), fx, fw, .. }) => Some((self.sources_list_top() + y, ids, fx, fw)),
             _ => None,
         }
     }
 
     /// The buttons at the right of row `i`: Latest (computer only), the cog, the pin.
     pub fn source_buttons(&self, i: usize) -> Vec<(Rect, SourceButton)> {
-        let Some((y, ids)) = self.source_row_at(i) else { return Vec::new() };
-        self.site_buttons(&ids, y)
+        let Some((y, ids, fx, fw)) = self.source_row_at(i) else { return Vec::new() };
+        self.site_buttons(&ids, y, fx, fw)
     }
 
-    fn site_buttons(&self, ids: &[i64], y: f32) -> Vec<(Rect, SourceButton)> {
+    /// The buttons of a site whose row starts at `y` in the frame `fx`, `fw` wide.
+    fn site_buttons(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, SourceButton)> {
         let Some(main) = self.source_by_id(self.site_main(ids)) else { return Vec::new() };
         let d = self.density;
-        let mut x = self.content_left() + self.content_width() - 10.0 * d - self.card_shift_px();
+        let mut x = fx + fw - 10.0 * d - self.card_shift_px();
         let mut out = Vec::new();
         if self.desktop && main.supports_latest {
             out.push((Rect::new(x - 68.0 * d, y + 13.0 * d, 68.0 * d, 36.0 * d), SourceButton::Latest));
@@ -204,19 +258,19 @@ impl AppState {
     /// they don't fit, the last chip says "+5" and shows them all (a "Less" chip folds them
     /// back); those two chips have no source id.
     pub fn source_chips(&self, i: usize) -> Vec<(Rect, String, Option<i64>)> {
-        let Some((y, ids)) = self.source_row_at(i) else { return Vec::new() };
-        self.site_chip_layout(&ids, y).0
+        let Some((y, ids, fx, fw)) = self.source_row_at(i) else { return Vec::new() };
+        self.site_chip_layout(&ids, y, fx, fw).0
     }
 
     /// The chips of a site whose row starts at `y`, and how many lines past the first they take.
-    fn site_chip_layout(&self, ids: &[i64], y: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
+    fn site_chip_layout(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> (Vec<(Rect, String, Option<i64>)>, usize) {
         let d = self.density;
         // Modern says a one-language site's language in words on the second line instead.
         if self.modern() {
             return (Vec::new(), 0);
         }
-        let left = self.content_left() + 70.0 * d + self.card_shift_px();
-        let right = self.site_buttons(ids, y).iter().map(|(r, _)| r.x).fold(self.content_left() + self.content_width() - 10.0 * d - self.card_shift_px(), f32::min) - 6.0 * d;
+        let left = fx + 70.0 * d + self.card_shift_px();
+        let right = self.site_buttons(ids, y, fx, fw).iter().map(|(r, _)| r.x).fold(fx + fw - 10.0 * d - self.card_shift_px(), f32::min) - 6.0 * d;
         let langs: Vec<(String, i64)> = ids
             .iter()
             .filter_map(|id| self.source_by_id(*id))
@@ -261,8 +315,10 @@ impl AppState {
     /// A tap on the Sources list at screen `(x, y)`.
     pub(crate) fn sources_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let top = self.sources_list_top();
-        let hit = self.source_rows().into_iter().enumerate().find(|(_, (ry, rh, _))| y >= top + ry && y < top + ry + rh);
-        let Some((i, (_, _, row))) = hit else { return };
+        // Side by side, tiles' frames overlap by their margins: the card is what a click lands on.
+        let inset = if self.source_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
+        let hit = self.source_cells().into_iter().enumerate().find(|(_, c)| y >= top + c.y && y < top + c.y + c.h && (!matches!(c.row, SourceRow::Site(_)) || (x >= c.fx + inset && x < c.fx + c.fw - inset)));
+        let Some((i, SrcCell { row, .. })) = hit else { return };
         match row {
             SourceRow::Header(_) => {}
             SourceRow::AddMore => self.open_extensions_tab(),

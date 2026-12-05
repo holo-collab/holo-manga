@@ -186,7 +186,7 @@ mod measured_tests {
 
     fn measure_all(r: &mut Renderer, st: &AppState, pal: &Palette) {
         for info in st.more_infos().iter() {
-            measure_desc(r, st, pal, &info.desc, st.more_desc_width_px(info.row));
+            measure_desc(r, st, pal, &info.desc, st.more_desc_width_in(info.row, info.fx, info.fw));
         }
         for sec in SettingsSection::HUB.iter() {
             measure_desc(r, st, pal, sec.subtitle_for(st.desktop), st.hub_desc_width_px());
@@ -206,7 +206,7 @@ mod measured_tests {
             assert!(st.more_measured() && st.hub_measured());
             let d = st.density;
             for info in st.more_infos().iter() {
-                let w = st.more_desc_width_px(info.row);
+                let w = st.more_desc_width_in(info.row, info.fx, info.fw);
                 let em = st.desc_em_px();
                 let weight = pal.weight(Role::RowDesc);
                 let full = r.measure(&info.desc, em, w * 4.0, weight);

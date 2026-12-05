@@ -45,6 +45,8 @@ pub struct DlRowAt {
     pub y: f32,
     pub h: f32,
     pub row: DlRow,
+    /// A job's card across the page `(left, width)` when jobs sit side by side on a wide window.
+    pub cell: Option<(f32, f32)>,
 }
 
 /// The page's lines, worked out once and kept until what they depend on changes (the
@@ -205,7 +207,7 @@ impl AppState {
                     (n, w) => format!("{n} downloading · {w} waiting"),
                 };
                 let top = (gp::PAGE_TOP_DP - 4.0) * d;
-                view.rows.push(DlRowAt { y: top, h: gp::NOTE_H_DP * d, row: DlRow::Note });
+                view.rows.push(DlRowAt { y: top, h: gp::NOTE_H_DP * d, row: DlRow::Note, cell: None });
                 y = top + gp::NOTE_H_DP * d + 16.0 * d;
             }
             let mut first = true;
@@ -217,11 +219,26 @@ impl AppState {
                     y += gp::LABEL_TOP_DP * d;
                 }
                 first = false;
-                view.rows.push(DlRowAt { y, h: hdr_h, row: DlRow::Header(title) });
+                view.rows.push(DlRowAt { y, h: hdr_h, row: DlRow::Header(title), cell: None });
                 y += hdr_h;
+                let (cols, col_w) = self.deep_columns();
+                if cols > 1 {
+                    // Side by side: the jobs flow into equal columns, row by row.
+                    let gap = ui_flow::GAP_DP * d;
+                    let inset = ui_parts::card_inset_dp(modern) * d;
+                    let n = jobs.len();
+                    for (k, i) in jobs.into_iter().enumerate() {
+                        view.cover_keys.insert(i, self.download_jobs[i].manga.cover_key());
+                        let cell = Some((self.content_left() + inset + ui_flow::col_x(k % cols, col_w, gap), col_w));
+                        view.rows.push(DlRowAt { y: y + (k / cols) as f32 * (row_h + gap), h: row_h, row: DlRow::Job(i), cell });
+                    }
+                    let lines = n.div_ceil(cols);
+                    y += lines as f32 * row_h + (lines - 1) as f32 * gap;
+                    continue;
+                }
                 for i in jobs {
                     view.cover_keys.insert(i, self.download_jobs[i].manga.cover_key());
-                    view.rows.push(DlRowAt { y, h: row_h, row: DlRow::Job(i) });
+                    view.rows.push(DlRowAt { y, h: row_h, row: DlRow::Job(i), cell: None });
                     y += row_h;
                 }
             }
@@ -328,7 +345,7 @@ impl AppState {
             return None;
         }
         let d = self.density;
-        let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0));
+        let (x, w) = at.cell.unwrap_or((self.content_left() + gp::SIDE_DP * d, (self.content_width() - 2.0 * gp::SIDE_DP * d).max(1.0)));
         let row = Rect::new(x, self.header_bottom() - self.scroll_y + at.y, w, at.h);
         let g = gp::row_grid(row, gp::RowLead::Slot, gp::RowEnd::Glyph, d);
         let lead = g.lead.unwrap_or_default();
@@ -356,7 +373,7 @@ impl AppState {
         let (right, cy) = if self.modern() {
             (self.content_left() + self.content_width() - gp::LABEL_X_DP * d, y + gp::LABEL_H_DP * d * 0.5)
         } else {
-            (self.content_left() + self.history_row_w() - 16.0 * d, y + h * 0.5)
+            (self.content_left() + if self.deep_columns().0 > 1 { self.content_width() } else { self.history_row_w() } - 16.0 * d, y + h * 0.5)
         };
         let (pad, gap, hh) = (ACTION_PAD_DP * d, ACTION_GAP_DP * d, 44.0 * d);
         let retry = Rect::new(right - rw - pad, cy - hh * 0.5, rw + 2.0 * pad, hh);
@@ -380,7 +397,7 @@ impl AppState {
         let y = self.header_bottom() - self.scroll_y + at.y;
         let h = at.h;
         let d = self.density;
-        let right = self.content_left() + self.history_row_w() - self.card_shift_px();
+        let right = at.cell.map_or(self.content_left() + self.history_row_w() - self.card_shift_px(), |(x, w)| x + w);
         let cross = Rect::new(right - 56.0 * d, y + (h - 48.0 * d) * 0.5, 48.0 * d, 48.0 * d);
         match j.state {
             DlState::Running => vec![(cross, DlButton::Cancel)],
@@ -401,8 +418,9 @@ impl AppState {
             }
         }
         let modern = self.modern();
-        let Some(i) = self.downloads_layout().into_iter().find_map(|(ry, h, r)| match r {
-            DlRow::Job(i) if y >= ry && y < ry + h => Some(i),
+        let hb = self.header_bottom() - self.scroll_y;
+        let Some(i) = self.downloads_view().rows.iter().find_map(|at| match at.row {
+            DlRow::Job(i) if y >= hb + at.y && y < hb + at.y + at.h && at.cell.is_none_or(|(cx, cw)| x >= cx && x < cx + cw) => Some(i),
             _ => None,
         }) else {
             return;
@@ -425,7 +443,7 @@ impl AppState {
             self.restart_download(&j.manga, &j.chapter);
             return;
         }
-        if !modern && x > self.content_left() + self.history_row_w() {
+        if !modern && self.deep_columns().0 < 2 && x > self.content_left() + self.history_row_w() {
             return;
         }
         let m = self.download_jobs[i].manga.clone();

@@ -62,11 +62,11 @@ fn desk(w: f32, h: f32, screen: Screen) -> (MangaDb, AppState) {
 }
 
 #[test]
-fn updates_on_a_computer_is_the_glass_page_in_the_720_column() {
+fn updates_on_a_computer_is_the_glass_page_beside_the_panel() {
     for w in [1280.0f32, 1920.0] {
         let (_db, mut st) = desk(w, 800.0, Screen::Main(MainTab::Updates));
         assert!(st.glass_page(), "a Modern computer's Updates is a glass page");
-        assert_eq!(st.width, 752.0, "the 720 column and its two 16 dp margins, at {w}");
+        assert_eq!(st.width, (w - 280.0).min(1592.0), "the room beside the panel, up to 1560 of cards and their margins, at {w}");
         let layout = st.updates_layout(0.0);
         assert!(matches!(layout[0].2, UpdatesRow::Note), "the 'Checked ... ago' note comes first");
         assert!(st.updates_note().starts_with("Checked 3 minutes ago"), "{}", st.updates_note());
@@ -366,7 +366,7 @@ fn resizing_across_900_dp_keeps_the_page_the_scroll_and_the_open_menu_and_taps_u
         let first = st.history_layout().into_iter().find_map(|(_, _, r)| if let HistoryRow::Item(i) = r { Some(i) } else { None }).unwrap();
         let p = st.history_row_parts(first).unwrap();
         assert!(p.row.x + p.row.w <= st.width + 0.01, "row inside the column at {w}");
-        assert_eq!(st.width, if narrow { w } else { 752.0 }, "width at {w}");
+        assert_eq!(st.width, if narrow { w } else { (w - 280.0).min(1592.0) }, "width at {w}");
     }
     // A scroll longer than the new page is clamped to what it measured.
     st.set_window_width(800.0);
