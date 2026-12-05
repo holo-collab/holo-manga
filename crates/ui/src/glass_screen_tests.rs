@@ -208,3 +208,106 @@ fn classic_glass_parts_stay_flat_squares_with_no_glass_shape() {
         assert!(b.instances().iter().all(|i| i.params[3] == manga_draw::batch::KIND_SHAPE), "{fill:?}: Classic drew a glass shape");
     }
 }
+
+/// The mockup's own formula for the middle of glass over a flat page colour (its `FS` shader at
+/// the middle, where the bend is nil and the page is its own blur): the colour boost, then a mix
+/// toward the tint. Computed here, in the displayed (gamma-encoded) values the mockup mixes.
+fn mockup_middle(page: [f32; 3], dark: bool, h_dp: f32) -> [f32; 3] {
+    let t = manga_draw::glass::tint(dark);
+    let big = manga_draw::glass::big(h_dp);
+    let sat = 1.0 + 0.35 * manga_draw::glass::K;
+    let l = page[0] * 0.299 + page[1] * 0.587 + page[2] * 0.114;
+    let amount = (t[3] * (1.0 + 0.7 * big)).min(0.8);
+    let mut out = [0.0; 3];
+    for i in 0..3 {
+        let g = (l + (page[i] - l) * sat).clamp(0.0, 1.0);
+        out[i] = g + (t[i] - g) * amount;
+    }
+    out
+}
+
+#[test]
+fn the_middle_of_glass_over_flat_pages_matches_the_mockups_formula() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    let pages = [("bright red", 0xCC4D40u32), ("white", 0xFFFFFF), ("mid grey", 0x808080)];
+    // A capsule-sized shape and a menu-sized one (the "bigger glass" tint).
+    for (name, rect) in [("capsule", CAP), ("menu", Rect { x: 60.0, y: 20.0, w: 300.0, h: 240.0 })] {
+        for dark in [true, false] {
+            for (pname, hex) in pages {
+                let c = Rgba::hex(hex).0;
+                let img = render(&gl, &mut r, |b| {
+                    b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(hex), 0.0);
+                    b.glass(rect, 32.0, manga_draw::glass::tint(dark), dark, 1.0, Live::default());
+                });
+                let got = px(&img, (rect.x + rect.w * 0.5) as u32, (rect.y + rect.h * 0.5) as u32);
+                let want = mockup_middle([c[0], c[1], c[2]], dark, rect.h);
+                eprintln!("{name} dark={dark} {pname}: got {got:.3?} want {want:.3?}");
+                for i in 0..3 {
+                    assert!((got[i] - want[i]).abs() < 0.03, "{name} dark={dark} over {pname}: got {got:?}, the mockup gives {want:?}");
+                }
+            }
+        }
+    }
+}
+
+fn band(b: &mut Batch) {
+    // The header wash as the app draws it: the page colour over the top of the screen.
+    b.frost_fade(Rect::new(0.0, 0.0, W as f32, 150.0), Rgba::hex(0x0B0D11).with_alpha(0.60), 0.62);
+}
+
+#[test]
+fn nothing_with_a_shape_stays_near_the_top_of_a_scrolled_page() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    let img = render(&gl, &mut r, |b| {
+        // Bright vertical stripes and a bright block with a hard top edge at row 30.
+        b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(0x0B0D11), 0.0);
+        for i in 0..(W / 24) {
+            b.rect(Rect::new(i as f32 * 24.0 + 12.0, 0.0, 12.0, H as f32), Rgba::hex(0xE05030), 0.0);
+        }
+        b.rect(Rect::new(0.0, 30.0, W as f32, 200.0), Rgba::hex(0xE05030), 0.0);
+        band(b);
+    });
+    let page = [0x0B as f32 / 255.0, 0x0D as f32 / 255.0, 0x11 as f32 / 255.0];
+    for y in [2u32, 10, 25] {
+        let row: Vec<f32> = (0..W).map(|x| lum(px(&img, x, y))).collect();
+        let (lo, hi) = row.iter().fold((1.0f32, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+        eprintln!("row {y}: lum {lo:.3}..{hi:.3}");
+        assert!(hi - lo < 0.05, "row {y}: stripes still show ({lo:.3}..{hi:.3})");
+        assert!(hi < lum(page) + 0.07, "row {y}: the page colour is not what is left ({hi:.3})");
+    }
+    // The block's hard top edge (row 30) is gone: no step bigger than a gentle slope.
+    let col: Vec<f32> = (20..45).map(|y| lum(px(&img, 24 * 3 + 18, y))).collect();
+    let step = col.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
+    assert!(step < 0.03, "a hard edge is left near the top: step {step:.3}");
+    // And the wash fades out below: the page far below the band is as sharp as ever.
+    assert!(lum(px(&img, 24 * 3 + 18, 200)) > 0.3);
+}
+
+#[test]
+fn glass_over_the_wash_sees_the_washed_page() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    let cap = Rect { x: 100.0, y: 20.0, w: 240.0, h: 64.0 };
+    let build = |with_glass: bool| {
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(0xCC4D40), 0.0);
+        band(&mut b);
+        if with_glass {
+            b.glass(cap, 32.0, manga_draw::glass::tint(true), true, 1.0, Live::default());
+        }
+        b
+    };
+    let mut shots = vec![];
+    for g in [false, true] {
+        let b = build(g);
+        r.begin_frame();
+        r.draw(&gl, &b, (W as i32, H as i32));
+        shots.push(gl.capture((W, H)));
+    }
+    let washed = px(&shots[0], 220, 52);
+    let got = px(&shots[1], 220, 52);
+    let want = mockup_middle(washed, true, cap.h);
+    eprintln!("washed {washed:.3?} glass {got:.3?} want {want:.3?}");
+    for i in 0..3 {
+        assert!((got[i] - want[i]).abs() < 0.04, "glass over the wash: got {got:?}, formula over the washed page gives {want:?}");
+    }
+}

@@ -226,14 +226,23 @@ void main() {
     }
     if (kind > 2.5) {                                   // frosted glass
         float m = clamp(0.5 - sd_round_rect(p, half_size, v_params.x), 0.0, 1.0);
-        // A fading frost (v_extra.y is where it starts to fade): full to there, nothing at the bottom.
+        float wash = v_color.a;
+        vec3 page = v_color.rgb / max(v_color.a, 0.0001);
+        // A fading frost (v_extra.y is where it starts to fade): full to there, softly to nothing
+        // at the bottom, and washed nearly to the page colour at the very top so nothing with a
+        // shape or an edge stays up there.
         if (v_extra.y > 0.0) {
             float t = v_local.y / v_size.y;
-            m *= clamp((1.0 - t) / (1.0 - v_extra.y), 0.0, 1.0);
+            if (v_color.a > 0.01) {                     // Modern's wash: soft, and strongest at the top
+                m *= 1.0 - smoothstep(v_extra.y, 1.0, t);
+                wash = mix(wash, max(wash, 0.95), 1.0 - smoothstep(0.0, 0.5, t));
+            } else {
+                m *= clamp((1.0 - t) / (1.0 - v_extra.y), 0.0, 1.0);
+            }
         }
         // The blurred copy covers the screen at a quarter of its size, rows from the bottom.
         vec4 back = texture(u_backdrop, gl_FragCoord.xy * 0.25 / vec2(textureSize(u_backdrop, 0)));
-        o = (v_color + back * (1.0 - v_color.a)) * m;
+        o = vec4(page * wash + back.rgb * (1.0 - wash), 1.0) * m;
         return;
     }
     if (kind > 1.5) {                                   // glyph

@@ -385,11 +385,24 @@ impl Renderer {
         match first {
             None => self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, items, screen, clear),
             Some(k) => {
-                let regions = glass_strips(&items[k..], screen);
+                // A header wash (frost) comes before the glass over it: the glass must see the
+                // page as washed, so the wash is drawn from its own capture and the glass takes
+                // a second one. Without a wash in front there is one capture.
+                let g = items[k..].iter().position(is_real_glass).map(|n| n + k).filter(|&g| g > k);
                 self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[..k], screen, clear);
-                self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                if let Some(g) = g {
+                    let regions = glass_strips(&items[k..g], screen);
+                    self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                    self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[k..g], screen, false);
+                    let regions = glass_strips(&items[g..], screen);
+                    self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                    self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[g..], screen, false);
+                } else {
+                    let regions = glass_strips(&items[k..], screen);
+                    self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                    self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[k..], screen, false);
+                }
                 self.captured = true;
-                self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[k..], screen, false);
             }
         }
         if items.is_empty() {
@@ -444,6 +457,11 @@ pub fn glass_strips(items: &[manga_draw::batch::Instance], screen: (i32, i32)) -
         strips.remove(at + 1);
     }
     strips
+}
+
+/// Real glass that is not the flat kind: it takes a capture of the page behind it.
+pub fn is_real_glass(i: &manga_draw::batch::Instance) -> bool {
+    i.params[3] == manga_draw::batch::KIND_GLASS && i.extra[2] < 0.5
 }
 
 /// Whether a shape shows the blurred page behind it (frost, or real glass that is not the flat

@@ -58,6 +58,8 @@ enum Op {
 }
 
 /// The most strips one capture blurs.
+/// Captures a frame keeps: the header wash, then the glass over it.
+const CAPTURES: usize = 2;
 pub const MAX_REGIONS: usize = 4;
 
 /// One backdrop capture: the padded strips (screen pixels, at most `MAX_REGIONS`) and how far apart
@@ -122,8 +124,9 @@ struct Frame {
     ops: Vec<Op>,
     ui: Vec<Instance>,
     pages: Vec<PageInstance>,
-    /// A capture was queued this frame (only one per frame is kept).
-    captured: bool,
+    /// How many captures were queued this frame (a header wash and the glass over it take one
+    /// each; no more are kept).
+    captures: usize,
 }
 
 /// What the drawing code is handed to reach the graphics chip.
@@ -311,13 +314,22 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     }
     if (kind > 2.5) {                                   // frosted glass
         var m = clamp(0.5 - sd_round_rect(p, half_size, v.params.x), 0.0, 1.0);
-        // A fading frost (extra.y is where it starts to fade): full to there, nothing at the bottom.
+        var wash = v.color.a;
+        let page = v.color.rgb / max(v.color.a, 0.0001);
+        // A fading frost (extra.y is where it starts to fade): full to there, softly to nothing
+        // at the bottom, and washed nearly to the page colour at the very top so nothing with a
+        // shape or an edge stays up there.
         if (v.extra.y > 0.0) {
             let t = v.local.y / v.size.y;
-            m = m * clamp((1.0 - t) / (1.0 - v.extra.y), 0.0, 1.0);
+            if (v.color.a > 0.01) {                     // Modern's wash: soft, and strongest at the top
+                m = m * (1.0 - smoothstep(v.extra.y, 1.0, t));
+                wash = mix(wash, max(wash, 0.95), 1.0 - smoothstep(0.0, 0.5, t));
+            } else {
+                m = m * clamp((1.0 - t) / (1.0 - v.extra.y), 0.0, 1.0);
+            }
         }
         let back = textureSampleLevel(backdrop, samp, v.pos.xy / screen.size, 0.0);
-        return (v.color + back * (1.0 - v.color.a)) * m;
+        return vec4<f32>(page * wash + back.rgb * (1.0 - wash), 1.0) * m;
     }
     if (kind > 1.5) {                                   // glyph
         return v.color * textureSampleLevel(glyphs, samp, v.uv, 0.0).r;
@@ -598,7 +610,7 @@ impl Gl {
         let frost = frost_targets(&device, &page_layout, &smooth, format, (1, 1));
         let blur_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
-            size: (2 * MAX_REGIONS * std::mem::size_of::<BlurInstance>()) as u64,
+            size: (2 * CAPTURES * MAX_REGIONS * std::mem::size_of::<BlurInstance>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -680,6 +692,7 @@ impl Gl {
         let mut enc = self.device.create_command_encoder(&Default::default());
         // The frame is one pass, cut in two wherever the frosted glass takes its copy.
         let mut start = 0;
+        let mut slot = 0;
         loop {
             let capture = frame.ops[start..].iter().position(|op| matches!(op, Op::Capture(_))).map(|i| start + i);
             let end = capture.unwrap_or(frame.ops.len());
@@ -691,7 +704,8 @@ impl Gl {
             }
             let Some(at) = capture else { break };
             if let Op::Capture(c) = &frame.ops[at] {
-                self.blur_regions(&mut enc, c, &frame.ops[..at], ui.as_ref(), pages.as_ref(), size);
+                self.blur_regions(&mut enc, c, slot, &frame.ops[..at], ui.as_ref(), pages.as_ref(), size);
+                slot += 1;
             }
             start = at + 1;
         }
@@ -735,7 +749,7 @@ impl Gl {
 
     /// Draws what was drawn so far into the half-size copy, only inside the regions, then
     /// blurs the regions across and down into the quarter-size backdrop.
-    fn blur_regions(&self, enc: &mut wgpu::CommandEncoder, c: &Capture, before: &[Op], ui: Option<&wgpu::Buffer>, pages: Option<&wgpu::Buffer>, size: (u32, u32)) {
+    fn blur_regions(&self, enc: &mut wgpu::CommandEncoder, c: &Capture, slot: usize, before: &[Op], ui: Option<&wgpu::Buffer>, pages: Option<&wgpu::Buffer>, size: (u32, u32)) {
         let f = self.frost.borrow();
         let (qw, qh) = f.size;
         let (gw, gh) = (qw * 2, qh * 2);
@@ -761,9 +775,10 @@ impl Gl {
             quads[i] = [r[0], r[1], r[2], r[3], c.step, 0.0, dims.0, dims.1];
             quads[MAX_REGIONS + i] = [r[0], r[1], r[2], r[3], 0.0, c.step, dims.0, dims.1];
         }
-        self.queue.write_buffer(&self.blur_buf, 0, bytemuck::cast_slice(&quads));
+        let base = (slot * 2 * MAX_REGIONS) as u32;
+        self.queue.write_buffer(&self.blur_buf, (slot * 2 * MAX_REGIONS * std::mem::size_of::<BlurInstance>()) as u64, bytemuck::cast_slice(&quads));
         let n = c.count as u32;
-        for (view, bind, from, to) in [(&f.tmp, &f.grab_bind, 0, n), (&f.out, &f.tmp_bind, MAX_REGIONS as u32, MAX_REGIONS as u32 + n)] {
+        for (view, bind, from, to) in [(&f.tmp, &f.grab_bind, base, base + n), (&f.out, &f.tmp_bind, base + MAX_REGIONS as u32, base + MAX_REGIONS as u32 + n)] {
             let mut pass = begin_pass(enc, view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
             pass.set_pipeline(&self.blur_pipeline);
             pass.set_bind_group(0, &self.screen_bind, &[]);
@@ -931,7 +946,7 @@ impl UiPass {
                         ],
                     })
                 };
-                let (bind, replay) = (make(&frost.out, &frost.grab), make(&gl.blank, &gl.blank));
+                let (bind, replay) = (make(&frost.out, &frost.grab), make(&frost.out, &gl.blank));
                 self.bound = Some((icons.id, glyphs.id, frost.id, bind.clone(), replay.clone()));
                 (bind, replay)
             }
@@ -966,8 +981,8 @@ impl UiPass {
             }
         }
         let mut frame = gl.frame.borrow_mut();
-        if !frame.captured {
-            frame.captured = true;
+        if frame.captures < CAPTURES {
+            frame.captures += 1;
             frame.ops.push(Op::Capture(cap));
         }
     }
