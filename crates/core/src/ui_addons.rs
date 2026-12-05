@@ -220,7 +220,8 @@ impl AppState {
             Addon::NvidiaRtx => {}
         }
         self.addons.clear_run(a);
-        self.toast(format!("Stopped. {} wasn't kept", capital(a.short())));
+        let verb = if a == Addon::TranslationPack { "wasn't" } else { "weren't" };
+        self.toast(format!("Stopped. {} {verb} kept", capital(a.short())));
     }
 
     /// The files are all here. The features that waited can be chosen now; none is switched on.

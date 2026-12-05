@@ -663,3 +663,20 @@ fn a_tap_on_the_qualcomm_row_opens_add_ons_only_where_it_is_listed() {
     st.settings_row_tap(SettingsSection::Reader, 5, &db);
     assert_ne!(st.screen, Screen::Addons);
 }
+
+#[test]
+fn the_stopped_message_agrees_with_what_was_stopped() {
+    let (_db, mut st) = nvidia(false);
+    st.on_addon_cancelled(Addon::NvidiaRtx);
+    assert_eq!(st.active_toast().as_deref(), Some("Stopped. NVIDIA's RTX video files weren't kept"));
+    st.on_addon_cancelled(Addon::QualcommAi);
+    assert_eq!(st.active_toast().as_deref(), Some("Stopped. Qualcomm's AI chip files weren't kept"));
+    st.on_addon_cancelled(Addon::TranslationPack);
+    assert_eq!(st.active_toast().as_deref(), Some("Stopped. The translation pack wasn't kept"));
+}
+
+#[test]
+fn the_phones_first_ai_chip_status_uses_plain_words() {
+    let st = AppState::new(1.0);
+    assert!(!st.npu_status_text.contains("LiteRT") && !st.npu_status_text.contains("CPU"), "{:?}", st.npu_status_text);
+}

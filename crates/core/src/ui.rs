@@ -1513,7 +1513,7 @@ impl AppState {
             sharpening_chapters: HashSet::new(),
             download_cancel_armed: None,
             downloaded_manga_ids: HashSet::new(),
-            npu_status_text: "LiteRT CPU 4x".into(),
+            npu_status_text: "Using the phone's main processor".into(),
             translate_pack: Vec::new(),
             translate_key_set: false,
             translate_pack_busy: false,
