@@ -590,7 +590,11 @@ fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let Some(view) = st.title_menu_view() else { return };
     // Modern's menu grows out of its button (and shrinks back into it): one glass shape whose
     // place, size and corner move together, thicker as it grows, its words arriving late.
-    let shape = st.title_menu_shape(&view);
+    let mut shape = st.title_menu_shape(&view);
+    // The tag and author list has no button to grow out of, so it is simply there.
+    if view.kind == manga_core::ui::TitleMenu::Search {
+        shape = manga_core::motion::MenuShape { x: view.rect.x, y: view.rect.y, w: view.rect.w, h: view.rect.h, radius: gp::MENU_R_DP * d, materialise: 1.0, thickness: 1.0, words: 1.0 };
+    }
     // Not yet formed (or just gone): the button is all there is; a half-formed pale bubble over
     // it would only hide its dots.
     if shape.materialise < 0.15 {

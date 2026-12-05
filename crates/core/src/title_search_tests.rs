@@ -651,3 +651,27 @@ fn searching_from_a_private_title_leaves_nothing_a_plain_search_would_not() {
     assert_eq!(db.list_history(50, 0).unwrap().len(), history_before, "no history entry");
     assert!(st.library_query.is_empty(), "no words are left in the Library's search");
 }
+
+#[test]
+fn a_tag_and_an_author_open_their_list_on_a_computer_window_at_150_percent_for_an_anime_not_in_the_library() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.5);
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.desktop = true;
+    st.height = 1067.0 * 1.5 / 1.5 * 1.0;
+    st.set_window_width(1707.0 * 1.0);
+    st.fit_frame();
+    st.sources = vec![SourceInfo { id: 5, name: "AnimePahe".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
+    let m = db
+        .upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Magic Repo Man".into(), author: "SynergySP".into(), description: "Lent is part of the up-and-coming party known as the Skypiercers, and thanks to his unique Gift, he can loan massive amounts of magic to others. No MP? No problem with Lent around! Except, now that his companions have become formidable heroes, his usefulness is questioned. Kicked out of the group, Lent is furious until he discovers a hidden power to his Gift. Now, with his adorably devious fairy partner, he is going to claw back every last scrap of magic from his former party with interest! Synonyms: Lent Magic Point Is Forcibly Collected by Revolving Payment, Unlimited Vault: The Magic They Borrowed Will Be Their Downfall".repeat(4), genre: "Action, Fantasy".into(), kind: 1, ..Default::default() })
+        .unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_loading = false;
+    st.fit_frame();
+    measured(&st);
+    let fs = st.frame_shift();
+    let r = tag_rect(&st, "Action");
+    tap(&mut st, &db, r.x + r.w * 0.5 + fs, r.y + r.h * 0.5);
+    assert_eq!(st.title_menu, Some(TitleMenu::Search), "tag tapped at its middle (window position {})", r.x + fs);
+}
