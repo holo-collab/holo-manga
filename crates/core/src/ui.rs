@@ -580,7 +580,7 @@ mod ui_filters;
 pub use ui_filters::{FilterRow, SourceFilter};
 #[path = "ui_search_page.rs"]
 mod ui_search_page;
-pub use ui_search_page::{SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_H as SEARCH_COVER_H};
+pub use ui_search_page::{search_failure_words, SearchGroup, SearchRow, CARD_W as SEARCH_CARD_W, COVER_H as SEARCH_COVER_H};
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;

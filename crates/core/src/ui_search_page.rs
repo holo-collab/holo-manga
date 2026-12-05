@@ -58,6 +58,18 @@ fn sort_groups(groups: &mut [SearchGroup]) {
     });
 }
 
+/// What a source's failed line says: the fault once, in plain words (a tap shows the site's
+/// own text in full).
+pub fn search_failure_words(error: &str) -> String {
+    let e = error.trim();
+    let low = e.to_lowercase();
+    if ["connect", "timed out", "timeout", "resolve", "unknown host", "network"].iter().any(|w| low.contains(w)) {
+        return "Couldn't reach this site".into();
+    }
+    let rest = e.strip_prefix("Failed: ").or_else(|| e.strip_prefix("Failed to ")).or_else(|| e.strip_prefix("Failed ")).unwrap_or(e);
+    format!("Couldn't search: {rest}")
+}
+
 impl AppState {
     fn search_groups(&self, migrate: bool) -> &[SearchGroup] {
         if migrate { &self.migrate_results } else { &self.global_results }
