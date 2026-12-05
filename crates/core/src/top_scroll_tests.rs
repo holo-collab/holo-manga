@@ -399,3 +399,78 @@ fn chips_that_all_fit_never_take_a_gesture() {
     wheel_drag(&mut st, &db, sh + strip.x + 50.0, strip.y + strip.h * 0.5, -150.0, 0.0);
     assert_eq!(st.cat_scroll, 0.0);
 }
+
+// ---- short screens ----
+
+#[test]
+fn the_gaps_are_tighter_under_760_dp_and_the_same_from_760() {
+    let gaps = |h: f32| {
+        let (_db, st) = full_library(h);
+        let d = st.density;
+        let f = st.library_flow_layout().unwrap();
+        let (sw, ch, note, card) = (f.switch.unwrap(), f.chips.unwrap(), f.notes[0].unwrap().1, f.continue_card.unwrap());
+        (
+            (sw.y - st.header_bottom()) / d,
+            (ch.y - (sw.y + sw.h)) / d,
+            (note.y - (ch.y + ch.h)) / d,
+            (card.y - (note.y + note.h)) / d,
+            (f.grid_top - (card.y + card.h)) / d,
+        )
+    };
+    let tall = gaps(844.0);
+    assert_eq!(tall, (7.0, 12.0, 12.0, 16.0, 0.0), "the boards' gaps");
+    assert_eq!(gaps(760.0), tall, "760 is not short");
+    let short = gaps(720.0);
+    assert_eq!(short, (3.0, 8.0, 8.0, 12.0, 0.0), "each gap gives up 4 dp: 12 becomes 8");
+    // The first content (the grid's top) is higher by the sum.
+    let top = |h: f32| {
+        let (_db, st) = full_library(h);
+        st.library_flow_layout().unwrap().grid_top - st.header_bottom()
+    };
+    let saved = (top(844.0) - top(720.0)) / 3.0;
+    assert!((saved - 16.0).abs() < 0.01, "about 16 dp in all, got {saved}");
+}
+
+#[test]
+fn control_heights_do_not_change_with_the_screen() {
+    let size = |h: f32| {
+        let (_db, st) = full_library(h);
+        let f = st.library_flow_layout().unwrap();
+        (f.switch.unwrap().h, f.chips.unwrap().h, f.notes[0].unwrap().1.h, f.continue_card.unwrap().h, st.header_rects().trailing.unwrap().h, st.header_rects().boxes[0].h)
+    };
+    assert_eq!(size(720.0), size(844.0));
+    assert_eq!(size(720.0).0, 36.0 * 3.0);
+}
+
+#[test]
+fn the_other_tab_pages_tighten_their_two_gaps_too() {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+        let at = |h: f32| {
+            let (_db, st) = phone_on(screen.clone(), h, 3);
+            let d = st.density;
+            let sw = st.media_switch_rect();
+            ((sw.y - st.header_bottom()) / d, (st.page_top() - (sw.y + sw.h)) / d, sw.h / d)
+        };
+        assert_eq!(at(844.0), (7.0, 6.0, 36.0), "{screen:?}");
+        assert_eq!(at(760.0), (7.0, 6.0, 36.0), "{screen:?}");
+        assert_eq!(at(720.0), (3.0, 2.0, 36.0), "{screen:?}: 4 dp off above and below, the control as tall");
+    }
+}
+
+#[test]
+fn a_short_desktop_window_has_a_tighter_chip_strip_too() {
+    let desk = |h: f32| {
+        let (_db, mut st) = library(844.0);
+        st.desktop = true;
+        st.density = 1.0;
+        st.width = 1280.0;
+        st.height = h;
+        st.top_ins = 0.0;
+        st.bot_ins = 0.0;
+        st
+    };
+    // 11 under the header, the 36 high chips, 4 more.
+    assert_eq!(desk(900.0).cat_strip_h(), 51.0);
+    assert_eq!(desk(759.0).cat_strip_h(), 43.0, "4 above and below the chips, which stay 36 high");
+    assert!(desk(759.0).short_screen() && !desk(760.0).short_screen());
+}
