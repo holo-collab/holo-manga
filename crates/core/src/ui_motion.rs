@@ -60,6 +60,15 @@ impl AppState {
         Some(motion::page_slide(self.motion.page.x, self.page_going.back, self.motion.reduced, w))
     }
 
+    /// How far the page change has come (0 just begun, 1 done), for what moves with it; 1 when
+    /// no change is under way or Reduce motion asks for a plain swap.
+    pub fn page_change_progress(&self) -> f32 {
+        if !self.modern() || !self.motion.page.is_moving() || self.motion.reduced {
+            return 1.0;
+        }
+        self.motion.page.x.clamp(0.0, 1.0)
+    }
+
     /// How formed the header's Back button is: it forms in place as a page opens from a main
     /// page and dissolves as it goes back to one (the page keeps its own button otherwise).
     pub fn back_form(&self) -> f32 {

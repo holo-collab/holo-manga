@@ -68,6 +68,11 @@ impl Batch {
         &self.items[..self.controls.unwrap_or(self.items.len()).min(self.items.len())]
     }
 
+    /// Where the page's controls begin (the end of the page when none were marked).
+    pub fn controls_from(&self) -> usize {
+        self.controls.unwrap_or(self.items.len()).min(self.items.len())
+    }
+
     /// What was drawn from `from` up to `to`.
     pub fn range(&self, from: usize, to: usize) -> &[Instance] {
         let to = to.min(self.items.len());
