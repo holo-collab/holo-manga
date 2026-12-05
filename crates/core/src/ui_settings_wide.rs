@@ -63,6 +63,21 @@ const MODERN_ROW_DP: f32 = 60.0;
 const CLASSIC_ROW_DP: f32 = 68.0;
 
 impl AppState {
+    /// Reader's "Qualcomm AI chip" row: the words and the button. The button (which leads to
+    /// the Add-ons page) is there only when that page lists the add-on on this device; where
+    /// the chip cannot be used the row says so and has no button.
+    pub fn qualcomm_row(&self) -> (String, &'static str) {
+        if self.npu_installing {
+            (self.npu_status_text.clone(), "Downloading")
+        } else if self.npu_ready {
+            (self.npu_status_text.clone(), "Ready")
+        } else if self.addon_usable(Addon::QualcommAi) {
+            (self.npu_status_text.clone(), "Add-ons")
+        } else {
+            ("Not available on this phone's chip".to_string(), "")
+        }
+    }
+
     /// The rows of a settings page, in order: the name, the grey line under it, and the end.
     /// Drawing, hover and clicks all read this one list.
     pub fn settings_rows(&self, sec: SettingsSection) -> Vec<(String, String, SetRowKind)> {
@@ -160,17 +175,10 @@ impl AppState {
                         ("Where sharpening runs", long, SetRowKind::Value(short))
                     }
                 } else {
-                (
-                    "Qualcomm AI chip (optional)",
-                    self.npu_status_text.clone(),
-                    SetRowKind::Action(if self.npu_installing {
-                        "Downloading"
-                    } else if self.npu_ready {
-                        "Ready"
-                    } else {
-                        "Add-ons"
-                    }),
-                )
+                {
+                    let (note, end) = self.qualcomm_row();
+                    ("Qualcomm AI chip (optional)", note, SetRowKind::Action(end))
+                }
                 },
                 (
                     "Detect webtoons automatically",
@@ -266,10 +274,10 @@ impl AppState {
                     }
                     DataRow::ClearCovers => ("Clear cover cache", "Free the space covers use".into(), SetRowKind::Action("Clear")),
                     DataRow::ClearHistory => ("Clear all history", "All your reading history".into(), SetRowKind::Action("Clear")),
-                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga with offline downloads", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
+                    DataRow::ClearDownloads => ("Clear downloaded chapters", format!("{} manga downloaded", self.downloaded_manga_ids.len()), SetRowKind::Action("Clear")),
                     DataRow::ClearPrivate => (
                         "Clear private library",
-                        format!("{} in private. Your library stays", titles_label(self.private_count)),
+                        format!("{} in private", titles_label(self.private_count)),
                         SetRowKind::Action("Clear"),
                     ),
                 })

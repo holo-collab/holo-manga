@@ -77,7 +77,7 @@ impl AppState {
             };
             (how_far, RowEnd::Value("...".into()))
         } else if self.translate_pack.is_empty() {
-            (format!("Not downloaded. Needed to read the pages on this {}", self.device_word()), RowEnd::Action("Download"))
+            ("Not downloaded yet".to_string(), RowEnd::Action("Download"))
         } else {
             let names: Vec<&str> = self.translate_pack.iter().map(|x| script_name(*x)).collect();
             (format!("Reads {}. {} to add ticked languages, {} twice to delete", names.join(", "), self.click_word(), self.click_word().to_lowercase()), RowEnd::Value("Ready".into()))
