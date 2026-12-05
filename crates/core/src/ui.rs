@@ -3373,16 +3373,6 @@ impl AppState {
         self.desktop && self.rtx_pages && self.settings.sharpen_rtx
     }
 
-    /// NVIDIA's files are missing while a setting needs them: pages with RTX, or RTX video
-    /// through the app's own player.
-    pub fn rtx_files_wanted(&self) -> bool {
-        self.rtx_files_needed
-            && (self.sharpen_with_rtx() || (self.rtx_frames
-                && (self.settings.player_upscaler == "rtx"
-                    || self.rtx_hdr_on()
-                    || (self.settings.player_smooth_method == crate::model::SmoothMethod::Rtx && self.settings.player_smooth >= 2))))
-    }
-
     /// The page upscaler's short name.
     pub fn page_upscaler_name(&self) -> &'static str {
         if self.sharpen_with_rtx() {

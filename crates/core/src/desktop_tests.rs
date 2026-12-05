@@ -407,23 +407,6 @@ fn the_page_upscaler_offers_rtx_where_the_computer_can_run_it() {
     assert!(!names(&mut phone).contains(&"NVIDIA RTX"), "never on the phone");
 }
 
-#[test]
-fn nvidias_files_are_fetched_at_start_when_rtx_is_chosen_but_they_are_missing() {
-    let mut st = library(true, 1280.0);
-    st.rtx_pages = true;
-    st.rtx_files_needed = true;
-    assert!(!st.rtx_files_wanted(), "nobody chose RTX: no download");
-    st.settings.sharpen_rtx = true;
-    assert!(st.rtx_files_wanted(), "pages with RTX");
-    st.settings.sharpen_rtx = false;
-    st.settings.player_upscaler = "rtx".into();
-    assert!(!st.rtx_files_wanted(), "Windows video: the driver does it");
-    st.rtx_frames = true;
-    assert!(st.rtx_files_wanted(), "Linux video: the app's own player");
-    st.rtx_files_needed = false;
-    assert!(!st.rtx_files_wanted(), "already here");
-}
-
 fn on_a_page(width_pts: f32, screen: Screen) -> AppState {
     let mut st = library(true, width_pts);
     st.set_window_width(width_pts * 1.5);
