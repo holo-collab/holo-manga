@@ -1892,18 +1892,60 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         crate::title_draw::draw_title_tray(gl, r, batch, st);
         return;
     }
-    if st.bar_is_mini() {
+    let mn = st.bar_morph();
+    if st.bar_is_mini() && mn >= 1.0 - 1e-4 {
         crate::library_draw::draw_mini_bar(gl, r, batch, st, active);
         return;
     }
-    let bar = st.nav_bar_rect();
+    // The bar as it is this frame: whole, shrunk, or between (it eases with a spring), with the
+    // selected mark sliding to the current tab as one piece.
+    let bar = st.nav_bar_drawn_rect();
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let n = MainTab::ALL.len();
+    let parts = manga_core::motion::bar_parts(mn);
+    let sel = st.tab_mark_place();
+    let it0 = gp::bar_item(bar, 0, n, d);
+    if parts.others > 0.0 || mn < 0.999 {
+        let stretch = st.tab_mark_stretch_dp(it0.w / d) * d;
+        let (mx, mw) = (it0.x + sel * it0.w - stretch * 0.5, it0.w + stretch);
+        let pad = gp::BAR_PAD_DP * d;
+        let m = mn.clamp(0.0, 1.0);
+        let lerp = manga_core::motion::lerp;
+        let mark = Rect::new(lerp(mx, bar.x + pad, m), lerp(it0.y, bar.y + pad, m), lerp(mw, bar.w - 2.0 * pad, m), lerp(it0.h, bar.h - 2.0 * pad, m));
+        let a = 1.0 - manga_core::motion::sstep(0.5, 1.0, mn);
+        if a > 0.003 {
+            batch.rect(mark, glass::on_fill(pal).with_alpha(glass::on_fill(pal).0[3] * a), mark.h * 0.5);
+        }
+    }
+    let em = pal.px(Role::NavLabel, d);
     for (i, t) in MainTab::ALL.iter().enumerate() {
         let item = gp::bar_item(bar, i, n, d);
-        glass::draw_bar_item(gl, r, batch, pal, d, item, t.label(), *t == active, false, |b, cx, cy, col| {
-            draw_tab_icon(b, *t, cx, cy - 8.0 * d, d, col, true);
-        });
+        let is_active = *t == active;
+        let near = (1.0 - (sel - i as f32).abs()).clamp(0.0, 1.0);
+        let (ink, chosen) = (glass::glass_ink(pal, false), glass::glass_ink(pal, true));
+        let mix = |a: f32, b: f32| a + (b - a) * near;
+        let col = Rgba([mix(ink.0[0], chosen.0[0]), mix(ink.0[1], chosen.0[1]), mix(ink.0[2], chosen.0[2]), 1.0]);
+        let alpha = if is_active { 1.0 } else { parts.others };
+        let (icy, wtop) = gp::bar_item_content(item, d);
+        let (fx, fy) = (item.x + item.w * 0.5, icy - 8.0 * d);
+        let (tx, ty) = (bar.x + (14.0 + 11.0) * d, bar.y + bar.h * 0.5 - 8.0 * d);
+        let m = mn.clamp(0.0, 1.0);
+        let (cx, cy) = if is_active { (manga_core::motion::lerp(fx, tx, m), manga_core::motion::lerp(fy, ty, m)) } else { (fx, fy) };
+        if alpha > 0.003 {
+            draw_tab_icon(batch, *t, cx, cy, d, col.with_alpha(alpha), true);
+        }
+        if parts.labels > 0.003 {
+            let room = (item.w - 4.0 * d).max(8.0);
+            let label = t.label();
+            let tw = r.measure(label, em, room, pal.weight(Role::NavLabel));
+            r.text(gl, batch, label, item.x + item.w * 0.5 - tw * 0.5, label_baseline(wtop, gp::BAR_WORD_H_DP * d, em), em, room, col.with_alpha(parts.labels), pal.weight(Role::NavLabel));
+        }
+    }
+    if parts.word > 0.003 {
+        // The shrunk bar's own word arrives last.
+        let em = pal.px(Role::SectionLabel, d);
+        let col = glass::glass_ink(pal, true).with_alpha(parts.word);
+        r.text(gl, batch, active.label(), bar.x + (14.0 + 22.0 + 8.0) * d, label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(Role::SectionLabel));
     }
 }
 
