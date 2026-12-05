@@ -553,6 +553,13 @@ struct App {
     video: Option<(holo_rtx_player::engine::Engine, Option<host::Hold>)>,
     /// The subtitle version last handed to the video.
     video_subs: u64,
+    /// The video playing: where it came from (address, title), the picture settings it was
+    /// set up with, and whether its player has NVIDIA's libraries.
+    video_src: Option<(String, String)>,
+    video_look: Option<manga_core::model::VideoLook>,
+    video_rtx: bool,
+    /// NVIDIA's files just arrived: a video waiting for them starts again.
+    rtx_files_arrived: bool,
     /// The window went full screen for the player, and goes back when it closes.
     player_fullscreen: bool,
     /// The pointer is hidden over the playing video.
@@ -758,6 +765,9 @@ impl App {
         let app_scales = app_up.is_some();
         log::info!("video: upscaler {:?} in the app, {mpv_up:?} in mpv, HDR {hdr:?}", app_up);
         let vsr = s.player_upscaler == "rtx";
+        self.video_src = Some((url.clone(), title.clone()));
+        self.video_look = Some(self.current_look());
+        self.video_rtx = rtx.is_some();
         let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
@@ -787,6 +797,100 @@ impl App {
             self.vel.add(now_ms(), x, y);
             self.touch(Touch::Move(x, y));
         }
+    }
+
+    /// The picture settings as the player uses them: RTX HDR counts only where the window shows HDR.
+    #[cfg(video)]
+    fn current_look(&self) -> manga_core::model::VideoLook {
+        let s = &self.state.settings;
+        manga_core::model::VideoLook {
+            upscaler: s.player_upscaler.clone(),
+            smooth: s.player_smooth,
+            method: s.player_smooth_method,
+            hdr: self.state.rtx_hdr_on() && self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some()),
+        }
+    }
+
+    /// NVIDIA's libraries could be loaded now: a card that can use them, and the files here.
+    #[cfg(video)]
+    fn rtx_ready(&self) -> bool {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            self.state.rtx_video && rtx_files::ready(&data_dir())
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        {
+            false
+        }
+    }
+
+    /// The picture settings changed while a video plays: applied to it now where the player
+    /// can, or the video starts again at the same place where it can't.
+    #[cfg(video)]
+    fn apply_look(&mut self) {
+        use manga_core::model::{LookChange, look_change};
+        let (Some(old), true) = (self.video_look.clone(), self.video.is_some()) else { return };
+        let new = self.current_look();
+        let ready = self.rtx_ready();
+        match look_change(&old, &new, self.video_rtx, ready) {
+            LookChange::Nothing => return,
+            LookChange::Reopen => {
+                self.reopen_video();
+                return;
+            }
+            LookChange::Live => {}
+        }
+        self.video_look = Some(new.clone());
+        if new.needs_rtx() && !self.video_rtx && !ready && self.state.rtx_video {
+            // Takes effect once NVIDIA's files are here (the video then starts again).
+            self.get_rtx_files();
+        }
+        let ctl = self.look_ctl(&new);
+        self.video_ctl(holo_rtx_player::engine::Ctl::Look(ctl));
+        self.dirty = true;
+    }
+
+    /// What the running player is told for look `l`: the same parts `play` starts with.
+    #[cfg(video)]
+    fn look_ctl(&mut self, l: &manga_core::model::VideoLook) -> holo_rtx_player::engine::LookCtl {
+        let refresh = self.gfx.as_ref().and_then(|g| g.window.current_monitor()).and_then(|m| m.refresh_rate_millihertz()).map(|mhz| mhz as f64 / 1000.0);
+        let screen = self.gfx.as_ref().map(|g| g.screen());
+        let hdr = (self.video_rtx && l.hdr).then(|| holo_rtx_player::engine::hdr_peak(screen.and_then(|s| s.peak)));
+        let frames = if self.video_rtx && l.method.rtx_frames(l.smooth, true) { l.smooth } else { 0 };
+        let app_up = if hdr.is_some() { None } else { player::app_upscaler(&l.upscaler) };
+        let mpv_up = player::mpv_upscaler(&l.upscaler);
+        let dir = data_dir().join("shaders");
+        if mpv_up != "off" && !mpv_up.is_empty() && let Err(e) = player::write_shaders(&dir) {
+            log::warn!("couldn't write the player's shaders: {e}");
+        }
+        let args = player::live_look_args(mpv_up, l.smooth, &dir, frames > 0, refresh);
+        let (set, lists) = holo_rtx_player::engine::mpv_options(&args);
+        if let Some(g) = self.gfx.as_mut() {
+            g.pages.set_video_upscaler(app_up);
+        }
+        holo_rtx_player::engine::LookCtl { set, lists, vsr: l.upscaler == "rtx", frames, hdr, app_scales: app_up.is_some() }
+    }
+
+    /// Starts the playing video again at the same place, paused or not, at the same speed,
+    /// with the same subtitles and volume, and the same quality (the same address).
+    #[cfg(video)]
+    fn reopen_video(&mut self) {
+        let Some((url, title)) = self.video_src.clone() else { return };
+        let Some(p) = self.state.player.as_ref() else { return };
+        let (pos, playing, speed) = (p.position_ms, p.playing, p.speed);
+        // The relay stays up; only the player is replaced.
+        let hold = self.video.take().and_then(|(engine, hold)| {
+            std::thread::spawn(move || drop(engine));
+            hold
+        });
+        self.play(url, title, pos, hold);
+        if !playing {
+            self.video_ctl(holo_rtx_player::engine::Ctl::Pause(true));
+        }
+        if (speed - 1.0).abs() > 0.01 {
+            self.video_ctl(holo_rtx_player::engine::Ctl::Speed(speed));
+        }
+        self.dirty = true;
     }
 
     /// Stops the video, if one plays; mpv shuts down on its own thread.
@@ -1008,6 +1112,8 @@ impl App {
                 #[cfg(video)]
                 AppCmd::SeekPlayer { ms } => self.video_ctl(holo_rtx_player::engine::Ctl::Seek(ms)),
                 #[cfg(video)]
+                AppCmd::PlayerLookChanged => self.apply_look(),
+                #[cfg(video)]
                 AppCmd::SetPlayerSpeed { speed } => self.video_ctl(holo_rtx_player::engine::Ctl::Speed(speed)),
                 #[cfg(video)]
                 AppCmd::SetVolume { frac } => {
@@ -1184,6 +1290,7 @@ impl App {
                     Ok(()) => {
                         st.rtx_files_needed = false;
                         st.toast("NVIDIA's RTX video files are ready");
+                        self.rtx_files_arrived = true;
                     }
                     Err(e) => st.toast(format!("Couldn't get NVIDIA's RTX video files: {e}")),
                 }
@@ -1752,6 +1859,11 @@ impl ApplicationHandler<Msg> for App {
         }
         #[cfg(video)]
         self.sync_subtitles();
+        #[cfg(video)]
+        if std::mem::take(&mut self.rtx_files_arrived) && self.video_look.as_ref().is_some_and(|l| l.needs_rtx()) && !self.video_rtx {
+            // The picture settings wanted NVIDIA's files, which are here now.
+            self.reopen_video();
+        }
         // The pointer hides with the player's controls, as nothing on the picture needs it.
         let hide = self.state.screen == manga_core::ui::Screen::Player && !self.state.player_osd_visible();
         if hide != self.cursor_hidden
@@ -1983,6 +2095,10 @@ fn main() {
         #[cfg(video)]
         video: None,
         video_subs: 0,
+        video_src: None,
+        video_look: None,
+        video_rtx: false,
+        rtx_files_arrived: false,
         player_fullscreen: false,
         cursor_hidden: false,
         #[cfg(windows)]
