@@ -568,6 +568,12 @@ pub struct AppSettings {
     /// The glass switch was set by the user. Until it was, glass is on (it is part of
     /// Modern's look); after it, their choice stands.
     pub glass_chosen: bool,
+    /// Reduce motion: no bounce, no growing or sliding, only short fades. Until the person has
+    /// set the switch themselves (`reduce_chosen`) the device's own setting decides.
+    #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
+    pub reduce_chosen: bool,
     /// The first-start setup guide was finished or skipped.
     pub setup_done: bool,
     /// Which page of the setup guide was last shown.
@@ -706,6 +712,8 @@ impl Default for AppSettings {
             theme_mode: ThemeMode::System,
             frosted_glass: true,
             glass_chosen: false,
+            reduce_motion: false,
+            reduce_chosen: false,
             setup_done: true,
             setup_page: 0,
             setup_langs_seeded: true,

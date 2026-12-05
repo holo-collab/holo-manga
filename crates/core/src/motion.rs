@@ -6,6 +6,16 @@
 /// The strength of the glass look the springs were tuned at (0.38 is Subtle).
 pub const K: f32 = 0.38;
 
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a * (1.0 - t) + b * t
+}
+
+/// The mockup's `sstep`: 0 up to `a`, 1 from `b`, smooth between.
+pub fn sstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// A step is never longer than this; a longer frame is split so the spring stays stable.
 const MAX_STEP: f32 = 1.0 / 60.0;
 
@@ -17,6 +27,8 @@ pub mod preset {
     pub const MINI: (f32, f32) = (300.0, 28.0);
     pub const PRESS: (f32, f32) = (700.0, 34.0);
     pub const SCALE: (f32, f32) = (520.0, 22.0);
+    /// A mouse's light: quick and never bouncing (the damping is critical).
+    pub const HOVER: (f32, f32) = (1000.0, 63.0);
 }
 
 /// One value chasing a target: `x` is where it is, `v` how fast it is going, `to` where it heads.
@@ -79,8 +91,14 @@ pub struct Motion {
     /// Press light per control slot (0..1), and the slight growth under a press.
     pub press: Vec<Spring>,
     pub scale: Vec<Spring>,
+    /// The light on the control under a mouse: coming in on the one it is on, going out on the
+    /// one it just left (0..1 each).
+    pub hover_in: Spring,
+    pub hover_out: Spring,
     /// Plain (no bounce, no morph) when the person or the system asks for less motion.
     pub reduced: bool,
+    /// Testing only: real time no longer moves anything; `advance` does.
+    pub frozen: bool,
     /// 1.0 normally; testing stretches time (a value of 10 runs ten times slower).
     pub slow: f32,
 }
@@ -92,9 +110,12 @@ impl Default for Motion {
             page: Spring::new(0.0, preset::PAGE),
             tab_x: Spring::new(0.0, preset::TAB_X),
             mini: Spring::new(0.0, preset::MINI),
+            hover_in: Spring::new(0.0, preset::HOVER),
+            hover_out: Spring::new(0.0, preset::HOVER),
             press: (0..5).map(|_| Spring::new(0.0, preset::PRESS)).collect(),
             scale: (0..5).map(|_| Spring::new(1.0, preset::SCALE)).collect(),
             reduced: false,
+            frozen: false,
             // Testing only: HOLO_SLOWMO=10 runs every motion ten times slower.
             slow: std::env::var("HOLO_SLOWMO").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
         }
@@ -103,12 +124,20 @@ impl Default for Motion {
 
 impl Motion {
     fn all(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.menu, &mut self.page, &mut self.tab_x, &mut self.mini].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
+        [&mut self.menu, &mut self.page, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
     }
 
     /// Steps every spring by `dt` real seconds. Returns whether anything is still moving.
     pub fn step(&mut self, dt: f32) -> bool {
+        if self.frozen {
+            return self.moving();
+        }
         let dt = dt.clamp(0.0, 0.1) / self.slow.max(0.01);
+        self.step_exact(dt)
+    }
+
+    /// Steps by exactly `dt` seconds (no stretching, no clamp but the spring's own sub-steps).
+    pub fn step_exact(&mut self, dt: f32) -> bool {
         let reduced = self.reduced;
         let mut any = false;
         for s in self.all() {
@@ -116,13 +145,172 @@ impl Motion {
                 any |= s.step(dt, reduced);
             }
         }
+        any |= step_knobs(dt, reduced);
         any
+    }
+
+    /// Testing: moves everything on by `ms` milliseconds of real time, in 60 Hz steps.
+    pub fn advance(&mut self, ms: f32) {
+        let mut left = ms / 1000.0;
+        while left > 1e-6 {
+            let h = left.min(MAX_STEP);
+            self.step_exact(h);
+            left -= h;
+        }
     }
 
     /// True while any spring has not settled: the hosts keep drawing frames while this is so.
     pub fn moving(&self) -> bool {
-        [&self.menu, &self.page, &self.tab_x, &self.mini].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving)
+        [&self.menu, &self.page, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
     }
+}
+
+// ---- the glass menu growing out of its button ----
+
+/// The glass menu at one moment of its growth: one shape (place, size and corner all move
+/// together), thicker as it grows, forming by its bend and tint in the first tenth, its words
+/// arriving after 55%. `m` is the menu spring (0 the button, 1 the menu); closing is the same
+/// function with the spring heading back. Reduced motion shows the finished menu in place and
+/// only fades it. (The mockup's `shapes()`.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuShape {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+    /// How far the glass has formed, 0..1 (the shader's `materialise`).
+    pub materialise: f32,
+    /// 1 to 1.5: bigger glass is thicker.
+    pub thickness: f32,
+    /// How visible the words are, 0..1.
+    pub words: f32,
+}
+
+pub fn menu_shape(m: f32, reduced: bool, from: [f32; 4], r_from: f32, to: [f32; 4], r_to: f32) -> MenuShape {
+    let mm = if reduced { 1.0 } else { m };
+    MenuShape {
+        x: lerp(from[0], to[0], mm),
+        y: lerp(from[1], to[1], mm),
+        w: lerp(from[2], to[2], mm),
+        h: lerp(from[3], to[3], mm),
+        radius: lerp(r_from, r_to, mm.clamp(0.0, 1.0)),
+        materialise: if reduced { m.clamp(0.0, 1.0) } else { sstep(0.0, 0.12, m) },
+        thickness: 1.0 + 0.5 * m.clamp(0.0, 1.0),
+        words: sstep(0.55, 1.0, m),
+    }
+}
+
+// ---- the tab bar ----
+
+/// How far the tab mark stretches while it travels, in dp: with its speed (dp a second), up to
+/// 16 at full strength, scaled by the look's strength (about 6 dp). None with reduced motion.
+pub fn tab_stretch(speed_dp_per_s: f32, reduced: bool) -> f32 {
+    if reduced { 0.0 } else { (speed_dp_per_s.abs() * 0.012).min(16.0) * K }
+}
+
+/// What shows of the bar while it shrinks to the current tab (`mn` 0 whole, 1 shrunk).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarParts {
+    /// The other tabs' icons.
+    pub others: f32,
+    /// Every tab's word.
+    pub labels: f32,
+    /// The shrunk bar's own word.
+    pub word: f32,
+}
+
+pub fn bar_parts(mn: f32) -> BarParts {
+    BarParts { others: 1.0 - sstep(0.0, 0.45, mn), labels: 1.0 - sstep(0.0, 0.5, mn), word: sstep(0.5, 1.0, mn) }
+}
+
+/// The bar's box between the whole bar and the shrunk one. Reduced motion has no in-between.
+pub fn bar_rect(mn: f32, full: [f32; 4], mini: [f32; 4], reduced: bool) -> [f32; 4] {
+    if reduced {
+        return if mn > 0.5 { mini } else { full };
+    }
+    let t = mn.clamp(-0.05, 1.05);
+    [lerp(full[0], mini[0], t), lerp(full[1], mini[1], t), lerp(full[2], mini[2], t), lerp(full[3], mini[3], t)]
+}
+
+// ---- knobs: switches and the marks of segmented controls ----
+
+/// What the drawing knows about the frame, so a switch can find its own spring without being
+/// told who it is: reduced motion, which page, and how far it is scrolled.
+#[derive(Clone, Copy)]
+struct Frame {
+    reduced: bool,
+    page: u64,
+    scroll: f32,
+}
+
+struct Knob {
+    key: u64,
+    spring: Spring,
+}
+
+thread_local! {
+    static FRAME: std::cell::Cell<Frame> = const { std::cell::Cell::new(Frame { reduced: false, page: 0, scroll: 0.0 }) };
+    static KNOBS: std::cell::RefCell<Vec<Knob>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+const MAX_KNOBS: usize = 48;
+
+/// Called at the start of each frame's drawing.
+pub fn set_frame(reduced: bool, page: u64, scroll: f32) {
+    FRAME.with(|f| f.set(Frame { reduced, page, scroll }));
+}
+
+/// Where a control that has `target` (0 or 1 for a switch, a place for a mark) is now. The
+/// control is found by where it sits on the page; the first time it is seen it is already at
+/// its target, and when the target changes it slides there with the tab mark's spring.
+pub fn knob_at(x: f32, y: f32, target: f32) -> f32 {
+    let f = FRAME.with(|f| f.get());
+    if f.reduced {
+        return target;
+    }
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (f.page, x.round() as i32, (y + f.scroll).round() as i32).hash(&mut h);
+        h.finish()
+    };
+    KNOBS.with(|k| {
+        let mut k = k.borrow_mut();
+        let i = match k.iter().position(|n| n.key == key) {
+            Some(i) => i,
+            None => {
+                if k.len() >= MAX_KNOBS {
+                    let at = k.iter().position(|n| !n.spring.is_moving()).unwrap_or(0);
+                    k.remove(at);
+                }
+                k.push(Knob { key, spring: Spring::new(target, preset::TAB_X) });
+                k.len() - 1
+            }
+        };
+        let n = &mut k[i];
+        if n.spring.to != target {
+            n.spring.go(target);
+        }
+        n.spring.x
+    })
+}
+
+/// Steps every knob by `dt`. True while any is still moving.
+pub fn step_knobs(dt: f32, reduced: bool) -> bool {
+    KNOBS.with(|k| {
+        let mut any = false;
+        for n in k.borrow_mut().iter_mut() {
+            if n.spring.is_moving() {
+                any |= n.spring.step(dt, reduced);
+            }
+        }
+        any
+    })
+}
+
+pub fn knobs_moving() -> bool {
+    KNOBS.with(|k| k.borrow().iter().any(|n| n.spring.is_moving()))
 }
 
 #[cfg(test)]
@@ -238,5 +426,181 @@ mod tests {
             slow.step(1.0 / 60.0);
         }
         assert!(slow.menu.x < fast.menu.x * 0.3, "{} vs {}", slow.menu.x, fast.menu.x);
+    }
+
+    // ---- the glass menu growing out of its button (the mockup's `shapes()` menu) ----
+
+    /// The mockup's numbers (from the page's own script, node): the button is 44 by 44 at
+    /// (330, 52) with radius 22, the menu 232 by 208 at (142, 52) with radius 26.
+    const FROM: [f32; 4] = [330.0, 52.0, 44.0, 44.0];
+    const TO: [f32; 4] = [142.0, 52.0, 232.0, 208.0];
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn the_menu_is_the_button_at_the_start_and_the_menu_at_the_end() {
+        let s0 = menu_shape(0.0, false, FROM, 22.0, TO, 26.0);
+        assert_eq!([s0.x, s0.y, s0.w, s0.h, s0.radius], [330.0, 52.0, 44.0, 44.0, 22.0]);
+        assert_eq!((s0.materialise, s0.thickness, s0.words), (0.0, 1.0, 0.0));
+        let s1 = menu_shape(1.0, false, FROM, 22.0, TO, 26.0);
+        assert_eq!([s1.x, s1.y, s1.w, s1.h, s1.radius], [142.0, 52.0, 232.0, 208.0, 26.0]);
+        assert_eq!((s1.materialise, s1.thickness, s1.words), (1.0, 1.5, 1.0));
+    }
+
+    #[test]
+    fn the_menu_shape_in_between_matches_the_mockup() {
+        let s = menu_shape(0.25, false, FROM, 22.0, TO, 26.0);
+        assert!(near(s.x, 283.0) && near(s.y, 52.0) && near(s.w, 91.0) && near(s.h, 85.0) && near(s.radius, 23.0), "{s:?}");
+        assert!(near(s.materialise, 1.0) && near(s.thickness, 1.125) && near(s.words, 0.0), "the glass has formed and is thicker, no words yet: {s:?}");
+        let s = menu_shape(0.55, false, FROM, 22.0, TO, 26.0);
+        assert!(near(s.x, 226.6) && near(s.w, 147.4) && near(s.h, 134.2) && near(s.radius, 24.2), "{s:?}");
+        assert!(near(s.thickness, 1.275) && near(s.words, 0.0), "words start after 55%: {s:?}");
+        assert!(menu_shape(0.8, false, FROM, 22.0, TO, 26.0).words > 0.5);
+    }
+
+    #[test]
+    fn the_glass_forms_in_the_first_tenth_by_its_bend_and_tint() {
+        let m = |p| menu_shape(p, false, FROM, 22.0, TO, 26.0).materialise;
+        assert_eq!(m(0.0), 0.0);
+        assert!(m(0.06) > 0.4 && m(0.06) < 0.6, "{}", m(0.06));
+        assert_eq!(m(0.12), 1.0);
+    }
+
+    #[test]
+    fn reduced_motion_shows_the_menu_in_place_and_fades_it() {
+        for (p, a) in [(0.0, 0.0), (0.25, 0.25), (0.55, 0.55), (1.0, 1.0)] {
+            let s = menu_shape(p, true, FROM, 22.0, TO, 26.0);
+            assert_eq!([s.x, s.y, s.w, s.h, s.radius], [142.0, 52.0, 232.0, 208.0, 26.0], "no morph at {p}");
+            assert!(near(s.materialise, a), "a plain fade at {p}: {s:?}");
+        }
+    }
+
+    #[test]
+    fn closing_runs_the_same_shapes_backwards() {
+        // The spring just heads for 0 instead of 1: the shape is a function of the spring only.
+        let mut s = Spring::new(1.0, preset::MENU);
+        s.go(0.0);
+        let mut last = menu_shape(s.x, false, FROM, 22.0, TO, 26.0).w;
+        while s.step(1.0 / 60.0, false) {
+            last = menu_shape(s.x, false, FROM, 22.0, TO, 26.0).w;
+        }
+        assert!(near(last, 44.0) || last < 60.0);
+        assert_eq!(menu_shape(s.x, false, FROM, 22.0, TO, 26.0).w, 44.0);
+    }
+
+    // ---- the tab bar ----
+
+    #[test]
+    fn the_tab_mark_stretches_with_speed_up_to_six_dp_and_not_at_all_when_reduced() {
+        assert_eq!(tab_stretch(0.0, false), 0.0);
+        assert!(tab_stretch(400.0, false) > 1.0 && tab_stretch(400.0, false) < 6.2);
+        assert!((tab_stretch(100000.0, false) - 6.08).abs() < 0.01, "the cap is 16 x 0.38");
+        assert_eq!(tab_stretch(-400.0, false), tab_stretch(400.0, false));
+        assert_eq!(tab_stretch(400.0, true), 0.0);
+    }
+
+    #[test]
+    fn the_bar_shrink_fades_the_other_tabs_first_and_brings_the_word_in_last() {
+        let p = bar_parts(0.0);
+        assert_eq!((p.others, p.labels, p.word), (1.0, 1.0, 0.0));
+        let p = bar_parts(0.25);
+        assert!(near(p.others, 0.417) && near(p.labels, 0.5) && near(p.word, 0.0), "{p:?}");
+        let p = bar_parts(0.5);
+        assert!(near(p.others, 0.0) && near(p.labels, 0.0) && near(p.word, 0.0));
+        let p = bar_parts(1.0);
+        assert_eq!((p.others, p.labels, p.word), (0.0, 0.0, 1.0));
+    }
+
+    #[test]
+    fn the_bar_rectangle_goes_from_the_whole_bar_to_the_small_one() {
+        let full = [20.0, 696.0, 350.0, 62.0];
+        let mini = [20.0, 702.0, 62.0, 50.0];
+        assert_eq!(bar_rect(0.0, full, mini, false), full);
+        assert_eq!(bar_rect(1.0, full, mini, false), mini);
+        let m = bar_rect(0.25, full, mini, false);
+        assert!(near(m[0], 20.0) && near(m[1], 697.5) && near(m[2], 278.0) && near(m[3], 59.0), "{m:?}");
+        // Reduced: no morph, it is simply one or the other.
+        assert_eq!(bar_rect(0.25, full, mini, true), full);
+        assert_eq!(bar_rect(0.75, full, mini, true), mini);
+    }
+
+    // ---- switches, segmented marks, hover ----
+
+    #[test]
+    fn a_knob_is_at_rest_the_first_time_it_is_seen_then_slides_when_its_target_changes() {
+        set_frame(false, 7, 0.0);
+        assert_eq!(knob_at(10.0, 20.0, 0.0), 0.0);
+        assert!(!knobs_moving());
+        assert_eq!(knob_at(10.0, 20.0, 1.0), 0.0, "heads for 1, not there yet");
+        assert!(knobs_moving());
+        let mut mid = 0.0f32;
+        for i in 0..200 {
+            step_knobs(1.0 / 60.0, false);
+            let v = knob_at(10.0, 20.0, 1.0);
+            if i == 4 {
+                mid = v;
+            }
+        }
+        assert!(mid > 0.05 && mid < 0.95, "partway after 5 steps: {mid}");
+        assert_eq!(knob_at(10.0, 20.0, 1.0), 1.0);
+        assert!(!knobs_moving());
+    }
+
+    #[test]
+    fn a_knob_does_not_slide_when_the_page_scrolls_under_it() {
+        set_frame(false, 9, 0.0);
+        knob_at(10.0, 500.0, 1.0);
+        set_frame(false, 9, 100.0);
+        assert_eq!(knob_at(10.0, 400.0, 1.0), 1.0, "the same control, 100 up and the page 100 down");
+        assert!(!knobs_moving());
+    }
+
+    #[test]
+    fn with_reduced_motion_a_knob_jumps() {
+        set_frame(true, 11, 0.0);
+        knob_at(5.0, 5.0, 0.0);
+        assert_eq!(knob_at(5.0, 5.0, 1.0), 1.0);
+        assert!(!knobs_moving());
+    }
+
+    #[test]
+    fn the_hover_light_comes_in_and_goes_out_quickly_without_bouncing() {
+        let mut s = Spring::new(0.0, preset::HOVER);
+        s.go(1.0);
+        let mut frames = 0;
+        let mut peak = 0.0f32;
+        let mut nearly = None;
+        while s.step(1.0 / 60.0, false) {
+            frames += 1;
+            peak = peak.max(s.x);
+            if s.x > 0.95 && nearly.is_none() {
+                nearly = Some(frames);
+            }
+        }
+        assert!(nearly.unwrap() <= 10, "lit to 95% within about a sixth of a second: {nearly:?} frames");
+        assert!(frames <= 40, "{frames} frames");
+        assert!(peak <= 1.0 + 1e-3, "no overshoot: {peak}");
+        assert!(s.x == 1.0);
+    }
+
+    #[test]
+    fn a_frozen_motion_ignores_the_clock_and_advance_moves_it_by_exact_time() {
+        let mut m = Motion { frozen: true, slow: 1.0, ..Motion::default() };
+        m.menu.go(1.0);
+        m.step(0.05);
+        assert_eq!(m.menu.x, 0.0, "real time does nothing");
+        assert!(m.moving());
+        m.advance(100.0);
+        let a = m.menu.x;
+        assert!(a > 0.05 && a < 1.2, "{a}");
+        let mut b = Motion { slow: 1.0, ..Motion::default() };
+        b.menu.go(1.0);
+        for _ in 0..6 {
+            b.step_exact(1.0 / 60.0);
+        }
+        b.step_exact(0.1 - 6.0 / 60.0);
+        assert!((a - b.menu.x).abs() < 0.02, "{a} vs {}", b.menu.x);
     }
 }

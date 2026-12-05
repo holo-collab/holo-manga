@@ -471,7 +471,7 @@ pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let em = pal.px(Role::RowTitle, d);
     for ((rect, act), entry) in l.items.iter().zip(&menu.entries) {
         if entry.rule_before {
-            glass::draw_menu_rule(batch, pal, d, l.menu, rect.y - gp::MENU_RULE_DP * d);
+            glass::draw_menu_rule(batch, pal, d, l.menu, rect.y - gp::MENU_RULE_DP * d, 1.0);
         }
         let col = if entry.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) };
         let mut x = rect.x + 16.0 * d;

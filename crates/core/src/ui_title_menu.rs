@@ -116,6 +116,7 @@ impl AppState {
 
     pub fn open_title_menu(&mut self, menu: TitleMenu) {
         self.title_menu = Some(menu);
+        self.menu_ghost = None;
         // The sheet's lines are worked out once, as they are when it opens.
         self.dl_snapshot = (menu == TitleMenu::Download && (self.phone_layout() || self.desk_title())).then(|| std::sync::Arc::new(self.dl_choices()));
     }
@@ -228,7 +229,7 @@ impl AppState {
             return;
         }
         let hit = self.title_menu_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, it)| it.act);
-        self.close_title_menu();
+        self.close_title_menu_animated();
         if let Some(act) = hit {
             self.run_title_act(act, db);
         }

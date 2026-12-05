@@ -416,11 +416,12 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     if let Some(t) = h.trailing {
         glass::draw_capsule(batch, pal, d, t, fill, under);
         let b = h.boxes[h.n_boxes.saturating_sub(1)];
-        glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, ink);
+        let more = st.more_button_ink();
+        glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, ink.with_alpha(more));
         if desk && h.n_boxes > 1 {
             // A computer's Refresh (a phone pulls the page down).
             let b = h.boxes[0];
-            crate::draw_ui::draw_refresh_icon(batch, pal, b.x + b.w * 0.5, b.y + b.h * 0.5, d, ink, Rgba::hex(crate::draw_ui::glass_over(pal, under)));
+            crate::draw_ui::draw_refresh_icon(batch, pal, b.x + b.w * 0.5, b.y + b.h * 0.5, d, ink.with_alpha(more), Rgba::hex(crate::draw_ui::glass_over(pal, under)));
         }
     }
     if st.title_header_name().is_some() {
@@ -505,7 +506,7 @@ pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let screen = (st.window_w() as i32, st.height as i32);
     if let Some(sheet) = st.dl_sheet() {
         draw_dl_sheet(gl, r, batch, st, &sheet, screen);
-    } else if st.title_flow_on() && st.title_menu.is_some() {
+    } else if st.title_flow_on() && (st.title_menu.is_some() || st.menu_ghost.is_some()) {
         draw_glass_menu(gl, r, batch, st, screen);
     }
 }
@@ -578,15 +579,37 @@ fn menu_icon(act: TitleAct) -> Option<LineIcon> {
 fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, _screen: (i32, i32)) {
     let pal = palette(st);
     let d = st.density;
-    let Some(m) = st.title_menu_rect() else { return };
+    let Some(view) = st.title_menu_view() else { return };
+    // Modern's menu grows out of its button (and shrinks back into it): one glass shape whose
+    // place, size and corner move together, thicker as it grows, its words arriving late.
+    let shape = st.title_menu_shape(&view);
+    // Not yet formed (or just gone): the button is all there is; a half-formed pale bubble over
+    // it would only hide its dots.
+    if shape.materialise < 0.15 {
+        return;
+    }
+    let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     let fill = frost_over_page(st);
-    glass::draw_menu_frame(batch, pal, d, m, fill, bg(st));
+    let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
+    glass::draw_menu_frame_live(batch, pal, d, m, shape.radius, fill, bg(st), live);
+    if shape.words <= 0.01 {
+        return;
+    }
+    // The lines keep their places in the finished menu, carried along with its top left corner.
+    let (dx, dy) = (shape.x - view.rect.x, shape.y - view.rect.y);
     let em = pal.px(Role::RowTitle, d);
-    for (rect, item) in st.title_menu_rows() {
-        if item.rule_before {
-            glass::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d);
+    for (rect, item) in &view.rows {
+        let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
+        // A line shows once the glass has grown under it (never words hanging below the glass).
+        let covered = ((m.y + m.h - (rect.y + rect.h * 0.55)) / (rect.h * 0.45)).clamp(0.0, 1.0);
+        let a = shape.words * covered;
+        if a <= 0.004 {
+            continue;
         }
-        let col = if item.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) };
+        if item.rule_before {
+            glass::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d, a);
+        }
+        let col = if item.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) }.with_alpha(a);
         let mut x = rect.x + 16.0 * d;
         if let Some(icon) = menu_icon(item.act) {
             glass::draw_line_icon(batch, icon, x + 10.0 * d, rect.y + rect.h * 0.5, 20.0 * d, col);
@@ -598,7 +621,7 @@ fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let room = (rect.x + rect.w - 16.0 * d - x - if item.tick.is_some() { 26.0 * d } else { 0.0 }).max(8.0);
         r.text(gl, batch, &item.label, x, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::RowTitle));
         if item.tick == Some(true) {
-            glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent));
+            glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent).with_alpha(a));
         }
     }
 }

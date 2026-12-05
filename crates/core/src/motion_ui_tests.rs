@@ -1,0 +1,389 @@
+//! Modern's motion on the real state: the More menu growing out of its button and shrinking back,
+//! the tab mark and the shrinking bar, reduce motion, and that a tap always acts at once.
+//! Time is moved by exact steps (`advance_motion_ms`), so none of this depends on the machine.
+
+use super::*;
+use crate::motion::menu_shape;
+use glass_parts as gp;
+
+const W: f32 = 1080.0;
+const H: f32 = 2400.0;
+
+fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
+    st.on_touch(0, x, y, 1000, db);
+    st.on_touch(2, x, y, 1030, db);
+}
+
+fn tap_rect(st: &mut AppState, db: &MangaDb, r: Rect) {
+    tap(st, db, r.x + r.w * 0.5, r.y + r.h * 0.5);
+}
+
+fn base(look: Look) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.width = W;
+    st.height = H;
+    st.top_ins = 72.0;
+    st.bot_ins = 48.0;
+    st.clock_ms = 1_796_328_000_000;
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.settings.reader_hint_seen = true;
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
+    st.motion.slow = 1.0;
+    (db, st)
+}
+
+/// A phone on a title page.
+fn title(look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = base(look);
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "Frieren".into(), in_library: true, ..Default::default() }).unwrap();
+    let chs: Vec<ChapterItem> = (1..=6).rev().map(|n| ChapterItem { url: format!("/c{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &chs, 100).unwrap();
+    st.open_manga_detail(m, &db);
+    st.detail_loading = false;
+    st.cmds.clear();
+    (db, st)
+}
+
+/// A phone Library with enough titles to scroll.
+fn library(look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = base(look);
+    for i in 0..40 {
+        let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("Title {i}"), in_library: true, unread_count: 3, ..Default::default() }).unwrap();
+        let chs: Vec<ChapterItem> = (1..=3).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Ch {c}"), chapter_number: c as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &chs, 100).unwrap();
+    }
+    st.load_from_db(&db);
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.screen = Screen::Main(MainTab::Library);
+    st.cmds.clear();
+    st.bar_seen = true;
+    st.max_scroll = 8000.0;
+    (db, st)
+}
+
+fn run_to_rest(st: &mut AppState) {
+    let mut n = 0;
+    while st.needs_scroll_frame() {
+        st.advance_motion_ms(16.0);
+        n += 1;
+        assert!(n < 600, "never settles: spring {:?} fling {} moving {} pending {} mini {:?} to {} goal {} tab {:?} scroll {}", st.lib_spring, st.fling_vel, st.motion.moving(), st.motion_goals_pending(), st.motion.mini.x, st.motion.mini.to, st.bar_is_mini(), st.motion.tab_x, st.scroll_y);
+    }
+}
+
+// ---- the menu ----
+
+#[test]
+fn the_more_menu_is_its_button_when_it_opens_and_the_menu_when_it_has_grown() {
+    let (_db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    assert!(st.needs_scroll_frame(), "a frame is due to start the growth");
+    st.advance_motion_ms(0.0);
+    let v = st.title_menu_view().unwrap();
+    let button = st.header_rects().boxes[0];
+    assert_eq!(v.anchor, button, "it hangs from the header's More button");
+    let s = st.title_menu_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [button.x, button.y, button.w, button.h], "it starts as the button");
+    assert_eq!(s.radius, button.h * 0.5, "a capsule at the start");
+    run_to_rest(&mut st);
+    let s = st.title_menu_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h]);
+    assert_eq!((s.thickness, s.words), (1.5, 1.0));
+    assert!(!st.needs_scroll_frame(), "settled: no more frames");
+}
+
+#[test]
+fn in_the_middle_the_menu_is_one_shape_between_the_two() {
+    let (_db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(0.0);
+    let v = st.title_menu_view().unwrap();
+    for p in [0.25, 0.55] {
+        st.motion.menu.x = p;
+        let s = st.title_menu_shape(&v);
+        let want = menu_shape(p, false, [v.anchor.x, v.anchor.y, v.anchor.w, v.anchor.h], v.anchor.h * 0.5, [v.rect.x, v.rect.y, v.rect.w, v.rect.h], gp::MENU_R_DP * st.density);
+        assert_eq!(s, want);
+        assert!(s.w > v.anchor.w && s.w < v.rect.w, "size, place and corner move together at {p}");
+        assert!(s.radius > gp::MENU_R_DP * st.density * 0.99 || s.radius < v.anchor.h * 0.5);
+    }
+}
+
+#[test]
+fn a_tap_on_a_menu_line_in_the_middle_of_the_growth_acts_at_once() {
+    let (db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(40.0);
+    assert!(st.motion.menu.x > 0.0 && st.motion.menu.x < 0.9, "still growing: {}", st.motion.menu.x);
+    let r = st.title_menu_rows().into_iter().find(|(_, i)| i.label == "Copy title").map(|(r, _)| r).unwrap();
+    tap_rect(&mut st, &db, r);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CopyToClipboard { text, .. } if text == "Frieren")), "the line acted");
+    assert_eq!(st.title_menu, None);
+}
+
+#[test]
+fn a_tap_that_closes_the_menu_lets_it_shrink_back_and_then_nothing_is_left() {
+    let (db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    run_to_rest(&mut st);
+    let outside = Rect::new(10.0, 1200.0, 60.0, 60.0);
+    tap_rect(&mut st, &db, outside);
+    assert_eq!(st.title_menu, None);
+    assert!(st.menu_ghost.is_some(), "its picture stays while it shrinks");
+    assert!(st.needs_scroll_frame());
+    st.advance_motion_ms(60.0);
+    let v = st.title_menu_view().unwrap();
+    let s = st.title_menu_shape(&v);
+    assert!(s.w < v.rect.w && s.w > v.anchor.w, "on its way back into the button: {s:?}");
+    run_to_rest(&mut st);
+    assert!(st.menu_ghost.is_none() && st.title_menu_view().is_none());
+    assert!(!st.motion.moving());
+}
+
+#[test]
+fn a_tap_during_the_closing_acts_on_the_page_not_on_the_fading_menu() {
+    let (db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    run_to_rest(&mut st);
+    let r = st.title_menu_rows().into_iter().find(|(_, i)| i.label == "Mark all as read").map(|(r, _)| r).unwrap();
+    tap_rect(&mut st, &db, r);
+    st.advance_motion_ms(30.0);
+    assert!(st.menu_ghost.is_some());
+    // The Back button is under where the menu was not: a tap there goes back at once.
+    let back = st.back_rect().unwrap();
+    tap_rect(&mut st, &db, back);
+    assert_ne!(st.screen, Screen::MangaDetail, "Back acted in the middle of the closing");
+}
+
+#[test]
+fn leaving_the_page_drops_the_menu_without_a_shrink() {
+    let (_db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(100.0);
+    st.close_title_menu();
+    assert!(st.menu_ghost.is_none());
+    assert_eq!(st.motion.menu.x, 0.0);
+}
+
+#[test]
+fn back_closes_the_menu_the_same_animated_way() {
+    let (db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    run_to_rest(&mut st);
+    st.handle_back(&db);
+    assert!(st.menu_ghost.is_some());
+    assert_eq!(st.screen, Screen::MangaDetail, "Back closed the menu first");
+}
+
+#[test]
+fn reduced_motion_shows_the_menu_in_place_and_only_fades_it() {
+    let (_db, mut st) = title(Look::Modern);
+    st.settings.reduce_chosen = true;
+    st.settings.reduce_motion = true;
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(30.0);
+    let v = st.title_menu_view().unwrap();
+    let s = st.title_menu_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h], "no morph");
+    assert!(s.materialise < 1.0, "a fade");
+}
+
+// ---- the tab bar ----
+
+#[test]
+fn the_tab_mark_slides_to_the_tapped_tab_as_one_piece() {
+    let (db, mut st) = library(Look::Modern);
+    assert!(!st.needs_scroll_frame());
+    let d = st.density;
+    let bar = st.nav_bar_rect();
+    let hist = gp::bar_item(bar, 2, 5, d);
+    tap_rect(&mut st, &db, hist);
+    assert_eq!(st.screen, Screen::Main(MainTab::History));
+    assert!(st.needs_scroll_frame(), "a frame is due to start the slide");
+    st.advance_motion_ms(40.0);
+    let p = st.tab_mark_place();
+    assert!(p > 0.1 && p < 2.0, "partway between Library and History: {p}");
+    assert!(st.tab_mark_stretch_dp(70.0) > 0.0 && st.tab_mark_stretch_dp(70.0) < 6.2, "a small stretch while it travels");
+    run_to_rest(&mut st);
+    assert_eq!(st.tab_mark_place(), 2.0);
+    assert_eq!(st.tab_mark_stretch_dp(70.0), 0.0);
+}
+
+#[test]
+fn a_tab_tapped_in_the_middle_of_a_slide_acts_at_once() {
+    let (db, mut st) = library(Look::Modern);
+    let d = st.density;
+    let bar = st.nav_bar_rect();
+    tap_rect(&mut st, &db, gp::bar_item(bar, 2, 5, d));
+    st.advance_motion_ms(30.0);
+    tap_rect(&mut st, &db, gp::bar_item(bar, 3, 5, d));
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse));
+    st.advance_motion_ms(16.0);
+    assert_eq!(st.motion.tab_x.to, 3.0, "it turned toward the new tab");
+}
+
+#[test]
+fn the_mark_does_not_slide_in_from_nowhere_when_the_bar_comes_back() {
+    let (_db, mut st) = library(Look::Modern);
+    st.bar_seen = false;
+    st.screen = Screen::Main(MainTab::Browse);
+    st.advance_motion_ms(0.0);
+    assert_eq!(st.motion.tab_x.x, 3.0, "already on its tab");
+    assert!(!st.motion.tab_x.is_moving());
+}
+
+#[test]
+fn reduced_motion_puts_the_mark_on_its_tab_without_a_slide_or_stretch() {
+    let (db, mut st) = library(Look::Modern);
+    st.settings.reduce_chosen = true;
+    st.settings.reduce_motion = true;
+    let d = st.density;
+    let bar = st.nav_bar_rect();
+    tap_rect(&mut st, &db, gp::bar_item(bar, 2, 5, d));
+    st.advance_motion_ms(20.0);
+    assert_eq!(st.tab_mark_place(), 2.0);
+    assert_eq!(st.tab_mark_stretch_dp(70.0), 0.0);
+}
+
+fn scroll_down(st: &mut AppState, db: &MangaDb) {
+    let (x, y0) = (W * 0.5, st.height * 0.7);
+    st.on_touch(0, x, y0, 0, db);
+    let mut y = y0;
+    let mut t = 10;
+    while y > y0 - 400.0 {
+        y -= 20.0;
+        st.on_touch(1, x, y, t, db);
+        t += 10;
+    }
+    st.on_touch_up_with_vel(x, y, 0.0, 0.0, t, db);
+    st.fling_vel = 0.0; // the page rests where the finger left it
+}
+
+#[test]
+fn the_bar_shrinks_with_a_spring_and_comes_back_the_same_way() {
+    let (db, mut st) = library(Look::Modern);
+    let full = st.full_bar_rect();
+    assert_eq!(st.nav_bar_drawn_rect(), full);
+    scroll_down(&mut st, &db);
+    assert!(st.bar_is_mini(), "the target is the small bar");
+    assert_eq!(st.nav_bar_rect(), st.mini_bar_rect(), "taps and layout use where it is heading");
+    st.advance_motion_ms(50.0);
+    let mid = st.nav_bar_drawn_rect();
+    assert!(mid.w < full.w && mid.w > st.mini_bar_rect().w, "partway: {mid:?}");
+    run_to_rest(&mut st);
+    assert_eq!(st.nav_bar_drawn_rect(), st.mini_bar_rect());
+    // A tap on the small bar brings the whole one back, eased.
+    let mini = st.nav_bar_rect();
+    tap_rect(&mut st, &db, mini);
+    assert!(!st.bar_is_mini());
+    st.advance_motion_ms(50.0);
+    let mid = st.nav_bar_drawn_rect();
+    assert!(mid.w > st.mini_bar_rect().w && mid.w < full.w, "growing back: {mid:?}");
+    run_to_rest(&mut st);
+    assert_eq!(st.nav_bar_drawn_rect(), full);
+}
+
+#[test]
+fn a_tab_tapped_while_the_bar_is_growing_back_lands_on_the_full_bar_columns() {
+    let (db, mut st) = library(Look::Modern);
+    let d = st.density;
+    scroll_down(&mut st, &db);
+    run_to_rest(&mut st);
+    let mini = st.nav_bar_rect();
+    tap_rect(&mut st, &db, mini);
+    st.advance_motion_ms(30.0);
+    assert!(st.nav_bar_drawn_rect().w < st.full_bar_rect().w, "still growing");
+    let hist = gp::bar_item(st.full_bar_rect(), 2, 5, d);
+    tap_rect(&mut st, &db, hist);
+    assert_eq!(st.screen, Screen::Main(MainTab::History), "acted on where the bar is heading");
+}
+
+#[test]
+fn reduced_motion_swaps_the_bar_without_an_in_between() {
+    let (db, mut st) = library(Look::Modern);
+    st.settings.reduce_chosen = true;
+    st.settings.reduce_motion = true;
+    scroll_down(&mut st, &db);
+    st.advance_motion_ms(10.0);
+    assert_eq!(st.nav_bar_drawn_rect(), st.mini_bar_rect());
+    assert_eq!(st.bar_morph(), 1.0);
+}
+
+// ---- reduce motion ----
+
+#[test]
+fn reduce_motion_follows_the_device_until_the_switch_is_used() {
+    let (db, mut st) = base(Look::Modern);
+    assert!(!st.reduced_motion());
+    st.set_system_reduced(true);
+    assert!(st.reduced_motion(), "the device asks for it");
+    st.toggle_reduce_motion(&db);
+    assert!(!st.reduced_motion(), "the switch turned it off, over the device");
+    assert!(db.load_settings().reduce_chosen && !db.load_settings().reduce_motion, "and it is kept");
+    st.toggle_reduce_motion(&db);
+    assert!(st.reduced_motion() && db.load_settings().reduce_motion);
+    st.set_system_reduced(false);
+    assert!(st.reduced_motion(), "a choice stands whatever the device says");
+}
+
+#[test]
+fn reduced_springs_never_bounce_and_the_flag_reaches_them() {
+    let (_db, mut st) = title(Look::Modern);
+    st.settings.reduce_chosen = true;
+    st.settings.reduce_motion = true;
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(0.0);
+    assert!(st.motion.reduced);
+    let mut peak = 0.0f32;
+    for _ in 0..100 {
+        st.advance_motion_ms(16.0);
+        peak = peak.max(st.motion.menu.x);
+    }
+    assert!(peak <= 1.0 + 1e-4, "{peak}");
+}
+
+// ---- Classic, a mouse, idle ----
+
+#[test]
+fn classic_has_no_motion_anywhere() {
+    let (db, mut st) = title(Look::Classic);
+    st.open_title_menu(TitleMenu::More);
+    assert!(!st.needs_scroll_frame());
+    st.advance_motion_ms(100.0);
+    assert!(!st.motion.moving());
+    assert_eq!(st.motion.menu.x, 0.0);
+    st.handle_back(&db);
+    assert!(st.menu_ghost.is_none());
+    let (db, mut st) = library(Look::Classic);
+    let y = st.height - 60.0;
+    tap(&mut st, &db, 300.0, y);
+    assert!(!st.needs_scroll_frame());
+}
+
+#[test]
+fn a_mouse_press_grows_glass_half_as_much_as_a_finger() {
+    let (db, mut st) = base(Look::Modern);
+    st.on_touch(0, 300.0, 200.0, 1000, &db);
+    st.press_over = Some(false);
+    st.desktop = false;
+    st.advance_motion_ms(400.0);
+    let finger = st.motion.scale[0].x - 1.0;
+    let (db, mut st) = base(Look::Modern);
+    st.desktop = true;
+    st.on_touch(0, 300.0, 200.0, 1000, &db);
+    st.press_over = Some(false);
+    st.advance_motion_ms(400.0);
+    let mouse = st.motion.scale[0].x - 1.0;
+    assert!(finger > 0.02 && (mouse - finger * 0.5).abs() < 0.004, "finger {finger}, mouse {mouse}");
+}
+
+#[test]
+fn idle_costs_nothing_once_everything_has_settled() {
+    let (db, mut st) = library(Look::Modern);
+    let d = st.density;
+    let bar = st.nav_bar_rect();
+    tap_rect(&mut st, &db, gp::bar_item(bar, 1, 5, d));
+    run_to_rest(&mut st);
+    assert!(!st.needs_scroll_frame() && !st.motion.moving());
+}

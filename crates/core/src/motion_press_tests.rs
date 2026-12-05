@@ -59,7 +59,7 @@ fn a_bar_grows_one_percent() {
 #[test]
 fn reduced_motion_lights_the_glass_but_does_not_grow_it() {
     let (db, mut st) = state(true);
-    st.motion.reduced = true;
+    st.set_system_reduced(true); // the device asks for less motion
     st.on_touch(0, 300.0, 200.0, 1000, &db);
     st.press_over = Some(false);
     for _ in 0..60 {

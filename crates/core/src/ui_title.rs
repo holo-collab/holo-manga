@@ -1105,9 +1105,15 @@ impl AppState {
         self.close_title_menu();
     }
 
+    /// Closes the open list at once (leaving the page, say); a tap closes it with
+    /// `close_title_menu_animated`, which lets the menu shrink back into its button.
     pub(crate) fn close_title_menu(&mut self) {
         self.title_menu = None;
         self.dl_snapshot = None;
+        self.menu_ghost = None;
+        self.motion.menu.x = 0.0;
+        self.motion.menu.v = 0.0;
+        self.motion.menu.to = 0.0;
     }
 
     // ---- the tray ----

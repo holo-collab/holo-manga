@@ -65,11 +65,16 @@ pub(crate) fn shadow_parts(pal: &Palette, big: bool) -> (f32, f32, f32) {
 /// The soft shadow under glass, from the shared table (`manga_draw::glass::shadow`): deeper for
 /// larger glass. Classic has none.
 pub(crate) fn shadow(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, _big: bool) {
-    if !pal.round || (pal.shadow_small <= 0.0 && pal.shadow_big <= 0.0) {
+    shadow_a(batch, pal, d, rect, radius, 1.0);
+}
+
+/// The same shadow at `strength` (0..1) of its depth: glass that is still forming casts less.
+pub(crate) fn shadow_a(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, strength: f32) {
+    if !pal.round || (pal.shadow_small <= 0.0 && pal.shadow_big <= 0.0) || strength <= 0.002 {
         return;
     }
     let (dy, soft, a) = manga_draw::glass::shadow(rect.h / d);
-    batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a), radius, soft * d);
+    batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a * strength), radius, soft * d);
 }
 
 /// Whether the palette is a dark one (picks the glass tint and the light edge).
@@ -91,7 +96,15 @@ pub(crate) fn live() -> manga_draw::glass::Live {
 /// colour alone, with no capture. `under` is the page colour a plain tint lies on.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, fill: Fill, under: u32, big: bool) {
-    shadow(batch, pal, d, rect, radius, big);
+    glass_surface_live(batch, pal, d, rect, radius, fill, under, big, live());
+}
+
+/// `glass_surface` with the moving values given: how far the glass has formed (`materialise`,
+/// which also scales its shadow) and how thick it is.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, fill: Fill, under: u32, big: bool, live: manga_draw::glass::Live) {
+    let _ = big;
+    shadow_a(batch, pal, d, rect, radius, live.materialise);
     if !pal.round {
         // Classic: square and flat, as it always was.
         match fill {
@@ -110,7 +123,7 @@ pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect
     match fill {
         Fill::Frost => {
             let t = manga_draw::glass::tint(dark);
-            batch.glass(rect, radius, t, dark, d, live());
+            batch.glass(rect, radius, t, dark, d, live);
         }
         Fill::Tint => {
             batch.rect(rect, Rgba::hex(under), radius);
@@ -118,12 +131,12 @@ pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect
             batch.outline(rect, Rgba::hex(pal.glass_edge).with_alpha(pal.glass_edge_alpha), radius, d);
         }
         // No page behind to bend: the glass colour, solid, with the same light edge.
-        Fill::Solid => batch.glass_flat(rect, radius, Rgba::hex(pal.glass).0, dark, d, live()),
+        Fill::Solid => batch.glass_flat(rect, radius, Rgba::hex(pal.glass).0, dark, d, live),
         // Over a picture: a steady translucent fill under a 35% dim, with the light edge.
         Fill::Over => {
             batch.rect(rect, Rgba::hex(0x000000).with_alpha(0.35), radius);
             let t = manga_draw::glass::tint(dark);
-            batch.glass_flat(rect, radius, [t[0], t[1], t[2], t[3] + 0.2], dark, d, live());
+            batch.glass_flat(rect, radius, [t[0], t[1], t[2], t[3] + 0.2], dark, d, live);
         }
     }
 }
@@ -422,9 +435,15 @@ pub(crate) fn draw_menu_frame(batch: &mut Batch, pal: &Palette, d: f32, m: Rect,
     glass_surface(batch, pal, d, m, gp::MENU_R_DP * d, fill, under, true);
 }
 
+/// The glass of a menu while it grows out of (or shrinks back into) its button: `m` is the
+/// shape from `manga_core::motion::menu_shape`.
+pub(crate) fn draw_menu_frame_live(batch: &mut Batch, pal: &Palette, d: f32, m: Rect, radius: f32, fill: Fill, under: u32, live: manga_draw::glass::Live) {
+    glass_surface_live(batch, pal, d, m, radius, fill, under, true, live);
+}
+
 /// A rule between groups of a menu.
-pub(crate) fn draw_menu_rule(batch: &mut Batch, pal: &Palette, d: f32, menu: Rect, y: f32) {
-    batch.rect(Rect::new(menu.x, y + 4.0 * d, menu.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
+pub(crate) fn draw_menu_rule(batch: &mut Batch, pal: &Palette, d: f32, menu: Rect, y: f32, alpha: f32) {
+    batch.rect(Rect::new(menu.x, y + 4.0 * d, menu.w, d), Rgba::hex(pal.text).with_alpha(0.08 * alpha), 0.0);
 }
 
 // ---- Line icons (the mockup's 24 grid, drawn at any size) ----
@@ -916,7 +935,7 @@ mod board_tests {
                     draw_dots(batch, it.x + 26.0 * d, it.y + it.h * 0.5, 20.0 * d, col);
                     r.text(gl, batch, l, it.x + 48.0 * d, label_baseline(it.y, it.h, pal.px(Role::RowTitle, d)), pal.px(Role::RowTitle, d), it.w - 64.0 * d, col, pal.weight(Role::RowTitle));
                 }
-                draw_menu_rule(batch, pal, d, m, gp::menu_item(m, 3, 0, d).y + gp::MENU_ITEM_H_DP * d);
+                draw_menu_rule(batch, pal, d, m, gp::menu_item(m, 3, 0, d).y + gp::MENU_ITEM_H_DP * d, 1.0);
                 parts += 1;
             }
             2 => {

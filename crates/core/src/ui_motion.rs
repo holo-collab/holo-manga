@@ -1,0 +1,222 @@
+//! Modern's motion on the app's state: what each spring is aimed at, which parts of the screen
+//! it moves (the glass menu growing out of its button, the tab mark and the shrinking bar),
+//! reduce motion, and a way to move time by exact steps for testing. The springs themselves are
+//! in `motion.rs`. Classic never moves; input never waits on any of this (a tap acts at once,
+//! on where things are heading, not where they are in the middle of moving).
+
+use super::*;
+use crate::motion::{self, bar_rect, menu_shape, MenuShape};
+
+/// The glass menu as drawn: the button it grew from, its finished place, its lines.
+#[derive(Clone, Debug)]
+pub struct MenuView {
+    pub kind: TitleMenu,
+    /// The button the menu hangs from.
+    pub anchor: Rect,
+    /// The finished menu.
+    pub rect: Rect,
+    pub rows: Vec<(Rect, TitleMenuItem)>,
+}
+
+impl AppState {
+    /// Reduce motion is on: by the person's own switch once they have set it, otherwise by the
+    /// device's setting (`system_reduced`, told by the host).
+    pub fn reduced_motion(&self) -> bool {
+        if self.settings.reduce_chosen { self.settings.reduce_motion } else { self.system_reduced }
+    }
+
+    pub fn toggle_reduce_motion(&mut self, db: &MangaDb) {
+        self.settings.reduce_motion = !self.reduced_motion();
+        self.settings.reduce_chosen = true;
+        let _ = db.save_settings(&self.settings);
+    }
+
+    /// The device's own reduce-motion setting changed.
+    pub fn set_system_reduced(&mut self, on: bool) {
+        self.system_reduced = on;
+    }
+
+    /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move.
+    fn menu_goal(&self) -> f32 {
+        let open = self.modern() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter));
+        if open { 1.0 } else { 0.0 }
+    }
+
+    /// The tab the bar's mark is on, as a place (0 for the first tab).
+    fn tab_goal(&self) -> Option<f32> {
+        let t = self.bar_tab()?;
+        MainTab::ALL.iter().position(|x| *x == t).map(|i| i as f32)
+    }
+
+    fn mini_goal(&self) -> f32 {
+        if self.bar_is_mini() { 1.0 } else { 0.0 }
+    }
+
+    /// Points every spring at where it should be heading. Called each frame before the springs
+    /// are stepped; cheap and idempotent. Nothing here moves Classic.
+    pub(crate) fn aim_motion(&mut self) {
+        self.motion.reduced = self.reduced_motion();
+        if !self.modern() {
+            let m = &mut self.motion;
+            for s in [&mut m.menu, &mut m.tab_x, &mut m.mini] {
+                s.x = s.to;
+                s.v = 0.0;
+            }
+            self.menu_ghost = None;
+            return;
+        }
+        let goal = self.menu_goal();
+        if goal != self.motion.menu.to {
+            self.motion.menu.go(goal);
+        }
+        // The mark slides only while the bar is on screen; coming back to a screen with the bar,
+        // it is already on its tab.
+        if let Some(g) = self.tab_goal() {
+            if self.floating_bar() && self.bar_seen {
+                if g != self.motion.tab_x.to {
+                    self.motion.tab_x.go(g);
+                }
+            } else {
+                self.motion.tab_x.x = g;
+                self.motion.tab_x.to = g;
+                self.motion.tab_x.v = 0.0;
+            }
+        }
+        let mg = self.mini_goal();
+        if !self.floating_bar() {
+            self.motion.mini.x = mg;
+            self.motion.mini.to = mg;
+            self.motion.mini.v = 0.0;
+        } else if mg != self.motion.mini.to {
+            self.motion.mini.go(mg);
+        }
+    }
+
+    /// The shrinking menu is gone once its spring has come home.
+    pub(crate) fn drop_settled_ghost(&mut self) {
+        if self.menu_ghost.is_some() && self.title_menu.is_none() && (!self.motion.menu.is_moving() || self.motion.menu.x < 0.02) {
+            self.menu_ghost = None;
+        }
+    }
+
+    /// Some spring is not yet aimed at where it should go, so a frame is due to start it.
+    pub(crate) fn motion_goals_pending(&self) -> bool {
+        if !self.modern() {
+            return false;
+        }
+        self.menu_goal() != self.motion.menu.to
+            || self.mini_goal() != self.motion.mini.to
+            || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
+    }
+
+    /// Testing: moves everything on by exactly `ms` milliseconds, however long the frames
+    /// really take, and draws nothing. Time stays still between calls (`motion.frozen`).
+    pub fn advance_motion_ms(&mut self, ms: f32) {
+        self.motion.frozen = true;
+        self.aim_press();
+        self.aim_motion();
+        self.motion.advance(ms);
+        self.drop_settled_ghost();
+    }
+
+    // ---- the glass menu ----
+
+    /// The button a glass title menu hangs from.
+    fn title_menu_anchor_glass(&self) -> Option<Rect> {
+        match self.title_menu? {
+            TitleMenu::More => {
+                let hr = self.header_rects();
+                hr.trailing.map(|_| hr.boxes[hr.n_boxes.saturating_sub(1)])
+            }
+            TitleMenu::Filter => Some(self.title_flow().filter),
+            TitleMenu::Download => None,
+        }
+    }
+
+    /// The menu to draw: the open one, or the one that is closing.
+    pub fn title_menu_view(&self) -> Option<MenuView> {
+        if self.title_menu.is_some() {
+            let rect = self.title_menu_rect()?;
+            let anchor = self.title_menu_anchor_glass().unwrap_or(Rect::new(rect.x + rect.w - 44.0 * self.density, rect.y, 44.0 * self.density, 44.0 * self.density));
+            return Some(MenuView { kind: self.title_menu?, anchor, rect, rows: self.title_menu_rows() });
+        }
+        self.menu_ghost.clone()
+    }
+
+    /// The menu's shape right now (see `motion::menu_shape`).
+    pub fn title_menu_shape(&self, v: &MenuView) -> MenuShape {
+        let d = self.density;
+        let a = [v.anchor.x, v.anchor.y, v.anchor.w, v.anchor.h];
+        let t = [v.rect.x, v.rect.y, v.rect.w, v.rect.h];
+        menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_R_DP * d)
+    }
+
+    /// How visible the header's More button (its dots) is: it gives way to the menu growing out
+    /// of it, over the first third of the growth.
+    pub fn more_button_ink(&self) -> f32 {
+        let from_more = self.title_menu == Some(TitleMenu::More) || self.menu_ghost.as_ref().is_some_and(|g| g.kind == TitleMenu::More);
+        if !self.modern() || !from_more {
+            return 1.0;
+        }
+        1.0 - motion::sstep(0.0, 0.35, self.motion.menu.x)
+    }
+
+    /// Closes the open list, keeping its picture so it can shrink back into its button.
+    pub(crate) fn close_title_menu_animated(&mut self) {
+        if self.modern() && self.menu_goal() > 0.5 {
+            self.menu_ghost = self.title_menu_view();
+        }
+        self.title_menu = None;
+        self.dl_snapshot = None;
+    }
+
+    // ---- the tab bar ----
+
+    /// How far the bar has shrunk (0 whole, 1 to the current tab). Reduced motion has none in
+    /// between.
+    pub fn bar_morph(&self) -> f32 {
+        if self.motion.reduced { self.mini_goal() } else { self.motion.mini.x.clamp(-0.05, 1.05) }
+    }
+
+    /// The bar as drawn this frame, between the whole bar and the shrunk one.
+    pub fn nav_bar_drawn_rect(&self) -> Rect {
+        let (f, m) = (self.full_bar_rect(), self.mini_bar_rect());
+        let r = bar_rect(self.bar_morph(), [f.x, f.y, f.w, f.h], [m.x, m.y, m.w, m.h], self.motion.reduced);
+        Rect::new(r[0], r[1], r[2], r[3])
+    }
+
+    /// Where the tab mark is, as a place between tabs (1.5 is halfway from the second to the
+    /// third). Reduced motion has it on its tab.
+    pub fn tab_mark_place(&self) -> f32 {
+        match self.tab_goal() {
+            Some(_) if !self.motion.reduced => self.motion.tab_x.x,
+            Some(g) => g,
+            None => 0.0,
+        }
+    }
+
+    /// How far the mark is stretched while it travels, in dp (`item_w` is a tab's width in
+    /// dp).
+    pub fn tab_mark_stretch_dp(&self, item_w_dp: f32) -> f32 {
+        motion::tab_stretch(self.motion.tab_x.v * item_w_dp, self.motion.reduced)
+    }
+
+    // ---- a mouse ----
+
+    /// A mouse is calmer than a finger: its press grows the glass half as much.
+    pub(crate) fn pointer_calm(&self) -> f32 {
+        if self.desktop { 0.5 } else { 1.0 }
+    }
+}
+
+/// A short key for the page being drawn, so a switch's spring is its own on each page.
+pub fn page_key(screen: &Screen) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    match screen {
+        Screen::Main(t) => (0u8, *t as u8).hash(&mut h),
+        Screen::SettingsSub(s) => (1u8, std::mem::discriminant(s)).hash(&mut h),
+        other => (2u8, std::mem::discriminant(other)).hash(&mut h),
+    }
+    h.finish()
+}

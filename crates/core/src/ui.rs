@@ -1151,6 +1151,15 @@ pub struct AppState {
     pub motion: crate::motion::Motion,
     /// Set by the drawing: the pointer is on a small piece of glass (Some(true) for a bar).
     pub press_over: Option<bool>,
+    /// The device asks for less motion (told by the host); the Appearance switch can override it.
+    pub system_reduced: bool,
+    /// The title menu that is shrinking back into its button after a tap closed it.
+    pub menu_ghost: Option<MenuView>,
+    /// The tab bar was on screen last frame (so the tab mark slides rather than jumps).
+    pub bar_seen: bool,
+    /// The control the mouse light is on, and the one it just left (each has its own fade).
+    pub hover_shown: Option<(Rect, bool, bool)>,
+    pub hover_left: Option<(Rect, bool, bool)>,
     pub pinching: bool,
     pub pinch_base_zoom: f32,
 
@@ -1509,6 +1518,11 @@ impl AppState {
             last_frame: Instant::now(),
             motion: crate::motion::Motion::default(),
             press_over: None,
+            system_reduced: false,
+            menu_ghost: None,
+            bar_seen: false,
+            hover_shown: None,
+            hover_left: None,
             pinching: false,
             pinch_base_zoom: 1.0,
             private_vault_exists: false,
@@ -5404,7 +5418,7 @@ impl AppState {
             return;
         }
         if self.title_menu.is_some() {
-            self.close_title_menu();
+            self.close_title_menu_animated();
             return;
         }
         if self.choice_menu.take().is_some() {
@@ -5504,7 +5518,7 @@ impl AppState {
                 return true;
             }
         }
-        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.motion.moving() || self.glass_press_goal() != self.motion.press[0].to
+        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
     }
 
     /// Where the press light should be heading: lit while the pointer is held on a small piece of
@@ -5520,7 +5534,7 @@ impl AppState {
         let grow = match self.press_over {
             Some(true) => 0.01,
             _ => 0.027,
-        };
+        } * self.pointer_calm();
         let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::Player);
         self.motion.press[0].go(on);
         self.motion.scale[0].go(if on > 0.5 && !still { 1.0 + grow } else { 1.0 });
@@ -5531,7 +5545,9 @@ impl AppState {
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.033);
         self.last_frame = now;
         self.aim_press();
+        self.aim_motion();
         self.motion.step(dt);
+        self.drop_settled_ghost();
         self.step_pull_spring(dt);
         if let Some(r) = self.reader.as_mut() {
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
@@ -8254,6 +8270,12 @@ pub use ui_media_bars::*;
 #[cfg(test)]
 #[path = "media_bars_tests.rs"]
 mod media_bars_tests;
+#[path = "ui_motion.rs"]
+mod ui_motion;
+#[cfg(test)]
+#[path = "motion_ui_tests.rs"]
+mod motion_ui_tests;
+pub use ui_motion::{page_key, MenuView};
 #[path = "ui_title_menu.rs"]
 mod ui_title_menu;
 pub use ui_title_menu::{shown_author, shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};
