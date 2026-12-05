@@ -1406,6 +1406,7 @@ impl App {
             Msg::Filters { source_id, json } => st.on_source_filters_loaded(source_id, &json),
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
+            Msg::ReduceMotion(on) => st.set_system_reduced(on),
             Msg::TranslatePackChanged => self.translator.pack_changed(),
             Msg::Rtx { video, hdr, card } => {
                 st.rtx_video = video;
@@ -1894,7 +1895,7 @@ impl ApplicationHandler<Msg> for App {
                 // The system's Reduce motion may have been changed while the app was behind.
                 if self.reduce_checked.elapsed() > Duration::from_secs(5) {
                     self.reduce_checked = Instant::now();
-                    self.state.set_system_reduced(reduce_motion::system_reduces_motion());
+                    reduce_motion::ask(&self.send);
                 }
                 self.redraw_after = None;
                 self.dirty = true;
@@ -2281,7 +2282,7 @@ fn main() {
     let mut state = AppState::new(scale);
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
-    state.set_system_reduced(reduce_motion::system_reduces_motion());
+    reduce_motion::ask(&window_send);
     state.addons.pack_parts = addons::pack_parts();
     state.load_from_db(&db);
     state.show_setup_if_needed();
