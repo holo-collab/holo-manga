@@ -286,6 +286,31 @@ impl AppState {
         (Rect::new(x0, y0, x1 - x0, y1 - y0), motion::sstep(0.9, 1.0, inside) * motion::sstep(0.55, 1.0, self.motion.menu.x))
     }
 
+    /// Whether the mouse light may be on `rect` (window positions) now. While a page slides in
+    /// or out, or a sheet or dialog is rising or forming, its content is not in its place yet, so
+    /// nothing on it is lit; the controls that stay still (the side panel, the header, the tab
+    /// bar) are lit throughout. Once everything has settled the light eases in as usual.
+    pub fn hover_light_allowed(&self, rect: Rect) -> bool {
+        if !self.modern() {
+            return true;
+        }
+        let sliding = self.page_slide_now(self.width).is_some();
+        let rising = self.overlay_open() && self.overlay_form() < 0.999;
+        if !sliding && !rising {
+            return true;
+        }
+        if rect.x + rect.w <= self.side_frame() + 0.5 {
+            return true;
+        }
+        if rising {
+            return false;
+        }
+        let r = Rect::new(rect.x - self.frame_shift(), rect.y, rect.w, rect.h);
+        let in_header = r.y + r.h <= self.header_bottom() + 1.0;
+        let in_bar = self.floating_bar() && self.nav_bar_rect().contains(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        in_header || in_bar
+    }
+
     /// True while the menu that grew out of the header's capsule is drawn as glass: the capsule's
     /// own glass is not drawn then (the menu is that glass), so nothing empty is left behind.
     pub fn more_capsule_is_menu(&self) -> bool {

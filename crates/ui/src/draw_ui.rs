@@ -399,7 +399,7 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     if pal.round {
         // Modern: the light eases in on the control the mouse is on and out on the one it left,
         // quickly and without a bounce (a mouse is calmer than a finger).
-        let cur = st.hover.map(|(s, _)| {
+        let cur = st.hover.filter(|(s, _)| st.hover_light_allowed(s.rect)).map(|(s, _)| {
             let (t, b) = st.hover_wash_corners(s.rect);
             (s.rect, t, b)
         });
@@ -417,6 +417,9 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         }
         for (light, a) in [(st.hover_left, st.motion.hover_out.x), (st.hover_shown, st.motion.hover_in.x)] {
             let Some((rect, top, bottom)) = light else { continue };
+            if !st.hover_light_allowed(rect) {
+                continue;
+            }
             let rr = wash_r(pal, d, rect);
             // The light is in window positions; the menu's lines are in the page's own.
             let shift = st.frame_shift();
