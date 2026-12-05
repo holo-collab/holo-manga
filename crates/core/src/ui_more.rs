@@ -376,7 +376,7 @@ impl AppState {
             let ((lines, split), done) = if self.modern() {
                 ((1, 0), true)
             } else {
-                self.desc_result(sec.subtitle_for(self.desktop), self.hub_desc_width_px())
+                self.desc_result(sec.subtitle_in(self.settings.look, self.desktop), self.hub_desc_width_px())
             };
             complete &= done;
             info.tops[i] = y;

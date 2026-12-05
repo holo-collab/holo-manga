@@ -3957,7 +3957,7 @@ fn draw_grouped_search(
                 let (status, col) = if g.loading {
                     ("Searching...".to_string(), Rgba::hex(pal.sub))
                 } else if let Some(e) = &g.error {
-                    (format!("Failed: {e}"), Rgba::hex(pal.error_text))
+                    (manga_core::ui::search_failure_words(e), Rgba::hex(pal.error_text))
                 } else {
                     ("No results".to_string(), Rgba::hex(pal.sub))
                 };
@@ -5306,7 +5306,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let hb = st.header_bottom();
     if !st.hub_measured() {
         for sec in SettingsSection::HUB.iter() {
-            crate::parts::measure_desc(r, st, pal, sec.subtitle_for(st.desktop), st.hub_desc_width_px());
+            crate::parts::measure_desc(r, st, pal, sec.subtitle_in(st.settings.look, st.desktop), st.hub_desc_width_px());
         }
     }
     let hub = st.hub_info();
@@ -5356,11 +5356,11 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let dy = hb - st.scroll_y;
             let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, dy)), end: g.end.map(|e| shifted(e, dy)), ..g };
             draw_grid_ends(batch, pal, d, &g, Some(line), None);
-            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
+            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_in(st.settings.look, st.desktop), hub.lines[i].0, hub.lines[i].1);
             continue;
         }
         draw_menu_icon(batch, pal, 30.0 * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
-        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
+        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_in(st.settings.look, st.desktop), hub.lines[i].0, hub.lines[i].1);
     }
 }
 
@@ -5825,7 +5825,8 @@ fn draw_reader_screen(
         let lw = r.measure(lbl, 14.0 * d, w, Weight::Regular);
         r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, Rgba::hex(0x9A9A9A), Weight::Regular);
     } else if let Some(err) = reader.error.as_ref() {
-        r.text(gl, batch, err, 20.0 * d, h * 0.48, 14.0 * d, w - 40.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
+        // Wrapped over as many lines as it needs (a few at most), never cut.
+        draw_wrapped_text(gl, r, batch, err, 20.0 * d, h * 0.48, 14.0 * d, 20.0 * d, w - 40.0 * d, 6, Rgba::hex(0xFF4444), Weight::Regular);
     }
 
     if st.chapter_card().is_some() {
