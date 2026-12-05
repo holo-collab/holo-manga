@@ -352,12 +352,19 @@ fn the_hdr_setting_says_what_it_needs() {
 #[test]
 fn choosing_rtx_without_nvidias_files_opens_add_ons_instead_of_fetching_them() {
     let db = MangaDb::open_in_memory().unwrap();
+    // Choosing RTX: where the files are here the cycle reaches it; picking the greyed entry from
+    // the list opens Add-ons (the cycle itself steps over it and never opens Add-ons).
     let to_rtx = |st: &mut AppState| {
         st.cmds.clear();
-        for _ in 0..8 {
-            st.cycle_player_upscaler(&db);
-            if st.settings.player_upscaler == "rtx" || st.screen == Screen::Addons {
-                break;
+        if st.feature_blocked(crate::addons::Feature::RtxUpscaler).is_some() {
+            let i = st.player_upscalers().iter().position(|(k, _)| *k == "rtx").unwrap();
+            st.apply_choice(Choice::PlayerUpscaler, i, &db);
+        } else {
+            for _ in 0..8 {
+                st.cycle_player_upscaler(&db);
+                if st.settings.player_upscaler == "rtx" {
+                    break;
+                }
             }
         }
         (st.settings.player_upscaler == "rtx", st.screen == Screen::Addons, st.cmds.iter().filter(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)).count())

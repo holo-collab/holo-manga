@@ -409,24 +409,142 @@ fn rtx_hdr_stays_off_and_opens_add_ons_without_the_files() {
     assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Player));
 }
 
+/// The page upscalers' names on this device, and the position of one.
+fn page_pick(st: &AppState, name: &str) -> usize {
+    st.page_upscalers().iter().position(|n| *n == name).unwrap()
+}
+
 #[test]
-fn stepping_through_the_upscalers_skips_nothing_but_stops_at_a_greyed_one() {
+fn without_nvidias_files_a_pick_of_xlsr_or_real_esrgan_just_sets_it() {
+    // The default is Real-ESRGAN, NVIDIA RTX sits after it in the list.
     let (db, mut st) = nvidia(false);
     st.settings.npu_model_realesrgan = true;
+    st.settings.sharpen_rtx = false;
+    st.screen = Screen::SettingsSub(SettingsSection::Reader);
+    let xlsr = page_pick(&st, "XLSR");
+    st.apply_choice(Choice::PageUpscaler, xlsr, &db);
+    assert_eq!(st.page_upscaler_name(), "XLSR");
+    assert_ne!(st.screen, Screen::Addons, "a pick of XLSR never opens Add-ons");
+    let re = page_pick(&st, "Real-ESRGAN");
+    st.apply_choice(Choice::PageUpscaler, re, &db);
+    assert_eq!(st.page_upscaler_name(), "Real-ESRGAN");
+    // Only an explicit pick of the greyed entry opens Add-ons, and changes nothing.
+    let rtx = page_pick(&st, "NVIDIA RTX");
+    st.apply_choice(Choice::PageUpscaler, rtx, &db);
+    assert_eq!(st.screen, Screen::Addons);
+    assert_eq!(st.page_upscaler_name(), "Real-ESRGAN");
+}
+
+#[test]
+fn the_page_upscaler_cycle_steps_over_a_greyed_rtx_without_opening_add_ons() {
+    let (db, mut st) = nvidia(false);
+    st.settings.npu_model_realesrgan = true;
+    st.settings.sharpen_rtx = false;
     st.screen = Screen::SettingsSub(SettingsSection::Reader);
     st.cycle_page_upscaler(&db);
-    assert!(!st.settings.sharpen_rtx, "the RTX step is held back");
-    assert_eq!(st.screen, Screen::Addons);
+    assert_ne!(st.screen, Screen::Addons, "stepping never opens Add-ons");
+    assert!(!st.settings.sharpen_rtx);
+    assert_eq!(st.page_upscaler_name(), "XLSR", "from Real-ESRGAN the next free one is XLSR");
+    st.cycle_page_upscaler(&db);
+    assert_eq!(st.page_upscaler_name(), "Real-ESRGAN");
+    // With the files, RTX is part of the cycle again.
+    let (db, mut st) = nvidia(true);
+    st.settings.npu_model_realesrgan = true;
+    st.settings.sharpen_rtx = false;
+    st.cycle_page_upscaler(&db);
+    assert_eq!(st.page_upscaler_name(), "NVIDIA RTX");
+}
+
+#[test]
+fn without_nvidias_files_any_other_video_upscaler_can_be_picked_from_settings_and_the_picture_list() {
     let (db, mut st) = nvidia(false);
     st.screen = Screen::SettingsSub(SettingsSection::Player);
-    for _ in 0..8 {
-        st.cycle_player_upscaler(&db);
-        assert_ne!(st.settings.player_upscaler, "rtx");
-        if st.screen == Screen::Addons {
-            break;
+    let keys: Vec<&str> = st.player_upscalers().into_iter().map(|(k, _)| k).collect();
+    for from in keys.iter().copied().filter(|k| *k != "rtx") {
+        for to in keys.iter().copied().filter(|k| *k != "rtx") {
+            st.settings.player_upscaler = from.to_string();
+            let i = keys.iter().position(|k| *k == to).unwrap();
+            st.apply_choice(Choice::PlayerUpscaler, i, &db);
+            assert_eq!(st.settings.player_upscaler, to, "picking {to} from {from}");
+            assert_ne!(st.screen, Screen::Addons);
         }
     }
+    // The player's own Picture list uses the same pick.
+    let (db, mut st) = super::player_tests::playing_state();
+    st.desktop = true;
+    (st.rtx_video, st.rtx_frames, st.rtx_hdr) = (true, true, true);
+    st.rtx_files_needed = true;
+    st.settings.player_upscaler = "nis".into();
+    let off = st.player_upscalers().iter().position(|(k, _)| *k == "off").unwrap();
+    st.player_look_pick(Choice::PlayerUpscaler, off, &db);
+    assert_eq!(st.settings.player_upscaler, "off");
+    assert!(st.player.is_some() && st.screen == Screen::Player, "the video goes on");
+    // An explicit pick of the greyed entry opens Add-ons and leaves the upscaler.
+    let rtx = st.player_upscalers().iter().position(|(k, _)| *k == "rtx").unwrap();
+    st.player_look_pick(Choice::PlayerUpscaler, rtx, &db);
     assert_eq!(st.screen, Screen::Addons);
+    assert_eq!(st.settings.player_upscaler, "off");
+}
+
+#[test]
+fn the_video_upscaler_cycle_steps_over_a_greyed_rtx() {
+    let (db, mut st) = nvidia(false);
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..10 {
+        st.cycle_player_upscaler(&db);
+        assert_ne!(st.settings.player_upscaler, "rtx");
+        assert_ne!(st.screen, Screen::Addons, "stepping never opens Add-ons");
+        seen.insert(st.settings.player_upscaler.clone());
+    }
+    assert!(seen.len() >= 3, "it keeps going round the free ones: {seen:?}");
+    // With the files, the cycle reaches RTX.
+    let (db, mut st) = nvidia(true);
+    let mut reached = false;
+    for _ in 0..10 {
+        st.cycle_player_upscaler(&db);
+        reached |= st.settings.player_upscaler == "rtx";
+    }
+    assert!(reached);
+}
+
+#[test]
+fn the_u_and_i_keys_do_their_job_without_nvidias_files() {
+    let (db, mut st) = super::player_tests::playing_state();
+    st.desktop = true;
+    (st.rtx_video, st.rtx_frames, st.rtx_hdr) = (true, true, true);
+    st.rtx_files_needed = true;
+    st.settings.player_upscaler = "nis".into();
+    assert!(st.player_toggle_upscaler(1000, &db));
+    assert_eq!(st.settings.player_upscaler, "off");
+    assert_eq!(st.screen, Screen::Player, "U does not close the video or open Add-ons");
+    assert!(st.player_toggle_upscaler(2000, &db));
+    assert_eq!(st.settings.player_upscaler, "nis", "U again brings it back");
+    // I with the RTX method chosen and no files: it only turns smoothing off and on.
+    st.settings.player_smooth_method = crate::model::SmoothMethod::Rtx;
+    st.settings.player_smooth = 3;
+    assert!(st.player_toggle_smooth(3000, &db));
+    assert_eq!(st.settings.player_smooth, 0);
+    assert!(st.player_toggle_smooth(4000, &db));
+    assert_eq!(st.settings.player_smooth, 3);
+    assert_eq!(st.screen, Screen::Player);
+}
+
+#[test]
+fn the_phones_upscaler_lists_are_picked_and_stepped_freely() {
+    // The phone has no greyed entry in these lists; a pick is a pick and the cycle visits all.
+    let (db, mut st) = qualcomm_phone();
+    st.settings.npu_model_realesrgan = true;
+    let xlsr = page_pick(&st, "XLSR");
+    st.apply_choice(Choice::PageUpscaler, xlsr, &db);
+    assert_eq!(st.page_upscaler_name(), "XLSR");
+    st.cycle_page_upscaler(&db);
+    assert_eq!(st.page_upscaler_name(), "Real-ESRGAN");
+    let keys: Vec<&str> = st.player_upscalers().into_iter().map(|(k, _)| k).collect();
+    let last = keys.len() - 1;
+    st.apply_choice(Choice::PlayerUpscaler, last, &db);
+    assert_eq!(st.settings.player_upscaler, keys[last]);
+    assert_ne!(st.screen, Screen::Addons);
 }
 
 #[test]

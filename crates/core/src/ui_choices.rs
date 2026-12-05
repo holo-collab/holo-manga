@@ -362,7 +362,7 @@ impl AppState {
     }
 
     /// The page upscalers this device has, by name.
-    fn page_upscalers(&self) -> Vec<&'static str> {
+    pub(crate) fn page_upscalers(&self) -> Vec<&'static str> {
         let mut v = vec!["XLSR", "Real-ESRGAN"];
         if self.desktop && self.rtx_pages {
             v.push("NVIDIA RTX");
@@ -552,8 +552,8 @@ impl AppState {
             }
             Choice::ReaderMode => self.settings.default_reader_mode = MODES[i.min(3)],
             Choice::PageUpscaler => {
-                // Step the existing switch until it lands on the pick, so its side effects
-                // (the message) happen as before.
+                // A pick sets the value directly. Only the greyed entry itself (NVIDIA RTX
+                // without its files) opens Add-ons, and then nothing changes.
                 let Some(&want) = self.page_upscalers().get(i) else { return };
                 if want == "NVIDIA RTX"
                     && let Some(a) = self.feature_blocked(Feature::RtxPages)
@@ -561,12 +561,7 @@ impl AppState {
                     self.needs_addon(a, db);
                     return;
                 }
-                for _ in 0..3 {
-                    if self.page_upscaler_name() == want {
-                        break;
-                    }
-                    self.cycle_page_upscaler(db);
-                }
+                self.set_page_upscaler(want, db);
                 return;
             }
             Choice::PlayerQuality => self.settings.player_quality = QUALITIES[i.min(4)].to_string(),
@@ -578,13 +573,7 @@ impl AppState {
                     self.needs_addon(a, db);
                     return;
                 }
-                let n = self.player_upscalers().len();
-                for _ in 0..n {
-                    if self.settings.player_upscaler == want {
-                        break;
-                    }
-                    self.cycle_player_upscaler(db);
-                }
+                self.settings.player_upscaler = want.to_string();
             }
             Choice::PlayerSmooth => self.settings.player_smooth = SMOOTH[i.min(4)],
             Choice::PlayerSmoothMethod => {

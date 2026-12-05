@@ -3360,20 +3360,14 @@ impl AppState {
         }
     }
 
-    /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX where the computer has it.
-    pub fn cycle_page_upscaler(&mut self, db: &MangaDb) {
-        if self.desktop && self.rtx_pages && !self.settings.sharpen_rtx && self.settings.npu_model_realesrgan
-            && let Some(a) = self.feature_blocked(Feature::RtxPages)
-        {
-            // The next one is NVIDIA RTX, which needs its files: Add-ons opens, nothing changes.
-            self.needs_addon(a, db);
-            return;
-        }
+    /// Sets the page upscaler by its short name ("XLSR", "Real-ESRGAN" or "NVIDIA RTX"), saves
+    /// it and says which one it is.
+    pub(crate) fn set_page_upscaler(&mut self, name: &str, db: &MangaDb) {
         let s = &mut self.settings;
-        match (self.desktop && self.rtx_pages, s.sharpen_rtx, s.npu_model_realesrgan) {
-            (true, true, _) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, false),
-            (true, false, true) => s.sharpen_rtx = true,
-            (_, _, realesrgan) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, !realesrgan),
+        match name {
+            "NVIDIA RTX" => s.sharpen_rtx = true,
+            "Real-ESRGAN" => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, true),
+            _ => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, false),
         }
         let _ = db.save_settings(&self.settings);
         self.toast(match self.page_upscaler_name() {
@@ -3383,8 +3377,20 @@ impl AppState {
         });
     }
 
-    /// The player settings' next upscaler. The desktop has no Snapdragon GSR.
-    pub fn cycle_player_upscaler(&mut self, db: &MangaDb) {
+    /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX where the computer has it and
+    /// has its files. Stepping steps over a greyed NVIDIA RTX; it never opens Add-ons.
+    pub fn cycle_page_upscaler(&mut self, db: &MangaDb) {
+        let mut all = vec!["XLSR", "Real-ESRGAN"];
+        if self.desktop && self.rtx_pages && self.feature_blocked(Feature::RtxPages).is_none() {
+            all.push("NVIDIA RTX");
+        }
+        let cur = all.iter().position(|n| *n == self.page_upscaler_name()).unwrap_or(0);
+        self.set_page_upscaler(all[(cur + 1) % all.len()], db);
+    }
+
+    /// The player settings' next upscaler. The desktop has no Snapdragon GSR. A greyed NVIDIA RTX
+    /// (its files missing) is stepped over; stepping never opens Add-ons.
+    pub fn cycle_player_upscaler(&mut self, _db: &MangaDb) {
         let all: Vec<&str> = crate::model::PLAYER_UPSCALERS
             .iter()
             .map(|(k, _)| *k)
@@ -3394,14 +3400,14 @@ impl AppState {
                 "metalfx" => self.desktop && self.metalfx,
                 _ => true,
             })
+            .filter(|k| Self::upscaler_feature(k).and_then(|f| self.feature_blocked(f)).is_none())
             .collect();
-        let cur = all.iter().position(|k| *k == self.settings.player_upscaler).unwrap_or(0);
-        let next = all[(cur + 1) % all.len()];
-        if let Some(a) = Self::upscaler_feature(next).and_then(|f| self.feature_blocked(f)) {
-            // NVIDIA RTX needs its files: Add-ons opens, the upscaler stays as it was.
-            self.needs_addon(a, db);
+        if all.is_empty() {
             return;
         }
+        let cur = all.iter().position(|k| *k == self.settings.player_upscaler);
+        // When the current one is not in the list (RTX gone), start from the first.
+        let next = all[cur.map_or(0, |c| (c + 1) % all.len())];
         self.settings.player_upscaler = next.to_string();
     }
 
