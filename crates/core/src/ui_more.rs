@@ -12,18 +12,20 @@ pub enum MoreRow {
     PrivateLibrary,
     Categories,
     Downloads,
+    Addons,
     Translations,
     Settings,
     About,
 }
 
 impl MoreRow {
-    pub const ALL: [MoreRow; 8] = [
+    pub const ALL: [MoreRow; 9] = [
         MoreRow::DownloadedOnly,
         MoreRow::Incognito,
         MoreRow::PrivateLibrary,
         MoreRow::Categories,
         MoreRow::Downloads,
+        MoreRow::Addons,
         MoreRow::Translations,
         MoreRow::Settings,
         MoreRow::About,
@@ -202,6 +204,7 @@ impl AppState {
         (self.width.to_bits(), self.density.to_bits(), self.modern(), self.desktop, self.new_look_note_shown(), self.measure_gen.get()).hash(&mut h);
         (self.private_vault_exists, self.private_unlocked, self.private_has_bio, self.private_library.len()).hash(&mut h);
         (self.categories.len(), self.translating.len(), now, waiting, failed).hash(&mut h);
+        self.addons_summary().hash(&mut h);
         h.finish()
     }
 
@@ -220,10 +223,10 @@ impl AppState {
         let d = self.density;
         // The board's three cards. Classic keeps the old thin groups: Private library alone.
         let modern = self.modern();
-        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, Downloads, Translations], &[Settings, About]];
-        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, Downloads, Translations], &[Settings, About]];
+        let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, Downloads, Addons, Translations], &[Settings, About]];
+        let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, Downloads, Addons, Translations], &[Settings, About]];
         let groups: &[&[MoreRow]] = if modern { &modern_groups } else { &all_groups };
-        let mut out = Vec::with_capacity(8);
+        let mut out = Vec::with_capacity(9);
         let mut complete = true;
         let mut y = self.more_top();
         for (gi, g) in groups.iter().enumerate() {
@@ -341,6 +344,7 @@ impl AppState {
                 },
             ),
             Downloads => ("Downloads", self.downloads_summary().into()),
+            Addons => ("Add-ons", self.addons_summary().into()),
             Translations => {
                 let running = self.translating.len();
                 ("Translation queue", if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
@@ -467,6 +471,7 @@ impl AppState {
                 self.push_screen(Screen::Categories);
             }
             MoreRow::Downloads => self.open_downloads(),
+            MoreRow::Addons => self.open_addons(),
             MoreRow::Translations => self.open_translations(db),
             MoreRow::Settings => self.push_screen(Screen::Settings),
             MoreRow::About => self.push_screen(Screen::SettingsSub(SettingsSection::About)),

@@ -280,7 +280,7 @@ fn modern_more_rows_stand_on_the_row_grid_and_the_grid_is_what_the_text_width_co
     st.screen = Screen::Main(MainTab::More);
     let d = st.density;
     let rows = st.more_infos();
-    assert_eq!(rows.len(), 8, "the board's rows");
+    assert_eq!(rows.len(), 9, "the board's rows and Add-ons");
     for info in rows.iter() {
         let g = st.more_row_grid(info);
         let card = st.more_card_rect(info);

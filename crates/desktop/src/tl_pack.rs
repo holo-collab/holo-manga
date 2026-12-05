@@ -81,26 +81,25 @@ pub fn is_intact(dir: &Path, f: &PackFile) -> bool {
 }
 
 /// Fetches each file `langs` need that isn't already intact, through `fetch` (a reader of the
-/// file's bytes), keeping it only when its size and sum match. `status` hears how far along it
-/// is. The answer is what to tell the person.
+/// file's bytes), keeping it only when its size and sum match. `progress` hears the bytes that
+/// have arrived over the bytes to fetch, a few times a second. Pressing `stop` ends it with
+/// [crate::addons::CANCELLED], removing the file it was on. The answer is what to tell the person.
 pub fn download(
     dir: &Path,
     langs: &str,
     fetch: &dyn Fn(&str) -> Result<Box<dyn Read>, String>,
-    status: &dyn Fn(String),
+    progress: &dyn Fn(u64, u64),
+    stop: &crate::addons::Stop,
 ) -> Result<String, String> {
-    download_files(dir, &files_for(langs), fetch, status)
-}
-
-fn mb(bytes: u64) -> u64 {
-    (bytes + 500_000) / 1_000_000
+    download_files(dir, &files_for(langs), fetch, progress, stop)
 }
 
 fn download_files(
     dir: &Path,
     files: &[PackFile],
     fetch: &dyn Fn(&str) -> Result<Box<dyn Read>, String>,
-    status: &dyn Fn(String),
+    progress: &dyn Fn(u64, u64),
+    stop: &crate::addons::Stop,
 ) -> Result<String, String> {
     use sha2::Digest;
     let needed: Vec<&PackFile> = files.iter().filter(|f| !is_intact(dir, f)).collect();
@@ -110,8 +109,8 @@ fn download_files(
     std::fs::create_dir_all(dir).map_err(|e| format!("Couldn't make the pack folder: {e}"))?;
     let total: u64 = needed.iter().map(|f| f.size).sum();
     let mut done = 0u64;
-    let mut said = std::time::Instant::now();
-    status(format!("Downloading the translation pack ({} MB)", mb(total)));
+    let mut throttle = crate::addons::Throttle::new();
+    progress(0, total);
     for f in needed {
         let part = dir.join(format!("{}.part", f.name));
         let result = (|| -> Result<(), String> {
@@ -120,6 +119,9 @@ fn download_files(
             let mut h = sha2::Sha256::new();
             let (mut got, mut buf) = (0u64, vec![0u8; 1 << 16]);
             loop {
+                if stop.pressed() {
+                    return Err(crate::addons::CANCELLED.to_string());
+                }
                 let n = src.read(&mut buf).map_err(|e| format!("the download broke off: {e}"))?;
                 if n == 0 {
                     break;
@@ -130,9 +132,8 @@ fn download_files(
                 }
                 h.update(&buf[..n]);
                 std::io::Write::write_all(&mut out, &buf[..n]).map_err(|e| e.to_string())?;
-                if said.elapsed().as_secs() >= 2 {
-                    said = std::time::Instant::now();
-                    status(format!("Translation pack: {} of {} MB", mb(done + got), mb(total)));
+                if throttle.due(done + got, total) {
+                    progress(done + got, total);
                 }
             }
             let sum: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
@@ -144,6 +145,9 @@ fn download_files(
         })();
         if let Err(e) = result {
             let _ = std::fs::remove_file(&part);
+            if e == crate::addons::CANCELLED {
+                return Err(e);
+            }
             return Err(format!("Couldn't download {}: {e}", f.name));
         }
         done += f.size;
@@ -187,7 +191,26 @@ mod tests {
         download_files(dir, &[file], &|name: &str| {
             fetched.borrow_mut().push(name.to_string());
             Ok(Box::new(std::io::Cursor::new(serve.to_vec())) as Box<dyn Read>)
-        }, &|_| {})
+        }, &|_, _| {}, &crate::addons::Stop::default())
+    }
+
+    #[test]
+    fn progress_counts_real_bytes_over_what_is_left_to_fetch_and_cancel_leaves_no_part() {
+        let d = dir("progress");
+        let good = b"0123456789";
+        let sum = sha256_hex(good);
+        let file = PackFile { name: "p.onnx", size: good.len() as u64, sha256: Box::leak(sum.into_boxed_str()) };
+        let told = RefCell::new(vec![]);
+        download_files(&d, &[file], &|_| Ok(Box::new(std::io::Cursor::new(good.to_vec())) as Box<dyn Read>), &|done, total| told.borrow_mut().push((done, total)), &crate::addons::Stop::default()).unwrap();
+        assert_eq!(told.borrow().first().copied(), Some((0, 10)), "it starts at nothing of the whole");
+        assert_eq!(told.borrow().last().copied(), Some((10, 10)), "and ends at the whole");
+        let _ = std::fs::remove_dir_all(&d);
+        let stop = crate::addons::Stop::default();
+        stop.press();
+        let e = download_files(&d, &[file], &|_| Ok(Box::new(std::io::Cursor::new(good.to_vec())) as Box<dyn Read>), &|_, _| {}, &stop).unwrap_err();
+        assert_eq!(e, crate::addons::CANCELLED);
+        assert!(!d.join("p.onnx").exists() && !d.join("p.onnx.part").exists(), "no partial file");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

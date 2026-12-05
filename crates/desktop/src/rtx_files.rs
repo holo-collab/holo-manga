@@ -16,7 +16,7 @@ pub const PACKAGE: &str = "https://pypi.nvidia.com/nvidia-vfx/nvidia_vfx-0.2.0.0
 #[cfg(windows)]
 pub const PACKAGE_SHA256: &str = "cebaa12411f7e22b39293205c5c4d07b8073d14ca1e0e7727ee4375207a36445";
 /// The download's size, for the settings.
-pub const PACKAGE_MB: u32 = if cfg!(windows) { 436 } else { 443 };
+pub const PACKAGE_MB: u32 = manga_core::addons::nvidia_mb();
 
 pub fn dir(data: &Path) -> PathBuf {
     data.join("rtx-video")
@@ -49,29 +49,39 @@ fn wanted_for(name: &str, windows: bool) -> bool {
 }
 
 /// Saves the package from `from` (`size` bytes if known), checks it is NVIDIA's, and
-/// unpacks the wanted files into `to`. `say` hears progress now and then.
-pub fn install(to: &Path, mut from: impl Read, size: Option<u64>, sha256: &str, say: &dyn Fn(String)) -> Result<(), String> {
+/// unpacks the wanted files into `to`. `progress` hears the bytes that have arrived and the
+/// total (0 if unknown) a few times a second; when `stop` is pressed it quits, removes what
+/// it saved and answers [crate::addons::CANCELLED].
+pub fn install(
+    to: &Path,
+    mut from: impl Read,
+    size: Option<u64>,
+    sha256: &str,
+    progress: &dyn Fn(u64, u64),
+    stop: &crate::addons::Stop,
+) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let part = to.join("package.part");
     let result = (|| {
         let mut file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
-        let (mut got, mut told) = (0u64, 0u64);
+        let mut got = 0u64;
+        let total = size.unwrap_or(0);
+        let mut throttle = crate::addons::Throttle::new();
         loop {
-            let n = from.read(&mut buf).map_err(|e| format!("download stopped: {e}"))?;
+            if stop.pressed() {
+                return Err(crate::addons::CANCELLED.to_string());
+            }
+            let n = from.read(&mut buf).map_err(|e| format!("the connection broke off: {e}"))?;
             if n == 0 {
                 break;
             }
             hash.update(&buf[..n]);
             file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
             got += n as u64;
-            if let Some(total) = size.filter(|t| *t > 0) {
-                let pct = got * 100 / total;
-                if pct >= told + 20 && pct < 100 {
-                    told = pct - pct % 20;
-                    say(format!("Getting NVIDIA's RTX video files: {told}%"));
-                }
+            if throttle.due(got, total) {
+                progress(got, total);
             }
         }
         drop(file);
@@ -81,6 +91,9 @@ pub fn install(to: &Path, mut from: impl Read, size: Option<u64>, sha256: &str, 
         }
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&part).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         for i in 0..zip.len() {
+            if stop.pressed() {
+                return Err(crate::addons::CANCELLED.to_string());
+            }
             let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
             let Some(name) = entry.enclosed_name() else { continue };
             if !wanted(&name.to_string_lossy()) {
@@ -94,6 +107,10 @@ pub fn install(to: &Path, mut from: impl Read, size: Option<u64>, sha256: &str, 
         std::fs::write(to.join("complete"), PACKAGE).map_err(|e| e.to_string())
     })();
     let _ = std::fs::remove_file(&part);
+    if result.is_err() {
+        // Nothing half-unpacked is kept: the folder is either all there or gone.
+        let _ = std::fs::remove_dir_all(to);
+    }
     result
 }
 
@@ -127,7 +144,8 @@ mod tests {
             ("nvidia_vfx.libs/libcudart-256e6409.so.12.9.79", b"cudart"),
         ]);
         let heard = std::cell::RefCell::new(vec![]);
-        install(&to, &pkg[..], Some(pkg.len() as u64), &sha(&pkg), &|t| heard.borrow_mut().push(t)).unwrap();
+        install(&to, &pkg[..], Some(pkg.len() as u64), &sha(&pkg), &|done, total| heard.borrow_mut().push((done, total)), &crate::addons::Stop::default()).unwrap();
+        assert_eq!(heard.borrow().last().copied(), Some((pkg.len() as u64, pkg.len() as u64)), "the last count is the whole");
         assert_eq!(std::fs::read(to.join("nvvfx/libs/libnvVFXVideoSuperRes.so")).unwrap(), b"sr");
         assert!(to.join("nvvfx/libs/libnvidia-ngx-vsr.so.1.8.3").is_file());
         assert!(to.join("nvidia_vfx.libs/libcudart-256e6409.so.12.9.79").is_file(), "the libraries' own helper, beside them");
@@ -149,11 +167,43 @@ mod tests {
     }
 
     #[test]
+    fn cancel_stops_the_transfer_and_leaves_nothing_behind() {
+        let to = std::env::temp_dir().join(format!("holo-rtx-files-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&to);
+        let pkg = package(&[("nvvfx/libs/libnvVFXVideoSuperRes.so", b"sr")]);
+        let stop = crate::addons::Stop::default();
+        stop.press();
+        let e = install(&to, &pkg[..], Some(pkg.len() as u64), &sha(&pkg), &|_, _| {}, &stop).unwrap_err();
+        assert_eq!(e, crate::addons::CANCELLED);
+        assert!(!to.exists(), "the partial file and the folder are gone");
+    }
+
+    #[test]
+    fn a_connection_that_breaks_off_says_so() {
+        struct Breaks(bool);
+        impl Read for Breaks {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 {
+                    return Err(std::io::Error::other("reset"));
+                }
+                self.0 = true;
+                buf[..4].copy_from_slice(b"abcd");
+                Ok(4)
+            }
+        }
+        let to = std::env::temp_dir().join(format!("holo-rtx-files-broke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&to);
+        let e = install(&to, Breaks(false), Some(100), "x", &|_, _| {}, &crate::addons::Stop::default()).unwrap_err();
+        assert!(e.starts_with("the connection broke off"), "{e}");
+        assert!(!to.exists());
+    }
+
+    #[test]
     fn refuses_a_package_that_isnt_nvidias() {
         let to = std::env::temp_dir().join(format!("holo-rtx-files-bad-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&to);
         let pkg = package(&[("nvvfx/libs/libnvVFXVideoSuperRes.so", b"sr")]);
-        let e = install(&to, &pkg[..], None, &"0".repeat(64), &|_| {}).unwrap_err();
+        let e = install(&to, &pkg[..], None, &"0".repeat(64), &|_, _| {}, &crate::addons::Stop::default()).unwrap_err();
         assert!(e.contains("didn't match"), "{e}");
         assert!(!to.join("complete").exists() && !to.join("nvvfx").exists() && !to.join("package.part").exists());
         let _ = std::fs::remove_dir_all(&to);
@@ -166,7 +216,7 @@ mod tests {
         let to = PathBuf::from(std::env::var("HOLO_RTX_FILES_TO").expect("HOLO_RTX_FILES_TO"));
         let resp = ureq::get(PACKAGE).call().unwrap();
         let size = resp.body().content_length();
-        install(&to, resp.into_body().into_reader(), size, PACKAGE_SHA256, &|t| eprintln!("{t}")).unwrap();
+        install(&to, resp.into_body().into_reader(), size, PACKAGE_SHA256, &|d, t| eprintln!("{d} of {t}"), &crate::addons::Stop::default()).unwrap();
         assert!(to.join("nvvfx/libs/libnvVFXVideoSuperRes.so").is_file());
     }
 }

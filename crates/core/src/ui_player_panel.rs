@@ -2,6 +2,7 @@
 //! (0.5x to 2x) and the episode list, each opened by its own button in the top bar.
 
 use super::*;
+use crate::addons::Feature;
 use crate::player::PlayerPanel;
 
 /// What a line of the panel does when picked.
@@ -18,6 +19,8 @@ pub enum PanelAct {
     Pick(Choice, usize),
     /// The picture list: turn RTX HDR on or off.
     RtxHdr,
+    /// The line under a greyed choice: a click opens Add-ons.
+    NeedsAddon(crate::addons::Addon),
     PrevEpisode,
     NextEpisode,
 }
@@ -104,6 +107,9 @@ impl AppState {
                 }
                 if self.desktop && self.rtx_hdr {
                     out.push(("NVIDIA RTX HDR".to_string(), false, Some(PanelAct::RtxHdr)));
+                    if let Some(a) = self.feature_blocked(Feature::RtxHdr).filter(|_| !self.settings.player_rtx_hdr) {
+                        out.push((a.needs_line(), false, Some(PanelAct::NeedsAddon(a))));
+                    }
                 }
             }
             PlayerPanel::Upscaler | PlayerPanel::Smooth | PlayerPanel::SmoothMethod => {
@@ -116,6 +122,10 @@ impl AppState {
                 let (names, cur) = self.choice_options(c);
                 for (i, n) in names.into_iter().enumerate() {
                     out.push((n, i == cur, Some(PanelAct::Pick(c, i))));
+                    if let Some(a) = self.choice_blocked(c, i) {
+                        // The line under a greyed choice: it says what is missing, and a click opens Add-ons.
+                        out.push((a.needs_line(), false, Some(PanelAct::NeedsAddon(a))));
+                    }
                 }
             }
             PlayerPanel::Subtitles => {
@@ -160,6 +170,16 @@ impl AppState {
         }
     }
 
+    /// A line of the picture list that is greyed for want of an add-on.
+    pub fn panel_act_blocked(&self, act: PanelAct) -> bool {
+        match act {
+            PanelAct::Pick(c, i) => self.choice_blocked(c, i).is_some(),
+            PanelAct::RtxHdr => !self.settings.player_rtx_hdr && self.feature_blocked(Feature::RtxHdr).is_some(),
+            PanelAct::NeedsAddon(_) => true,
+            _ => false,
+        }
+    }
+
     /// The panel's furthest scroll: how far its lines run past the panel's bottom.
     pub fn player_drawer_max_scroll(&self) -> f32 {
         let Some(p) = self.player.as_ref() else { return 0.0 };
@@ -195,7 +215,10 @@ impl AppState {
         let want = if cur != "off" {
             self.last_upscaler = cur;
             "off".to_string()
-        } else if keys.contains(&self.last_upscaler.as_str()) && self.last_upscaler != "off" {
+        } else if keys.contains(&self.last_upscaler.as_str())
+            && self.last_upscaler != "off"
+            && Self::upscaler_feature(&self.last_upscaler).and_then(|f| self.feature_blocked(f)).is_none()
+        {
             self.last_upscaler.clone()
         } else {
             "anime4k".to_string()
@@ -282,6 +305,7 @@ impl AppState {
             Some(PanelAct::NextEpisode) => self.player_next_episode(db),
             Some(PanelAct::Open(_)) => {}
             Some(PanelAct::Pick(c, i)) => self.player_look_pick(c, i, db),
+            Some(PanelAct::NeedsAddon(a)) => self.needs_addon(a, db),
             Some(PanelAct::RtxHdr) => {
                 self.toggle_rtx_hdr(db);
                 self.player_look_changed();

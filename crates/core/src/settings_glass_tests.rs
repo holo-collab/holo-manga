@@ -7,7 +7,7 @@ use super::*;
 use glass_parts as gp;
 
 const W: f32 = 1080.0;
-const H: f32 = 2160.0;
+const H: f32 = 2400.0;
 
 fn phone(look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
@@ -59,7 +59,7 @@ fn more_has_the_boards_rows_in_the_boards_order_in_both_looks() {
     use MoreRow::*;
     for look in [Look::Modern, Look::Classic] {
         let (_db, st) = phone(look);
-        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Categories, Downloads, Translations, Settings, About], "{look:?}");
+        assert_eq!(rows(&st), [DownloadedOnly, Incognito, PrivateLibrary, Categories, Downloads, Addons, Translations, Settings, About], "{look:?}");
         assert_eq!(st.more_row_text(Downloads).0, "Downloads");
         assert_eq!(st.more_row_text(Translations).0, "Translation queue");
         assert_eq!(st.more_row_text(PrivateLibrary).0, "Private library");
@@ -148,7 +148,7 @@ fn the_switch_rows_still_flip_their_settings() {
 fn every_more_row_still_opens_its_page() {
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = phone(look);
-        for (row, want) in [(MoreRow::Categories, Screen::Categories), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Translations, Screen::Translations), (MoreRow::Settings, Screen::Settings), (MoreRow::About, Screen::SettingsSub(SettingsSection::About))] {
+        for (row, want) in [(MoreRow::Categories, Screen::Categories), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Addons, Screen::Addons), (MoreRow::Translations, Screen::Translations), (MoreRow::Settings, Screen::Settings), (MoreRow::About, Screen::SettingsSub(SettingsSection::About))] {
             st.screen = Screen::Main(MainTab::More);
             tap_more_row(&mut st, &db, row);
             assert_eq!(st.screen, want, "{row:?} in {look:?}");

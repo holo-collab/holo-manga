@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use manga_draw::Rect;
 
+use crate::addons::{Addon, AddonsState, Feature};
 use crate::db::MangaDb;
 use crate::model::{
     AppSettings, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
@@ -91,6 +92,8 @@ pub fn titles_label(n: usize) -> String {
 pub enum ToastAction {
     /// Opens Settings → Translation.
     TranslateSettings,
+    /// Opens the Add-ons page.
+    Addons,
     /// Puts back the History entry just removed.
     UndoHistory,
     /// Marks the chapters just marked read as unread again.
@@ -102,6 +105,7 @@ impl ToastAction {
     pub fn label(self) -> &'static str {
         match self {
             ToastAction::TranslateSettings => "Settings",
+            ToastAction::Addons => "Add-ons",
             ToastAction::UndoHistory | ToastAction::UndoMarkRead => "Undo",
         }
     }
@@ -201,6 +205,8 @@ pub enum Screen {
     /// Every translation pressed, newest first.
     /// More > Downloads: running, failed and finished downloads.
     Downloads,
+    /// More > Add-ons: the extra downloads (NVIDIA's video files, Qualcomm's AI chip files, the translation pack).
+    Addons,
     Translations,
     /// One translation's step-by-step log.
     TranslationLog,
@@ -488,8 +494,12 @@ pub enum AppCmd {
         langs: String,
     },
     DeleteTranslatePack,
-    /// Desktop on Linux: download NVIDIA's video libraries for the RTX upscaler.
+    /// Desktop on Linux and Windows: download NVIDIA's video libraries. Only the Add-ons page sends it.
     GetRtxFiles,
+    /// Stop an add-on's download and remove what it saved.
+    CancelAddon(Addon),
+    /// Remove an add-on's files (the translation pack has its own command).
+    DeleteAddon(Addon),
     /// The picture settings changed while a video plays: apply them to it.
     PlayerLookChanged,
     PromptPrivateSetup {
@@ -1128,6 +1138,8 @@ pub struct AppState {
     list_generation: u64,
     pub npu_ready: bool,
     pub npu_installing: bool,
+    /// The Add-ons page's state: downloads going, sizes, the delete question.
+    pub addons: AddonsState,
 
     // Scrolling & Touch
     pub scroll_y: f32,
@@ -1485,6 +1497,7 @@ impl AppState {
             list_generation: 0,
             npu_ready: false,
             npu_installing: false,
+            addons: AddonsState::default(),
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
@@ -3094,6 +3107,11 @@ impl AppState {
                         self.push_screen(Screen::SettingsSub(SettingsSection::Translation));
                     }
                 }
+                Some(ToastAction::Addons) => {
+                    if self.screen != Screen::Addons {
+                        self.open_addons();
+                    }
+                }
                 Some(ToastAction::UndoHistory) => self.undo_history_removal(db),
                 Some(ToastAction::UndoMarkRead) => self.undo_mark_read(db),
                 None => {}
@@ -3202,12 +3220,15 @@ impl AppState {
         let _ = db.save_settings(&self.settings);
     }
 
-    /// RTX HDR on or off; turning it on asks for NVIDIA's files if they are missing.
+    /// RTX HDR on or off. Turning it on without NVIDIA's files opens Add-ons instead.
     pub(crate) fn toggle_rtx_hdr(&mut self, db: &MangaDb) {
-        self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr;
-        if self.settings.player_rtx_hdr && self.rtx_frames && self.rtx_files_needed {
-            self.cmds.push(AppCmd::GetRtxFiles);
+        if !self.settings.player_rtx_hdr
+            && let Some(a) = self.feature_blocked(Feature::RtxHdr)
+        {
+            self.needs_addon(a, db);
+            return;
         }
+        self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr;
         let _ = db.save_settings(&self.settings);
     }
 
@@ -3228,8 +3249,8 @@ impl AppState {
     /// The HDR setting's sentence: what it does and what it still needs.
     pub fn rtx_hdr_note(&self) -> String {
         let place = if cfg!(windows) { "Windows' display settings" } else { "the display settings" };
-        if self.rtx_files_needed {
-            "Turns ordinary video into HDR on an HDR screen; turning it on downloads NVIDIA's files once (443 MB)".into()
+        if let Some(note) = self.feature_note(Feature::RtxHdr) {
+            note
         } else if self.hdr_screen == Some(false) {
             format!("Turns ordinary video into HDR. This screen isn't showing HDR now: turn on HDR in {place}")
         } else {
@@ -3265,6 +3286,13 @@ impl AppState {
 
     /// The next page upscaler: XLSR, Real-ESRGAN, and NVIDIA RTX where the computer has it.
     pub fn cycle_page_upscaler(&mut self, db: &MangaDb) {
+        if self.desktop && self.rtx_pages && !self.settings.sharpen_rtx && self.settings.npu_model_realesrgan
+            && let Some(a) = self.feature_blocked(Feature::RtxPages)
+        {
+            // The next one is NVIDIA RTX, which needs its files: Add-ons opens, nothing changes.
+            self.needs_addon(a, db);
+            return;
+        }
         let s = &mut self.settings;
         match (self.desktop && self.rtx_pages, s.sharpen_rtx, s.npu_model_realesrgan) {
             (true, true, _) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, false),
@@ -3272,9 +3300,6 @@ impl AppState {
             (_, _, realesrgan) => (s.sharpen_rtx, s.npu_model_realesrgan) = (false, !realesrgan),
         }
         let _ = db.save_settings(&self.settings);
-        if self.sharpen_with_rtx() && self.rtx_files_needed {
-            self.cmds.push(AppCmd::GetRtxFiles);
-        }
         self.toast(match self.page_upscaler_name() {
             "NVIDIA RTX" => "Model: NVIDIA RTX Video Super Resolution",
             "Real-ESRGAN" => "Model: Real-ESRGAN General x4v3",
@@ -3283,7 +3308,7 @@ impl AppState {
     }
 
     /// The player settings' next upscaler. The desktop has no Snapdragon GSR.
-    pub fn cycle_player_upscaler(&mut self, _db: &MangaDb) {
+    pub fn cycle_player_upscaler(&mut self, db: &MangaDb) {
         let all: Vec<&str> = crate::model::PLAYER_UPSCALERS
             .iter()
             .map(|(k, _)| *k)
@@ -3295,11 +3320,13 @@ impl AppState {
             })
             .collect();
         let cur = all.iter().position(|k| *k == self.settings.player_upscaler).unwrap_or(0);
-        self.settings.player_upscaler = all[(cur + 1) % all.len()].to_string();
-        // Only the app's own RTX player (Linux) needs NVIDIA's files for video.
-        if self.settings.player_upscaler == "rtx" && self.rtx_frames && self.rtx_files_needed {
-            self.cmds.push(AppCmd::GetRtxFiles);
+        let next = all[(cur + 1) % all.len()];
+        if let Some(a) = Self::upscaler_feature(next).and_then(|f| self.feature_blocked(f)) {
+            // NVIDIA RTX needs its files: Add-ons opens, the upscaler stays as it was.
+            self.needs_addon(a, db);
+            return;
         }
+        self.settings.player_upscaler = next.to_string();
     }
 
     /// What to call the device in the app's words.
@@ -3395,6 +3422,7 @@ impl AppState {
                 | Screen::Settings
                 | Screen::SettingsSub(_)
                 | Screen::Downloads
+                | Screen::Addons
                 | Screen::Translations
                 | Screen::TranslationLog
                 | Screen::TranslateModels
@@ -3533,7 +3561,7 @@ impl AppState {
             Screen::SourceBrowse | Screen::GlobalSearch if self.glass_page() && self.phone_layout() => Some(MainTab::Browse),
             Screen::PrivateLibrary if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // Settings (and every page in it) and Downloads: More stays lit.
-            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads if self.glass_page() && self.phone_layout() => Some(MainTab::More),
+            Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons if self.glass_page() && self.phone_layout() => Some(MainTab::More),
             // The tab the title was opened from stays lit.
             Screen::MangaDetail if self.glass_page() && self.phone_layout() => Some(self.home_tab()),
             _ => None,
@@ -5366,6 +5394,9 @@ impl AppState {
         if self.history_dialog.take().is_some() {
             return;
         }
+        if self.addons.asking_delete.take().is_some() {
+            return;
+        }
         if self.title_menu.is_some() {
             self.close_title_menu();
             return;
@@ -5917,6 +5948,10 @@ impl AppState {
         }
         if self.history_dialog.is_some() {
             self.history_dialog_tap(x, y, db);
+            return;
+        }
+        if self.addons.asking_delete.is_some() {
+            self.addon_dialog_tap(x, y);
             return;
         }
         if self.screen == Screen::MangaDetail && self.selecting_chapters() {
@@ -6638,14 +6673,13 @@ impl AppState {
                             self.toast(t)
                         }
                         5 => {
-                            if self.npu_installing {
-                                self.toast("Downloading Qualcomm QNN NPU runtime...");
-                            } else if self.npu_ready {
-                                self.toast(format!("NPU Ready: {}", self.npu_status_text));
+                            // The files are managed on the Add-ons page: downloading, cancelling, deleting.
+                            if self.npu_ready {
+                                self.toast(format!("AI chip ready: {}", self.npu_status_text));
+                            } else if self.addon_usable(Addon::QualcommAi) {
+                                self.open_addons();
                             } else {
-                                self.npu_installing = true;
-                                self.toast("Downloading Qualcomm QNN NPU runtime...");
-                                self.cmds.push(AppCmd::InstallNpuRuntime);
+                                self.toast(self.npu_status_text.clone());
                             }
                         }
                         7 => {
@@ -6963,6 +6997,7 @@ impl AppState {
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
             Screen::Translations => self.handle_translations_tap(y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
+            Screen::Addons => self.addons_tap(x, y),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
             Screen::TranslateModels => self.handle_model_picker_tap(y, db),
             Screen::TranslateLanguages => self.handle_language_picker_tap(y, db),
@@ -8234,6 +8269,12 @@ mod ui_history;
 pub use ui_history::{HistoryDialog, HistoryRow};
 #[path = "ui_downloads.rs"]
 mod ui_downloads;
+#[path = "ui_addons.rs"]
+mod ui_addons;
+pub use ui_addons::{AddonRowAt, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES};
+#[cfg(test)]
+#[path = "addons_tests.rs"]
+mod addons_tests;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;

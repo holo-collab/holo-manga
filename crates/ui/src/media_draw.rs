@@ -282,9 +282,22 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let (inset, em, label_em) = (20.0 * d, pal.px(Role::Button, d), pal.px(Role::SectionLabel, d));
     let end_x = dr.x + dr.w - inset;
 
+    // Set while a line is greyed for want of an add-on.
+    let dim = std::cell::Cell::new(false);
     let mut line = |row: Rect, label: &str, on: bool, end: Option<Cow<'static, str>>, glyph: Option<LineIcon>, tick: bool, chev: bool, header: bool| {
         if header {
-            r.text(gl, batch, label, dr.x + inset, label_baseline(row.y, row.h, label_em), label_em, dr.w - 2.0 * inset, soft, pal.weight(Role::SectionLabel));
+            // A long caption (the note under a greyed choice) takes two lines.
+            let room = dr.w - 2.0 * inset;
+            let lines = if label.len() > 28 { crate::draw_ui::wrap_lines(r, label, label_em, room, 2, pal.weight(Role::SectionLabel)) } else { Vec::new() };
+            if lines.len() < 2 {
+                r.text(gl, batch, label, dr.x + inset, label_baseline(row.y, row.h, label_em), label_em, room, soft, pal.weight(Role::SectionLabel));
+            } else {
+                let lh = 16.0 * d;
+                let top = row.y + (row.h - 2.0 * lh) * 0.5;
+                for (k, l) in lines.iter().enumerate() {
+                    r.text(gl, batch, l, dr.x + inset, label_baseline(top + k as f32 * lh, lh, label_em), label_em, room, soft, pal.weight(Role::SectionLabel));
+                }
+            }
             return;
         }
         if on {
@@ -309,7 +322,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
             r.text(gl, batch, &v, right - vw, label_baseline(row.y, row.h, em), em, vw + 2.0, soft, pal.weight(Role::Chip));
             text_room -= vw + 12.0 * d;
         }
-        r.text(gl, batch, label, dr.x + inset, label_baseline(row.y, row.h, em), em, text_room.max(20.0 * d), if on { accent } else { ink }, pal.weight(Role::Button));
+        r.text(gl, batch, label, dr.x + inset, label_baseline(row.y, row.h, em), em, text_room.max(20.0 * d), if on { accent } else if dim.get() { soft } else { ink }, pal.weight(Role::Button));
     };
 
     let items = st.player_panel_items();
@@ -323,7 +336,9 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 line(row, &label, false, None, None, false, false, true);
                 continue;
             };
+            dim.set(st.panel_act_blocked(act));
             match act {
+                PanelAct::NeedsAddon(_) => line(row, &label, false, None, None, false, false, true),
                 PanelAct::Open(panel) => {
                     let v: Cow<'static, str> = match panel {
                         PlayerPanel::Quality => quality.to_string().into(),

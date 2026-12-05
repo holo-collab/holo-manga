@@ -1,3 +1,4 @@
+pub mod addons;
 pub mod backup;
 pub mod db;
 pub mod local;
