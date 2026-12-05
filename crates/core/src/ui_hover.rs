@@ -136,6 +136,7 @@ impl AppState {
             for (b, tip) in self.header_rects().boxes[..1].iter().zip([""]) {
                 out.push(HoverSpot { rect: *b, tip });
             }
+            out.extend(self.tray_item_rects().into_iter().map(|rect| HoverSpot { rect, tip: "" }));
         } else {
             if let Some(b) = self.back_rect() {
                 out.push(HoverSpot { rect: b, tip: "Back (Esc)" });
@@ -330,7 +331,7 @@ impl AppState {
     /// The tabs of the bottom bar on a phone-sized window (the side panel has gone).
     fn nav_spots(&self, out: &mut Vec<HoverSpot>) {
         let d = self.density;
-        if self.use_nav_rail() || !(matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) {
+        if self.use_nav_rail() || self.library_tray_drawn() || !(matches!(self.screen, Screen::Main(_)) || self.subpage_bar()) {
             return;
         }
         let bar = self.nav_bar_rect();

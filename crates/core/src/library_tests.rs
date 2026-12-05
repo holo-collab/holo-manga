@@ -1275,3 +1275,102 @@ fn catching_a_glide_then_a_quick_flick_adds_the_old_glide() {
     assert!(v > 1150.0 + 2000.0, "real flick carries momentum: {v}");
     assert!(v <= 28000.0);
 }
+
+// ---- picking covers on a wide window ----
+
+fn wide_library() -> (MangaDb, AppState) {
+    let (db, mut st) = super::desk_room_tests::room(1400.0, Look::Modern, Screen::Main(MainTab::Library));
+    st.scroll_y = 0.0;
+    (db, st)
+}
+
+fn window_tap(st: &mut AppState, db: &MangaDb, r: Rect) {
+    let fx = st.frame_shift();
+    tap(st, db, fx + r.x + r.w * 0.5, r.y + r.h * 0.5);
+}
+
+#[test]
+fn on_a_wide_window_picking_shows_a_glass_tray_clear_of_the_side_panel_and_its_buttons_are_where_they_are_drawn() {
+    let (db, mut st) = wide_library();
+    assert!(st.library_flow() && !st.floating_bar(), "a wide window: pages under glass, the side panel, no floating bar");
+    // Hold a cover, choose Select, then pick a second one.
+    let fx = st.frame_shift();
+    let r0 = cover(&st, 0);
+    let (x, y) = (fx + r0.x + r0.w * 0.5, r0.y + r0.h * 0.5);
+    st.on_touch(0, x, y, 0, &db);
+    st.tick_taps(LONG_PRESS_MS + 10);
+    st.on_touch_up_with_vel(x, y, 0.0, 0.0, LONG_PRESS_MS + 20, &db);
+    let sel = menu_item(&st, CoverAct::Select);
+    window_tap(&mut st, &db, sel);
+    assert_eq!(st.selected_titles_count(), 1);
+    let r1 = cover(&st, 1);
+    window_tap(&mut st, &db, r1);
+    assert_eq!(st.selected_titles_count(), 2, "a second cover is picked");
+    // The tray is drawn, beside nothing: inside the page, so right of the side panel.
+    assert!(st.library_tray_drawn(), "picking shows the tray");
+    let bar = st.full_bar_rect();
+    assert!(bar.x >= 0.0 && bar.x + bar.w <= st.width, "the tray stays inside the page, clear of the side panel");
+    assert!(st.frame_shift() + bar.x >= st.side_frame());
+    // Its four buttons are the drawn ones.
+    for (i, r) in st.tray_item_rects().iter().enumerate() {
+        assert_eq!(*r, gp::bar_item(bar, i, 4, st.density));
+    }
+    // Mark read is on the second button: it runs for both picked titles.
+    let ids = st.selected_title_ids();
+    let rects = st.tray_item_rects();
+    window_tap(&mut st, &db, rects[1]);
+    for id in &ids {
+        assert!(db.list_chapters(*id).unwrap().iter().all(|c| c.read));
+    }
+}
+
+#[test]
+fn a_click_where_the_phones_tray_would_be_but_is_not_drawn_picks_the_cover_under_it() {
+    let (db, mut st) = wide_library();
+    let r0 = cover(&st, 0);
+    let fx = st.frame_shift();
+    let (x, y) = (fx + r0.x + r0.w * 0.5, r0.y + r0.h * 0.5);
+    st.on_touch(0, x, y, 0, &db);
+    st.tick_taps(LONG_PRESS_MS + 10);
+    st.on_touch_up_with_vel(x, y, 0.0, 0.0, LONG_PRESS_MS + 20, &db);
+    let sel = menu_item(&st, CoverAct::Select);
+    window_tap(&mut st, &db, sel);
+    assert_eq!(st.selected_titles_count(), 1);
+    st.height = 420.0; // a short window, so the tray sits over the covers
+    let drawn = st.full_bar_rect();
+    let phone = gp::tab_bar(st.width, st.height, st.bot_ins, st.density);
+    assert!(phone.x < drawn.x - 4.0, "the phone's tray is wider than the drawn one");
+    // A point in the phone's tray but left of the drawn one, with a cover under it.
+    let (px, py) = (drawn.x - 10.0 * st.density, phone.y + phone.h * 0.5);
+    let mut found = None;
+    let mut s = 0.0;
+    while s < 4000.0 {
+        st.scroll_y = s;
+        if let Some(i) = st.library_cover_at(px, py) {
+            found = Some((s, i));
+            break;
+        }
+        s += 10.0;
+    }
+    let (s, i) = found.expect("some scroll puts a cover under that point");
+    st.scroll_y = s;
+    let id = st.visible_library_shared()[i].id;
+    let before = st.title_selected(id);
+    tap(&mut st, &db, fx + px, py);
+    assert_ne!(st.title_selected(id), before, "the click picked (or let go of) the cover under it");
+}
+
+#[test]
+fn the_tray_buttons_light_under_the_mouse_and_the_tabs_under_the_tray_do_not() {
+    let (db, mut st) = library(Look::Modern, 12);
+    start_selecting(&mut st, &db, 0);
+    let spots: Vec<Rect> = st.hover_spots().iter().map(|s| s.rect).collect();
+    for r in st.tray_item_rects() {
+        assert!(spots.contains(&r), "a tray button lights");
+    }
+    let bar = st.full_bar_rect();
+    let tabs = (0..MainTab::ALL.len()).map(|i| gp::bar_item(bar, i, MainTab::ALL.len(), st.density));
+    for t in tabs {
+        assert!(!spots.contains(&t), "no tab lights while the tray is there");
+    }
+}

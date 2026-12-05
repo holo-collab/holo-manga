@@ -509,3 +509,39 @@ fn a_red_cover_and_a_blue_cover_behind_the_capsule_look_different_inside_it() {
     assert!(a[0] - b[0] > 25.0, "red channel: {a:?} against {b:?}");
     assert!(b[2] - a[2] > 25.0, "blue channel: {a:?} against {b:?}");
 }
+
+/// Picking covers in a wide window: the glass tray is drawn in the middle of the page, clear of
+/// the side panel.
+#[test]
+fn picking_covers_in_a_wide_window_draws_the_tray_in_the_middle_of_the_page() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let (db, mut st) = state(40, dark, Look::Modern);
+        paint_covers(&gl, &mut r, &st);
+        reload(&mut st, &db, dark);
+        desk(&mut st, 1700.0, 900.0);
+        let w = st.window_w() as usize;
+        let fx = st.frame_shift();
+        let region = |px: &[u8], x0: f32, y0: f32, rw: f32, rh: f32| -> Vec<u8> {
+            let mut v = Vec::new();
+            for y in (y0 as usize..(y0 + rh) as usize).step_by(2) {
+                for x in ((fx + x0) as usize..(fx + x0 + rw) as usize).step_by(2) {
+                    v.extend_from_slice(&px[(y * w + x) * 4..(y * w + x) * 4 + 3]);
+                }
+            }
+            v
+        };
+        let rest = shot(&gl, &mut r, &mut pages, &mut st);
+        let id = st.visible_library_shared()[0].id;
+        st.lib_selection = Some([id].into_iter().collect());
+        assert!(st.library_tray_drawn() && !st.floating_bar());
+        let picking = shot(&gl, &mut r, &mut pages, &mut st);
+        let bar = st.full_bar_rect();
+        let (a, b) = (region(&rest, bar.x, bar.y, bar.w, bar.h), region(&picking, bar.x, bar.y, bar.w, bar.h));
+        let changed = a.iter().zip(&b).filter(|(p, q)| p != q).count();
+        assert!(changed > a.len() / 10, "dark={dark}: the tray is drawn where its buttons are ({changed} of {})", a.len());
+    }
+}

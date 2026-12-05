@@ -1813,7 +1813,12 @@ pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch:
 
 fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     if st.framed_main() {
-        // The sidebar is drawn beside the page, after it is moved into place.
+        // The sidebar is drawn beside the page, after it is moved into place. Picking covers
+        // still gets its glass tray, in the middle of the page and clear of the panel.
+        if st.library_tray_drawn() {
+            batch.mark_controls();
+            crate::library_draw::draw_tray(gl, r, batch, st);
+        }
         return;
     }
     if st.wide_sidebar() {

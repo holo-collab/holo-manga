@@ -382,7 +382,7 @@ fn tray_icon(act: TrayAct) -> LineIcon {
 pub(crate) fn draw_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
-    glass::draw_bar(batch, pal, d, st.nav_bar_rect(), bar_glass(st), bg(st));
+    glass::draw_bar(batch, pal, d, st.full_bar_rect(), bar_glass(st), bg(st));
     let (rects, anime) = (st.tray_item_rects(), st.kind() == 1);
     for (rect, act) in rects.into_iter().zip(st.tray_actions()) {
         glass::draw_bar_item(gl, r, batch, pal, d, rect, act.label(anime), false, act == TrayAct::Remove, |b, cx, cy, col| {

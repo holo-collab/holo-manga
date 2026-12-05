@@ -789,6 +789,11 @@ impl AppState {
         [TrayAct::Category, TrayAct::MarkRead, TrayAct::Download, TrayAct::Remove]
     }
 
+    /// The tray is on the screen while covers are picked.
+    pub fn library_tray_drawn(&self) -> bool {
+        self.library_flow() && self.selecting_titles()
+    }
+
     /// The tray is the tab bar's place with four equal items.
     pub fn tray_item_rects(&self) -> [Rect; 4] {
         let bar = self.full_bar_rect();
@@ -799,7 +804,7 @@ impl AppState {
     /// A tap while picking. True when it was the tray's or a cover's (the page takes no other).
     pub(crate) fn title_selection_tap(&mut self, x: f32, y: f32, db: &MangaDb) -> bool {
         let bar = self.full_bar_rect();
-        if bar.contains(x, y) {
+        if self.library_tray_drawn() && bar.contains(x, y) {
             let i = gp::bar_column_at(bar, x, 4, self.density);
             self.run_tray(self.tray_actions()[i], db);
             return true;
