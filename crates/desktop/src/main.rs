@@ -723,6 +723,11 @@ struct App {
     editing_setting: Option<String>,
 }
 
+/// Whether the page under a resting mouse may light up.
+fn hover_free(prompt: Option<&prompt::Prompt>, settings_open: bool) -> bool {
+    prompt.is_none_or(|p| p.inline.is_some()) && !settings_open
+}
+
 impl App {
     fn touch(&mut self, t: Touch) {
         let now = now_ms();
@@ -763,7 +768,7 @@ impl App {
         if self.state.hover.take().is_some() {
             self.dirty = true;
         }
-        if !self.pressed && self.prompt.is_none() && self.settings.is_none() {
+        if !self.pressed && self.hover_free() {
             let (x, y) = self.cursor;
             self.state.on_pointer_hover(x, y, now_ms());
         }
@@ -931,14 +936,14 @@ impl App {
     fn pointer_moved(&mut self, x: f32, y: f32) {
         self.cursor = (x, y);
         self.cursor_in = true;
-        if !self.pressed && self.prompt.is_none() && self.settings.is_none() {
+        if !self.pressed && self.hover_free() {
             self.hover_at(Some((x, y)));
         }
         if !self.pressed && self.state.player_pointer_moved(now_ms()) {
             self.dirty = true;
         }
         // Over the reader the bars show while the mouse moves and hide when it rests.
-        if !self.pressed && self.prompt.is_none() && self.settings.is_none() && self.state.reader_pointer_moved(x, y, now_ms()) {
+        if !self.pressed && self.hover_free() && self.state.reader_pointer_moved(x, y, now_ms()) {
             self.dirty = true;
         }
         if self.pressed {
@@ -1572,7 +1577,7 @@ impl App {
         self.state.height = h as f32;
         // The page may have changed, scrolled or opened a menu under a resting mouse: the light
         // is on what is under it now, not on what was.
-        let look_under_pointer = self.cursor_in && !self.pressed && self.prompt.is_none() && self.settings.is_none();
+        let look_under_pointer = self.cursor_in && !self.pressed && hover_free(self.prompt.as_ref(), self.settings.is_some());
         if look_under_pointer {
             let (x, y) = self.cursor;
             self.state.fit_frame();
@@ -1743,6 +1748,12 @@ impl App {
             self.state.lock_private_library(&self.db);
             self.dirty = true;
         }
+    }
+
+    /// The mouse lights what is under it: not while a dialog box or the settings panel is open
+    /// over the page (the search bar is part of the page and does not stop it).
+    fn hover_free(&self) -> bool {
+        hover_free(self.prompt.as_ref(), self.settings.is_some())
     }
 
     /// A dialog box (not the search bar) is open over the app.
@@ -2424,6 +2435,17 @@ fn main() {
 mod tests {
     #[cfg(target_os = "linux")]
     use std::path::PathBuf;
+
+    #[test]
+    fn the_search_bar_does_not_stop_the_mouse_lighting_the_page_but_a_dialog_does() {
+        use crate::prompt::Prompt;
+        let bar = Prompt::inline(String::new(), "Search".into(), false, (10, 10, 10, 44));
+        let dialog = Prompt::dialog(1, "Name".into(), "".into(), String::new());
+        assert!(super::hover_free(None, false));
+        assert!(super::hover_free(Some(&bar), false), "the search bar belongs to the page");
+        assert!(!super::hover_free(Some(&dialog), false), "a dialog is over the page");
+        assert!(!super::hover_free(None, true), "so is the settings panel");
+    }
 
     fn env<'a>(vars: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
         move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.into())
