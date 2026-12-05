@@ -399,6 +399,12 @@ fn open_menu(st: &mut AppState, db: &MangaDb) {
 
 fn tap_row(st: &mut AppState, db: &MangaDb, act: PanelAct) {
     let i = menu_rows(st).iter().position(|(_, _, a)| *a == Some(act)).unwrap_or_else(|| panic!("no row for {act:?}"));
+    // A long list scrolls: bring the row into view first, as a finger would.
+    let max = st.player_drawer_max_scroll();
+    while !st.player_drawer_row_shown(st.player_drawer_row_rect(i)) && st.player.as_ref().unwrap().drawer_scroll < max {
+        let sc = &mut st.player.as_mut().unwrap().drawer_scroll;
+        *sc = (*sc + 44.0 * D).min(max);
+    }
     let r = st.player_drawer_row_rect(i);
     assert!(st.player_drawer_rect().contains(r.x + r.w * 0.5, r.y + r.h * 0.5), "the row is inside the drawer");
     tap(st, db, r);
@@ -413,9 +419,14 @@ fn the_menu_has_a_row_for_every_control_that_left_the_bar() {
         assert!(acts.contains(&want), "the menu lacks {want:?}");
     }
     assert_eq!(menu_rows(&st)[0].2, None, "a section label comes first");
-    for i in 0..menu_rows(&st).len() {
+    // The list is longer than a landscape phone is high, so it scrolls: the first rows are in
+    // view as it opens, and scrolled to the end the last one is.
+    let n = menu_rows(&st).len();
+    for i in 0..4 {
         assert!(st.player_drawer_row_shown(st.player_drawer_row_rect(i)), "row {i} fits the panel on a landscape phone");
     }
+    st.player.as_mut().unwrap().drawer_scroll = st.player_drawer_max_scroll();
+    assert!(st.player_drawer_row_shown(st.player_drawer_row_rect(n - 1)), "the last row scrolls into view");
 }
 
 #[test]

@@ -338,6 +338,7 @@ impl AppState {
     fn player_move(&mut self, x: f32, y: f32, now: u64) {
         let (w, h, d) = (self.width, self.height, self.density);
         let bar = self.player_seekbar_rect();
+        let max_scroll = self.player_drawer_max_scroll();
         let Some(p) = self.player.as_mut() else { return };
         let Some((dx0, dy0, _)) = p.down else { return };
         let (dx, dy) = (x - dx0, y - dy0);
@@ -347,6 +348,7 @@ impl AppState {
         match p.drag {
             Drag::Drawer { last_y } => {
                 p.drawer_scroll = (p.drawer_scroll - (y - last_y)).max(0.0);
+                p.drawer_scroll = p.drawer_scroll.min(max_scroll);
                 p.drag = Drag::Drawer { last_y: y };
                 return;
             }
@@ -459,6 +461,7 @@ impl AppState {
             self.request_episode_videos();
             return;
         }
+        let look_b = self.player_look_rect();
         let (speed_b, eps_b, eps_shown) = (self.player_speed_rect(), self.player_episodes_rect(), self.player_shows_episodes_button());
         if self.player.as_ref().is_some_and(|p| p.drawer_open && p.panel != PlayerPanel::Quality) {
             self.player_panel_tap(x, y, now, db);
@@ -550,6 +553,8 @@ impl AppState {
                 Some(PlayerPanel::Speed)
             } else if eps_shown && eps_b.contains(x, y) {
                 Some(PlayerPanel::Episodes)
+            } else if !modern && look_b.contains(x, y) {
+                Some(PlayerPanel::Look)
             } else {
                 None
             };

@@ -102,6 +102,47 @@ impl SmoothMethod {
     }
 }
 
+/// The picture settings a playing video was set up with, as far as the player's host cares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoLook {
+    /// A key from [`PLAYER_UPSCALERS`].
+    pub upscaler: String,
+    pub smooth: u32,
+    pub method: SmoothMethod,
+    /// RTX HDR is on and the screen can show it.
+    pub hdr: bool,
+}
+
+impl VideoLook {
+    /// Whether this look needs NVIDIA's libraries loaded in the player.
+    pub fn needs_rtx(&self) -> bool {
+        self.method.wants_rtx_libs(self.smooth, self.upscaler == "rtx" || self.hdr)
+    }
+}
+
+/// What a change of picture settings asks of the player while a video plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LookChange {
+    /// Nothing that matters changed.
+    Nothing,
+    /// The running player takes it as it is.
+    Live,
+    /// The player has to start again at the same place: its NVIDIA part is only set up when it starts.
+    Reopen,
+}
+
+/// What must happen when the look goes from `old` to `new`. `engine_rtx`: the running player
+/// has NVIDIA's libraries loaded; `rtx_ready`: they could be loaded now (a card that can, files here).
+pub fn look_change(old: &VideoLook, new: &VideoLook, engine_rtx: bool, rtx_ready: bool) -> LookChange {
+    if old == new {
+        LookChange::Nothing
+    } else if new.needs_rtx() && !engine_rtx && rtx_ready {
+        LookChange::Reopen
+    } else {
+        LookChange::Live
+    }
+}
+
 /// Whether a title, source or extension is manga or anime. Stored as 0 / 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {

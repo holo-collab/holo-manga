@@ -1055,3 +1055,196 @@ fn which_way_the_host_makes_smooth_motion() {
         assert_eq!(m.rtx_frames(smooth, ready && m.wants_rtx_libs(smooth, other)), frames, "frames {m:?} {smooth} {ready} {other}");
     }
 }
+
+// ---- Picture settings while a video plays ----
+
+fn open_panel(st: &mut AppState, panel: crate::player::PlayerPanel) {
+    let p = st.player.as_mut().unwrap();
+    p.drawer_open = true;
+    p.panel = panel;
+    p.drawer_scroll = 0.0;
+}
+
+fn pick(st: &mut AppState, db: &MangaDb, label: &str, at: u64) {
+    tap_panel(st, db, label, at);
+}
+
+fn look_cmds(st: &AppState) -> usize {
+    st.cmds.iter().filter(|c| matches!(c, AppCmd::PlayerLookChanged)).count()
+}
+
+#[test]
+fn the_picture_list_has_the_rows_this_device_can_use() {
+    use crate::player::PlayerPanel::Look;
+    let (_db, mut st) = playing_state();
+    open_panel(&mut st, Look);
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion"], "a phone: no method, no HDR");
+    st.desktop = true;
+    st.rtx_frames = true;
+    st.settings.player_smooth = 2;
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Smooth motion method"]);
+    st.rtx_hdr = true;
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Smooth motion method", "NVIDIA RTX HDR"]);
+    st.settings.player_smooth = 0;
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "NVIDIA RTX HDR"], "no method with smooth motion off");
+    let v = |st: &AppState, l: &str| {
+        let a = st.player_panel_items().into_iter().find(|(n, _, _)| n == l).and_then(|(_, _, a)| a).unwrap();
+        st.player_panel_value(a)
+    };
+    assert_eq!(v(&st, "Upscaler").as_deref(), Some("Off"));
+    assert_eq!(v(&st, "Smooth motion").as_deref(), Some("Off"));
+    assert_eq!(v(&st, "NVIDIA RTX HDR").as_deref(), Some("Off"));
+}
+
+#[test]
+fn the_lists_open_with_ticks_and_the_same_lines_as_settings() {
+    use crate::player::PlayerPanel::*;
+    let (_db, mut st) = playing_state();
+    open_panel(&mut st, Smooth);
+    assert_eq!(panel_labels(&st), ["Smooth motion", "Off *", "2x", "3x", "4x", "5x"]);
+    open_panel(&mut st, Upscaler);
+    let names: Vec<String> = st.choice_options(Choice::PlayerUpscaler).0;
+    let shown: Vec<String> = panel_labels(&st).into_iter().skip(1).map(|l| l.trim_end_matches(" *").to_string()).collect();
+    assert_eq!(shown, names);
+    assert!(names.contains(&"Off".to_string()));
+    st.desktop = true;
+    st.rtx_frames = true;
+    st.settings.player_smooth = 3;
+    open_panel(&mut st, SmoothMethod);
+    assert_eq!(panel_labels(&st), ["Smooth motion method", "Automatic *", "NVIDIA RTX frame generation", "Frame blending"]);
+}
+
+#[test]
+fn choosing_in_the_player_saves_the_same_setting_and_tells_the_computer_host() {
+    use crate::player::PlayerPanel::*;
+    let (db, mut st) = playing_state();
+    st.desktop = true;
+    st.rtx_frames = true;
+    st.rtx_video = true;
+    open_panel(&mut st, Smooth);
+    pick(&mut st, &db, "3x", 1_000);
+    assert_eq!(db.load_settings().player_smooth, 3);
+    assert_eq!(look_cmds(&st), 1);
+    assert!(!st.player_drawer_open(), "picking closes the list, as the other lists do");
+    open_panel(&mut st, SmoothMethod);
+    pick(&mut st, &db, "Frame blending", 2_000);
+    assert_eq!(db.load_settings().player_smooth_method, crate::model::SmoothMethod::Blend);
+    open_panel(&mut st, Upscaler);
+    pick(&mut st, &db, "AMD FSR", 3_000);
+    assert_eq!(db.load_settings().player_upscaler, "fsr");
+    assert_eq!(look_cmds(&st), 3);
+    st.rtx_hdr = true;
+    open_panel(&mut st, Look);
+    st.cmds.clear();
+    pick(&mut st, &db, "NVIDIA RTX HDR", 4_000);
+    assert!(db.load_settings().player_rtx_hdr);
+    assert_eq!(look_cmds(&st), 1);
+    // The phone applies settings on its next frame, so it needs no request.
+    let (db, mut phone) = playing_state();
+    open_panel(&mut phone, Smooth);
+    pick(&mut phone, &db, "2x", 1_000);
+    assert_eq!(db.load_settings().player_smooth, 2);
+    assert_eq!(look_cmds(&phone), 0);
+}
+
+#[test]
+fn choosing_rtx_in_the_player_asks_for_nvidias_files_when_missing() {
+    use crate::player::PlayerPanel::*;
+    let (db, mut st) = playing_state();
+    st.desktop = true;
+    (st.rtx_video, st.rtx_frames, st.rtx_files_needed) = (true, true, true);
+    open_panel(&mut st, Upscaler);
+    pick(&mut st, &db, "NVIDIA RTX", 1_000);
+    assert_eq!(db.load_settings().player_upscaler, "rtx");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
+}
+
+#[test]
+fn the_classic_picture_button_and_the_modern_menu_row_open_the_list() {
+    use crate::player::PlayerPanel;
+    let (db, mut st) = playing_state();
+    st.settings.look = Look::Classic;
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
+    let r = st.player_look_rect();
+    assert!(r.w > 0.0 && r.x + r.w <= st.player_speed_rect().x, "left of the speed button");
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000);
+    assert_eq!(st.player.as_ref().unwrap().panel, PlayerPanel::Look);
+    assert!(st.player_drawer_open());
+    st.settings.look = Look::Modern;
+    open_panel(&mut st, PlayerPanel::Menu);
+    assert!(st.player_panel_items().iter().any(|(l, _, a)| l == "Picture" && *a == Some(PanelAct::Open(PlayerPanel::Look))));
+    assert_eq!(st.player_look_rect().w, 0.0, "Modern has no such button");
+}
+
+#[test]
+fn a_long_list_scrolls_no_further_than_its_last_line() {
+    use crate::player::PlayerPanel::Menu;
+    let (_db, mut st) = playing_state();
+    st.settings.look = Look::Modern;
+    st.height = 1080.0;
+    st.width = 2340.0;
+    open_panel(&mut st, Menu);
+    let max = st.player_drawer_max_scroll();
+    st.player.as_mut().unwrap().drawer_scroll = max;
+    let n = st.player_panel_items().len();
+    let last = st.player_drawer_row_rect(n - 1);
+    assert!(st.player_drawer_row_shown(last), "the last line can be scrolled into view");
+    st.player.as_mut().unwrap().drawer_scroll = 0.0;
+    assert_eq!(st.player_drawer_max_scroll(), max);
+}
+
+#[test]
+fn u_and_i_turn_the_upscaler_and_smooth_motion_off_and_back_on() {
+    let (db, mut st) = playing_state();
+    st.desktop = true;
+    let hud = |st: &AppState| st.player.as_ref().unwrap().hud.map(|(h, _)| h);
+    // Nothing remembered: Anime4K and 2x.
+    assert!(st.player_toggle_upscaler(1_000, &db));
+    assert_eq!(st.settings.player_upscaler, "anime4k");
+    assert_eq!(hud(&st), Some(crate::player::Hud::Upscaler("Anime4K")));
+    assert!(st.player_toggle_upscaler(2_000, &db));
+    assert_eq!(db.load_settings().player_upscaler, "off");
+    assert_eq!(hud(&st), Some(crate::player::Hud::Upscaler("Off")));
+    st.settings.player_upscaler = "fsr".into();
+    st.player_toggle_upscaler(3_000, &db);
+    st.player_toggle_upscaler(4_000, &db);
+    assert_eq!(st.settings.player_upscaler, "fsr", "back to the last one used");
+    assert!(st.player_toggle_smooth(5_000, &db));
+    assert_eq!((st.settings.player_smooth, hud(&st)), (2, Some(crate::player::Hud::Smooth(2))));
+    st.settings.player_smooth = 4;
+    st.player_toggle_smooth(6_000, &db);
+    assert_eq!((db.load_settings().player_smooth, hud(&st)), (0, Some(crate::player::Hud::Smooth(0))));
+    st.player_toggle_smooth(7_000, &db);
+    assert_eq!(st.settings.player_smooth, 4);
+    assert_eq!(look_cmds(&st), 7, "the host is told each time");
+    st.screen = Screen::Main(MainTab::Library);
+    assert!(!st.player_toggle_smooth(8_000, &db), "only in the player");
+}
+
+#[test]
+fn what_the_player_must_do_for_a_change_of_look() {
+    use crate::model::{LookChange::*, VideoLook, look_change};
+    let l = |u: &str, s: u32, m: SmoothMethod, hdr: bool| VideoLook { upscaler: u.into(), smooth: s, method: m, hdr };
+    use SmoothMethod::*;
+    // (old, new, engine has NVIDIA's libraries, they could be loaded now) -> what happens
+    let table = [
+        (l("off", 0, Automatic, false), l("off", 0, Automatic, false), false, true, Nothing),
+        (l("off", 0, Automatic, false), l("anime4k", 0, Automatic, false), false, true, Live),
+        (l("anime4k", 0, Automatic, false), l("fsr", 0, Automatic, false), false, true, Live),
+        (l("off", 0, Automatic, false), l("off", 3, Automatic, false), false, true, Live),
+        (l("off", 3, Automatic, false), l("off", 0, Automatic, false), false, true, Live),
+        (l("off", 3, Automatic, false), l("off", 3, Blend, false), false, true, Live),
+        (l("off", 0, Automatic, false), l("rtx", 0, Automatic, false), false, true, Reopen),
+        (l("off", 0, Automatic, false), l("rtx", 0, Automatic, false), true, true, Live),
+        (l("off", 0, Automatic, false), l("rtx", 0, Automatic, false), false, false, Live),
+        (l("off", 3, Automatic, false), l("off", 3, Rtx, false), false, true, Reopen),
+        (l("off", 3, Automatic, false), l("off", 3, Rtx, false), true, true, Live),
+        (l("off", 0, Automatic, false), l("off", 0, Automatic, true), false, true, Reopen),
+        (l("rtx", 3, Automatic, false), l("off", 0, Automatic, false), true, true, Live),
+        (l("rtx", 3, Automatic, false), l("rtx", 3, Blend, false), true, true, Live),
+        (l("off", 0, Rtx, false), l("off", 4, Rtx, false), false, true, Reopen),
+    ];
+    for (i, (old, new, engine, ready, want)) in table.into_iter().enumerate() {
+        assert_eq!(look_change(&old, &new, engine, ready), want, "row {i}: {old:?} -> {new:?}");
+    }
+}

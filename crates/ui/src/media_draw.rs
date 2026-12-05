@@ -323,10 +323,13 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                     let v: Cow<'static, str> = match panel {
                         PlayerPanel::Quality => quality.to_string().into(),
                         PlayerPanel::Speed => speed_text(p.speed),
+                        PlayerPanel::Look => "".into(),
+                        PlayerPanel::Upscaler | PlayerPanel::Smooth | PlayerPanel::SmoothMethod => st.player_panel_value(act).unwrap_or_default().into(),
                         _ => format!("{} of {}", p.episode_idx + 1, p.episodes.len()).into(),
                     };
                     line(row, &label, false, Some(v), None, false, true, false);
                 }
+                PanelAct::RtxHdr => line(row, &label, false, st.player_panel_value(act).map(Cow::Owned), None, false, false, false),
                 PanelAct::Lock => line(row, &label, false, None, Some(LineIcon::Lock), false, false, false),
                 PanelAct::PrevEpisode => line(row, &label, false, None, Some(LineIcon::SkipPrev), false, false, false),
                 PanelAct::NextEpisode => line(row, &label, false, None, Some(LineIcon::SkipNext), false, false, false),

@@ -70,6 +70,10 @@ pub enum Hud {
     Brightness(f32),
     Volume(f32),
     Speed(f32),
+    /// "Upscaler: Off", from the U key.
+    Upscaler(&'static str),
+    /// "Smooth motion: 2x" (0 is off), from the I key.
+    Smooth(u32),
 }
 
 /// What the side panel lists.
@@ -80,6 +84,11 @@ pub enum PlayerPanel {
     Subtitles,
     Speed,
     Episodes,
+    /// The picture settings: upscaler, smooth motion, its method and RTX HDR.
+    Look,
+    Upscaler,
+    Smooth,
+    SmoothMethod,
     /// Modern: the settings button's list, which leads to the others.
     Menu,
 }

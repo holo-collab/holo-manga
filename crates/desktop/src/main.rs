@@ -655,6 +655,21 @@ impl App {
                 self.dirty |= self.state.player_toggle_mute(now_ms());
                 return;
             }
+            // U: the upscaler off and on; I: smooth motion off and on.
+            if self.state.screen == manga_core::ui::Screen::Player
+                && !self.ctrl()
+                && let Key::Character(c) = key
+            {
+                let now = now_ms();
+                if c.eq_ignore_ascii_case("u") {
+                    self.dirty |= self.state.player_toggle_upscaler(now, &self.db);
+                    return;
+                }
+                if c.eq_ignore_ascii_case("i") {
+                    self.dirty |= self.state.player_toggle_smooth(now, &self.db);
+                    return;
+                }
+            }
         }
         match key {
             Key::Named(NamedKey::Escape) if self.settings.is_none() && self.leave_fullscreen() => {}

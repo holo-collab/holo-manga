@@ -343,7 +343,7 @@ impl AppState {
     }
 
     /// The video upscalers this device has, as (setting key, name).
-    fn player_upscalers(&self) -> Vec<(&'static str, &'static str)> {
+    pub(crate) fn player_upscalers(&self) -> Vec<(&'static str, &'static str)> {
         crate::model::PLAYER_UPSCALERS
             .iter()
             .copied()
