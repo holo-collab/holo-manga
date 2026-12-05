@@ -5858,6 +5858,7 @@ fn draw_reader_screen(
         draw_reader_sheet(gl, r, batch, st);
     }
 
+    draw_hover(gl, r, batch, st);
     draw_toast(gl, r, batch, st);
     r.draw_layer(gl, batch, screen, false);
 }

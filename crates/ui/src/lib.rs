@@ -16,6 +16,8 @@ mod library_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod media_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod reader_hover_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod pages_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod setup_screen_tests;
