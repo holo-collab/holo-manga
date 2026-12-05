@@ -128,16 +128,58 @@ fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
         let px = shot(&gl, &mut r, &mut pages, &mut st);
         let w = st.window_w() as usize;
         let at = |x: usize, y: usize| [px[(y * w + x) * 4], px[(y * w + x) * 4 + 1], px[(y * w + x) * 4 + 2]];
-                let hb = st.header_bottom() as usize;
+        let diff = |a: [u8; 3], b: [u8; 3]| (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).max().unwrap();
+        let page = at(w - 4, 4);
+        let hb = st.header_bottom() as usize;
+        let fx = st.frame_shift();
+        // The header's own controls and title (in window pixels, with a margin) are not the page.
+        let h = st.header_rects();
+        let mut own: Vec<(f32, f32, f32, f32)> = vec![(h.title_x, h.cy - 26.0 * D, h.title_room, 52.0 * D)];
+        own.extend(h.lead.iter().chain(h.trailing.iter()).chain(h.boxes[..h.n_boxes].iter()).map(|r| (r.x, r.y, r.w, r.h)));
+        let free = |x: usize, y: usize| !own.iter().any(|(rx, ry, rw, rh)| (x as f32) >= fx + rx - 12.0 && (x as f32) <= fx + rx + rw + 12.0 && (y as f32) >= ry - 12.0 && (y as f32) <= ry + rh + 12.0);
         let (x0, x1) = ((st.side_frame() + st.frame_shift()) as usize / 2 + 200 * D as usize, w - 200 * D as usize);
-        // The fade is soft: down a column inside the header no two rows 3 px apart jump.
-        for x in (x0..x1).step_by(97) {
-            for y in (4..hb - 6).step_by(3) {
-                let (a, b) = (at(x, y), at(x, y + 3));
-                let step = (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).max().unwrap();
-                assert!(step <= 120, "dark={dark}: a hard edge at ({x}, {y}): {a:?} then {b:?}");
+        let mean_off = |y0: usize, y1: usize| -> f32 {
+            let (mut sum, mut n) = (0.0f32, 0.0f32);
+            for y in (y0..y1).step_by(3) {
+                for x in (x0..x1).step_by(7) {
+                    if free(x, y) {
+                        sum += diff(at(x, y), page) as f32;
+                        n += 1.0;
+                    }
+                }
+            }
+            sum / n.max(1.0)
+        };
+        let (top, low) = (mean_off(4, (36.0 * D) as usize), mean_off(hb, hb + 60));
+        assert!(top < low, "dark={dark}: the fade is strongest at the top of the header (top {top}, lower {low})");
+        // No hard cut down the header, across its bottom edge too: the page's own card edge
+        // just below it jumps by about 100 where nothing fades it; here no two rows 3 px apart
+        // differ by more than 60.
+        let mut worst = 0;
+        for x in (x0..x1).step_by(5) {
+            for y in (4..hb + 3).step_by(3) {
+                if free(x, y) && free(x, y + 3) {
+                    worst = worst.max(diff(at(x, y), at(x, y + 3)));
+                }
             }
         }
+        assert!(worst <= 60, "dark={dark}: a hard edge across the header (a step of {worst})");
+        // Beside the column the gutters are the page colour right down the header, in step with it.
+        for y in (4..hb).step_by(5) {
+            let left = (st.side_frame() + (fx - st.side_frame()) * 0.6) as usize;
+            let xs: &[usize] = if fx - st.side_frame() > 12.0 { &[left, w - 8] } else { &[w - 8] };
+            for &x in xs {
+                assert!(diff(at(x, y), page) <= 3, "dark={dark}: a stray band in the gutter at ({x}, {y}): {:?}", at(x, y));
+            }
+        }
+        // On average the step across the header's bottom edge is a small part of the page's own
+        // contrast (the card against the page colour): a hard cut there is about a fifteenth of it,
+        // the soft fade a hundredth. The step must stay under a fortieth.
+        let contrast = (hb + 10..hb + 200).step_by(3).map(|y| diff(at(x0 + 300, y), page)).max().unwrap();
+        let at_edge = |x: usize| !own[1..].iter().any(|(rx, _, rw, _)| (x as f32) >= fx + rx - 12.0 && (x as f32) <= fx + rx + rw + 12.0);
+        let steps: Vec<f32> = (x0..x1).step_by(5).filter(|&x| at_edge(x)).map(|x| diff(at(x, hb - 3), at(x, hb + 3)) as f32).collect();
+        let edge = steps.iter().sum::<f32>() / steps.len() as f32;
+        assert!(edge * 40.0 < contrast as f32, "dark={dark}: a hard cut across the header's bottom edge (on average {edge} against the page's contrast {contrast})");
         // Below the header the rows are really there.
         let rows: Vec<[u8; 3]> = (hb + 10..hb + 200).step_by(5).map(|y| at(x0 + 300, y)).collect();
         assert!(rows.iter().any(|p| *p != at(w - 4, 4)), "the chapter card is drawn under the header");
