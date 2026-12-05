@@ -8,7 +8,7 @@ use std::fmt::Write;
 
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
-use manga_core::ui::{cap_name_lines, AppState, ChapterEnd, DlChoice, GenreChip, RowStatus, SelAction, TitleAct, TitleBody, TitleMenu, TitleRowGeom, TITLE_NAME_LINE_DP, TITLE_NAME_MAX_LINES};
+use manga_core::ui::{cap_name_lines, AppState, ChapterEnd, DlChoice, RowStatus, SelAction, TitleAct, TitleBody, TitleMenu, TitleRowGeom, TITLE_NAME_LINE_DP, TITLE_NAME_MAX_LINES};
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
@@ -109,8 +109,9 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     };
     // A name with nothing in it still takes one line (that is what the layout counts).
     let name_lines = lines.len().max(1);
-    if st.desk_title() && st.title_name_lines() != name_lines {
-        // The buttons sit under the name: now it is measured, draw once more.
+    if st.title_name_lines() != name_lines {
+        // The buttons (on a computer) and the author line (everywhere) sit under the name:
+        // now it is measured, draw once more.
         st.set_name_lines_measured(name_lines);
         st.spinner_drawn = true;
     }
@@ -119,9 +120,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     }
     let (author, status) = AppState::title_meta_in(&f, lines.len(), d);
     let mem = pal.px(Role::RowDesc, d);
-    if let Some(m) = st.detail_manga.as_ref().filter(|m| !manga_core::ui::shown_author(&m.author).is_empty()) {
-        r.text(gl, batch, manga_core::ui::shown_author(&m.author), author.x, label_baseline(author.y, author.h, mem), mem, author.w, sub, pal.weight(Role::RowDesc));
-    }
+    draw_author_names(gl, r, batch, st, pal, author, mem);
     r.text(gl, batch, &ts.status, status.x, label_baseline(status.y, status.h, mem), mem, status.w, sub, pal.weight(Role::RowDesc));
 
     // Continue (the page's one main action), or "You're up to date".
@@ -307,30 +306,38 @@ pub(crate) fn draw_end_glyph(batch: &mut Batch, pal: &Palette, d: f32, end: Chap
     }
 }
 
-/// The genre chips under an open description, laid out once for this width.
+/// The author line: each name in the accent colour (a name opens the "search for this" list),
+/// a grey ", " between them. Where each name sits is measured once and kept.
+fn draw_author_names(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, line: Rect, em: f32) {
+    let weight = pal.weight(Role::RowDesc);
+    if !st.author_spans_ready() {
+        st.ensure_author_spans(&mut |t| r.measure(t, em, line.w, weight));
+        st.spinner_drawn = true;
+    }
+    let Some(spans) = st.title_author_spans() else { return };
+    let (accent, sub) = (Rgba::hex(pal.accent), Rgba::hex(pal.sub));
+    let base = label_baseline(line.y, line.h, em);
+    for (i, s) in spans.iter().enumerate() {
+        r.text(gl, batch, &s.name, line.x + s.x, base, em, s.w, accent, weight);
+        if i + 1 < spans.len() {
+            r.text(gl, batch, ",", line.x + s.x + s.w, base, em, 12.0, sub, weight);
+        }
+    }
+}
+
+/// The tags under the description: the first row while it is folded, with "+N" for the rest,
+/// all of them once it is open. Laid out once for this width.
 fn draw_genre(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, area: Rect) {
     let d = st.density;
     let em = pal.px(Role::Chip, d);
     if !st.genre_chips_ready() {
-        let tags: Vec<String> = st.detail_manga.as_ref().map(|m| m.genre.split(',').map(str::trim).filter(|t| !t.is_empty()).take(16).map(str::to_string).collect()).unwrap_or_default();
-        let (mut x, mut y, mut rows) = (0.0f32, 0.0f32, 1usize);
-        let mut chips = Vec::with_capacity(tags.len());
-        for tag in tags {
-            let tw = r.measure(&tag, em, area.w, pal.weight(Role::Chip));
-            let rect = gp::chip_rect(0.0, 0.0, tw, d);
-            if x + rect.w > area.w && x > 0.0 {
-                x = 0.0;
-                y += 44.0 * d;
-                rows += 1;
-            }
-            chips.push(GenreChip { rel: Rect::new(x, y, rect.w, rect.h), tag });
-            x += rect.w + gp::CHIP_GAP_DP * d;
-        }
-        st.set_genre_chips(rows, chips);
+        let weight = pal.weight(Role::Chip);
+        st.ensure_genre_layout(&mut |t| r.measure(t, em, area.w, weight));
         st.spinner_drawn = true;
     }
-    let Some(chips) = st.title_genre_chips() else { return };
-    for c in chips.iter() {
+    let Some(layout) = st.title_genre_layout() else { return };
+    let (chips, plus, _) = layout.shown(st.detail_desc_expanded);
+    for c in chips.iter().chain(plus.map(|(c, _)| c)) {
         let rect = Rect::new(area.x + c.rel.x, area.y + c.rel.y, c.rel.w, c.rel.h);
         glass::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
     }
@@ -569,6 +576,7 @@ fn menu_icon(act: TitleAct) -> Option<LineIcon> {
         TitleAct::RemoveFromLibrary => LineIcon::Trash,
         TitleAct::Migrate => LineIcon::Retry,
         TitleAct::CopyTitle | TitleAct::SelectText => LineIcon::Copy,
+        TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll => LineIcon::Search,
         _ => return None,
     })
 }
@@ -586,7 +594,8 @@ fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         if item.rule_before {
             glass::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d);
         }
-        let col = if item.danger { Rgba::hex(pal.red) } else { Rgba::hex(pal.text) };
+        let heading = item.act == TitleAct::Header;
+        let col = if item.danger { Rgba::hex(pal.red) } else if heading { glass::glass_ink(pal, false) } else { Rgba::hex(pal.text) };
         let mut x = rect.x + 16.0 * d;
         if let Some(icon) = menu_icon(item.act) {
             glass::draw_line_icon(batch, icon, x + 10.0 * d, rect.y + rect.h * 0.5, 20.0 * d, col);
