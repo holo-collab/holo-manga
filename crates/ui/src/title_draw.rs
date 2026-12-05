@@ -627,6 +627,8 @@ fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
         // A line shows once the glass has grown under it (never words hanging below the glass).
         let covered = ((m.y + m.h - (rect.y + rect.h * 0.55)) / (rect.h * 0.45)).clamp(0.0, 1.0);
+        // ... and nothing hangs out of its sides either.
+        let covered = covered * ((m.x + m.w - (rect.x + rect.w * 0.9)) / (rect.w * 0.1)).clamp(0.0, 1.0) * ((rect.x + rect.w * 0.1 - m.x) / (rect.w * 0.1)).clamp(0.0, 1.0);
         let a = shape.words * covered;
         if a <= 0.004 {
             continue;

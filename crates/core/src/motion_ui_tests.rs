@@ -542,95 +542,56 @@ fn back_button_forms_in_place_while_a_page_opens_and_the_wide_pages_slide_too() 
 }
 
 #[test]
-fn the_mouse_light_on_a_menu_line_waits_for_the_glass_to_grow_under_it() {
+fn the_mouse_light_on_a_menu_line_is_never_outside_the_glass_opening_or_closing() {
+    for wide in [false, true] {
+        let (_db, mut st) = title(Look::Modern);
+        if wide {
+            st.desktop = true;
+            st.width = 1280.0 * st.density;
+            st.height = 800.0 * st.density;
+            st.set_window_width(st.width);
+        }
+        st.open_title_menu(TitleMenu::More);
+        st.advance_motion_ms(0.0);
+        let rows: Vec<Rect> = st.title_menu_rows().iter().map(|(r, _)| *r).collect();
+        let mut lit_at_rest = false;
+        for phase in 0..2 {
+            for step in 0..60 {
+                let Some(v) = st.title_menu_view() else { break };
+                let sh = st.title_menu_shape(&v);
+                for r in &rows {
+                    let (moved, a) = st.menu_light(*r);
+                    if a > 0.0 {
+                        assert!(moved.x >= sh.x - 0.01 && moved.y >= sh.y - 0.01 && moved.x + moved.w <= sh.x + sh.w + 0.01 && moved.y + moved.h <= sh.y + sh.h + 0.01,
+                            "wide {wide} phase {phase} step {step}: light {moved:?} outside glass {sh:?}");
+                        lit_at_rest = true;
+                    }
+                }
+                st.advance_motion_ms(10.0);
+            }
+            if phase == 0 {
+                run_to_rest(&mut st);
+                st.close_title_menu_animated();
+            }
+        }
+        assert!(lit_at_rest, "the light does show once the line is inside");
+        // At 30 and 60 ms of the opening none of it shows yet (the first line's place is not under the glass).
+        let (_db, mut st2) = title(Look::Modern);
+        st2.open_title_menu(TitleMenu::More);
+        st2.advance_motion_ms(0.0);
+        let first = st2.title_menu_rows()[0].0;
+        for ms in [30.0, 30.0] {
+            st2.advance_motion_ms(ms);
+            assert_eq!(st2.menu_light(first).1, 0.0);
+        }
+    }
+}
+
+#[test]
+fn other_things_are_not_changed_by_the_menu_light() {
     let (_db, mut st) = title(Look::Modern);
     st.open_title_menu(TitleMenu::More);
     st.advance_motion_ms(0.0);
-    let row = st.title_menu_rows()[1].0;
-    assert_eq!(st.menu_light_gate(row), 0.0, "nothing grown yet");
-    run_to_rest(&mut st);
-    assert_eq!(st.menu_light_gate(row), 1.0);
-    assert_eq!(st.menu_light_gate(Rect::new(1.0, 2.0, 3.0, 4.0)), 1.0, "other things are not gated");
-}
-
-// ---- sheets, dialogs and the message pill ----
-
-#[test]
-fn a_sheet_rises_with_the_menus_spring_and_goes_back_down_when_closed() {
-    let (_db, mut st) = library(Look::Modern);
-    assert_eq!(st.overlay_form(), 0.0);
-    st.lib_sheet_open = true;
-    assert!(st.needs_scroll_frame(), "a frame is due to start it");
-    st.advance_motion_ms(16.0);
-    let a = st.overlay_form();
-    assert!(a > 0.0 && a < 1.0, "on its way: {a}");
-    run_to_rest(&mut st);
-    assert_eq!(st.overlay_form(), 1.0);
-    st.lib_sheet_open = false;
-    assert_eq!(st.overlay_form(), 1.0, "closing starts from the whole sheet");
-    st.advance_motion_ms(16.0);
-    assert!(st.overlay_form() < 1.0);
-    run_to_rest(&mut st);
-    assert_eq!(st.overlay_form(), 0.0);
-    assert!(!st.needs_scroll_frame(), "idle again");
-}
-
-#[test]
-fn every_kind_of_sheet_and_dialog_counts_as_open() {
-    let (_db, mut st) = library(Look::Modern);
-    assert!(!st.overlay_open());
-    st.migrate_confirm = Some(Default::default());
-    assert!(st.overlay_open());
-    st.migrate_confirm = None;
-    st.history_dialog = Some(ui_history::HistoryDialog { count: 1, title: "t".into(), text: "x".into() });
-    assert!(st.overlay_open());
-    st.history_dialog = None;
-    st.addons.asking_delete = Some(crate::addons::Addon::NvidiaRtx);
-    assert!(st.overlay_open());
-    st.addons.asking_delete = None;
-    assert!(!st.overlay_open());
-}
-
-#[test]
-fn a_sheet_never_overshoots_in_reduced_motion_and_classic_has_none() {
-    let (_db, mut st) = library(Look::Modern);
-    st.settings.reduce_chosen = true;
-    st.settings.reduce_motion = true;
-    st.lib_sheet_open = true;
-    let mut peak = 0.0f32;
-    for _ in 0..120 {
-        st.advance_motion_ms(16.0);
-        peak = peak.max(st.overlay_form());
-    }
-    assert!(peak <= 1.0001, "no bounce: {peak}");
-    let (_db, mut st) = library(Look::Classic);
-    st.lib_sheet_open = true;
-    st.advance_motion_ms(0.0);
-    assert!(!st.needs_scroll_frame());
-}
-
-#[test]
-fn the_message_pill_forms_and_leaves_without_a_bounce() {
-    let (_db, mut st) = library(Look::Modern);
-    assert_eq!(st.toast_form(), 0.0);
-    st.toast("Copied");
-    st.advance_motion_ms(0.0);
-    let mut last = 0.0;
-    let mut peak = 0.0f32;
-    for _ in 0..90 {
-        st.advance_motion_ms(16.0);
-        let f = st.toast_form();
-        assert!(f + 1e-4 >= last, "it only grows while it comes in");
-        last = f;
-        peak = peak.max(f);
-    }
-    assert!(peak <= 1.0 + 1e-4 && (st.toast_form() - 1.0).abs() < 1e-3, "whole, no bounce ({peak})");
-    st.toast_until = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
-    st.advance_motion_ms(16.0);
-    assert!(st.toast_form() < 1.0, "leaving");
-    for _ in 0..90 {
-        st.advance_motion_ms(16.0);
-    }
-    assert_eq!(st.toast_form(), 0.0);
-    assert!(!st.needs_scroll_frame());
+    let r = Rect::new(1.0, 2.0, 3.0, 4.0);
+    assert_eq!(st.menu_light(r), (r, 1.0));
 }

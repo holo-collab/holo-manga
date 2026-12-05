@@ -255,14 +255,26 @@ impl AppState {
         menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_GROWN_R_DP * d)
     }
 
-    /// The mouse light on a line of the glass menu shows only as the words do: not on lines the
-    /// glass has not grown under yet. 1 for anything that is not a line of that menu.
-    pub fn menu_light_gate(&self, rect: Rect) -> f32 {
-        let Some(v) = self.title_menu_view() else { return 1.0 };
+    /// The mouse light on a line of the glass menu: where it is drawn and how strongly. It
+    /// travels with the line (carried along with the glass's top left corner, as the words are)
+    /// and shows only once the whole line is inside the glass as it is at that moment, so it is
+    /// never drawn outside the shape, opening or closing. Anything that is not a line of that
+    /// menu is returned as it is, at full strength.
+    pub fn menu_light(&self, rect: Rect) -> (Rect, f32) {
+        let Some(v) = self.title_menu_view() else { return (rect, 1.0) };
         if !self.modern() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
-            return 1.0;
+            return (rect, 1.0);
         }
-        motion::sstep(0.55, 1.0, self.motion.menu.x)
+        let sh = self.title_menu_shape(&v);
+        let moved = Rect::new(rect.x + (sh.x - v.rect.x), rect.y + (sh.y - v.rect.y), rect.w, rect.h);
+        // Cut to the glass's box; it fades in as the line's height comes under the glass.
+        let (x0, y0) = (moved.x.max(sh.x), moved.y.max(sh.y));
+        let (x1, y1) = ((moved.x + moved.w).min(sh.x + sh.w), (moved.y + moved.h).min(sh.y + sh.h));
+        if x1 <= x0 || y1 <= y0 {
+            return (Rect::new(moved.x, moved.y, 0.0, 0.0), 0.0);
+        }
+        let inside = (y1 - y0) / moved.h.max(1.0);
+        (Rect::new(x0, y0, x1 - x0, y1 - y0), motion::sstep(0.9, 1.0, inside) * motion::sstep(0.55, 1.0, self.motion.menu.x))
     }
 
     /// True while the menu that grew out of the header's capsule is drawn as glass: the capsule's

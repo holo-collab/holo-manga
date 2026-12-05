@@ -418,7 +418,8 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         for (light, a) in [(st.hover_left, st.motion.hover_out.x), (st.hover_shown, st.motion.hover_in.x)] {
             let Some((rect, top, bottom)) = light else { continue };
             let rr = wash_r(pal, d, rect);
-            let a = a * st.menu_light_gate(rect);
+            let (rect, gate) = st.menu_light(rect);
+            let a = a * gate;
             if a > 0.003 {
                 batch.rect_tb(rect, Rgba::hex(pal.text).with_alpha(0.08 * a.clamp(0.0, 1.0)), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
             }
