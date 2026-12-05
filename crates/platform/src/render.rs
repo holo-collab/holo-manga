@@ -101,6 +101,54 @@ pub struct Renderer {
     pub page_shift: f32,
     /// `capture_backdrop` already started this frame's drawing.
     captured: bool,
+    /// The press on a glass control, set by the drawing code each frame.
+    pub press: GlassPress,
+    press_rect: Option<[f32; 4]>,
+}
+
+/// A finger or mouse button held on a small piece of glass: the glass lights up under it (0..1)
+/// and grows a little. The drawing code sets this each frame from its springs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlassPress {
+    /// The pointer is down (and has not turned into a drag).
+    pub down: bool,
+    pub at: (f32, f32),
+    /// Press light, 0..1.
+    pub value: f32,
+    /// Growth, 1.0 = none.
+    pub scale: f32,
+    /// Only glass up to this tall (screen pixels) takes a press: menus and sheets do not.
+    pub max_h: f32,
+}
+
+/// The glass shape the pointer is on: the last (topmost) real or flat glass instance that holds
+/// the point and is not taller than `max_h`.
+pub fn glass_under(items: &[manga_draw::batch::Instance], at: (f32, f32), max_h: f32) -> Option<[f32; 4]> {
+    items
+        .iter()
+        .rev()
+        .filter(|i| i.params[3] == manga_draw::batch::KIND_GLASS && i.rect[3] <= max_h)
+        .map(|i| i.rect)
+        .find(|r| at.0 >= r[0] && at.0 <= r[0] + r[2] && at.1 >= r[1] && at.1 <= r[1] + r[3])
+}
+
+/// The items with the pressed glass lit and grown about its middle. `None` when no glass is
+/// pressed (nothing is copied then).
+pub fn press_patch(items: &[manga_draw::batch::Instance], rect: [f32; 4], press: &GlassPress) -> Option<Vec<manga_draw::batch::Instance>> {
+    if press.value <= 0.0005 && (press.scale - 1.0).abs() < 0.0005 {
+        return None;
+    }
+    let same = |r: &[f32; 4]| (0..4).all(|k| (r[k] - rect[k]).abs() < 0.5);
+    let at = items.iter().position(|i| i.params[3] == manga_draw::batch::KIND_GLASS && same(&i.rect))?;
+    let mut out = items.to_vec();
+    let i = &mut out[at];
+    i.uv[2] = press.value;
+    i.extra[0] = press.at.0 - rect[0];
+    i.extra[1] = press.at.1 - rect[1];
+    let (cx, cy) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+    let (w, h) = (rect[2] * press.scale, rect[3] * press.scale);
+    i.rect = [cx - w * 0.5, cy - h * 0.5, w, h];
+    Some(out)
 }
 
 impl Renderer {
@@ -123,7 +171,15 @@ impl Renderer {
             frost_radius: 22.0,
             page_shift: 0.0,
             captured: false,
+            press: GlassPress { scale: 1.0, ..GlassPress::default() },
+            press_rect: None,
         }
+    }
+
+    /// Whether the pointer is on a piece of glass that takes a press, and if so whether it is a
+    /// bar (wide: the tab bar, a reader bar) rather than a button.
+    pub fn pressed_glass(&self) -> Option<bool> {
+        self.press_rect.map(|r| r[2] > r[3] * 3.2)
     }
 
     /// Returns the old budget, so a caller can lift it for a while.
@@ -381,6 +437,14 @@ impl Renderer {
     /// captured when there is no glass, which is how glass off costs nothing.
     pub fn draw_layer(&mut self, gl: &Gl, batch: &Batch, screen: (i32, i32), clear: bool) {
         let items = batch.instances();
+        // The pointer's glass is found when it goes down and kept until its light has faded.
+        if self.press.down && self.press_rect.is_none() {
+            self.press_rect = glass_under(items, self.press.at, self.press.max_h);
+        } else if !self.press.down && self.press.value <= 0.0005 && (self.press.scale - 1.0).abs() < 0.0005 {
+            self.press_rect = None;
+        }
+        let patched = self.press_rect.and_then(|r| press_patch(items, r, &self.press));
+        let items = patched.as_deref().unwrap_or(items);
         let first = if self.captured { None } else { items.iter().position(needs_backdrop) };
         match first {
             None => self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, items, screen, clear),
@@ -479,4 +543,50 @@ fn union(a: Rect, b: Rect) -> Rect {
 
 fn gap(a: Rect, b: Rect) -> f32 {
     (b.y - (a.y + a.h)).max(0.0)
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::*;
+    use manga_draw::batch::{Batch, KIND_GLASS};
+    use manga_draw::glass::Live;
+
+    fn glass_batch() -> Batch {
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 400.0, 800.0), manga_draw::Rgba::hex(0x101010), 0.0);
+        b.glass(Rect::new(20.0, 20.0, 120.0, 60.0), 30.0, [0.1, 0.1, 0.1, 0.5], true, 1.0, Live::default());
+        b.glass(Rect::new(20.0, 600.0, 360.0, 300.0), 30.0, [0.1, 0.1, 0.1, 0.5], true, 1.0, Live::default());
+        b
+    }
+
+    #[test]
+    fn the_pointer_finds_small_glass_and_not_a_big_menu() {
+        let b = glass_batch();
+        assert_eq!(glass_under(b.instances(), (50.0, 40.0), 200.0), Some([20.0, 20.0, 120.0, 60.0]));
+        assert_eq!(glass_under(b.instances(), (50.0, 700.0), 200.0), None, "a menu is taller than a button");
+        assert_eq!(glass_under(b.instances(), (300.0, 400.0), 200.0), None, "the page is not glass");
+    }
+
+    #[test]
+    fn a_press_lights_and_grows_only_the_pressed_glass() {
+        let b = glass_batch();
+        let rect = [20.0, 20.0, 120.0, 60.0];
+        let press = GlassPress { down: true, at: (50.0, 40.0), value: 0.8, scale: 1.027, max_h: 200.0 };
+        let out = press_patch(b.instances(), rect, &press).unwrap();
+        let (old, new) = (&b.instances()[1], &out[1]);
+        assert_eq!(new.params[3], KIND_GLASS);
+        assert!((new.uv[2] - 0.8).abs() < 1e-6 && (new.extra[0] - 30.0).abs() < 1e-4 && (new.extra[1] - 20.0).abs() < 1e-4);
+        assert!((new.rect[2] / old.rect[2] - 1.027).abs() < 1e-4);
+        // Grown about its middle.
+        assert!(((new.rect[0] + new.rect[2] * 0.5) - 80.0).abs() < 1e-3);
+        assert_eq!(out[2], b.instances()[2]);
+        assert_eq!(out[0], b.instances()[0]);
+    }
+
+    #[test]
+    fn at_rest_nothing_is_copied() {
+        let b = glass_batch();
+        let press = GlassPress { scale: 1.0, ..GlassPress::default() };
+        assert!(press_patch(b.instances(), [20.0, 20.0, 120.0, 60.0], &press).is_none());
+    }
 }

@@ -64,6 +64,28 @@ pub fn draw_app(
     batch: &mut Batch,
     st: &mut AppState,
 ) {
+    // Modern: a press on a small piece of glass lights it and grows it (the springs are in
+    // `st.motion`; the renderer finds which glass the pointer is on).
+    let modern = palette(st).round;
+    let down = modern && st.touch.active && !st.touch.moved;
+    r.press = manga_platform::render::GlassPress {
+        down,
+        at: (st.touch.start_x, st.touch.start_y),
+        value: if modern { st.motion.press[0].x.clamp(0.0, 1.0) } else { 0.0 },
+        scale: if modern { st.motion.scale[0].x } else { 1.0 },
+        max_h: 90.0 * st.density,
+    };
+    draw_app_frame(gl, r, page_pass, batch, st);
+    st.press_over = if modern { r.pressed_glass() } else { None };
+}
+
+fn draw_app_frame(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    page_pass: &mut PagePass,
+    batch: &mut Batch,
+    st: &mut AppState,
+) {
     let pal = palette(st);
     // A page beside the desktop's sidebar is laid out in the narrower width it leaves.
     st.fit_frame();

@@ -311,3 +311,32 @@ fn glass_over_the_wash_sees_the_washed_page() {
         assert!((got[i] - want[i]).abs() < 0.04, "glass over the wash: got {got:?}, formula over the washed page gives {want:?}");
     }
 }
+
+#[test]
+fn a_pressed_capsule_lights_under_the_finger_and_grows_a_little() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    let at = (CAP.x + 40.0, CAP.y + CAP.h * 0.5);
+    let shot = |r: &mut Renderer, down: bool, value: f32, scale: f32| {
+        r.press = manga_platform::render::GlassPress { down, at, value, scale, max_h: 200.0 };
+        render(&gl, r, |b| {
+            page(b, None);
+            glass(b, true, 0.49, Live::default());
+        })
+    };
+    let rest = shot(&mut r, false, 0.0, 1.0);
+    let pressed = shot(&mut r, true, 1.0, 1.027);
+    // Lit at once under the finger, less far away.
+    let near = lum(px(&pressed, at.0 as u32, at.1 as u32)) - lum(px(&rest, at.0 as u32, at.1 as u32));
+    let far = lum(px(&pressed, (CAP.x + CAP.w - 40.0) as u32, at.1 as u32)) - lum(px(&rest, (CAP.x + CAP.w - 40.0) as u32, at.1 as u32));
+    eprintln!("light near {near:.3} far {far:.3}");
+    assert!(near > 0.05, "no light under the finger ({near:.3})");
+    assert!(near > far + 0.02, "the light does not fall off with distance ({near:.3} vs {far:.3})");
+    // Grown: a column just outside the resting shape's left end is glass now.
+    let y = (CAP.y + CAP.h * 0.5) as u32;
+    let x_out = (CAP.x - 3.0) as u32;
+    assert_ne!(px(&rest, x_out, y), px(&pressed, x_out, y), "the shape did not grow");
+    // Released and settled: back to the resting picture exactly.
+    let again = shot(&mut r, false, 0.0, 1.0);
+    assert_eq!(rest, again);
+    r.press = Default::default();
+}
