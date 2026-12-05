@@ -1,6 +1,7 @@
 //! The anime player: choosing a server and quality and starting playback.
 
 use super::*;
+use crate::model::SmoothMethod;
 use crate::player::{Server, VideoOption, pick_video};
 
 const SERVERS: &str = r#"[
@@ -960,4 +961,97 @@ fn speeds_read_as_written() {
     assert_eq!(speed_label(1.5), "1.5x");
     assert_eq!(speed_label(2.0), "2x");
     assert_eq!(speed_label(0.75), "0.75x");
+}
+
+// ---- How smooth motion is made ----
+
+fn desktop_with_rtx(rtx: bool) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.5);
+    st.desktop = true;
+    st.rtx_frames = rtx;
+    st.settings.player_smooth = 3;
+    (db, st)
+}
+
+fn method_labels(st: &AppState) -> Option<Vec<String>> {
+    let idx = st.player_method_row()?;
+    let c = st.setting_choice_at(SettingsSection::Player, idx)?;
+    Some(st.choice_options(c).0)
+}
+
+#[test]
+fn the_smooth_motion_method_is_saved_and_old_settings_load_as_automatic() {
+    let db = MangaDb::open_in_memory().unwrap();
+    assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Automatic);
+    let mut s = db.load_settings();
+    for m in [SmoothMethod::Rtx, SmoothMethod::Blend, SmoothMethod::Automatic] {
+        s.player_smooth_method = m;
+        db.save_settings(&s).unwrap();
+        assert_eq!(db.load_settings().player_smooth_method, m);
+    }
+    db.set_setting("player_smooth_method", "nonsense").unwrap();
+    assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Automatic);
+}
+
+#[test]
+fn the_method_row_shows_only_with_smooth_motion_on_a_computer_that_has_a_choice() {
+    let (_db, mut st) = desktop_with_rtx(true);
+    assert_eq!(st.player_method_row(), Some(6), "right after the strength");
+    assert_eq!(method_labels(&st).unwrap(), ["Automatic", "NVIDIA RTX frame generation", "Frame blending"]);
+    st.settings.player_smooth = 0;
+    assert_eq!(st.player_method_row(), None, "nothing to choose with smooth motion off");
+    let (_db, st) = desktop_with_rtx(false);
+    assert_eq!(st.player_method_row(), None, "no card: blending is the only way");
+    let (_db, mut phone) = desktop_with_rtx(true);
+    phone.desktop = false;
+    assert_eq!(phone.player_method_row(), None, "the phone has one way");
+}
+
+#[test]
+fn choosing_a_method_is_kept_and_rtx_asks_for_its_files() {
+    let (db, mut st) = desktop_with_rtx(true);
+    st.rtx_files_needed = true;
+    st.apply_choice(Choice::PlayerSmoothMethod, 2, &db);
+    assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Blend);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
+    st.apply_choice(Choice::PlayerSmoothMethod, 1, &db);
+    assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Rtx);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
+    st.cmds.clear();
+    st.apply_choice(Choice::PlayerSmoothMethod, 0, &db);
+    assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Automatic);
+}
+
+#[test]
+fn rtx_hdr_moves_down_a_row_when_the_method_row_is_there() {
+    let (db, mut st) = desktop_with_rtx(true);
+    st.rtx_hdr = true;
+    st.player_settings_tap(7, &db);
+    assert!(st.settings.player_rtx_hdr);
+    st.settings.player_smooth = 0;
+    st.player_settings_tap(6, &db);
+    assert!(!st.settings.player_rtx_hdr);
+}
+
+#[test]
+fn which_way_the_host_makes_smooth_motion() {
+    use crate::model::SmoothMethod::*;
+    // (method, smooth, files ready, wants the RTX libraries for something else) -> (frames from RTX, load RTX)
+    let table = [
+        (Automatic, 3, true, false, false, false),
+        (Automatic, 3, true, true, true, true),
+        (Automatic, 3, false, true, false, true),
+        (Automatic, 0, true, true, false, true),
+        (Rtx, 3, true, false, true, true),
+        (Rtx, 3, false, false, false, true),
+        (Rtx, 0, true, false, false, false),
+        (Blend, 3, true, false, false, false),
+        (Blend, 3, true, true, false, true),
+        (Blend, 0, true, true, false, true),
+    ];
+    for (m, smooth, ready, other, frames, load) in table {
+        assert_eq!(m.wants_rtx_libs(smooth, other), load, "load {m:?} {smooth} {other}");
+        assert_eq!(m.rtx_frames(smooth, ready && m.wants_rtx_libs(smooth, other)), frames, "frames {m:?} {smooth} {ready} {other}");
+    }
 }

@@ -3,6 +3,7 @@
 
 use super::*;
 use super::glass_parts;
+use crate::model::SmoothMethod;
 
 /// The rows of Settings > Data and storage, in the order they are drawn. Drawing and taps both
 /// go through this list, so a row added here moves every row after it in both at once.
@@ -66,6 +67,7 @@ pub enum Choice {
     WatchedPct,
     PlayerUpscaler,
     PlayerSmooth,
+    PlayerSmoothMethod,
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -303,10 +305,32 @@ impl AppState {
                 2 => Some(Choice::WatchedPct),
                 4 => Some(Choice::PlayerUpscaler),
                 5 => Some(Choice::PlayerSmooth),
+                i if Some(i) == self.player_method_row() => Some(Choice::PlayerSmoothMethod),
                 _ => None,
             },
             _ => None,
         }
+    }
+
+    /// The smooth-motion methods this device can use, in order.
+    pub fn smooth_methods(&self) -> Vec<SmoothMethod> {
+        let mut v = vec![SmoothMethod::Automatic];
+        if self.desktop && self.rtx_frames {
+            v.push(SmoothMethod::Rtx);
+        }
+        v.push(SmoothMethod::Blend);
+        v
+    }
+
+    /// The player settings row for the smooth-motion method: right after the strength, only on
+    /// a computer where NVIDIA's frames are a real alternative, and only with smooth motion on.
+    pub fn player_method_row(&self) -> Option<usize> {
+        (self.desktop && self.rtx_frames && self.settings.player_smooth > 0).then_some(6)
+    }
+
+    /// The player settings row of RTX HDR: after the method row when that shows.
+    pub fn player_hdr_row(&self) -> usize {
+        6 + usize::from(self.player_method_row().is_some())
     }
 
     /// The page upscalers this device has, by name.
@@ -367,6 +391,15 @@ impl AppState {
                 SMOOTH.iter().map(|n| if *n == 0 { "Off".to_string() } else { format!("{n}x") }).collect(),
                 pos(SMOOTH.iter().position(|n| *n == s.player_smooth)),
             ),
+            Choice::PlayerSmoothMethod => {
+                let all = self.smooth_methods();
+                let name = |m: &SmoothMethod| match m {
+                    SmoothMethod::Automatic => "Automatic",
+                    SmoothMethod::Rtx => "NVIDIA RTX frame generation",
+                    SmoothMethod::Blend => "Frame blending",
+                };
+                (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
+            }
         }
     }
 
@@ -453,7 +486,7 @@ impl AppState {
         }
     }
 
-    fn apply_choice(&mut self, c: Choice, i: usize, db: &MangaDb) {
+    pub(crate) fn apply_choice(&mut self, c: Choice, i: usize, db: &MangaDb) {
         match c {
             Choice::LibraryDisplay => self.settings.library_display = LibraryDisplay::ALL[i.min(2)],
             Choice::GridColumns => self.settings.library_columns = COLUMNS[i.min(2)],
@@ -489,6 +522,13 @@ impl AppState {
                 }
             }
             Choice::PlayerSmooth => self.settings.player_smooth = SMOOTH[i.min(4)],
+            Choice::PlayerSmoothMethod => {
+                let Some(&m) = self.smooth_methods().get(i) else { return };
+                self.settings.player_smooth_method = m;
+                if m == SmoothMethod::Rtx && self.rtx_frames && self.rtx_files_needed {
+                    self.cmds.push(AppCmd::GetRtxFiles);
+                }
+            }
         }
         let _ = db.save_settings(&self.settings);
     }

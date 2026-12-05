@@ -5253,6 +5253,14 @@ fn draw_settings_sub(
                 }),
             ),
             ];
+            if st.player_method_row().is_some() {
+                let (names, at) = st.choice_options(manga_core::ui::Choice::PlayerSmoothMethod);
+                rows.push((
+                    "Smooth motion method",
+                    "How the in-between pictures are made. Automatic uses NVIDIA RTX when it is already in use for video".into(),
+                    RowKind::Value(names.get(at).cloned().unwrap_or_default()),
+                ));
+            }
             if st.desktop && st.rtx_hdr {
                 rows.push(("NVIDIA RTX HDR", st.rtx_hdr_note(), RowKind::Toggle(st.settings.player_rtx_hdr)));
             }

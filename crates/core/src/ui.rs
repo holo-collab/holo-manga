@@ -3147,7 +3147,7 @@ impl AppState {
                     _ => 0,
                 }
             }
-            6 if self.desktop && self.rtx_hdr => {
+            i if i == self.player_hdr_row() && self.desktop && self.rtx_hdr => {
                 self.settings.player_rtx_hdr = !self.settings.player_rtx_hdr;
                 if self.settings.player_rtx_hdr && self.rtx_frames && self.rtx_files_needed {
                     self.cmds.push(AppCmd::GetRtxFiles);
@@ -3193,7 +3193,10 @@ impl AppState {
     /// through the app's own player.
     pub fn rtx_files_wanted(&self) -> bool {
         self.rtx_files_needed
-            && (self.sharpen_with_rtx() || (self.rtx_frames && (self.settings.player_upscaler == "rtx" || self.rtx_hdr_on())))
+            && (self.sharpen_with_rtx() || (self.rtx_frames
+                && (self.settings.player_upscaler == "rtx"
+                    || self.rtx_hdr_on()
+                    || (self.settings.player_smooth_method == crate::model::SmoothMethod::Rtx && self.settings.player_smooth >= 2))))
     }
 
     /// The page upscaler's short name.

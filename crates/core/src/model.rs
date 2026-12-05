@@ -59,6 +59,49 @@ impl ReaderMode {
     }
 }
 
+/// How smooth motion is made on a computer. The phone has only one way, so it has no choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SmoothMethod {
+    /// The player picks: today that is NVIDIA's frames when RTX video is already in use, else blending.
+    #[default]
+    Automatic,
+    /// NVIDIA RTX frame generation, falling back to blending where it can't run.
+    Rtx,
+    /// Frames blended by the video player, never NVIDIA's.
+    Blend,
+}
+
+impl SmoothMethod {
+    pub fn key(self) -> &'static str {
+        match self {
+            SmoothMethod::Automatic => "auto",
+            SmoothMethod::Rtx => "rtx",
+            SmoothMethod::Blend => "blend",
+        }
+    }
+
+    /// Anything unknown (or never saved) counts as Automatic.
+    pub fn from_key(key: &str) -> Self {
+        match key {
+            "rtx" => SmoothMethod::Rtx,
+            "blend" => SmoothMethod::Blend,
+            _ => SmoothMethod::Automatic,
+        }
+    }
+
+    /// Whether the host should load NVIDIA's libraries: `other_rtx_use` is true when the
+    /// upscaler or HDR already needs them.
+    pub fn wants_rtx_libs(self, smooth: u32, other_rtx_use: bool) -> bool {
+        other_rtx_use || (self == SmoothMethod::Rtx && smooth >= 2)
+    }
+
+    /// Whether the in-between frames come from NVIDIA: only with its libraries loaded,
+    /// smooth motion on, and blending not asked for. Otherwise mpv blends.
+    pub fn rtx_frames(self, smooth: u32, rtx_libs_loaded: bool) -> bool {
+        rtx_libs_loaded && smooth >= 2 && self != SmoothMethod::Blend
+    }
+}
+
 /// Whether a title, source or extension is manga or anime. Stored as 0 / 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MediaKind {
@@ -563,6 +606,8 @@ pub struct AppSettings {
     /// Draw frames in between the video's own so motion looks smoother:
     /// 0 is off, 2 to 5 shows that many pictures for each video frame.
     pub player_smooth: u32,
+    /// Computer: how those pictures are made.
+    pub player_smooth_method: SmoothMethod,
     /// Desktop with an NVIDIA RTX card: turn video into HDR with RTX Video HDR.
     pub player_rtx_hdr: bool,
     /// Translation: the language to translate into ("English" or "Indonesian").
@@ -663,6 +708,7 @@ impl Default for AppSettings {
             player_subs_on: true,
             player_upscaler: "off".into(),
             player_smooth: 0,
+            player_smooth_method: SmoothMethod::Automatic,
             player_rtx_hdr: false,
             npu_upscale: false,
             npu_model_realesrgan: true,

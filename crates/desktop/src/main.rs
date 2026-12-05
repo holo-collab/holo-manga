@@ -713,7 +713,7 @@ impl App {
         let host = GlHost {};
         let rtx = self.rtx_libs();
         let s = &self.state.settings;
-        let frames = if rtx.is_some() && s.player_smooth >= 2 { s.player_smooth } else { 0 };
+        let frames = if s.player_smooth_method.rtx_frames(s.player_smooth, rtx.is_some()) { s.player_smooth } else { 0 };
         let dir = data_dir().join("shaders");
         // HDR: NVIDIA's effect runs in the player; the window's HDR format was found at start.
         let screen = self.gfx.as_ref().map(|g| g.screen());
@@ -868,7 +868,8 @@ impl App {
     fn rtx_libs(&mut self) -> Option<PathBuf> {
         let st = &self.state;
         let hdr = st.rtx_hdr_on() && self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some());
-        if !(st.rtx_video && (st.settings.player_upscaler == "rtx" || hdr)) {
+        let other = st.settings.player_upscaler == "rtx" || hdr;
+        if !(st.rtx_video && st.settings.player_smooth_method.wants_rtx_libs(st.settings.player_smooth, other)) {
             return None;
         }
         let data = data_dir();
