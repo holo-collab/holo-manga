@@ -35,6 +35,7 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
         TitleBody::Failed => draw_failed(gl, r, batch, st, pal),
     }
     st.max_scroll = st.title_max_scroll();
+    batch.mark_controls();
     // The bar, or the tray in its place; the page passing under it is what it blurs.
     crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
     if st.desk_title() && st.title_tray_on() {
@@ -418,8 +419,9 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     }
     let h = st.header_rects();
     let back = h.lead.unwrap_or_default();
-    glass::draw_capsule(batch, pal, d, back, fill, under);
-    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, ink);
+    let form = st.back_form();
+    glass::draw_capsule_formed(batch, pal, d, back, fill, under, form);
+    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, ink.with_alpha(ink.0[3] * form));
     if let Some(t) = h.trailing {
         // While the menu is drawn it IS the capsule's glass: no button glass under it.
         if !st.more_capsule_is_menu() {

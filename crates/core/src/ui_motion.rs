@@ -212,6 +212,16 @@ impl AppState {
         menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_GROWN_R_DP * d)
     }
 
+    /// The mouse light on a line of the glass menu shows only as the words do: not on lines the
+    /// glass has not grown under yet. 1 for anything that is not a line of that menu.
+    pub fn menu_light_gate(&self, rect: Rect) -> f32 {
+        let Some(v) = self.title_menu_view() else { return 1.0 };
+        if !self.modern() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
+            return 1.0;
+        }
+        motion::sstep(0.55, 1.0, self.motion.menu.x)
+    }
+
     /// True while the menu that grew out of the header's capsule is drawn as glass: the capsule's
     /// own glass is not drawn then (the menu is that glass), so nothing empty is left behind.
     pub fn more_capsule_is_menu(&self) -> bool {

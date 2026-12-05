@@ -146,6 +146,19 @@ pub(crate) fn draw_capsule(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect,
     glass_surface(batch, pal, d, rect, rect.h * 0.5, fill, under, false);
 }
 
+/// A capsule that is forming in place (or dissolving): its bend and tint grow in with `form`
+/// (0 nothing, 1 whole). Nothing is drawn before it has begun.
+pub(crate) fn draw_capsule_formed(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Fill, under: u32, form: f32) {
+    if form >= 0.999 {
+        return draw_capsule(batch, pal, d, rect, fill, under);
+    }
+    if form < 0.02 {
+        return;
+    }
+    let live = manga_draw::glass::Live { materialise: form, ..Default::default() };
+    glass_surface_live(batch, pal, d, rect, rect.h * 0.5, fill, under, false, live);
+}
+
 // ---- Icons that sit in the 44 dp boxes (20 dp drawn) ----
 
 /// The back chevron: two strokes, like the mockup's `M15 5l-7 7 7 7`.

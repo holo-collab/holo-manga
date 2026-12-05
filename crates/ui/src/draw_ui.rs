@@ -78,6 +78,8 @@ pub fn draw_app(
     };
     // Switches and the marks of segmented controls find their own springs by where they sit.
     manga_core::motion::set_frame(st.motion.reduced, manga_core::ui::page_key(&st.screen), st.scroll_y);
+    // A new page may have just been opened: its slide starts with this frame.
+    st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
     st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && st.floating_bar();
@@ -147,6 +149,7 @@ fn draw_app_frame(
             // captured, so the strips are the size the bars will be.
             crate::library_draw::measure_words(r, st);
             if st.floating_bar() {
+                batch.mark_controls();
                 // The page colour washed up behind the bar (it is part of what the bar blurs).
                 let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
                 glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
@@ -334,6 +337,7 @@ fn draw_app_frame(
         crate::title_draw::draw_title_overlays(gl, r, batch, st);
     }
     draw_toast(gl, r, batch, st);
+    crate::page_slide::finish(batch, st);
     let side = st.side_frame();
     if side > 0.0 {
         // Everything above was laid out beside the sidebar, in the column: move it there,
@@ -405,6 +409,7 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         for (light, a) in [(st.hover_left, st.motion.hover_out.x), (st.hover_shown, st.motion.hover_in.x)] {
             let Some((rect, top, bottom)) = light else { continue };
             let rr = wash_r(pal, d, rect);
+            let a = a * st.menu_light_gate(rect);
             if a > 0.003 {
                 batch.rect_tb(rect, Rgba::hex(pal.text).with_alpha(0.08 * a.clamp(0.0, 1.0)), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
             }
@@ -889,6 +894,7 @@ fn draw_holo_checkbox(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, 
 }
 
 fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    batch.mark_controls();
     let pal = palette(st);
     let _ = (gl, r);
     let d = st.density;
@@ -1034,6 +1040,7 @@ fn main_tab_title(tab: MainTab) -> &'static str {
 /// Modern's tab header: plain page, the title at 16, the Manga | Anime track beside the
 /// controls, and the controls as glass (a capsule of icons, a round button, or words).
 fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, tab: MainTab) {
+    batch.mark_controls();
     let pal = palette(st);
     let d = st.density;
     let (cx, cw, hb) = (st.content_left(), st.content_width(), st.header_bottom());
@@ -1382,6 +1389,7 @@ fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 /// The title page's header while chapters are being picked: a cross to stop, how many
 /// are picked, and "Select all".
 fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    batch.mark_controls();
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
@@ -1464,6 +1472,7 @@ pub(crate) fn sub_title_px(r: &mut Renderer, st: &mut AppState, pal: &Palette, t
 fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, title: &str, words: &str) -> gp::HeaderRects {
     let pal = palette(st);
     let d = st.density;
+    batch.mark_controls();
     let (mut fill, under) = (control_glass(st), bg(st));
     if st.top_scrolls() {
         // A page that scrolls its top (the Extensions page, the Private library): plain until
@@ -1483,8 +1492,10 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     }
     let h = st.header_rects();
     let back = h.lead.unwrap_or_default();
-    glass::draw_capsule(batch, pal, d, back, fill, under);
-    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false));
+    // The Back button forms in place as a page opens from a main page (and dissolves going back).
+    let form = st.back_form();
+    glass::draw_capsule_formed(batch, pal, d, back, fill, under, form);
+    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false).with_alpha(form));
     if let (Some(t), Some((_, gp::Trailing::Icons(_)))) = (h.trailing, st.header_spec()) {
         glass::draw_capsule(batch, pal, d, t, fill, under);
     }
@@ -1609,6 +1620,7 @@ fn draw_search_header_with_lang(
     st: &mut AppState,
     title: &str,
 ) {
+    batch.mark_controls();
     let pal = palette(st);
     if st.search_active {
         draw_inline_search_header(gl, r, batch, st);
@@ -1766,6 +1778,7 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
 pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
     let Some(tab) = st.bar_tab().filter(|_| st.subpage_bar() && st.floating_bar()) else { return };
+    batch.mark_controls();
     let pal = palette(st);
     crate::library_draw::measure_words(r, st);
     glass::draw_bottom_fade(batch, pal, st.density, st.width, st.height, 130.0 * st.density, bg(st));

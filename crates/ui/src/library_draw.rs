@@ -344,6 +344,7 @@ pub(crate) fn draw_cover_tick(batch: &mut Batch, st: &AppState, pal: &Palette, c
 
 /// Close, "N selected" and "Select all": the skeleton of every opened page.
 pub(crate) fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, scrolled: bool) {
+    batch.mark_controls();
     let pal = palette(st);
     let d = st.density;
     let (mut fill, under) = (control_glass(st), bg(st));

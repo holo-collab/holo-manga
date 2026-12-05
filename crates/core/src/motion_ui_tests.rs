@@ -525,3 +525,15 @@ fn back_button_forms_in_place_while_a_page_opens_and_the_wide_pages_slide_too() 
     st.screen = Screen::Settings;
     assert!(st.page_change_seen().is_some());
 }
+
+#[test]
+fn the_mouse_light_on_a_menu_line_waits_for_the_glass_to_grow_under_it() {
+    let (_db, mut st) = title(Look::Modern);
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(0.0);
+    let row = st.title_menu_rows()[1].0;
+    assert_eq!(st.menu_light_gate(row), 0.0, "nothing grown yet");
+    run_to_rest(&mut st);
+    assert_eq!(st.menu_light_gate(row), 1.0);
+    assert_eq!(st.menu_light_gate(Rect::new(1.0, 2.0, 3.0, 4.0)), 1.0, "other things are not gated");
+}
