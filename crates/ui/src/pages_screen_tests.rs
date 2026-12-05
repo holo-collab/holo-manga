@@ -324,6 +324,12 @@ fn the_tab_pages_scroll_their_top_away() {
     assert!(top != scrolled);
     save("private-scrolled-dark", &scrolled);
     let (_db, mut e) = browse_state(true, Look::Modern, true);
+    // The page lost its Manga | Anime row when it gained a Back button, and six extensions
+    // then just fit the screen: a longer list is what has to scroll.
+    for n in 0..8 {
+        let x = RepoExtension { name: format!("Extra {n}"), pkg: format!("p.extra{n}"), lang: "en".into(), code: 5, version: "1.4.5".into(), installed_code: 0, repo_base_url: "https://r.example".into(), ..Default::default() };
+        e.repo_extensions.push(x);
+    }
     let before = shot(&gl, &mut r, &mut pages, &mut e);
     e.scroll_y = 60.0 * D;
     let after = shot(&gl, &mut r, &mut pages, &mut e);
