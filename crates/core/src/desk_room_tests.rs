@@ -448,7 +448,7 @@ fn more_groups_sit_side_by_side_as_cards_of_at_least_360() {
             // Rows of one group stack in one column; groups in different columns share a top.
             let mut columns: Vec<f32> = infos.iter().map(|i| i.fx).collect();
             columns.dedup_by(|a, b| (*a - *b).abs() < 0.01);
-            let n_groups = if look == Look::Modern { 3 } else { 4 };
+            let n_groups = 3;
             assert_eq!(columns.len(), n_groups, "{tag}: a column for each group (until they wrap)");
             for i in infos.iter() {
                 assert!((i.fw - (col_w + 2.0 * inset)).abs() < 0.01, "{tag}");
@@ -844,4 +844,36 @@ fn the_titles_are_not_built_again_while_the_history_has_not_changed() {
     db.remove_history(first.chapter_id).unwrap();
     st.reload_history(&db, 0);
     assert_eq!(st.history_pickup_builds, built + 1, "the history changed");
+}
+
+#[test]
+fn classic_more_on_a_wide_window_has_modern_s_three_groups_side_by_side_with_level_tops() {
+    let (_db, st) = room(1700.0, Look::Classic, Screen::Main(MainTab::More));
+    let (cols, col_w) = st.more_columns();
+    assert!(cols >= 3, "{cols}");
+    let infos = st.more_infos();
+    let at = |r: MoreRow| infos.iter().find(|i| i.row == r).cloned().unwrap();
+    // Switches | library things | Settings and About.
+    let (a, b, c) = (at(MoreRow::DownloadedOnly), at(MoreRow::PrivateLibrary), at(MoreRow::Settings));
+    assert!(a.fx < b.fx && b.fx < c.fx, "left to right");
+    assert_eq!((a.y, b.y), (c.y, c.y), "tops level");
+    assert_eq!(at(MoreRow::Incognito).fx, a.fx);
+    for r in [MoreRow::Categories, MoreRow::Downloads, MoreRow::Addons, MoreRow::Translations] {
+        assert_eq!(at(r).fx, b.fx, "{r:?} is in the library things column");
+    }
+    assert_eq!(at(MoreRow::About).fx, c.fx);
+    // Side by side means close: the gap is the normal gutter, not a spread over the window.
+    assert!((b.fx - a.fx - (col_w + 12.0)).abs() < 0.01 && (c.fx - b.fx - (col_w + 12.0)).abs() < 0.01);
+}
+
+#[test]
+fn classic_more_on_a_phone_keeps_its_old_four_thin_groups() {
+    let (_db, st) = room(420.0, Look::Classic, Screen::Main(MainTab::More));
+    assert_eq!(st.more_columns().0, 1);
+    let infos = st.more_infos();
+    let y = |r: MoreRow| infos.iter().find(|i| i.row == r).unwrap().y;
+    // Private library alone in its group: a gap before and after it, as before.
+    let gap_before = y(MoreRow::PrivateLibrary) - (y(MoreRow::Incognito) + infos.iter().find(|i| i.row == MoreRow::Incognito).unwrap().h);
+    let gap_after = y(MoreRow::Categories) - (y(MoreRow::PrivateLibrary) + infos.iter().find(|i| i.row == MoreRow::PrivateLibrary).unwrap().h);
+    assert!(gap_before > 0.0 && gap_after > 0.0);
 }
