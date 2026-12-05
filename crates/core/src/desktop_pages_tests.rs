@@ -535,3 +535,21 @@ fn on_the_classic_search_page_back_the_covers_and_the_language_chip_light_with_t
         assert!(!lit(&st, Rect::new(cover.x + cover.w + 2.0, cover.y + 40.0, 4.0, 10.0)), "in_use={in_use}: the gap between covers does not");
     }
 }
+
+#[test]
+fn the_tip_for_back_on_the_search_page_does_not_cover_a_chip_with_the_field_in_use_or_not() {
+    for in_use in [true, false] {
+        let st = search_page(Look::Modern, in_use);
+        let sh = st.frame_shift();
+        let back = st.back_rect().unwrap();
+        let back = Rect::new(back.x + sh, back.y, back.w, back.h);
+        let avoid = st.tip_avoid_rects();
+        let tip = super::ui_tip::tip_box(back, (96.0, 28.0), (st.window_w(), st.height), 1.0, &avoid);
+        for (i, c) in st.search_scope_chips().into_iter().enumerate() {
+            let c = Rect::new(c.x + sh, c.y, c.w, c.h);
+            assert!(avoid.contains(&c), "in_use={in_use}: chip {i} is one of the controls the tip avoids");
+            let overlap = tip.x < c.x + c.w && tip.x + tip.w > c.x && tip.y < c.y + c.h && tip.y + tip.h > c.y;
+            assert!(!overlap, "in_use={in_use}: the tip {tip:?} covers chip {i} {c:?}");
+        }
+    }
+}
