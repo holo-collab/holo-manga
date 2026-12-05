@@ -1228,6 +1228,8 @@ pub struct AppState {
     pub detail_return: Vec<(usize, MangaItem)>,
     /// Classic's "+N" chip and author names, as last drawn (screen places).
     pub detail_genre_more: Option<(Rect, usize)>,
+    /// Classic: "Show less" after the open tags, where the drawing put it.
+    pub detail_genre_less: Option<Rect>,
     pub detail_author_names: Vec<(Rect, String)>,
     /// "N selected", made once per count.
     pub sel_words: std::cell::RefCell<(usize, std::sync::Arc<str>)>,
@@ -1331,6 +1333,8 @@ pub struct AppState {
     pub rtx_hdr: bool,
     /// Whether the screen is showing HDR now (Windows' HDR switch); None when unknown.
     pub hdr_screen: Option<bool>,
+    /// The graphics system a computer started with ("Vulkan", "DirectX 12", "Metal"); the host sets it.
+    pub graphics_name: String,
     /// A computer's window fills the screen now (told by the host; draws the player's mark).
     pub window_full: bool,
     /// RTX video needs NVIDIA's libraries downloaded first (Linux).
@@ -1578,6 +1582,7 @@ impl AppState {
             title_search: None,
             detail_return: Vec::new(),
             detail_genre_more: None,
+            detail_genre_less: None,
             detail_author_names: Vec::new(),
             sel_words: std::cell::RefCell::new((0, std::sync::Arc::from(""))),
             wrap_cache: HashMap::new(),
@@ -1629,6 +1634,7 @@ impl AppState {
             desktop: false,
             rtx_video: false,
             rtx_hdr: false,
+            graphics_name: String::new(),
             hdr_screen: None,
             window_full: false,
             rtx_files_needed: false,
@@ -6843,6 +6849,10 @@ impl AppState {
                         self.detail_desc_expanded = true;
                         return;
                     }
+                    if self.detail_genre_less.is_some_and(|r| r.contains(x, y)) {
+                        self.detail_desc_expanded = false;
+                        return;
+                    }
 
                     // Description / Synopsis (tap pill to select/copy partial text, or tap body to expand/collapse!)
                     let desc_top = 244.0 * d;
@@ -6901,12 +6911,25 @@ impl AppState {
                 };
                 let ch_h = 60.0 * d;
                 if list_y >= 0.0 {
-                    let row = (list_y / ch_h) as usize;
+                    let line = (list_y / ch_h) as usize;
+                    // Columns (a computer's right pane): which one the tap is in, none in a gap.
+                    let (cols, col_w) = if two_pane { self.title_cols() } else { (1, self.width) };
+                    let (mut col, mut right) = (0usize, self.width);
+                    if cols > 1 {
+                        let gap = ui_flow::GAP_DP * d;
+                        let rel = x - (left_w + d);
+                        col = if rel < 0.0 { cols } else { (rel / (col_w + gap)) as usize };
+                        if col >= cols || rel - col as f32 * (col_w + gap) >= col_w {
+                            return;
+                        }
+                        right = left_w + d + col as f32 * (col_w + gap) + col_w;
+                    }
+                    let row = line * cols + col;
                     let visible = self.visible_detail_chapters();
                     if let Some(target_ch) = visible.get(row).cloned() {
-                        if x > self.width - 58.0 * d {
+                        if x > right - 58.0 * d {
                             self.on_download_button(&target_ch, db, now_ms);
-                        } else if self.shows_translate_circle() && x > self.width - 106.0 * d {
+                        } else if self.shows_translate_circle() && x > right - 106.0 * d {
                             self.on_translate_button(&target_ch, db, now_ms);
                         } else {
                             let reader_chs = self.deduped_detail_chapters();
@@ -8365,7 +8388,7 @@ pub use ui_motion::{page_key, MenuView};
 #[path = "ui_title_search.rs"]
 mod ui_title_search;
 pub use ui_title::GENRE_ROW_DP;
-pub use ui_title_search::{author_names, fold_chips, lay_out_names, tag_words, AuthorSpan, ChipHit, GenreLayout, TitleSearch};
+pub use ui_title_search::{SHOW_LESS, author_names, fold_chips, lay_out_names, tag_words, AuthorSpan, ChipHit, GenreLayout, TitleSearch};
 #[cfg(test)]
 #[path = "title_search_tests.rs"]
 mod title_search_tests;
@@ -8441,6 +8464,9 @@ pub use ui_settings_wide::{SecBox, SetRowKind, SettingsWide, WIDE_SECTIONS};
 #[cfg(test)]
 #[path = "desk_room_tests.rs"]
 mod desk_room_tests;
+#[cfg(test)]
+#[path = "title_cols_tests.rs"]
+mod title_cols_tests;
 #[path = "glass_parts.rs"]
 pub mod glass_parts;
 #[cfg(test)]

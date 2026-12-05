@@ -4071,6 +4071,7 @@ fn draw_manga_detail(
     // with "+N" for the rest; every tag once it is open. Each opens the "search for this" list.
     st.detail_genre_chips.clear();
     st.detail_genre_more = None;
+    st.detail_genre_less = None;
     let tags = manga_core::ui::tag_words(&m.genre);
     if !tags.is_empty() {
         let (em, weight) = (pal.px(Role::Chip, d), pal.weight(Role::Chip));
@@ -4078,7 +4079,18 @@ fn draw_manga_detail(
         let widths: Vec<f32> = tags.iter().map(|t| r.measure(t, em, 140.0 * d, weight) + 16.0 * d).collect();
         let max_rows = if st.detail_desc_expanded { usize::MAX } else if two_pane && st.desktop { 2 } else { 1 };
         let plus_w = |n: usize, r: &mut Renderer| r.measure(&format!("+{n}"), em, 140.0 * d, weight) + 16.0 * d;
-        let (rects, plus, rows) = manga_core::ui::fold_chips(&widths, area_w, max_rows, &mut |n| plus_w(n, r), d);
+        let (mut rects, plus, mut rows) = manga_core::ui::fold_chips(&widths, area_w, max_rows, &mut |n| plus_w(n, r), d);
+        // Open, after a fold: "Show less" follows the last tag.
+        let was_folded = st.detail_desc_expanded && manga_core::ui::fold_chips(&widths, area_w, if two_pane && st.desktop { 2 } else { 1 }, &mut |n| plus_w(n, r), d).1.is_some();
+        let mut less_rel = None;
+        if was_folded {
+            let mut w2 = widths.clone();
+            w2.push(r.measure(manga_core::ui::SHOW_LESS, em, 140.0 * d, weight) + 16.0 * d);
+            let (all2, _, rows2) = manga_core::ui::fold_chips(&w2, area_w, usize::MAX, &mut |n| plus_w(n, r), d);
+            less_rel = all2.last().copied();
+            rows = rows2;
+            rects.truncate(widths.len());
+        }
         let gy0 = cur_local + 4.0 * d;
         let row_step = manga_core::ui::GENRE_ROW_DP * d;
         let place = |rel: Rect| Rect::new(16.0 * d + rel.x, info_y0 + gy0 + (rel.y / row_step).round() * 30.0 * d, rel.w, 24.0 * d);
@@ -4097,6 +4109,11 @@ fn draw_manga_detail(
             chip(rect, &format!("+{n}"), r, batch);
             st.detail_genre_more = Some((rect, n));
         }
+        if let Some(rel) = less_rel {
+            let rect = place(rel);
+            chip(rect, manga_core::ui::SHOW_LESS, r, batch);
+            st.detail_genre_less = Some(rect);
+        }
         cur_local = gy0 + (rows.saturating_sub(1)) as f32 * 30.0 * d + 34.0 * d;
     }
 
@@ -4105,7 +4122,8 @@ fn draw_manga_detail(
     let (ch_x, ch_w, ch_hdr_screen_y, ch_list_top_y, ch_clip_top) = if two_pane {
         batch.rect(Rect::new(left_w, hb, d, view_h + st.bot_ins), Rgba::hex(pal.div), 0.0);
         let list_view_h = (view_h - 48.0 * d).max(1.0);
-        st.max_scroll = (visible_chs.len() as f32 * ch_h + 96.0 * d - list_view_h).max(0.0);
+        let lines = visible_chs.len().div_ceil(st.title_cols().0.max(1));
+        st.max_scroll = (lines as f32 * ch_h + 96.0 * d - list_view_h).max(0.0);
         (left_w + d, st.width - left_w - d, hb, hb + 48.0 * d - st.scroll_y, hb + 48.0 * d)
     } else {
         let hdr_local = cur_local.max(manga_core::ui::DETAIL_CH_HDR_MIN * d);
@@ -4128,8 +4146,11 @@ fn draw_manga_detail(
         batch.rect(Rect::new(ch_x + inset, ch_list_top_y, ch_w - 2.0 * inset, visible_chs.len() as f32 * ch_h - d), Rgba::hex(pal.card), pal.r_card * d);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    // A computer's right pane flows the rows into columns: row `row` has a cell of its own.
+    let wide_cols = two_pane && st.title_cols().0 > 1;
     for (row, ch) in visible_chs.iter().enumerate() {
-        let cy = ch_list_top_y + row as f32 * ch_h;
+        let (ch_x, ch_w, rel) = if wide_cols { st.classic_chapter_cell(row) } else { (ch_x, ch_w, row as f32 * ch_h) };
+        let cy = ch_list_top_y + rel;
         if cy + ch_h < ch_clip_top || cy > st.height {
             continue;
         }
@@ -4155,7 +4176,7 @@ fn draw_manga_detail(
         let nx = if ch.read { ch_x + 16.0 * d + sh } else { ch_x + 28.0 * d + sh };
         let selecting = st.selecting_chapters();
         let tl_circle = st.shows_translate_circle() && !selecting;
-        let text_max_w = (st.width - nx - if tl_circle { 112.0 } else { 64.0 } * d).max(60.0);
+        let text_max_w = ((ch_x + ch_w) - nx - if tl_circle { 112.0 } else { 64.0 } * d).max(60.0);
         r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, pal.px(Role::RowTitle, d), text_max_w, tc, pal.weight(Role::RowTitle));
         let mut sub = String::new();
         let anime_row = st.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
@@ -4206,7 +4227,7 @@ fn draw_manga_detail(
             r.text(gl, batch, &sub, nx, cy + 47.0 * d, pal.px(Role::RowDesc, d), text_max_w, sub_col, pal.weight(Role::RowDesc));
         }
 
-        let btn_cx = st.width - 30.0 * d;
+        let btn_cx = ch_x + ch_w - 30.0 * d;
         let btn_cy = cy + ch_h * 0.5;
         if selecting {
             // A tick box in place of the download button.

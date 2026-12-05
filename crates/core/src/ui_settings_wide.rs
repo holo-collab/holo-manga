@@ -276,7 +276,7 @@ impl AppState {
                 .collect(),
             SettingsSection::About => vec![
                 ("Holo Manga", "Version 0.6.1".into(), SetRowKind::Action("")),
-                ("Renderer", "OpenGL ES 3.0".into(), SetRowKind::Action("")),
+                ("Renderer", self.renderer_words(), SetRowKind::Action("")),
                 ("Library stats", format!("{} titles · {} sources", self.library.len(), self.sources.len()), SetRowKind::Action("")),
                 ("Open-source licenses", "Software this app uses".into(), SetRowKind::Action("View")),
                 ("Run setup again", "The first-start guide again".into(), SetRowKind::Action("Start")),
@@ -288,6 +288,17 @@ impl AppState {
 
     /// True when Settings is one page of every section: a computer's window wide enough for the
     /// side panel. (The window under 900 dp keeps the list of sections that open.)
+    /// What About says is drawing the page: OpenGL ES on a phone, the computer's own graphics system.
+    pub fn renderer_words(&self) -> String {
+        if !self.desktop {
+            "OpenGL ES 3.0".into()
+        } else if self.graphics_name.is_empty() {
+            "Not known".into()
+        } else {
+            self.graphics_name.clone()
+        }
+    }
+
     pub fn settings_wide(&self) -> bool {
         self.screen == Screen::Settings && self.settings_one_page()
     }

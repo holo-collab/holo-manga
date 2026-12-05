@@ -1068,6 +1068,9 @@ impl AppState {
             for (rect, _) in self.title_chip_hits() {
                 self.push_clipped(out, rect, "");
             }
+            if let Some(rect) = self.title_less_hit() {
+                self.push_clipped(out, rect, "");
+            }
             self.title_rows_spots(out, probe);
             return;
         }
@@ -1081,7 +1084,7 @@ impl AppState {
             self.push_clipped(out, rect, "");
         }
         // Author names, tags and "+N" (their places are the ones last drawn).
-        for rect in self.detail_author_names.iter().map(|(r, _)| *r).chain(self.detail_genre_chips.iter().map(|(r, _)| *r)).chain(self.detail_genre_more.map(|(r, _)| r)) {
+        for rect in self.detail_author_names.iter().map(|(r, _)| *r).chain(self.detail_genre_chips.iter().map(|(r, _)| *r)).chain(self.detail_genre_more.map(|(r, _)| r)).chain(self.detail_genre_less) {
             self.push_clipped(out, rect, "");
         }
         if let Some(b) = self.detail_filter_button() {
@@ -1101,7 +1104,9 @@ impl AppState {
         let d = self.density;
         let n = if self.title_flow_on() { self.title_rows().len() } else { self.visible_detail_chapters().len() };
         let Some(first) = self.detail_row_rect(0) else { return };
-        for i in Self::rows_near(probe, first.y, first.h, n) {
+        // Columns: the rows of a line sit side by side, so near the probe is a whole line.
+        let cols = self.title_cols().0.max(1);
+        for i in Self::rows_near(probe, first.y, first.h, n.div_ceil(cols)).flat_map(|line| (line * cols..(line * cols + cols).min(n))) {
             let Some(row) = self.detail_row_rect(i) else { continue };
             if self.title_flow_on() {
                 if let Some(g) = self.title_row_geom(i) {

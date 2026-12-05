@@ -481,6 +481,7 @@ impl Gfx {
         let (_instance, surface, adapter, device, queue) = found?;
         let info = adapter.get_info();
         log::info!("drawing with {} on {:?}", info.name, info.backend);
+        GRAPHICS_NAME.with(|n| *n.borrow_mut() = graphics_system_name(info.backend).to_string());
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
@@ -1767,6 +1768,22 @@ impl App {
     }
 }
 
+thread_local! {
+    /// The graphics system the window started with, for Settings > About.
+    static GRAPHICS_NAME: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The graphics system's name in everyday words.
+fn graphics_system_name(b: wgpu::Backend) -> &'static str {
+    match b {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Dx12 => "DirectX 12",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Gl => "OpenGL",
+        _ => "Not known",
+    }
+}
+
 impl ApplicationHandler<Msg> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() {
@@ -1779,6 +1796,7 @@ impl ApplicationHandler<Msg> for App {
                     hide_from_capture(&g.window, true);
                 }
                 self.gfx = Some(g);
+                self.state.graphics_name = GRAPHICS_NAME.with(|n| n.borrow().clone());
                 // Opened with the window: on Wayland it starts up in the background and
                 // must be ready (and know the window has the keyboard) before the first copy.
                 self.clipboard();

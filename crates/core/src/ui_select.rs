@@ -94,6 +94,10 @@ impl AppState {
         let d = self.density;
         let hb = self.header_bottom();
         let ch_h = 60.0 * d;
+        if self.detail_is_two_pane() && self.title_cols().0 > 1 {
+            let (x, w, rel) = self.classic_chapter_cell(row);
+            return Some(Rect::new(x, hb + 48.0 * d - self.scroll_y + rel, w, ch_h));
+        }
         let (x, y) = if self.detail_is_two_pane() {
             (self.detail_left_pane_w(), hb + 48.0 * d - self.scroll_y)
         } else {
@@ -112,7 +116,19 @@ impl AppState {
         if x < first.x || y < first.y || y < self.header_bottom() {
             return None;
         }
-        let row = ((y - first.y) / first.h) as usize;
+        let line = ((y - first.y) / first.h) as usize;
+        let (cols, col_w) = self.title_cols();
+        let mut col = 0;
+        if self.detail_is_two_pane() && cols > 1 {
+            let gap = ui_flow::GAP_DP * self.density;
+            let rel = x - first.x;
+            col = (rel / (col_w + gap)) as usize;
+            // None in the gap between two columns, or past the last.
+            if col >= cols || rel - col as f32 * (col_w + gap) >= col_w {
+                return None;
+            }
+        }
+        let row = line * cols.max(1) + col;
         (row < self.visible_detail_chapters().len()).then_some(row)
     }
 
