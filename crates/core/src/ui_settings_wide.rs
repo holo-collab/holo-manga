@@ -62,10 +62,14 @@ pub enum SetRowKind {
 
 /// The most grey lines a Settings note may use before it is cut with an ellipsis.
 pub const NOTE_MAX_LINES: usize = 3;
+/// The most lines a row's name may use before an ellipsis.
+pub const NAME_MAX_LINES: usize = 2;
 
 /// A Modern settings row is 60 dp high, Classic's 68.
 const MODERN_ROW_DP: f32 = 60.0;
 const CLASSIC_ROW_DP: f32 = 68.0;
+/// A second line of a Classic row's name.
+pub const CLASSIC_NAME_LINE_DP: f32 = 20.0;
 
 /// Where Reader's "Qualcomm AI chip" row is on a phone.
 pub const QUALCOMM_ROW: usize = 5;
@@ -117,6 +121,31 @@ impl AppState {
         }
     }
 
+    /// How wide a row's name may run (pixels): Modern gives it the note's room; Classic draws it
+    /// a little wider (it stops before a long value or the switch).
+    pub fn settings_name_room_px(&self, kind: &SetRowKind, fx: f32, fw: f32) -> f32 {
+        if self.modern() {
+            return self.settings_note_room_px(kind, fx, fw);
+        }
+        let d = self.density;
+        let value_w = match kind {
+            SetRowKind::Value(v) => self.end_est_px(v, 13.0, 132.0),
+            _ => 0.0,
+        };
+        (fw - 110.0 * d).min(fw - value_w - 50.0 * d).max(40.0 * d)
+    }
+
+    /// How many lines (1 or 2) a row's name needs in `room_px`.
+    pub fn settings_name_lines(&self, name: &str, room_px: f32) -> usize {
+        if let Some(n) = self.name_measured(name, room_px) {
+            return n.clamp(1, NAME_MAX_LINES);
+        }
+        // Until the drawing side has measured it (it does, before any layout it draws from), a
+        // name is taken to fit: a guess from the letters would wrap short names beside a value.
+        let _ = room_px;
+        1
+    }
+
     /// How many lines (1 to [NOTE_MAX_LINES]) a note needs in `room_px`: the drawing side's
     /// measurement if it has made one, else a guess.
     pub fn settings_note_lines(&self, note: &str, room_px: f32) -> usize {
@@ -138,14 +167,28 @@ impl AppState {
         dp * self.density
     }
 
+    /// A settings row's height (pixels) with `name_lines` lines of name and `lines` of note.
+    /// Each name line past the first adds its own height (Classic's name is a little taller).
+    pub fn settings_row_h2_px(&self, name_lines: usize, lines: usize) -> f32 {
+        let extra = name_lines.max(1) - 1;
+        let dp = if self.modern() {
+            let base = gp::row_min_dp(lines);
+            if extra == 0 { base } else { base.max(2.0 * gp::ROW_PAD_Y_DP + name_lines as f32 * gp::ROW_NAME_LINE_DP + 1.0 + lines as f32 * gp::ROW_DESC_LINE_DP) }
+        } else {
+            ui_parts::row_height_dp(CLASSIC_ROW_DP, lines, ui_more::DESC_LINE_DP) + extra as f32 * CLASSIC_NAME_LINE_DP
+        };
+        dp * self.density
+    }
+
     /// Each row's `(top from the first row's top, height, note lines)`, for rows in the frame
     /// `fx`, `fw` wide. Drawing, taps, hover and the scroll length all read this.
     pub fn settings_row_layout(&self, rows: &[(String, String, SetRowKind)], fx: f32, fw: f32) -> Vec<(f32, f32, usize)> {
         let mut y = 0.0;
         rows.iter()
-            .map(|(_, note, kind)| {
+            .map(|(title, note, kind)| {
                 let lines = self.settings_note_lines(note, self.settings_note_room_px(kind, fx, fw));
-                let h = self.settings_row_h_px(lines);
+                let name_lines = self.settings_name_lines(title, self.settings_name_room_px(kind, fx, fw));
+                let h = self.settings_row_h2_px(name_lines, lines);
                 let out = (y, h, lines);
                 y += h;
                 out

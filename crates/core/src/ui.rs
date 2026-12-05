@@ -8469,7 +8469,7 @@ pub mod ui_flow;
 mod ui_deep;
 #[path = "ui_settings_wide.rs"]
 mod ui_settings_wide;
-pub use ui_settings_wide::{SecBox, SetRowKind, SettingsWide, NOTE_MAX_LINES, QUALCOMM_ROW, WIDE_SECTIONS};
+pub use ui_settings_wide::{CLASSIC_NAME_LINE_DP, SecBox, SetRowKind, SettingsWide, NAME_MAX_LINES, NOTE_MAX_LINES, QUALCOMM_ROW, WIDE_SECTIONS};
 #[cfg(test)]
 #[path = "desk_room_tests.rs"]
 mod desk_room_tests;

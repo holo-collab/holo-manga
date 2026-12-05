@@ -163,3 +163,77 @@ fn the_qualcomm_row_where_the_chip_cannot_be_used_is_not_tappable() {
         assert!(matches!(st.settings_rows(SettingsSection::Reader)[QUALCOMM_ROW].2, SetRowKind::Action("Add-ons")));
     }
 }
+
+// ---- names that wrap ----
+
+/// Tells the state a row's name wraps to `lines` lines in the room the row gives its name.
+fn wrap_name(st: &AppState, sec: SettingsSection, idx: usize, lines: usize) {
+    let (title, _, kind) = st.settings_rows(sec)[idx].clone();
+    st.set_name_measured(&title, st.settings_name_room_px(&kind, 0.0, st.width), lines);
+}
+
+#[test]
+fn a_two_line_name_makes_its_row_taller_in_both_looks() {
+    let sec = SettingsSection::Translation;
+    // A name line adds 18 dp in Modern (the name's line) and 20 in Classic.
+    for (look, add) in [(Look::Modern, 11.0), (Look::Classic, 20.0)] {
+        let (_db, st) = phone(look, sec);
+        // "Translate into" (row 5): one-line note, one-line name, then a two-line name.
+        wrap(&st, sec, 5, 1);
+        wrap_name(&st, sec, 5, 1);
+        let one = dp(st.settings_sub_layout(sec)[5].1);
+        let top6 = st.settings_sub_layout(sec)[6].0;
+        wrap_name(&st, sec, 5, 2);
+        let two = dp(st.settings_sub_layout(sec)[5].1);
+        assert_eq!(two - one, add, "{look:?}");
+        assert_eq!(dp(st.settings_sub_layout(sec)[6].0 - top6), add, "the next row moves down ({look:?})");
+        // More lines than two are not given.
+        wrap_name(&st, sec, 5, 4);
+        assert_eq!(dp(st.settings_sub_layout(sec)[5].1), two, "{look:?}");
+        // A name and a note that both wrap add up.
+        wrap(&st, sec, 5, 2);
+        wrap_name(&st, sec, 5, 2);
+        assert!(dp(st.settings_sub_layout(sec)[5].1) > two, "{look:?}");
+    }
+}
+
+#[test]
+fn a_tap_on_the_second_name_line_still_hits_the_row() {
+    let sec = SettingsSection::Translation;
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = phone(look, sec);
+        wrap(&st, sec, 6, 1);
+        wrap_name(&st, sec, 6, 2);
+        let r = st.settings_row_rect(sec, 6);
+        let y = r.y + r.h - 4.0 * D;
+        assert!(y > r.y + st.settings_row_h_px(1), "below where a one-line row ended ({look:?})");
+        st.on_touch(0, 200.0, y, 40_000, &db);
+        st.on_touch(2, 200.0, y, 40_040, &db);
+        assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::AiService), "{look:?}");
+    }
+}
+
+#[test]
+fn the_wide_page_cards_grow_with_a_two_line_name() {
+    for look in [Look::Modern, Look::Classic] {
+        let mut st = AppState::new(1.0);
+        st.desktop = true;
+        st.width = 1400.0;
+        st.height = 900.0;
+        st.settings.look = look;
+        st.settings.setup_done = true;
+        st.settings.new_look_note_seen = true;
+        st.set_window_width(1400.0);
+        st.screen = Screen::Settings;
+        let sec = SettingsSection::Translation;
+        let card_h = |st: &AppState| st.settings_wide_layout().boxes.iter().find(|b| b.sec == sec).unwrap().card.h;
+        let lay = st.settings_wide_layout();
+        let frame_w = lay.col_w + if look == Look::Modern { 2.0 * glass_parts::SIDE_DP } else { 0.0 };
+        let (title, _, kind) = st.settings_rows(sec)[4].clone();
+        let room = st.settings_name_room_px(&kind, 0.0, frame_w);
+        st.set_name_measured(&title, room, 1);
+        let before = card_h(&st);
+        st.set_name_measured(&title, room, 2);
+        assert!(card_h(&st) > before + 5.0, "{look:?}: {before} -> {}", card_h(&st));
+    }
+}

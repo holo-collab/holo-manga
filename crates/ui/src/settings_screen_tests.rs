@@ -227,9 +227,20 @@ fn no_settings_note_is_cut_on_a_phone() {
                 if crate::parts::note_is_cut(&mut r, sub, &lines, em, room, wt) {
                     bad.push(format!("{name}: \"{sub}\" is still cut after {} lines in {:.0} dp", lines.len(), room / d));
                 }
+                // The name is never cut: at most two lines, the last whole.
+                let (tem, twt) = (pal.px(Role::RowTitle, d), pal.weight(Role::RowTitle));
+                let name_room = st.settings_name_room_px(kind, 0.0, st.width);
+                let nlines = crate::parts::wrap_note(&mut r, title, tem, name_room, twt, manga_core::ui::NAME_MAX_LINES);
+                if crate::parts::note_is_cut(&mut r, title, &nlines, tem, name_room, twt) {
+                    bad.push(format!("{name}: the name is cut after {} lines in {:.0} dp", nlines.len(), name_room / d));
+                }
+                if st.settings_name_lines(title, name_room) != nlines.len().max(1) {
+                    bad.push(format!("{name}: the row was made for {} name lines, {} drawn", st.settings_name_lines(title, name_room), nlines.len()));
+                }
                 // The row is as tall as the lines drawn.
-                if layout[i].2 != lines.len().max(1) || (layout[i].1 - st.settings_row_h_px(lines.len().max(1))).abs() > 0.5 {
-                    bad.push(format!("{name}: row made for {} lines, {} drawn", layout[i].2, lines.len()));
+                let want = st.settings_row_h2_px(nlines.len().max(1), lines.len().max(1));
+                if layout[i].2 != lines.len().max(1) || (layout[i].1 - want).abs() > 0.5 {
+                    bad.push(format!("{name}: row is {:.0} dp for {} note lines; {} name + {} note lines drawn want {:.0} dp", layout[i].1 / d, layout[i].2, nlines.len(), lines.len(), want / d));
                 }
                 // The room stops before the real end part.
                 let value_w = settings_value_w(&mut r, pal, d, kind);

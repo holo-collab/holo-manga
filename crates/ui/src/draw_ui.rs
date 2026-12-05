@@ -5436,6 +5436,8 @@ pub(crate) fn draw_settings_row(
     // its lines, and the drawing wraps in.
     let room = st.settings_note_room_px(kind, fx, fw);
     let lines = crate::parts::wrap_note(r, sub, pal.px(Role::RowDesc, d), room, pal.weight(Role::RowDesc), manga_core::ui::NOTE_MAX_LINES);
+    let name_room = st.settings_name_room_px(kind, fx, fw);
+    let names = crate::parts::wrap_note(r, title, pal.px(Role::RowTitle, d), name_room, pal.weight(Role::RowTitle), manga_core::ui::NAME_MAX_LINES);
     let step = st.settings_row_h_px(3) - st.settings_row_h_px(2);
     if modern {
         if i > 0 {
@@ -5452,8 +5454,15 @@ pub(crate) fn draw_settings_row(
         // part (switch, chevron or a 36 dp button) in its own box; the words stop before it.
         let card = st.card_row_rect(Rect::new(fx, y, fw, row_h));
         let g = settings_row_grid(r, pal, d, card, kind);
-        let (tb, db) = gp::row_baselines_dp(row_h / d, lines.len());
-        r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, tcol, pal.weight(Role::RowTitle));
+        // The block of name lines and note lines is centred in the row.
+        let (nn, nl) = (names.len().max(1) as f32, lines.len() as f32);
+        let block = nn * gp::ROW_NAME_LINE_DP + if nl > 0.0 { 1.0 + nl * gp::ROW_DESC_LINE_DP } else { 0.0 };
+        let off = (row_h / d - block) * 0.5;
+        let tb = off + gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0;
+        let db = off + nn * gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0;
+        for (k, &(a, b)) in names.iter().enumerate() {
+            r.text(gl, batch, title[a..b].trim_end(), g.text_x, y + (tb + k as f32 * gp::ROW_NAME_LINE_DP) * d, pal.px(Role::RowTitle, d), name_room, tcol, pal.weight(Role::RowTitle));
+        }
         for (k, &(a, b)) in lines.iter().enumerate() {
             r.text(gl, batch, sub[a..b].trim_end(), g.text_x, y + db * d + k as f32 * step, de, room, dcol, dwt);
         }
@@ -5474,10 +5483,13 @@ pub(crate) fn draw_settings_row(
     }
     // The text on the left stops short of a long value on the right.
     let value_w = settings_value_w(r, pal, d, kind);
-    let text_w = (fw - 110.0 * d - 2.0 * sh).min(fw - value_w - 50.0 * d - 2.0 * sh);
-    r.text(gl, batch, title, fx + 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, tcol, pal.weight(Role::RowTitle));
+    let name_step = manga_core::ui::CLASSIC_NAME_LINE_DP * d;
+    for (k, &(a, b)) in names.iter().enumerate() {
+        r.text(gl, batch, title[a..b].trim_end(), fx + 18.0 * d + sh, y + 28.0 * d + k as f32 * name_step, pal.px(Role::RowTitle, d), name_room, tcol, pal.weight(Role::RowTitle));
+    }
+    let note_top = y + 49.0 * d + names.len().saturating_sub(1) as f32 * name_step;
     for (k, &(a, b)) in lines.iter().enumerate() {
-        r.text(gl, batch, sub[a..b].trim_end(), fx + 18.0 * d + sh, y + 49.0 * d + k as f32 * step, de, room, dcol, dwt);
+        r.text(gl, batch, sub[a..b].trim_end(), fx + 18.0 * d + sh, note_top + k as f32 * step, de, room, dcol, dwt);
     }
     // The end part sits in the middle of the row, however tall it is.
     let mid = y + row_h * 0.5 + 4.0 * d;
