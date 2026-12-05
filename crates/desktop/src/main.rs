@@ -566,6 +566,7 @@ struct App {
     player_fullscreen: bool,
     /// The block on screenshots the app last asked for (a new window gets it again).
     secure_on: bool,
+    frame_ms: Vec<f64>,
     /// The pointer is hidden over the playing video.
     cursor_hidden: bool,
     /// Windows: a hidden window OpenGL sets up on, for the video engine.
@@ -1350,7 +1351,23 @@ impl App {
         self.dirty = true;
     }
 
+    /// Draws a frame. With HOLO_FRAME_LOG set, the log gets the mean time of every 30 frames
+    /// (drawing and handing over to the screen), to compare two builds.
     fn draw(&mut self) {
+        let t0 = std::time::Instant::now();
+        self.draw_frame();
+        if std::env::var_os("HOLO_FRAME_LOG").is_some() {
+            self.frame_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
+            if self.frame_ms.len() >= 30 {
+                let mean = self.frame_ms.iter().sum::<f64>() / self.frame_ms.len() as f64;
+                let max = self.frame_ms.iter().cloned().fold(0.0, f64::max);
+                log::info!("frame time: mean {mean:.1} ms, max {max:.1} ms over {} frames", self.frame_ms.len());
+                self.frame_ms.clear();
+            }
+        }
+    }
+
+    fn draw_frame(&mut self) {
         let Some(g) = self.gfx.as_mut() else { return };
         let (w, h) = g.size();
         let hdr = self.hdr_video && g.hdr_format.is_some();
@@ -2148,6 +2165,7 @@ fn main() {
         rtx_files_arrived: false,
         player_fullscreen: false,
         secure_on: false,
+        frame_ms: Vec::new(),
         cursor_hidden: false,
         #[cfg(windows)]
         gl_host: None,
