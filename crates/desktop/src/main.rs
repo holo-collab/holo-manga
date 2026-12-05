@@ -432,6 +432,13 @@ impl Gfx {
             // Smaller than this, the screens have no room for their buttons.
             .with_min_inner_size(LogicalSize::new(480.0, 360.0))
             .with_window_icon(icon);
+        // Windows takes the task bar's larger picture separately; without it the task bar shows
+        // its plain program picture.
+        #[cfg(windows)]
+        let attrs = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(
+            attrs,
+            winit::window::Icon::from_rgba(icon::rgba(256), 256, 256).ok(),
+        );
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
         #[cfg(target_os = "linux")]
         let attrs = {
