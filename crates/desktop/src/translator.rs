@@ -2,11 +2,14 @@
 //! commands, with its reports handed back as messages. The models come from the desktop
 //! pack (tl_pack), which runs on the processor.
 
-use crate::host::{Msg, Sender};
+use crate::addons::{self, Stop};
+use crate::host::{AddonNews, Msg, Sender};
 use crate::tl_pack;
 use holo_translate::worker::{self, Job, Real, Service, TranslateJob, Worker};
+use manga_core::addons::Addon;
 use manga_core::ui::{AppCmd, AppState};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Models are closed after this long with nothing to translate.
@@ -16,6 +19,8 @@ pub struct Translator {
     worker: Worker,
     data: PathBuf,
     send: Sender,
+    /// Cancel for the pack download going now.
+    stop: Arc<Stop>,
 }
 
 fn service(state: &AppState) -> Service {
@@ -36,7 +41,7 @@ impl Translator {
             worker.send(Job::Remember(service(state)));
         }
         worker.send(Job::Pack);
-        Translator { worker, data: data.to_path_buf(), send }
+        Translator { worker, data: data.to_path_buf(), send, stop: Arc::new(Stop::default()) }
     }
 
     /// Asks the worker to report the pack again, after it was downloaded.
@@ -70,22 +75,29 @@ impl Translator {
             })),
             AppCmd::CancelTranslate { chapter_id } => self.worker.cancel(*chapter_id),
             AppCmd::DownloadTranslatePack { langs } => {
-                let (dir, langs, send) = (pack_dir(&self.data), langs.clone(), self.send.clone());
+                let (data, langs, send, stop) = (self.data.clone(), langs.clone(), self.send.clone(), self.stop.clone());
+                stop.clear();
                 std::thread::spawn(move || {
                     let fetch = |name: &str| -> Result<Box<dyn std::io::Read>, String> {
                         let resp = ureq::get(&format!("{}{name}", tl_pack::BASE)).call().map_err(|e| e.to_string())?;
                         Ok(Box::new(resp.into_body().into_reader()))
                     };
-                    let say = |t: String| send(Msg::Toast(t));
-                    let msg = tl_pack::download(&dir, &langs, &fetch, &say).unwrap_or_else(|e| e);
+                    let say = |done: u64, total: u64| send(Msg::Addon(AddonNews::Progress { addon: Addon::TranslationPack, done, total }));
+                    let news = match tl_pack::download(&pack_dir(&data), &langs, &fetch, &say, &stop) {
+                        Ok(_) => AddonNews::Done(Addon::TranslationPack),
+                        Err(e) if e == addons::CANCELLED => AddonNews::Cancelled(Addon::TranslationPack),
+                        Err(e) => AddonNews::Failed(Addon::TranslationPack, e),
+                    };
                     send(Msg::TranslatePackChanged);
-                    send(Msg::Toast(msg));
+                    send(Msg::Addon(news));
+                    addons::report_disk(&data, &send);
                 });
             }
+            AppCmd::CancelAddon(Addon::TranslationPack) => self.stop.press(),
             AppCmd::DeleteTranslatePack => {
                 tl_pack::delete(&pack_dir(&self.data));
                 self.worker.send(Job::Pack);
-                (self.send)(Msg::Toast("Translation pack deleted".into()));
+                (self.send)(Msg::Addon(AddonNews::Deleted(Addon::TranslationPack)));
             }
             // The phone shows these in its notification shade; the desktop has the Translations page.
             AppCmd::TranslateNotice { .. } | AppCmd::TranslateNoticeGone { .. } => {}

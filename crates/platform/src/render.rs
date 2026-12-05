@@ -101,6 +101,54 @@ pub struct Renderer {
     pub page_shift: f32,
     /// `capture_backdrop` already started this frame's drawing.
     captured: bool,
+    /// The press on a glass control, set by the drawing code each frame.
+    pub press: GlassPress,
+    press_rect: Option<[f32; 4]>,
+}
+
+/// A finger or mouse button held on a small piece of glass: the glass lights up under it (0..1)
+/// and grows a little. The drawing code sets this each frame from its springs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GlassPress {
+    /// The pointer is down (and has not turned into a drag).
+    pub down: bool,
+    pub at: (f32, f32),
+    /// Press light, 0..1.
+    pub value: f32,
+    /// Growth, 1.0 = none.
+    pub scale: f32,
+    /// Only glass up to this tall (screen pixels) takes a press: menus and sheets do not.
+    pub max_h: f32,
+}
+
+/// The glass shape the pointer is on: the last (topmost) real or flat glass instance that holds
+/// the point and is not taller than `max_h`.
+pub fn glass_under(items: &[manga_draw::batch::Instance], at: (f32, f32), max_h: f32) -> Option<[f32; 4]> {
+    items
+        .iter()
+        .rev()
+        .filter(|i| i.params[3] == manga_draw::batch::KIND_GLASS && i.rect[3] <= max_h)
+        .map(|i| i.rect)
+        .find(|r| at.0 >= r[0] && at.0 <= r[0] + r[2] && at.1 >= r[1] && at.1 <= r[1] + r[3])
+}
+
+/// The items with the pressed glass lit and grown about its middle. `None` when no glass is
+/// pressed (nothing is copied then).
+pub fn press_patch(items: &[manga_draw::batch::Instance], rect: [f32; 4], press: &GlassPress) -> Option<Vec<manga_draw::batch::Instance>> {
+    if press.value <= 0.0005 && (press.scale - 1.0).abs() < 0.0005 {
+        return None;
+    }
+    let same = |r: &[f32; 4]| (0..4).all(|k| (r[k] - rect[k]).abs() < 0.5);
+    let at = items.iter().position(|i| i.params[3] == manga_draw::batch::KIND_GLASS && same(&i.rect))?;
+    let mut out = items.to_vec();
+    let i = &mut out[at];
+    i.uv[2] = press.value;
+    i.extra[0] = press.at.0 - rect[0];
+    i.extra[1] = press.at.1 - rect[1];
+    let (cx, cy) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+    let (w, h) = (rect[2] * press.scale, rect[3] * press.scale);
+    i.rect = [cx - w * 0.5, cy - h * 0.5, w, h];
+    Some(out)
 }
 
 impl Renderer {
@@ -123,7 +171,15 @@ impl Renderer {
             frost_radius: 22.0,
             page_shift: 0.0,
             captured: false,
+            press: GlassPress { scale: 1.0, ..GlassPress::default() },
+            press_rect: None,
         }
+    }
+
+    /// Whether the pointer is on a piece of glass that takes a press, and if so whether it is a
+    /// bar (wide: the tab bar, a reader bar) rather than a button.
+    pub fn pressed_glass(&self) -> Option<bool> {
+        self.press_rect.map(|r| r[2] > r[3] * 3.2)
     }
 
     /// Returns the old budget, so a caller can lift it for a while.
@@ -374,9 +430,45 @@ impl Renderer {
     }
 
     /// `clear: false` draws over what's already there (the gallery's photo).
+    ///
+    /// Glass: when the batch holds frosted or real glass, everything before the first piece is
+    /// drawn, then the strips of the screen the glass covers are copied and blurred once (one
+    /// shared capture for all the glass on screen), then the rest is drawn over. Nothing is
+    /// captured when there is no glass, which is how glass off costs nothing.
     pub fn draw_layer(&mut self, gl: &Gl, batch: &Batch, screen: (i32, i32), clear: bool) {
         let items = batch.instances();
-        self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, items, screen, clear);
+        // The pointer's glass is found when it goes down and kept until its light has faded.
+        if self.press.down && self.press_rect.is_none() {
+            self.press_rect = glass_under(items, self.press.at, self.press.max_h);
+        } else if !self.press.down && self.press.value <= 0.0005 && (self.press.scale - 1.0).abs() < 0.0005 {
+            self.press_rect = None;
+        }
+        let patched = self.press_rect.and_then(|r| press_patch(items, r, &self.press));
+        let items = patched.as_deref().unwrap_or(items);
+        let first = if self.captured { None } else { items.iter().position(needs_backdrop) };
+        match first {
+            None => self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, items, screen, clear),
+            Some(k) => {
+                // A header wash (frost) comes before the glass over it: the glass must see the
+                // page as washed, so the wash is drawn from its own capture and the glass takes
+                // a second one. Without a wash in front there is one capture.
+                let g = items[k..].iter().position(is_real_glass).map(|n| n + k).filter(|&g| g > k);
+                self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[..k], screen, clear);
+                if let Some(g) = g {
+                    let regions = glass_strips(&items[k..g], screen);
+                    self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                    self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[k..g], screen, false);
+                    let regions = glass_strips(&items[g..], screen);
+                    self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                    self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[g..], screen, false);
+                } else {
+                    let regions = glass_strips(&items[k..], screen);
+                    self.pass.capture_backdrop(gl, screen, &regions, self.frost_radius);
+                    self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[k..], screen, false);
+                }
+                self.captured = true;
+            }
+        }
         if items.is_empty() {
             return;
         }
@@ -384,5 +476,117 @@ impl Renderer {
             log::info!("draw calls: 1, instances: {}", items.len());
             self.last_log = Instant::now();
         }
+    }
+}
+
+/// The strips of the screen glass shapes cover, as few as possible (at most four): shapes whose
+/// rows overlap share a strip, then the closest are joined until four are left. A shape's
+/// shadow is not glass and needs no strip.
+pub fn glass_strips(items: &[manga_draw::batch::Instance], screen: (i32, i32)) -> Vec<Rect> {
+    let mut strips: Vec<Rect> = Vec::new();
+    for i in items.iter().filter(|i| needs_backdrop(i)) {
+        let r = Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]);
+        if r.x + r.w <= 0.0 || r.y + r.h <= 0.0 || r.x >= screen.0 as f32 || r.y >= screen.1 as f32 {
+            continue;
+        }
+        match strips.iter_mut().find(|s| r.y < s.y + s.h && s.y < r.y + r.h) {
+            Some(s) => *s = union(*s, r),
+            None => strips.push(r),
+        }
+    }
+    // Rows that grew together may now overlap: join until none do, then down to four.
+    loop {
+        let mut joined = false;
+        'scan: for a in 0..strips.len() {
+            for b in a + 1..strips.len() {
+                if strips[a].y < strips[b].y + strips[b].h && strips[b].y < strips[a].y + strips[a].h {
+                    let u = union(strips[a], strips[b]);
+                    strips[a] = u;
+                    strips.remove(b);
+                    joined = true;
+                    break 'scan;
+                }
+            }
+        }
+        if !joined {
+            break;
+        }
+    }
+    strips.sort_by(|a, b| a.y.total_cmp(&b.y));
+    while strips.len() > crate::gpu::MAX_REGIONS {
+        // Join the two neighbours with the smallest gap.
+        let at = (0..strips.len() - 1).min_by(|&a, &b| gap(strips[a], strips[a + 1]).total_cmp(&gap(strips[b], strips[b + 1]))).unwrap_or(0);
+        let u = union(strips[at], strips[at + 1]);
+        strips[at] = u;
+        strips.remove(at + 1);
+    }
+    strips
+}
+
+/// Real glass that is not the flat kind: it takes a capture of the page behind it.
+pub fn is_real_glass(i: &manga_draw::batch::Instance) -> bool {
+    i.params[3] == manga_draw::batch::KIND_GLASS && i.extra[2] < 0.5
+}
+
+/// Whether a shape shows the blurred page behind it (frost, or real glass that is not the flat
+/// kind). Flat glass (glass off, over a picture) needs no capture.
+pub fn needs_backdrop(i: &manga_draw::batch::Instance) -> bool {
+    use manga_draw::batch::{KIND_FROST, KIND_GLASS};
+    i.params[3] == KIND_FROST || (i.params[3] == KIND_GLASS && i.extra[2] < 0.5)
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x0, y0) = (a.x.min(b.x), a.y.min(b.y));
+    let (x1, y1) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+    Rect::new(x0, y0, x1 - x0, y1 - y0)
+}
+
+fn gap(a: Rect, b: Rect) -> f32 {
+    (b.y - (a.y + a.h)).max(0.0)
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::*;
+    use manga_draw::batch::{Batch, KIND_GLASS};
+    use manga_draw::glass::Live;
+
+    fn glass_batch() -> Batch {
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 400.0, 800.0), manga_draw::Rgba::hex(0x101010), 0.0);
+        b.glass(Rect::new(20.0, 20.0, 120.0, 60.0), 30.0, [0.1, 0.1, 0.1, 0.5], true, 1.0, Live::default());
+        b.glass(Rect::new(20.0, 600.0, 360.0, 300.0), 30.0, [0.1, 0.1, 0.1, 0.5], true, 1.0, Live::default());
+        b
+    }
+
+    #[test]
+    fn the_pointer_finds_small_glass_and_not_a_big_menu() {
+        let b = glass_batch();
+        assert_eq!(glass_under(b.instances(), (50.0, 40.0), 200.0), Some([20.0, 20.0, 120.0, 60.0]));
+        assert_eq!(glass_under(b.instances(), (50.0, 700.0), 200.0), None, "a menu is taller than a button");
+        assert_eq!(glass_under(b.instances(), (300.0, 400.0), 200.0), None, "the page is not glass");
+    }
+
+    #[test]
+    fn a_press_lights_and_grows_only_the_pressed_glass() {
+        let b = glass_batch();
+        let rect = [20.0, 20.0, 120.0, 60.0];
+        let press = GlassPress { down: true, at: (50.0, 40.0), value: 0.8, scale: 1.027, max_h: 200.0 };
+        let out = press_patch(b.instances(), rect, &press).unwrap();
+        let (old, new) = (&b.instances()[1], &out[1]);
+        assert_eq!(new.params[3], KIND_GLASS);
+        assert!((new.uv[2] - 0.8).abs() < 1e-6 && (new.extra[0] - 30.0).abs() < 1e-4 && (new.extra[1] - 20.0).abs() < 1e-4);
+        assert!((new.rect[2] / old.rect[2] - 1.027).abs() < 1e-4);
+        // Grown about its middle.
+        assert!(((new.rect[0] + new.rect[2] * 0.5) - 80.0).abs() < 1e-3);
+        assert_eq!(out[2], b.instances()[2]);
+        assert_eq!(out[0], b.instances()[0]);
+    }
+
+    #[test]
+    fn at_rest_nothing_is_copied() {
+        let b = glass_batch();
+        let press = GlassPress { scale: 1.0, ..GlassPress::default() };
+        assert!(press_patch(b.instances(), [20.0, 20.0, 120.0, 60.0], &press).is_none());
     }
 }

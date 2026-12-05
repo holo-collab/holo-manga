@@ -9,6 +9,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -131,10 +132,19 @@ object TranslatePack {
      * a few times a second. The first failure is the answer; files still on their
      * way finish, and are kept for next time if they arrived whole.
      */
+    /** The message of a download that was stopped by Cancel. */
+    const val CANCELLED = "cancelled"
+
+    /**
+     * [progress] also hears the bytes that have arrived and the total, a few times a second,
+     * and [cancel] stops the download (files still arriving are dropped).
+     */
     fun fetchAll(
         files: List<PackFile>,
         parallel: Int,
         status: (String) -> Unit,
+        cancel: AtomicBoolean = AtomicBoolean(false),
+        progress: ((Long, Long) -> Unit)? = null,
         fetch: (PackFile, (Long) -> Unit) -> String?,
     ): Pair<Boolean, String> {
         val total = files.sumOf { it.size }
@@ -144,15 +154,16 @@ object TranslatePack {
         fun say(force: Boolean) {
             val now = System.nanoTime()
             val last = lastSaid.get()
-            if (force || (now - last > 250_000_000L && lastSaid.compareAndSet(last, now))) {
+            if (force || (now - last > 120_000_000L && lastSaid.compareAndSet(last, now))) {
                 status("Downloading the translation pack: ${mb(got.get())} of ${mb(total)} MB")
+                progress?.invoke(got.get(), total)
             }
         }
         val pool = Executors.newFixedThreadPool(parallel.coerceIn(1, files.size.coerceAtLeast(1)))
         try {
             val jobs = files.map { f ->
                 pool.submit {
-                    if (failed.get() != null) return@submit
+                    if (failed.get() != null || cancel.get()) return@submit
                     val why = try {
                         fetch(f) { n -> got.addAndGet(n); say(false) }
                     } catch (t: Throwable) {
@@ -166,13 +177,20 @@ object TranslatePack {
         } finally {
             pool.shutdown()
         }
+        if (cancel.get()) return false to CANCELLED
         failed.get()?.let { return false to "Translation pack download failed: $it" }
         say(true)
         return true to "The translation pack is ready"
     }
 
     /** Downloads what [langs] need and is not already intact, several files at once. Returns (ok, message for the user). */
-    fun download(ctx: Context, langs: Set<String>, status: (String) -> Unit): Pair<Boolean, String> {
+    fun download(
+        ctx: Context,
+        langs: Set<String>,
+        cancel: AtomicBoolean = AtomicBoolean(false),
+        progress: ((Long, Long) -> Unit)? = null,
+        status: (String) -> Unit,
+    ): Pair<Boolean, String> {
         val dir = dir(ctx)
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -180,11 +198,13 @@ object TranslatePack {
             .build()
         val needed = filesFor(langs).filterNot { isIntact(dir, it) }
         status("Downloading the translation pack...")
-        val result = fetchAll(needed, PARALLEL, status) { f, onBytes ->
+        progress?.invoke(0, needed.sumOf { it.size })
+        val result = fetchAll(needed, PARALLEL, status, cancel, progress) { f, onBytes ->
             client.newCall(Request.Builder().url(BASE + f.name).build()).execute().use { resp ->
                 when {
                     !resp.isSuccessful -> "${f.name} answered ${resp.code}"
-                    !install(dir, f, resp.body.byteStream(), onBytes) -> "${f.name} arrived damaged. Try again"
+                    // The counting stream only watches for Cancel here; the bytes are counted by install.
+                    !install(dir, f, CountingStream(resp.body.byteStream(), cancel) {}, onBytes) -> "${f.name} arrived damaged. Try again"
                     else -> null
                 }
             }
@@ -195,5 +215,17 @@ object TranslatePack {
 
     fun delete(ctx: Context) {
         dir(ctx).deleteRecursively()
+    }
+
+    /** What the pack's files take, in bytes. */
+    fun diskBytes(ctx: Context): Long = dirBytes(dir(ctx))
+
+    /** Every file the pack can have, for the Add-ons page: `name,bytes,lang|lang;...`. */
+    fun spec(): String {
+        val parts = CORE.map { "${it.name},${it.size}," } +
+            FILES.filter { f -> CORE.none { it.name == f.name } }.map { f ->
+                "${f.name},${f.size},${LANGS.filterValues { fs -> fs.any { it.name == f.name } }.keys.joinToString("|")}"
+            }
+        return parts.joinToString(";")
     }
 }

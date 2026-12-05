@@ -3,6 +3,7 @@
 
 use super::*;
 use super::glass_parts;
+use crate::addons::Feature;
 use crate::model::SmoothMethod;
 
 /// The rows of Settings > Data and storage, in the order they are drawn. Drawing and taps both
@@ -77,6 +78,8 @@ const SMOOTH: [u32; 5] = [0, 2, 3, 4, 5];
 const COLUMNS: [u32; 3] = [2, 3, 4];
 const MODES: [ReaderMode; 4] = [ReaderMode::Rtl, ReaderMode::Ltr, ReaderMode::Webtoon, ReaderMode::DualPage];
 const LIST_ROW: f32 = 48.0;
+/// The extra height of a greyed line, for its note.
+const LIST_NOTE: f32 = 30.0;
 
 /// Appearance on the glass look, from the top of the page, in dp: the label, the look
 /// cards, the Theme label and its track, the Frosted glass card, then the Library and Size
@@ -395,7 +398,7 @@ impl AppState {
                 let all = self.smooth_methods();
                 let name = |m: &SmoothMethod| match m {
                     SmoothMethod::Automatic => "Automatic",
-                    SmoothMethod::Rtx => "NVIDIA RTX frame generation",
+                    SmoothMethod::Rtx => "NVIDIA RTX frames",
                     SmoothMethod::Blend => "Frame blending",
                 };
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
@@ -414,17 +417,38 @@ impl AppState {
         let d = self.density;
         let (labels, cur) = self.choice_options(c);
         let w = (240.0 * d).min(self.content_width() - 16.0 * d);
-        let h = labels.len() as f32 * LIST_ROW * d + 12.0 * d;
+        // A greyed line has its note under it, so it is taller.
+        let heights: Vec<f32> = (0..labels.len()).map(|i| (LIST_ROW + if self.choice_blocked(c, i).is_some() { LIST_NOTE } else { 0.0 }) * d).collect();
+        let h = heights.iter().sum::<f32>() + 12.0 * d;
         let x = (row.x + row.w - w - 16.0 * d).max(self.content_left() + 8.0 * d);
         let mut y = row.y + row.h - 8.0 * d;
         if y + h > self.height - self.bot_ins - 8.0 * d {
             y = (row.y + 8.0 * d - h).max(self.top_ins + 8.0 * d);
         }
+        let mut top = y + 6.0 * d;
         labels
             .into_iter()
             .enumerate()
-            .map(|(i, l)| (Rect::new(x, y + 6.0 * d + i as f32 * LIST_ROW * d, w, LIST_ROW * d), l, i == cur))
+            .map(|(i, l)| {
+                let r = Rect::new(x, top, w, heights[i]);
+                top += heights[i];
+                (r, l, i == cur)
+            })
             .collect()
+    }
+
+    /// The add-on line `i` of list `c` needs when it is not here: the line is greyed, shows
+    /// its note, and a click opens Add-ons.
+    pub fn choice_blocked(&self, c: Choice, i: usize) -> Option<crate::addons::Addon> {
+        match c {
+            Choice::PageUpscaler => (self.page_upscalers().get(i) == Some(&"NVIDIA RTX")).then(|| self.feature_blocked(Feature::RtxPages)).flatten(),
+            Choice::PlayerUpscaler => {
+                let &(k, _) = self.player_upscalers().get(i)?;
+                Self::upscaler_feature(k).and_then(|f| self.feature_blocked(f))
+            }
+            Choice::PlayerSmoothMethod => (self.smooth_methods().get(i) == Some(&SmoothMethod::Rtx)).then(|| self.feature_blocked(Feature::RtxFrames)).flatten(),
+            _ => None,
+        }
     }
 
     /// The open list's box.
@@ -501,8 +525,14 @@ impl AppState {
             Choice::ReaderMode => self.settings.default_reader_mode = MODES[i.min(3)],
             Choice::PageUpscaler => {
                 // Step the existing switch until it lands on the pick, so its side effects
-                // (fetching NVIDIA's files, the message) happen as before.
+                // (the message) happen as before.
                 let Some(&want) = self.page_upscalers().get(i) else { return };
+                if want == "NVIDIA RTX"
+                    && let Some(a) = self.feature_blocked(Feature::RtxPages)
+                {
+                    self.needs_addon(a, db);
+                    return;
+                }
                 for _ in 0..3 {
                     if self.page_upscaler_name() == want {
                         break;
@@ -516,6 +546,10 @@ impl AppState {
             Choice::WatchedPct => self.settings.player_watched_pct = WATCHED[i.min(4)],
             Choice::PlayerUpscaler => {
                 let Some(&(want, _)) = self.player_upscalers().get(i) else { return };
+                if let Some(a) = Self::upscaler_feature(want).and_then(|f| self.feature_blocked(f)) {
+                    self.needs_addon(a, db);
+                    return;
+                }
                 let n = self.player_upscalers().len();
                 for _ in 0..n {
                     if self.settings.player_upscaler == want {
@@ -527,10 +561,13 @@ impl AppState {
             Choice::PlayerSmooth => self.settings.player_smooth = SMOOTH[i.min(4)],
             Choice::PlayerSmoothMethod => {
                 let Some(&m) = self.smooth_methods().get(i) else { return };
-                self.settings.player_smooth_method = m;
-                if m == SmoothMethod::Rtx && self.rtx_frames && self.rtx_files_needed {
-                    self.cmds.push(AppCmd::GetRtxFiles);
+                if m == SmoothMethod::Rtx
+                    && let Some(a) = self.feature_blocked(Feature::RtxFrames)
+                {
+                    self.needs_addon(a, db);
+                    return;
                 }
+                self.settings.player_smooth_method = m;
             }
         }
         let _ = db.save_settings(&self.settings);

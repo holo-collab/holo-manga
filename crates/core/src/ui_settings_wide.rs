@@ -143,7 +143,9 @@ impl AppState {
                 ("Sharpen pages", "Clearer pages, a little slower".into(), SetRowKind::Toggle(self.settings.npu_upscale)),
                 (
                     "Sharpening model",
-                    if self.sharpen_with_rtx() {
+                    if let Some(note) = self.feature_note(Feature::RtxPages).filter(|_| self.sharpen_with_rtx()) {
+                        note
+                    } else if self.sharpen_with_rtx() {
                         "Fastest, on the graphics card".into()
                     } else if self.settings.npu_model_realesrgan {
                         "Sharper ink and text".into()
@@ -162,11 +164,11 @@ impl AppState {
                     "Qualcomm AI chip (optional)",
                     self.npu_status_text.clone(),
                     SetRowKind::Action(if self.npu_installing {
-                        "Wait…"
+                        "Downloading"
                     } else if self.npu_ready {
                         "Ready"
                     } else {
-                        "Install"
+                        "Add-ons"
                     }),
                 )
                 },
@@ -197,8 +199,8 @@ impl AppState {
                 ("Subtitles by default", "On when a video has them".into(), SetRowKind::Toggle(self.settings.player_subs_on)),
                 (
                     "Video upscaler",
-                    if self.desktop && self.rtx_video && self.rtx_frames && self.rtx_files_needed {
-                        "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler; choosing it downloads NVIDIA's files once (443 MB)".into()
+                    if let Some(note) = self.feature_note(Feature::RtxUpscaler).filter(|_| self.desktop && self.settings.player_upscaler == "rtx") {
+                        note
                     } else if self.desktop && self.rtx_video {
                         "Sharpens and enlarges low-resolution video. NVIDIA RTX uses the card's AI upscaler".into()
                     } else if self.desktop {
@@ -210,7 +212,7 @@ impl AppState {
                 ),
                 (
                     "Smooth motion",
-                    if self.rtx_frames && self.settings.player_upscaler == "rtx" {
+                    if self.rtx_frames && self.settings.player_upscaler == "rtx" && self.feature_blocked(Feature::RtxUpscaler).is_none() {
                         "NVIDIA RTX makes the frames between: 24 a second become 48 at 2x, 120 at 5x".into()
                     } else {
                         "Makes motion smoother".into()
@@ -225,7 +227,10 @@ impl AppState {
                     let (names, at) = self.choice_options(Choice::PlayerSmoothMethod);
                     rows.push((
                         "Smooth motion method",
-                        "How the in-between pictures are made. Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
+                        match self.feature_note(Feature::RtxFrames).filter(|_| self.settings.player_smooth_method == crate::model::SmoothMethod::Rtx) {
+                            Some(note) => note,
+                            None => "Automatic uses NVIDIA RTX frames when RTX upscaling or RTX HDR is on".into(),
+                        },
                         SetRowKind::Value(names.get(at).cloned().unwrap_or_default()),
                     ));
                 }

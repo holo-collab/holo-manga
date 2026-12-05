@@ -182,7 +182,14 @@ enum Msg {
         cache_dir: String,
         status: String,
         ready: bool,
+        /// This phone has a Snapdragon chip Qualcomm's files work with.
+        chip: bool,
     },
+    /// News of an add-on's download from the Kotlin side: `kind` 0 progress (`a` bytes of `b`),
+    /// 1 failed (`text` says why), 2 cancelled, 3 done, 4 deleted, 5 disk (`a` bytes).
+    AddonNews { kind: i32, addon: String, a: i64, b: i64, text: String },
+    /// The translation pack's files, as `name,bytes,langs;...`.
+    PackFiles(String),
     NpuStatus {
         status: String,
         ready: bool,
@@ -862,7 +869,29 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         dirty = true;
                     }
                 }
-                Msg::InitNpu { native_lib_dir, npu_lib_dir, cache_dir, status, ready } => {
+                Msg::AddonNews { kind, addon, a, b, text } => {
+                    use manga_core::addons::Addon;
+                    if let Some(addon) = Addon::from_code(&addon) {
+                        match kind {
+                            0 => {
+                                state.on_addon_progress(addon, a.max(0) as u64, b.max(0) as u64);
+                            }
+                            1 => state.on_addon_failed(addon, text),
+                            2 => state.on_addon_cancelled(addon),
+                            3 => state.on_addon_done(addon),
+                            4 => state.on_addon_deleted(addon),
+                            5 => state.on_addon_disk(addon, a.max(0) as u64),
+                            _ => {}
+                        }
+                    }
+                    dirty = true;
+                }
+                Msg::PackFiles(spec) => {
+                    state.addons.pack_parts = manga_core::addons::pack_parts_from_spec(&spec);
+                    dirty = true;
+                }
+                Msg::InitNpu { native_lib_dir, npu_lib_dir, cache_dir, status, ready, chip } => {
+                    state.addons.qualcomm_chip = chip;
                     // Translation shares the sharpener's copy of Qualcomm's runtime.
                     holo_translate::model::tflite::use_neural_unit(
                         std::path::PathBuf::from(&npu_lib_dir),
@@ -1651,6 +1680,14 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::InstallNpuRuntime => {
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::CancelAddon(a) => {
+                let jc = env.new_string(a.code())?;
+                env.call_method(obj, jni_str!("onCancelAddon"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jc)])?;
+            }
+            AppCmd::DeleteAddon(a) => {
+                let jc = env.new_string(a.code())?;
+                env.call_method(obj, jni_str!("onDeleteAddon"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jc)])?;
             }
             AppCmd::PromptPrivateSetup { error } => {
                 let je = env.new_string(&error)?;
@@ -2492,6 +2529,7 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInitNpu(
     cache_dir: JString<'_>,
     status: JString<'_>,
     ready: jboolean,
+    chip: jboolean,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::InitNpu {
@@ -2500,7 +2538,34 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInitNpu(
             cache_dir: jstr(env, &cache_dir),
             status: jstr(env, &status),
             ready,
+            chip,
         });
+        Ok(())
+    });
+}
+
+/// An add-on's download moved: bytes, failed, cancelled, done, deleted, or its size on disk.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAddonNews(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    kind: i32,
+    addon: JString<'_>,
+    a: i64,
+    b: i64,
+    text: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::AddonNews { kind, addon: jstr(env, &addon), a, b, text: jstr(env, &text) });
+        Ok(())
+    });
+}
+
+/// The translation pack's files and sizes, listed by the Kotlin side that downloads them.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSetPackFiles(mut env: EnvUnowned<'_>, _cls: JClass<'_>, spec: JString<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::PackFiles(jstr(env, &spec)));
         Ok(())
     });
 }

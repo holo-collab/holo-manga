@@ -224,6 +224,11 @@ impl AppState {
             out.push(HoverSpot { rect: clear, tip: "" });
             return true;
         }
+        if let Some((_, [cancel, delete])) = self.addon_dialog_rects() {
+            out.push(HoverSpot { rect: cancel, tip: "" });
+            out.push(HoverSpot { rect: delete, tip: "" });
+            return true;
+        }
         if self.screen == Screen::MangaDetail && self.selecting_chapters() {
             return false;
         }
@@ -598,6 +603,13 @@ impl AppState {
                             };
                             self.push_clipped(out, rect, tip);
                         }
+                    }
+                }
+            }
+            Screen::Addons => {
+                for row in self.addon_rows() {
+                    for (rect, _) in row.buttons {
+                        self.push_clipped(out, rect, "");
                     }
                 }
             }

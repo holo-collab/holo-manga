@@ -998,7 +998,7 @@ fn the_smooth_motion_method_is_saved_and_old_settings_load_as_automatic() {
 fn the_method_row_shows_only_with_smooth_motion_on_a_computer_that_has_a_choice() {
     let (_db, mut st) = desktop_with_rtx(true);
     assert_eq!(st.player_method_row(), Some(6), "right after the strength");
-    assert_eq!(method_labels(&st).unwrap(), ["Automatic", "NVIDIA RTX frame generation", "Frame blending"]);
+    assert_eq!(method_labels(&st).unwrap(), ["Automatic", "NVIDIA RTX frames", "Frame blending"]);
     st.settings.player_smooth = 0;
     assert_eq!(st.player_method_row(), None, "nothing to choose with smooth motion off");
     let (_db, st) = desktop_with_rtx(false);
@@ -1009,15 +1009,19 @@ fn the_method_row_shows_only_with_smooth_motion_on_a_computer_that_has_a_choice(
 }
 
 #[test]
-fn choosing_a_method_is_kept_and_rtx_asks_for_its_files() {
+fn choosing_a_method_is_kept_and_rtx_without_its_files_opens_add_ons() {
     let (db, mut st) = desktop_with_rtx(true);
     st.rtx_files_needed = true;
     st.apply_choice(Choice::PlayerSmoothMethod, 2, &db);
     assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Blend);
     assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
     st.apply_choice(Choice::PlayerSmoothMethod, 1, &db);
+    assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Blend, "RTX waits for its files");
+    assert_eq!(st.screen, Screen::Addons);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)), "nothing is fetched on a choice");
+    st.rtx_files_needed = false;
+    st.apply_choice(Choice::PlayerSmoothMethod, 1, &db);
     assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Rtx);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
     st.cmds.clear();
     st.apply_choice(Choice::PlayerSmoothMethod, 0, &db);
     assert_eq!(db.load_settings().player_smooth_method, SmoothMethod::Automatic);
@@ -1082,9 +1086,9 @@ fn the_picture_list_has_the_rows_this_device_can_use() {
     st.desktop = true;
     st.rtx_frames = true;
     st.settings.player_smooth = 2;
-    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Smooth motion method"]);
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Motion method"]);
     st.rtx_hdr = true;
-    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Smooth motion method", "NVIDIA RTX HDR"]);
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Motion method", "NVIDIA RTX HDR"]);
     st.settings.player_smooth = 0;
     assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "NVIDIA RTX HDR"], "no method with smooth motion off");
     let v = |st: &AppState, l: &str| {
@@ -1111,7 +1115,7 @@ fn the_lists_open_with_ticks_and_the_same_lines_as_settings() {
     st.rtx_frames = true;
     st.settings.player_smooth = 3;
     open_panel(&mut st, SmoothMethod);
-    assert_eq!(panel_labels(&st), ["Smooth motion method", "Automatic *", "NVIDIA RTX frame generation", "Frame blending"]);
+    assert_eq!(panel_labels(&st), ["Motion method", "Automatic *", "NVIDIA RTX frames", "Frame blending"]);
 }
 
 #[test]
@@ -1148,15 +1152,16 @@ fn choosing_in_the_player_saves_the_same_setting_and_tells_the_computer_host() {
 }
 
 #[test]
-fn choosing_rtx_in_the_player_asks_for_nvidias_files_when_missing() {
+fn choosing_rtx_in_the_player_without_nvidias_files_opens_add_ons() {
     use crate::player::PlayerPanel::*;
     let (db, mut st) = playing_state();
     st.desktop = true;
     (st.rtx_video, st.rtx_frames, st.rtx_files_needed) = (true, true, true);
     open_panel(&mut st, Upscaler);
     pick(&mut st, &db, "NVIDIA RTX", 1_000);
-    assert_eq!(db.load_settings().player_upscaler, "rtx");
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)));
+    assert_ne!(db.load_settings().player_upscaler, "rtx", "greyed: not switched on");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetRtxFiles)), "and nothing is downloaded");
+    assert_eq!(st.screen, Screen::Addons);
 }
 
 #[test]

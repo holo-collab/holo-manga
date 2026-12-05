@@ -322,13 +322,19 @@ fn rtx_hdr_is_a_player_setting_where_the_card_can_do_it() {
 }
 
 #[test]
-fn turning_rtx_hdr_on_fetches_nvidias_files_where_they_are_missing() {
+fn turning_rtx_hdr_on_without_nvidias_files_opens_add_ons_and_downloads_nothing() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library(true, 1280.0);
     (st.rtx_hdr, st.rtx_frames, st.rtx_files_needed) = (true, true, true);
     st.player_settings_tap(6, &db);
-    assert!(st.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)));
-    assert!(st.rtx_files_wanted(), "still wanted until they're here");
+    assert!(!st.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)), "no silent download");
+    assert!(!st.settings.player_rtx_hdr, "and it is not switched on");
+    assert_eq!(st.screen, Screen::Addons);
+    // Once the files are here the same row switches it on.
+    st.on_addon_done(crate::addons::Addon::NvidiaRtx);
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
+    st.player_settings_tap(6, &db);
+    assert!(st.settings.player_rtx_hdr);
 }
 
 #[test]
@@ -338,33 +344,35 @@ fn the_hdr_setting_says_what_it_needs() {
     assert!(st.rtx_hdr_note().contains("HDR screen"), "{}", st.rtx_hdr_note());
     st.hdr_screen = Some(false);
     assert!(st.rtx_hdr_note().contains("turn on HDR"), "{}", st.rtx_hdr_note());
+    st.rtx_frames = true;
     st.rtx_files_needed = true;
-    assert!(st.rtx_hdr_note().contains("downloads NVIDIA's files"), "{}", st.rtx_hdr_note());
+    assert_eq!(st.rtx_hdr_note(), "Needs NVIDIA's RTX video files. Get them in Add-ons.");
 }
 
 #[test]
-fn choosing_rtx_fetches_nvidias_files_where_they_are_missing() {
+fn choosing_rtx_without_nvidias_files_opens_add_ons_instead_of_fetching_them() {
     let db = MangaDb::open_in_memory().unwrap();
     let to_rtx = |st: &mut AppState| {
         st.cmds.clear();
         for _ in 0..8 {
             st.cycle_player_upscaler(&db);
-            if st.settings.player_upscaler == "rtx" {
+            if st.settings.player_upscaler == "rtx" || st.screen == Screen::Addons {
                 break;
             }
         }
-        st.cmds.iter().filter(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)).count()
+        (st.settings.player_upscaler == "rtx", st.screen == Screen::Addons, st.cmds.iter().filter(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)).count())
     };
     let mut st = library(true, 1280.0);
     st.rtx_video = true;
     st.rtx_files_needed = true;
-    assert_eq!(to_rtx(&mut st), 0, "Windows: the driver does video, the files are only for pages");
+    assert_eq!(to_rtx(&mut st), (true, false, 0), "Windows: the driver does video, the files are only for pages");
     st.settings.player_upscaler = "off".into();
     st.rtx_frames = true;
-    assert_eq!(to_rtx(&mut st), 1, "Linux before the download: fetch them");
+    assert_eq!(to_rtx(&mut st), (false, true, 0), "Linux before the download: Add-ons opens, nothing is fetched");
+    st.screen = Screen::SettingsSub(SettingsSection::Player);
     st.settings.player_upscaler = "off".into();
     st.rtx_files_needed = false;
-    assert_eq!(to_rtx(&mut st), 0, "already there, or Windows: nothing to fetch");
+    assert_eq!(to_rtx(&mut st), (true, false, 0), "the files are here: it just works");
 }
 
 #[test]
@@ -382,10 +390,10 @@ fn the_page_upscaler_offers_rtx_where_the_computer_can_run_it() {
     st.settings.npu_model_realesrgan = true;
     assert_eq!(names(&mut st), ["XLSR", "Real-ESRGAN", "XLSR", "Real-ESRGAN"], "no RTX card: the two models");
     st.rtx_pages = true;
-    st.rtx_files_needed = true;
+    st.rtx_files_needed = false;
     st.cmds.clear();
     assert_eq!(names(&mut st), ["NVIDIA RTX", "XLSR", "Real-ESRGAN", "NVIDIA RTX"]);
-    assert!(st.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)), "NVIDIA's files are fetched");
+    assert!(!st.cmds.iter().any(|c| matches!(c, crate::ui::AppCmd::GetRtxFiles)), "choosing never fetches anything");
     assert!(db.load_settings().sharpen_rtx, "saved");
     let mut phone = library(false, 1080.0);
     phone.rtx_pages = true;

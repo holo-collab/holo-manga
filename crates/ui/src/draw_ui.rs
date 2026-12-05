@@ -27,7 +27,7 @@ pub(crate) fn bg(st: &AppState) -> u32 {
 /// Frosted glass is drawn on the main screens (the ones with the bars), in Modern with the
 /// switch on. Anywhere else, and in Classic, nothing about it runs.
 pub(crate) fn glass_on(st: &AppState) -> bool {
-    st.settings.frosted_glass && st.settings.look == Look::Modern && (matches!(st.screen, Screen::Main(_)) || st.title_flow_on())
+    st.settings.frosted_glass && st.settings.look == Look::Modern
 }
 
 /// How a bar the page scrolls under (the tab bar, the desktop's sidebar) is filled: frosted
@@ -40,7 +40,11 @@ pub(crate) fn bar_glass(st: &AppState) -> Fill {
 /// glass colour over the page, or solid in the glass colour when glass is off. (Nothing
 /// passes under a header any more: it is plain page and only its controls are glass.)
 pub(crate) fn control_glass(st: &AppState) -> Fill {
-    if st.settings.frosted_glass { Fill::Tint } else { Fill::Solid }
+    match (st.settings.frosted_glass, st.settings.look) {
+        (true, Look::Modern) => Fill::Frost,
+        (true, _) => Fill::Tint,
+        (false, _) => Fill::Solid,
+    }
 }
 
 /// What a solid copy of the glass looks like over `under`, for drawing icon gaps in it.
@@ -50,34 +54,32 @@ pub(crate) fn glass_over(pal: &Palette, under: u32) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
-/// The strips to capture for the frosted bars right now: none (and so no capture at all) with
-/// glass off, or on a page with no floating bar, like a wide computer window.
-pub(crate) fn backdrop_strips(st: &AppState) -> ([Rect; 2], usize) {
-    if glass_on(st) { glass_regions(st) } else { ([Rect::new(0.0, 0.0, 0.0, 0.0); 2], 0) }
-}
-
-/// The strips of the screen the frosted bars cover: the floating bottom bar on the phone. (The
-/// header is plain page and the computer's side panel is solid; only controls are glass.)
-fn glass_regions(st: &AppState) -> ([Rect; 2], usize) {
-    let mut out = [Rect::new(0.0, 0.0, 0.0, 0.0); 2];
-    let mut n = 0;
-    if st.floating_bar() {
-        out[n] = st.nav_bar_rect();
-        n += 1;
-        // A scrolled header frosts the covers that pass under it.
-        if st.top_scrolled() || st.title_scrolled() {
-            out[n] = crate::library_draw::edge_rect(st);
-            n += 1;
-        }
-    }
-    // The computer's side panel is solid, in the card colour: nothing is blurred in it.
-    (out, n)
-}
-
 /// The page pass's name for the desktop's current video picture.
 pub const VIDEO_FRAME: &str = "video";
 
 pub fn draw_app(
+    gl: &manga_platform::Gl,
+    r: &mut Renderer,
+    page_pass: &mut PagePass,
+    batch: &mut Batch,
+    st: &mut AppState,
+) {
+    // Modern: a press on a small piece of glass lights it and grows it (the springs are in
+    // `st.motion`; the renderer finds which glass the pointer is on).
+    let modern = palette(st).round;
+    let down = modern && st.touch.active && !st.touch.moved;
+    r.press = manga_platform::render::GlassPress {
+        down,
+        at: (st.touch.start_x, st.touch.start_y),
+        value: if modern { st.motion.press[0].x.clamp(0.0, 1.0) } else { 0.0 },
+        scale: if modern { st.motion.scale[0].x } else { 1.0 },
+        max_h: 90.0 * st.density,
+    };
+    draw_app_frame(gl, r, page_pass, batch, st);
+    st.press_over = if modern { r.pressed_glass() } else { None };
+}
+
+fn draw_app_frame(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
     page_pass: &mut PagePass,
@@ -144,13 +146,6 @@ pub fn draw_app(
                 let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
                 glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
             }
-            let (regions, n) = backdrop_strips(st);
-            if n > 0 {
-                // What is drawn so far is what the glass bars blur; they come next. A page
-                // laid out beside the sidebar is moved to where it will be seen for this.
-                r.frost_radius = 22.0 * st.density;
-                r.capture_backdrop(gl, batch, screen, &regions[..n]);
-            }
             draw_main_header(gl, r, batch, st, tab);
             if tab == MainTab::Library && !st.library_flow() {
                 if let Some(sync) = st.lib_sync.as_ref() {
@@ -205,7 +200,7 @@ pub fn draw_app(
                     // The refresh button is the one control in the header: a round glass button.
                     let b = st.header_rects().boxes[0];
                     let glass_bg = glass_over(pal, bg(st));
-                    draw_sync_icon(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d, glass::glass_ink(pal, false), Rgba::hex(glass_bg));
+                    draw_refresh_icon(batch, pal, b.x + b.w * 0.5, b.y + b.h * 0.5, d, glass::glass_ink(pal, false), Rgba::hex(glass_bg));
                 } else {
                     draw_sync_icon(batch, st.width - 28.0 * d, st.top_ins + 27.0 * d, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
                 }
@@ -231,6 +226,11 @@ pub fn draw_app(
                 draw_downloads(gl, r, batch, st);
             }
             draw_sub_header(gl, r, batch, st, "Downloads", &[]);
+            draw_subpage_bar(gl, r, batch, st, screen);
+        }
+        Screen::Addons => {
+            crate::addons_draw::draw_addons(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Add-ons", &[]);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::TranslateModels => {
@@ -321,6 +321,9 @@ pub fn draw_app(
     }
     if st.history_dialog.is_some() {
         crate::pages_draw::draw_history_dialog(gl, r, batch, st);
+    }
+    if st.addons.asking_delete.is_some() {
+        crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
     }
     if st.screen == Screen::MangaDetail {
         crate::title_draw::draw_title_overlays(gl, r, batch, st);
@@ -498,6 +501,16 @@ pub(crate) fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col:
     batch.rect(Rect::new(cx - 8.5 * d, cy - 5.5 * d, 17.0 * d, 2.0 * d), col, 0.8 * d);
     batch.rect(Rect::new(cx - 5.5 * d, cy - 0.5 * d, 11.0 * d, 2.0 * d), col, 0.8 * d);
     batch.rect(Rect::new(cx - 2.5 * d, cy + 4.5 * d, 5.0 * d, 2.0 * d), col, 0.8 * d);
+}
+
+/// The refresh mark on Modern's glass: a stroked arrow round a circle. (The ring-and-patches
+/// icon below needs a flat colour behind it to cut its gaps, which glass does not have.)
+pub(crate) fn draw_refresh_icon(batch: &mut Batch, pal: &Palette, cx: f32, cy: f32, d: f32, col: Rgba, bg: Rgba) {
+    if pal.round {
+        glass::draw_line_icon(batch, glass::LineIcon::Retry, cx, cy, 20.0 * d, col);
+    } else {
+        draw_sync_icon(batch, cx, cy, d, col, bg);
+    }
 }
 
 pub(crate) fn draw_sync_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba, bg: Rgba) {
@@ -1069,7 +1082,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             if h.n_boxes > 2 {
                 // A computer keeps its refresh button.
                 let (x, y) = mid(h.boxes[2]);
-                draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+                draw_refresh_icon(batch, pal, x, y, d, ink(false), Rgba::hex(glass_bg));
             }
         }
         MainTab::Updates if st.glass_page() => {
@@ -1084,7 +1097,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             if h.n_boxes > 2 {
                 // A computer cannot pull the page down: refresh is the third button.
                 let (x, y) = mid(h.boxes[2]);
-                draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+                draw_refresh_icon(batch, pal, x, y, d, ink(false), Rgba::hex(glass_bg));
             }
         }
         MainTab::Updates => {
@@ -1092,7 +1105,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             if h.n_boxes > 0 {
                 glass::draw_capsule(batch, pal, d, h.boxes[0], fill, under);
                 let (x, y) = mid(h.boxes[0]);
-                draw_sync_icon(batch, x, y, d, ink(false), Rgba::hex(glass_bg));
+                draw_refresh_icon(batch, pal, x, y, d, ink(false), Rgba::hex(glass_bg));
             }
         }
         MainTab::History if st.glass_page() => {
@@ -1287,7 +1300,21 @@ fn draw_choice_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     let d = st.density;
     batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.35), 0.0);
     draw_popup_panel(batch, pal, d, b);
-    for (row, label, on) in st.choice_rows() {
+    let kind = st.choice_menu.map(|(c, _)| c);
+    for (i, (row, label, on)) in st.choice_rows().into_iter().enumerate() {
+        // A line that needs an add-on that is not here: grey, its note under it.
+        let blocked = kind.and_then(|c| st.choice_blocked(c, i));
+        if let Some(a) = blocked {
+            let line_h = 48.0 * d;
+            r.text(gl, batch, &label, row.x + 16.0 * d, row.y + line_h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), row.w - 32.0 * d, Rgba::hex(pal.sub).with_alpha(0.6), pal.weight(Role::RowTitle));
+            let em = pal.px(Role::Meta, d);
+            let note = a.needs_line();
+            let lines = wrap_lines(r, &note, em, row.w - 32.0 * d, 2, pal.weight(Role::Meta));
+            for (k, line) in lines.iter().enumerate() {
+                r.text(gl, batch, line, row.x + 16.0 * d, row.y + line_h + 2.0 * d + k as f32 * 14.0 * d, em, row.w - 32.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+            }
+            continue;
+        }
         let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
         r.text(gl, batch, &label, row.x + 16.0 * d, row.y + row.h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), row.w - 60.0 * d, col, pal.weight(Role::RowTitle));
         if on {
@@ -1697,16 +1724,11 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
 
 /// The floating bar on the pages under Browse and More (the glass phone): the page colour washed
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
-pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, screen: (i32, i32)) {
+pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
     let Some(tab) = st.bar_tab().filter(|_| st.subpage_bar() && st.floating_bar()) else { return };
     let pal = palette(st);
     crate::library_draw::measure_words(r, st);
     glass::draw_bottom_fade(batch, pal, st.density, st.width, st.height, 130.0 * st.density, bg(st));
-    if glass_on(st) {
-        let (regions, n) = glass_regions(st);
-        r.frost_radius = 22.0 * st.density;
-        r.capture_backdrop(gl, batch, screen, &regions[..n]);
-    }
     draw_navigation(gl, r, batch, st, tab);
 }
 
@@ -1734,9 +1756,11 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         // The strip round the panel: a page drawn beside the sidebar is shifted right, and
         // this strip would otherwise show the empty window behind it (black, in light).
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
-        // Solid, in the card colour: nothing passes under it, so nothing is blurred in it.
-        batch.rect(panel, Rgba::hex(pal.card), 20.0 * d);
-        batch.outline(panel, Rgba::hex(pal.text).with_alpha(0.06), 20.0 * d, d);
+        // A big panel: near-solid in the card colour with the glass's light edge and shadow, and
+        // no bend or blur (nothing passes under it).
+        glass::shadow(batch, pal, d, panel, 20.0 * d, true);
+        let c = Rgba::hex(pal.card).0;
+        batch.glass_flat(panel, 20.0 * d, [c[0], c[1], c[2], 0.94], glass::is_dark(pal), d, glass::live());
     } else {
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
         batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(pal.div), 0.0);
@@ -2619,6 +2643,7 @@ fn draw_main_content(
                 };
                 let icon = match row {
                     MoreRow::DownloadedOnly | MoreRow::Downloads => MenuIcon::Download,
+                    MoreRow::Addons => MenuIcon::Storage,
                     MoreRow::Incognito => MenuIcon::Incognito,
                     MoreRow::PrivateLibrary => MenuIcon::Lock,
                     MoreRow::Categories => MenuIcon::Categories,
@@ -2633,6 +2658,7 @@ fn draw_main_content(
                     MoreRow::PrivateLibrary => LineIcon::Lock,
                     MoreRow::Categories => LineIcon::Tag,
                     MoreRow::Downloads => LineIcon::Down,
+                    MoreRow::Addons => LineIcon::Puzzle,
                     MoreRow::Translations => LineIcon::Translate,
                     MoreRow::Settings => LineIcon::Gear,
                     MoreRow::About => LineIcon::Info,
@@ -5190,7 +5216,7 @@ fn draw_settings_sub(
     }
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let y = hb + head + i as f32 * row_h - st.scroll_y;
-        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind);
+        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, st.settings_row_blocked(sec, i).is_some());
     }
 }
 
@@ -5212,9 +5238,11 @@ pub(crate) fn draw_settings_row(
     title: &str,
     sub: &str,
     kind: &manga_core::ui::SetRowKind,
+    blocked: bool,
 ) {
     use manga_core::ui::SetRowKind as RowKind;
     let modern = pal.round;
+    let tcol = if blocked { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
     if modern {
         if i > 0 {
@@ -5245,7 +5273,7 @@ pub(crate) fn draw_settings_row(
         let g = gp::row_grid(card, gp::RowLead::None, end, d);
         let room = if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };
         let (tb, db) = gp::row_baselines_dp(row_h / d, 1);
-        r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, title, g.text_x, y + tb * d, pal.px(Role::RowTitle, d), room, tcol, pal.weight(Role::RowTitle));
         r.text(gl, batch, sub, g.text_x, y + db * d, pal.px(Role::RowDesc, d), room, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if let Some(e) = g.end {
             match kind {
@@ -5268,7 +5296,7 @@ pub(crate) fn draw_settings_row(
     let text_w = (fw - 110.0 * d - 2.0 * sh).min(fw - value_w - 50.0 * d - 2.0 * sh);
     // The grey line is a size larger than it was, so it may run closer to the switch.
     let sub_w = (fw - 80.0 * d - 2.0 * sh).min(fw - value_w - 34.0 * d - 2.0 * sh).max(text_w);
-    r.text(gl, batch, title, fx + 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    r.text(gl, batch, title, fx + 18.0 * d + sh, y + 28.0 * d, pal.px(Role::RowTitle, d), text_w, tcol, pal.weight(Role::RowTitle));
     r.text(gl, batch, sub, fx + 18.0 * d + sh, y + 49.0 * d, pal.px(Role::RowDesc, d), sub_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
     match kind {
         RowKind::Toggle(on) => draw_holo_switch(batch, pal, fx + fw - 62.0 * d - sh, y + (row_h - 22.0 * d) * 0.5, d, *on),
@@ -5594,12 +5622,6 @@ fn draw_reader_screen(
     let modern = st.settings.look == Look::Modern;
     if let Some(reader) = st.reader.as_ref() {
         if reader.hud_visible && modern {
-            if st.settings.frosted_glass {
-                // The page behind the two bars, blurred: what they show through.
-                let regions = [st.reader_top_bar(), st.reader_bottom_bar()];
-                r.frost_radius = 22.0 * d;
-                r.capture_backdrop_over(gl, batch, screen, &regions);
-            }
             crate::media_draw::draw_reader_hud(gl, r, batch, st);
         } else if reader.hud_visible {
             let top_h = st.top_ins + 54.0 * d;
@@ -6104,6 +6126,15 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
                 r.text(gl, batch, &label, row.x + 20.0 * d, row.y + 32.0 * d, 13.0 * d, row.w - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
                 continue;
             }
+            if let Some(manga_core::ui::PanelAct::NeedsAddon(_)) = act {
+                // The line under a greyed choice: what it needs, small and grey.
+                let em = 11.0 * d;
+                for (k, line) in wrap_lines(r, &label, em, row.w - 64.0 * d, 2, Weight::Regular).iter().enumerate() {
+                    r.text(gl, batch, line, row.x + 32.0 * d, row.y + 14.0 * d + k as f32 * 15.0 * d, em, row.w - 64.0 * d, Rgba::hex(0x9A9A9A), Weight::Regular);
+                }
+                continue;
+            }
+            let blocked = act.is_some_and(|a| st.panel_act_blocked(a));
             if on {
                 batch.rect(Rect::new(row.x + 8.0 * d, row.y + 4.0 * d, row.w - 16.0 * d, row.h - 8.0 * d), Rgba::hex(0x33B5E5).with_alpha(0.2), 0.0);
             }
@@ -6112,7 +6143,8 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
             if let Some(v) = &value {
                 r.text(gl, batch, v, row.x + row.w - 20.0 * d - vw, row.y + 32.0 * d, 13.0 * d, vw + 2.0, Rgba::hex(0x33B5E5), Weight::Regular);
             }
-            r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 64.0 * d - vw, Rgba::hex(if on { 0x33B5E5 } else { 0xF5F5F5 }), Weight::Regular);
+            let label_col = if blocked { 0x8A8A8A } else if on { 0x33B5E5 } else { 0xF5F5F5 };
+            r.text(gl, batch, &label, row.x + 32.0 * d, row.y + 32.0 * d, 14.0 * d, row.w - 64.0 * d - vw, Rgba::hex(label_col), Weight::Regular);
         }
         return;
     }
@@ -6168,35 +6200,49 @@ mod glass_tests {
     }
 
     #[test]
-    fn glass_only_runs_in_modern_with_the_switch_on_on_the_main_screens() {
+    fn glass_runs_in_modern_with_the_switch_on_and_never_in_classic() {
         assert!(glass_on(&main_screen(Look::Modern, true)));
-        assert!(!glass_on(&main_screen(Look::Modern, false)));
-        assert!(!glass_on(&main_screen(Look::Classic, true)), "Classic never frosts");
-        for screen in [Screen::Reader, Screen::Player, Screen::SourceBrowse] {
+        assert!(!glass_on(&main_screen(Look::Modern, false)), "the switch off: no capture at all");
+        assert!(!glass_on(&main_screen(Look::Classic, true)), "Classic never has glass");
+        // Real glass is on every page that has controls floating over the page (the reader and
+        // the player choose their own: still page, picture, or solid).
+        for screen in [Screen::SourceBrowse, Screen::Settings, Screen::MangaDetail, Screen::PrivateLibrary] {
             let mut st = main_screen(Look::Modern, true);
             st.screen = screen;
-            assert!(!glass_on(&st));
+            assert!(glass_on(&st));
         }
     }
 
     #[test]
-    fn only_the_bars_are_frosted_the_header_is_plain_page() {
-        // The header is the page's colour with glass controls on it, so nothing about it is
-        // blurred: the strips that are captured are the floating bar (phone) or the sidebar.
-        let mut st = main_screen(Look::Modern, true);
-        let (regions, n) = glass_regions(&st);
-        assert_eq!((n, regions[0]), (1, st.nav_bar_rect()));
-        st.search_active = true;
-        let (regions, n) = glass_regions(&st);
-        assert_eq!((n, regions[0]), (1, st.nav_bar_rect()));
-        // Classic's full-width strip is not a floating bar and is not frosted.
-        assert_eq!(glass_regions(&main_screen(Look::Classic, true)).1, 0);
+    fn what_is_captured_is_exactly_what_glass_covers() {
+        use manga_platform::render::glass_strips;
+        let pal = &crate::palette::MODERN_DARK;
+        let screen = (800, 1600);
+        let mut b = Batch::new();
+        // Glass off draws no glass shape, so there is nothing to capture.
+        glass::glass_surface(&mut b, pal, 2.0, Rect::new(20.0, 100.0, 400.0, 88.0), 44.0, Fill::Solid, pal.bg, false);
+        assert!(glass_strips(b.instances(), screen).is_empty());
+        // A capsule and a round button on the same row share one strip.
+        let mut b = Batch::new();
+        glass::glass_surface(&mut b, pal, 2.0, Rect::new(20.0, 100.0, 88.0, 88.0), 44.0, Fill::Frost, pal.bg, false);
+        glass::glass_surface(&mut b, pal, 2.0, Rect::new(500.0, 100.0, 280.0, 88.0), 44.0, Fill::Frost, pal.bg, false);
+        glass::glass_surface(&mut b, pal, 2.0, Rect::new(40.0, 1400.0, 720.0, 124.0), 62.0, Fill::Frost, pal.bg, true);
+        let strips = glass_strips(b.instances(), screen);
+        assert_eq!(strips.len(), 2, "the header row and the bar: {strips:?}");
+        assert_eq!((strips[0].x, strips[0].y, strips[0].w), (20.0, 100.0, 760.0));
+        // Many rows are joined down to the most one capture takes.
+        let mut b = Batch::new();
+        for i in 0..9 {
+            glass::glass_surface(&mut b, pal, 2.0, Rect::new(20.0, 100.0 + i as f32 * 150.0, 300.0, 88.0), 44.0, Fill::Frost, pal.bg, false);
+        }
+        assert_eq!(glass_strips(b.instances(), screen).len(), 4);
     }
 
     #[test]
     fn glass_off_still_draws_the_bar_and_controls_in_the_glass_colour() {
         for (look, glass, bar, control) in [
-            (Look::Modern, true, Fill::Frost, Fill::Tint),
+            (Look::Modern, true, Fill::Frost, Fill::Frost),
+            (Look::Classic, true, Fill::Solid, Fill::Tint),
             (Look::Modern, false, Fill::Solid, Fill::Solid),
         ] {
             let st = main_screen(look, glass);
@@ -6259,16 +6305,16 @@ mod glass_tests {
     }
 
     #[test]
-    fn the_desktop_blurs_nothing_the_side_panel_is_solid() {
+    fn the_desktop_side_panel_is_not_glass() {
         let mut st = main_screen(Look::Modern, true);
         st.desktop = true;
         st.density = 1.0;
         st.width = 1400.0;
         st.height = 900.0;
         assert!(st.wide_sidebar());
-        // Nothing passes under the panel, so nothing is blurred in it (the user's decision).
-        let (_, n) = glass_regions(&st);
-        assert_eq!(n, 0);
+        // The panel is a big panel: near-solid with an edge and a shadow, drawn flat (see
+        // `draw_sidebar`), so no bend and no blur is made for it.
+        assert!(!st.floating_bar());
     }
 }
 
@@ -6694,30 +6740,28 @@ mod backdrop_tests {
     }
 
     #[test]
-    fn a_wide_desktop_with_glass_on_captures_nothing() {
+    fn a_wide_desktop_has_the_side_panel_not_the_floating_bar() {
         let st = modern(true, 1600.0);
         assert!(glass_on(&st));
         assert!(!st.floating_bar(), "a wide window has the side panel, not the floating bar");
-        assert_eq!(backdrop_strips(&st).1, 0, "no strips, so no capture");
     }
 
     #[test]
-    fn glass_off_and_classic_capture_nothing() {
+    fn glass_off_and_classic_have_no_glass_fill() {
         let mut st = modern(false, 400.0);
         st.settings.frosted_glass = false;
-        assert_eq!(backdrop_strips(&st).1, 0);
+        assert_eq!((bar_glass(&st), control_glass(&st)), (Fill::Solid, Fill::Solid));
         let mut st = modern(false, 400.0);
         st.settings.look = Look::Classic;
-        assert_eq!(backdrop_strips(&st).1, 0);
+        assert!(!glass_on(&st));
+        assert_ne!(control_glass(&st), Fill::Frost);
     }
 
     #[test]
-    fn a_phone_and_a_narrow_window_still_capture_the_bar() {
+    fn a_phone_and_a_narrow_window_have_the_floating_bar_as_glass() {
         for st in [modern(false, 400.0), modern(true, 600.0)] {
             assert!(st.floating_bar());
-            let (strips, n) = backdrop_strips(&st);
-            assert!(n >= 1, "the floating bar is blurred");
-            assert_eq!(strips[0], st.nav_bar_rect());
+            assert_eq!((bar_glass(&st), control_glass(&st)), (Fill::Frost, Fill::Frost));
         }
     }
 }
