@@ -314,21 +314,25 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     }
     if (kind > 2.5) {                                   // frosted glass
         var m = clamp(0.5 - sd_round_rect(p, half_size, v.params.x), 0.0, 1.0);
-        var wash = v.color.a;
+        let wash = v.color.a;
         let page = v.color.rgb / max(v.color.a, 0.0001);
-        // A fading frost (extra.y is where it starts to fade): full to there, softly to nothing
-        // at the bottom, and washed nearly to the page colour at the very top so nothing with a
-        // shape or an edge stays up there.
+        let modern = v.extra.y > 0.0 && v.color.a > 0.01;
+        // A fading frost (extra.y is where it starts to fade). Modern's header fade is the
+        // mockup's: full strength to there, easing to nothing at the bottom edge, and at full
+        // strength G_FADE_STRENGTH of the page becomes the blurred page mixed toward the page
+        // colour, so covers stay visible but soft.
         if (v.extra.y > 0.0) {
             let t = v.local.y / v.size.y;
-            if (v.color.a > 0.01) {                     // Modern's wash: soft, and strongest at the top
-                m = m * (1.0 - smoothstep(v.extra.y, 1.0, t));
-                wash = mix(wash, max(wash, 0.97), 1.0 - smoothstep(0.25, 0.75, t));
+            if (v.color.a > 0.01) {
+                m = m * G_FADE_STRENGTH * v.color.a * (1.0 - smoothstep(v.extra.y, 1.0, t));
             } else {
                 m = m * clamp((1.0 - t) / (1.0 - v.extra.y), 0.0, 1.0);
             }
         }
         let back = textureSampleLevel(backdrop, samp, v.pos.xy / screen.size, 0.0);
+        if (modern) {
+            return vec4<f32>(mix(back.rgb, page, G_FADE_PAGE_MIX), 1.0) * m;
+        }
         return vec4<f32>(page * wash + back.rgb * (1.0 - wash), 1.0) * m;
     }
     if (kind > 1.5) {                                   // glyph

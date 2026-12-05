@@ -228,20 +228,25 @@ void main() {
         float m = clamp(0.5 - sd_round_rect(p, half_size, v_params.x), 0.0, 1.0);
         float wash = v_color.a;
         vec3 page = v_color.rgb / max(v_color.a, 0.0001);
-        // A fading frost (v_extra.y is where it starts to fade): full to there, softly to nothing
-        // at the bottom, and washed nearly to the page colour at the very top so nothing with a
-        // shape or an edge stays up there.
+        bool modern = v_extra.y > 0.0 && v_color.a > 0.01;
+        // A fading frost (v_extra.y is where it starts to fade). Modern's header fade is the
+        // mockup's: full strength to there, easing to nothing at the bottom edge, and at full
+        // strength G_FADE_STRENGTH of the page becomes the blurred page mixed toward the page
+        // colour, so covers stay visible but soft.
         if (v_extra.y > 0.0) {
             float t = v_local.y / v_size.y;
-            if (v_color.a > 0.01) {                     // Modern's wash: soft, and strongest at the top
-                m *= 1.0 - smoothstep(v_extra.y, 1.0, t);
-                wash = mix(wash, max(wash, 0.97), 1.0 - smoothstep(0.25, 0.75, t));
+            if (v_color.a > 0.01) {
+                m *= G_FADE_STRENGTH * v_color.a * (1.0 - smoothstep(v_extra.y, 1.0, t));
             } else {
                 m *= clamp((1.0 - t) / (1.0 - v_extra.y), 0.0, 1.0);
             }
         }
         // The blurred copy covers the screen at a quarter of its size, rows from the bottom.
         vec4 back = texture(u_backdrop, gl_FragCoord.xy * 0.25 / vec2(textureSize(u_backdrop, 0)));
+        if (modern) {
+            o = vec4(mix(back.rgb, page, G_FADE_PAGE_MIX), 1.0) * m;
+            return;
+        }
         o = vec4(page * wash + back.rgb * (1.0 - wash), 1.0) * m;
         return;
     }

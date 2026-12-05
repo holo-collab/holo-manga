@@ -238,7 +238,9 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
     let (t_off, d_off) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
-    let first = (((hb - f.card.y) / f.row_h).floor().max(0.0)) as usize * f.cols;
+    // On a computer the rows go up under the header (it washes them), so they are drawn to the top.
+    let cull_top = if st.desk_under_glass() { 0.0 } else { hb };
+    let first = (((cull_top - f.card.y) / f.row_h).floor().max(0.0)) as usize * f.cols;
     for i in first..view.rows.len() {
         let g = st.title_row_geom_in(&f, i);
         if g.row.y > bottom {
@@ -405,16 +407,20 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     let desk = st.desk_title();
     let scrolled = st.title_scrolled() && !desk;
     let frosted = st.settings.frosted_glass;
-    if desk {
-        // A computer's header is plain page across the whole window: the rows that scroll up
-        // under it are cut off cleanly at its bottom edge.
-        batch.rect(Rect::new(0.0, 0.0, st.width, st.header_bottom()), Rgba::hex(bg(st)), 0.0);
-    }
+    // A computer's right part (the description, the tags, the chapters) scrolls under the header
+    // like the phone's page: its edge washes and blurs it where the right capsule is. The left
+    // column (cover, name, buttons) stays put and has nothing passing under it, so the wash
+    // starts at the right part.
+    let desk_scrolled = desk && st.header_edge_on();
     if scrolled {
         // The rows passing under the header are blurred and washed with the page colour.
-        glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), st.header_bottom(), frosted, bg(st));
+        glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), st.header_bottom(), frosted, bg(st), st.fade_ramp());
+    } else if desk_scrolled {
+        let from = st.title_flow().card.x - gp::SIDE_DP * d;
+        let e = crate::library_draw::edge_rect(st);
+        glass::draw_header_edge(batch, pal, Rect::new(from, e.y, (st.width - from).max(1.0), e.h), st.header_bottom(), frosted, bg(st), st.edge_amount());
     }
-    let fill = if scrolled && frosted { Fill::Frost } else { control_glass(st) };
+    let fill = if (scrolled || desk_scrolled) && frosted { Fill::Frost } else { control_glass(st) };
     let under = bg(st);
     let ink = glass::glass_ink(pal, false);
     if st.selecting_chapters() {

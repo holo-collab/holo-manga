@@ -4339,15 +4339,17 @@ impl AppState {
             // its own under the header when there is no room.
             let h = glass_parts::SEG_H_DP * d;
             let w = DESK_SWITCH_W_DP * d;
+            // On the main tabs it goes up with the title.
+            let dy = self.big_title_dy();
             if self.desk_switch_wraps() {
-                return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.top_ins + 54.0 * d + DESK_WRAP_GAP_DP * d, w, h);
+                return Rect::new(self.content_left() + glass_parts::SIDE_DP * d, self.top_ins + 54.0 * d + DESK_WRAP_GAP_DP * d + dy, w, h);
             }
             let hr = self.header_rects();
             let title_w = match self.header_title_width.1 {
                 m if m > 0.0 => m,
                 _ => match self.screen { Screen::Main(t) => t.label().chars().count() as f32 * 15.0 * d, _ => 0.0 },
             };
-            return Rect::new(hr.title_x + title_w + glass_parts::HEADER_GAP_DP * d + 1.0, glass_parts::header_cy(self.top_ins, d) - h * 0.5, w, h);
+            return Rect::new(hr.title_x + title_w + glass_parts::HEADER_GAP_DP * d + 1.0, glass_parts::header_cy(self.top_ins, d) - h * 0.5 + dy, w, h);
         }
         if self.modern() {
             let (w, h) = (MODERN_SWITCH_W_DP * d, glass_parts::SEG_H_DP * d);

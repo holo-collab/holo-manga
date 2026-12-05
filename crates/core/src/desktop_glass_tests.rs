@@ -119,46 +119,43 @@ fn a_window_too_narrow_for_the_panel_puts_the_switch_on_the_phones_row_under_the
 }
 
 #[test]
-fn the_chips_and_the_continue_card_share_a_row_11_under_the_header() {
+fn the_continue_card_sits_in_the_flow_under_the_chips_like_the_phone() {
+    // The wide Modern Library uses the phone's flow so the covers can scroll under the glass:
+    // chips, then the card, then the covers, all in one scrolling column.
     let mut st = desk(1280.0, 800.0, Screen::Main(MainTab::Library));
     with_continue(&mut st, true);
+    assert!(st.library_flow());
+    let f = st.library_flow_layout().unwrap();
     let card = st.continue_card().unwrap();
-    // The board: 340 by 82, at the right, the row 11 under the header's row.
-    assert_eq!((card.w, card.h), (340.0, 82.0));
-    assert_eq!(card.y, st.header_bottom() + 11.0);
-    assert_eq!(card.x + card.w, st.content_left() + st.content_width() - 16.0);
-    assert_eq!(st.cat_strip_h(), 11.0 + 82.0 + 4.0);
-    // The covers start 16 further down: 20 under the card.
-    assert_eq!(st.library_grid_top() + 16.0, card.y + card.h + 20.0);
-    let g = st.grid_card_rect(0, st.library_grid_top(), false);
-    assert_eq!(g.y, card.y + card.h + 20.0);
-    // The chips are in the middle of that row.
-    assert_eq!(st.strip_row_h(), 82.0);
-    assert_eq!(st.strip_top_pad() + (st.strip_row_h() - 36.0) * 0.5, 11.0 + 23.0);
+    let chips = f.chips.unwrap();
+    assert_eq!(f.origin, st.header_bottom());
+    assert!(card.y >= chips.y + chips.h, "the card is under the chips");
+    assert_eq!(st.library_grid_top(), card.y + card.h);
+    // Scrolled, the whole column moves up together.
+    st.scroll_y = 40.0;
+    let moved = st.continue_card().unwrap();
+    assert_eq!(moved.y, card.y - 40.0);
+    assert_eq!(st.library_grid_top() - 40.0, moved.y + moved.h, "the grid top is the unscrolled place");
 }
 
 #[test]
-fn chips_hidden_under_the_continue_card_take_no_taps() {
+fn chips_scrolled_under_the_header_take_no_taps() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = desk(1280.0, 800.0, Screen::Main(MainTab::Library));
     with_continue(&mut st, true);
-    let (hb, h) = (st.header_bottom(), st.cat_strip_h());
-    let card = st.continue_card().unwrap();
-    // The drawing left chip places: one well left of the card, one wholly under it.
-    st.cat_tab_hits = vec![Rect::new(16.0, hb, 60.0, h), Rect::new(card.x + 10.0, hb, 80.0, h), Rect::new(card.x - 20.0, hb, 80.0, h)];
-    assert_eq!(st.chip_at(40.0, hb + 20.0), Some(0));
-    assert_eq!(st.chip_at(card.x + 30.0, hb + 5.0), None, "under the card");
-    assert_eq!(st.chip_at(card.x - 8.0, hb + 5.0), None, "in the 16 gap the page colour hides");
-    st.active_category = None;
-    tap(&mut st, &db, card.x + 30.0, hb + 5.0);
-    assert_eq!(st.active_category, None, "no chip was chosen by that tap");
+    for i in 0..60 {
+        st.library.push(MangaItem { id: i + 1, title: format!("T{i}"), in_library: true, ..Default::default() });
+    }
+    let hb = st.header_bottom();
+    let chips = st.library_flow_layout().unwrap().chips.unwrap();
+    // Scroll until the chip row is wholly under the header.
+    st.scroll_y = chips.y + chips.h + 20.0 - hb;
     let sh = st.frame_shift();
-    tap(&mut st, &db, 40.0 + sh, hb + 20.0);
-    assert_eq!(st.active_category, None, "chip 0 is All");
-    st.cat_tab_hits[0] = Rect::new(16.0, hb, 60.0, h);
-    st.cat_tab_hits.insert(1, Rect::new(90.0, hb, 60.0, h));
-    tap(&mut st, &db, 110.0 + sh, hb + 20.0);
-    assert_eq!(st.active_category, Some(0), "a chip left of the card is still tapped");
+    let y = hb - 10.0;
+    st.active_category = None;
+    tap(&mut st, &db, sh + 60.0, y);
+    assert_eq!(st.active_category, None, "a tap in the glass is not a tap on the chip under it");
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
 }
 
 #[test]
@@ -401,4 +398,100 @@ fn a_host_top_inset_is_never_lost_to_the_desktop_pad() {
     st.fit_frame();
     st.fit_frame();
     assert_eq!(st.top_ins, pad + 7.0, "fit_frame run twice keeps it");
+}
+
+// ---- the wide Modern Library scrolls under the glass ----
+
+fn wide_library(w: f32) -> AppState {
+    let mut st = desk(w, 800.0, Screen::Main(MainTab::Library));
+    for i in 0..80 {
+        st.library.push(MangaItem { id: i + 1, title: format!("T{i}"), in_library: true, ..Default::default() });
+    }
+    st
+}
+
+#[test]
+fn the_wide_library_first_row_starts_where_the_phone_layout_says() {
+    for w in [1280.0, 1700.0, 1920.0] {
+        let st = wide_library(w);
+        assert!(st.desk_under_glass() && st.library_flow() && st.rows_under_header(), "{w}");
+        let f = st.library_flow_layout().unwrap();
+        // No chips and no card: the covers start right under the header row.
+        assert_eq!(f.grid_top, st.header_bottom() + st.switch_gap(), "{w}");
+        assert_eq!(st.library_grid_top(), f.grid_top, "{w}");
+    }
+}
+
+#[test]
+fn the_wide_library_scroll_area_reaches_the_window_top() {
+    let mut st = wide_library(1700.0);
+    st.scroll_y = 200.0;
+    // The first cover has gone up past the header and out of the top of the window.
+    let top = st.library_grid_top() - st.scroll_y;
+    let g = st.grid_card_rect(0, top, false);
+    assert!(g.y + g.h < st.header_bottom(), "row 0 is under the glass");
+    assert!(st.header_edge_on(), "the soft edge shows once scrolled");
+    st.scroll_y = 0.0;
+    assert!(!st.header_edge_on(), "nothing under the glass yet: no wash");
+}
+
+#[test]
+fn a_click_on_the_capsule_never_selects_the_cover_under_it() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = wide_library(1700.0);
+    st.scroll_y = 120.0;
+    let cap = st.header_rects().trailing.unwrap();
+    let sh = st.frame_shift();
+    let (x, y) = (cap.x + cap.w * 0.5, cap.y + cap.h * 0.5);
+    // The cover drawn under that point (page-local) must not answer.
+    assert_eq!(st.library_cover_at(x, y), None);
+    let before = st.screen.clone();
+    st.on_touch(0, sh + x, y, 1000, &db);
+    st.on_touch(2, sh + x, y, 1030, &db);
+    assert_eq!(st.screen, before, "no title page opened by a tap in the header");
+    assert!(!st.selecting_titles());
+}
+
+#[test]
+fn with_frosted_glass_off_the_wide_library_still_scrolls_under_the_header() {
+    let mut st = wide_library(1700.0);
+    st.settings.frosted_glass = false;
+    st.scroll_y = 120.0;
+    assert!(st.rows_under_header() && st.header_edge_on());
+}
+
+#[test]
+fn on_a_wide_window_the_five_tabs_titles_and_switch_go_up_with_the_page() {
+    let tabs = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse, MainTab::More];
+    for tab in tabs {
+        let mut st = desk(1700.0, 800.0, Screen::Main(tab));
+        st.max_scroll = 100_000.0;
+        assert!(st.title_scrolls(), "{tab:?}");
+        st.scroll_y = 0.0;
+        assert_eq!(st.big_title_dy(), 0.0);
+        let sw0 = st.media_switch_rect();
+        st.scroll_y = 30.0;
+        assert_eq!(st.big_title_dy(), -30.0, "{tab:?}");
+        if st.shows_media_switch() {
+            assert_eq!(st.media_switch_rect().y, sw0.y - 30.0, "{tab:?}: the control goes up with the title");
+        }
+        assert!(st.header_edge_on());
+    }
+    // An opened page keeps its name where it is.
+    let mut st = desk(1700.0, 800.0, Screen::Settings);
+    st.scroll_y = 30.0;
+    assert!(!st.title_scrolls() && st.big_title_dy() == 0.0);
+}
+
+#[test]
+fn an_opened_pages_name_is_whole_at_the_top_and_gone_once_content_is_under_it() {
+    // The draw side shows the name at `1 - edge_amount()`.
+    let mut st = desk(1700.0, 800.0, Screen::Settings);
+    st.max_scroll = 100_000.0;
+    st.scroll_y = 0.0;
+    assert_eq!(1.0 - st.edge_amount(), 1.0);
+    st.scroll_y = 13.0;
+    assert!((1.0 - st.edge_amount() - 0.5).abs() < 0.01);
+    st.scroll_y = 40.0;
+    assert_eq!(1.0 - st.edge_amount(), 0.0);
 }

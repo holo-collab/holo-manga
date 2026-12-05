@@ -1083,20 +1083,10 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // scroll with the page, and the header washes once they are under it.
     let flow = st.library_flow();
     let top_scrolls = st.title_scrolls();
-    let scrolled = st.top_scrolled();
+    let scrolled = st.header_edge_on();
     if flow && st.selecting_titles() {
         crate::library_draw::draw_selection_header(gl, r, batch, st, scrolled);
         return;
-    }
-    if top_scrolls {
-        if scrolled {
-            crate::library_draw::draw_edge(batch, st);
-            if glass_on(st) {
-                fill = Fill::Frost;
-            }
-        }
-    } else {
-        batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
     }
     // The words of a text capsule are measured first: the capsule is as wide as they are.
     if !st.header_words().is_empty() {
@@ -1115,18 +1105,28 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     } else {
         (pal.ty.size(Role::PageTitle), h.title_room)
     };
-    // The big title scrolls with the page and fades out before it reaches the clock; the small
-    // title (17) fades in on the left as the edge comes on.
-    let fade = st.top_fade();
-    if fade.small > 0.0 {
-        glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text).with_alpha(fade.small));
-    }
-    if fade.big > 0.0 && !st.title_is_small() {
+    // The big title is page content (the mockup's): it goes up with the page and is drawn before
+    // the header's fade, so the fade takes it. Only glass stays at the top.
+    if top_scrolls {
         let hh = gp::HeaderRects { title_room: room, cy: h.cy + st.big_title_dy(), ..h };
-        glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text).with_alpha(fade.big));
+        glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
+        if st.shows_media_switch() && !st.top_scrolls() {
+            draw_media_switch(gl, r, batch, st);
+        }
     }
-    if st.shows_media_switch() && !top_scrolls {
-        draw_media_switch(gl, r, batch, st);
+    if top_scrolls || st.desk_under_glass() {
+        if scrolled {
+            crate::library_draw::draw_edge(batch, st);
+            if glass_on(st) {
+                fill = Fill::Frost;
+            }
+        }
+    } else {
+        batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
+        glass::draw_header_title(gl, r, batch, pal, d, &gp::HeaderRects { title_room: room, ..h }, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
+        if st.shows_media_switch() {
+            draw_media_switch(gl, r, batch, st);
+        }
     }
     let ink = |on: bool| glass::glass_ink(pal, on);
     let glass_bg = glass_over(pal, under);
@@ -1495,10 +1495,10 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     let d = st.density;
     batch.mark_controls();
     let (mut fill, under) = (control_glass(st), bg(st));
-    if st.top_scrolls() {
-        // A page that scrolls its top (the Extensions page, the Private library): plain until
-        // the page is under the header, then the header's edge.
-        if st.top_scrolled() {
+    if st.rows_under_header() {
+        // A page that scrolls its top (the Extensions page, the Private library) or a computer's
+        // page: plain until the page is under the header, then the header's edge.
+        if st.header_edge_on() {
             crate::library_draw::draw_edge(batch, st);
             if glass_on(st) {
                 fill = Fill::Frost;
@@ -1520,8 +1520,13 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     if let (Some(t), Some((_, gp::Trailing::Icons(_)))) = (h.trailing, st.header_spec()) {
         glass::draw_capsule(batch, pal, d, t, fill, under);
     }
-    let em = sub_title_px(r, st, pal, title, h.title_room);
-    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text));
+    // The page's name goes as content comes under it and is back at the top (the mockup has no
+    // pinned names): blurred covers and words beside a name would make it hard to read.
+    let shown = 1.0 - st.edge_amount();
+    if shown > 0.0 {
+        let em = sub_title_px(r, st, pal, title, h.title_room);
+        glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text).with_alpha(shown));
+    }
     h
 }
 
@@ -2274,7 +2279,7 @@ fn draw_main_content(
     // scrolls with the page. Rows go up under the scrolled header (it washes them), so they
     // are drawn to the top of the screen.
     let hb = st.page_top();
-    let cull = if st.top_scrolls() { 0.0 } else { hb };
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let cx = st.content_left();
     let cw = st.content_width();
@@ -3115,7 +3120,7 @@ pub(crate) fn draw_manga_grid(
     // edge), so they are drawn to the top of the screen.
     let flow = st.library_flow();
     // The Private library's covers go up under the scrolled header too.
-    let cull_top = if flow || st.top_scrolls() { 0.0 } else { grid_top };
+    let cull_top = if flow || st.rows_under_header() { 0.0 } else { grid_top };
     // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
     // neutral dark pill; a tick on every cover while several are being picked.
     let phone_modern = pal.round;
@@ -3243,7 +3248,7 @@ fn draw_manga_list(
     }
     for (i, item) in items.iter().enumerate() {
         let y = top + i as f32 * row_h - st.scroll_y;
-        if y + row_h < if st.top_scrolls() { 0.0 } else { top } || y > st.content_bottom() {
+        if y + row_h < if st.rows_under_header() { 0.0 } else { top } || y > st.content_bottom() {
             continue;
         }
         if modern {
@@ -4504,7 +4509,7 @@ fn draw_extensions_body(
     let cw = st.content_width();
     let y0 = top - st.scroll_y;
     // Rows may go up under the scrolled header.
-    let cull = if st.top_scrolls() { 0.0 } else { top };
+    let cull = if st.rows_under_header() { 0.0 } else { top };
 
     let missing = st.missing_extensions();
     let updates = st.extension_updates();

@@ -43,7 +43,54 @@ pub const TABLE: &[(&str, f32)] = &[
     ("G_PRESS_REACH_THICK", 30.0),
     // Glass this tall (dp) counts as large: the shadow and the tint are at their deepest.
     ("G_BIG_H", 200.0),
+    // The fade under a scrolled header (the mockup's `edge`): full to FADE_START_DP from the top
+    // of the screen, easing to nothing at FADE_END_DP; at full it is this share of the page
+    // mixed this far toward the page colour from the blurred page.
+    ("G_FADE_STRENGTH", FADE_STRENGTH),
+    ("G_FADE_PAGE_MIX", FADE_PAGE_MIX),
 ];
+
+pub const FADE_START_DP: f32 = 40.0;
+pub const FADE_END_DP: f32 = 118.0;
+pub const FADE_STRENGTH: f32 = 0.85;
+pub const FADE_PAGE_MIX: f32 = 0.55;
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// How much of the page the fade replaces at `y` dp from the top of the screen: the mockup's
+/// `(1 - smoothstep(40, 118, y)) * .85`. The shaders compute the same from the same constants.
+pub fn fade_at(y_dp: f32) -> f32 {
+    (1.0 - smoothstep(FADE_START_DP, FADE_END_DP, y_dp)) * FADE_STRENGTH
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    /// The mockup's numbers worked out by hand from `(1 - smoothstep(40, 118, y)) * .85`.
+    #[test]
+    fn the_fade_follows_the_mockups_formula() {
+        let mock = |y: f32| {
+            let t = ((y - 40.0) / 78.0).clamp(0.0, 1.0);
+            (1.0 - t * t * (3.0 - 2.0 * t)) * 0.85
+        };
+        for y in [0.0, 20.0, 40.0, 60.0, 80.0, 100.0, 118.0, 140.0] {
+            assert!((fade_at(y) - mock(y)).abs() < 0.03, "y={y}");
+        }
+        assert_eq!(fade_at(0.0), 0.85);
+        assert_eq!(fade_at(140.0), 0.0);
+        assert!(fade_at(60.0) > 0.6 && fade_at(100.0) < 0.15);
+    }
+
+    #[test]
+    fn both_shader_languages_get_the_fade_numbers() {
+        assert!(consts_wgsl().contains("G_FADE_STRENGTH: f32 = 0.85"));
+        assert!(consts_glsl().contains("G_FADE_PAGE_MIX = 0.55"));
+    }
+}
 
 /// The table as `const` lines of WGSL.
 pub fn consts_wgsl() -> String {

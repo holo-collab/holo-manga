@@ -66,7 +66,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // Where the page starts at its top (under the control that scrolls with it), and how high
     // a row may go: up under the scrolled header, which washes and blurs it.
     let hb = st.page_top();
-    let cull = if st.top_scrolls() { 0.0 } else { hb };
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let view = st.updates_view();
     let (groups, layout) = (&view.groups, &view.layout);
@@ -213,7 +213,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     // Where the page starts at its top (under the control that scrolls with it), and how high
     // a row may go: up under the scrolled header, which washes and blurs it.
     let hb = st.page_top();
-    let cull = if st.top_scrolls() { 0.0 } else { hb };
+    let cull = if st.rows_under_header() { 0.0 } else { hb };
     let view_h = (st.bottom_bar_top() - hb).max(1.0);
     let left = st.content_left();
     if let Some(p) = st.history_empty_page() {

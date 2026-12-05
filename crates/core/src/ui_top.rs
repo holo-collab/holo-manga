@@ -30,11 +30,17 @@ pub struct TopFade {
     pub switch: f32,
 }
 
-/// The fade at a scroll of `dp` dp (pure, so it is easy to test).
+/// The fade at a scroll of `dp` dp (pure, so it is easy to test). The big title is part of the
+/// page: it goes up with it and the header's soft fade takes it, so it has no fade of its own and
+/// there is no small title. Only the Manga | Anime control still fades as it goes up.
 pub fn top_fade_at(dp: f32) -> TopFade {
     let ramp = |from: f32, to: f32| ((dp - from) / (to - from)).clamp(0.0, 1.0);
-    TopFade { big: 1.0 - ramp(0.0, 12.0), small: ramp(8.0, TITLE_SWAP_DP), switch: 1.0 - ramp(0.0, 18.0) }
+    TopFade { big: 1.0, small: 0.0, switch: 1.0 - ramp(0.0, 18.0) }
 }
+
+/// How far the page must move (dp) before the header's fade is at full strength: it comes in
+/// over this much scroll, so the title and the first covers do not jump to blurred at once.
+pub const EDGE_RAMP_DP: f32 = TITLE_SWAP_DP;
 
 /// Under this fade strength the Manga | Anime control takes no taps: it has all but gone, so a
 /// tap where it was belongs to what is drawn there now.
@@ -72,9 +78,42 @@ impl AppState {
         self.media_switch_below()
     }
 
-    /// Pages whose big title scrolls away under the header: the tab pages above, and More.
+    /// A computer's Modern window beside its side panel: every page's content scrolls under the
+    /// floating glass controls at the top, as the phone's does, and the header washes it.
+    pub fn desk_under_glass(&self) -> bool {
+        self.desktop && self.modern() && self.side_frame() > 0.0 && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+    }
+
+    /// The pages whose rows may go up under the header (drawn to the top of the screen):
+    /// the phone's scrolling tab pages and, on a computer, every page.
+    pub fn rows_under_header(&self) -> bool {
+        self.top_scrolls() || self.desk_under_glass()
+    }
+
+    /// The header's soft edge shows: the page has moved under it.
+    pub fn header_edge_on(&self) -> bool {
+        self.edge_amount() > 0.0
+    }
+
+    /// How much of the header's fade shows, 0 to 1: it grows with the first 26 dp of scroll.
+    pub fn edge_amount(&self) -> f32 {
+        if !(self.title_scrolls() || self.desk_under_glass()) || self.scroll_y <= self.density {
+            return 0.0;
+        }
+        self.fade_ramp()
+    }
+
+    /// The fade's growth with the scroll alone, for the pages that decide themselves when it shows.
+    pub fn fade_ramp(&self) -> f32 {
+        (self.scroll_y / (EDGE_RAMP_DP * self.density.max(0.01))).clamp(0.05, 1.0)
+    }
+
+    /// Pages whose big title scrolls away under the header: the five main tabs (on the phone and
+    /// beside a computer's side panel), and the Private library.
     pub fn title_scrolls(&self) -> bool {
-        self.top_scrolls() || (self.modern() && self.phone_layout() && !self.use_nav_rail() && self.screen == Screen::Main(MainTab::More))
+        self.top_scrolls()
+            || (self.modern() && self.phone_layout() && !self.use_nav_rail() && self.screen == Screen::Main(MainTab::More))
+            || (self.desk_under_glass() && matches!(self.screen, Screen::Main(_)))
     }
 
     /// How far down the first thing under the header row starts, at the top of the page.
@@ -98,18 +137,13 @@ impl AppState {
         self.header_bottom() + self.top_block_h()
     }
 
-    /// The page has reached the header: it shows its small title and frosted edge.
+    /// The page has moved up past the first gap under the header row.
     pub fn top_scrolled(&self) -> bool {
         self.title_scrolls() && self.scroll_y > (self.switch_gap() / self.density.max(0.01) + 1.0) * self.density
     }
 
-    /// The small header title (17 dp) has taken over from the big one.
-    pub fn title_is_small(&self) -> bool {
-        self.title_scrolls() && self.scroll_y >= TITLE_SWAP_DP * self.density
-    }
-
-    /// How far the big title has moved up with the page (zero once the small one has taken over).
+    /// How far the big title has moved up with the page: all the way, it is page content.
     pub fn big_title_dy(&self) -> f32 {
-        if !self.title_scrolls() || self.title_is_small() { 0.0 } else { -self.scroll_y }
+        if !self.title_scrolls() { 0.0 } else { -self.scroll_y.max(0.0) }
     }
 }

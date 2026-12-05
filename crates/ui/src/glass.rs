@@ -811,12 +811,13 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
 // ---- Edges and fades ----
 
 /// What a scrolled header does to the page under it: the page behind it blurred and washed
-/// with its own colour, strongest at the top and fading out over the last 38%, so covers go
+/// with its own colour (the mockup's fade: full to 40 dp, easing out by 118 dp), so covers go
 /// from sharp to soft to gone without a line. `rect` is the strip from the top of the screen.
 /// Without frosted glass the title row is simply the page colour.
-pub(crate) fn draw_header_edge(batch: &mut Batch, pal: &Palette, rect: Rect, row_bottom: f32, frosted: bool, page: u32) {
+pub(crate) fn draw_header_edge(batch: &mut Batch, _pal: &Palette, rect: Rect, row_bottom: f32, frosted: bool, page: u32, amount: f32) {
     if frosted {
-        batch.frost_fade(rect, Rgba::hex(page).with_alpha(pal.fade_alpha), 0.62);
+        // The tint's alpha is how much of the fade shows (0..1): it grows in with the scroll.
+        batch.frost_fade(rect, Rgba::hex(page).with_alpha(amount.clamp(0.02, 1.0)), manga_draw::glass::FADE_START_DP / manga_draw::glass::FADE_END_DP);
     } else {
         batch.rect(Rect::new(rect.x, rect.y, rect.w, row_bottom), Rgba::hex(page), 0.0);
     }
