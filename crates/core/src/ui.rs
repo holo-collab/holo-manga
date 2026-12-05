@@ -2476,6 +2476,11 @@ impl AppState {
                 self.close_inline_search();
                 self.handle_back(db);
             }
+            Screen::SourceBrowse if self.source_opened_from_all_results() => {
+                // Straight back to the results it was opened from, as they were left.
+                self.close_inline_search();
+                self.handle_back(db);
+            }
             Screen::SourceBrowse => {
                 self.close_inline_search();
                 if self.browse_feed == BrowseFeed::Search {
@@ -2488,6 +2493,16 @@ impl AppState {
                 self.close_inline_search();
             }
         }
+    }
+
+    /// A source page that sits right on top of the all-sources results and still shows their
+    /// words: its search was applied from there, not typed here.
+    fn source_opened_from_all_results(&self) -> bool {
+        self.screen == Screen::SourceBrowse
+            && self.back_stack.last().is_some_and(|(s, _)| *s == Screen::GlobalSearch)
+            && self.browse_feed == BrowseFeed::Search
+            && !self.browse_query.trim().is_empty()
+            && self.browse_query.trim() == self.global_query.trim()
     }
 
     pub fn close_inline_search(&mut self) {
