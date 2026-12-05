@@ -1095,10 +1095,19 @@ impl App {
         use host::AddonNews;
         use manga_core::addons::Addon;
         let (send, dir) = (self.send.clone(), rtx_files::dir(&data_dir()));
-        std::thread::spawn(move || match std::fs::remove_dir_all(&dir) {
-            Ok(()) => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
-            Err(e) => send(Msg::Toast(format!("Couldn't delete NVIDIA's RTX video files: {e}"))),
+        std::thread::spawn(move || {
+            if !dir.exists() {
+                return send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx)));
+            }
+            // Moved aside first: Windows refuses to move a folder whose files a video has loaded,
+            // and then nothing is left half deleted.
+            let aside = dir.with_extension("deleting");
+            let _ = std::fs::remove_dir_all(&aside);
+            if std::fs::rename(&dir, &aside).is_err() {
+                return send(Msg::Toast("NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons.".into()));
+            }
+            let _ = std::fs::remove_dir_all(&aside);
+            send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx)));
         });
     }
 
