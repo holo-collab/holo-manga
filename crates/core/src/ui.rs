@@ -155,6 +155,15 @@ impl SettingsSection {
         self.subtitle()
     }
 
+    /// The subtitle in `look`: names only what that look's page really has (Classic's
+    /// Appearance page has no glass).
+    pub fn subtitle_in(self, look: Look, desktop: bool) -> &'static str {
+        if self == SettingsSection::Appearance && look == Look::Classic {
+            return "Look, library layout, interface size";
+        }
+        self.subtitle_for(desktop)
+    }
+
     pub fn subtitle(self) -> &'static str {
         match self {
             SettingsSection::Appearance => "Look, theme, glass, library layout",

@@ -724,3 +724,15 @@ fn the_reduce_motion_switch_shows_what_is_in_force_even_when_the_device_decides(
     assert!(st.reduced_motion(), "the row's switch is drawn from this");
     assert!(!st.settings.reduce_chosen);
 }
+
+#[test]
+fn classics_appearance_subtitle_names_only_what_its_page_has() {
+    let classic = SettingsSection::Appearance.subtitle_in(Look::Classic, false);
+    assert!(!classic.to_lowercase().contains("glass"), "{classic}");
+    assert_eq!(SettingsSection::Appearance.subtitle_in(Look::Modern, false), "Look, theme, glass, library layout");
+    for sec in SettingsSection::HUB {
+        if sec != SettingsSection::Appearance {
+            assert_eq!(sec.subtitle_in(Look::Classic, false), sec.subtitle_in(Look::Modern, false));
+        }
+    }
+}

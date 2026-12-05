@@ -5296,7 +5296,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let hb = st.header_bottom();
     if !st.hub_measured() {
         for sec in SettingsSection::HUB.iter() {
-            crate::parts::measure_desc(r, st, pal, sec.subtitle_for(st.desktop), st.hub_desc_width_px());
+            crate::parts::measure_desc(r, st, pal, sec.subtitle_in(st.settings.look, st.desktop), st.hub_desc_width_px());
         }
     }
     let hub = st.hub_info();
@@ -5346,11 +5346,11 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             let dy = hb - st.scroll_y;
             let g = gp::RowGrid { lead: g.lead.map(|l| shifted(l, dy)), end: g.end.map(|e| shifted(e, dy)), ..g };
             draw_grid_ends(batch, pal, d, &g, Some(line), None);
-            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
+            crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, y, g.text_w, sec.title(), sec.subtitle_in(st.settings.look, st.desktop), hub.lines[i].0, hub.lines[i].1);
             continue;
         }
         draw_menu_icon(batch, pal, 30.0 * d + sh, y + row_h * 0.5, d, icon, Rgba::hex(pal.accent));
-        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_for(st.desktop), hub.lines[i].0, hub.lines[i].1);
+        crate::parts::draw_row_text(gl, r, batch, pal, d, 58.0 * d + sh, y + 4.0 * d, st.width - 82.0 * d - 2.0 * sh, sec.title(), sec.subtitle_in(st.settings.look, st.desktop), hub.lines[i].0, hub.lines[i].1);
     }
 }
 

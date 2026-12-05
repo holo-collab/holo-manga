@@ -258,7 +258,7 @@ mod measured_tests {
             measure_desc(r, st, pal, &info.desc, st.more_desc_width_in(info.row, info.fx, info.fw));
         }
         for sec in SettingsSection::HUB.iter() {
-            measure_desc(r, st, pal, sec.subtitle_for(st.desktop), st.hub_desc_width_px());
+            measure_desc(r, st, pal, sec.subtitle_in(st.settings.look, st.desktop), st.hub_desc_width_px());
         }
     }
 
@@ -305,7 +305,7 @@ mod measured_tests {
             let hub = st.hub_info();
             for (i, sec) in SettingsSection::HUB.iter().enumerate() {
                 let w = st.hub_desc_width_px();
-                let full = r.measure(sec.subtitle_for(false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
+                let full = r.measure(sec.subtitle_in(st.settings.look, false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
                 assert_eq!(hub.lines[i].0 == 1, look == Look::Modern || full <= w, "{look:?} hub {}", sec.title());
                 let want = if look == Look::Modern { manga_core::ui::glass_parts::row_min_dp(hub.lines[i].0) * d } else { 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d };
                 assert_eq!(hub.tops[i + 1] - hub.tops[i], want);
