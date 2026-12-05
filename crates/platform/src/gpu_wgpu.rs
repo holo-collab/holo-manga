@@ -323,7 +323,7 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
             let t = v.local.y / v.size.y;
             if (v.color.a > 0.01) {                     // Modern's wash: soft, and strongest at the top
                 m = m * (1.0 - smoothstep(v.extra.y, 1.0, t));
-                wash = mix(wash, max(wash, 0.95), 1.0 - smoothstep(0.0, 0.5, t));
+                wash = mix(wash, max(wash, 0.97), 1.0 - smoothstep(0.25, 0.75, t));
             } else {
                 m = m * clamp((1.0 - t) / (1.0 - v.extra.y), 0.0, 1.0);
             }
