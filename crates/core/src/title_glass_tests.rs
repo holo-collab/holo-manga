@@ -681,7 +681,7 @@ fn find_on_other_sites_searches_every_source_for_the_title() {
 }
 
 #[test]
-fn the_menu_hangs_under_the_header_button_and_closes_on_a_tap_outside() {
+fn the_menu_covers_the_header_button_and_closes_on_a_tap_outside() {
     let (db, mut st) = phone(Look::Modern);
     show_rows(&mut st);
     st.open_title_menu(TitleMenu::More);
@@ -689,7 +689,8 @@ fn the_menu_hangs_under_the_header_button_and_closes_on_a_tap_outside() {
     let h = st.header_rects();
     let d = st.density;
     assert!((m.x + m.w - (st.width - 16.0 * d)).abs() < 0.5, "right edges line up");
-    assert!(m.y >= h.boxes[0].y + h.boxes[0].h, "under the button");
+    let cap = h.trailing.unwrap();
+    assert!((m.y - cap.y).abs() < 0.5 && m.w >= cap.w && m.h >= cap.h, "it covers the button, top edges together");
     let outside = st.title_row_rect(5).unwrap();
     tap_rect(&mut st, &db, outside);
     assert_eq!(st.title_menu, None);

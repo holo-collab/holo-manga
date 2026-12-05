@@ -35,6 +35,11 @@ pub const DESK_COVER_H_DP: f32 = 300.0;
 pub const DESK_DESC_FOLDED_LINES: usize = 3;
 /// Room left under the chapters for the tray.
 const DESK_END_ROOM_DP: f32 = 96.0;
+/// A chapter column is at least this wide; fewer than two fit under `CHAPTER_COLS_MIN_ROOM_DP`.
+const CHAPTER_COL_MIN_DP: f32 = 520.0;
+const CHAPTER_COLS_MIN_ROOM_DP: f32 = 1040.0;
+/// The description's lines stop here on a computer, so they stay easy to read.
+const DESK_DESC_MAX_DP: f32 = 900.0;
 
 /// What sits at the end of a chapter row: one glyph, from the real download state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -153,6 +158,11 @@ pub struct TitleFlow {
     pub filter: Rect,
     pub card: Rect,
     pub row_h: f32,
+    /// The chapter list's columns on a wide computer window (1 everywhere else), each `col_w`
+    /// wide, `gap` apart. The card is the whole block.
+    pub cols: usize,
+    pub col_w: f32,
+    pub gap: f32,
     /// The page's whole height from the header's bottom edge, plus room at the end.
     pub content_h: f32,
 }
@@ -590,7 +600,7 @@ impl AppState {
         let n = view.rows.len().max(1) as f32;
         let card = Rect::new(x0, y, w, n * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
-        TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, content_h }
+        TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, cols: 1, col_w: w, gap: 0.0, content_h }
     }
 
     /// A computer's title page: the left column (cover, name, the buttons) stays put, the right
@@ -613,10 +623,8 @@ impl AppState {
             main = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
             y += gp::BTN_MAIN_DP * d + 12.0 * d;
         }
-        let half = (lw - 12.0 * d) * 0.5;
         let h = gp::BTN_STAND_DP * d;
-        let library = Rect::new(x0, y, half, h);
-        let download = Rect::new(x0 + half + 12.0 * d, y, half, h);
+        let (library, download) = Self::title_two_buttons(x0, y, lw, h, self.title_library_label(), "Download", d);
         // The right column.
         let x1 = x0 + lw + DESK_COLS_GAP_DP * d;
         let w1 = (self.width - x0 - x1).max(1.0);
@@ -627,7 +635,8 @@ impl AppState {
         let mut desc = None;
         if total > 0 {
             let lines = if self.detail_desc_expanded { total.min(TITLE_DESC_MAX_LINES) } else { total.min(folded) };
-            let r = Rect::new(x1, ry, w1, lines as f32 * TITLE_DESC_LINE_DP * d);
+            // The lines stop at about 900 dp so they stay easy to read.
+            let r = Rect::new(x1, ry, w1.min(DESK_DESC_MAX_DP * d), lines as f32 * TITLE_DESC_LINE_DP * d);
             ry += r.h;
             desc = Some(r);
         }
@@ -646,9 +655,10 @@ impl AppState {
         let filter = Rect::new(x1 + w1 - 26.0 * d - box_s * 0.5, label.y + label.h * 0.5 - box_s * 0.5, box_s, box_s);
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let n = view.rows.len().max(1) as f32;
-        let card = Rect::new(x1, ry, w1, n * row_h);
+        let (cols, col_w) = self.chapter_cols_for(w1);
+        let card = Rect::new(x1, ry, w1, view.rows.len().max(1).div_ceil(cols) as f32 * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + DESK_END_ROOM_DP * d;
-        TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, content_h }
+        TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
     }
 
     /// While chapters are picked the hero is gone: the name as a plain line, the count, the
@@ -661,10 +671,11 @@ impl AppState {
         let label = Rect::new(gp::LABEL_X_DP * d, name.y + name.h + gp::LABEL_TOP_DP * d, (w - 32.0 * d).max(1.0), gp::LABEL_H_DP * d);
         let row_h = gp::ROW_MIN_TWO_DP * d;
         let n = self.title_rows().len().max(1) as f32;
-        let card = Rect::new(x0, label.y + label.h + gp::LABEL_BOTTOM_DP * d, w, n * row_h);
+        let (cols, col_w) = self.chapter_cols_for(w);
+        let card = Rect::new(x0, label.y + label.h + gp::LABEL_BOTTOM_DP * d, w, (n as usize).div_ceil(cols) as f32 * row_h);
         let content_h = card.y + card.h + self.scroll_y - self.header_bottom() + gp::SIDE_DP * d;
         let none = Rect::default();
-        TitleFlow { cover: none, name, main: None, note: None, library: none, download: none, desc: None, desc_folds: false, genre: None, label, filter: none, card, row_h, content_h }
+        TitleFlow { cover: none, name, main: None, note: None, library: none, download: none, desc: None, desc_folds: false, genre: None, label, filter: none, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
     }
 
     /// Runs `change` (which starts or ends picking) and moves the scroll so the rows stay
@@ -693,8 +704,7 @@ impl AppState {
         if self.title_body() != TitleBody::Content || i >= self.title_rows().len() {
             return None;
         }
-        let f = self.title_flow();
-        Some(Rect::new(f.card.x, f.card.y + i as f32 * f.row_h, f.card.w, f.row_h))
+        Some(Self::title_cell_in(&self.title_flow(), i))
     }
 
     pub fn title_row_geom(&self, i: usize) -> Option<TitleRowGeom> {
@@ -706,7 +716,7 @@ impl AppState {
 
     /// Row `i`'s parts from a flow already made (the drawing asks once per frame).
     pub fn title_row_geom_in(&self, f: &TitleFlow, i: usize) -> TitleRowGeom {
-        let row = Rect::new(f.card.x, f.card.y + i as f32 * f.row_h, f.card.w, f.row_h);
+        let row = Self::title_cell_in(f, i);
         let d = self.density;
         let picking = self.selecting_chapters();
         let (lead, end) = if picking { (RowLead::Icon, RowEnd::None) } else { (RowLead::None, RowEnd::Glyph) };
@@ -728,13 +738,89 @@ impl AppState {
         self.title_row_geom(i)
     }
 
+    /// The chapter list's columns in a block `room` px wide: each at least 520 dp, at most 3, 12 dp
+    /// apart, and one below 1040 dp of room. One everywhere but a computer's window with the side panel.
+    pub(crate) fn chapter_cols_for(&self, room: f32) -> (usize, f32) {
+        let d = self.density;
+        if !self.desktop || self.side_frame() <= 0.0 || room < CHAPTER_COLS_MIN_ROOM_DP * d {
+            return (1, room);
+        }
+        let (cols, w) = ui_flow::flow(room, CHAPTER_COL_MIN_DP * d, ui_flow::GAP_DP * d);
+        if cols > 3 { (3, (room - 2.0 * ui_flow::GAP_DP * d) / 3.0) } else { (cols, w) }
+    }
+
+    /// The words on the first of the two buttons under the cover.
+    pub fn title_library_label(&self) -> &'static str {
+        if self.title_library_on() { "In library" } else { "Add to library" }
+    }
+
+    /// What a button with an icon and `label` needs: padding, the icon, a gap and the words
+    /// (a little over what they measure, so they are never cut).
+    pub fn title_button_need(label: &str, d: f32) -> f32 {
+        (14.0 + 20.0 + 8.0 + 14.0 + 7.6 * label.chars().count() as f32) * d
+    }
+
+    /// The two buttons in a column `lw` wide: equal halves when both fit, else the wider takes
+    /// what it needs and the other the rest, else they stack. The words are never cut.
+    pub(crate) fn title_two_buttons(x0: f32, y: f32, lw: f32, h: f32, first: &str, second: &str, d: f32) -> (Rect, Rect) {
+        let gap = 12.0 * d;
+        let half = (lw - gap) * 0.5;
+        let (n1, n2) = (Self::title_button_need(first, d), Self::title_button_need(second, d));
+        if n1 <= half && n2 <= half {
+            return (Rect::new(x0, y, half, h), Rect::new(x0 + half + gap, y, half, h));
+        }
+        if n1 + n2 + gap <= lw {
+            let w1 = if n1 > half { n1 } else { lw - gap - n2 };
+            return (Rect::new(x0, y, w1, h), Rect::new(x0 + w1 + gap, y, lw - gap - w1, h));
+        }
+        (Rect::new(x0, y, lw, h), Rect::new(x0, y + h + gap, lw, h))
+    }
+
+    /// How many columns the chapter list has now, and how wide each is.
+    pub fn title_cols(&self) -> (usize, f32) {
+        if self.title_flow_on() {
+            let f = self.title_flow();
+            return (f.cols, f.col_w);
+        }
+        // Classic's right pane beside the left one, on a computer.
+        let d = self.density;
+        if self.screen != Screen::MangaDetail || !self.detail_is_two_pane() {
+            return (1, self.width);
+        }
+        self.chapter_cols_for(self.width - self.detail_left_pane_w() - d)
+    }
+
+    /// Classic's two-pane page: chapter row `i`'s column cell `(left, width, top from the list's top)`.
+    pub fn classic_chapter_cell(&self, i: usize) -> (f32, f32, f32) {
+        let d = self.density;
+        let ch_h = 60.0 * d;
+        let ch_x = self.detail_left_pane_w() + d;
+        let (cols, col_w) = self.title_cols();
+        let (line, col) = (i / cols.max(1), i % cols.max(1));
+        let gap = if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 };
+        (ch_x + col as f32 * (col_w + gap), col_w, line as f32 * ch_h)
+    }
+
+    /// Row `i`'s cell: across then down, newest first.
+    pub fn title_cell_in(f: &TitleFlow, i: usize) -> Rect {
+        let (line, col) = (i / f.cols.max(1), i % f.cols.max(1));
+        Rect::new(f.card.x + col as f32 * (f.col_w + f.gap), f.card.y + line as f32 * f.row_h, f.col_w, f.row_h)
+    }
+
     /// The row at (x, y) among the rows shown.
     pub fn title_row_at(&self, x: f32, y: f32) -> Option<usize> {
+        let f = self.title_flow();
         let first = self.title_row_rect(0)?;
-        if x < first.x || x >= first.x + first.w || y < first.y || y < self.header_bottom() {
+        if x < f.card.x || x >= f.card.x + f.card.w || y < first.y || y < self.header_bottom() {
             return None;
         }
-        let row = ((y - first.y) / first.h) as usize;
+        let line = ((y - first.y) / first.h) as usize;
+        // Which column: none in the gap between two.
+        let col = ((x - f.card.x) / (f.col_w + f.gap)) as usize;
+        if f.cols > 1 && (col >= f.cols || x - f.card.x - col as f32 * (f.col_w + f.gap) >= f.col_w) {
+            return None;
+        }
+        let row = line * f.cols + col.min(f.cols - 1);
         (row < self.title_rows().len()).then_some(row)
     }
 
@@ -908,10 +994,15 @@ impl AppState {
             self.open_title_search(name, true, rect);
             return;
         }
+        if self.title_less_hit().is_some_and(|r| r.contains(x, y)) {
+            self.detail_desc_expanded = false;
+            return;
+        }
         if let Some((rect, hit)) = self.title_chip_hits().into_iter().find(|(r, _)| r.contains(x, y)) {
             match hit {
                 ChipHit::Tag(tag) => self.open_title_search(tag, false, rect),
                 ChipHit::More(_) => self.detail_desc_expanded = true,
+                ChipHit::Less => self.detail_desc_expanded = false,
             }
             return;
         }
@@ -1134,7 +1225,12 @@ impl AppState {
         match self.title_menu? {
             TitleMenu::More => {
                 // A computer's capsule is Refresh and More: the list hangs from the last.
+                // The finished menu covers the capsule it grew from: their top right corners
+                // are together (the capsule turns into the menu).
                 let hr = self.header_rects();
+                if let Some(t) = hr.trailing {
+                    return Some(gp::menu(t.x + t.w - w, t.y, w, n, rules, d));
+                }
                 let b = hr.boxes[hr.n_boxes.saturating_sub(1)];
                 Some(gp::menu(self.width - gp::SIDE_DP * d - w, b.y + b.h + 8.0 * d, w, n, rules, d))
             }

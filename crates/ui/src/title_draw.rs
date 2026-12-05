@@ -35,6 +35,7 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
         TitleBody::Failed => draw_failed(gl, r, batch, st, pal),
     }
     st.max_scroll = st.title_max_scroll();
+    batch.mark_controls();
     // The bar, or the tray in its place; the page passing under it is what it blurs.
     crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
     if st.desk_title() && st.title_tray_on() {
@@ -212,7 +213,18 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let _ = FILTER_LIT;
 
     // The card and its rows.
-    batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
+    if f.cols > 1 && !view.rows.is_empty() {
+        // Side by side, each column is a card of its own, as tall as its rows.
+        for c in 0..f.cols {
+            let lines = (view.rows.len() + f.cols - 1 - c) / f.cols;
+            if lines > 0 {
+                let x = f.card.x + c as f32 * (f.col_w + f.gap);
+                batch.rect(Rect::new(x, f.card.y, f.col_w, lines as f32 * f.row_h), Rgba::hex(pal.card), pal.r_card * d);
+            }
+        }
+    } else {
+        batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
+    }
     if view.rows.is_empty() {
         let msg = if st.kind() == 1 { "No episodes yet. Pull down to load them." } else { "No chapters yet. Pull down to load them." };
         let em = pal.px(Role::Body, d);
@@ -226,14 +238,14 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
     let (t_off, d_off) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
-    let first = (((hb - f.card.y) / f.row_h).floor().max(0.0)) as usize;
+    let first = (((hb - f.card.y) / f.row_h).floor().max(0.0)) as usize * f.cols;
     for i in first..view.rows.len() {
         let g = st.title_row_geom_in(&f, i);
         if g.row.y > bottom {
             break;
         }
         let ch = &view.rows[i];
-        if i > 0 {
+        if i >= f.cols {
             batch.rect(Rect::new(g.row.x, g.row.y, g.row.w, d), Rgba::hex(pal.row_div), 0.0);
         }
         draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
@@ -337,7 +349,8 @@ fn draw_genre(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     }
     let Some(layout) = st.title_genre_layout() else { return };
     let (chips, plus, _) = layout.shown(st.detail_desc_expanded);
-    for c in chips.iter().chain(plus.map(|(c, _)| c)) {
+    let less = layout.less.as_ref().filter(|_| st.detail_desc_expanded);
+    for c in chips.iter().chain(plus.map(|(c, _)| c)).chain(less) {
         let rect = Rect::new(area.x + c.rel.x, area.y + c.rel.y, c.rel.w, c.rel.h);
         glass::draw_chip(gl, r, batch, pal, d, rect, &c.tag, false);
     }
@@ -418,10 +431,14 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     }
     let h = st.header_rects();
     let back = h.lead.unwrap_or_default();
-    glass::draw_capsule(batch, pal, d, back, fill, under);
-    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, ink);
+    let form = st.back_form();
+    glass::draw_capsule_formed(batch, pal, d, back, fill, under, form);
+    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, ink.with_alpha(ink.0[3] * form));
     if let Some(t) = h.trailing {
-        glass::draw_capsule(batch, pal, d, t, fill, under);
+        // While the menu is drawn it IS the capsule's glass: no button glass under it.
+        if !st.more_capsule_is_menu() {
+            glass::draw_capsule(batch, pal, d, t, fill, under);
+        }
         let b = h.boxes[h.n_boxes.saturating_sub(1)];
         let more = st.more_button_ink();
         glass::draw_dots(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, ink.with_alpha(more));
@@ -590,14 +607,10 @@ fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let Some(view) = st.title_menu_view() else { return };
     // Modern's menu grows out of its button (and shrinks back into it): one glass shape whose
     // place, size and corner move together, thicker as it grows, its words arriving late.
-    let mut shape = st.title_menu_shape(&view);
-    // The tag and author list has no button to grow out of, so it is simply there.
-    if view.kind == manga_core::ui::TitleMenu::Search {
-        shape = manga_core::motion::MenuShape { x: view.rect.x, y: view.rect.y, w: view.rect.w, h: view.rect.h, radius: gp::MENU_R_DP * d, materialise: 1.0, thickness: 1.0, words: 1.0 };
-    }
+    let shape = st.title_menu_shape(&view);
     // Not yet formed (or just gone): the button is all there is; a half-formed pale bubble over
     // it would only hide its dots.
-    if shape.materialise < 0.15 {
+    if shape.materialise < manga_core::motion::MENU_DRAWN_FROM {
         return;
     }
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
@@ -614,6 +627,8 @@ fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
         // A line shows once the glass has grown under it (never words hanging below the glass).
         let covered = ((m.y + m.h - (rect.y + rect.h * 0.55)) / (rect.h * 0.45)).clamp(0.0, 1.0);
+        // ... and nothing hangs out of its sides either.
+        let covered = covered * ((m.x + m.w - (rect.x + rect.w * 0.9)) / (rect.w * 0.1)).clamp(0.0, 1.0) * ((rect.x + rect.w * 0.1 - m.x) / (rect.w * 0.1)).clamp(0.0, 1.0);
         let a = shape.words * covered;
         if a <= 0.004 {
             continue;

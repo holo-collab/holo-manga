@@ -29,9 +29,20 @@ pub struct Instance {
     pub extra: [f32; 4],
 }
 
+fn moved_faded(mut i: Instance, dx: f32, a: f32) -> Instance {
+    i.rect[0] += dx;
+    // Premultiplied: fading is scaling every channel (images carry their opacity the same way).
+    for c in &mut i.color {
+        *c *= a;
+    }
+    i
+}
+
 #[derive(Default)]
 pub struct Batch {
     items: Vec<Instance>,
+    /// Where the page's own controls (header, bars) begin: everything before is the page.
+    controls: Option<usize>,
 }
 
 impl Batch {
@@ -41,6 +52,78 @@ impl Batch {
 
     pub fn clear(&mut self) {
         self.items.clear();
+        self.controls = None;
+    }
+
+    /// Says that what is drawn from here on is the page's controls (header, bars) and not the
+    /// page itself. The first call of a frame counts; later ones change nothing.
+    pub fn mark_controls(&mut self) {
+        if self.controls.is_none() {
+            self.controls = Some(self.items.len());
+        }
+    }
+
+    /// The page, as drawn so far: everything before its controls.
+    pub fn page_part(&self) -> &[Instance] {
+        &self.items[..self.controls.unwrap_or(self.items.len()).min(self.items.len())]
+    }
+
+    /// Where the page's controls begin (the end of the page when none were marked).
+    pub fn controls_from(&self) -> usize {
+        self.controls.unwrap_or(self.items.len()).min(self.items.len())
+    }
+
+    /// What was drawn from `from` up to `to`.
+    pub fn range(&self, from: usize, to: usize) -> &[Instance] {
+        let to = to.min(self.items.len());
+        &self.items[from.min(to)..to]
+    }
+
+    /// Changes everything drawn from `from` up to `to` with `f` (an overlay opening or closing
+    /// moves and fades what it drew).
+    pub fn map_range(&mut self, from: usize, to: usize, mut f: impl FnMut(Instance) -> Instance) {
+        let to = to.min(self.items.len());
+        for i in &mut self.items[from.min(to)..to] {
+            *i = f(*i);
+        }
+    }
+
+    /// Puts `items` in at `at`, as if they had been drawn there (a closing overlay's last
+    /// picture).
+    pub fn insert_at(&mut self, at: usize, items: impl Iterator<Item = Instance>) {
+        let at = at.min(self.items.len());
+        let n0 = self.items.len();
+        self.items.splice(at..at, items);
+        let added = self.items.len() - n0;
+        if let Some(c) = self.controls.as_mut() {
+            if *c >= at {
+                *c += added;
+            }
+        }
+    }
+
+    /// A rectangle drawn under everything so far.
+    pub fn rect_first(&mut self, r: Rect, color: Rgba, radius: f32) {
+        let was = self.items.len();
+        self.rect(r, color, radius);
+        let last = self.items.pop().unwrap();
+        debug_assert_eq!(was, self.items.len());
+        self.items.insert(0, last);
+        if let Some(c) = self.controls.as_mut() {
+            *c += 1;
+        }
+    }
+
+    /// Slides the page: the old one (its pictures, `old`) goes under the new one, each moved
+    /// by its own `dx` and faded by its own `a`; the controls are not touched. No new memory
+    /// is taken once `self` has grown to the frame's size.
+    pub fn slide_page(&mut self, old: &[Instance], old_dx: f32, old_a: f32, new_dx: f32, new_a: f32) {
+        let c = self.controls.unwrap_or(self.items.len()).min(self.items.len());
+        for i in &mut self.items[..c] {
+            *i = moved_faded(*i, new_dx, new_a);
+        }
+        self.items.splice(0..0, old.iter().map(|i| moved_faded(*i, old_dx, old_a)));
+        self.controls = Some(c + old.len());
     }
 
     pub fn instances(&self) -> &[Instance] {
@@ -297,5 +380,25 @@ mod tests {
         b.circle(0.0, 0.0, 1.0, Rgba::hex(0));
         b.clear();
         assert!(b.instances().is_empty());
+    }
+
+    #[test]
+    fn sliding_a_page_moves_and_fades_each_page_and_leaves_the_controls_alone() {
+        let mut old = Batch::new();
+        old.rect(Rect::new(10.0, 0.0, 5.0, 5.0), Rgba::hex(0xffffff), 0.0);
+        let old: Vec<Instance> = old.instances().to_vec();
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 20.0, 20.0), Rgba::hex(0xffffff), 0.0);
+        b.mark_controls();
+        b.mark_controls();
+        b.circle(1.0, 1.0, 1.0, Rgba::hex(0xff0000));
+        b.slide_page(&old, -28.0, 0.5, 100.0, 0.25);
+        let it = b.instances();
+        assert_eq!(it.len(), 3);
+        assert_eq!(it[0].rect[0], -18.0, "the old page, moved");
+        assert_eq!(it[0].color[3], 0.5, "and faded");
+        assert_eq!((it[1].rect[0], it[1].color[3]), (100.0, 0.25), "the new page");
+        assert_eq!((it[2].rect[0], it[2].color[3]), (0.0, 1.0), "the control stays where it was, as bright");
+        assert_eq!(b.page_part().len(), 2, "the controls still start after the pages");
     }
 }

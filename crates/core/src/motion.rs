@@ -23,6 +23,10 @@ const MAX_STEP: f32 = 1.0 / 60.0;
 pub mod preset {
     pub const MENU: (f32, f32) = (300.0, 25.0);
     pub const PAGE: (f32, f32) = (260.0, 27.0);
+    /// Sheets and dialogs: the menu's spring.
+    pub const SHEET: (f32, f32) = MENU;
+    /// The message pill: the same stiffness, critically damped so it never bounces.
+    pub const TOAST: (f32, f32) = (300.0, 34.641_016);
     pub const TAB_X: (f32, f32) = (420.0, 30.0);
     pub const MINI: (f32, f32) = (300.0, 28.0);
     pub const PRESS: (f32, f32) = (700.0, 34.0);
@@ -86,6 +90,9 @@ impl Spring {
 pub struct Motion {
     pub menu: Spring,
     pub page: Spring,
+    /// A sheet or dialog opening (1) or closing (0), and the message pill.
+    pub sheet: Spring,
+    pub toast: Spring,
     pub tab_x: Spring,
     pub mini: Spring,
     /// Press light per control slot (0..1), and the slight growth under a press.
@@ -108,6 +115,8 @@ impl Default for Motion {
         Motion {
             menu: Spring::new(0.0, preset::MENU),
             page: Spring::new(0.0, preset::PAGE),
+            sheet: Spring::new(0.0, preset::SHEET),
+            toast: Spring::new(0.0, preset::TOAST),
             tab_x: Spring::new(0.0, preset::TAB_X),
             mini: Spring::new(0.0, preset::MINI),
             hover_in: Spring::new(0.0, preset::HOVER),
@@ -124,7 +133,7 @@ impl Default for Motion {
 
 impl Motion {
     fn all(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.menu, &mut self.page, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
+        [&mut self.menu, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
     }
 
     /// Steps every spring by `dt` real seconds. Returns whether anything is still moving.
@@ -161,7 +170,7 @@ impl Motion {
 
     /// True while any spring has not settled: the hosts keep drawing frames while this is so.
     pub fn moving(&self) -> bool {
-        [&self.menu, &self.page, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
+        [&self.menu, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
     }
 }
 
@@ -187,6 +196,9 @@ pub struct MenuShape {
     pub words: f32,
 }
 
+/// The menu's glass is drawn from this `materialise` on (before it, the button is all there is).
+pub const MENU_DRAWN_FROM: f32 = 0.15;
+
 pub fn menu_shape(m: f32, reduced: bool, from: [f32; 4], r_from: f32, to: [f32; 4], r_to: f32) -> MenuShape {
     let mm = if reduced { 1.0 } else { m };
     MenuShape {
@@ -198,6 +210,37 @@ pub fn menu_shape(m: f32, reduced: bool, from: [f32; 4], r_from: f32, to: [f32; 
         materialise: if reduced { m.clamp(0.0, 1.0) } else { sstep(0.0, 0.12, m) },
         thickness: 1.0 + 0.5 * m.clamp(0.0, 1.0),
         words: sstep(0.55, 1.0, m),
+    }
+}
+
+// ---- opening and leaving a page ----
+
+/// Where the two pages are while one is replacing the other (`q` 0 to 1, the spring's place).
+/// The mockup's numbers: the page that comes in slides from the right and fades in over the
+/// first 60%; the one it covers drifts 28% of the width to the left and fades out between 10%
+/// and 90%. Going back plays the same motion the other way. Reduced motion has no slide: one
+/// page fades into the other.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageSlide {
+    pub old_dx: f32,
+    pub old_a: f32,
+    pub new_dx: f32,
+    pub new_a: f32,
+}
+
+pub fn page_slide(q: f32, back: bool, reduced: bool, w: f32) -> PageSlide {
+    let q = q.clamp(0.0, 1.0);
+    if reduced {
+        return PageSlide { old_dx: 0.0, old_a: 1.0 - q, new_dx: 0.0, new_a: q };
+    }
+    // `p` is how far the upper page is in: 0 off to the right, 1 fully in.
+    let p = if back { 1.0 - q } else { q };
+    let upper = (( 1.0 - p) * w, sstep(0.0, 0.6, p));
+    let lower = (-p * w * 0.28, 1.0 - sstep(0.1, 0.9, p));
+    if back {
+        PageSlide { old_dx: upper.0, old_a: upper.1, new_dx: lower.0, new_a: lower.1 }
+    } else {
+        PageSlide { old_dx: lower.0, old_a: lower.1, new_dx: upper.0, new_a: upper.1 }
     }
 }
 
@@ -602,5 +645,36 @@ mod tests {
         }
         b.step_exact(0.1 - 6.0 / 60.0);
         assert!((a - b.menu.x).abs() < 0.02, "{a} vs {}", b.menu.x);
+    }
+
+    #[test]
+    fn a_page_comes_in_from_the_right_while_the_old_one_drifts_left_and_fades() {
+        let w = 1000.0;
+        let start = page_slide(0.0, false, false, w);
+        assert_eq!((start.old_dx, start.old_a, start.new_dx, start.new_a), (0.0, 1.0, w, 0.0));
+        let end = page_slide(1.0, false, false, w);
+        assert_eq!((end.old_dx, end.old_a, end.new_dx, end.new_a), (-280.0, 0.0, 0.0, 1.0), "the old one has drifted 28% and gone");
+        let mid = page_slide(0.5, false, false, w);
+        assert!(mid.old_dx < 0.0 && mid.old_dx > -280.0 && mid.new_dx > 0.0 && mid.new_dx < w);
+        assert!(mid.old_a > 0.0 && mid.old_a < 1.0 && mid.new_a > 0.0);
+    }
+
+    #[test]
+    fn going_back_is_the_same_motion_the_other_way() {
+        let w = 1000.0;
+        for q in [0.0, 0.2, 0.5, 0.8, 1.0] {
+            let fwd = page_slide(1.0 - q, false, false, w);
+            let back = page_slide(q, true, false, w);
+            // On Back the page that leaves is the one that came in, and the one that returns is the old one.
+            assert!((back.old_dx - fwd.new_dx).abs() < 1e-3 && (back.old_a - fwd.new_a).abs() < 1e-3);
+            assert!((back.new_dx - fwd.old_dx).abs() < 1e-3 && (back.new_a - fwd.old_a).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn reduced_motion_only_fades_one_page_into_the_other() {
+        let s = page_slide(0.4, false, true, 1000.0);
+        assert_eq!((s.old_dx, s.new_dx), (0.0, 0.0));
+        assert!((s.old_a - 0.6).abs() < 1e-6 && (s.new_a - 0.4).abs() < 1e-6);
     }
 }

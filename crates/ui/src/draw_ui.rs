@@ -78,6 +78,8 @@ pub fn draw_app(
     };
     // Switches and the marks of segmented controls find their own springs by where they sit.
     manga_core::motion::set_frame(st.motion.reduced, manga_core::ui::page_key(&st.screen), st.scroll_y);
+    // A new page may have just been opened: its slide starts with this frame.
+    st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
     st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && st.floating_bar();
@@ -147,6 +149,7 @@ fn draw_app_frame(
             // captured, so the strips are the size the bars will be.
             crate::library_draw::measure_words(r, st);
             if st.floating_bar() {
+                batch.mark_controls();
                 // The page colour washed up behind the bar (it is part of what the bar blurs).
                 let (w, h, fade_h) = (st.width, st.height, 130.0 * st.density);
                 glass::draw_bottom_fade(batch, pal, st.density, w, h, fade_h, bg(st));
@@ -311,6 +314,7 @@ fn draw_app_frame(
         Screen::Reader | Screen::Player => {}
     }
 
+    let over_from = batch.len();
     if st.lib_sheet_open {
         draw_lib_sheet(gl, r, batch, st);
     }
@@ -330,10 +334,19 @@ fn draw_app_frame(
     if st.addons.asking_delete.is_some() {
         crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
     }
+    // The Download list is a sheet like the others; the title's glass menus move on their own.
+    let mut over_to = batch.len();
     if st.screen == Screen::MangaDetail {
         crate::title_draw::draw_title_overlays(gl, r, batch, st);
+        if st.dl_sheet().is_some() {
+            over_to = batch.len();
+        }
     }
+    let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
+    let pill_to = batch.len();
+    crate::overlay_motion::finish(batch, st, (over_from, over_to), (pill_from, pill_to));
+    crate::page_slide::finish(batch, st);
     let side = st.side_frame();
     if side > 0.0 {
         // Everything above was laid out beside the sidebar, in the column: move it there,
@@ -405,6 +418,8 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         for (light, a) in [(st.hover_left, st.motion.hover_out.x), (st.hover_shown, st.motion.hover_in.x)] {
             let Some((rect, top, bottom)) = light else { continue };
             let rr = wash_r(pal, d, rect);
+            let (rect, gate) = st.menu_light(rect);
+            let a = a * gate;
             if a > 0.003 {
                 batch.rect_tb(rect, Rgba::hex(pal.text).with_alpha(0.08 * a.clamp(0.0, 1.0)), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
             }
@@ -894,6 +909,7 @@ fn draw_holo_checkbox(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, 
 }
 
 fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    batch.mark_controls();
     let pal = palette(st);
     let _ = (gl, r);
     let d = st.density;
@@ -1039,6 +1055,7 @@ fn main_tab_title(tab: MainTab) -> &'static str {
 /// Modern's tab header: plain page, the title at 16, the Manga | Anime track beside the
 /// controls, and the controls as glass (a capsule of icons, a round button, or words).
 fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, tab: MainTab) {
+    batch.mark_controls();
     let pal = palette(st);
     let d = st.density;
     let (cx, cw, hb) = (st.content_left(), st.content_width(), st.header_bottom());
@@ -1387,6 +1404,7 @@ fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 /// The title page's header while chapters are being picked: a cross to stop, how many
 /// are picked, and "Select all".
 fn draw_selection_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    batch.mark_controls();
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
@@ -1469,6 +1487,7 @@ pub(crate) fn sub_title_px(r: &mut Renderer, st: &mut AppState, pal: &Palette, t
 fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, title: &str, words: &str) -> gp::HeaderRects {
     let pal = palette(st);
     let d = st.density;
+    batch.mark_controls();
     let (mut fill, under) = (control_glass(st), bg(st));
     if st.top_scrolls() {
         // A page that scrolls its top (the Extensions page, the Private library): plain until
@@ -1488,8 +1507,10 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     }
     let h = st.header_rects();
     let back = h.lead.unwrap_or_default();
-    glass::draw_capsule(batch, pal, d, back, fill, under);
-    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false));
+    // The Back button forms in place as a page opens from a main page (and dissolves going back).
+    let form = st.back_form();
+    glass::draw_capsule_formed(batch, pal, d, back, fill, under, form);
+    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false).with_alpha(form));
     if let (Some(t), Some((_, gp::Trailing::Icons(_)))) = (h.trailing, st.header_spec()) {
         glass::draw_capsule(batch, pal, d, t, fill, under);
     }
@@ -1614,6 +1635,7 @@ fn draw_search_header_with_lang(
     st: &mut AppState,
     title: &str,
 ) {
+    batch.mark_controls();
     let pal = palette(st);
     if st.search_active {
         draw_inline_search_header(gl, r, batch, st);
@@ -1771,6 +1793,7 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
 pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
     let Some(tab) = st.bar_tab().filter(|_| st.subpage_bar() && st.floating_bar()) else { return };
+    batch.mark_controls();
     let pal = palette(st);
     crate::library_draw::measure_words(r, st);
     glass::draw_bottom_fade(batch, pal, st.density, st.width, st.height, 130.0 * st.density, bg(st));
@@ -4071,6 +4094,7 @@ fn draw_manga_detail(
     // with "+N" for the rest; every tag once it is open. Each opens the "search for this" list.
     st.detail_genre_chips.clear();
     st.detail_genre_more = None;
+    st.detail_genre_less = None;
     let tags = manga_core::ui::tag_words(&m.genre);
     if !tags.is_empty() {
         let (em, weight) = (pal.px(Role::Chip, d), pal.weight(Role::Chip));
@@ -4078,7 +4102,18 @@ fn draw_manga_detail(
         let widths: Vec<f32> = tags.iter().map(|t| r.measure(t, em, 140.0 * d, weight) + 16.0 * d).collect();
         let max_rows = if st.detail_desc_expanded { usize::MAX } else if two_pane && st.desktop { 2 } else { 1 };
         let plus_w = |n: usize, r: &mut Renderer| r.measure(&format!("+{n}"), em, 140.0 * d, weight) + 16.0 * d;
-        let (rects, plus, rows) = manga_core::ui::fold_chips(&widths, area_w, max_rows, &mut |n| plus_w(n, r), d);
+        let (mut rects, plus, mut rows) = manga_core::ui::fold_chips(&widths, area_w, max_rows, &mut |n| plus_w(n, r), d);
+        // Open, after a fold: "Show less" follows the last tag.
+        let was_folded = st.detail_desc_expanded && manga_core::ui::fold_chips(&widths, area_w, if two_pane && st.desktop { 2 } else { 1 }, &mut |n| plus_w(n, r), d).1.is_some();
+        let mut less_rel = None;
+        if was_folded {
+            let mut w2 = widths.clone();
+            w2.push(r.measure(manga_core::ui::SHOW_LESS, em, 140.0 * d, weight) + 16.0 * d);
+            let (all2, _, rows2) = manga_core::ui::fold_chips(&w2, area_w, usize::MAX, &mut |n| plus_w(n, r), d);
+            less_rel = all2.last().copied();
+            rows = rows2;
+            rects.truncate(widths.len());
+        }
         let gy0 = cur_local + 4.0 * d;
         let row_step = manga_core::ui::GENRE_ROW_DP * d;
         let place = |rel: Rect| Rect::new(16.0 * d + rel.x, info_y0 + gy0 + (rel.y / row_step).round() * 30.0 * d, rel.w, 24.0 * d);
@@ -4097,6 +4132,11 @@ fn draw_manga_detail(
             chip(rect, &format!("+{n}"), r, batch);
             st.detail_genre_more = Some((rect, n));
         }
+        if let Some(rel) = less_rel {
+            let rect = place(rel);
+            chip(rect, manga_core::ui::SHOW_LESS, r, batch);
+            st.detail_genre_less = Some(rect);
+        }
         cur_local = gy0 + (rows.saturating_sub(1)) as f32 * 30.0 * d + 34.0 * d;
     }
 
@@ -4105,7 +4145,8 @@ fn draw_manga_detail(
     let (ch_x, ch_w, ch_hdr_screen_y, ch_list_top_y, ch_clip_top) = if two_pane {
         batch.rect(Rect::new(left_w, hb, d, view_h + st.bot_ins), Rgba::hex(pal.div), 0.0);
         let list_view_h = (view_h - 48.0 * d).max(1.0);
-        st.max_scroll = (visible_chs.len() as f32 * ch_h + 96.0 * d - list_view_h).max(0.0);
+        let lines = visible_chs.len().div_ceil(st.title_cols().0.max(1));
+        st.max_scroll = (lines as f32 * ch_h + 96.0 * d - list_view_h).max(0.0);
         (left_w + d, st.width - left_w - d, hb, hb + 48.0 * d - st.scroll_y, hb + 48.0 * d)
     } else {
         let hdr_local = cur_local.max(manga_core::ui::DETAIL_CH_HDR_MIN * d);
@@ -4128,8 +4169,11 @@ fn draw_manga_detail(
         batch.rect(Rect::new(ch_x + inset, ch_list_top_y, ch_w - 2.0 * inset, visible_chs.len() as f32 * ch_h - d), Rgba::hex(pal.card), pal.r_card * d);
     }
     let sh = if modern { INSET_SHIFT * d } else { 0.0 };
+    // A computer's right pane flows the rows into columns: row `row` has a cell of its own.
+    let wide_cols = two_pane && st.title_cols().0 > 1;
     for (row, ch) in visible_chs.iter().enumerate() {
-        let cy = ch_list_top_y + row as f32 * ch_h;
+        let (ch_x, ch_w, rel) = if wide_cols { st.classic_chapter_cell(row) } else { (ch_x, ch_w, row as f32 * ch_h) };
+        let cy = ch_list_top_y + rel;
         if cy + ch_h < ch_clip_top || cy > st.height {
             continue;
         }
@@ -4155,7 +4199,7 @@ fn draw_manga_detail(
         let nx = if ch.read { ch_x + 16.0 * d + sh } else { ch_x + 28.0 * d + sh };
         let selecting = st.selecting_chapters();
         let tl_circle = st.shows_translate_circle() && !selecting;
-        let text_max_w = (st.width - nx - if tl_circle { 112.0 } else { 64.0 } * d).max(60.0);
+        let text_max_w = ((ch_x + ch_w) - nx - if tl_circle { 112.0 } else { 64.0 } * d).max(60.0);
         r.text(gl, batch, &ch.name, nx, cy + 27.0 * d, pal.px(Role::RowTitle, d), text_max_w, tc, pal.weight(Role::RowTitle));
         let mut sub = String::new();
         let anime_row = st.detail_manga.as_ref().is_some_and(|m| m.kind == 1);
@@ -4206,7 +4250,7 @@ fn draw_manga_detail(
             r.text(gl, batch, &sub, nx, cy + 47.0 * d, pal.px(Role::RowDesc, d), text_max_w, sub_col, pal.weight(Role::RowDesc));
         }
 
-        let btn_cx = st.width - 30.0 * d;
+        let btn_cx = ch_x + ch_w - 30.0 * d;
         let btn_cy = cy + ch_h * 0.5;
         if selecting {
             // A tick box in place of the download button.

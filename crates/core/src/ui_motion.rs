@@ -5,7 +5,7 @@
 //! on where things are heading, not where they are in the middle of moving).
 
 use super::*;
-use crate::motion::{self, bar_rect, menu_shape, MenuShape};
+use crate::motion::{self, bar_rect, menu_shape, MenuShape, MENU_DRAWN_FROM};
 
 /// The glass menu as drawn: the button it grew from, its finished place, its lines.
 #[derive(Clone, Debug)]
@@ -18,7 +18,74 @@ pub struct MenuView {
     pub rows: Vec<(Rect, TitleMenuItem)>,
 }
 
+/// How the page change now under way goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageGo {
+    /// Leaving a page (the motion plays the other way).
+    pub back: bool,
+    /// The page left, or the page reached, is a main page (the ones with the tab bar and no
+    /// Back button).
+    pub from_main: bool,
+    pub to_main: bool,
+}
+
 impl AppState {
+    /// Told by the drawing at the start of every frame: has the page changed since the last
+    /// one? If a slide is due, starts it and says which way. Not for tab switches (the bar's own
+    /// mark moves), the reader, the player or the first-start pages, and never in Classic.
+    pub fn page_change_seen(&mut self) -> Option<PageGo> {
+        let key = page_key(&self.screen);
+        let main = matches!(self.screen, Screen::Main(_));
+        let plain = matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_));
+        let hint = std::mem::take(&mut self.page_back_hint);
+        let prev = self.page_seen.replace((key, main, plain))?;
+        if prev.0 == key || !self.modern() || prev.2 || plain || (prev.1 && main) {
+            return None;
+        }
+        let back = if main { true } else if prev.1 { false } else { hint };
+        self.page_going = PageGo { back, from_main: prev.1, to_main: main };
+        self.motion.reduced = self.reduced_motion();
+        self.motion.page.x = 0.0;
+        self.motion.page.v = 0.0;
+        self.motion.page.go(1.0);
+        Some(self.page_going)
+    }
+
+    /// Where the two pages are while one replaces the other, for a page `w` wide; None when no
+    /// slide is under way.
+    pub fn page_slide_now(&self, w: f32) -> Option<motion::PageSlide> {
+        if !self.modern() || !self.motion.page.is_moving() {
+            return None;
+        }
+        Some(motion::page_slide(self.motion.page.x, self.page_going.back, self.motion.reduced, w))
+    }
+
+    /// How far the page change has come (0 just begun, 1 done), for what moves with it; 1 when
+    /// no change is under way or Reduce motion asks for a plain swap.
+    pub fn page_change_progress(&self) -> f32 {
+        if !self.modern() || !self.motion.page.is_moving() || self.motion.reduced {
+            return 1.0;
+        }
+        self.motion.page.x.clamp(0.0, 1.0)
+    }
+
+    /// How formed the header's Back button is: it forms in place as a page opens from a main
+    /// page and dissolves as it goes back to one (the page keeps its own button otherwise).
+    pub fn back_form(&self) -> f32 {
+        if !self.modern() || !self.motion.page.is_moving() {
+            return 1.0;
+        }
+        let q = self.motion.page.x.clamp(0.0, 1.0);
+        let g = self.page_going;
+        if g.back && g.to_main {
+            1.0 - q
+        } else if !g.back && g.from_main {
+            q
+        } else {
+            1.0
+        }
+    }
+
     /// Reduce motion is on: by the person's own switch once they have set it, otherwise by the
     /// device's setting (`system_reduced`, told by the host).
     pub fn reduced_motion(&self) -> bool {
@@ -38,8 +105,42 @@ impl AppState {
 
     /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move.
     fn menu_goal(&self) -> f32 {
-        let open = self.modern() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter));
+        let open = self.modern() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter | TitleMenu::Search));
         if open { 1.0 } else { 0.0 }
+    }
+
+    /// A sheet or dialog is open over the page (the ones that rise or form: the Library's sheet,
+    /// the question sheet, the choice list, the hold menu on a cover, the Download list, the
+    /// History and Add-ons questions).
+    pub fn overlay_open(&self) -> bool {
+        self.lib_sheet_open
+            || self.migrate_confirm.is_some()
+            || self.choice_menu.is_some()
+            || self.cover_menu.is_some()
+            || self.history_dialog.is_some()
+            || self.addons.asking_delete.is_some()
+            || self.dl_sheet().is_some()
+    }
+
+    /// How far the sheet or dialog has come (0 gone, 1 whole). Reduced motion's spring has no
+    /// bounce, and the drawing only fades.
+    pub fn overlay_form(&self) -> f32 {
+        if !self.modern() { return if self.overlay_open() { 1.0 } else { 0.0 } }
+        self.motion.sheet.x.clamp(0.0, 1.0)
+    }
+
+    /// How far the message pill has formed (0 gone, 1 whole).
+    pub fn toast_form(&self) -> f32 {
+        if !self.modern() { return if self.active_toast().is_some() { 1.0 } else { 0.0 } }
+        self.motion.toast.x.clamp(0.0, 1.0)
+    }
+
+    fn overlay_goal(&self) -> f32 {
+        if self.overlay_open() { 1.0 } else { 0.0 }
+    }
+
+    fn toast_goal(&self) -> f32 {
+        if self.active_toast().is_some() { 1.0 } else { 0.0 }
     }
 
     /// The tab the bar's mark is on, as a place (0 for the first tab).
@@ -58,7 +159,7 @@ impl AppState {
         self.motion.reduced = self.reduced_motion();
         if !self.modern() {
             let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.tab_x, &mut m.mini] {
+            for s in [&mut m.menu, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
                 s.x = s.to;
                 s.v = 0.0;
             }
@@ -68,6 +169,13 @@ impl AppState {
         let goal = self.menu_goal();
         if goal != self.motion.menu.to {
             self.motion.menu.go(goal);
+        }
+        let (og, tg) = (self.overlay_goal(), self.toast_goal());
+        if og != self.motion.sheet.to {
+            self.motion.sheet.go(og);
+        }
+        if tg != self.motion.toast.to {
+            self.motion.toast.go(tg);
         }
         // The mark slides only while the bar is on screen; coming back to a screen with the bar,
         // it is already on its tab.
@@ -105,6 +213,8 @@ impl AppState {
             return false;
         }
         self.menu_goal() != self.motion.menu.to
+            || self.overlay_goal() != self.motion.sheet.to
+            || self.toast_goal() != self.motion.toast.to
             || self.mini_goal() != self.motion.mini.to
             || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }
@@ -126,7 +236,8 @@ impl AppState {
         match self.title_menu? {
             TitleMenu::More => {
                 let hr = self.header_rects();
-                hr.trailing.map(|_| hr.boxes[hr.n_boxes.saturating_sub(1)])
+                // The whole capsule (Refresh and More on a computer) turns into the menu.
+                hr.trailing
             }
             TitleMenu::Filter => Some(self.title_flow().filter),
             // The tag or the author's name that was tapped.
@@ -150,7 +261,39 @@ impl AppState {
         let d = self.density;
         let a = [v.anchor.x, v.anchor.y, v.anchor.w, v.anchor.h];
         let t = [v.rect.x, v.rect.y, v.rect.w, v.rect.h];
-        menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_R_DP * d)
+        menu_shape(self.motion.menu.x, self.motion.reduced, a, v.anchor.h * 0.5, t, glass_parts::MENU_GROWN_R_DP * d)
+    }
+
+    /// The mouse light on a line of the glass menu: where it is drawn and how strongly. It
+    /// travels with the line (carried along with the glass's top left corner, as the words are)
+    /// and shows only once the whole line is inside the glass as it is at that moment, so it is
+    /// never drawn outside the shape, opening or closing. Anything that is not a line of that
+    /// menu is returned as it is, at full strength.
+    pub fn menu_light(&self, rect: Rect) -> (Rect, f32) {
+        let Some(v) = self.title_menu_view() else { return (rect, 1.0) };
+        if !self.modern() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
+            return (rect, 1.0);
+        }
+        let sh = self.title_menu_shape(&v);
+        let moved = Rect::new(rect.x + (sh.x - v.rect.x), rect.y + (sh.y - v.rect.y), rect.w, rect.h);
+        // Cut to the glass's box; it fades in as the line's height comes under the glass.
+        let (x0, y0) = (moved.x.max(sh.x), moved.y.max(sh.y));
+        let (x1, y1) = ((moved.x + moved.w).min(sh.x + sh.w), (moved.y + moved.h).min(sh.y + sh.h));
+        if x1 <= x0 || y1 <= y0 {
+            return (Rect::new(moved.x, moved.y, 0.0, 0.0), 0.0);
+        }
+        let inside = (y1 - y0) / moved.h.max(1.0);
+        (Rect::new(x0, y0, x1 - x0, y1 - y0), motion::sstep(0.9, 1.0, inside) * motion::sstep(0.55, 1.0, self.motion.menu.x))
+    }
+
+    /// True while the menu that grew out of the header's capsule is drawn as glass: the capsule's
+    /// own glass is not drawn then (the menu is that glass), so nothing empty is left behind.
+    pub fn more_capsule_is_menu(&self) -> bool {
+        if !self.modern() {
+            return false;
+        }
+        let Some(v) = self.title_menu_view() else { return false };
+        v.kind == TitleMenu::More && self.title_menu_shape(&v).materialise >= MENU_DRAWN_FROM
     }
 
     /// How visible the header's More button (its dots) is: it gives way to the menu growing out

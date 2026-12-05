@@ -481,6 +481,7 @@ impl Gfx {
         let (_instance, surface, adapter, device, queue) = found?;
         let info = adapter.get_info();
         log::info!("drawing with {} on {:?}", info.name, info.backend);
+        GRAPHICS_NAME.with(|n| *n.borrow_mut() = graphics_system_name(info.backend).to_string());
         let size = window.inner_size();
         let mut config = surface
             .get_default_config(&adapter, size.width.max(1), size.height.max(1))
@@ -569,6 +570,8 @@ struct App {
     /// A test script's steps still to run, and when the next may run.
     script: VecDeque<Step>,
     next_step_ms: u64,
+    /// Testing: the time the script's `tick` steps have moved on, for a held press.
+    script_skew_ms: u64,
     /// When the system's Reduce motion was last looked at.
     reduce_checked: Instant,
     /// Save the next frame here.
@@ -1569,7 +1572,14 @@ impl App {
                 Step::Up(x, y) => self.touch(Touch::Up { x: x * d, y: y * d, vx: 0.0, vy: 0.0 }),
                 Step::Freeze => self.state.motion.frozen = true,
                 Step::Tick(ms) => {
+                    // A press that is held for these ticks counts as held that long.
+                    self.script_skew_ms += ms;
+                    // A message's time runs out by the ticks too.
+                    if let Some(t) = self.state.toast_until.as_mut() {
+                        *t = t.checked_sub(std::time::Duration::from_millis(ms)).unwrap_or(*t);
+                    }
                     self.state.advance_motion_ms(ms as f32);
+                    self.state.tick_taps(now_ms() + self.script_skew_ms);
                     self.dirty = true;
                 }
                 Step::Move(x, y) => self.pointer_moved(x * d, y * d),
@@ -1767,6 +1777,22 @@ impl App {
     }
 }
 
+thread_local! {
+    /// The graphics system the window started with, for Settings > About.
+    static GRAPHICS_NAME: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The graphics system's name in everyday words.
+fn graphics_system_name(b: wgpu::Backend) -> &'static str {
+    match b {
+        wgpu::Backend::Vulkan => "Vulkan",
+        wgpu::Backend::Dx12 => "DirectX 12",
+        wgpu::Backend::Metal => "Metal",
+        wgpu::Backend::Gl => "OpenGL",
+        _ => "Not known",
+    }
+}
+
 impl ApplicationHandler<Msg> for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         if self.gfx.is_some() {
@@ -1779,6 +1805,7 @@ impl ApplicationHandler<Msg> for App {
                     hide_from_capture(&g.window, true);
                 }
                 self.gfx = Some(g);
+                self.state.graphics_name = GRAPHICS_NAME.with(|n| n.borrow().clone());
                 // Opened with the window: on Wayland it starts up in the background and
                 // must be ready (and know the window has the keyboard) before the first copy.
                 self.clipboard();
@@ -2257,6 +2284,7 @@ fn main() {
         quit: false,
         script,
         next_step_ms: 0,
+        script_skew_ms: 0,
         reduce_checked: Instant::now(),
         shot: None,
         send: window_send,

@@ -313,6 +313,10 @@ fn a_menu_over_the_title_page_leaves_the_page_and_the_side_panel_where_they_were
             let size = (st.window_w() as u32, st.height as u32);
             let closed = shot(&gl, &mut r, &mut pages, &mut st);
             st.open_title_menu(menu);
+            // Let it come all the way (a sheet rises and its dim fades in over a moment).
+            for _ in 0..120 {
+                st.advance_motion_ms(16.0);
+            }
             let open = shot(&gl, &mut r, &mut pages, &mut st);
             let shift = st.frame_shift();
             let side = st.side_frame();
