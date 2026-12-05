@@ -395,7 +395,7 @@ impl AppState {
                 let all = self.smooth_methods();
                 let name = |m: &SmoothMethod| match m {
                     SmoothMethod::Automatic => "Automatic",
-                    SmoothMethod::Rtx => "NVIDIA RTX frame generation",
+                    SmoothMethod::Rtx => "NVIDIA RTX frames",
                     SmoothMethod::Blend => "Frame blending",
                 };
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))

@@ -998,7 +998,7 @@ fn the_smooth_motion_method_is_saved_and_old_settings_load_as_automatic() {
 fn the_method_row_shows_only_with_smooth_motion_on_a_computer_that_has_a_choice() {
     let (_db, mut st) = desktop_with_rtx(true);
     assert_eq!(st.player_method_row(), Some(6), "right after the strength");
-    assert_eq!(method_labels(&st).unwrap(), ["Automatic", "NVIDIA RTX frame generation", "Frame blending"]);
+    assert_eq!(method_labels(&st).unwrap(), ["Automatic", "NVIDIA RTX frames", "Frame blending"]);
     st.settings.player_smooth = 0;
     assert_eq!(st.player_method_row(), None, "nothing to choose with smooth motion off");
     let (_db, st) = desktop_with_rtx(false);
@@ -1082,9 +1082,9 @@ fn the_picture_list_has_the_rows_this_device_can_use() {
     st.desktop = true;
     st.rtx_frames = true;
     st.settings.player_smooth = 2;
-    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Smooth motion method"]);
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Motion method"]);
     st.rtx_hdr = true;
-    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Smooth motion method", "NVIDIA RTX HDR"]);
+    assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "Motion method", "NVIDIA RTX HDR"]);
     st.settings.player_smooth = 0;
     assert_eq!(panel_labels(&st), ["Picture", "Upscaler", "Smooth motion", "NVIDIA RTX HDR"], "no method with smooth motion off");
     let v = |st: &AppState, l: &str| {
@@ -1111,7 +1111,7 @@ fn the_lists_open_with_ticks_and_the_same_lines_as_settings() {
     st.rtx_frames = true;
     st.settings.player_smooth = 3;
     open_panel(&mut st, SmoothMethod);
-    assert_eq!(panel_labels(&st), ["Smooth motion method", "Automatic *", "NVIDIA RTX frame generation", "Frame blending"]);
+    assert_eq!(panel_labels(&st), ["Motion method", "Automatic *", "NVIDIA RTX frames", "Frame blending"]);
 }
 
 #[test]
