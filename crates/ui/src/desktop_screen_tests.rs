@@ -399,6 +399,9 @@ fn a_lit_row_is_square_in_the_middle_of_a_card_and_round_at_its_ends() {
     for (i, row) in rows.iter().enumerate() {
         let (top, bottom) = st.hover_wash_corners(*row);
         st.on_pointer_hover(row.x + row.w * 0.5, row.y + row.h * 0.5, 0);
+        // The light eases in (and the last row's out): draw once to start it, let it come in.
+        shot(&gl, &mut r, &mut pages, &mut st);
+        st.advance_motion_ms(500.0);
         let lit = shot(&gl, &mut r, &mut pages, &mut st);
         let washed = |cx: f32, cy: f32| px(&lit, cx, cy) != px(&plain, cx, cy);
         let d = st.density;

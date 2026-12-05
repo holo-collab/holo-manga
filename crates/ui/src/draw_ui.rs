@@ -378,11 +378,44 @@ fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
 /// button that is only an icon, a tip saying what it does. In window positions.
 fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
-    let Some((spot, _)) = st.hover else { return };
     let d = st.density;
-    let (top, bottom) = st.hover_wash_corners(spot.rect);
-    let rr = wash_r(pal, d, spot.rect);
-    batch.rect_tb(spot.rect, Rgba::hex(pal.text).with_alpha(0.08), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+    if pal.round {
+        // Modern: the light eases in on the control the mouse is on and out on the one it left,
+        // quickly and without a bounce (a mouse is calmer than a finger).
+        let cur = st.hover.map(|(s, _)| {
+            let (t, b) = st.hover_wash_corners(s.rect);
+            (s.rect, t, b)
+        });
+        if cur.map(|c| c.0) != st.hover_shown.map(|c| c.0) {
+            if st.hover_shown.is_some() {
+                st.hover_left = st.hover_shown;
+                st.motion.hover_out.x = st.motion.hover_in.x;
+                st.motion.hover_out.v = 0.0;
+                st.motion.hover_out.go(0.0);
+            }
+            st.hover_shown = cur;
+            st.motion.hover_in.x = 0.0;
+            st.motion.hover_in.v = 0.0;
+            st.motion.hover_in.go(if cur.is_some() { 1.0 } else { 0.0 });
+        }
+        for (light, a) in [(st.hover_left, st.motion.hover_out.x), (st.hover_shown, st.motion.hover_in.x)] {
+            let Some((rect, top, bottom)) = light else { continue };
+            let rr = wash_r(pal, d, rect);
+            if a > 0.003 {
+                batch.rect_tb(rect, Rgba::hex(pal.text).with_alpha(0.08 * a.clamp(0.0, 1.0)), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+            }
+        }
+        if !st.motion.hover_out.is_moving() {
+            st.hover_left = None;
+        }
+    } else if let Some((spot, _)) = st.hover {
+        let (top, bottom) = st.hover_wash_corners(spot.rect);
+        let rr = wash_r(pal, d, spot.rect);
+        batch.rect_tb(spot.rect, Rgba::hex(pal.text).with_alpha(0.08), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+    }
+    if st.hover.is_none() {
+        return;
+    }
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|t| t.as_millis() as u64).unwrap_or(0);
     if st.hover_tip_pending(now) {
         st.spinner_drawn = true; // keep drawing until the tip is due
