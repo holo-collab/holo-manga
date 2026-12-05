@@ -731,7 +731,12 @@ fn bar_fill(st: &AppState, pal: &Palette) -> u32 {
 /// The light laid over a pressed or hovered button: square in Classic; in Modern as round as
 /// the button is, up to a card's corner.
 fn wash_r(pal: &Palette, d: f32, r: Rect) -> f32 {
-    if pal.round { (r.h.min(r.w) * 0.5).min(pal.r_card * d) } else { 0.0 }
+    if !pal.round {
+        return 0.0;
+    }
+    // A square button is a round one (the player's play and skip buttons): its light is a circle.
+    let half = r.h.min(r.w) * 0.5;
+    if (r.w - r.h).abs() < 1.5 * d { half } else { half.min(pal.r_card * d) }
 }
 
 /// A pill (or, in Classic, a plain box) for something `h` high.

@@ -1098,10 +1098,19 @@ impl App {
         use host::AddonNews;
         use manga_core::addons::Addon;
         let (send, dir) = (self.send.clone(), rtx_files::dir(&data_dir()));
-        std::thread::spawn(move || match std::fs::remove_dir_all(&dir) {
-            Ok(()) => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx))),
-            Err(e) => send(Msg::Toast(format!("Couldn't delete NVIDIA's RTX video files: {e}"))),
+        std::thread::spawn(move || {
+            if !dir.exists() {
+                return send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx)));
+            }
+            // Moved aside first: Windows refuses to move a folder whose files a video has loaded,
+            // and then nothing is left half deleted.
+            let aside = dir.with_extension("deleting");
+            let _ = std::fs::remove_dir_all(&aside);
+            if std::fs::rename(&dir, &aside).is_err() {
+                return send(Msg::Toast("NVIDIA's RTX files are in use by the video player. Close Holo Manga, open it again, then delete them from Add-ons.".into()));
+            }
+            let _ = std::fs::remove_dir_all(&aside);
+            send(Msg::Addon(AddonNews::Deleted(Addon::NvidiaRtx)));
         });
     }
 
@@ -1449,7 +1458,11 @@ impl App {
         let hdr = self.hdr_video && g.hdr_format.is_some();
         g.set_hdr(hdr);
         g.resize((w, h));
-        self.state.window_full = g.window.fullscreen().is_some();
+        let full_now = g.window.fullscreen().is_some();
+        if full_now != self.state.window_full {
+            log::info!("full screen is now {} (window {:?})", if full_now { "on" } else { "off" }, g.window.inner_size());
+        }
+        self.state.window_full = full_now;
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
         // The page may have changed, scrolled or opened a menu under a resting mouse: the light

@@ -72,7 +72,12 @@ pub fn report_disk(data: &Path, send: &Sender) {
     let (data, send) = (data.to_path_buf(), send.clone());
     std::thread::spawn(move || {
         #[cfg(any(target_os = "linux", windows))]
-        send(Msg::Addon(AddonNews::Disk(Addon::NvidiaRtx, dir_bytes(&crate::rtx_files::dir(&data)))));
+        {
+            // What a delete left behind because a video still had the files loaded (see
+            // delete_rtx_files): they can go now that nothing holds them.
+            let _ = std::fs::remove_dir_all(crate::rtx_files::dir(&data).with_extension("deleting"));
+            send(Msg::Addon(AddonNews::Disk(Addon::NvidiaRtx, dir_bytes(&crate::rtx_files::dir(&data)))));
+        }
         send(Msg::Addon(AddonNews::Disk(Addon::TranslationPack, dir_bytes(&crate::translator::pack_dir(&data)))));
     });
 }
