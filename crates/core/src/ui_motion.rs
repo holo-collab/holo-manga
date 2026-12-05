@@ -38,7 +38,7 @@ impl AppState {
 
     /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move.
     fn menu_goal(&self) -> f32 {
-        let open = self.modern() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter));
+        let open = self.modern() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter | TitleMenu::Search));
         if open { 1.0 } else { 0.0 }
     }
 
