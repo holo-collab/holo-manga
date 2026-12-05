@@ -197,6 +197,40 @@ fn window_app_id(env: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> String {
     env("FLATPAK_ID").map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "holo-manga".into())
 }
 
+/// The frame-time line for the log: with the switch (`HOLO_FRAME_LOG`, read once at start) on,
+/// the mean of every 30 frames; with it off, nothing is kept and nothing asked of the system.
+struct FrameLog {
+    on: bool,
+    ms: Vec<f64>,
+}
+
+impl FrameLog {
+    fn new(on: bool) -> Self {
+        FrameLog { on, ms: Vec::new() }
+    }
+
+    fn record(&mut self, took_ms: f64) -> Option<String> {
+        if !self.on {
+            return None;
+        }
+        self.ms.push(took_ms);
+        if self.ms.len() < 30 {
+            return None;
+        }
+        let mean = self.ms.iter().sum::<f64>() / self.ms.len() as f64;
+        let max = self.ms.iter().cloned().fold(0.0, f64::max);
+        let line = format!("frame time: mean {mean:.1} ms, max {max:.1} ms over {} frames", self.ms.len());
+        self.ms.clear();
+        Some(line)
+    }
+}
+
+/// Whether HOLO_HDR_STAGE makes the window count as HDR-capable: never in a release build.
+#[cfg_attr(not(video), allow(dead_code))]
+fn hdr_stage_forced(debug: bool, switch_set: bool) -> bool {
+    debug && switch_set
+}
+
 /// The graphics systems to try, in order, one at a time (`None` = whatever wgpu picks, or what
 /// `WGPU_BACKEND` names). On Windows, with nothing forced: Vulkan, then DX12, then OpenGL.
 fn graphics_tries(windows: bool, forced: bool) -> Vec<Option<wgpu::Backends>> {
@@ -420,8 +454,27 @@ impl WindowPlace {
 
 #[cfg(test)]
 mod graphics_start_tests {
-    use super::{first_graphics_that_works, graphics_tries};
+    use super::{first_graphics_that_works, graphics_tries, hdr_stage_forced, FrameLog};
+
+    #[test]
+    fn the_frame_log_says_nothing_unless_it_was_switched_on_at_start() {
+        let mut off = FrameLog::new(false);
+        assert!((0..100).all(|_| off.record(4.0).is_none()));
+        assert!(off.ms.is_empty(), "nothing is kept when it is off");
+        let mut on = FrameLog::new(true);
+        assert!((0..29).all(|_| on.record(4.0).is_none()));
+        let line = on.record(10.0).expect("a line after 30 frames");
+        assert!(line.contains("max 10.0 ms") && line.contains("30 frames"), "{line}");
+        assert!(on.ms.is_empty());
+    }
     use wgpu::Backends;
+
+    #[test]
+    fn the_hdr_stage_switch_works_in_debug_builds_only() {
+        assert!(hdr_stage_forced(true, true));
+        assert!(!hdr_stage_forced(true, false));
+        assert!(!hdr_stage_forced(false, true), "a release build ignores the switch");
+    }
 
     #[test]
     fn windows_tries_vulkan_then_dx12_then_opengl_and_a_forced_choice_is_left_alone() {
@@ -651,7 +704,7 @@ struct App {
     player_fullscreen: bool,
     /// The block on screenshots the app last asked for (a new window gets it again).
     secure_on: bool,
-    frame_ms: Vec<f64>,
+    frame_log: FrameLog,
     /// The pointer is hidden over the playing video.
     cursor_hidden: bool,
     /// Windows: a hidden window OpenGL sets up on, for the video engine.
@@ -894,11 +947,12 @@ impl App {
         }
     }
 
-    /// The window can show HDR pictures. HOLO_HDR_STAGE=1 says yes anyway, to measure what the
-    /// RTX HDR stage costs on a screen that isn't in HDR (the picture then looks wrong).
+    /// The window can show HDR pictures. In a debug build HOLO_HDR_STAGE says yes anyway, to
+    /// measure what the RTX HDR stage costs on a screen that isn't in HDR (the picture then
+    /// looks wrong).
     #[cfg(video)]
     fn hdr_capable(&self) -> bool {
-        self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some()) || std::env::var_os("HOLO_HDR_STAGE").is_some()
+        self.gfx.as_ref().is_some_and(|g| g.hdr_format.is_some()) || hdr_stage_forced(cfg!(debug_assertions), std::env::var_os("HOLO_HDR_STAGE").is_some())
     }
 
     /// The picture settings as the player uses them: RTX HDR counts only where the window shows HDR.
@@ -1494,14 +1548,8 @@ impl App {
     fn draw(&mut self) {
         let t0 = std::time::Instant::now();
         self.draw_frame();
-        if std::env::var_os("HOLO_FRAME_LOG").is_some() {
-            self.frame_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-            if self.frame_ms.len() >= 30 {
-                let mean = self.frame_ms.iter().sum::<f64>() / self.frame_ms.len() as f64;
-                let max = self.frame_ms.iter().cloned().fold(0.0, f64::max);
-                log::info!("frame time: mean {mean:.1} ms, max {max:.1} ms over {} frames", self.frame_ms.len());
-                self.frame_ms.clear();
-            }
+        if let Some(line) = self.frame_log.record(t0.elapsed().as_secs_f64() * 1000.0) {
+            log::info!("{line}");
         }
     }
 
@@ -2352,7 +2400,7 @@ fn main() {
         rtx_stop: Arc::new(addons::Stop::default()),
         player_fullscreen: false,
         secure_on: false,
-        frame_ms: Vec::new(),
+        frame_log: FrameLog::new(std::env::var_os("HOLO_FRAME_LOG").is_some()),
         cursor_hidden: false,
         #[cfg(windows)]
         gl_host: None,

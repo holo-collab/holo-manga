@@ -581,11 +581,21 @@ struct Stats {
     worst: Duration,
 }
 
+impl Stats {
+    /// Whether the line is due: only with the frame-log switch on (`HOLO_FRAME_LOG`), and then
+    /// once five seconds of playing have passed.
+    fn line_due(&self, switch_on: bool, now: Instant) -> bool {
+        switch_on && self.since.is_some_and(|s| now.duration_since(s).as_secs_f64() >= 5.0)
+    }
+}
+
 struct Player<'a> {
     /// The picture's size or stages changed: draw the current frame again (a paused video would stay black).
     redraw: bool,
     /// Cost of the picture path since the last log line.
     stats: std::cell::RefCell<Stats>,
+    /// `HOLO_FRAME_LOG` was set when the player started: the stats line is written.
+    log_stats: bool,
     /// The stages last written to the log: upscaler size, frames each, HDR.
     told_stages: Option<(Option<(u32, u32)>, u32, bool)>,
     /// Formats the player library can't decode (see unplayable_formats).
@@ -746,6 +756,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         pace: None,
         last_swap: None,
         stats: Default::default(),
+        log_stats: std::env::var_os("HOLO_FRAME_LOG").is_some(),
         told_stages: None,
         redraw: false,
     };
@@ -987,11 +998,16 @@ impl Player<'_> {
     /// One line in the log every five seconds of playing: what the picture path costs.
     fn report_stats(&mut self) {
         let mut st = self.stats.borrow_mut();
-        let since = *st.since.get_or_insert_with(Instant::now);
-        let secs = since.elapsed().as_secs_f64();
-        if secs < 5.0 {
+        if !self.log_stats {
+            // Nothing is written, so nothing is kept.
+            *st = Stats::default();
             return;
         }
+        let since = *st.since.get_or_insert_with(Instant::now);
+        if !st.line_due(true, Instant::now()) {
+            return;
+        }
+        let secs = since.elapsed().as_secs_f64();
         let per = |d: Duration| if st.draws > 0 { d.as_secs_f64() * 1000.0 / st.draws as f64 } else { 0.0 };
         if st.draws > 0 {
             let out = self.up.as_ref().map(|u| (u.w, u.h)).or(self.target.as_ref().map(|t| (t.w, t.h))).unwrap_or((0, 0));
@@ -1257,6 +1273,18 @@ fn wait_until(t: Instant) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_stats_line_waits_for_the_frame_log_switch_and_five_seconds() {
+        use super::Stats;
+        use std::time::{Duration, Instant};
+        let started = Instant::now();
+        let st = Stats { since: Some(started), ..Default::default() };
+        let later = started + Duration::from_secs(6);
+        assert!(!st.line_due(false, later), "no line without the switch");
+        assert!(!st.line_due(true, started + Duration::from_secs(2)), "not before five seconds");
+        assert!(st.line_due(true, later));
+    }
+
     const FEDORA: &str = r#"[{"codec":"vp9","driver":"vp9","description":"Google VP9"},{"codec":"av1","driver":"libdav1d","description":"dav1d"},{"codec":"h264","driver":"libopenh264","description":"OpenH264"}]"#;
     const FULL: &str = r#"[{"codec":"h264","driver":"h264","description":"H.264"},{"codec":"hevc","driver":"hevc","description":"HEVC"},{"codec":"h264","driver":"libopenh264","description":"OpenH264"}]"#;
 

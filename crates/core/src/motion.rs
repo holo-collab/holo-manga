@@ -125,10 +125,19 @@ impl Default for Motion {
             scale: (0..5).map(|_| Spring::new(1.0, preset::SCALE)).collect(),
             reduced: false,
             frozen: false,
-            // Testing only: HOLO_SLOWMO=10 runs every motion ten times slower.
-            slow: std::env::var("HOLO_SLOWMO").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
+            // Testing only: HOLO_SLOWMO=10 runs every motion ten times slower (debug builds).
+            slow: slowmo_factor(cfg!(debug_assertions), std::env::var("HOLO_SLOWMO").ok().as_deref()),
         }
     }
+}
+
+/// How many times slower motions run: 1 always in a release build; in a debug build the
+/// number `HOLO_SLOWMO` holds.
+pub(crate) fn slowmo_factor(debug: bool, value: Option<&str>) -> f32 {
+    if !debug {
+        return 1.0;
+    }
+    value.and_then(|v| v.parse().ok()).unwrap_or(1.0)
 }
 
 impl Motion {
@@ -676,5 +685,18 @@ mod tests {
         let s = page_slide(0.4, false, true, 1000.0);
         assert_eq!((s.old_dx, s.new_dx), (0.0, 0.0));
         assert!((s.old_a - 0.6).abs() < 1e-6 && (s.new_a - 0.4).abs() < 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod slowmo_tests {
+    use super::slowmo_factor;
+
+    #[test]
+    fn slow_motion_is_for_debug_builds_only() {
+        assert_eq!(slowmo_factor(true, Some("10")), 10.0);
+        assert_eq!(slowmo_factor(true, None), 1.0);
+        assert_eq!(slowmo_factor(true, Some("fast")), 1.0);
+        assert_eq!(slowmo_factor(false, Some("10")), 1.0, "a release build ignores the switch");
     }
 }
