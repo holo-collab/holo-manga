@@ -732,3 +732,40 @@ fn classics_show_less_folds_the_tags_too() {
     tap_rect(&mut st, &db, r);
     assert!(!st.detail_desc_expanded);
 }
+
+// ---- the list stays in the page's free area ----
+
+/// Where the list may sit: inside the side margins, below the top inset, above the tab bar
+/// (when the page shows it) or the window's bottom.
+fn free_area(st: &AppState) -> Rect {
+    let d = st.density;
+    let bottom = if st.floating_bar() { st.bottom_bar_top() } else { st.height - st.bot_ins };
+    let side = super::glass_parts::SIDE_DP * d;
+    Rect::new(side, st.top_ins, st.width - 2.0 * side, bottom - st.top_ins)
+}
+
+fn inside(b: Rect, a: Rect) -> bool {
+    b.x >= a.x - 0.01 && b.y >= a.y - 0.01 && b.x + b.w <= a.x + a.w + 0.01 && b.y + b.h <= a.y + a.h + 0.01
+}
+
+#[test]
+fn a_list_opened_from_a_chip_or_name_never_sits_on_the_tab_bar_or_past_the_margins() {
+    for (look, wide) in [(Look::Modern, false), (Look::Modern, true), (Look::Classic, false)] {
+        let (_db, mut st) = page(look, wide, TAGS, "Eiichiro Oda", true, false);
+        let free = free_area(&st);
+        let bar = if st.floating_bar() { Some(Rect::new(0.0, st.bottom_bar_top(), st.width, st.height - st.bottom_bar_top())) } else { None };
+        let mut y = free.y + 20.0;
+        while y < st.height - 10.0 {
+            for (x, author) in [(free.x, false), (free.x + 100.0, true), (st.width - 90.0, true), (st.width - 20.0, false)] {
+                st.close_title_menu_for_tests();
+                st.open_title_search("Action".into(), author, Rect::new(x, y, 70.0, 28.0));
+                let b = st.title_menu_rect().unwrap();
+                assert!(inside(b, free), "{look:?} wide={wide} chip at ({x},{y}): list {b:?} outside {free:?}");
+                if let Some(bar) = bar {
+                    assert!(b.y + b.h <= bar.y + 0.01, "{look:?}: list {b:?} on the tab bar {bar:?}");
+                }
+            }
+            y += 37.0;
+        }
+    }
+}
