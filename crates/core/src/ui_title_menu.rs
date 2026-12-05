@@ -17,6 +17,8 @@ pub enum TitleMenu {
     Download,
     More,
     Filter,
+    /// "Search for this", from a tag or an author's name (ui_title_search.rs).
+    Search,
 }
 
 /// What a line in one of those lists does.
@@ -37,6 +39,11 @@ pub enum TitleAct {
     UnreadOnly,
     NewestFirst,
     OldestFirst,
+    /// The first line of the search list: names what is searched, and does nothing.
+    Header,
+    SearchLibrary,
+    SearchSource,
+    SearchAll,
 }
 
 /// One line of a pop-up list. `tick` is Some for lines that are on or off.
@@ -123,6 +130,9 @@ impl AppState {
     /// The lines of the open list.
     pub fn title_menu_items(&self) -> Vec<TitleMenuItem> {
         let Some(menu) = self.title_menu else { return Vec::new() };
+        if menu == TitleMenu::Search {
+            return self.title_search_items();
+        }
         let Some(m) = self.detail_manga.as_ref() else { return Vec::new() };
         let anime = m.kind == 1;
         let item = |label: &str, tick: Option<bool>, act: TitleAct| TitleMenuItem { label: label.to_string(), tick, act, danger: false, rule_before: false };
@@ -159,6 +169,7 @@ impl AppState {
                 }
                 v
             }
+            TitleMenu::Search => Vec::new(),
             TitleMenu::Filter => vec![
                 item("Hide repeats", Some(self.settings.dedup_chapters), TitleAct::HideRepeats),
                 item(if anime { "Unwatched only" } else { "Unread only" }, Some(self.detail_unread_only), TitleAct::UnreadOnly),
@@ -174,6 +185,7 @@ impl AppState {
             TitleMenu::Download => TitleButton::Download,
             TitleMenu::More => TitleButton::More,
             TitleMenu::Filter => return self.detail_filter_button(),
+            TitleMenu::Search => return self.title_search.as_ref().map(|s| s.anchor),
         };
         self.title_action_buttons().into_iter().find(|(_, b)| *b == want).map(|(r, _)| r)
     }
@@ -188,6 +200,9 @@ impl AppState {
         let anchor = self.title_menu_anchor()?;
         let d = self.density;
         let n = self.title_menu_items().len() as f32;
+        if self.title_menu == Some(TitleMenu::Search) {
+            return self.title_search_box((260.0 * d).min(self.width - 16.0 * d), n * MENU_ROW * d + 12.0 * d);
+        }
         let w = (260.0 * d).min(self.width - 16.0 * d);
         let h = n * MENU_ROW * d + 12.0 * d;
         let x = (anchor.x + anchor.w * 0.5 - w * 0.5).clamp(8.0 * d, self.width - w - 8.0 * d);
@@ -228,8 +243,15 @@ impl AppState {
             return;
         }
         let hit = self.title_menu_rows().into_iter().find(|(r, _)| r.contains(x, y)).map(|(_, it)| it.act);
+        if hit == Some(TitleAct::Header) {
+            // The line that names what is searched is not a button.
+            return;
+        }
+        let searching = self.title_search.as_ref().map(|s| s.words.clone());
         self.close_title_menu();
-        if let Some(act) = hit {
+        if let (Some(act), Some(words)) = (hit.filter(|a| matches!(a, TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll)), searching) {
+            self.run_title_search(act, words, db);
+        } else if let Some(act) = hit {
             self.run_title_act(act, db);
         }
     }
@@ -278,6 +300,7 @@ impl AppState {
             }
             TitleAct::NewestFirst => self.detail_chapters_asc = false,
             TitleAct::OldestFirst => self.detail_chapters_asc = true,
+            TitleAct::Header | TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll => {}
         }
     }
 

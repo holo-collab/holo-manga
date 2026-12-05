@@ -758,6 +758,18 @@ mod tests {
         assert!(!c.round);
     }
 
+    /// Author names on the title page are in the accent colour, on the page (Modern) or on the
+    /// hero backdrop (Classic): readable in light and dark.
+    #[test]
+    fn author_names_in_the_accent_colour_are_readable_on_the_title_page() {
+        for (name, p) in [("classic", CLASSIC), ("dark", MODERN_DARK), ("light", MODERN_LIGHT)] {
+            for surface in [p.bg, p.surface_lo, p.card] {
+                let c = contrast(p.accent, surface);
+                assert!(c >= 4.5, "{name}: accent on {surface:06X} is {c:.2}");
+            }
+        }
+    }
+
     #[test]
     fn modern_text_is_readable_on_every_surface() {
         for (name, p) in [("dark", MODERN_DARK), ("light", MODERN_LIGHT)] {

@@ -1204,7 +1204,18 @@ pub struct AppState {
     /// How many lines the title's name takes at the width it was last drawn at.
     pub name_lines_measured: std::cell::Cell<(u64, usize)>,
     /// The genre chips laid out at this width: (key, rows, chips).
-    pub title_genre: std::cell::RefCell<(u64, usize, std::sync::Arc<Vec<GenreChip>>)>,
+    pub title_genre: std::cell::RefCell<(u64, std::sync::Arc<GenreLayout>)>,
+    /// Where each author name sits in the author line, with the key it was measured for.
+    pub title_authors: std::cell::RefCell<(u64, std::sync::Arc<Vec<AuthorSpan>>)>,
+    /// The open "search for this" menu: the words, whether they are an author, and the chip
+    /// or name it hangs from (ui_title_search.rs).
+    pub title_search: Option<TitleSearch>,
+    /// Title pages left behind when a title is opened from a search that was started on one:
+    /// (index in the back stack, the title to show again).
+    pub detail_return: Vec<(usize, MangaItem)>,
+    /// Classic's "+N" chip and author names, as last drawn (screen places).
+    pub detail_genre_more: Option<(Rect, usize)>,
+    pub detail_author_names: Vec<(Rect, String)>,
     /// "N selected", made once per count.
     pub sel_words: std::cell::RefCell<(usize, std::sync::Arc<str>)>,
     /// Text wrapped to lines, kept by text, width and size (the title's big name).
@@ -1537,7 +1548,12 @@ impl AppState {
             title_row_builds: Default::default(),
             desc_lines_measured: Default::default(),
             name_lines_measured: Default::default(),
-            title_genre: std::cell::RefCell::new((0, 0, Default::default())),
+            title_genre: std::cell::RefCell::new((0, Default::default())),
+            title_authors: std::cell::RefCell::new((0, Default::default())),
+            title_search: None,
+            detail_return: Vec::new(),
+            detail_genre_more: None,
+            detail_author_names: Vec::new(),
             sel_words: std::cell::RefCell::new((0, std::sync::Arc::from(""))),
             wrap_cache: HashMap::new(),
             title_static: (0, std::sync::Arc::new(TitleStatic { cover_key: String::new(), status: String::new(), name: std::sync::Arc::from("") })),
@@ -2538,8 +2554,9 @@ impl AppState {
                 self.close_inline_search();
                 self.handle_back(db);
             }
-            Screen::SourceBrowse if self.source_opened_from_all_results() => {
-                // Straight back to the results it was opened from, as they were left.
+            Screen::SourceBrowse if self.source_opened_from_all_results() || self.source_opened_from_title() => {
+                // Straight back to the results (or the title page) it was opened from, as they
+                // were left.
                 self.close_inline_search();
                 self.handle_back(db);
             }
@@ -2549,6 +2566,12 @@ impl AppState {
                     self.set_browse_feed(BrowseFeed::Popular, String::new());
                 }
                 self.browse_query.clear();
+            }
+            Screen::Main(MainTab::Library) if self.back_stack.last().is_some_and(|(s, _)| *s == Screen::MangaDetail) => {
+                // The Library search was begun from a title's tag or author: back to that title.
+                self.on_inline_search_changed(String::new());
+                self.close_inline_search();
+                self.handle_back(db);
             }
             _ => {
                 self.on_inline_search_changed(String::new());
@@ -2565,6 +2588,15 @@ impl AppState {
             && self.browse_feed == BrowseFeed::Search
             && !self.browse_query.trim().is_empty()
             && self.browse_query.trim() == self.global_query.trim()
+    }
+
+    /// A source page that sits right on top of a title page, showing a search made from one of
+    /// the title's tags or its author.
+    fn source_opened_from_title(&self) -> bool {
+        self.screen == Screen::SourceBrowse
+            && self.back_stack.last().is_some_and(|(s, _)| *s == Screen::MangaDetail)
+            && self.browse_feed == BrowseFeed::Search
+            && !self.browse_query.trim().is_empty()
     }
 
     pub fn close_inline_search(&mut self) {
@@ -2951,7 +2983,9 @@ impl AppState {
         self.global_query = query.clone();
         self.global_results.clear();
         self.search_row_offsets.clear();
-        self.scroll_y = 0.0;
+        if self.screen == Screen::GlobalSearch {
+            self.scroll_y = 0.0;
+        }
         let targets: Vec<SourceInfo> = self.global_search_sources();
         for src in &targets {
             self.global_results.push(SearchGroup::waiting(src.id, format!("{} ({})", src.name, src.lang.to_ascii_uppercase())));
@@ -3783,6 +3817,7 @@ impl AppState {
             self.browse_subtab = BrowseSubTab::Sources;
         }
         self.back_stack.clear();
+        self.detail_return.clear();
         self.screen = Screen::Main(tab);
         self.bar_mini = false;
         self.close_cover_menu();
@@ -3989,6 +4024,7 @@ impl AppState {
     }
 
     pub fn open_manga_detail(&mut self, manga: MangaItem, db: &MangaDb) {
+        self.remember_title_before_opening();
         let saved = db.upsert_manga(&manga).unwrap_or(manga);
         let chapters = db.list_chapters(saved.id).unwrap_or_default();
         let is_priv = saved.is_private;
@@ -5467,7 +5503,12 @@ impl AppState {
         }
         if let Some((prev, prev_scroll)) = self.back_stack.pop() {
             let from_languages = self.screen == Screen::Languages;
+            let back_to_title = prev == Screen::MangaDetail;
             self.screen = prev;
+            if back_to_title {
+                let at = self.back_stack.len();
+                self.restore_title_after_back(at, db);
+            }
             // Back where you were; the next frame re-measures and clamps it.
             self.scroll_y = prev_scroll;
             self.max_scroll = self.max_scroll.max(prev_scroll);
@@ -5741,6 +5782,11 @@ impl AppState {
                 if let Some(p) = self.reader_bar_page_at_x(x) {
                     self.scrub_to(p);
                 }
+            }
+            1 if self.title_menu == Some(TitleMenu::Search) && self.touch.active && (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop => {
+                // Scrolling puts the little list away (the finger's lift after it is no tap).
+                self.close_title_menu();
+                self.touch.moved = true;
             }
             1 => {
                 if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() || self.title_menu.is_some() || self.choice_menu.is_some() || self.cover_menu.is_some() {
@@ -6875,6 +6921,12 @@ impl AppState {
                 if in_info_pane {
                     let info_y = if two_pane { y - hb } else { y - hb + self.scroll_y };
 
+                    // An author's name opens the search list.
+                    if let Some((rect, name)) = self.detail_author_names.iter().find(|(r, _)| r.contains(x, y)).cloned() {
+                        self.open_title_search(name, true, rect);
+                        return;
+                    }
+
                     // Copyable Title & Author right of cover (x >= 124dp)
                     if info_y >= 10.0 * d && info_y < 166.0 * d && x >= 124.0 * d {
                         if let Some(m) = self.detail_manga.clone() {
@@ -6895,21 +6947,13 @@ impl AppState {
                         return;
                     }
 
-                    // Interactive Genre Chips (1:1 Mihon — tap any genre to search!)
-                    if let Some((_, tag)) = self
-                        .detail_genre_chips
-                        .iter()
-                        .find(|(r, _)| x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)
-                        .cloned()
-                    {
-                        if !self.all_searchable_sources().is_empty() {
-                            self.toast(format!("Searching genre: {tag}"));
-                            self.start_global_search(tag);
-                        } else {
-                            self.library_query = tag.clone();
-                            self.switch_main_tab(MainTab::Library, db);
-                            self.toast(format!("Filtered library by \"{tag}\""));
-                        }
+                    // A tag opens the search list; "+N" opens the rest of them.
+                    if let Some((rect, tag)) = self.detail_genre_chips.iter().find(|(r, _)| r.contains(x, y)).cloned() {
+                        self.open_title_search(tag, false, rect);
+                        return;
+                    }
+                    if self.detail_genre_more.is_some_and(|(r, _)| r.contains(x, y)) {
+                        self.detail_desc_expanded = true;
                         return;
                     }
 
@@ -8227,6 +8271,13 @@ pub use ui_media_bars::*;
 #[cfg(test)]
 #[path = "media_bars_tests.rs"]
 mod media_bars_tests;
+#[path = "ui_title_search.rs"]
+mod ui_title_search;
+pub use ui_title::GENRE_ROW_DP;
+pub use ui_title_search::{author_names, fold_chips, lay_out_names, tag_words, AuthorSpan, ChipHit, GenreLayout, TitleSearch};
+#[cfg(test)]
+#[path = "title_search_tests.rs"]
+mod title_search_tests;
 #[path = "ui_title_menu.rs"]
 mod ui_title_menu;
 pub use ui_title_menu::{shown_author, shown_scanlator, TitleAct, TitleButton, TitleMenu, TitleMenuItem};

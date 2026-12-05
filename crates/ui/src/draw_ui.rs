@@ -1306,7 +1306,9 @@ fn draw_title_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     for (row, item) in st.title_menu_rows() {
         let text_x = row.x + 16.0 * d;
         let room = row.w - 32.0 * d - if item.tick.is_some() { 28.0 * d } else { 0.0 };
-        r.text(gl, batch, &item.label, text_x, row.y + row.h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), room, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        // The first line of the search list only says what is searched.
+        let ink = if item.act == manga_core::ui::TitleAct::Header { Rgba::hex(pal.sub) } else { Rgba::hex(pal.text) };
+        r.text(gl, batch, &item.label, text_x, row.y + row.h * 0.5 + 5.0 * d, pal.px(Role::RowTitle, d), room, ink, pal.weight(Role::RowTitle));
         if let Some(on) = item.tick {
             draw_holo_checkbox(batch, pal, row.x + row.w - 36.0 * d, row.y + (row.h - 20.0 * d) * 0.5, d, on);
         }
@@ -3820,10 +3822,22 @@ fn draw_manga_detail(
     let tw = (left_w - tx - 16.0 * d).max(60.0);
     let title_lines = draw_wrapped_text(gl, r, batch, &m.title, tx, info_y0 + 34.0 * d, pal.px(Role::Heading, d), 21.0 * d, tw, 3, Rgba::hex(pal.text), pal.weight(Role::Heading));
     let mut meta_y = info_y0 + 38.0 * d + title_lines as f32 * 21.0 * d;
-    let author = manga_core::ui::shown_author(&m.author);
-    if !author.is_empty() {
+    // The author's names: each opens the "search for this" list.
+    st.detail_author_names.clear();
+    let names = manga_core::ui::author_names(&m.author);
+    if !names.is_empty() {
         draw_person_icon(batch, tx + 5.0 * d, meta_y - 4.0 * d, d, Rgba::hex(pal.sub));
-        r.text(gl, batch, author, tx + 15.0 * d, meta_y, pal.px(Role::RowDesc, d), (tw - 15.0 * d).max(30.0), Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        let (em, weight) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc));
+        let (nx, room) = (tx + 15.0 * d, (tw - 15.0 * d).max(30.0));
+        let sep = r.measure(", ", em, room, weight);
+        let spans = manga_core::ui::lay_out_names(&names, &mut |t| r.measure(t, em, room, weight), sep, room);
+        for (i, sp) in spans.iter().enumerate() {
+            r.text(gl, batch, &sp.name, nx + sp.x, meta_y, em, sp.w, Rgba::hex(pal.accent), weight);
+            if i + 1 < spans.len() {
+                r.text(gl, batch, ",", nx + sp.x + sp.w, meta_y, em, 12.0, Rgba::hex(pal.sub), weight);
+            }
+            st.detail_author_names.push((Rect::new(nx + sp.x, meta_y - 15.0 * d, sp.w, 22.0 * d), sp.name.clone()));
+        }
         meta_y += 20.0 * d;
     }
     let src_name = st.source_display_name(m.source_id);
@@ -3904,30 +3918,37 @@ fn draw_manga_detail(
     }
     st.detail_desc_bottom_y = cur_local;
 
-    // Multi-row wrapping Interactive Genre Tag Chips (1:1 Mihon — tap any chip to search!)
+    // The tags: the first row while the description is folded (two on a computer's wide page)
+    // with "+N" for the rest; every tag once it is open. Each opens the "search for this" list.
     st.detail_genre_chips.clear();
-    if !m.genre.is_empty() {
-        let mut gx = 16.0 * d;
-        let mut gy = cur_local + 4.0 * d;
-        let mut rows_used = 1usize;
-        for tag in m.genre.split(',').map(str::trim).filter(|s| !s.is_empty()).take(16) {
-            let tw_tag = r.measure(tag, pal.px(Role::Chip, d), 140.0 * d, pal.weight(Role::Chip)) + 16.0 * d;
-            if gx + tw_tag > left_w - 16.0 * d && gx > 17.0 * d {
-                gx = 16.0 * d;
-                gy += 30.0 * d;
-                rows_used += 1;
-                if rows_used > 4 {
-                    break;
-                }
-            }
-            let chip_rect = Rect::new(gx, info_y0 + gy, tw_tag, 24.0 * d);
-            batch.rect(chip_rect, Rgba::hex(pal.card), pill(pal, chip_rect.h));
-            batch.outline(chip_rect, Rgba::hex(pal.accent).with_alpha(0.32), pill(pal, chip_rect.h), 1.0 * d);
-            r.text(gl, batch, tag, gx + 8.0 * d, info_y0 + gy + 16.0 * d, pal.px(Role::Chip, d), tw_tag - 10.0 * d, Rgba::hex(pal.text), pal.weight(Role::Chip));
-            st.detail_genre_chips.push((chip_rect, tag.to_string()));
-            gx += tw_tag + 6.0 * d;
+    st.detail_genre_more = None;
+    let tags = manga_core::ui::tag_words(&m.genre);
+    if !tags.is_empty() {
+        let (em, weight) = (pal.px(Role::Chip, d), pal.weight(Role::Chip));
+        let area_w = (left_w - 32.0 * d).max(1.0);
+        let widths: Vec<f32> = tags.iter().map(|t| r.measure(t, em, 140.0 * d, weight) + 16.0 * d).collect();
+        let max_rows = if st.detail_desc_expanded { usize::MAX } else if two_pane && st.desktop { 2 } else { 1 };
+        let plus_w = |n: usize, r: &mut Renderer| r.measure(&format!("+{n}"), em, 140.0 * d, weight) + 16.0 * d;
+        let (rects, plus, rows) = manga_core::ui::fold_chips(&widths, area_w, max_rows, &mut |n| plus_w(n, r), d);
+        let gy0 = cur_local + 4.0 * d;
+        let row_step = manga_core::ui::GENRE_ROW_DP * d;
+        let place = |rel: Rect| Rect::new(16.0 * d + rel.x, info_y0 + gy0 + (rel.y / row_step).round() * 30.0 * d, rel.w, 24.0 * d);
+        let chip = |rect: Rect, label: &str, r: &mut Renderer, batch: &mut Batch| {
+            batch.rect(rect, Rgba::hex(pal.card), pill(pal, rect.h));
+            batch.outline(rect, Rgba::hex(pal.accent).with_alpha(0.32), pill(pal, rect.h), 1.0 * d);
+            r.text(gl, batch, label, rect.x + 8.0 * d, rect.y + 16.0 * d, em, rect.w - 10.0 * d, Rgba::hex(pal.text), weight);
+        };
+        for (rel, tag) in rects.iter().zip(&tags) {
+            let rect = place(*rel);
+            chip(rect, tag, r, batch);
+            st.detail_genre_chips.push((rect, tag.clone()));
         }
-        cur_local = gy + 34.0 * d;
+        if let Some((rel, n)) = plus {
+            let rect = place(rel);
+            chip(rect, &format!("+{n}"), r, batch);
+            st.detail_genre_more = Some((rect, n));
+        }
+        cur_local = gy0 + (rows.saturating_sub(1)) as f32 * 30.0 * d + 34.0 * d;
     }
 
     // Chapters Pane (Right pane on unfolded Fold, stacked below info on folded phone!)

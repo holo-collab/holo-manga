@@ -244,7 +244,8 @@ impl AppState {
                     out.push(HoverSpot { rect: sheet.cancel, tip: "" });
                 }
             } else {
-                out.extend(self.title_menu_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
+                // The line that names what is searched is not a button.
+                out.extend(self.title_menu_rows().into_iter().filter(|(_, it)| it.act != TitleAct::Header).map(|(rect, _)| HoverSpot { rect, tip: "" }));
             }
             return true;
         }
@@ -1011,6 +1012,12 @@ impl AppState {
             out.push(HoverSpot { rect: f.library, tip: "" });
             out.push(HoverSpot { rect: f.download, tip: "" });
             self.push_clipped(out, f.filter, "");
+            for (rect, _) in self.title_author_hits() {
+                self.push_clipped(out, rect, "");
+            }
+            for (rect, _) in self.title_chip_hits() {
+                self.push_clipped(out, rect, "");
+            }
             self.title_rows_spots(out, probe);
             return;
         }
@@ -1021,6 +1028,10 @@ impl AppState {
             }
         }
         for (rect, _) in self.title_action_buttons() {
+            self.push_clipped(out, rect, "");
+        }
+        // Author names, tags and "+N" (their places are the ones last drawn).
+        for rect in self.detail_author_names.iter().map(|(r, _)| *r).chain(self.detail_genre_chips.iter().map(|(r, _)| *r)).chain(self.detail_genre_more.map(|(r, _)| r)) {
             self.push_clipped(out, rect, "");
         }
         if let Some(b) = self.detail_filter_button() {
