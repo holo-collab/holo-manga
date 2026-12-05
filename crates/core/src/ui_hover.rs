@@ -687,7 +687,12 @@ impl AppState {
                 if r.y + r.h + g.below < grid_top {
                     continue;
                 }
-                self.push_clipped(out, Rect::new(r.x, r.y, r.w, r.h + g.below), "");
+                // A cover scrolled under the bar above the grid is lit only where it shows.
+                let top = r.y.max(grid_top);
+                let bottom = r.y + r.h + g.below;
+                if bottom > top {
+                    self.push_clipped(out, Rect::new(r.x, top, r.w, bottom - top), "");
+                }
             }
         }
     }
