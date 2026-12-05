@@ -287,11 +287,13 @@ impl AppState {
         let modern = self.modern();
         let all_groups: [&[MoreRow]; 4] = [&[DownloadedOnly, Incognito], &[PrivateLibrary], &[Categories, Downloads, Addons, Translations], &[Settings, About]];
         let modern_groups: [&[MoreRow]; 3] = [&[DownloadedOnly, Incognito], &[PrivateLibrary, Categories, Downloads, Addons, Translations], &[Settings, About]];
-        let groups: &[&[MoreRow]] = if modern { &modern_groups } else { &all_groups };
-        let mut out = Vec::with_capacity(9);
-        let mut complete = true;
         let (cols, col_w) = self.more_columns();
         let wide = cols > 1;
+        // Wide, Classic has the same three groups as Modern, side by side; on a phone it keeps
+        // its thin groups.
+        let groups: &[&[MoreRow]] = if modern || wide { &modern_groups } else { &all_groups };
+        let mut out = Vec::with_capacity(9);
+        let mut complete = true;
         let inset = ui_parts::card_inset_dp(self.modern()) * d;
         let gap = ui_flow::GAP_DP * d;
         let top = self.more_top();

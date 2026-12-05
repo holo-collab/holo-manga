@@ -276,7 +276,7 @@ fn draw_app_frame(
         }
         Screen::Categories => {
             draw_categories(gl, r, batch, st);
-            draw_sub_header(gl, r, batch, st, "Categories", &["Add"]);
+            draw_sub_header(gl, r, batch, st, "Categories", &[manga_core::ui::CATEGORIES_ADD_WORD]);
         }
         Screen::MigrateList => {
             draw_migrate_list(gl, r, batch, st);
@@ -450,9 +450,10 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let em = pal.px(Role::Meta, d);
     let tw = r.measure(tip, em, ww, pal.weight(Role::Meta));
     let (bw, bh) = (tw + 20.0 * d, 28.0 * d);
-    let bx = (at.x + (at.w - bw) * 0.5).clamp(4.0 * d, (ww - bw - 4.0 * d).max(4.0 * d));
-    let below = at.y + at.h + 6.0 * d;
-    let by = if below + bh < st.height - 4.0 * d { below } else { at.y - bh - 6.0 * d };
+    // Under the button, but never over another control (the chips under Back, say).
+    let avoid = st.tip_avoid_rects();
+    let tb = manga_core::ui::tip_box(at, (bw, bh), (ww, st.height), d, &avoid);
+    let (bx, by) = (tb.x, tb.y);
     batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(pal.tooltip).with_alpha(0.97), pill(pal, bh));
     batch.outline(Rect::new(bx, by, bw, bh), Rgba::hex(pal.div), pill(pal, bh), 1.0 * d);
     r.text(gl, batch, tip, bx + 10.0 * d, by + 18.5 * d, em, tw + 4.0 * d, Rgba::hex(pal.text), pal.weight(Role::Meta));
@@ -3135,7 +3136,7 @@ pub(crate) fn draw_manga_grid(
     // edge), so they are drawn to the top of the screen.
     let flow = st.library_flow();
     // The Private library's covers go up under the scrolled header too.
-    let cull_top = if flow || st.rows_under_header() { 0.0 } else { grid_top };
+    let cull_top = if flow || st.rows_under_header() || (st.screen == Screen::SourceBrowse && st.glass_page()) { 0.0 } else { grid_top };
     // Modern's phone grid: names 13 on two lines in a fixed box under the cover; the badge a
     // neutral dark pill; a tick on every cover while several are being picked.
     let phone_modern = pal.round;
@@ -3511,8 +3512,11 @@ fn draw_source_browse(
     // Pinned Popular / Latest / Search sub-bar
     if st.glass_page() {
         // One segmented control under the header; the filter is a button in the header.
-        batch.rect(Rect::new(0.0, hb, st.width, bar_h), Rgba::hex(bg(st)), 0.0);
+        // No band behind it: it goes up with the page and the covers pass under it and the header.
         let (popular, latest, _) = st.browse_bar_parts();
+        if popular.y + popular.h < hb {
+            return;
+        }
         let seg = gp::segmented(popular.x, popular.y, latest.x + latest.w - popular.x, 2, d);
         glass::draw_segmented(gl, r, batch, pal, d, &seg, &["Popular", "Latest"], if st.browse_feed == BrowseFeed::Latest { 1 } else { 0 });
         return;
@@ -5263,7 +5267,7 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     if st.categories.is_empty() {
         st.max_scroll = 0.0;
         let msg = "No custom categories yet";
-        let sub = &says(st, "Tap + ADD above to organize your Library");
+        let sub = &st.categories_empty_words();
         let mw = r.measure(msg, pal.px(Role::Heading, d), st.width, pal.weight(Role::Heading));
         let sw = r.measure(sub, pal.px(Role::RowDesc, d), st.width - 36.0 * d, pal.weight(Role::RowDesc));
         r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), st.width, Rgba::hex(pal.text), pal.weight(Role::Heading));

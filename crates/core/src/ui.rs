@@ -607,6 +607,9 @@ mod ui_extensions;
 pub use ui_extensions::{repo_meta_url, ExtRow, EXT_BANNER_H, EXT_CHIPS, EXT_MANAGE_H, EXT_ROW_H, EXT_GROUPS};
 #[path = "ui_hover.rs"]
 mod ui_hover;
+#[path = "ui_tip.rs"]
+mod ui_tip;
+pub use ui_tip::tip_box;
 #[path = "ui_reader_hud.rs"]
 mod ui_reader_hud;
 pub use ui_hover::HoverSpot;
@@ -6813,7 +6816,10 @@ impl AppState {
             Screen::GlobalSearch => self.search_page_tap(x, y, false, db),
             Screen::SourceBrowse => {
                 let bar_h = self.browse_bar_h();
-                if y < hb + bar_h {
+                // On the glass pages the bar goes up with the page: only what is left of it
+                // takes taps, and the covers that come up under it take theirs.
+                let bar_bottom = if self.glass_page() { hb + (bar_h - self.scroll_y.max(0.0)).max(0.0) } else { hb + bar_h };
+                if y < bar_bottom.max(hb) {
                     let (popular, latest, filter) = self.browse_bar_parts();
                     if popular.contains(x, y) {
                         self.set_browse_feed(BrowseFeed::Popular, String::new());
@@ -6832,7 +6838,7 @@ impl AppState {
                     return;
                 }
                 let grid_top = hb + bar_h;
-                if let Some(idx) = self.hit_manga_grid(x, y, grid_top, self.browse_items.len(), self.browse_comfortable()) {
+                if let Some(idx) = self.hit_manga_grid_from(x, y, grid_top, bar_bottom.max(hb), self.browse_items.len(), self.browse_comfortable()) {
                     let m = self.browse_items[idx].clone();
                     self.open_manga_detail(m, db);
                     return;
@@ -7820,7 +7826,13 @@ impl AppState {
     }
 
     fn hit_manga_grid(&self, x: f32, y: f32, grid_top: f32, count: usize, comfortable: bool) -> Option<usize> {
-        if y < grid_top || count == 0 {
+        self.hit_manga_grid_from(x, y, grid_top, grid_top, count, comfortable)
+    }
+
+    /// The same, answering from `min_y` down (the covers that have come up under a bar that
+    /// went up with the page are tappable from the header on).
+    fn hit_manga_grid_from(&self, x: f32, y: f32, grid_top: f32, min_y: f32, count: usize, comfortable: bool) -> Option<usize> {
+        if y < min_y || count == 0 {
             return None;
         }
         let extra = self.grid_metrics(comfortable).below;
@@ -8490,10 +8502,16 @@ mod addons_tests;
 #[cfg(test)]
 #[path = "settings_notes_tests.rs"]
 mod settings_notes_tests;
+#[cfg(test)]
+#[path = "settings_seam_tests.rs"]
+mod settings_seam_tests;
+#[cfg(test)]
+#[path = "grid_fill_tests.rs"]
+mod grid_fill_tests;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;
-pub use ui_choices::{Choice, DataRow};
+pub use ui_choices::{Choice, DataRow, CATEGORIES_ADD_WORD};
 #[path = "ui_site_error.rs"]
 mod ui_site_error;
 pub use ui_site_error::ErrButton;

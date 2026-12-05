@@ -608,3 +608,56 @@ fn private_chips_are_all_then_the_categories_its_titles_use_and_pick_what_shows(
     assert_eq!(none.private_chips_h(), 0.0);
     assert_eq!(none.private_strip_rect().y, none.page_top());
 }
+
+// ---- Popular | Latest goes up with the page (nothing pinned is plain paint over covers) ----
+
+fn dex_with_covers(look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = browse(look);
+    open_dex(&mut st);
+    st.browse_items = (0..60).map(|i| MangaItem { id: i + 1, source_id: 1, url: format!("/m/{i}"), title: format!("T{i}"), ..Default::default() }).collect();
+    st.browse_loading = false;
+    st.max_scroll = 100_000.0;
+    (db, st)
+}
+
+#[test]
+fn the_popular_latest_control_goes_up_with_the_page_and_is_back_at_the_top() {
+    let (db, mut st) = dex_with_covers(Look::Modern);
+    let d = st.density;
+    let (p0, l0, _) = st.browse_bar_parts();
+    st.scroll_y = 20.0 * d;
+    let (p1, _, _) = st.browse_bar_parts();
+    assert_eq!(p1.y, p0.y - 20.0 * d, "it moves with the page");
+    // Wholly above the header: nothing there, so a tap on its old place is not a tap on it.
+    st.scroll_y = 120.0 * d;
+    let (p2, l2, _) = st.browse_bar_parts();
+    assert!(p2.y + p2.h < st.header_bottom() && l2.y + l2.h < st.header_bottom());
+    st.scroll_y = 120.0 * d;
+    tap(&mut st, &db, Rect::new(l0.x, l0.y, l0.w, l0.h));
+    assert_eq!(st.browse_feed, BrowseFeed::Popular, "the old place is a cover now, not Latest");
+    st.scroll_y = 0.0;
+    assert_eq!(st.browse_bar_parts().0, p0);
+}
+
+#[test]
+fn a_cover_under_where_the_control_was_takes_the_tap_once_it_has_gone_up() {
+    let (db, mut st) = dex_with_covers(Look::Modern);
+    let d = st.density;
+    st.scroll_y = 120.0 * d;
+    let grid_top = st.header_bottom() + st.browse_bar_h();
+    let r = st.grid_card_rect(0, grid_top, false);
+    // Row 0 is up under the header band by now; pick the first cover whose middle is below it.
+    let i = (0..60).find(|&i| { let c = st.grid_card_rect(i, grid_top, false); c.y + c.h * 0.5 > st.header_bottom() + 4.0 * d && c.y + c.h * 0.5 < grid_top }).expect("a cover sits in the old control band");
+    let c = st.grid_card_rect(i, grid_top, false);
+    let _ = r;
+    tap(&mut st, &db, c);
+    assert_eq!(st.screen, Screen::MangaDetail, "that cover opened");
+}
+
+#[test]
+fn classic_keeps_its_pinned_bar() {
+    let (_db, mut st) = dex_with_covers(Look::Classic);
+    let a = st.browse_bar_parts();
+    st.scroll_y = 300.0;
+    assert_eq!(st.browse_bar_parts(), a);
+}

@@ -105,6 +105,9 @@ pub struct AppearanceGeom {
     pub total_h: f32,
 }
 
+/// The label of the Categories page's header button.
+pub const CATEGORIES_ADD_WORD: &str = "Add";
+
 impl AppState {
     /// Height of the two look cards at the top of Classic's Appearance.
     pub fn look_cards_h(&self) -> f32 {
@@ -140,11 +143,18 @@ impl AppState {
 
     /// What Reduce motion says it does, and that the device decides until the switch is used.
     pub fn reduce_motion_text(&self) -> &'static str {
-        if self.desktop {
-            "No bouncing or sliding. Follows this computer until you change it"
-        } else {
-            "No bouncing or sliding, only short fades. Follows your phone until you change it."
+        // Once the person has used the switch the device no longer decides: say only what it does.
+        match (self.desktop, self.settings.reduce_chosen) {
+            (true, false) => "No bouncing or sliding. Follows this computer until you change it",
+            (true, true) => "No bouncing or sliding, only short fades",
+            (false, false) => "No bouncing or sliding, only short fades. Follows your phone until you change it.",
+            (false, true) => "No bouncing or sliding, only short fades.",
         }
+    }
+
+    /// What the empty Categories page says, naming the header's button as it is labelled.
+    pub fn categories_empty_words(&self) -> String {
+        format!("{} {} above to organize your Library", self.click_word(), CATEGORIES_ADD_WORD)
     }
 
     /// The Reduce motion row (Modern only).
