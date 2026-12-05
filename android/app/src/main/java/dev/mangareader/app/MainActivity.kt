@@ -834,9 +834,8 @@ class MainActivity : Activity() {
 
     /** Tells the app whether the phone asks for no animations (its animation scale is off). */
     private fun sendReduceMotion() {
-        val g = android.provider.Settings.Global
-        val off = g.getFloat(contentResolver, g.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
-            g.getFloat(contentResolver, g.TRANSITION_ANIMATION_SCALE, 1f) == 0f
+        val off = android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f ||
+            android.provider.Settings.Global.getFloat(contentResolver, android.provider.Settings.Global.TRANSITION_ANIMATION_SCALE, 1f) == 0f
         nativeSetReduceMotion(off)
     }
 
