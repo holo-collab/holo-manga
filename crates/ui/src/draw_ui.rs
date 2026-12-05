@@ -418,7 +418,10 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
         for (light, a) in [(st.hover_left, st.motion.hover_out.x), (st.hover_shown, st.motion.hover_in.x)] {
             let Some((rect, top, bottom)) = light else { continue };
             let rr = wash_r(pal, d, rect);
-            let (rect, gate) = st.menu_light(rect);
+            // The light is in window positions; the menu's lines are in the page's own.
+            let shift = st.frame_shift();
+            let (page_rect, gate) = st.menu_light(Rect::new(rect.x - shift, rect.y, rect.w, rect.h));
+            let rect = Rect::new(page_rect.x + shift, page_rect.y, page_rect.w, page_rect.h);
             let a = a * gate;
             if a > 0.003 {
                 batch.rect_tb(rect, Rgba::hex(pal.text).with_alpha(0.08 * a.clamp(0.0, 1.0)), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });

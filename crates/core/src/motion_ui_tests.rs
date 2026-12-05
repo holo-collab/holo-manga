@@ -595,3 +595,22 @@ fn other_things_are_not_changed_by_the_menu_light() {
     let r = Rect::new(1.0, 2.0, 3.0, 4.0);
     assert_eq!(st.menu_light(r), (r, 1.0));
 }
+
+#[test]
+fn on_a_wide_window_the_light_under_the_mouse_is_the_menu_line_moved_by_the_side_panel() {
+    let (_db, mut st) = title(Look::Modern);
+    st.desktop = true;
+    st.width = 1280.0 * st.density;
+    st.height = 800.0 * st.density;
+    st.set_window_width(st.width);
+    st.open_title_menu(TitleMenu::More);
+    st.advance_motion_ms(0.0);
+    let row = st.title_menu_rows()[0].0;
+    let shift = st.frame_shift();
+    assert!(shift > 0.0, "the side panel is there");
+    st.on_pointer_hover(row.x + shift + row.w * 0.5, row.y + row.h * 0.5, 0);
+    let lit = st.hover.expect("the line is a spot").0.rect;
+    let (page_rect, gate) = st.menu_light(Rect::new(lit.x - shift, lit.y, lit.w, lit.h));
+    assert_eq!(gate, 0.0, "nothing grown under it yet: no light");
+    assert!(page_rect.w <= row.w);
+}
