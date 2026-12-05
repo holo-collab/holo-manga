@@ -1446,7 +1446,11 @@ impl App {
         let hdr = self.hdr_video && g.hdr_format.is_some();
         g.set_hdr(hdr);
         g.resize((w, h));
-        self.state.window_full = g.window.fullscreen().is_some();
+        let full_now = g.window.fullscreen().is_some();
+        if full_now != self.state.window_full {
+            log::info!("full screen is now {} (window {:?})", if full_now { "on" } else { "off" }, g.window.inner_size());
+        }
+        self.state.window_full = full_now;
         self.state.set_window_width(w as f32);
         self.state.height = h as f32;
         // The page may have changed, scrolled or opened a menu under a resting mouse: the light

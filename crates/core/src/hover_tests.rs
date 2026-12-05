@@ -385,3 +385,14 @@ fn a_lit_row_has_the_shape_of_its_place_in_the_card() {
         }
     }
 }
+
+#[test]
+fn every_lit_pill_in_modern_side_panel_is_round_all_the_way_round() {
+    let (_db, st) = scene(Scene::Library, 1280.0, Look::Modern);
+    for tab in 0..MainTab::ALL.len() {
+        let (start, item) = st.sidebar_layout();
+        let r = st.sidebar_rect();
+        let spot = st.hover_spot_at(r.x + r.w * 0.5, start + (tab as f32 + 0.5) * item).expect("a row");
+        assert_eq!(st.hover_wash_corners(spot.rect), (true, true), "row {tab}");
+    }
+}

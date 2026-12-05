@@ -57,6 +57,10 @@ impl AppState {
     /// last carry the card's corners. `(round top, round bottom)`.
     pub fn hover_wash_corners(&self, rect: Rect) -> (bool, bool) {
         let (d, cx) = (self.density, rect.x + rect.w * 0.5);
+        // The side panel's rows are separate pills, not rows of one card: always round.
+        if cx < self.side_frame() {
+            return (true, true);
+        }
         let next_to = |y: f32| {
             self.hover_spot_at(cx, y).is_some_and(|n| n.rect != rect && (n.rect.x - rect.x).abs() < 1.5 && (n.rect.w - rect.w).abs() < 1.5)
         };
