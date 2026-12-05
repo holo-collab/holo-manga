@@ -1082,16 +1082,6 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
         crate::library_draw::draw_selection_header(gl, r, batch, st, scrolled);
         return;
     }
-    if top_scrolls || st.desk_under_glass() {
-        if scrolled {
-            crate::library_draw::draw_edge(batch, st);
-            if glass_on(st) {
-                fill = Fill::Frost;
-            }
-        }
-    } else {
-        batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
-    }
     // The words of a text capsule are measured first: the capsule is as wide as they are.
     if !st.header_words().is_empty() {
         let w = glass::text_capsule_words(r, pal, d, st.header_words());
@@ -1109,18 +1099,28 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     } else {
         (pal.ty.size(Role::PageTitle), h.title_room)
     };
-    // The big title scrolls with the page and fades out before it reaches the clock; the small
-    // title (17) fades in on the left as the edge comes on.
-    let fade = st.top_fade();
-    if fade.small > 0.0 {
-        glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, pal.px(Role::SubTitle, d), Rgba::hex(pal.text).with_alpha(fade.small));
-    }
-    if fade.big > 0.0 && !st.title_is_small() {
+    // The big title is page content (the mockup's): it goes up with the page and is drawn before
+    // the header's fade, so the fade takes it. Only glass stays at the top.
+    if top_scrolls {
         let hh = gp::HeaderRects { title_room: room, cy: h.cy + st.big_title_dy(), ..h };
-        glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text).with_alpha(fade.big));
+        glass::draw_header_title(gl, r, batch, pal, d, &hh, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
+        if st.shows_media_switch() && !st.top_scrolls() {
+            draw_media_switch(gl, r, batch, st);
+        }
     }
-    if st.shows_media_switch() && !top_scrolls {
-        draw_media_switch(gl, r, batch, st);
+    if top_scrolls || st.desk_under_glass() {
+        if scrolled {
+            crate::library_draw::draw_edge(batch, st);
+            if glass_on(st) {
+                fill = Fill::Frost;
+            }
+        }
+    } else {
+        batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
+        glass::draw_header_title(gl, r, batch, pal, d, &gp::HeaderRects { title_room: room, ..h }, title, Role::PageTitle, em * d, Rgba::hex(pal.text));
+        if st.shows_media_switch() {
+            draw_media_switch(gl, r, batch, st);
+        }
     }
     let ink = |on: bool| glass::glass_ink(pal, on);
     let glass_bg = glass_over(pal, under);
@@ -1514,8 +1514,13 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     if let (Some(t), Some((_, gp::Trailing::Icons(_)))) = (h.trailing, st.header_spec()) {
         glass::draw_capsule(batch, pal, d, t, fill, under);
     }
-    let em = sub_title_px(r, st, pal, title, h.title_room);
-    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text));
+    // The page's name goes as content comes under it and is back at the top (the mockup has no
+    // pinned names): blurred covers and words beside a name would make it hard to read.
+    let shown = 1.0 - st.edge_amount();
+    if shown > 0.0 {
+        let em = sub_title_px(r, st, pal, title, h.title_room);
+        glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text).with_alpha(shown));
+    }
     h
 }
 

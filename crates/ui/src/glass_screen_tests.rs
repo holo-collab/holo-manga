@@ -252,34 +252,43 @@ fn the_middle_of_glass_over_flat_pages_matches_the_mockups_formula() {
 
 fn band(b: &mut Batch) {
     // The header wash as the app draws it: the page colour over the top of the screen.
-    b.frost_fade(Rect::new(0.0, 0.0, W as f32, 150.0), Rgba::hex(0x0B0D11).with_alpha(0.60), 0.62);
+    b.frost_fade(Rect::new(0.0, 0.0, W as f32, 150.0), Rgba::hex(0x0B0D11).with_alpha(1.0), manga_draw::glass::FADE_START_DP / manga_draw::glass::FADE_END_DP);
 }
 
 #[test]
-fn nothing_with_a_shape_stays_near_the_top_of_a_scrolled_page() {
+fn the_top_fade_softens_what_is_under_it_without_a_hard_edge_and_leaves_it_visible() {
+    // The mockup's fade: 85% of the blurred page mixed 55% toward the page colour at the top, so
+    // stripes and blocks are soft and dim there but not gone (the old 97% wash hid them).
     let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
-    let img = render(&gl, &mut r, |b| {
-        // Bright vertical stripes and a bright block with a hard top edge at row 30.
+    let scene = |b: &mut Batch, fade: bool| {
         b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(0x0B0D11), 0.0);
         for i in 0..(W / 24) {
             b.rect(Rect::new(i as f32 * 24.0 + 12.0, 0.0, 12.0, H as f32), Rgba::hex(0xE05030), 0.0);
         }
         b.rect(Rect::new(0.0, 30.0, W as f32, 200.0), Rgba::hex(0xE05030), 0.0);
-        band(b);
-    });
-    let page = [0x0B as f32 / 255.0, 0x0D as f32 / 255.0, 0x11 as f32 / 255.0];
-    for y in [2u32, 10, 25] {
-        let row: Vec<f32> = (0..W).map(|x| lum(px(&img, x, y))).collect();
+        if fade {
+            band(b);
+        }
+    };
+    let plain = render(&gl, &mut r, |b| scene(b, false));
+    let img = render(&gl, &mut r, |b| scene(b, true));
+    let spread = |im: &[u8], y: u32| {
+        let row: Vec<f32> = (0..W).map(|x| lum(px(im, x, y))).collect();
         let (lo, hi) = row.iter().fold((1.0f32, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
-        eprintln!("row {y}: lum {lo:.3}..{hi:.3}");
-        assert!(hi - lo < 0.05, "row {y}: stripes still show ({lo:.3}..{hi:.3})");
-        assert!(hi < lum(page) + 0.07, "row {y}: the page colour is not what is left ({hi:.3})");
-    }
-    // The block's hard top edge (row 30) is gone: no step bigger than a gentle slope.
-    let col: Vec<f32> = (20..45).map(|y| lum(px(&img, 24 * 3 + 18, y))).collect();
-    let step = col.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max);
-    assert!(step < 0.03, "a hard edge is left near the top: step {step:.3}");
-    // And the wash fades out below: the page far below the band is as sharp as ever.
+        (lo, hi)
+    };
+    // Row 2 is at full strength: the page there is dimmer than the plain page and not flat.
+    let (plo, phi) = spread(&plain, 2);
+    let (lo, hi) = spread(&img, 2);
+    assert!(hi < phi * 0.75, "row 2 is dimmed: {hi:.3} against {phi:.3}");
+    assert!(hi > lum([0x0B as f32 / 255.0, 0x0D as f32 / 255.0, 0x11 as f32 / 255.0]) + 0.02, "row 2 still shows colour ({lo:.3}..{hi:.3}; plain {plo:.3}..{phi:.3})");
+    // The block's hard top edge (row 30) is softened: its step is much smaller than unfaded.
+    let step = |im: &[u8]| {
+        let col: Vec<f32> = (20..45).map(|y| lum(px(im, 24 * 3 + 3, y))).collect();
+        col.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0f32, f32::max)
+    };
+    assert!(step(&img) < step(&plain) * 0.5, "the edge is still hard: {:.3} against {:.3}", step(&img), step(&plain));
+    // And the fade ends: far below the band the page is as sharp as ever.
     assert!(lum(px(&img, 24 * 3 + 18, 200)) > 0.3);
 }
 

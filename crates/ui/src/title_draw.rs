@@ -414,11 +414,11 @@ fn draw_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st:
     let desk_scrolled = desk && st.header_edge_on();
     if scrolled {
         // The rows passing under the header are blurred and washed with the page colour.
-        glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), st.header_bottom(), frosted, bg(st));
+        glass::draw_header_edge(batch, pal, crate::library_draw::edge_rect(st), st.header_bottom(), frosted, bg(st), st.fade_ramp());
     } else if desk_scrolled {
         let from = st.title_flow().card.x - gp::SIDE_DP * d;
         let e = crate::library_draw::edge_rect(st);
-        glass::draw_header_edge(batch, pal, Rect::new(from, e.y, (st.width - from).max(1.0), e.h), st.header_bottom(), frosted, bg(st));
+        glass::draw_header_edge(batch, pal, Rect::new(from, e.y, (st.width - from).max(1.0), e.h), st.header_bottom(), frosted, bg(st), st.edge_amount());
     }
     let fill = if (scrolled || desk_scrolled) && frosted { Fill::Frost } else { control_glass(st) };
     let under = bg(st);

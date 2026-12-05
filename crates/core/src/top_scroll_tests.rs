@@ -118,115 +118,60 @@ fn a_tab_pages_first_content_starts_where_the_page_top_says() {
     assert_eq!(st.sources_list_top(), st.page_top());
 }
 
-// ---- the small header takes over ----
+// ---- the big title is page content ----
 
 #[test]
-fn the_small_header_takes_over_when_the_big_title_has_gone() {
+fn the_big_title_goes_up_with_the_page_on_the_five_tabs() {
     for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
         let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
         let d = st.density;
         st.max_scroll = 100_000.0;
         st.scroll_y = 0.0;
-        assert!(!st.title_is_small() && !st.top_scrolled(), "{screen:?}: at the top the big title shows");
+        assert!(!st.top_scrolled() && !st.header_edge_on(), "{screen:?}: at the top nothing is under the header");
         assert_eq!(st.big_title_dy(), 0.0);
-        st.scroll_y = 25.9 * d;
-        assert!(!st.title_is_small(), "{screen:?}: the big title is still on its way up");
-        assert!(st.top_scrolled(), "{screen:?}: the edge washes from the first thing passing under");
-        assert_eq!(st.big_title_dy(), -25.9 * d, "{screen:?}: the big title scrolls with the page");
-        st.scroll_y = 26.0 * d;
-        assert!(st.title_is_small(), "{screen:?}: gone by its own height: the 17 dp title takes over");
-        assert_eq!(st.big_title_dy(), 0.0);
+        for dp in [5.0, 25.9, 26.0, 80.0, 300.0] {
+            st.scroll_y = dp * d;
+            assert_eq!(st.big_title_dy(), -dp * d, "{screen:?}: the title is at the page's place at {dp} dp");
+            assert!(st.header_edge_on(), "{screen:?}");
+        }
         st.scroll_y = 8.0 * d;
-        assert!(!st.top_scrolled(), "{screen:?}: the edge starts just past the gap above the control");
+        assert!(!st.top_scrolled(), "{screen:?}: the control's gap above it");
         st.scroll_y = 8.1 * d;
         assert!(st.top_scrolled(), "{screen:?}");
     }
-    // Classic keeps its fixed top, and so does a computer.
+    // Classic keeps its fixed top.
     let (_db, mut st) = library(844.0);
     st.settings.look = Look::Classic;
     scroll_to(&mut st, 200.0);
-    assert!(!st.title_is_small() && !st.top_scrolled() && st.big_title_dy() == 0.0);
-}
-
-// ---- short screens ----
-
-#[test]
-fn the_gaps_are_tighter_under_760_dp_and_the_same_from_760() {
-    let gaps = |h: f32| {
-        let (_db, st) = full_library(h);
-        let d = st.density;
-        let f = st.library_flow_layout().unwrap();
-        let (sw, ch, note, card) = (f.switch.unwrap(), f.chips.unwrap(), f.notes[0].unwrap().1, f.continue_card.unwrap());
-        (
-            (sw.y - st.header_bottom()) / d,
-            (ch.y - (sw.y + sw.h)) / d,
-            (note.y - (ch.y + ch.h)) / d,
-            (card.y - (note.y + note.h)) / d,
-            (f.grid_top - (card.y + card.h)) / d,
-        )
-    };
-    let tall = gaps(844.0);
-    assert_eq!(tall, (7.0, 12.0, 12.0, 16.0, 0.0), "the boards' gaps");
-    assert_eq!(gaps(760.0), tall, "760 is not short");
-    let short = gaps(720.0);
-    assert_eq!(short, (3.0, 8.0, 8.0, 12.0, 0.0), "each gap gives up 4 dp: 12 becomes 8");
-    // The first content (the grid's top) is higher by the sum.
-    let top = |h: f32| {
-        let (_db, st) = full_library(h);
-        st.library_flow_layout().unwrap().grid_top - st.header_bottom()
-    };
-    let saved = (top(844.0) - top(720.0)) / 3.0;
-    assert!((saved - 16.0).abs() < 0.01, "about 16 dp in all, got {saved}");
+    assert!(!st.top_scrolled() && st.big_title_dy() == 0.0 && !st.header_edge_on());
 }
 
 #[test]
-fn control_heights_do_not_change_with_the_screen() {
-    let size = |h: f32| {
-        let (_db, st) = full_library(h);
-        let f = st.library_flow_layout().unwrap();
-        (f.switch.unwrap().h, f.chips.unwrap().h, f.notes[0].unwrap().1.h, f.continue_card.unwrap().h, st.header_rects().trailing.unwrap().h, st.header_rects().boxes[0].h)
-    };
-    assert_eq!(size(720.0), size(844.0));
-    assert_eq!(size(720.0).0, 36.0 * 3.0);
-}
-
-#[test]
-fn the_other_tab_pages_tighten_their_two_gaps_too() {
-    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
-        let at = |h: f32| {
-            let (_db, st) = phone_on(screen.clone(), h, 3);
-            let d = st.density;
-            let sw = st.media_switch_rect();
-            ((sw.y - st.header_bottom()) / d, (st.page_top() - (sw.y + sw.h)) / d, sw.h / d)
-        };
-        assert_eq!(at(844.0), (7.0, 6.0, 36.0), "{screen:?}");
-        assert_eq!(at(760.0), (7.0, 6.0, 36.0), "{screen:?}");
-        assert_eq!(at(720.0), (3.0, 2.0, 36.0), "{screen:?}: 4 dp off above and below, the control as tall");
+fn the_headers_fade_comes_in_over_the_first_26_dp_of_scroll() {
+    let (_db, mut st) = phone_on(Screen::Main(MainTab::Library), 844.0, 12);
+    let d = st.density;
+    st.max_scroll = 100_000.0;
+    st.scroll_y = 0.0;
+    assert_eq!(st.edge_amount(), 0.0);
+    let mut last = 0.0;
+    for dp in 1..=40 {
+        st.scroll_y = dp as f32 * d;
+        let a = st.edge_amount();
+        assert!(a >= last, "{dp} dp: one way only");
+        last = a;
     }
+    st.scroll_y = 13.0 * d;
+    assert!((st.edge_amount() - 0.5).abs() < 0.01);
+    st.scroll_y = 26.0 * d;
+    assert_eq!(st.edge_amount(), 1.0);
+    st.scroll_y = 500.0 * d;
+    assert_eq!(st.edge_amount(), 1.0);
 }
 
-#[test]
-fn a_short_desktop_window_has_a_tighter_chip_strip_too() {
-    let desk = |h: f32| {
-        let (_db, mut st) = library(844.0);
-        st.desktop = true;
-        st.density = 1.0;
-        st.width = 1280.0;
-        st.height = h;
-        st.top_ins = 0.0;
-        st.bot_ins = 0.0;
-        st
-    };
-    // 11 under the header, the 36 high chips, 4 more.
-    assert_eq!(desk(900.0).cat_strip_h(), 51.0);
-    assert_eq!(desk(759.0).cat_strip_h(), 43.0, "4 above and below the chips, which stay 36 high");
-    assert!(desk(759.0).short_screen() && !desk(760.0).short_screen());
-}
-
-// ---- the stretch between the edge starting and the small title taking over ----
+// ---- the control fades as it goes up ----
 
 #[test]
-fn the_big_title_fades_out_as_the_small_one_fades_in() {
+fn the_control_fades_out_and_the_title_does_not_fade_at_all() {
     for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
         let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
         let d = st.density;
@@ -238,17 +183,15 @@ fn the_big_title_fades_out_as_the_small_one_fades_in() {
         for dp in 1..=30 {
             st.scroll_y = dp as f32 * d;
             let f = st.top_fade();
-            assert!(f.big <= last.big && f.small >= last.small && f.switch <= last.switch, "{screen:?}: {dp} dp moves one way only");
-            // Once the edge is on, nothing of the big title or the control is at full strength.
+            assert!(f.switch <= last.switch, "{screen:?}: {dp} dp moves one way only");
+            assert_eq!((f.big, f.small), (1.0, 0.0), "{screen:?}: the title has no fade and there is no small one");
             if st.top_scrolled() {
-                assert!(f.big < 0.5 + 0.01, "{screen:?}: big title at {dp} dp is {}", f.big);
                 assert!(f.switch < 0.9, "{screen:?}: control at {dp} dp is {}", f.switch);
             }
             last = f;
         }
         st.scroll_y = 26.0 * d;
-        let f = st.top_fade();
-        assert_eq!((f.big, f.small, f.switch), (0.0, 1.0, 0.0), "{screen:?}: by the swap the small title is solid");
+        assert_eq!(st.top_fade().switch, 0.0, "{screen:?}: the control has gone");
     }
 }
 
@@ -264,7 +207,7 @@ fn classic_and_pages_with_a_fixed_top_have_no_fade() {
 // ---- More scrolls its big title away too ----
 
 #[test]
-fn more_gets_the_same_edge_and_small_title_when_scrolled() {
+fn more_scrolls_its_title_away_under_the_same_fade() {
     let (_db, mut st) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
     let d = st.density;
     st.max_scroll = 100_000.0;
@@ -272,15 +215,13 @@ fn more_gets_the_same_edge_and_small_title_when_scrolled() {
     assert_eq!(st.page_top(), st.header_bottom(), "no control row on More");
     st.scroll_y = 0.0;
     assert!(!st.top_scrolled());
-    assert_eq!(st.top_fade().big, 1.0);
+    assert_eq!(st.big_title_dy(), 0.0);
     st.scroll_y = 10.0 * d;
-    assert!(st.top_scrolled(), "the edge washes from the first rows passing under");
-    assert!(st.top_fade().big < 0.5);
+    assert!(st.top_scrolled(), "the fade comes on with the first rows passing under");
     assert_eq!(st.big_title_dy(), -10.0 * d, "the big title goes up with the page");
-    st.scroll_y = 26.0 * d;
-    assert!(st.title_is_small());
-    assert_eq!(st.top_fade().small, 1.0);
-    // Classic and a computer keep More as it was.
+    st.scroll_y = 200.0 * d;
+    assert_eq!(st.big_title_dy(), -200.0 * d);
+    // Classic keeps More as it was.
     let (_db, mut c) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
     c.settings.look = Look::Classic;
     assert!(!c.title_scrolls());

@@ -459,3 +459,39 @@ fn with_frosted_glass_off_the_wide_library_still_scrolls_under_the_header() {
     st.scroll_y = 120.0;
     assert!(st.rows_under_header() && st.header_edge_on());
 }
+
+#[test]
+fn on_a_wide_window_the_five_tabs_titles_and_switch_go_up_with_the_page() {
+    let tabs = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse, MainTab::More];
+    for tab in tabs {
+        let mut st = desk(1700.0, 800.0, Screen::Main(tab));
+        st.max_scroll = 100_000.0;
+        assert!(st.title_scrolls(), "{tab:?}");
+        st.scroll_y = 0.0;
+        assert_eq!(st.big_title_dy(), 0.0);
+        let sw0 = st.media_switch_rect();
+        st.scroll_y = 30.0;
+        assert_eq!(st.big_title_dy(), -30.0, "{tab:?}");
+        if st.shows_media_switch() {
+            assert_eq!(st.media_switch_rect().y, sw0.y - 30.0, "{tab:?}: the control goes up with the title");
+        }
+        assert!(st.header_edge_on());
+    }
+    // An opened page keeps its name where it is.
+    let mut st = desk(1700.0, 800.0, Screen::Settings);
+    st.scroll_y = 30.0;
+    assert!(!st.title_scrolls() && st.big_title_dy() == 0.0);
+}
+
+#[test]
+fn an_opened_pages_name_is_whole_at_the_top_and_gone_once_content_is_under_it() {
+    // The draw side shows the name at `1 - edge_amount()`.
+    let mut st = desk(1700.0, 800.0, Screen::Settings);
+    st.max_scroll = 100_000.0;
+    st.scroll_y = 0.0;
+    assert_eq!(1.0 - st.edge_amount(), 1.0);
+    st.scroll_y = 13.0;
+    assert!((1.0 - st.edge_amount() - 0.5).abs() < 0.01);
+    st.scroll_y = 40.0;
+    assert_eq!(1.0 - st.edge_amount(), 0.0);
+}

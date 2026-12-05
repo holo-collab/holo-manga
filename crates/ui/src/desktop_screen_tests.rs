@@ -106,8 +106,8 @@ fn the_desktop_in_each_of_the_boards_states() {
     let _ = ThemeMode::Dark;
 }
 
-/// What scrolls up under a computer's header is washed to nearly the page colour (the phone's
-/// 97% wash, eased out), so no row's edge shows there and no band's ends show by the gutters.
+/// What scrolls up under a computer's header is faded the mockup's way (blurred and mixed toward
+/// the page colour, easing out by 118 dp), so no row's edge shows as a hard line there.
 #[test]
 fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
@@ -128,19 +128,19 @@ fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
         let px = shot(&gl, &mut r, &mut pages, &mut st);
         let w = st.window_w() as usize;
         let at = |x: usize, y: usize| [px[(y * w + x) * 4], px[(y * w + x) * 4 + 1], px[(y * w + x) * 4 + 2]];
-        let page = at(w - 4, 4);
-        let hb = st.header_bottom() as usize;
+                let hb = st.header_bottom() as usize;
         let (x0, x1) = ((st.side_frame() + st.frame_shift()) as usize / 2 + 200 * D as usize, w - 200 * D as usize);
-        for y in (4..hb * 6 / 10).step_by(3) {
-            for x in (x0..x1).step_by(7) {
-                let p = at(x, y);
-                let off = (0..3).map(|i| (p[i] as i32 - page[i] as i32).abs()).max().unwrap();
-                assert!(off <= 12, "dark={dark}: ({x}, {y}) above the header's bottom edge {hb} is {p:?}, not nearly page {page:?}");
+        // The fade is soft: down a column inside the header no two rows 3 px apart jump.
+        for x in (x0..x1).step_by(97) {
+            for y in (4..hb - 6).step_by(3) {
+                let (a, b) = (at(x, y), at(x, y + 3));
+                let step = (0..3).map(|i| (a[i] as i32 - b[i] as i32).abs()).max().unwrap();
+                assert!(step <= 120, "dark={dark}: a hard edge at ({x}, {y}): {a:?} then {b:?}");
             }
         }
         // Below the header the rows are really there.
         let rows: Vec<[u8; 3]> = (hb + 10..hb + 200).step_by(5).map(|y| at(x0 + 300, y)).collect();
-        assert!(rows.iter().any(|p| *p != page), "the chapter card is drawn under the header");
+        assert!(rows.iter().any(|p| *p != at(w - 4, 4)), "the chapter card is drawn under the header");
     }
 }
 
@@ -464,4 +464,48 @@ fn covers_scrolled_under_the_capsule_show_through_it_only_with_frosted_glass() {
             assert_eq!(diff, 0, "Frosted glass off: the capsule must not change ({diff} pixels)");
         }
     }
+}
+
+/// The mean of one colour channel inside the capsule's middle.
+fn inside_capsule(px: &[u8], w: usize, fx: f32, cap: manga_draw::Rect) -> [f32; 3] {
+    let (x0, y0) = ((fx + cap.x + cap.w * 0.2) as usize, (cap.y + cap.h * 0.2) as usize);
+    let (x1, y1) = ((fx + cap.x + cap.w * 0.8) as usize, (cap.y + cap.h * 0.8) as usize);
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            for c in 0..3 {
+                sum[c] += px[(y * w + x) * 4 + c] as f32;
+            }
+            n += 1.0;
+        }
+    }
+    sum.map(|v| v / n)
+}
+
+/// The mockup's fade leaves the covers behind the capsule showing, blurred: a red cover and a
+/// blue one give clearly different pixels inside it (the old 97% wash made them the same).
+#[test]
+fn a_red_cover_and_a_blue_cover_behind_the_capsule_look_different_inside_it() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut means = Vec::new();
+    for (red, green, blue) in [(230u8, 20u8, 20u8), (20, 20, 230)] {
+        let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+        r.load_fonts();
+        let mut pages = PagePass::new(&gl);
+        let (db, mut st) = state(40, true, Look::Modern);
+        reload(&mut st, &db, true);
+        let solid: Vec<u8> = (0..256 * 256).flat_map(|_| [red, green, blue, 255]).collect();
+        for m in st.library.clone() {
+            r.icon(&gl, &m.cover_key(), &solid, 256, 256);
+        }
+        desk(&mut st, 1700.0, 420.0);
+        let cap = st.header_rects().trailing.unwrap();
+        // Scrolled so a row of covers is behind the capsule.
+        st.scroll_y = st.library_grid_top() - cap.y - cap.h * 0.5 + 60.0 * D;
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        means.push(inside_capsule(&px, st.window_w() as usize, st.frame_shift(), cap));
+    }
+    let (a, b) = (means[0], means[1]);
+    assert!(a[0] - b[0] > 25.0, "red channel: {a:?} against {b:?}");
+    assert!(b[2] - a[2] > 25.0, "blue channel: {a:?} against {b:?}");
 }
