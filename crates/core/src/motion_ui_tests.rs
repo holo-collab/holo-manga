@@ -435,3 +435,93 @@ fn idle_costs_nothing_once_everything_has_settled() {
     run_to_rest(&mut st);
     assert!(!st.needs_scroll_frame() && !st.motion.moving());
 }
+
+// ---- opening and leaving a page ----
+
+/// A phone Library, drawn once (so the app knows what page it is on).
+fn library_seen(look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = library(look);
+    assert!(st.page_change_seen().is_none());
+    (db, st)
+}
+
+#[test]
+fn opening_a_title_starts_a_slide_forward_and_going_back_one_the_other_way() {
+    let (db, mut st) = library_seen(Look::Modern);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    let go = st.page_change_seen().expect("a slide starts");
+    assert!(!go.back);
+    assert_eq!(st.page_slide_now(1000.0).map(|s| s.new_dx), Some(1000.0), "the new page is still off to the right");
+    run_to_rest(&mut st);
+    assert!(st.page_slide_now(1000.0).is_none(), "settled: nothing is moving");
+    st.handle_back(&db);
+    let back = st.page_change_seen().expect("Back slides too");
+    assert!(back.back);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    run_to_rest(&mut st);
+    assert!(st.page_slide_now(1000.0).is_none());
+}
+
+#[test]
+fn a_tap_while_a_page_is_sliding_acts_at_once_on_the_new_page() {
+    let (db, mut st) = library_seen(Look::Modern);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    st.page_change_seen();
+    st.advance_motion_ms(60.0);
+    assert!(st.page_slide_now(1000.0).is_some(), "still sliding");
+    let back = st.back_rect().unwrap();
+    tap_rect(&mut st, &db, back);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library), "Back worked in the middle of the slide");
+}
+
+#[test]
+fn the_reader_the_player_a_tab_switch_and_classic_do_not_slide() {
+    let (db, mut st) = library_seen(Look::Modern);
+    st.screen = Screen::Main(MainTab::History);
+    assert!(st.page_change_seen().is_none(), "switching tabs has the bar's own mark");
+    st.screen = Screen::Reader;
+    assert!(st.page_change_seen().is_none());
+    st.screen = Screen::Main(MainTab::Library);
+    assert!(st.page_change_seen().is_none(), "coming back from the reader does not slide");
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    assert!(st.page_change_seen().is_some());
+    let (db, mut st) = library_seen(Look::Classic);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    assert!(st.page_change_seen().is_none(), "Classic has no motion");
+}
+
+#[test]
+fn the_slide_comes_to_rest_and_idle_costs_nothing() {
+    let (db, mut st) = library_seen(Look::Modern);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    st.page_change_seen();
+    assert!(st.needs_scroll_frame());
+    run_to_rest(&mut st);
+    assert!(!st.needs_scroll_frame());
+}
+
+#[test]
+fn back_button_forms_in_place_while_a_page_opens_and_the_wide_pages_slide_too() {
+    let (db, mut st) = library_seen(Look::Modern);
+    assert_eq!(st.back_form(), 1.0);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    st.page_change_seen();
+    assert_eq!(st.back_form(), 0.0, "nothing of it yet");
+    run_to_rest(&mut st);
+    assert_eq!(st.back_form(), 1.0);
+    // A wide window's Settings (one page) slides in from More like any other page.
+    let (_db, mut st) = library_seen(Look::Modern);
+    st.desktop = true;
+    st.width = 1280.0 * st.density;
+    st.set_window_width(st.width);
+    st.screen = Screen::Main(MainTab::More);
+    st.page_change_seen();
+    st.screen = Screen::Settings;
+    assert!(st.page_change_seen().is_some());
+}

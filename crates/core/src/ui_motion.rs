@@ -18,7 +18,65 @@ pub struct MenuView {
     pub rows: Vec<(Rect, TitleMenuItem)>,
 }
 
+/// How the page change now under way goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PageGo {
+    /// Leaving a page (the motion plays the other way).
+    pub back: bool,
+    /// The page left, or the page reached, is a main page (the ones with the tab bar and no
+    /// Back button).
+    pub from_main: bool,
+    pub to_main: bool,
+}
+
 impl AppState {
+    /// Told by the drawing at the start of every frame: has the page changed since the last
+    /// one? If a slide is due, starts it and says which way. Not for tab switches (the bar's own
+    /// mark moves), the reader, the player or the first-start pages, and never in Classic.
+    pub fn page_change_seen(&mut self) -> Option<PageGo> {
+        let key = page_key(&self.screen);
+        let main = matches!(self.screen, Screen::Main(_));
+        let plain = matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_));
+        let hint = std::mem::take(&mut self.page_back_hint);
+        let prev = self.page_seen.replace((key, main, plain))?;
+        if prev.0 == key || !self.modern() || prev.2 || plain || (prev.1 && main) {
+            return None;
+        }
+        let back = if main { true } else if prev.1 { false } else { hint };
+        self.page_going = PageGo { back, from_main: prev.1, to_main: main };
+        self.motion.reduced = self.reduced_motion();
+        self.motion.page.x = 0.0;
+        self.motion.page.v = 0.0;
+        self.motion.page.go(1.0);
+        Some(self.page_going)
+    }
+
+    /// Where the two pages are while one replaces the other, for a page `w` wide; None when no
+    /// slide is under way.
+    pub fn page_slide_now(&self, w: f32) -> Option<motion::PageSlide> {
+        if !self.modern() || !self.motion.page.is_moving() {
+            return None;
+        }
+        Some(motion::page_slide(self.motion.page.x, self.page_going.back, self.motion.reduced, w))
+    }
+
+    /// How formed the header's Back button is: it forms in place as a page opens from a main
+    /// page and dissolves as it goes back to one (the page keeps its own button otherwise).
+    pub fn back_form(&self) -> f32 {
+        if !self.modern() || !self.motion.page.is_moving() {
+            return 1.0;
+        }
+        let q = self.motion.page.x.clamp(0.0, 1.0);
+        let g = self.page_going;
+        if g.back && g.to_main {
+            1.0 - q
+        } else if !g.back && g.from_main {
+            q
+        } else {
+            1.0
+        }
+    }
+
     /// Reduce motion is on: by the person's own switch once they have set it, otherwise by the
     /// device's setting (`system_reduced`, told by the host).
     pub fn reduced_motion(&self) -> bool {

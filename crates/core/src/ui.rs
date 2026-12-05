@@ -1157,6 +1157,11 @@ pub struct AppState {
     pub menu_ghost: Option<MenuView>,
     /// The tab bar was on screen last frame (so the tab mark slides rather than jumps).
     pub bar_seen: bool,
+    /// The page drawn last frame (see `page_change_seen`), and how the page change now under
+    /// way goes: back or forward, from and to a main page.
+    pub page_seen: Option<(u64, bool, bool)>,
+    pub page_back_hint: bool,
+    pub page_going: PageGo,
     /// The control the mouse light is on, and the one it just left (each has its own fade).
     pub hover_shown: Option<(Rect, bool, bool)>,
     pub hover_left: Option<(Rect, bool, bool)>,
@@ -1537,6 +1542,9 @@ impl AppState {
             system_reduced: false,
             menu_ghost: None,
             bar_seen: false,
+            page_seen: None,
+            page_back_hint: false,
+            page_going: PageGo::default(),
             hover_shown: None,
             hover_left: None,
             pinching: false,
@@ -5486,6 +5494,7 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        self.page_back_hint = true;
         if self.history_dialog.take().is_some() {
             return;
         }
@@ -8361,7 +8370,7 @@ mod ui_motion;
 #[cfg(test)]
 #[path = "motion_ui_tests.rs"]
 mod motion_ui_tests;
-pub use ui_motion::{page_key, MenuView};
+pub use ui_motion::{page_key, MenuView, PageGo};
 #[path = "ui_title_search.rs"]
 mod ui_title_search;
 pub use ui_title::GENRE_ROW_DP;
