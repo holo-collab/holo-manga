@@ -5989,7 +5989,11 @@ fn draw_reader_screen(
     }
 
     draw_hover(gl, r, batch, st);
+    // A message forms and leaves here as it does on the other pages.
+    let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
+    let pill_to = batch.len();
+    crate::overlay_motion::finish(batch, st, (pill_from, pill_from), (pill_from, pill_to));
     r.draw_layer(gl, batch, screen, false);
 }
 
