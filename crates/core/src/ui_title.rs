@@ -1098,7 +1098,7 @@ impl AppState {
     }
 
     fn source_name_or(&self, source_id: i64) -> String {
-        self.resolve_source_info(source_id).map(|s| s.name.clone()).filter(|n| !n.is_empty()).or_else(|| self.backup_source_names.get(&source_id).cloned()).unwrap_or_else(|| "The site".to_string())
+        self.resolve_source_info(source_id).map(|s| s.name.clone()).filter(|n| !n.is_empty()).or_else(|| self.backup_source_names.get(&source_id).cloned()).or_else(|| crate::addons::torrentio_source_name(source_id)).unwrap_or_else(|| "The site".to_string())
     }
 
     /// The failed page: an icon, a headline, the help, Try again (the main button) and

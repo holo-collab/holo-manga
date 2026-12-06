@@ -48,6 +48,12 @@ pub fn torrentio_sources() -> Vec<crate::model::SourceInfo> {
     vec![one(TORRENTIO_ANIME, "Anime"), one(TORRENTIO_FILMS, "Films"), one(TORRENTIO_SERIES, "Series")]
 }
 
+/// The name of one of the add-on's sources ("Anime", "Films", "Series"), also while the add-on is
+/// not on this device (a saved title still says where it came from).
+pub fn torrentio_source_name(id: i64) -> Option<String> {
+    torrentio_sources().into_iter().find(|s| s.id == id).map(|s| s.name)
+}
+
 impl Addon {
     pub const ALL: [Addon; 4] = [Addon::NvidiaRtx, Addon::QualcommAi, Addon::TranslationPack, Addon::Torrentio];
 

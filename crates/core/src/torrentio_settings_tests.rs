@@ -304,3 +304,28 @@ fn removing_the_addon_puts_its_settings_back_in_the_database_too() {
     let kept = db.load_settings();
     assert_eq!((kept.torrentio_store_gb, kept.torrentio_up_kbps, kept.torrentio_mobile_data, kept.torrentio_link.as_str()), (0, 500, false, ""), "the database still holds the removed add-on's settings");
 }
+
+#[test]
+fn a_title_from_the_addon_names_its_source_even_when_the_addon_is_missing() {
+    use crate::addons::{TORRENTIO_ANIME, TORRENTIO_FILMS, TORRENTIO_SERIES};
+    let (db, mut st) = with_addon(false, Look::Modern);
+    let m = saved_title(&db, &mut st);
+    st.on_addon_deleted(Addon::Torrentio);
+    // The page's status line says which of the three it is, never "The site".
+    for (id, name) in [(TORRENTIO_ANIME, "Anime"), (TORRENTIO_FILMS, "Films"), (TORRENTIO_SERIES, "Series")] {
+        let mut t = m.clone();
+        t.source_id = id;
+        st.open_manga_detail(t, &db);
+        let status = st.title_static().status.clone();
+        assert!(status.contains(name) && !status.contains("The site"), "{id}: {status}");
+        assert_eq!(st.source_display_name(id), name);
+        // Where the page names the extension, it is Torrentio.
+        assert_eq!(st.site_error(id, "boom".into()), "Needs Torrentio. Get it in Add-ons.");
+    }
+    // The error page's own words name the source too.
+    let mut t = m.clone();
+    t.source_id = TORRENTIO_FILMS;
+    st.open_manga_detail(t, &db);
+    st.detail_error = Some("boom".into());
+    assert!(!st.title_error_words().unwrap().1.contains("The site"), "{:?}", st.title_error_words());
+}

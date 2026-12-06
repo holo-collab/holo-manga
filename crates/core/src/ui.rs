@@ -1999,6 +1999,10 @@ impl AppState {
         if source_id == LOCAL_SOURCE_ID || self.resolve_source_info(source_id).is_some() {
             return err;
         }
+        // One of the add-on's sources while the add-on is not here: Torrentio is what is needed.
+        if crate::addons::is_torrentio_source(source_id) {
+            return "Needs Torrentio. Get it in Add-ons.".into();
+        }
         match self.backup_source_names.get(&source_id) {
             Some(name) => format!("{name} isn't installed. Install it in Browse > Extensions to read this"),
             None => "This title's site isn't installed. Install it in Browse > Extensions to read this".into(),
@@ -2014,6 +2018,9 @@ impl AppState {
         }
         if let Some(name) = self.backup_source_names.get(&source_id) {
             return name.clone();
+        }
+        if let Some(name) = crate::addons::torrentio_source_name(source_id) {
+            return name;
         }
         format!("Source {source_id}")
     }
