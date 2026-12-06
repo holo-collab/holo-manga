@@ -87,6 +87,9 @@ impl AppState {
         if self.screen != Screen::Player {
             return false;
         }
+        if self.jump_open {
+            return self.jump_key(key);
+        }
         let skip_ms = self.settings.player_skip_s.max(1) as i64 * 1000;
         let Some(p) = self.player.as_mut() else { return false };
         if p.locked {
@@ -146,6 +149,9 @@ impl AppState {
         if self.screen != Screen::Reader {
             return false;
         }
+        if self.jump_open {
+            return self.jump_wheel(dy);
+        }
         // The settings list is open over the page: the wheel does not turn it.
         if self.reader_sheet_open {
             return true;
@@ -173,6 +179,9 @@ impl AppState {
     pub fn reader_key(&mut self, key: ReaderKey, now_ms: i64, db: &MangaDb) -> bool {
         if self.screen != Screen::Reader {
             return false;
+        }
+        if self.jump_open {
+            return self.jump_key(key);
         }
         // Someone using keys knows where they're going: the guide goes, the key still works.
         self.dismiss_reader_hint(db);

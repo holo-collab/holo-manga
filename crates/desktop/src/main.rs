@@ -2179,6 +2179,11 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = true;
                     return;
                 }
+                // The chapter or episode list, open over the page, scrolls with the wheel.
+                if dy != 0.0 && self.state.jump_wheel(dy) {
+                    self.dirty = true;
+                    return;
+                }
                 // Over the video the wheel is the volume.
                 // A notch a step: a touchpad's many small steps add up first.
                 if self.state.screen == manga_core::ui::Screen::Player {

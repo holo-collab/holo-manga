@@ -53,6 +53,12 @@ pub(crate) fn media_states(gl: &Gl, pages: &mut PagePass, look: Look) -> Vec<(&'
     let mut s = reader_state(look, true, true, gl, pages);
     s.open_reader_settings();
     out.push(("reader-sheet", s, false));
+    let mut s = reader_state(look, true, true, gl, pages);
+    s.open_jump_list();
+    out.push(("reader-chapters", s, false));
+    let mut s = player_state(look, false, None, false);
+    s.open_jump_list();
+    out.push(("player-episodes", s, true));
     out.push(("player", player_state(look, true, None, false), true));
     out.push(("player-nointro", player_state(look, false, None, false), true));
     out.push(("player-drawer", player_state(look, false, Some(PlayerPanel::Menu), false), true));

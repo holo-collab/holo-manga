@@ -125,11 +125,10 @@ const KNOB_LENS_H_DP: f32 = 32.0;
 
 /// Two lines of words in a bar: the name (15 medium) over a grey line (13).
 #[allow(clippy::too_many_arguments)]
-fn two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, inks: (Rgba, Rgba), d: f32, bar: Rect, x: f32, room: f32, name: &str, sub: &str) {
+fn two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, inks: (Rgba, Rgba), d: f32, lines: manga_core::ui::BarNameLines, name: &str, sub: &str) {
     let (em1, em2) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
-    let top = bar.y + (bar.h - 38.0 * d) * 0.5;
-    r.text(gl, batch, name, x, label_baseline(top, 20.0 * d, em1), em1, room, inks.0, pal.weight(Role::RowTitle));
-    r.text(gl, batch, sub, x, label_baseline(top + 20.0 * d, 18.0 * d, em2), em2, room, inks.1, pal.weight(Role::RowDesc));
+    r.text(gl, batch, name, lines.name.x, label_baseline(lines.name.y, lines.name.h, em1), em1, lines.name.w, inks.0, pal.weight(Role::RowTitle));
+    r.text(gl, batch, sub, lines.sub.x, label_baseline(lines.sub.y, lines.sub.h, em2), em2, lines.sub.w, inks.1, pal.weight(Role::RowDesc));
 }
 
 /// A 13 dp number or time in a bar, centred on the bar's middle line, left aligned at `x`.
@@ -163,13 +162,19 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let (bx, by) = mid(top.back);
     glass::draw_back_chevron(batch, bx, by, d, soft);
     let chapter = reader.chapter().map(|c| c.name.as_str()).unwrap_or("");
-    two_lines(gl, r, batch, pal, inks, d, tb, top.title_x, top.title_w, &reader.manga.title, chapter);
+    two_lines(gl, r, batch, pal, inks, d, st.media_name_lines(tb, top.title_x, top.title_w), &reader.manga.title, chapter);
     if let Some(t) = translate {
         let on = st.settings.show_translated;
         if on {
             lit(batch, pal, t, d);
         }
         icon(batch, LineIcon::Translate, t, d, if on { Rgba::hex(pal.accent) } else { soft });
+    }
+    if let Some(l) = top.list {
+        if st.jump_open {
+            lit(batch, pal, l, d);
+        }
+        icon(batch, LineIcon::Chapters, l, d, if st.jump_open { Rgba::hex(pal.accent) } else { soft });
     }
     if st.reader_sheet_open {
         lit(batch, pal, top.settings, d);
@@ -275,9 +280,16 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let (bx, by) = mid(back);
     glass::draw_back_chevron(batch, bx, by, d, soft);
     let (tx, room) = st.player_title_room();
-    two_lines(gl, r, batch, pal, inks, d, tb, tx, room, title, episode);
-    if st.player_shows_rotate() {
+    two_lines(gl, r, batch, pal, inks, d, st.media_name_lines(tb, tx, room), title, episode);
+    if st.player_rotate_on_bar() {
         icon(batch, LineIcon::Rotate, st.player_rotate_rect(), d, soft);
+    }
+    if st.player_shows_list() {
+        let l = st.player_list_rect();
+        if st.jump_open {
+            lit(batch, pal, l, d);
+        }
+        icon(batch, LineIcon::Chapters, l, d, if st.jump_open { Rgba::hex(pal.accent) } else { soft });
     }
     let c = st.player_subs_rect();
     let on = p.sub_track.is_some();
@@ -443,6 +455,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 }
                 PanelAct::RtxHdr => line(row, &label, false, st.player_panel_value(act).map(Cow::Owned), None, false, false, false),
                 PanelAct::Lock => line(row, &label, false, None, Some(LineIcon::Lock), false, false, false),
+                PanelAct::Rotate => line(row, &label, false, None, Some(LineIcon::Rotate), false, false, false),
                 PanelAct::PrevEpisode => line(row, &label, false, None, Some(LineIcon::SkipPrev), false, false, false),
                 PanelAct::NextEpisode => line(row, &label, false, None, Some(LineIcon::SkipNext), false, false, false),
                 _ => line(row, &label, on, None, None, true, false, false),

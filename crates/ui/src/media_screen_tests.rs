@@ -279,6 +279,13 @@ fn the_player_with_the_rotate_button_sideways_and_upright() {
                     break;
                 }
             }
+            // On a narrow bar the button lives in the settings list instead ("Rotate screen"), so its
+            // bar box is empty; that move is covered by the core tests.
+            if rr.w == 0.0 {
+                assert!(!st.player_rotate_on_bar(), "{lname}: no bar box but the bar claims the button");
+                save(&format!("player-rot-{lname}-{}", if upright { "upright" } else { "sideways" }), &px);
+                continue;
+            }
             // The button is drawn on its box: a good many pixels in it differ from its corner's.
             let at = |x: f32, y: f32| -> [i32; 3] {
                 let i = ((y as usize) * w as usize + x as usize) * 4;

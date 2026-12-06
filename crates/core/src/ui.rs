@@ -1328,6 +1328,13 @@ pub struct AppState {
     pub shift_down: bool,
     /// The reader's settings list is open.
     pub reader_sheet_open: bool,
+    /// The chapter (or episode) list of the reader (or player) is open: what it lists, how far
+    /// it is scrolled, the glide after a flick, and the finger on it.
+    pub jump_open: bool,
+    pub(crate) jump_list: Option<std::sync::Arc<JumpList>>,
+    pub jump_scroll: f32,
+    pub(crate) jump_vel: f32,
+    pub(crate) jump_touch: Option<ui_jump::JumpTouch>,
     /// Browse: the site (its first source id) showing all its languages.
     pub source_langs_open: Option<i64>,
     /// Where each main tab was scrolled to, per side (manga / anime) and Browse tab.
@@ -1740,6 +1747,11 @@ impl AppState {
             chapter_selection: None,
             shift_down: false,
             reader_sheet_open: false,
+            jump_open: false,
+            jump_list: None,
+            jump_scroll: 0.0,
+            jump_vel: 0.0,
+            jump_touch: None,
             source_langs_open: None,
             tab_scroll: Vec::new(),
             other_side_count: 0,
@@ -5147,6 +5159,7 @@ impl AppState {
     /// Opens the player on an anime episode and asks the extension for its servers.
     pub fn open_player(&mut self, manga: MangaItem, episodes: Vec<ChapterItem>, idx: usize) {
         let Some(ep) = episodes.get(idx) else { return };
+        self.close_jump_list();
         let url = ep.url.clone();
         let downloaded = ep.downloaded_path.clone();
         let source_id = manga.source_id;
@@ -5418,6 +5431,7 @@ impl AppState {
     }
 
     pub fn close_player(&mut self, db: &MangaDb) {
+        self.close_jump_list();
         self.player_progress(db, true);
         if let Some(p) = self.player.take() {
             self.screen = p.return_to;
@@ -5434,6 +5448,7 @@ impl AppState {
             return;
         }
         let Some(ch) = chapters.get(chapter_idx) else { return };
+        self.close_jump_list();
         // A mode picked for this manga wins; otherwise detect webtoons if allowed.
         let auto = manga.reader_mode.is_none() && self.settings.auto_webtoon;
         let mode = match manga.reader_mode.as_deref() {
@@ -6144,6 +6159,10 @@ impl AppState {
             self.clear_title_selection();
             return;
         }
+        if self.jump_open {
+            self.close_jump_list();
+            return;
+        }
         if self.reader_sheet_open {
             self.reader_sheet_open = false;
             return;
@@ -6259,7 +6278,7 @@ impl AppState {
                 return true;
             }
         }
-        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.title_left_fling.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
+        self.jump_vel.abs() > 12.0 || self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.title_left_fling.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
     }
 
     /// Where the press light should be heading: lit while the pointer is held on a small piece of
@@ -6310,6 +6329,7 @@ impl AppState {
         self.spin_t = (self.spin_t + dt * if self.reduced_motion() { 0.25 } else { 1.0 }) % 600.0;
         self.aim_press();
         self.aim_motion();
+        self.step_jump(dt);
         self.motion.step(dt);
         self.drop_settled_ghost();
         self.drop_settled_pop();
@@ -6525,6 +6545,10 @@ impl AppState {
             0 => self.pressed = self.press_target(x, y),
             2 => self.pressed = None,
             _ => {}
+        }
+        // The chapter list keeps every touch to itself while it is open.
+        if self.jump_open && self.jump_touch(kind, x, y, now_ms, db) {
+            return;
         }
         if self.screen == Screen::Player {
             self.player_touch(kind, x, y, now_ms, db);
@@ -8285,6 +8309,7 @@ impl AppState {
                 ReaderHit::Translate => self.toggle_show_translated(db),
                 ReaderHit::Back => self.handle_back(db),
                 ReaderHit::Settings => self.open_reader_settings(),
+                ReaderHit::Chapters => self.open_jump_list(),
                 ReaderHit::ChapterLeft => self.reader_switch_chapter(if rtl { -1 } else { 1 }, now_ms as i64, db),
                 ReaderHit::ChapterRight => self.reader_switch_chapter(if rtl { 1 } else { -1 }, now_ms as i64, db),
                 ReaderHit::Bar => {}
@@ -9093,6 +9118,15 @@ mod ui_select;
 #[path = "ui_reader_sheet.rs"]
 mod ui_reader_sheet;
 pub use ui_reader_sheet::SheetRow;
+#[cfg(test)]
+#[path = "title_bar_tests.rs"]
+mod title_bar_tests;
+#[path = "ui_jump.rs"]
+mod ui_jump;
+pub use ui_jump::{JumpLayout, JumpList, JumpRow};
+#[cfg(test)]
+#[path = "jump_tests.rs"]
+mod jump_tests;
 #[path = "ui_media_bars.rs"]
 mod ui_media_bars;
 pub use ui_media_bars::*;

@@ -92,24 +92,27 @@ fn the_top_bar_holds_back_the_words_translate_and_settings() {
     let bar = st.reader_top_bar();
     let t = st.reader_top_buttons(true);
     let translate = t.translate.expect("translate asked for");
-    for b in [t.back, translate, t.settings] {
+    let list = t.list.expect("a list button");
+    for b in [translate, list, t.settings] {
         assert_eq!((b.w, b.h), (44.0 * D, 44.0 * D));
         assert_eq!(b.y + b.h * 0.5, bar.y + bar.h * 0.5, "centred in the bar");
     }
+    assert_eq!((t.back.w, t.back.h), (56.0 * D, 56.0 * D), "Back is as high as the capsule");
     // The kit's top bar: Back is a round button of its own, and one capsule beside it holds the
     // name and the icons.
     let cap = st.reader_top_capsule();
     assert_eq!(t.back.x, bar.x, "back is its own round button at the left");
     assert_eq!(cap.x, t.back.x + t.back.w + 8.0 * D, "the capsule starts 8 after it");
-    assert_eq!((cap.h, t.back.h), (44.0 * D, 44.0 * D));
+    assert_eq!((cap.h, t.back.h), (56.0 * D, 56.0 * D));
     assert_eq!(cap.x + cap.w, bar.x + bar.w, "and runs to the row's end");
-    assert_eq!(t.settings.x + t.settings.w, cap.x + cap.w - 5.0 * D, "settings at the capsule's right, 5 in");
-    assert_eq!(translate.x + translate.w, t.settings.x, "translate beside settings");
-    assert_eq!(t.title_x, cap.x + 14.0 * D, "the name starts 14 inside the capsule");
-    assert_eq!(t.title_x + t.title_w, translate.x, "and stops where translate begins");
+    assert_eq!(t.settings.x + t.settings.w, cap.x + cap.w - 6.0 * D, "settings at the capsule's right, 6 in");
+    assert_eq!(list.x + list.w, t.settings.x, "the list button beside settings");
+    assert_eq!(translate.x + translate.w, list.x, "translate beside the list button");
+    assert_eq!(t.title_x, cap.x + 20.0 * D, "the name starts 20 inside the capsule");
+    assert_eq!(t.title_x + t.title_w + 12.0 * D, translate.x, "and stops 12 before translate begins");
     let plain = st.reader_top_buttons(false);
     assert!(plain.translate.is_none());
-    assert_eq!(plain.title_x + plain.title_w, plain.settings.x, "without translate the name runs to settings");
+    assert_eq!(plain.title_x + plain.title_w + 12.0 * D, list.x, "without translate the name runs to the list button");
     assert_eq!(st.reader_settings_button(), t.settings);
 }
 
@@ -122,8 +125,8 @@ fn the_bottom_bar_is_one_row_chapter_slider_count_chapter() {
         assert_eq!((b.w, b.h), (44.0 * D, 44.0 * D));
         assert_eq!(b.y + b.h * 0.5, bar.y + bar.h * 0.5);
     }
-    assert_eq!(l.x, bar.x + 5.0 * D);
-    assert_eq!(r.x + r.w, bar.x + bar.w - 5.0 * D);
+    assert_eq!(l.x, bar.x + 6.0 * D);
+    assert_eq!(r.x + r.w, bar.x + bar.w - 6.0 * D);
     let slider = st.reader_bar();
     assert!(slider.x >= l.x + l.w, "the slider starts after the left chapter button");
     assert!(slider.x + slider.w <= st.reader_count_x(), "and ends before the count");
@@ -259,7 +262,8 @@ fn modern_reader_bars_draw_where_they_are_touched_for_translate_too() {
     // The translate button's rectangle comes from the same layout as the drawing.
     let (_db, st) = reader(Look::Modern, ReaderMode::Ltr);
     let with = st.reader_top_buttons(true);
-    assert_eq!(Some(with.translate.unwrap()), Some(Rect::new(with.settings.x - 44.0 * D, with.settings.y, 44.0 * D, 44.0 * D)));
+    let list = with.list.expect("a title with chapters has the list button");
+    assert_eq!(Some(with.translate.unwrap()), Some(Rect::new(list.x - 44.0 * D, with.settings.y, 44.0 * D, 44.0 * D)));
 }
 
 // ---------------------------------------------------------------- the player
@@ -333,15 +337,15 @@ fn the_top_bar_is_back_title_subtitles_and_settings_as_on_the_board() {
     let (back, subs, set) = (st.player_back_rect(), st.player_subs_rect(), st.player_settings_rect());
     assert!(st.player_shows_subs_button(), "the subtitles icon is always on the bar");
     for (name, r) in [("back", back), ("subtitles", subs), ("settings", set)] {
-        assert_eq!(r.h, 44.0 * D, "{name} is 44 high");
+        assert_eq!(r.h, if name == "back" { 56.0 } else { 44.0 } * D, "{name}'s height");
         assert_eq!(r.y + r.h * 0.5, bar.y + bar.h * 0.5, "{name} is centred in the bar");
         assert!(r.x >= bar.x && r.x + r.w <= bar.x + bar.w, "{name} is inside the bar");
     }
     assert_eq!(back.x, bar.x, "back is first, its own round button");
-    assert_eq!(set.x + set.w, bar.x + bar.w - 5.0 * D, "settings is last");
+    assert_eq!(set.x + set.w, bar.x + bar.w - 6.0 * D, "settings is last");
     assert_eq!(subs.x + subs.w, set.x, "subtitles sits just before settings");
     let (tx, room) = st.player_title_room();
-    assert!(tx >= back.x + back.w && tx + room <= subs.x, "the title fits between back and the icons");
+    assert!(tx >= back.x + back.w && tx + room <= st.player_list_rect().x, "the title fits between back and the icons");
 }
 
 #[test]
@@ -564,7 +568,7 @@ fn skip_intro_shows_only_when_an_intro_is_known() {
     let bar = st.player_bottom_bar();
     assert_eq!(r.h, 44.0 * D);
     assert_eq!(r.y + r.h * 0.5, bar.y + bar.h * 0.5);
-    assert_eq!(r.x + r.w, bar.x + bar.w - 5.0 * D, "5 in from the end of the bar");
+    assert_eq!(r.x + r.w, bar.x + bar.w - 6.0 * D, "6 in from the end of the bar, as far as from its top");
     let slider = st.player_seekbar_rect();
     assert!(slider.w < slider_without.w, "the slider gives way to the button");
     assert!(slider.x + slider.w < r.x, "and stops before it");

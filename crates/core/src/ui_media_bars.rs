@@ -15,8 +15,20 @@ pub const MEDIA_BAR_MAX_DP: f32 = 720.0;
 pub const MEDIA_BAR_R_DP: f32 = 28.0;
 /// Every button in a bar is a 44 dp box.
 pub const MEDIA_BTN_DP: f32 = 44.0;
-/// The padding at each end of a bar before its first button.
-pub const MEDIA_PAD_DP: f32 = 5.0;
+/// The padding at each end of a bar before its first button: 6, the same as above and below a
+/// 44 dp button in a 56 dp bar, so the button's circle sits concentric with the bar's end.
+pub const MEDIA_PAD_DP: f32 = 6.0;
+/// The top row's two pieces, Back and the capsule beside it, are as high as a bar.
+pub const MEDIA_TOP_H_DP: f32 = MEDIA_BAR_H_DP;
+/// The name in the top capsule: its first line (17 dp words), the grey line under it (13 dp
+/// words), and nothing between them: with 8 dp above and below, the two lines breathe.
+pub const MEDIA_NAME_LINE_DP: f32 = 22.0;
+pub const MEDIA_SUB_LINE_DP: f32 = 18.0;
+/// Where the name starts inside the capsule: 20 dp, the capsule's curve is 28 dp, so the first
+/// letter is as far from the curve as from the top and bottom.
+pub const MEDIA_NAME_PAD_DP: f32 = 20.0;
+/// The room kept between the name and the first button after it.
+pub const MEDIA_NAME_GAP_DP: f32 = 12.0;
 /// The slider's handle is 20 dp across, so it reaches this far past each end of the track;
 /// the track keeps that much, and this much more, from what is beside it.
 pub const MEDIA_KNOB_R_DP: f32 = 10.0;
@@ -46,6 +58,8 @@ pub enum ReaderHit {
     /// The translated / original switch.
     Translate,
     Settings,
+    /// The chapter list button.
+    Chapters,
     /// The chapter button at the left end of the bottom bar.
     ChapterLeft,
     /// The one at the right end.
@@ -61,9 +75,18 @@ pub struct ReaderTop {
     pub back: Rect,
     pub translate: Option<Rect>,
     pub settings: Rect,
+    /// The chapter list button, left of Settings (nothing when the title has one chapter).
+    pub list: Option<Rect>,
     /// Where the name starts and how much room it has.
     pub title_x: f32,
     pub title_w: f32,
+}
+
+/// The two lines of a top capsule's name: the first line's box and the grey line's box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarNameLines {
+    pub name: Rect,
+    pub sub: Rect,
 }
 
 fn digits(mut n: usize) -> usize {
@@ -114,15 +137,25 @@ impl AppState {
     /// the left, and one capsule beside it holding the title and the icons. `bar` is the whole
     /// row; this is the round Back button.
     pub(crate) fn media_top_back(&self, bar: Rect) -> Rect {
-        let c = MEDIA_BTN_DP * self.density;
+        let c = MEDIA_TOP_H_DP * self.density;
         Rect::new(bar.x, bar.y + (bar.h - c) * 0.5, c, c)
     }
 
-    /// The capsule beside Back, from 8 dp after it to the row's end, 44 dp high.
+    /// The capsule beside Back, from 8 dp after it to the row's end, as high as Back.
     pub(crate) fn media_top_capsule(&self, bar: Rect) -> Rect {
-        let (d, c) = (self.density, MEDIA_BTN_DP * self.density);
+        let (d, c) = (self.density, MEDIA_TOP_H_DP * self.density);
         let x = bar.x + c + 8.0 * d;
         Rect::new(x, bar.y + (bar.h - c) * 0.5, (bar.x + bar.w - x).max(1.0), c)
+    }
+
+    /// The name and the grey line under it, centred as a block in the capsule `cap`: 8 dp
+    /// above, the lines touching, 8 dp below. `x` and `w` are where the words start and
+    /// how much room they have.
+    pub fn media_name_lines(&self, cap: Rect, x: f32, w: f32) -> BarNameLines {
+        let d = self.density;
+        let (a, b) = (MEDIA_NAME_LINE_DP * d, MEDIA_SUB_LINE_DP * d);
+        let top = cap.y + (cap.h - a - b) * 0.5;
+        BarNameLines { name: Rect::new(x, top, w, a), sub: Rect::new(x, top + a, w, b) }
     }
 
     /// The reader's top capsule (the title and the icons), Modern.
@@ -152,13 +185,15 @@ impl AppState {
             let bar = self.reader_top_bar();
             let cap = self.reader_top_capsule();
             let c = MEDIA_BTN_DP * d;
-            let y = bar.y + (bar.h - c) * 0.5;
+            let y = cap.y + (cap.h - c) * 0.5;
             let back = self.reader_top_back();
             let settings = Rect::new(cap.x + cap.w - MEDIA_PAD_DP * d - c, y, c, c);
-            let translate = with_translate.then(|| Rect::new(settings.x - c, y, c, c));
-            let title_x = cap.x + 14.0 * d;
-            let right = translate.map_or(settings.x, |t| t.x);
-            ReaderTop { back, translate, settings, title_x, title_w: (right - title_x).max(0.0) }
+            let list = self.reader_has_list().then(|| Rect::new(settings.x - c, y, c, c));
+            let translate = with_translate.then(|| Rect::new(list.map_or(settings.x, |l| l.x) - c, y, c, c));
+            let title_x = cap.x + MEDIA_NAME_PAD_DP * d;
+            let right = translate.or(list).map_or(settings.x, |t| t.x);
+            let _ = bar;
+            ReaderTop { back, translate, settings, list, title_x, title_w: (right - MEDIA_NAME_GAP_DP * d - title_x).max(0.0) }
         } else {
             let settings = Rect::new(self.width - 56.0 * d, self.top_ins + 5.0 * d, 50.0 * d, 44.0 * d);
             let translate = with_translate.then(|| Rect::new(self.width - 150.0 * d, self.top_ins + 9.0 * d, 84.0 * d, 36.0 * d));
@@ -167,10 +202,21 @@ impl AppState {
                 back: Rect::new(0.0, self.top_ins, 56.0 * d, 54.0 * d),
                 translate,
                 settings,
+                list: None,
                 title_x: 52.0 * d,
                 title_w: (right - 60.0 * d).max(40.0 * d),
             }
         }
+    }
+
+    /// The reader shows its chapter list button when the title has more than one chapter.
+    pub fn reader_has_list(&self) -> bool {
+        self.reader.as_ref().is_some_and(|r| r.chapters.len() > 1)
+    }
+
+    /// The chapter list button in the reader's top bar (empty when there is none).
+    pub fn reader_list_button(&self) -> Rect {
+        self.reader_top_buttons(false).list.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0))
     }
 
     /// The Back button.
@@ -248,6 +294,9 @@ impl AppState {
             if top.settings.contains(x, y) {
                 return Some(ReaderHit::Settings);
             }
+            if top.list.is_some_and(|l| l.contains(x, y)) {
+                return Some(ReaderHit::Chapters);
+            }
             return Some(ReaderHit::Bar);
         }
         if self.reader_chapter_button(true).contains(x, y) {
@@ -305,15 +354,32 @@ impl AppState {
     pub fn player_title_room(&self) -> (f32, f32) {
         let d = self.density;
         let left = self.player_back_rect();
-        let stop = if self.player_shows_rotate() {
+        let stop = if self.player_shows_list() {
+            self.player_list_rect().x
+        } else if self.player_rotate_on_bar() {
             self.player_rotate_rect().x
         } else if self.modern() {
             self.player_subs_rect().x
         } else {
             self.player_look_rect().x
         };
-        let x = if self.modern() { self.player_top_capsule().x + 14.0 * d } else { left.x + left.w };
-        (x, (stop - 8.0 * d - x).max(40.0 * d))
+        let x = if self.modern() { self.player_top_capsule().x + MEDIA_NAME_PAD_DP * d } else { left.x + left.w };
+        (x, (stop - MEDIA_NAME_GAP_DP * d - x).max(40.0 * d))
+    }
+
+    /// The player shows its episode list button when the title has more than one episode.
+    pub fn player_shows_list(&self) -> bool {
+        self.modern() && self.player.as_ref().is_some_and(|p| p.episodes.len() > 1)
+    }
+
+    /// The episode list button: left of the rotate button on a phone, of the subtitles button on a
+    /// computer. Empty when there is none.
+    pub fn player_list_rect(&self) -> Rect {
+        if !self.player_shows_list() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        let left = if self.player_rotate_on_bar() { self.player_rotate_rect() } else { self.player_subs_rect() };
+        Rect::new(left.x - MEDIA_BTN_DP * self.density, left.y, MEDIA_BTN_DP * self.density, left.h)
     }
 
     /// How wide the player's time words are kept: room for "24:10", or "1:02:03" for a long one.
