@@ -366,10 +366,23 @@ fn draw_app_frame(
     }
     draw_hover(gl, r, batch, st);
     // Phone: a light over whatever the finger is on.
-    if let Some(p) = st.pressed {
+    if let Some(p) = st.pressed && grey_patch_wanted(batch, st) {
         batch.rect(p, Rgba::hex(pal.text).with_alpha(0.12), wash_r(pal, st.density, p));
     }
     r.draw(gl, batch, screen);
+}
+
+/// The finger's grey light over what it is on (the phone's feedback for rows, covers and the
+/// like). Modern's glass lights itself from the finger, so a patch on top of that is left out.
+fn grey_patch_wanted(batch: &Batch, st: &AppState) -> bool {
+    if st.pressed.is_none() {
+        return false;
+    }
+    if !palette(st).round {
+        return true;
+    }
+    let at = (st.touch.start_x + st.frame_shift(), st.touch.start_y);
+    manga_platform::render::glass_under(batch.instances(), at, 90.0 * st.density).is_none()
 }
 
 /// A list page is narrower than the room beside the sidebar: the strips left and right of its
@@ -7000,5 +7013,59 @@ mod backdrop_tests {
             assert!(st.floating_bar());
             assert_eq!((bar_glass(&st), control_glass(&st)), (Fill::Frost, Fill::Frost));
         }
+    }
+}
+
+#[cfg(test)]
+mod press_patch_tests {
+    use super::*;
+    use manga_core::model::Look;
+
+    fn held(look: Look) -> (AppState, Batch) {
+        let mut st = AppState::new(2.0);
+        st.settings.look = look;
+        st.settings.setup_done = true;
+        st.width = 800.0;
+        st.height = 1600.0;
+        st.touch.active = true;
+        st.touch.start_x = 700.0;
+        st.touch.start_y = 160.0;
+        st.pressed = Some(Rect::new(640.0, 100.0, 120.0, 120.0));
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 800.0, 1600.0), Rgba::hex(0x101418), 0.0);
+        (st, b)
+    }
+
+    #[test]
+    fn a_finger_on_a_glass_button_gets_the_glass_light_and_no_grey_patch() {
+        let (st, mut b) = held(Look::Modern);
+        b.glass(Rect::new(560.0, 100.0, 220.0, 120.0), 60.0, [0.1, 0.1, 0.1, 0.4], true, 2.0, manga_draw::glass::Live::default());
+        assert!(!grey_patch_wanted(&b, &st), "the glass's own press light is the feedback");
+    }
+
+    #[test]
+    fn a_finger_on_a_row_or_a_cover_still_gets_the_grey_patch() {
+        let (st, b) = held(Look::Modern);
+        assert!(grey_patch_wanted(&b, &st));
+        let (mut st, mut b) = held(Look::Modern);
+        // Glass elsewhere on the screen does not count.
+        b.glass(Rect::new(20.0, 1400.0, 760.0, 128.0), 64.0, [0.1, 0.1, 0.1, 0.4], true, 2.0, manga_draw::glass::Live::default());
+        assert!(grey_patch_wanted(&b, &st));
+        st.pressed = None;
+        assert!(!grey_patch_wanted(&b, &st), "nothing pressed, nothing drawn");
+    }
+
+    #[test]
+    fn classic_keeps_its_patch_even_over_a_glass_shaped_piece() {
+        let (st, mut b) = held(Look::Classic);
+        b.glass(Rect::new(560.0, 100.0, 220.0, 120.0), 60.0, [0.1, 0.1, 0.1, 0.4], true, 2.0, manga_draw::glass::Live::default());
+        assert!(grey_patch_wanted(&b, &st));
+    }
+
+    #[test]
+    fn flat_glass_with_frosted_glass_off_counts_as_glass_too() {
+        let (st, mut b) = held(Look::Modern);
+        b.glass_flat(Rect::new(560.0, 100.0, 220.0, 120.0), 60.0, [0.1, 0.1, 0.1, 0.6], true, 2.0, manga_draw::glass::Live::default());
+        assert!(!grey_patch_wanted(&b, &st));
     }
 }
