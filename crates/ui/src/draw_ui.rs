@@ -2412,7 +2412,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         tabs.push((Some(c.id), c.name.clone()));
     }
     let strip = st.category_strip();
-    let chip_glass = glass::chips_are_glass(st.settings.look, st.settings.frosted_glass);
+    let chip_glass = st.settings.frosted_glass;
     // The chips sit in the middle of the row under the header (the row is the Continue card's
     // height when the card is on it).
     let chip_y = if flow { hb + (cat_h - gp::SEG_H_DP * d) * 0.5 } else { hb + st.strip_top_pad() + (st.strip_row_h() - gp::SEG_H_DP * d) * 0.5 };
@@ -2883,10 +2883,14 @@ fn draw_main_content(
                                 SourceRow::AddMore => {
                                     let m = if modern { PAGE_INSET } else { 14.0 } * d;
                                     let b = Rect::new(cx + m, y + 8.0 * d, cw - 2.0 * m, rh - 16.0 * d);
-                                    batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.5), pill(pal, b.h), d);
                                     let lbl = if st.kind() == 1 { "Add more anime sites" } else { "Add more sources" };
-                                    let lw = r.measure(lbl, pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-                                    r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+                                    if modern {
+                                        glass::draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Tinted, false);
+                                    } else {
+                                        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.5), pill(pal, b.h), d);
+                                        let lw = r.measure(lbl, pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
+                                        r.text(gl, batch, lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+                                    }
                                 }
                                 SourceRow::Site(ids) => {
                                     let main_id = st.site_main(&ids);
@@ -2941,6 +2945,10 @@ fn draw_main_content(
                                     for (b, kind) in buttons {
                                         let (bx, by) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
                                         match kind {
+                                            SourceButton::Latest if modern => {
+                                                // The kit's plain glass button (a plain-colour one with Frosted glass off).
+                                                glass::draw_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
+                                            }
                                             SourceButton::Latest => {
                                                 batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.14), pill(pal, b.h));
                                                 let lw = r.measure("Latest", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
@@ -3232,7 +3240,7 @@ fn draw_private_library(
         // The Library's chips, with this page's own categories: All, then the ones in use.
         let tabs = st.private_tabs_shared();
         let (gap, em, sw) = (8.0 * d, pal.px(Role::Chip, d), st.width);
-        let chip_glass = glass::chips_are_glass(st.settings.look, st.settings.frosted_glass);
+        let chip_glass = st.settings.frosted_glass;
         let mut x = 16.0 * d;
         let mut hits = std::mem::take(&mut st.private_tab_hits);
         hits.clear();
@@ -4243,7 +4251,7 @@ fn draw_grouped_search(
                 let labels = ["All sources".to_string(), "Pinned".to_string(), st.lang_chip_text()];
                 let chosen = [!st.search_pinned_only, st.search_pinned_only, false];
                 for (i, chip) in st.search_scope_chips().into_iter().enumerate() {
-                    glass::draw_row_chip(gl, r, batch, pal, d, chip, &labels[i], chosen[i], glass::chips_are_glass(st.settings.look, st.settings.frosted_glass));
+                    glass::draw_row_chip(gl, r, batch, pal, d, chip, &labels[i], chosen[i], st.settings.frosted_glass);
                 }
             }
             SearchRow::Chips => {

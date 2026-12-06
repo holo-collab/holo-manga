@@ -50,11 +50,13 @@ fn a_long_message_is_a_taller_glass_pill() {
 }
 
 #[test]
-fn classic_and_frosted_glass_off_draw_no_glass_pill_for_a_plain_message() {
+fn classic_keeps_its_card_and_frosted_glass_off_draws_the_same_pill_in_plain_colour() {
     let Some(classic) = glass_pills(Look::Classic, true, |st| st.toast("Library updated")) else { return eprintln!("no graphics card: skipped") };
     assert!(classic.is_empty(), "{classic:?}");
     let off = glass_pills(Look::Modern, false, |st| st.toast("Library updated")).unwrap();
-    assert!(off.is_empty(), "{off:?}");
+    let on = glass_pills(Look::Modern, true, |st| st.toast("Library updated")).unwrap();
+    assert_eq!(off, on, "the same pill, same place and size, with Frosted glass off");
+    assert_eq!(off.len(), 1);
 }
 
 fn hint_instances(look: Look) -> Option<Vec<manga_draw::batch::Instance>> {

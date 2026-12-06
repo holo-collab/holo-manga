@@ -139,3 +139,78 @@ fn the_library_sheet_on_a_computer_hangs_under_the_filter_button_frosted_or_not(
         assert_eq!(panels[0], panels[1], "the same place with Frosted glass off");
     }
 }
+
+/// Pieces of exactly this size in a batch: (glass capsules, rim lines).
+fn capsules_of_size(b: &Batch, w: f32, h: f32) -> (usize, usize) {
+    let same = |i: &manga_draw::batch::Instance| (i.rect[2] - w).abs() < 0.6 && (i.rect[3] - h).abs() < 0.6;
+    let glass = b.instances().iter().filter(|i| same(i) && i.params[3] == manga_draw::batch::KIND_GLASS).count();
+    let rim = b.instances().iter().filter(|i| same(i) && i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[1] > 0.0 && i.params[0] >= h * 0.49).count();
+    (glass, rim)
+}
+
+#[test]
+fn the_latest_button_of_a_source_is_a_rimmed_capsule_with_frosted_glass_on_or_off() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        for frosted in [true, false] {
+            let (_db, mut st) = crate::pages_screen_tests::browse_state(dark, Look::Modern, false);
+            for s in &mut st.sources {
+                s.supports_latest = true;
+            }
+            st.settings.frosted_glass = frosted;
+            st.desktop = true;
+            st.height = 800.0 * st.density;
+            st.top_ins = 0.0;
+            st.bot_ins = 0.0;
+            st.set_window_width(1280.0 * st.density);
+            let d = st.density;
+            let mut batch = Batch::new();
+            for _ in 0..30 {
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                if !r.wants_redraw() {
+                    break;
+                }
+            }
+            let (glass, rim) = capsules_of_size(&batch, 68.0 * d, 36.0 * d);
+            assert!(glass >= 1, "dark={dark} frosted={frosted}: Latest is a capsule of glass or plain colour ({glass})");
+            assert!(rim >= 1, "dark={dark} frosted={frosted}: with the thin rim ({rim})");
+            save(&format!("browse-{}-{}", if dark { "dark" } else { "light" }, if frosted { "on" } else { "off" }), &gl.capture((st.window_w() as u32, st.height as u32)));
+        }
+    }
+}
+
+/// Every piece a screen draws, as place, size, corner, line width and kind of piece (colours are
+/// what Frosted glass changes).
+fn shapes(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<[i32; 8]> {
+    let mut batch = Batch::new();
+    for _ in 0..30 {
+        draw_app(gl, r, pages, &mut batch, st);
+        if !r.wants_redraw() {
+            break;
+        }
+    }
+    let q = |v: f32| (v * 4.0).round() as i32;
+    batch.instances().iter().map(|i| [q(i.rect[0]), q(i.rect[1]), q(i.rect[2]), q(i.rect[3]), q(i.params[0]), q(i.params[1]), i.params[3] as i32, 0]).collect()
+}
+
+#[test]
+fn whole_screens_have_the_same_shapes_with_frosted_glass_on_or_off() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    use crate::pages_screen_tests as pg;
+    for (name, mk) in [
+        ("library", Box::new(|f| { let (_d, mut s) = lib(true, f, false); s.settings.frosted_glass = f; s }) as Box<dyn Fn(bool) -> AppState>),
+        ("browse", Box::new(|f| { let (_d, mut s) = pg::browse_state(true, Look::Modern, false); s.settings.frosted_glass = f; s })),
+        ("browse-ext", Box::new(|f| { let (_d, mut s) = pg::browse_state(true, Look::Modern, true); s.settings.frosted_glass = f; s })),
+        ("updates", Box::new(|f| { let (_d, mut s) = pg::updates_state(true, Look::Modern); s.settings.frosted_glass = f; s })),
+        ("history", Box::new(|f| { let (_d, mut s) = pg::history_state(true, Look::Modern); s.settings.frosted_glass = f; s })),
+        ("more", Box::new(|f| { let (_d, mut s) = crate::settings_screen_tests::more_state(true, Look::Modern); s.settings.frosted_glass = f; s })),
+        ("title", Box::new(|f| { let (_d, mut s) = crate::title_screen_tests::title_state(true, Look::Modern); s.settings.frosted_glass = f; s })),
+    ] {
+        let mut a = mk(true);
+        let mut b = mk(false);
+        let (sa, sb) = (shapes(&gl, &mut r, &mut pages, &mut a), shapes(&gl, &mut r, &mut pages, &mut b));
+        let first = sa.iter().zip(&sb).position(|(x, y)| x[..6] != y[..6]);
+        assert_eq!(sa.len(), sb.len(), "{name}: the same number of pieces");
+        assert_eq!(first, None, "{name}: every piece in the same place, size and corner (on {:?} off {:?})", first.map(|i| sa[i]), first.map(|i| sb[i]));
+    }
+}

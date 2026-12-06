@@ -69,12 +69,12 @@ fn the_field_grows_from_the_search_button_is_whole_when_open_and_shrinks_back() 
 }
 
 #[test]
-fn frosted_glass_off_and_classic_keep_back_the_cross_and_the_underline() {
+fn classic_keeps_back_the_cross_and_the_underline_and_modern_has_one_plain_field_frosted_or_not() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for (look, frosted) in [(Look::Modern, false), (Look::Classic, true)] {
+    for (look, frosted) in [(Look::Modern, false), (Look::Modern, true), (Look::Classic, true)] {
         let (_db, mut st) = base(true, look);
         st.settings.frosted_glass = frosted;
         st.open_inline_search(String::new(), "Search...");
@@ -83,6 +83,8 @@ fn frosted_glass_off_and_classic_keep_back_the_cross_and_the_underline() {
         let hb = st.header_bottom();
         let wide = b.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[1] < hb && i.rect[2] > st.width * 0.6).count();
         assert_eq!(wide, 0, "{look:?}/{frosted}: no glass field");
+        let plain = b.instances().iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[1] == 0.0 && i.params[0] > 0.0 && i.rect[1] < hb && i.rect[2] > st.width * 0.6).count();
+        assert_eq!(plain > 0, look == Look::Modern, "{look:?}/{frosted}: Modern's one plain field capsule across the header (Frosted glass on or off), Classic's underline");
     }
 }
 
