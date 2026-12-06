@@ -945,6 +945,7 @@ class MainActivity : Activity() {
 
     /** The add-on's settings the app keeps: sent to it if it runs, and again after each start. */
     fun onTorrentioSettings(json: String) {
+        android.util.Log.i("HoloTorrentio", "settings from the app: $json")
         torrentCalls.execute { TorrentioRoute.of(this).settings(json) }
     }
 
