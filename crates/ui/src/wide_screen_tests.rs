@@ -120,3 +120,70 @@ fn settings_draws_its_list_of_sections_beside_the_open_section_and_marks_the_ope
     }
 }
 
+
+const NOW: i64 = 1_796_328_000_000;
+const DAY: i64 = 86_400_000;
+
+/// The fold with six titles read or updated today and two yesterday, and six downloads.
+fn fold_with_lists(dark: bool, page: &str) -> (MangaDb, AppState) {
+    use manga_core::model::{HistoryEntry, UpdateEntry};
+    use manga_core::ui::{DlState, DownloadJob};
+    let (db, mut st) = fold(dark);
+    // Opening the tab reloads its list from the database: open it first, then fill the lists.
+    match page {
+        "updates" => st.switch_main_tab(MainTab::Updates, &db),
+        "history" => st.switch_main_tab(MainTab::History, &db),
+        _ => {
+            st.switch_main_tab(MainTab::More, &db);
+            st.open_downloads();
+        }
+    }
+    st.clock_ms = NOW as u64;
+    st.tz_offset_ms = 0;
+    let mut m = manga_core::model::MangaItem { id: 1, source_id: 5, url: "/t".into(), title: "A long title that wraps".into(), ..Default::default() };
+    for t in 0..8i64 {
+        let ago = if t < 6 { 60_000 + t } else { DAY + t * 1000 };
+        m.id = t + 1;
+        st.updates.push(UpdateEntry { manga_id: t + 1, source_id: 5, manga_url: format!("/t{t}"), manga_title: format!("Title number {t}"), chapter_id: 100 + t, chapter_name: format!("Chapter {}", t + 3), date_fetch_ms: NOW - ago, ..Default::default() });
+        st.history.push(HistoryEntry { manga_id: t + 1, source_id: 5, manga_url: format!("/t{t}"), manga_title: format!("Title number {t}"), chapter_id: 100 + t, chapter_name: format!("Chapter {}", t + 3), last_page_read: 4, last_read_ms: NOW - ago, ..Default::default() });
+        if t < 6 {
+            let state = if t == 5 { DlState::Failed("No answer".into()) } else { DlState::Running };
+            let ch = manga_core::model::ChapterItem { id: 500 + t, url: format!("/c{t}"), name: format!("Chapter {}", t + 1), ..Default::default() };
+            st.download_jobs.push(DownloadJob { manga: m.clone(), chapter: ch, state });
+        }
+    }
+    (db, st)
+}
+
+#[test]
+fn updates_history_and_downloads_draw_two_columns_of_cards_with_a_gap_between() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        for page in ["updates", "history", "downloads"] {
+            let (_db, mut st) = fold_with_lists(dark, page);
+            let px = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-{page}"));
+            let shift = st.frame_shift();
+            let cells: Vec<(f32, f32, f32, f32)> = match page {
+                "updates" => st.updates_cells(0.0).into_iter().filter(|c| matches!(c.row, manga_core::ui::UpdatesRow::Item(_))).map(|c| (c.x, st.page_top() + c.y - st.scroll_y, c.w, c.h)).collect(),
+                "history" => st.history_cells().into_iter().filter(|c| matches!(c.row, manga_core::ui::HistoryRow::Item(_))).map(|c| (c.x, c.y, c.w, c.h)).collect(),
+                _ => {
+                    let top = st.header_bottom() - st.scroll_y;
+                    st.downloads_view().rows.iter().filter_map(|a| a.cell.map(|(x, w)| (x, top + a.y, w, a.h))).collect()
+                }
+            };
+            assert!(cells.len() >= 4, "{tag} {page}: cards are listed");
+            let n0 = (0..cells.len() - 1).find(|&i| cells[i].1 == cells[i + 1].1).expect("two cards on one line");
+            let (a, b) = (cells[n0], cells[n0 + 1]);
+            assert_eq!(a.1, b.1, "{tag} {page}: the first two cards are on one line");
+            let bgp = px_at(&px, shift + a.0 + a.2 + (b.0 - a.0 - a.2) * 0.5, a.1 + a.3 * 0.5);
+            // A card's own fill, at the middle of its top edge, differs from the page colour; the gap does not.
+            for (n, c) in [a, b].iter().enumerate() {
+                let fill = px_at(&px, shift + c.0 + c.2 * 0.5, c.1 + 3.0 * D);
+                assert_ne!(fill, bgp, "{tag} {page}: card {n} is drawn where it should be");
+                let inside = px_at(&px, shift + c.0 + 6.0 * D, c.1 + c.3 * 0.5);
+                assert_ne!(inside, bgp, "{tag} {page}: card {n} reaches its left edge");
+            }
+            assert_eq!(px_at(&px, shift + a.0 + a.2 + 2.0 * D, a.1 + a.3 * 0.5), bgp, "{tag} {page}: the gap between the columns is the page");
+        }
+    }
+}

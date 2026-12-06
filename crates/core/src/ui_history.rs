@@ -105,10 +105,14 @@ impl AppState {
             }
             let label = day_label(h.last_read_ms, now, self.tz_offset_ms);
             if label != last {
-                if cols > 1 && in_line > 0 {
-                    // The unfinished line of the day above ends.
-                    y += row_h + gap;
-                    in_line = 0;
+                if cols > 1 && !out.is_empty() {
+                    // The day above ends: its unfinished line ends here, or its last full line's gap goes.
+                    if in_line > 0 {
+                        y += row_h;
+                        in_line = 0;
+                    } else {
+                        y -= gap;
+                    }
                 }
                 if glass && !out.is_empty() {
                     y += gp::LABEL_TOP_DP * d;

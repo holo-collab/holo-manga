@@ -330,3 +330,21 @@ fn a_card_of_several_chapters_keeps_both_buttons_inside_a_narrow_column() {
     }
     panic!("no card of several chapters");
 }
+
+#[test]
+fn a_new_day_starts_the_same_distance_under_the_cards_whether_or_not_the_last_line_was_full() {
+    // Six cards today (three full lines), two yesterday; then seven today (a half line last).
+    let (_db, st) = fold(MainTab::History);
+    let cells = st.history_cells();
+    let last_today = cells.iter().take_while(|c| !matches!(&c.row, HistoryRow::Header(l) if l == "Yesterday")).filter(|c| matches!(c.row, HistoryRow::Item(_))).last().unwrap();
+    let head = cells.iter().find(|c| matches!(&c.row, HistoryRow::Header(l) if l == "Yesterday")).unwrap();
+    let full = head.y - (last_today.y + last_today.h);
+    let (_db, mut st2) = fold(MainTab::History);
+    let mut e = st2.history[5].clone();
+    e.last_read_ms -= 1;
+    st2.history.insert(6, e);
+    let cells = st2.history_cells();
+    let last_today = cells.iter().take_while(|c| !matches!(&c.row, HistoryRow::Header(l) if l == "Yesterday")).filter(|c| matches!(c.row, HistoryRow::Item(_))).last().unwrap();
+    let head = cells.iter().find(|c| matches!(&c.row, HistoryRow::Header(l) if l == "Yesterday")).unwrap();
+    assert!((head.y - (last_today.y + last_today.h) - full).abs() < 0.5, "the same space under the last card of the day");
+}
