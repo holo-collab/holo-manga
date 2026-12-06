@@ -63,6 +63,8 @@ enum Msg {
     Insets { top: f32, bottom: f32 },
     /// The screen's fastest refresh rate at its current size, from the activity.
     DisplayRate(f32),
+    /// The display's frame time (nanoseconds) for the refresh Choreographer just announced.
+    Vsync(i64),
     SystemLook { dark: bool, lang: String },
     ReduceMotion(bool),
     Touch { kind: i32, x: f32, y: f32 },
@@ -441,19 +443,53 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     // Smooth motion summary for the log: new, repeat, cut, total ms, pictures drawn, since.
     let mut smooth_stats = (0u32, 0u32, 0u32, 0f32, 0u32, 0f64);
 
+    // The display's latest frame time not yet used, whether one was asked for, and whether the
+    // refresh signal is arriving at all.
+    let mut vsync_ns: Option<i64> = None;
+    let mut vsync_requested = false;
+    let mut vsync_ok = true;
     loop {
         let msgs: Vec<Msg> = {
             let (lock, cvar) = &*queue;
             let mut q = lock.lock().unwrap();
             // A finger resting on a chapter row is checked again soon: it may become a hold.
             let animating = state.spinner_drawn || state.pending_center_tap.is_some() || state.player_wants_tick() || state.long_press_pending();
-            while q.is_empty() && !dirty && !animating && !state.needs_scroll_frame() && state.active_toast().is_none() {
-                q = cvar.wait(q).unwrap();
+            // Glides and springs are stepped once per screen refresh, by the display's own frame
+            // time (Choreographer, asked for here); without one the loop runs free as before.
+            let moving = state.needs_scroll_frame();
+            WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Relaxed);
+            if moving && !vsync_requested {
+                if let Some(a) = activity.as_ref() {
+                    vsync_requested = request_vsync(a);
+                }
             }
-            if q.is_empty() && !dirty && !state.needs_scroll_frame() {
-                let wait = if animating { 33 } else { 120 };
-                let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
-                q = q2;
+            if moving && vsync_ok && vsync_ns.is_none() {
+                // Hold the frame for the refresh signal: whatever arrives meanwhile (a cover, a
+                // touch) is handled together with it, so every frame is one refresh and nothing
+                // draws a second picture inside the same refresh.
+                let deadline = std::time::Instant::now() + Duration::from_millis(50);
+                loop {
+                    if q.iter().any(|m| matches!(m, Msg::Vsync(_))) {
+                        break;
+                    }
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        // No refresh signal came: step by the clock until one does.
+                        vsync_ok = false;
+                        vsync_requested = false;
+                        break;
+                    }
+                    q = cvar.wait_timeout(q, left).unwrap().0;
+                }
+            } else {
+                while q.is_empty() && !dirty && !animating && !moving && state.active_toast().is_none() {
+                    q = cvar.wait(q).unwrap();
+                }
+                if q.is_empty() && !dirty && !moving {
+                    let wait = if animating { 33 } else { 120 };
+                    let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
+                    q = q2;
+                }
             }
             if animating {
                 dirty = true;
@@ -629,6 +665,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(g) = gfx.as_mut() {
                         g.suspend();
                     }
+                }
+                Msg::Vsync(ns) => {
+                    vsync_ns = Some(ns);
+                    vsync_requested = false;
+                    vsync_ok = true;
                 }
                 Msg::DisplayRate(hz) => {
                     // The next frame votes for it (a changed screen needs its vote again).
@@ -1011,8 +1052,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
             }
         }
         if state.needs_scroll_frame() {
-            state.step_scroll();
-            dirty = true;
+            if let Some(ns) = vsync_ns.take() {
+                state.step_frame(ns);
+                WANT_VSYNC.store(state.needs_scroll_frame(), std::sync::atomic::Ordering::Relaxed);
+                dirty = true;
+            } else if !vsync_ok {
+                state.step_scroll_locked(clock.elapsed().as_nanos() as i64);
+                dirty = true;
+            }
         }
 
         if dirty {
@@ -1406,6 +1453,19 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
         }
         _ => false,
     }
+}
+
+/// True while the drawing thread wants a frame time for every refresh (something glides).
+static WANT_VSYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the activity for the next refresh's frame time (it answers with `Msg::Vsync`).
+fn request_vsync(activity: &Global<JObject<'static>>) -> bool {
+    let Some(vm) = JVM.get() else { return false };
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(activity.as_obj(), jni_str!("onRequestVsync"), jni_sig!("()V"), &[])?;
+        Ok(())
+    })
+    .is_ok()
 }
 
 fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
@@ -2038,6 +2098,13 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInsets(
     bottom: jint,
 ) {
     send(Msg::Insets { top: top.max(0) as f32, bottom: bottom.max(0) as f32 });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVsync(_env: EnvUnowned<'_>, _cls: JClass<'_>, frame_time_ns: jlong) -> jboolean {
+    send(Msg::Vsync(frame_time_ns));
+    // Whether the drawing thread wants the next refresh's time too (the chain goes on).
+    WANT_VSYNC.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[unsafe(no_mangle)]
