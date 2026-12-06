@@ -165,11 +165,11 @@ fn a_missing_folder_is_said_once_not_every_minute() {
 fn storage_rows_reach_the_backup_settings() {
     let (db, mut st) = state(false);
     st.screen = Screen::SettingsSub(SettingsSection::DataStorage);
-    let (d, hb) = (st.density, st.header_bottom());
     let tap = |st: &mut AppState, row: usize, t: u64| {
-        let y = hb + (row as f32 + 0.5) * 68.0 * d;
-        st.on_touch(0, 300.0, y, t, &db);
-        st.on_touch(2, 300.0, y, t + 40, &db);
+        let r = st.settings_row_rect(SettingsSection::DataStorage, row);
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        st.on_touch(0, x, y, t, &db);
+        st.on_touch(2, x, y, t + 40, &db);
     };
     tap(&mut st, 3, 10_000);
     assert_eq!(db.load_settings().auto_backup_hours, 1);

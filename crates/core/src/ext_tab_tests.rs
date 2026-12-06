@@ -91,17 +91,6 @@ fn the_three_chips_read_as_words_and_count_what_is_installed() {
 }
 
 #[test]
-fn tapping_my_languages_twice_does_not_open_the_language_page() {
-    let mut st = state();
-    st.ext_lang_filter = "LANG".into();
-    let (y, h) = row_y(&st, ExtRow::Chips);
-    let top = st.ext_body_top();
-    st.handle_tap(st.content_left() + 30.0, top + y + h * 0.5, 0, &db());
-    assert_eq!(st.ext_lang_filter, "LANG");
-    assert_eq!(st.screen, Screen::Main(MainTab::Browse), "stays on the tab");
-}
-
-#[test]
 fn a_row_says_the_language_in_words_with_its_version() {
     assert_eq!(AppState::ext_row_subtitle(&ext("Asura", "en", 0, 206), 0), "English · v1.4.206");
     assert_eq!(AppState::ext_row_subtitle(&ext("Bato", "all", 0, 3), 0), "Multiple languages · v1.4.3");

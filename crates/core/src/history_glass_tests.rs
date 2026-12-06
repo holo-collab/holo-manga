@@ -298,13 +298,12 @@ fn the_pill_keeps_its_size_between_frames_once_its_words_are_measured() {
 }
 
 #[test]
-fn classic_keeps_its_message_with_the_chapter_in_it_and_its_wide_card() {
+fn classic_has_the_same_message_and_undo_works() {
     let (db, mut st) = phone(Look::Classic);
     let x = st.history_remove_rect(1).unwrap();
     tap_rect(&mut st, &db, x, 1000);
-    assert_eq!(st.toast_msg, "Removed Chapter 2 from history");
-    let (card, undo) = st.toast_action_rects().unwrap();
-    assert!(card.w > st.width * 0.8, "Classic's card runs across the page");
+    assert_eq!(st.toast_msg, "Removed from history");
+    let (_card, undo) = st.toast_action_rects().unwrap();
     tap_rect(&mut st, &db, undo, 2000);
     assert_eq!(st.history.len(), 3, "Undo works in Classic too");
 }

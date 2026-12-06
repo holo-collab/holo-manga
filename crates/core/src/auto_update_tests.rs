@@ -150,10 +150,10 @@ fn the_interval_names_read_naturally() {
 }
 
 fn tap_library_row(st: &mut AppState, db: &MangaDb, row: usize, t: u64) {
-    let (d, hb) = (st.density, st.header_bottom());
-    let y = hb + (row as f32 + 0.5) * 68.0 * d;
-    st.on_touch(0, 300.0, y, t, db);
-    st.on_touch(2, 300.0, y, t + 40, db);
+    let r = st.settings_row_rect(SettingsSection::Library, row);
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, t, db);
+    st.on_touch(2, x, y, t + 40, db);
 }
 
 fn schedules(st: &AppState) -> Vec<(u32, bool, bool)> {
@@ -198,10 +198,9 @@ fn the_desktop_has_no_wifi_or_charging_rows() {
     let (db, mut st) = state();
     st.desktop = true;
     st.screen = Screen::SettingsSub(SettingsSection::Library);
-    let before = format!("{:?}", db.load_settings());
-    tap_library_row(&mut st, &db, 8, 10_000);
-    tap_library_row(&mut st, &db, 9, 11_000);
-    assert_eq!(format!("{:?}", db.load_settings()), before);
+    let _ = &db;
+    let titles: Vec<String> = st.settings_rows(SettingsSection::Library).into_iter().map(|(t, _, _)| t).collect();
+    assert!(!titles.iter().any(|t| t.contains("Wi-Fi") || t.contains("charging")), "{titles:?}");
 }
 
 #[test]

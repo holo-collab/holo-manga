@@ -285,11 +285,11 @@ fn the_header_turns_scrolled_once_the_page_reaches_it_and_back_at_the_top() {
     assert!(st.library_scrolled());
     st.scroll_y = 0.0;
     assert!(!st.library_scrolled());
-    // Classic never has this.
+    // Classic has it too.
     let (_db, mut cl) = library(Look::Classic, 12);
     cl.max_scroll = 4000.0;
     cl.scroll_y = 500.0;
-    assert!(!cl.library_scrolled());
+    assert!(cl.library_scrolled());
 }
 
 #[test]
@@ -478,10 +478,11 @@ fn modern_phone_covers_are_2_to_3_with_a_fixed_34_name_box_and_16_between_rows()
     assert_eq!(g.below, (6.0 + 34.0) * d, "6 under the cover, then the 34 box");
     assert_eq!((g.gap_x, g.gap_y, g.pad), (12.0 * d, 16.0 * d, 16.0 * d));
     assert_eq!(NAME_BOX_DP, 34.0);
-    // Classic keeps its own shape.
+    // Classic has the same shape.
     let (_db, cl) = library(Look::Classic, 12);
     let gc = cl.grid_metrics(false);
-    assert!((gc.cover_h - gc.card_w * 1.48).abs() < 0.01);
+    assert!((gc.cover_h - gc.card_w * 1.5).abs() < 0.01);
+    assert_eq!((gc.below, gc.gap_x, gc.gap_y, gc.pad), (g.below, g.gap_x, g.gap_y, g.pad));
 }
 
 // ---- the empty page ----
@@ -917,11 +918,11 @@ fn list_rows_stand_in_one_card_with_a_two_to_three_cover_and_words_before_the_ba
     assert_eq!(r0.tick, Rect::default(), "no tick unless picking");
     // The first row is under the Continue card and the chips, not at the header.
     assert_eq!(r0.row.y, st.library_flow_layout().unwrap().grid_top + 8.0 * d);
-    // Classic never gets this.
+    // Classic gets it too.
     let (_db2, mut classic) = library(Look::Classic, 8);
     classic.settings.library_display = LibraryDisplay::List;
-    assert!(!classic.library_is_list());
-    assert!(classic.library_list_row(0).is_none());
+    assert!(classic.library_is_list());
+    assert!(classic.library_list_row(0).is_some());
 }
 
 #[test]

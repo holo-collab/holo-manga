@@ -106,7 +106,7 @@ fn every_empty_page_is_laid_out_by_the_same_part() {
         let a = up.updates_empty_page().unwrap().layout;
         let b = hi.history_empty_page().unwrap().layout;
         let c = br.browse_empty_page().unwrap().layout;
-        let modern = look == Look::Modern;
+        let modern = true; // Classic has the same places as Modern
         for e in [a, b, c] {
             // Modern: the kit's circle (56) and wide capsules at the bottom; Classic: a 64 tile.
             let icon = if modern { 56.0 } else { 64.0 };
@@ -127,7 +127,7 @@ fn every_empty_page_is_laid_out_by_the_same_part() {
                 assert!((e.open.y - (e.text.y + e.text.h + 24.0 * d)).abs() < 0.01, "{look:?}: 24 under the words");
             }
         }
-        if modern {
+        if look == Look::Modern {
             // The Library's page is the same part with its two buttons: the main one lowest.
             let l = li.empty_library_layout().expect("an empty library");
             assert!((l.icon.w - 56.0 * d).abs() < 0.01 && (l.title.h - 21.0 * d).abs() < 0.01);
@@ -189,7 +189,7 @@ fn browse_with_no_sources_also_offers_read_my_own_files() {
 fn the_empty_library_is_the_same_part_in_classic_and_on_a_wide_desktop() {
     let (db, mut st) = phone(Look::Classic, MainTab::Library);
     let e = st.empty_library_layout().expect("Classic has the shared empty page too");
-    assert!((e.open.h - 54.0 * 3.0).abs() < 0.01 && (e.second.h - 40.0 * 3.0).abs() < 0.01, "Classic keeps its button heights");
+    assert!((e.open.h - gp::BTN_MAIN_DP * 3.0).abs() < 0.01 && (e.second.h - gp::BTN_MAIN_DP * 3.0).abs() < 0.01, "Classic has Modern's button heights");
     tap_rect(&mut st, &db, e.open);
     assert_eq!(st.screen, Screen::Main(MainTab::Browse));
 

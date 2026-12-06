@@ -41,7 +41,7 @@ pub(crate) fn bar_glass(st: &AppState) -> Fill {
 /// passes under a header any more: it is plain page and only its controls are glass.)
 pub(crate) fn control_glass(st: &AppState) -> Fill {
     // Classic on a computer is plain colour whatever Frosted glass says.
-    if st.classic_desk() {
+    if st.classic_flat() {
         return Fill::Solid;
     }
     match (st.settings.frosted_glass, st.settings.look) {
@@ -95,7 +95,7 @@ pub fn draw_app(
         max_h: 90.0 * st.density,
     };
     // Switches and the marks of segmented controls find their own springs by where they sit.
-    manga_core::motion::set_frame(st.motion.reduced, manga_core::ui::page_key(&st.screen), st.scroll_y);
+    manga_core::motion::set_frame(st.motion.reduced || !st.modern_look(), manga_core::ui::page_key(&st.screen), st.scroll_y);
     // Where the pointer is held (the page's own positions) and whether switches and segmented
     // controls may take on glass: Modern with Frosted glass on only.
     manga_core::motion::set_touch(if st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
@@ -104,6 +104,7 @@ pub fn draw_app(
     glass::set_round_icons(modern);
     manga_draw::batch::set_square(palette(st).square);
     // A new page may have just been opened: its slide starts with this frame.
+    st.settle_instantly();
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
     manga_draw::batch::set_square(false);
@@ -482,7 +483,7 @@ fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
 fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
-    if pal.round {
+    if pal.round && !pal.square {
         // Modern: the light eases in on the control the mouse is on and out on the one it left,
         // quickly and without a bounce (a mouse is calmer than a finger).
         let cur = st.hover.filter(|(s, _)| st.hover_light_allowed(s.rect)).map(|(s, _)| {
@@ -3144,7 +3145,7 @@ fn draw_main_content(
             if st.new_look_note_shown() {
                 let note = st.new_look_note_rect();
                 batch.rect(note, Rgba::hex(pal.info_bg), if modern { pal.r_card * d } else { 0.0 });
-                if !modern {
+                if !modern || pal.square {
                     batch.rect(Rect::new(note.x, note.y, 3.0 * d, note.h), Rgba::hex(pal.accent), 0.0);
                 }
                 let tw = note.w - 80.0 * d;
@@ -6220,7 +6221,7 @@ fn draw_reader_screen(
         draw_chapter_card(gl, r, batch, st);
     }
 
-    let modern = st.settings.look == Look::Modern;
+    let modern = st.modern();
     if let Some(reader) = st.reader.as_ref() {
         let form = st.bars_form();
         if modern && (reader.hud_visible || form > 0.003) {
@@ -6323,12 +6324,13 @@ fn draw_reader_screen(
         if !zones.is_empty() {
             // Modern: the reader palette (its dark bar colour, soft white words) and round
             // pills, no glass; Classic keeps its black boxes and blue lines.
-            let rp = &READER;
+            let rp = crate::media_draw::media_pal(st);
+            let (hint_ink_c, hint_soft_c) = crate::media_draw::media_inks(st);
             let hint_fill = |a: f32| if modern { Rgba::hex(rp.glass).with_alpha(a) } else { Rgba::hex(0x000000).with_alpha(a) };
             let hint_radius = |h: f32| if modern { h * 0.5 } else { 0.0 };
-            let hint_line = if modern { Rgba::hex(READER_INK_SOFT).with_alpha(0.35) } else { Rgba::hex(0x33B5E5).with_alpha(0.6) };
-            let hint_edge = if modern { Rgba::hex(READER_INK_SOFT).with_alpha(0.4) } else { Rgba::hex(0x33B5E5) };
-            let (hint_ink, hint_weight) = if modern { (Rgba::hex(READER_INK), rp.weight(Role::Chip)) } else { (Rgba::hex(0xF5F5F5), Weight::Bold) };
+            let hint_line = if modern { hint_soft_c.with_alpha(0.35) } else { Rgba::hex(0x33B5E5).with_alpha(0.6) };
+            let hint_edge = if modern { hint_soft_c.with_alpha(0.4) } else { Rgba::hex(0x33B5E5) };
+            let (hint_ink, hint_weight) = if modern { (hint_ink_c, rp.weight(Role::Chip)) } else { (Rgba::hex(0xF5F5F5), Weight::Bold) };
             batch.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
             for (i, (z, lbl)) in zones.iter().enumerate() {
                 if i > 0 {
@@ -6393,7 +6395,7 @@ fn draw_reader_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         crate::grow::flat_lenses(|| draw_reader_sheet(gl, r, batch, st, true));
     }
     // Solid: the bars are still drawn behind it and must not show through the words.
-    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
+    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: crate::media_draw::media_pal(st), fill: Fill::Solid, under: 0 });
 }
 
 fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, grown: bool) {
@@ -6406,10 +6408,11 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     }
     let p = st.reader_sheet_rect();
     // Modern: the reader's dark glass, like its bars. Classic: the square dark panel.
-    let modern = st.settings.look == Look::Modern;
-    let rpal = &crate::palette::READER;
+    let modern = st.modern();
+    let rpal = crate::media_draw::media_pal(st);
     let (accent, ink, soft) = if modern {
-        (Rgba::hex(rpal.accent), Rgba::hex(crate::palette::READER_INK), Rgba::hex(crate::palette::READER_INK_SOFT))
+        let (i, so) = crate::media_draw::media_inks(st);
+        (Rgba::hex(rpal.accent), i, so)
     } else {
         (Rgba::hex(0x33B5E5), Rgba::hex(0xF5F5F5), Rgba::hex(0x9A9A9A))
     };
@@ -6594,7 +6597,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         _ => None,
     };
 
-    let modern = st.settings.look == Look::Modern;
+    let modern = st.modern();
     let form = st.bars_form();
     if modern && (osd || (form > 0.003 && !locked)) {
         let shown = drag_target.unwrap_or(pos);
@@ -6752,7 +6755,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     if let Some(err) = error {
         let c = st.player_error_rect();
         let (bx, by, bw) = (c.x, c.y, c.w);
-        let card = if modern { Rgba::hex(crate::palette::READER.glass).with_alpha(0.92) } else { Rgba::hex(0x181818).with_alpha(0.92) };
+        let card = if modern { Rgba::hex(crate::media_draw::media_pal(st).glass).with_alpha(0.92) } else { Rgba::hex(0x181818).with_alpha(0.92) };
         batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
@@ -6778,7 +6781,7 @@ fn draw_player_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         }
         crate::grow::flat_lenses(|| crate::media_draw::draw_player_drawer(gl, r, batch, st, &q, true));
     }
-    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
+    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: crate::media_draw::media_pal(st), fill: Fill::Solid, under: 0 });
 }
 
 /// The server / quality list on the right.

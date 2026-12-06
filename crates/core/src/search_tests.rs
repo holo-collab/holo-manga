@@ -92,8 +92,8 @@ fn browse_magnifier_opens_search_all_sources() {
     let (db, mut st) = state_with_library();
     st.switch_main_tab(MainTab::Browse, &db);
     st.browse_subtab = BrowseSubTab::Sources;
-    let d = st.density;
-    st.handle_tap(st.width - 112.0 * d, st.top_ins + 27.0 * d, 0, &db);
+    let b = st.header_rects().boxes[0];
+    st.handle_tap(b.x + b.w * 0.5, b.y + b.h * 0.5, 0, &db);
     assert_eq!(st.screen, Screen::GlobalSearch);
     assert_eq!(last_box(&st), Some((true, String::new(), true)), "empty box, keyboard up");
     assert!(st.source_query.is_empty(), "the sources list is not filtered");

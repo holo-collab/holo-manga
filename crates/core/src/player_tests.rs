@@ -163,6 +163,18 @@ fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32, at: u64) {
     st.on_touch(2, x, y, at + 40, db);
 }
 
+/// Shows the controls, opens the player's settings list from its button and taps one of its lines
+/// (the quality, speed, episode lines and the lock live there, in both looks).
+fn tap_menu_line(st: &mut AppState, db: &MangaDb, label: &str, at: u64) {
+    if !st.player_osd_visible() {
+        tap(st, db, 1100.0, 1300.0, at);
+        st.player_tick(at + 400);
+    }
+    let r = st.player_settings_rect();
+    tap(st, db, r.x + r.w * 0.5, r.y + r.h * 0.5, at + 500);
+    tap_panel(st, db, label, at + 1_000);
+}
+
 fn cmd_seek(st: &AppState) -> Option<i64> {
     st.cmds.iter().rev().find_map(|c| match c { AppCmd::SeekPlayer { ms } => Some(*ms), _ => None })
 }
@@ -265,10 +277,7 @@ fn long_press_speeds_up_until_release() {
 #[test]
 fn lock_ignores_everything_but_unlock() {
     let (db, mut st) = playing_state();
-    tap(&mut st, &db, 1100.0, 1300.0, 1_000);
-    st.player_tick(1_400);
-    let l = st.player_lock_rect();
-    tap(&mut st, &db, l.x + 5.0, l.y + 5.0, 2_000);
+    tap_menu_line(&mut st, &db, "Lock the screen", 1_000);
     assert!(st.player_locked());
     st.cmds.clear();
     tap(&mut st, &db, 1900.0, 900.0, 3_000);
@@ -283,10 +292,7 @@ fn lock_ignores_everything_but_unlock() {
 #[test]
 fn drawer_switch_keeps_position() {
     let (db, mut st) = playing_state();
-    tap(&mut st, &db, 1100.0, 1300.0, 1_000);
-    st.player_tick(1_400);
-    let q = st.player_quality_rect();
-    tap(&mut st, &db, q.x + 5.0, q.y + 5.0, 2_000);
+    tap_menu_line(&mut st, &db, "Quality", 1_000);
     assert!(st.player_drawer_open());
     // Rows: server 0 header, its two videos, server 1 header (lazy).
     let r = st.player_drawer_row_rect(2);
@@ -297,7 +303,7 @@ fn drawer_switch_keeps_position() {
     assert_eq!(p.resume_ms, 60_000);
     assert!(!st.player_drawer_open());
     // A lazy server loads its videos when tapped.
-    tap(&mut st, &db, q.x + 5.0, q.y + 5.0, 4_000);
+    tap_menu_line(&mut st, &db, "Quality", 4_000);
     let r = st.player_drawer_row_rect(3);
     st.cmds.clear();
     tap(&mut st, &db, r.x + 10.0, r.y + 10.0, 5_000);
@@ -316,9 +322,7 @@ fn previous_episode_button_opens_earlier_episode() {
     assert!(st.player.as_ref().unwrap().has_prev_episode());
     assert!(!st.player.as_ref().unwrap().has_next_episode());
     st.cmds.clear();
-    tap(&mut st, &db, 1100.0, 1300.0, 10_000); // show the controls
-    let r = st.player_prev_rect();
-    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000);
+    tap_menu_line(&mut st, &db, "Previous episode", 10_000);
     let p = st.player.as_ref().unwrap();
     assert_eq!(p.episode().name, "Episode 1");
     assert!(!p.has_prev_episode());
@@ -422,9 +426,7 @@ fn next_episode_button_opens_following_episode() {
     play_episode1(&db, &mut st, &m);
     st.on_playback_state(true, false, 300_000, 1_440_000, 1920, 1080, &db);
     st.cmds.clear();
-    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
-    let r = st.player_next_rect();
-    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000);
+    tap_menu_line(&mut st, &db, "Next episode", 10_000);
     assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 2");
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { episode_url, .. } if episode_url == "/play/2")));
     assert_eq!(saved(&db, m.id, "Episode 1").position_ms, 300_000, "leaving an episode saves it");
@@ -547,10 +549,8 @@ fn subs_button_opens_a_list_with_off_first() {
 #[test]
 fn speed_button_opens_a_list_of_speeds() {
     let (db, mut st) = playing_state();
-    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
     assert_eq!(st.player_speed_label(), "1x");
-    let r = st.player_speed_rect();
-    tap_rect(&mut st, &db, r, 11_000);
+    tap_menu_line(&mut st, &db, "Speed", 10_000);
     assert_eq!(panel_labels(&st), ["Speed", "0.5x", "0.75x", "Normal *", "1.25x", "1.5x", "2x"]);
     tap_panel(&mut st, &db, "1.5x", 12_000);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::SetPlayerSpeed { speed } if *speed == 1.5)));
@@ -561,10 +561,7 @@ fn speed_button_opens_a_list_of_speeds() {
 #[test]
 fn episodes_button_lists_the_episodes() {
     let (db, mut st) = playing_state();
-    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
-    assert!(st.player_shows_episodes_button());
-    let r = st.player_episodes_rect();
-    tap_rect(&mut st, &db, r, 11_000);
+    tap_menu_line(&mut st, &db, "Episodes", 10_000);
     assert_eq!(panel_labels(&st), ["Episodes", "Episode 2", "Episode 1 *"]);
     tap_panel(&mut st, &db, "Episode 2", 12_000);
     assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 2");
@@ -574,7 +571,7 @@ fn episodes_button_lists_the_episodes() {
 fn top_bar_buttons_do_not_overlap() {
     let (db, mut st, m) = anime_state();
     play_with_subs(&db, &mut st, &m);
-    let rects = [st.player_episodes_rect(), st.player_speed_rect(), st.player_subs_rect(), st.player_quality_rect()];
+    let rects = [st.player_back_rect(), st.player_subs_rect(), st.player_settings_rect()];
     for w in rects.windows(2) {
         assert!(w[0].x + w[0].w <= w[1].x, "{:?} runs into {:?}", w[0], w[1]);
     }
@@ -587,12 +584,12 @@ fn player_settings_rows_change_settings() {
     let (db, mut st, _m) = anime_state();
     assert!(SettingsSection::HUB.contains(&SettingsSection::Player));
     st.screen = Screen::SettingsSub(SettingsSection::Player);
-    let (d, hb) = (st.density, st.header_bottom());
     let mut t = 10_000u64;
     let mut tap_row = |st: &mut AppState, row: usize| {
-        let y = hb + (row as f32 + 0.5) * 68.0 * d;
-        st.on_touch(0, 300.0, y, t, &db);
-        st.on_touch(2, 300.0, y, t + 40, &db);
+        let r = st.settings_row_rect(SettingsSection::Player, row);
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        st.on_touch(0, x, y, t, &db);
+        st.on_touch(2, x, y, t + 40, &db);
         t += 1_000;
     };
     // Rows with several values open a list; picking a line sets and saves it.
@@ -871,10 +868,10 @@ fn another_episode_does_not_use_this_ones_link() {
 fn about_has_a_licenses_row_that_opens_the_license_page() {
     let (db, mut st, _m) = anime_state();
     st.screen = Screen::SettingsSub(SettingsSection::About);
-    let (d, hb) = (st.density, st.header_bottom());
-    let y = hb + 3.5 * 68.0 * d;
-    st.on_touch(0, 300.0, y, 10_000, &db);
-    st.on_touch(2, 300.0, y, 10_040, &db);
+    let r = st.settings_row_rect(SettingsSection::About, 3);
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, 10_000, &db);
+    st.on_touch(2, x, y, 10_040, &db);
     let opened: Vec<(String, String)> = st.cmds.iter().filter_map(|c| match c {
         AppCmd::OpenWebView { url, title } => Some((url.clone(), title.clone())),
         _ => None,
@@ -1181,20 +1178,15 @@ fn choosing_rtx_in_the_player_without_nvidias_files_opens_add_ons() {
 }
 
 #[test]
-fn the_classic_picture_button_and_the_modern_menu_row_open_the_list() {
+fn the_picture_menu_row_exists_in_both_looks() {
     use crate::player::PlayerPanel;
-    let (db, mut st) = playing_state();
-    st.settings.look = Look::Classic;
-    tap(&mut st, &db, 1100.0, 1300.0, 10_000);
-    let r = st.player_look_rect();
-    assert!(r.w > 0.0 && r.x + r.w <= st.player_speed_rect().x, "left of the speed button");
-    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 11_000);
-    assert_eq!(st.player.as_ref().unwrap().panel, PlayerPanel::Look);
-    assert!(st.player_drawer_open());
-    st.settings.look = Look::Modern;
-    open_panel(&mut st, PlayerPanel::Menu);
+    let (_db, mut st) = playing_state();
+    for look in [Look::Classic, Look::Modern] {
+        st.settings.look = look;
+        open_panel(&mut st, PlayerPanel::Menu);
     assert!(st.player_panel_items().iter().any(|(l, _, a)| l == "Picture" && *a == Some(PanelAct::Open(PlayerPanel::Look))));
-    assert_eq!(st.player_look_rect().w, 0.0, "Modern has no such button");
+        assert_eq!(st.player_look_rect().w, 0.0, "{look:?}: no such button");
+    }
 }
 
 #[test]

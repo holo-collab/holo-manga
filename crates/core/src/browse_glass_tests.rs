@@ -118,9 +118,8 @@ fn the_browse_tab_returns_from_extensions() {
 #[test]
 fn classic_reaches_extensions_from_a_header_button_and_goes_back() {
     let (db, mut st) = browse(Look::Classic);
-    let (x, y) = (st.width - 40.0, st.top_ins + 27.0 * 3.0);
-    st.on_touch(0, x, y, 1000, &db);
-    st.on_touch(2, x, y, 1030, &db);
+    let b = st.header_rects().boxes[1];
+    tap(&mut st, &db, b);
     assert_eq!(st.browse_subtab, BrowseSubTab::Extensions);
     st.handle_back(&db);
     assert_eq!(st.browse_subtab, BrowseSubTab::Sources);
@@ -166,12 +165,12 @@ fn modern_rows_have_no_chips_no_gear_and_no_add_more_row() {
     // The second line names the first language and counts the others, so the address fits.
     let ids = match &st.source_rows()[many].2 { SourceRow::Site(ids) => ids.clone(), _ => unreachable!() };
     assert_eq!(st.site_second_line(&ids), "English +1 · mangadex.org");
-    // Classic keeps its chips and its button.
+    // Classic has the same rows: no chips, no add-more row.
     let (_db, mut c) = browse(Look::Classic);
     c.sources.push(src(4, "MangaDex", "all", "mangadex.org"));
     let many = site_row(&c, "MangaDex");
-    assert_eq!(c.source_chips(many).len(), 2);
-    assert!(c.source_rows().iter().any(|(_, _, r)| matches!(r, SourceRow::AddMore)));
+    assert!(c.source_chips(many).is_empty());
+    assert!(!c.source_rows().iter().any(|(_, _, r)| matches!(r, SourceRow::AddMore)));
 }
 
 #[test]
@@ -305,14 +304,6 @@ fn popular_and_latest_are_a_segmented_control_under_the_header() {
     assert_eq!(st.browse_feed, BrowseFeed::Popular);
 }
 
-#[test]
-fn classic_keeps_its_own_bar_and_filter_button() {
-    let (_db, mut st) = browse(Look::Classic);
-    open_dex(&mut st);
-    let (_, _, filter) = st.browse_bar_parts();
-    assert!(filter.w > 0.0);
-}
-
 // ---- the search page ----
 
 fn searching(look: Look) -> (MangaDb, AppState) {
@@ -337,13 +328,6 @@ fn three_two_by_three_covers_fill_a_row_on_the_glass_phone() {
     // The row is tall enough for the cover and two lines of title.
     let (_, h, _) = st.search_page_layout(false).into_iter().find(|(_, _, r)| matches!(r, SearchRow::Carousel(_))).unwrap();
     assert!(h >= w * 1.5 + 40.0 * 3.0);
-}
-
-#[test]
-fn classic_keeps_its_hundred_dp_cards() {
-    let (_db, st) = searching(Look::Classic);
-    assert_eq!(st.search_card_w(), 100.0 * 3.0);
-    assert_eq!(st.search_cover_h(), 142.0 * 3.0);
 }
 
 #[test]
@@ -392,13 +376,9 @@ fn the_typing_box_sits_between_modern_backs_round_button_and_its_cross() {
         let (_db, mut st) = browse(look);
         st.open_inline_search(String::new(), "Search...");
         let Some(AppCmd::ShowInlineSearch { left_px, right_px, .. }) = st.cmds.iter().rev().find(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).cloned() else { panic!("no box") };
-        if look == Look::Modern {
-            // Back is 44 dp at 16 dp, the cross the same at the right edge: 12 dp of air beside each.
-            assert_eq!(left_px, ((16.0 + 44.0 + 12.0) * 3.0f32).round() as i32, "clear of Back");
-            assert_eq!(right_px, ((16.0 + 44.0 + 12.0) * 3.0f32).round() as i32, "clear of the cross");
-        } else {
-            assert_eq!(left_px, (48.0 * 3.0f32).round() as i32, "Classic keeps its box");
-        }
+        // Back is 44 dp at 16 dp, the cross the same at the right edge: 12 dp of air beside each, in both looks.
+        assert_eq!(left_px, ((16.0 + 44.0 + 12.0) * 3.0f32).round() as i32, "{look:?}: clear of Back");
+        assert_eq!(right_px, ((16.0 + 44.0 + 12.0) * 3.0f32).round() as i32, "{look:?}: clear of the cross");
     }
 }
 
@@ -452,10 +432,10 @@ fn the_glass_list_is_installed_then_needed_then_available_with_no_chip_row() {
     let ys: Vec<f32> = (0..3).map(|g| st.ext_label_y(g, counts, view.len()).unwrap()).collect();
     assert!(ys[0] < st.ext_item_y(0, counts) && st.ext_item_y(1, counts) < ys[1] && ys[1] < st.ext_item_y(2, counts) && st.ext_item_y(2, counts) < ys[2] && ys[2] < st.ext_item_y(3, counts));
     assert!(st.ext_list_h(view.len(), counts) > st.ext_item_y(3, counts));
-    // Classic keeps its chips.
+    // Classic has no chip row either.
     let (_db, mut c) = browse(Look::Classic);
     c.open_extensions_tab();
-    assert!(c.ext_top_rows().iter().any(|(_, _, r)| *r == ExtRow::Chips));
+    assert!(!c.ext_top_rows().iter().any(|(_, _, r)| *r == ExtRow::Chips));
 }
 
 #[test]
@@ -516,10 +496,6 @@ fn source_search_and_private_show_the_floating_bar_and_its_taps_work() {
 
 #[test]
 fn classic_and_other_pages_have_no_bar_there() {
-    let (_db, mut st) = browse(Look::Classic);
-    open_dex(&mut st);
-    assert_eq!(st.bar_tab(), None);
-    assert!(!st.floating_bar());
     let (_db, mut m) = browse(Look::Modern);
     m.screen = Screen::Categories;
     assert_eq!(m.bar_tab(), None);
@@ -570,10 +546,3 @@ fn a_cover_under_where_the_control_was_takes_the_tap_once_it_has_gone_up() {
     assert_eq!(st.screen, Screen::MangaDetail, "that cover opened");
 }
 
-#[test]
-fn classic_keeps_its_pinned_bar() {
-    let (_db, mut st) = dex_with_covers(Look::Classic);
-    let a = st.browse_bar_parts();
-    st.scroll_y = 300.0;
-    assert_eq!(st.browse_bar_parts(), a);
-}

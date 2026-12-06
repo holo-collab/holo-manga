@@ -45,9 +45,9 @@ fn updates_screen_links_to_the_errors() {
     let mut st = library_with(&db, 2);
     run_update(&mut st, &db, &[(1, "timeout")], 2);
     st.switch_main_tab(MainTab::Updates, &db);
-    assert!(st.updates_banner_h() > 0.0, "a strip says some failed");
     let d = st.density;
-    st.handle_tap(st.width * 0.5, st.header_bottom() + 20.0 * d, 0, &db);
+    let cell = st.updates_cells(0.0).into_iter().find(|c| c.row == UpdatesRow::Errors).expect("a line says some failed");
+    st.handle_tap(st.width * 0.5, st.page_top() + cell.y + cell.h * 0.5 - st.scroll_y, 0, &db);
     assert_eq!(st.screen, Screen::UpdateErrors);
     // A title in the list opens its page.
     let y = st.header_bottom() + st.update_error_rows()[1].0 + 10.0 * d;

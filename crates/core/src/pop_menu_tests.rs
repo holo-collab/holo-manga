@@ -92,19 +92,6 @@ fn the_list_has_no_black_dim_and_does_not_rise_like_a_sheet() {
 }
 
 #[test]
-fn classic_keeps_its_plain_list() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
-        let (_db, mut st) = open(true, look, frosted);
-        st.settings_row_choice(SettingsSection::Player, 1);
-        st.advance_motion_ms(0.0);
-        assert!(st.pop_view().is_none(), "{look:?} frosted {frosted}");
-        let rows = st.choice_rows();
-        let h = rows[0].0.h;
-        assert_eq!(h, 48.0 * st.density, "the plain list's lines are as they were");
-    }
-}
-
-#[test]
 fn reduce_motion_has_the_finished_list_in_place_and_only_fades() {
     let (_db, mut st) = open(true, Look::Modern, true);
     st.settings.reduce_motion = true;
@@ -293,22 +280,6 @@ fn the_cover_and_its_menu_stay_inside_the_margins_and_clear_of_the_bars_in_all_f
         }
         // On the short phone the cover lifts a little less and the menu always fits below it.
         assert!(above_seen || height == 2160.0 || height == 820.0, "a low cover gets its menu above it (phone {phone})");
-    }
-}
-
-#[test]
-fn classic_keeps_the_cover_menu_as_it_was() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
-        let (db, mut st) = library(true, look, frosted);
-        let r = st.grid_card_rect(1, st.library_grid_top(), false);
-        hold(&mut st, &db, r);
-        assert!(st.pop_view().is_none());
-        // (Classic's Library does not flow, so a hold may not open a menu there at all.)
-        assert!(st.cover_menu.is_some() || look == Look::Classic);
-        if let Some(m) = st.cover_menu.as_ref() {
-            assert!(st.overlay_open(), "the plain menu still rises as a sheet");
-            assert_eq!(m.layout.cover.w, 150.0 * st.density, "lifted at the old size");
-        }
     }
 }
 

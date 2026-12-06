@@ -63,14 +63,12 @@ fn a_long_message_wraps_inside_a_taller_pill_and_never_runs_off_the_screen() {
 }
 
 #[test]
-fn classic_keeps_its_card_and_modern_has_the_pill_with_frosted_glass_off_too() {
+fn classic_has_the_same_pill_as_modern_with_frosted_glass_off_too() {
     let mut classic = phone(Look::Classic, true);
     classic.toast("Saved");
-    assert!(!classic.toast_is_pill());
+    assert!(classic.toast_is_pill());
     classic.toast_with("Removed", ToastAction::Addons);
-    assert!(!classic.toast_is_pill());
-    let (card, _) = classic.toast_action_rects().unwrap();
-    assert!(card.w > classic.width * 0.8, "Classic's card runs across the page");
+    assert!(classic.toast_is_pill());
     let mut off = phone(Look::Modern, false);
     off.toast("Saved");
     assert!(off.toast_is_pill(), "the same pill in plain colour with Frosted glass off");

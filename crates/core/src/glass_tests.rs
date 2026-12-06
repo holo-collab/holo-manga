@@ -162,36 +162,6 @@ fn the_floating_bar_follows_the_glass_geometry_and_a_tap_lands_in_its_column() {
 }
 
 #[test]
-fn classic_keeps_its_header_bar_and_tap_areas() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let mut st = phone(Look::Classic);
-    st.screen = Screen::Main(MainTab::Library);
-    let d = st.density;
-    // The old numbers, unchanged: the header row, the full-width bar, the switch.
-    assert_eq!(st.header_bottom(), st.top_ins + 54.0 * d);
-    let bar = st.nav_bar_rect();
-    assert_eq!((bar.x, bar.w, bar.y), (0.0, st.width, st.height - st.bot_ins - 56.0 * d));
-    let sw = st.media_switch_rect();
-    assert_eq!((sw.x, sw.y, sw.w, sw.h), (100.0 * d, st.top_ins + 12.0 * d, 108.0 * d, 30.0 * d));
-    assert_eq!(ui_parts::HEADER_CONTROL_H_DP, 40.0);
-    assert_eq!(st.back_zone_right(), 54.0 * d);
-    // The refresh icon is gone from a phone (pulling the page down does that): search and
-    // filter each moved one place right.
-    let (w, top) = (st.width, st.top_ins);
-    tap(&mut st, &db, w - 80.0 * d, top + 27.0 * d);
-    assert!(st.search_active);
-    st.search_active = false;
-    tap(&mut st, &db, w - 28.0 * d, top + 27.0 * d);
-    assert!(st.lib_sheet_open);
-    // Classic selecting still has its old two rectangles.
-    let mut sel = phone(Look::Classic);
-    sel.screen = Screen::MangaDetail;
-    let (close, all) = sel.selection_header_rects();
-    assert_eq!((close.w, close.h), (54.0 * d, 54.0 * d));
-    assert_eq!((all.w, all.h), (108.0 * d, 42.0 * d));
-}
-
-#[test]
 fn measured_descriptions_do_not_pile_up_as_a_window_is_resized() {
     let mut st = phone(Look::Modern);
     for step in 0..200 {
@@ -257,7 +227,7 @@ fn a_modern_button_is_36_44_or_48_and_classic_keeps_its_sizes() {
 
 #[test]
 fn the_setup_page_buttons_follow_the_shared_button_heights_per_look() {
-    for (look, want, want2) in [(Look::Modern, 48.0, 44.0), (Look::Classic, 54.0, 40.0)] {
+    for (look, want, want2) in [(Look::Modern, 48.0, 44.0), (Look::Classic, 48.0, 44.0)] {
         for page in [SetupPage::Welcome, SetupPage::Done, SetupPage::Storage] {
             let mut st = phone(look);
             st.settings.setup_done = false;
@@ -371,9 +341,8 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     // The rule: only a row marked two may use a second line.
     assert!(!st.more_row_two(MoreRow::DownloadedOnly));
     assert!(!MoreRow::ALL.iter().any(|r| st.more_row_two(*r)), "none of today's rows must be read in full");
-    // Classic still wraps to two lines and grows.
+    // Classic has the same one-line rows.
     let mut cl = phone(Look::Classic);
     cl.screen = Screen::Main(MainTab::More);
-    cl.set_desc_measured("Hide titles with no downloads", cl.more_desc_width_px(MoreRow::DownloadedOnly), 2, 20);
-    assert!(cl.more_infos().iter().any(|i| i.lines == 2), "Classic keeps its two-line rows");
+    assert!(cl.more_infos().iter().all(|i| near(i.h, 56.0 * d)), "Classic has Modern\'s rows");
 }

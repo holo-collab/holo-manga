@@ -69,7 +69,8 @@ fn a_short_screen_always_keeps_the_rail_and_classic_and_tablets_keep_it_too() {
         assert!(st.use_nav_rail());
         st.set_window_width(690.0 * D);
         st.settings.look = Look::Classic;
-        assert!(st.use_nav_rail() && !st.rail_glass());
+        st.fit_frame();
+        assert_eq!(st.use_nav_rail(), pref, "Classic follows the same preference");
     }
 }
 
@@ -312,11 +313,10 @@ fn back_and_tab_changes_keep_the_rails_place_and_the_chosen_item_follows_the_pag
 
 #[test]
 fn classic_narrow_widths_and_computers_have_no_glass_rail_frame() {
-    // Classic keeps its old rail on the main tabs only, with no frame.
-    let (_db, mut st) = fold(Look::Classic, 4);
-    assert!(st.use_nav_rail() && !st.rail_on() && st.side_frame() == 0.0);
-    st.screen = Screen::Settings;
-    assert!(!st.use_nav_rail() && st.side_frame() == 0.0);
+    // Classic has the same rail and frame as Modern.
+    let (_db, c) = fold(Look::Classic, 4);
+    let (_db, m) = fold(Look::Modern, 4);
+    assert_eq!((c.use_nav_rail(), c.rail_on(), c.side_frame()), (m.use_nav_rail(), m.rail_on(), m.side_frame()));
     // Under 580 dp, Modern has the bar.
     let (_db, mut st) = fold(Look::Modern, 4);
     st.set_window_width(579.0 * D);
@@ -343,9 +343,9 @@ fn wide_touch_is_the_modern_phone_with_the_rail_and_560_dp_of_room() {
     st.set_window_width(390.0 * D);
     st.fit_frame();
     assert!(!st.wide_touch());
-    // Classic never.
+    // Classic too.
     let (_db, st) = fold(Look::Classic, 2);
-    assert!(!st.wide_touch());
+    assert!(st.wide_touch());
     // A computer never.
     let (_db, mut st) = fold(Look::Modern, 2);
     st.desktop = true;

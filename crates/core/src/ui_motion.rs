@@ -39,7 +39,7 @@ impl AppState {
         let plain = matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_));
         let hint = std::mem::take(&mut self.page_back_hint);
         let prev = self.page_seen.replace((key, main, plain))?;
-        if prev.0 == key || !self.modern() || prev.2 || plain || (prev.1 && main) {
+        if prev.0 == key || !self.modern_look() || prev.2 || plain || (prev.1 && main) {
             return None;
         }
         let back = if main { true } else if prev.1 { false } else { hint };
@@ -54,7 +54,7 @@ impl AppState {
     /// Where the two pages are while one replaces the other, for a page `w` wide; None when no
     /// slide is under way.
     pub fn page_slide_now(&self, w: f32) -> Option<motion::PageSlide> {
-        if !self.modern() || !self.motion.page.is_moving() {
+        if !self.modern_look() || !self.motion.page.is_moving() {
             return None;
         }
         Some(motion::page_slide(self.motion.page.x, self.page_going.back, self.motion.reduced, w))
@@ -63,7 +63,7 @@ impl AppState {
     /// How far the page change has come (0 just begun, 1 done), for what moves with it; 1 when
     /// no change is under way or Reduce motion asks for a plain swap.
     pub fn page_change_progress(&self) -> f32 {
-        if !self.modern() || !self.motion.page.is_moving() || self.motion.reduced {
+        if !self.modern_look() || !self.motion.page.is_moving() || self.motion.reduced {
             return 1.0;
         }
         self.motion.page.x.clamp(0.0, 1.0)
@@ -72,7 +72,7 @@ impl AppState {
     /// How formed the header's Back button is: it forms in place as a page opens from a main
     /// page and dissolves as it goes back to one (the page keeps its own button otherwise).
     pub fn back_form(&self) -> f32 {
-        if !self.modern() || !self.motion.page.is_moving() {
+        if !self.modern_look() || !self.motion.page.is_moving() {
             return 1.0;
         }
         let q = self.motion.page.x.clamp(0.0, 1.0);
@@ -105,7 +105,7 @@ impl AppState {
 
     /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move.
     fn menu_goal(&self) -> f32 {
-        let open = self.modern() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter | TitleMenu::Search));
+        let open = self.modern_look() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter | TitleMenu::Search));
         if open { 1.0 } else { 0.0 }
     }
 
@@ -124,25 +124,25 @@ impl AppState {
     /// How far the sheet or dialog has come (0 gone, 1 whole). Reduced motion's spring has no
     /// bounce, and the drawing only fades.
     pub fn overlay_form(&self) -> f32 {
-        if !self.modern() { return if self.overlay_open() { 1.0 } else { 0.0 } }
+        if !self.modern_look() { return if self.overlay_open() { 1.0 } else { 0.0 } }
         self.motion.sheet.x.clamp(0.0, 1.0)
     }
 
     /// How far the message pill has formed (0 gone, 1 whole).
     pub fn toast_form(&self) -> f32 {
-        if !self.modern() { return if self.active_toast().is_some() { 1.0 } else { 0.0 } }
+        if !self.modern_look() { return if self.active_toast().is_some() { 1.0 } else { 0.0 } }
         self.motion.toast.x.clamp(0.0, 1.0)
     }
 
     /// How far the reader's or the player's bars have formed (0 gone, 1 whole). Classic cuts.
     pub fn bars_form(&self) -> f32 {
-        if !self.modern() { return self.bars_goal() }
+        if !self.modern_look() { return self.bars_goal() }
         self.motion.bars.x.clamp(0.0, 1.0)
     }
 
     /// How far the "Checking N of M" pill has formed (0 gone, 1 whole). Classic cuts.
     pub fn library_pill_form(&self) -> f32 {
-        if !self.modern() { return self.lib_pill_goal() }
+        if !self.modern_look() { return self.lib_pill_goal() }
         self.motion.lib_pill.x.clamp(0.0, 1.0)
     }
 
@@ -191,20 +191,13 @@ impl AppState {
     }
 
     /// Points every spring at where it should be heading. Called each frame before the springs
-    /// are stepped; cheap and idempotent. Nothing here moves Classic.
+    /// are stepped; cheap and idempotent. In Classic every spring is put on its target at once.
     pub(crate) fn aim_motion(&mut self) {
         self.motion.reduced = self.reduced_motion();
-        if !self.modern() {
-            let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.bars, &mut m.lib_pill, &mut m.search, &mut m.pick] {
-                s.x = s.to;
-                s.v = 0.0;
-            }
-            self.menu_ghost = None;
-            self.pop_ghost = None;
-            return;
+        let live = self.modern_look();
+        if live {
+            self.keep_pop_ghost();
         }
-        self.keep_pop_ghost();
         self.note_panel_list();
         let pg = self.pop_goal();
         if pg != self.motion.pop.to {
@@ -217,11 +210,6 @@ impl AppState {
         let pg2 = if self.tray_on() { 1.0 } else { 0.0 };
         if pg2 != self.motion.pick.to {
             self.motion.pick.go(pg2);
-        }
-        if self.search_wait.is_some() && (self.motion.search.x >= 0.55 || self.motion.reduced || !self.search_active) {
-            if let Some(c) = self.search_wait.take().filter(|_| self.search_active) {
-                self.cmds.push(c);
-            }
         }
         let sg = self.search_goal();
         if sg != self.motion.search.to {
@@ -269,6 +257,31 @@ impl AppState {
         } else if mg != self.motion.mini.to {
             self.motion.mini.go(mg);
         }
+        // Classic: every change is instant. Each spring is on its target at once, so nothing is
+        // left moving and no further frame is asked for.
+        if !live {
+            let m = &mut self.motion;
+            for sp in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.bars, &mut m.lib_pill, &mut m.search, &mut m.pick, &mut m.page] {
+                sp.x = sp.to;
+                sp.v = 0.0;
+            }
+            self.menu_ghost = None;
+            self.pop_ghost = None;
+        }
+        if self.search_wait.is_some() && (self.motion.search.x >= 0.55 || self.motion.reduced || !self.search_active) {
+            if let Some(c) = self.search_wait.take().filter(|_| self.search_active) {
+                self.cmds.push(c);
+            }
+        }
+    }
+
+    /// Called by the drawing before each frame: in Classic nothing moves between two states, so
+    /// every spring is put on its target now (one pass, no further frame asked for). Modern's
+    /// springs are stepped by the host's frames as before.
+    pub fn settle_instantly(&mut self) {
+        if !self.modern_look() {
+            self.aim_motion();
+        }
     }
 
     /// The shrinking menu is gone once its spring has come home.
@@ -280,7 +293,7 @@ impl AppState {
 
     /// Some spring is not yet aimed at where it should go, so a frame is due to start it.
     pub(crate) fn motion_goals_pending(&self) -> bool {
-        if !self.modern() {
+        if !self.modern_look() {
             return false;
         }
         self.menu_goal() != self.motion.menu.to
@@ -352,7 +365,7 @@ impl AppState {
             return lit;
         }
         let Some(v) = self.title_menu_view() else { return (rect, 1.0) };
-        if !self.modern() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
+        if !self.modern_look() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
             return (rect, 1.0);
         }
         let sh = self.title_menu_shape(&v);
@@ -372,7 +385,7 @@ impl AppState {
     /// nothing on it is lit; the controls that stay still (the side panel, the header, the tab
     /// bar) are lit throughout. Once everything has settled the light eases in as usual.
     pub fn hover_light_allowed(&self, rect: Rect) -> bool {
-        if !self.modern() {
+        if !self.modern_look() {
             return true;
         }
         let sliding = self.page_slide_now(self.width).is_some();
@@ -395,7 +408,7 @@ impl AppState {
     /// True while the menu that grew out of the header's capsule is drawn as glass: the capsule's
     /// own glass is not drawn then (the menu is that glass), so nothing empty is left behind.
     pub fn more_capsule_is_menu(&self) -> bool {
-        if !self.modern() {
+        if !self.modern_look() {
             return false;
         }
         let Some(v) = self.title_menu_view() else { return false };
@@ -406,7 +419,7 @@ impl AppState {
     /// of it, over the first third of the growth.
     pub fn more_button_ink(&self) -> f32 {
         let from_more = self.title_menu == Some(TitleMenu::More) || self.menu_ghost.as_ref().is_some_and(|g| g.kind == TitleMenu::More);
-        if !self.modern() || !from_more {
+        if !self.modern_look() || !from_more {
             return 1.0;
         }
         1.0 - motion::sstep(0.0, 0.35, self.motion.menu.x)
@@ -414,7 +427,7 @@ impl AppState {
 
     /// Closes the open list, keeping its picture so it can shrink back into its button.
     pub(crate) fn close_title_menu_animated(&mut self) {
-        if self.modern() && self.menu_goal() > 0.5 {
+        if self.modern_look() && self.menu_goal() > 0.5 {
             self.menu_ghost = self.title_menu_view();
         }
         self.title_menu = None;

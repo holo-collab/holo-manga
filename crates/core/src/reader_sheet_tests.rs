@@ -207,14 +207,3 @@ fn the_reader_settings_grow_out_of_their_button_and_shrink_back() {
     assert!(st.pop_view().is_none());
 }
 
-#[test]
-fn reader_settings_have_no_grown_panel_in_classic() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
-        let (_db, mut st) = reader(ReaderMode::Rtl);
-        st.settings.look = look;
-        st.settings.frosted_glass = frosted;
-        st.open_reader_settings();
-        st.advance_motion_ms(0.0);
-        assert!(st.pop_view().is_none(), "{look:?} frosted {frosted}");
-    }
-}

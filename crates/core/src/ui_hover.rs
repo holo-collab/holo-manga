@@ -1055,7 +1055,7 @@ impl AppState {
         let at = |r: &Rect| Rect::new(r.x, r.y + dy, r.w, r.h);
         for b in lay.boxes.iter() {
             if let Some(look) = &b.look {
-                let current = if self.modern() { 1 } else { 0 };
+                let current = if self.modern_look() { 1 } else { 0 };
                 for (i, r) in look.iter().enumerate() {
                     if i != current {
                         self.push_clipped(out, at(r), "");
@@ -1102,13 +1102,13 @@ impl AppState {
         let d = self.density;
         if sec == SettingsSection::Appearance {
             let [classic, modern] = self.look_card_rects();
-            let current = if self.modern() { 1 } else { 0 };
+            let current = if self.modern_look() { 1 } else { 0 };
             for (i, r) in [classic, modern].into_iter().enumerate() {
                 if i != current {
                     self.push_clipped(out, r, "");
                 }
             }
-            if self.modern() {
+            if self.look_rows_shown() {
                 let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
                 for (r, m) in self.theme_option_rects().into_iter().zip(modes) {
                     if m != self.settings.theme_mode {

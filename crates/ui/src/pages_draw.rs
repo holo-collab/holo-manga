@@ -407,9 +407,9 @@ pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let Some(msg) = st.active_toast() else { return false };
     let act = st.toast_action();
     let on_media = matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player);
-    let pal = if on_media { &crate::palette::READER } else { palette(st) };
+    let pal = if on_media { crate::media_draw::media_pal(st) } else { palette(st) };
     let (fill, under) = if on_media {
-        (if st.settings.frosted_glass { crate::glass::Fill::Frost } else { crate::glass::Fill::Solid }, 0)
+        (if st.settings.frosted_glass && st.modern_look() { crate::glass::Fill::Frost } else { crate::glass::Fill::Solid }, 0)
     } else {
         (control_glass(st), bg(st))
     };

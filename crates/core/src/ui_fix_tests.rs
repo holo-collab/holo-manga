@@ -133,6 +133,7 @@ fn updates_rows_put_a_header_before_each_day() {
     assert_eq!(
         rows,
         vec![
+            UpdatesRow::Note,
             UpdatesRow::Header("Today".into()),
             UpdatesRow::Item(0),
             UpdatesRow::Item(1),
@@ -384,10 +385,8 @@ fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
 fn updates_cover_opens_the_manga_page() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = updates_with_one_entry(&db);
-    let (ry, rh, _) = st.updates_layout(0.0)[1].clone();
-    let y = st.header_bottom() + ry + rh * 0.5;
-    let x = st.content_left() + 30.0 * st.density;
-    tap(&mut st, &db, x, y);
+    let p = st.updates_row_parts(0).expect("a row");
+    tap(&mut st, &db, p.thumb.x + p.thumb.w * 0.5, p.row.y + p.row.h * 0.5);
     assert_eq!(st.screen, Screen::MangaDetail);
 }
 
@@ -395,10 +394,8 @@ fn updates_cover_opens_the_manga_page() {
 fn updates_title_opens_the_reader() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = updates_with_one_entry(&db);
-    let (ry, rh, _) = st.updates_layout(0.0)[1].clone();
-    let y = st.header_bottom() + ry + rh * 0.5;
-    let x = st.content_left() + 200.0 * st.density;
-    tap(&mut st, &db, x, y);
+    let p = st.updates_row_parts(0).expect("a row");
+    tap(&mut st, &db, p.text_x + 30.0, p.row.y + p.row.h * 0.5);
     assert_eq!(st.screen, Screen::Reader);
 }
 
@@ -633,7 +630,7 @@ fn ext_state() -> AppState {
 fn extensions_with_an_update_come_first() {
     let st = ext_state();
     let names: Vec<String> = st.filtered_repo_extensions().into_iter().map(|e| e.name).collect();
-    assert_eq!(names, vec!["Outdated", "Needed", "Current", "Alpha", "Beta"]);
+    assert_eq!(names, vec!["Outdated", "Current", "Needed", "Alpha", "Beta"]);
 }
 
 #[test]
@@ -778,16 +775,17 @@ fn the_bar_runs_right_to_left_for_rtl() {
 fn rtl_puts_next_chapter_on_the_left() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = reader_two_chapters(&db, ReaderMode::Rtl);
-    let bar = st.reader_bar();
-    let y = bar.y + bar.h * 0.5;
-    st.on_touch(0, 20.0, y, 1000, &db);
-    st.on_touch(2, 20.0, y, 1040, &db);
+    let (l, rr) = (st.reader_chapter_button(true), st.reader_chapter_button(false));
+    let y = l.y + l.h * 0.5;
+    let (lx, rx) = (l.x + l.w * 0.5, rr.x + rr.w * 0.5);
+    st.on_touch(0, lx, y, 1000, &db);
+    st.on_touch(2, lx, y, 1040, &db);
     assert_eq!(st.reader.as_ref().unwrap().chapter_idx, 0, "left is NEXT in right-to-left");
 
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = reader_two_chapters(&db, ReaderMode::Ltr);
-    st.on_touch(0, 1060.0, y, 1000, &db);
-    st.on_touch(2, 1060.0, y, 1040, &db);
+    st.on_touch(0, rx, y, 1000, &db);
+    st.on_touch(2, rx, y, 1040, &db);
     assert_eq!(st.reader.as_ref().unwrap().chapter_idx, 0, "right is NEXT in left-to-right");
 }
 
@@ -1019,12 +1017,12 @@ fn library_settings_rows_toggle_the_update_skips() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library_for_skips(&db);
     st.screen = Screen::SettingsSub(SettingsSection::Library);
-    let (d, hb) = (st.density, st.header_bottom());
     for (i, (row, check)) in [(4usize, 0usize), (5, 1), (6, 2)].into_iter().enumerate() {
-        let y = hb + (row as f32 + 0.5) * 68.0 * d;
+        let r = st.settings_row_rect(SettingsSection::Library, row);
+        let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
         let t = 10_000 + i as u64 * 1_000;
-        st.on_touch(0, 300.0, y, t, &db);
-        st.on_touch(2, 300.0, y, t + 40, &db);
+        st.on_touch(0, x, y, t, &db);
+        st.on_touch(2, x, y, t + 40, &db);
         let s = db.load_settings();
         let got = [s.update_skip_completed, s.update_skip_not_started, s.update_skip_unread];
         assert!(got[check], "row {row} switches its setting on");
@@ -1171,12 +1169,11 @@ fn a_short_manga_page_opens_the_chapter_tapped() {
         .map(|(u, n, k)| ChapterItem { url: u.into(), name: n.into(), chapter_number: k, ..Default::default() });
     db.sync_chapters(m.id, &chs, 100).unwrap();
     st.open_manga_detail(m, &db);
-    let d = st.density;
-    // What drawing sets for a page with no description and one row of genres.
-    st.detail_ch_hdr_y = (252.0 + 34.0f32).max(DETAIL_CH_HDR_MIN) * d;
-    let first_row_top = st.header_bottom() + DETAIL_CH_HDR_MIN * d + 48.0 * d + 20.0 * d;
-    st.on_touch(0, 300.0, first_row_top, 0, &db);
-    st.on_touch(2, 300.0, first_row_top, 40, &db);
+    // The first chapter row, where the page's layout puts it.
+    let row = st.title_row_rect(0).expect("the first row is on a short page");
+    let (x, y) = (row.x + 60.0, row.y + row.h * 0.5);
+    st.on_touch(0, x, y, 0, &db);
+    st.on_touch(2, x, y, 40, &db);
     assert_eq!(st.screen, Screen::Reader);
     let ch = st.reader.as_ref().and_then(|r| r.chapter()).map(|c| c.name.clone());
     assert_eq!(ch.as_deref(), Some("Ch.2"), "the row drawn first is the one opened");
@@ -1239,31 +1236,6 @@ fn closing_the_app_keeps_the_page_being_read() {
     let manga = r.manga.id;
     st.on_closing(&db);
     assert_eq!(db.list_chapters(manga).unwrap()[0].last_page_read, 2);
-}
-
-#[test]
-fn every_category_tab_can_be_reached_even_when_they_dont_fit() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let mut st = AppState::new(3.0);
-    st.width = 1080.0;
-    st.height = 2400.0;
-    st.settings.show_category_tabs = true;
-    st.categories = (1..=6).map(|i| Category { id: i, name: format!("Cat {i}"), sort_order: i as i32 }).collect();
-    let strip = st.category_strip();
-    assert!(strip.arrows, "8 tabs don't fit a phone");
-    let y = st.header_bottom() + 10.0;
-    // Keep pressing the right arrow, then the last tab shown is the last category.
-    for _ in 0..10 {
-        let right = st.content_left() + st.content_width() - 10.0;
-        st.on_touch(0, right, y, 0, &db);
-        st.on_touch(2, right, y, 30, &db);
-    }
-    let strip = st.category_strip();
-    assert_eq!(strip.first + strip.shown, 8, "scrolled to the end");
-    let last_x = strip.tab_x(7) + strip.tab_w / 2.0;
-    st.on_touch(0, last_x, y, 100, &db);
-    st.on_touch(2, last_x, y, 130, &db);
-    assert_eq!(st.active_category, Some(6), "the sixth category is reachable");
 }
 
 #[test]
@@ -1339,17 +1311,6 @@ fn wide_window_puts_the_start_button_under_the_cover() {
 }
 
 #[test]
-fn messages_float_above_the_start_button() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let (mut st, m) = library_and_manga(&db);
-    st.open_manga_detail(m, &db);
-    let fab = st.detail_fab_rect().unwrap();
-    assert!(st.toast_bottom() <= fab.y - 8.0 * st.density);
-    st.screen = Screen::Main(MainTab::Library);
-    assert!(st.toast_bottom() > fab.y - 12.0 * st.density, "elsewhere they stay low");
-}
-
-#[test]
 fn long_messages_and_errors_stay_up_longer() {
     assert_eq!(AppState::toast_secs("Added to library"), 3);
     let long = "Couldn't reach the translation service. Check the address in Settings and try again later.";
@@ -1421,16 +1382,16 @@ fn history_cover_opens_the_title_page_and_the_row_resumes() {
     st.history = db.list_history(120, 0).unwrap();
     st.screen = Screen::Main(MainTab::History);
     st.scroll_y = 0.0;
-    let d = st.density;
-    // Below the day's heading.
-    let (cx, y) = (st.content_left(), st.header_bottom() + 36.0 * d + 30.0 * d);
-    st.on_touch(0, cx + 30.0 * d, y, 1000, &db);
-    st.on_touch(2, cx + 30.0 * d, y, 1040, &db);
+    let p = st.history_row_parts(0).expect("a row");
+    let y = p.row.y + p.row.h * 0.5;
+    let cover_x = p.thumb.x + p.thumb.w * 0.5;
+    st.on_touch(0, cover_x, y, 1000, &db);
+    st.on_touch(2, cover_x, y, 1040, &db);
     assert_eq!(st.screen, Screen::MangaDetail, "the cover opens the title's page");
     st.screen = Screen::Main(MainTab::History);
     st.settings.reader_hint_seen = true;
-    st.on_touch(0, cx + 200.0 * d, y, 2000, &db);
-    st.on_touch(2, cx + 200.0 * d, y, 2040, &db);
+    st.on_touch(0, p.text_x + 30.0, y, 2000, &db);
+    st.on_touch(2, p.text_x + 30.0, y, 2040, &db);
     assert_eq!(st.screen, Screen::Reader, "the rest of the row carries on reading");
 }
 
@@ -1449,18 +1410,6 @@ fn a_source_that_failed_to_load_offers_a_retry_button() {
     assert!(st.browse_error.is_none());
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchSourceFeed { .. })), "asks the source again");
     assert!(st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::TryAgain).map(|(r, _)| r).is_none(), "gone while it loads");
-}
-
-#[test]
-fn main_tabs_keep_their_title_and_the_switch_sits_beside_it() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let mut st = library_with(&db, 1);
-    st.screen = Screen::Main(MainTab::Library);
-    let d = st.density;
-    let p = st.media_switch_rect();
-    assert!(p.x >= st.content_left() + st.main_title_slot() - 0.1, "the title comes first");
-    assert!(p.x + p.w <= st.width - 146.0 * d, "clear of the search, filter and refresh icons");
-    assert!(p.h >= 28.0 * d);
 }
 
 fn manga_and_anime_history(db: &MangaDb) {

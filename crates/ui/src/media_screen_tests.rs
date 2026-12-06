@@ -128,6 +128,49 @@ fn the_reader_bars_in_each_look() {
     save("reader-hidden", &shot(&gl, &mut r, &mut pages, &mut st, (780, 1688)));
 }
 
+/// The player in landscape (1688 x 780): an intro known or not, the side panel open on a page of it,
+/// the "can't play" message shown.
+pub(crate) fn player_state(look: Look, intro: bool, panel: Option<manga_core::player::PlayerPanel>, error: bool) -> AppState {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(D);
+    st.width = 1688.0;
+    st.height = 780.0;
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.settings.frosted_glass = true;
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/a".into(), title: "Frieren: Beyond Journey's End".into(), kind: 1, ..Default::default() }).unwrap();
+    let eps: Vec<ChapterItem> = (3..=7).rev().map(|n| ChapterItem { url: format!("/play/{n}"), name: format!("Episode {n} · Phantoms of the Dead"), chapter_number: n as f32, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &eps, 1).unwrap();
+    let all = db.list_chapters(m.id).unwrap();
+    st.open_reader(m, all, 2);
+    st.on_videos_loaded(
+        r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","preferred":false,"headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}],"audio":[]}]}]"#,
+        "",
+    );
+    st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}]}"#, "");
+    let p = st.player.as_mut().unwrap();
+    p.loading = false;
+    p.buffering = false;
+    p.playing = true;
+    p.osd_visible = true;
+    p.osd_until = u64::MAX;
+    p.position_ms = 724_000;
+    p.duration_ms = 1_450_000;
+    if intro {
+        p.intro_ms = Some((700_000, 790_000));
+    }
+    if let Some(panel) = panel {
+        p.drawer_open = true;
+        p.panel = panel;
+    }
+    if error {
+        p.error = Some("Source not found".into());
+    }
+    let _: Option<Server> = None;
+    st
+}
+
 #[test]
 fn the_player_in_landscape() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
@@ -146,43 +189,7 @@ fn the_player_in_landscape() {
         ("player-error", Look::Modern, false, None, true),
         ("player-drawer-classic", Look::Classic, false, Some(PlayerPanel::Menu), false),
     ] {
-        let db = MangaDb::open_in_memory().unwrap();
-        let mut st = AppState::new(D);
-        st.width = 1688.0;
-        st.height = 780.0;
-        st.settings.look = look;
-        st.settings.setup_done = true;
-        st.settings.frosted_glass = true;
-        st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
-        let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/a".into(), title: "Frieren: Beyond Journey's End".into(), kind: 1, ..Default::default() }).unwrap();
-        let eps: Vec<ChapterItem> = (3..=7).rev().map(|n| ChapterItem { url: format!("/play/{n}"), name: format!("Episode {n} · Phantoms of the Dead"), chapter_number: n as f32, ..Default::default() }).collect();
-        db.sync_chapters(m.id, &eps, 1).unwrap();
-        let all = db.list_chapters(m.id).unwrap();
-        st.open_reader(m, all, 2);
-        st.on_videos_loaded(
-            r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","preferred":false,"headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}],"audio":[]}]}]"#,
-            "",
-        );
-        st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}]}"#, "");
-        let p = st.player.as_mut().unwrap();
-        p.loading = false;
-        p.buffering = false;
-        p.playing = true;
-        p.osd_visible = true;
-        p.osd_until = u64::MAX;
-        p.position_ms = 724_000;
-        p.duration_ms = 1_450_000;
-        if intro {
-            p.intro_ms = Some((700_000, 790_000));
-        }
-        if let Some(panel) = panel {
-            p.drawer_open = true;
-            p.panel = panel;
-        }
-        if error {
-            p.error = Some("Source not found".into());
-        }
-        let _: Option<Server> = None;
+        let mut st = player_state(look, intro, panel, error);
         assert_eq!(st.screen, Screen::Player);
         // The picture: a dark scene like the board's, drawn again each frame (the words take a
         // frame or two to reach the screen).

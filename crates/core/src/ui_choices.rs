@@ -136,7 +136,14 @@ impl AppState {
     /// Frosted glass is Modern's setting: in Classic on a computer nothing is drawn differently
     /// with it on or off, so Appearance does not offer it there (the rows below move up).
     pub fn frosted_row_shown(&self) -> bool {
-        !self.classic_desk()
+        self.modern_look()
+    }
+
+    /// The Theme, Frosted glass and Reduce motion rows of Appearance: they change what Modern
+    /// looks like (Classic is always dark, has no glass and nothing that moves), so Classic's
+    /// Appearance does not offer them and everything below them moves up.
+    pub fn look_rows_shown(&self) -> bool {
+        self.modern_look()
     }
 
     fn frosted_row_h(&self) -> f32 {
@@ -147,6 +154,15 @@ impl AppState {
     /// under Frosted glass, as tall as it.
     fn reduce_row_y(&self) -> f32 {
         FROSTED_Y + if self.frosted_row_shown() { self.frosted_row_h() + 12.0 } else { 0.0 }
+    }
+
+    /// Where Appearance's Library label sits (dp from the top of the page).
+    fn appearance_library_label_y(&self) -> f32 {
+        if !self.look_rows_shown() {
+            // Straight under the look cards.
+            return LOOK_CARDS_Y + glass_parts::LOOK_CARD_H_DP + glass_parts::LABEL_TOP_DP;
+        }
+        self.reduce_row_y() + self.frosted_row_h() + glass_parts::LABEL_TOP_DP
     }
 
     /// What Reduce motion says it does, and that the device decides until the switch is used.
@@ -168,6 +184,9 @@ impl AppState {
     /// The Reduce motion row (Modern only).
     pub fn reduce_row_rect(&self) -> Rect {
         let d = self.density;
+        if !self.look_rows_shown() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
         self.card_row_rect(Rect::new(0.0, self.appearance_top() + self.reduce_row_y() * d, self.width, self.frosted_row_h() * d))
     }
 
@@ -176,7 +195,7 @@ impl AppState {
     /// Size (Interface size) in cards of their own. A computer has no Columns row.
     pub fn appearance_geom(&self) -> AppearanceGeom {
         let d = self.density;
-        let library_label = self.reduce_row_y() + self.frosted_row_h() + glass_parts::LABEL_TOP_DP;
+        let library_label = self.appearance_library_label_y();
         let library_card = library_label + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP;
         // Display and Columns have a second line (the value); Unread badges has none.
         let mut heights: Vec<f32> = vec![glass_parts::row_min_dp(1)];
@@ -255,6 +274,9 @@ impl AppState {
     /// The row with Dark / Light / Follow system (Modern only).
     pub fn theme_row_rect(&self) -> Rect {
         let d = self.density;
+        if !self.look_rows_shown() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
         if self.modern() {
             return Rect::new(0.0, self.appearance_top() + THEME_LABEL_Y * d, self.width, (glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP + glass_parts::SEG_H_DP) * d);
         }
@@ -264,6 +286,9 @@ impl AppState {
     /// The Dark, Light and System choices, in that order.
     pub fn theme_option_rects(&self) -> [Rect; 3] {
         let d = self.density;
+        if !self.look_rows_shown() {
+            return [Rect::new(0.0, 0.0, 0.0, 0.0); 3];
+        }
         let row = self.theme_row_rect();
         // One connected track: the three options touch (see [glass_parts::segmented]).
         let y = if self.modern() { self.appearance_top() + THEME_Y * d } else { row.y + 48.0 * d };
@@ -313,10 +338,8 @@ impl AppState {
             self.set_look(Look::Modern, db);
             return true;
         }
-        // Theme, Frosted glass and Reduce motion are rows of the computer layout (Classic has
-        // them there too; they take effect in Modern, which is what Classic's light theme and
-        // glass would look like).
-        if self.modern() {
+        // Theme, Frosted glass and Reduce motion change Modern only: Classic does not show them.
+        if self.look_rows_shown() {
             let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
             for (r, m) in self.theme_option_rects().into_iter().zip(modes) {
                 if r.contains(x, y) {

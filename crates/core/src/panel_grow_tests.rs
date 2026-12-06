@@ -145,18 +145,6 @@ fn reduce_motion_fades_the_library_sheet_with_no_travel() {
     assert!(s.materialise < 1.0, "it fades in");
 }
 
-#[test]
-fn classic_keeps_the_old_sheet() {
-    let (db, mut st) = library(true, Look::Classic, true);
-    let button = filter_button(&st);
-    tap(&mut st, &db, button);
-    assert!(st.lib_sheet_open);
-    st.advance_motion_ms(0.0);
-    assert!(st.pop_view().is_none(), "no glass panel");
-    assert!(st.lib_panel().is_none());
-    assert!(st.overlay_open(), "the old rising sheet is still the one that moves");
-}
-
 /// The owner, 2026-12-06: with Frosted glass off the Filter / Sort / Display sheet was still the
 /// old one (three pills across the whole screen, no header), unlike every other sheet. It has
 /// the same places with Frosted glass off as with it on; only what it is made of differs.
@@ -261,20 +249,6 @@ fn the_migrate_questions_options_and_buttons_still_answer_taps() {
     assert!(st.migrate_confirm.is_none(), "a tap outside the panel closes it");
 }
 
-#[test]
-fn classic_keeps_the_migrate_sheet_along_the_bottom() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
-        let (_db, mut st) = asking(Rect::default());
-        st.settings.look = look;
-        st.settings.frosted_glass = frosted;
-        st.advance_motion_ms(0.0);
-        assert!(st.pop_view().is_none(), "{look:?}");
-        let p = st.migrate_panel();
-        assert_eq!((p.x, p.w, p.y + p.h), (0.0, st.width, st.height), "{look:?}: the old full-width sheet");
-        assert!(st.overlay_open());
-    }
-}
-
 // ---- an anime never says Read ----
 
 #[test]
@@ -308,10 +282,10 @@ fn the_migrate_question_speaks_of_watching_for_an_anime_and_keeps_its_lines_shor
     let (_db, mut st) = asking(Rect::default());
     st.settings.frosted_glass = false;
     assert_eq!(st.migrate_words().progress, m.progress);
-    // Classic keeps its words (an anime's still say watched).
+    // Classic has the same words.
     st.settings.look = Look::Classic;
-    assert_eq!(st.migrate_words().progress, "Transfer read chapter progress");
-    assert_eq!(st.migrate_words().remove, "Remove old entry from Library");
+    assert_eq!(st.migrate_words().progress, m.progress);
+    assert_eq!(st.migrate_words().remove, m.remove);
 }
 
 #[test]

@@ -320,22 +320,6 @@ fn picking_chapters_keeps_both_columns_and_floats_the_tray_in_the_middle() {
     assert!(!st.selecting_chapters() || act != SelAction::MarkRead || st.detail_chapters[0].read);
 }
 
-#[test]
-fn classic_has_the_same_title_page_on_a_computer() {
-    let (_db, mut m) = title_page(1280.0, 800.0);
-    m.fit_frame();
-    let (_db, mut st) = title_page(1280.0, 800.0);
-    st.settings.look = Look::Classic;
-    st.fit_frame();
-    assert!(st.desk_title() && st.title_flow_on(), "the two-pane title page");
-    assert_eq!((st.top_ins, st.width, st.frame_shift()), (m.top_ins, m.width, m.frame_shift()), "the same top, width and place");
-    // A narrow window and a phone keep the Classic title page.
-    let (_db, mut narrow) = title_page(800.0, 800.0);
-    narrow.settings.look = Look::Classic;
-    narrow.fit_frame();
-    assert!(!narrow.desk_title() && !narrow.title_flow_on());
-}
-
 // ---- the page's top and the right margin ----
 
 #[test]

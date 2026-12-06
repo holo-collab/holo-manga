@@ -98,15 +98,6 @@ fn modern_says_it_in_the_empty_page_parts_with_two_grey_44_pills() {
 }
 
 #[test]
-fn classic_keeps_its_wide_square_buttons() {
-    let (_db, st) = failed("timeout");
-    assert!(st.browse_error_layout().is_none());
-    let again = st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::TryAgain).unwrap().0;
-    assert_eq!(again.x, 16.0 * 3.0);
-    assert_eq!(again.w, st.width - 32.0 * 3.0);
-}
-
-#[test]
 fn modern_taps_work_on_the_new_buttons() {
     let (db, mut st) = modern_failed("timeout", false);
     let web = st.browse_error_buttons().into_iter().find(|(_, b)| *b == ErrButton::Website).unwrap().0;

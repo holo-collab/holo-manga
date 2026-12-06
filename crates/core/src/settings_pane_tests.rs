@@ -51,7 +51,7 @@ fn the_wide_touch_rule_holds_on_the_fold_and_nowhere_else() {
     let (_db, st) = app(390.0, 800.0, Look::Modern, false);
     assert!(!st.wide_touch(), "the folded phone");
     let (_db, st) = app(1000.0, 700.0, Look::Classic, false);
-    assert!(!st.wide_touch(), "Classic");
+    assert!(st.wide_touch(), "Classic too");
     let (_db, st) = app(1400.0, 800.0, Look::Modern, true);
     assert!(!st.wide_touch(), "a computer");
     let (_db, st) = app(620.0, 829.0, Look::Modern, false);
@@ -86,7 +86,7 @@ fn opening_settings_on_the_fold_shows_the_first_section_beside_the_list() {
 
 #[test]
 fn the_folded_phone_the_narrow_window_classic_and_the_computer_keep_their_settings_page() {
-    for (w, h, look, desk) in [(390.0, 800.0, Look::Modern, false), (620.0, 829.0, Look::Modern, false), (691.0, 829.0, Look::Classic, false), (800.0, 800.0, Look::Modern, true), (800.0, 800.0, Look::Classic, true)] {
+    for (w, h, look, desk) in [(390.0, 800.0, Look::Modern, false), (620.0, 829.0, Look::Modern, false), (800.0, 800.0, Look::Modern, true), (800.0, 800.0, Look::Classic, true)] {
         let (_db, mut st) = app(w, h, look, desk);
         st.push_screen(Screen::Settings);
         st.fit_frame();

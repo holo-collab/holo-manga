@@ -52,7 +52,7 @@ fn what_is_downloading_and_how_far() {
     st.on_chapter_download_progress(id(&st, "Ch 1"), 3, 10);
     st.open_downloads();
     assert_eq!(st.screen, Screen::Downloads);
-    assert_eq!(rows(&st), ["Now", "Ch 1 · 3 of 10 pages", "Waiting", "Ch 2 · Waiting"]);
+    assert_eq!(rows(&st), ["note", "Now", "Ch 1 · 3 of 10 pages", "Waiting", "Ch 2 · Waiting"]);
     let _ = db;
 }
 
@@ -63,16 +63,16 @@ fn a_failed_download_stays_with_its_reason_until_retried_or_dismissed() {
     st.on_chapter_download_done(id(&st, "Ch 1"), String::new(), Some("HTTP 503".into()), &db);
     st.on_chapter_download_done(id(&st, "Ch 2"), "/dl/c2".into(), None, &db);
     st.open_downloads();
-    assert_eq!(rows(&st), ["Didn't finish", "Ch 1 · HTTP 503"], "a finished download is no longer queued");
+    assert_eq!(rows(&st), ["note", "Didn't finish", "Ch 1 · HTTP 503"], "a finished download is no longer queued");
     st.cmds.clear();
     let retry = button(&st, 0, DlButton::Retry);
     tap(&mut st, &db, retry, 1000);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { chapter_url, .. } if chapter_url == "/c1")));
-    assert_eq!(rows(&st)[..2], ["Waiting".to_string(), "Ch 1 · Waiting".to_string()]);
+    assert_eq!(rows(&st)[1..3], ["Waiting".to_string(), "Ch 1 · Waiting".to_string()]);
     st.on_chapter_download_done(id(&st, "Ch 1"), String::new(), Some("HTTP 503".into()), &db);
-    let i = st.download_jobs.iter().position(|j| j.chapter.name == "Ch 1").unwrap();
-    let dismiss = button(&st, i, DlButton::Dismiss);
-    tap(&mut st, &db, dismiss, 2000);
+    // The shared page has Retry on the row and "Clear unfinished" in the header, not a cross per row.
+    let (clear, _) = st.downloads_header_actions().expect("Clear unfinished");
+    tap(&mut st, &db, clear, 2000);
     assert!(rows(&st).is_empty());
 }
 

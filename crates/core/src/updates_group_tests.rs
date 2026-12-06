@@ -51,10 +51,10 @@ fn tap(st: &mut AppState, db: &MangaDb, r: Rect, now: u64) {
 fn one_card_per_series_per_day() {
     let (_db, st) = updates();
     let rows: Vec<UpdatesRow> = st.updates_layout(0.0).into_iter().map(|(_, _, r)| r).collect();
-    assert_eq!(rows, [UpdatesRow::Header("Today".into()), UpdatesRow::Item(0), UpdatesRow::Item(3)]);
+    assert_eq!(rows, [UpdatesRow::Note, UpdatesRow::Header("Today".into()), UpdatesRow::Item(0), UpdatesRow::Item(3)]);
     assert_eq!(st.updates_group(0), [0, 1, 2]);
     assert_eq!(st.updates_summary(0), "3 new chapters · Ch 5 to Ch 7");
-    assert_eq!(st.updates_summary(3), "Ch 2");
+    assert_eq!(st.updates_summary(3), "Ch 2 · New");
 }
 
 #[test]
@@ -84,9 +84,8 @@ fn download_gets_them_all() {
 #[test]
 fn the_rest_of_the_card_opens_the_title() {
     let (db, mut st) = updates();
-    let (ry, rh, _) = st.updates_layout(0.0).into_iter().find(|(_, _, r)| *r == UpdatesRow::Item(0)).unwrap();
-    let y = st.header_bottom() + st.updates_banner_h() + ry + rh * 0.3;
-    let r = Rect::new(st.content_left() + 200.0, y, 1.0, 1.0);
+    let p = st.updates_row_parts(0).expect("a row");
+    let r = Rect::new(p.text_x + 30.0, p.row.y + p.row.h * 0.3, 1.0, 1.0);
     tap(&mut st, &db, r, 1000);
     assert_eq!(st.screen, Screen::MangaDetail);
     assert_eq!(st.detail_manga.as_ref().unwrap().title, "Clover");

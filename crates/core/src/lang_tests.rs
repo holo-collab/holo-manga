@@ -165,19 +165,6 @@ fn narrow_with_three_languages() -> (MangaDb, AppState) {
 }
 
 #[test]
-fn the_whole_of_a_longer_header_chip_opens_the_languages() {
-    let (db, mut st) = narrow_with_three_languages();
-    // The glass phone has no chip in the header (its chip row is under the field, below).
-    st.settings.look = Look::Classic;
-    st.start_global_search("solo".into());
-    st.close_inline_search();
-    let d = st.density;
-    // The chip ends 62dp from the right; its left part is about 85dp further in.
-    st.handle_tap(st.width - 147.0 * d, st.top_ins + 27.0 * d, 0, &db);
-    assert_eq!(st.screen, Screen::Languages);
-}
-
-#[test]
 fn the_whole_of_a_longer_results_chip_opens_the_languages() {
     let (db, mut st) = narrow_with_three_languages();
     st.start_global_search("solo".into());

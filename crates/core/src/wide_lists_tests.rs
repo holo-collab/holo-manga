@@ -132,7 +132,7 @@ fn updates_flow_into_two_columns_on_the_fold_with_headings_across() {
 
 #[test]
 fn the_folded_phone_classic_a_narrow_window_and_the_computer_keep_one_column_or_their_own() {
-    for (w, look, desk) in [(390.0, Look::Modern, false), (691.0, Look::Classic, false), (620.0, Look::Modern, false)] {
+    for (w, look, desk) in [(390.0, Look::Modern, false), (390.0, Look::Classic, false), (620.0, Look::Modern, false), (620.0, Look::Classic, false)] {
         let (_db, st) = app(w, look, desk, MainTab::Updates);
         assert_eq!(st.updates_columns().0, 1, "{w} dp {look:?}");
         let (_db, st) = app(w, look, desk, MainTab::History);
@@ -373,7 +373,7 @@ fn translations_are_in_columns_on_the_wide_touch_layout_and_one_list_elsewhere()
     assert!((r[0].x - 16.0 * D).abs() < 0.5 && (r[1].x + r[1].w - (st.width - 16.0 * D)).abs() < 0.5, "the page's margins");
     assert_eq!(r[0].h, TL_RUN_ROW_H * D, "a row keeps its height");
     // A folded phone, Classic and a computer keep the one full-width list.
-    for (win, look, desk) in [(390.0, Look::Modern, false), (691.0, Look::Classic, false), (1200.0, Look::Modern, true)] {
+    for (win, look, desk) in [(390.0, Look::Modern, false), (390.0, Look::Classic, false), (1200.0, Look::Modern, true)] {
         let (_db, mut st) = app(win, look, desk, MainTab::More);
         st.screen = Screen::Translations;
         st.fit_frame();

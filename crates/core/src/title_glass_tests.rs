@@ -435,18 +435,6 @@ fn cancel_and_a_tap_outside_close_the_sheet_and_do_nothing_else() {
 }
 
 #[test]
-fn classic_phone_gets_the_same_choices() {
-    let (db, mut st) = phone(Look::Classic);
-    let b = st.title_action_buttons().into_iter().find(|(_, b)| *b == TitleButton::Download).map(|(r, _)| r).unwrap();
-    tap_rect(&mut st, &db, b);
-    assert_eq!(st.title_menu, Some(TitleMenu::Download));
-    assert_eq!(st.dl_choices().len(), 5);
-    assert!(st.dl_sheet().is_some(), "a sheet, in Classic's square look");
-    st.pick_dl_choice(DlChoice::Next, &db);
-    assert_eq!(queued(&st), ["Chapter 1"]);
-}
-
-#[test]
 fn a_computer_keeps_its_pop_up_list() {
     let (db, mut st) = phone(Look::Modern);
     st.desktop = true;
@@ -698,15 +686,6 @@ fn the_menu_covers_the_header_button_and_closes_on_a_tap_outside() {
     assert_eq!(st.screen, Screen::MangaDetail);
 }
 
-#[test]
-fn classic_keeps_its_more_button_and_gets_the_same_lines() {
-    let (db, mut st) = phone(Look::Classic);
-    let b = st.title_action_buttons().into_iter().find(|(_, b)| *b == TitleButton::More).map(|(r, _)| r).unwrap();
-    tap_rect(&mut st, &db, b);
-    assert!(menu_labels(&st).contains(&"Mark all as read".to_string()));
-    assert!(menu_labels(&st).contains(&"Remove from library".to_string()));
-}
-
 // ---- the main button and the other two ----
 
 #[test]
@@ -800,14 +779,6 @@ fn the_tab_you_came_from_stays_lit() {
     let col = gp::bar_column(bar, 3, 5, st.density);
     tap(&mut st, &db, col.x + col.w * 0.5, col.y + col.h * 0.5);
     assert_eq!(st.screen, Screen::Main(MainTab::Browse), "the bar works on the title page");
-}
-
-#[test]
-fn classic_has_no_floating_bar_on_the_title_page() {
-    let (_db, st) = phone(Look::Classic);
-    assert_eq!(st.bar_tab(), None);
-    assert!(!st.floating_bar());
-    assert!(st.detail_fab_rect().is_some(), "Classic keeps its docked Continue bar");
 }
 
 // ---- loading and failing ----
@@ -997,21 +968,6 @@ fn a_tap_on_a_download_line_still_queues_it_from_the_grown_list() {
     tap_rect(&mut st, &db, row);
     assert_eq!(st.title_menu, None);
     assert_eq!(queued(&st), ["Chapter 1"], "the first line queues the next chapter");
-}
-
-#[test]
-fn classic_keeps_the_download_sheet_at_the_bottom() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
-        let (db, mut st) = phone(look);
-        st.settings.frosted_glass = frosted;
-        let b = if look == Look::Classic { st.title_action_buttons().into_iter().find(|(_, b)| *b == TitleButton::Download).map(|(r, _)| r).unwrap() } else { st.title_flow().download };
-        tap_rect(&mut st, &db, b);
-        st.advance_motion_ms(0.0);
-        assert!(st.pop_view().is_none(), "{look:?}");
-        let sh = st.dl_sheet().unwrap();
-        assert!(sh.sheet.y + sh.sheet.h > st.height - 16.0 * st.density, "{look:?}: still along the bottom");
-        assert!(st.overlay_open());
-    }
 }
 
 // ---- Round 2, E8: the category list opened from a title page ----

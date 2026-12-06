@@ -38,14 +38,6 @@ fn scrolling_takes_the_light_off() {
 }
 
 #[test]
-fn buttons_light_up_too() {
-    let (db, mut st) = title_page();
-    let (b, _) = st.title_action_buttons()[2];
-    st.on_touch(0, b.x + 10.0, b.y + 10.0, 1000, &db);
-    assert!(st.pressed.is_some_and(|p| p.contains(b.x + 10.0, b.y + 10.0)));
-}
-
-#[test]
 fn a_computer_uses_its_hover_light_instead() {
     let (db, mut st) = title_page();
     st.desktop = true;

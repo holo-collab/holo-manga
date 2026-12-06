@@ -709,14 +709,3 @@ fn the_titles_are_not_built_again_while_the_history_has_not_changed() {
     assert_eq!(st.history_pickup_builds, built + 1, "the history changed");
 }
 
-#[test]
-fn classic_more_on_a_phone_keeps_its_old_four_thin_groups() {
-    let (_db, st) = room(420.0, Look::Classic, Screen::Main(MainTab::More));
-    assert_eq!(st.more_columns().0, 1);
-    let infos = st.more_infos();
-    let y = |r: MoreRow| infos.iter().find(|i| i.row == r).unwrap().y;
-    // Private library alone in its group: a gap before and after it, as before.
-    let gap_before = y(MoreRow::PrivateLibrary) - (y(MoreRow::Incognito) + infos.iter().find(|i| i.row == MoreRow::Incognito).unwrap().h);
-    let gap_after = y(MoreRow::Categories) - (y(MoreRow::PrivateLibrary) + infos.iter().find(|i| i.row == MoreRow::PrivateLibrary).unwrap().h);
-    assert!(gap_before > 0.0 && gap_after > 0.0);
-}

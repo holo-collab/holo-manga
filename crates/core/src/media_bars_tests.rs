@@ -18,7 +18,7 @@ fn tap_at(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
 // ---------------------------------------------------------------- the reader
 
 /// A phone-sized reader in `look`, on chapter 2 of 2 (the older one), page 5 of 20, bars shown.
-fn reader(look: Look, mode: ReaderMode) -> (MangaDb, AppState) {
+pub(crate) fn reader(look: Look, mode: ReaderMode) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(D);
     st.settings.look = look;
@@ -255,24 +255,6 @@ fn the_bars_ignore_taps_when_hidden_and_a_middle_tap_still_shows_them() {
 }
 
 #[test]
-fn classic_keeps_its_square_bars_and_their_touch_areas() {
-    let (db, mut st) = reader(Look::Classic, ReaderMode::Ltr);
-    let d = D;
-    let bar = st.reader_bar();
-    assert_eq!(bar, Rect::new(60.0 * d, 2400.0 - 48.0 - 74.0 * d + 10.0 * d, 1080.0 - 120.0 * d, 32.0 * d));
-    assert_eq!(st.reader_settings_button(), Rect::new(1080.0 - 56.0 * d, 72.0 + 5.0 * d, 50.0 * d, 44.0 * d));
-    // The whole top strip is the bar; its left 56 is back.
-    assert_eq!(st.reader_hud_at(10.0, 100.0), Some(ReaderHit::Back));
-    assert_eq!(st.reader_hud_at(540.0, 100.0), Some(ReaderHit::Bar));
-    // The chapter areas keep their old places at the ends of the bar.
-    let y = bar.y + bar.h * 0.5;
-    assert_eq!(st.reader_hud_at(20.0, y), Some(ReaderHit::ChapterLeft));
-    assert_eq!(st.reader_hud_at(1060.0, y), Some(ReaderHit::ChapterRight));
-    tap_at(&mut st, &db, 1060.0, y);
-    assert_eq!(chapter(&st), 0, "right is next in Classic too");
-}
-
-#[test]
 fn modern_reader_bars_draw_where_they_are_touched_for_translate_too() {
     // The translate button's rectangle comes from the same layout as the drawing.
     let (_db, st) = reader(Look::Modern, ReaderMode::Ltr);
@@ -290,7 +272,7 @@ const SERVERS: &str = r#"[
 
 /// A phone held sideways in `look`, playing episode 2 of 3 (so it has a next and a previous
 /// one), 90 seconds in of a 24 minute episode, controls showing.
-fn player(look: Look) -> (MangaDb, AppState) {
+pub(crate) fn player(look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(D);
     st.settings.look = look;
@@ -389,8 +371,8 @@ fn the_old_top_pills_are_gone_in_modern_and_still_there_in_classic() {
         st.player.as_mut().unwrap().osd_visible = true;
     }
     let (_db, st) = player(Look::Classic);
-    assert!(st.player_quality_rect().w > 0.0 && st.player_speed_rect().w > 0.0);
-    assert!(st.player_settings_rect().w == 0.0, "Classic has no settings button");
+    assert!(st.player_quality_rect().w == 0.0 && st.player_speed_rect().w == 0.0, "no old pills in Classic either");
+    assert!(st.player_settings_rect().w > 0.0, "Classic has the settings button");
 }
 
 fn menu_rows(st: &AppState) -> Vec<(String, bool, Option<PanelAct>)> {
@@ -487,8 +469,8 @@ fn the_modern_drawer_floats_16_in_from_the_edges() {
     assert_eq!(dr.y + dr.h, st.height - st.bot_ins - 16.0 * D);
     let row = st.player_drawer_row_rect(0);
     assert!(row.x >= dr.x && row.x + row.w <= dr.x + dr.w && row.y >= dr.y, "the first row is inside it");
-    let (_db, st) = player(Look::Classic);
-    assert_eq!(st.player_drawer_rect().x + st.player_drawer_rect().w, st.width, "Classic keeps the full-height drawer");
+    let (_db, c) = player(Look::Classic);
+    assert_eq!(c.player_drawer_rect(), dr, "Classic has the same drawer");
 }
 
 #[test]
@@ -621,17 +603,6 @@ fn the_time_labels_make_room_for_hours() {
     let short = st.player_time_w();
     st.player.as_mut().unwrap().duration_ms = 3_900_000;
     assert!(st.player_time_w() > short);
-}
-
-#[test]
-fn classic_player_keeps_its_old_places() {
-    let (_db, st) = player(Look::Classic);
-    let d = D;
-    assert_eq!(st.player_back_rect(), Rect::new(0.0, 0.0, 64.0 * d, 64.0 * d));
-    assert_eq!(st.player_play_rect(), Rect::new(1170.0 - 36.0 * d, 540.0 - 36.0 * d, 72.0 * d, 72.0 * d));
-    assert_eq!(st.player_skip_rect(1), Rect::new(1170.0 + 150.0 * d - 28.0 * d, 540.0 - 28.0 * d, 56.0 * d, 56.0 * d));
-    assert_eq!(st.player_seekbar_rect(), Rect::new(24.0 * d, 1080.0 - 64.0 * d, 2340.0 - 48.0 * d, 40.0 * d));
-    assert!(st.player_skip_intro_rect().is_none(), "Classic has no such button");
 }
 
 // ---------------------------------------------------------------- wide windows

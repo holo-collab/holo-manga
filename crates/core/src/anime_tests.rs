@@ -172,41 +172,6 @@ fn repo_page_labels_anime_repos() {
     assert_eq!(st.repo_kind_label(&repo("https://x/empty/index.pb")), "");
 }
 
-#[test]
-fn gear_opens_settings_only_for_configurable_sources() {
-    let (db, mut st) = ui_state();
-    st.settings.source_langs.clear();
-    st.screen = Screen::Main(MainTab::Browse);
-    st.browse_subtab = BrowseSubTab::Sources;
-    st.sources = vec![
-        SourceInfo { id: 21, name: "A Plain".into(), lang: "en".into(), supports_latest: true, ..Default::default() },
-        SourceInfo { id: 22, name: "B Configurable".into(), lang: "en".into(), supports_latest: true, configurable: true, ..Default::default() },
-    ];
-    let settings_cmds = |st: &AppState| {
-        st.cmds.iter().filter_map(|c| match c { AppCmd::OpenSourceSettings { source_id } => Some(*source_id), _ => None }).collect::<Vec<_>>()
-    };
-    let rows: Vec<(usize, Vec<i64>)> = st
-        .source_rows()
-        .into_iter()
-        .enumerate()
-        .filter_map(|(i, (_, _, r))| if let SourceRow::Site(ids) = r { Some((i, ids)) } else { None })
-        .collect();
-    assert_eq!(rows.len(), 2);
-    for (i, ids) in rows {
-        st.cmds.clear();
-        let cog = st.source_buttons(i).into_iter().find(|(_, b)| *b == SourceButton::Settings);
-        if ids == [22] {
-            let r = cog.expect("a cog on the configurable source").0;
-            st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
-            assert_eq!(settings_cmds(&st), vec![22]);
-            assert!(!matches!(st.screen, Screen::SourceBrowse), "the cog does not open the source");
-        } else {
-            assert!(cog.is_none(), "no cog on a source without settings");
-        }
-        st.screen = Screen::Main(MainTab::Browse);
-    }
-}
-
 fn episode_cmds(st: &AppState) -> Vec<(i64, String, String)> {
     st.cmds
         .iter()
@@ -481,13 +446,13 @@ fn a_sharpened_chapter_is_not_upscaled_again_while_reading() {
 fn reader_settings_switch_turns_download_sharpening_on_and_off() {
     let (db, mut st) = ui_state();
     st.screen = Screen::SettingsSub(SettingsSection::Reader);
-    let (d, hb) = (st.density, st.header_bottom());
-    let y = hb + 7.5 * 68.0 * d;
-    st.on_touch(0, 300.0, y, 10_000, &db);
-    st.on_touch(2, 300.0, y, 10_040, &db);
+    let row = st.settings_row_rect(SettingsSection::Reader, 7);
+    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    st.on_touch(0, x, y, 10_000, &db);
+    st.on_touch(2, x, y, 10_040, &db);
     assert!(db.load_settings().download_sharpen);
-    st.on_touch(0, 300.0, y, 11_000, &db);
-    st.on_touch(2, 300.0, y, 11_040, &db);
+    st.on_touch(0, x, y, 11_000, &db);
+    st.on_touch(2, x, y, 11_040, &db);
     assert!(!db.load_settings().download_sharpen);
 }
 

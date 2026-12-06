@@ -60,10 +60,10 @@ fn a_wide_desktop_window_has_the_labelled_sidebar_and_a_narrower_one_the_rail() 
     for look in [Look::Modern, Look::Classic] {
         let mut st = library(true, 800.0);
         st.settings.look = look;
-        // Too narrow for labels beside icons: Classic keeps its rail, Modern the phone's layout.
-        assert_eq!(st.nav_rail_width(), if look == Look::Classic { 80.0 * 1.5 } else { 0.0 }, "{look:?}");
+        // Too narrow for labels beside icons: both looks have the phone's layout.
+        assert_eq!(st.nav_rail_width(), 0.0, "{look:?}");
     }
-    assert_eq!(library(false, 1280.0).nav_rail_width(), 80.0 * 1.5, "the phone keeps its rail");
+    { let (mut a, mut b) = (library(false, 1280.0), library(false, 1280.0)); a.settings.look = Look::Modern; b.settings.look = Look::Classic; assert_eq!(a.nav_rail_width(), b.nav_rail_width(), "the wide touch screen has the same rail in both looks"); }
 }
 
 #[test]
@@ -93,12 +93,13 @@ fn desktop_covers_sit_on_the_boards_grid_with_room_for_two_title_lines() {
     st.settings.look = Look::Classic;
     let classic = st.grid_metrics(false);
     assert_eq!((classic.card_w, classic.cover_h, classic.pad, classic.gap_x, classic.gap_y, classic.below), (modern.card_w, modern.cover_h, modern.pad, modern.gap_x, modern.gap_y, modern.below));
-    // ... and on a phone its names are still on a band over the cover, unless the comfortable layout is chosen.
+    // ... and so has a phone.
     let mut phone = library(false, 412.0);
+    phone.settings.look = Look::Modern;
+    let pm = phone.grid_metrics(false);
     phone.settings.look = Look::Classic;
-    assert_eq!(phone.grid_metrics(false).below, 0.0);
-    assert_eq!(phone.grid_metrics(true).below, 36.0 * 1.5);
-    assert_eq!(phone.grid_metrics(false).pad, 6.0 * 1.5);
+    let pc = phone.grid_metrics(false);
+    assert_eq!((pc.card_w, pc.cover_h, pc.pad, pc.gap_x, pc.gap_y, pc.below), (pm.card_w, pm.cover_h, pm.pad, pm.gap_x, pm.gap_y, pm.below));
 }
 
 #[test]
@@ -121,12 +122,7 @@ fn desktop_covers_start_and_end_on_the_margin() {
 
 #[test]
 fn the_phone_grid_follows_each_looks_board() {
-    // Classic: 6 dp margin and gaps, names on the cover unless comfortable.
     let mut st = library(false, 400.0);
-    st.settings.look = Look::Classic;
-    let g = st.grid_metrics(false);
-    assert_eq!((g.pad, g.gap_x, g.gap_y, g.below), (6.0 * 1.5, 6.0 * 1.5, 6.0 * 1.5, 0.0));
-    assert_eq!(st.grid_metrics(true).below, 36.0 * 1.5);
     // Modern: a 16 dp margin and 12 across, 16 down; the name 6 under a 2:3 cover in a 34 box.
     st.settings.look = Look::Modern;
     let g = st.grid_metrics(false);

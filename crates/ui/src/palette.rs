@@ -313,11 +313,21 @@ pub const CLASSIC: Palette = Palette {
     ty: &CLASSIC_TYPE,
 };
 
-/// Classic in a computer's window: Classic's colours, type and flat fills on Modern's layout.
+/// Classic's type on Modern's layout: the same sizes, except the large title of a tab page, which
+/// is Modern's 34 (an 18 would be lost over the big header and the Manga | Anime control).
+pub const CLASSIC_FLAT_TYPE: TypeScale = {
+    let mut styles = CLASSIC_TYPE.styles;
+    styles[0] = ts(34.0, Weight::Bold);
+    TypeScale { styles }
+};
+
+/// Classic on Modern's layout (every size): Classic's colours, type and flat fills in Modern's
+/// places. `round` runs Modern's drawing, `square` turns every rounding off.
 pub const CLASSIC_DESK: Palette = Palette {
     on_alpha: 0.18,
     round: true,
     square: true,
+    ty: &CLASSIC_FLAT_TYPE,
     ..CLASSIC
 };
 
@@ -489,7 +499,7 @@ pub fn reader_content_palette(st: &AppState) -> &'static Palette {
 /// The palette the screens draw with right now.
 pub fn palette(st: &AppState) -> &'static Palette {
     if st.settings.look == Look::Classic {
-        if st.classic_desk() { &CLASSIC_DESK } else { &CLASSIC }
+        if st.classic_flat() { &CLASSIC_DESK } else { &CLASSIC }
     } else if st.dark() {
         &MODERN_DARK
     } else {

@@ -108,8 +108,8 @@ fn a_folded_phone_and_a_computer_and_classic_keep_the_columns_they_had() {
     assert_eq!(st.grid_cols(), 5);
     let mut st = fold_lib(599.0, 3);
     st.settings.look = Look::Classic;
-    assert!(!st.wide_touch());
-    assert_eq!(st.grid_cols(), 3, "Classic keeps the setting (under 600 dp of room)");
+    let m = { let mut m = fold_lib(599.0, 3); m.settings.look = Look::Modern; m };
+    assert_eq!((st.wide_touch(), st.grid_cols()), (m.wide_touch(), m.grid_cols()), "Classic has Modern\'s columns");
 }
 
 #[test]

@@ -514,6 +514,9 @@ impl AppState {
     /// the same wrap layout reads: the name, the note and a switch.
     pub fn appearance_toggle_rows(&self) -> Vec<(String, String, SetRowKind)> {
         let mut rows = Vec::with_capacity(2);
+        if !self.look_rows_shown() {
+            return rows;
+        }
         if self.frosted_row_shown() {
             rows.push(("Frosted glass".to_string(), self.glass_text().to_string(), SetRowKind::Toggle(self.settings.frosted_glass)));
         }
@@ -563,6 +566,8 @@ impl AppState {
         let head_h = |sec: SettingsSection| -> f32 {
             if sec != SettingsSection::Appearance {
                 0.0
+            } else if modern && !self.look_rows_shown() {
+                (16.0 + gp::LOOK_CARD_H_DP + 16.0) * d
             } else if modern {
                 (16.0 + gp::LOOK_CARD_H_DP + 16.0 + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP + gp::SEG_H_DP + 12.0) * d + toggles_h
             } else {
@@ -595,7 +600,9 @@ impl AppState {
                     let ty = ly + (gp::LOOK_CARD_H_DP + 16.0) * d;
                     let name = Rect::new(card.x + 16.0 * d, ty, col_w - 32.0 * d, gp::LABEL_H_DP * d);
                     let track_y = ty + (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
-                    theme = Some((name, gp::segmented(card.x + 16.0 * d, track_y, col_w - 32.0 * d, 3, d).taps));
+                    if self.look_rows_shown() {
+                        theme = Some((name, gp::segmented(card.x + 16.0 * d, track_y, col_w - 32.0 * d, 3, d).taps));
+                    }
                     let fy = track_y + (gp::SEG_H_DP + 12.0) * d;
                     let mut at = toggles.iter();
                     if self.frosted_row_shown() {

@@ -12,16 +12,35 @@ use manga_platform::render::Renderer;
 use std::borrow::Cow;
 
 use crate::glass::{self, Fill, LineIcon};
-use crate::palette::{Role, READER, READER_INK, READER_INK_SOFT, READER_MAIN, READER_SLIDER, READER_TRACK_ALPHA};
+use crate::palette::{Palette, Role, READER, READER_INK, READER_INK_SOFT, READER_MAIN, READER_SLIDER, READER_TRACK_ALPHA};
 
 /// How the bars are filled: over the blurred page (`frost`, the reader: its caller captured the
 /// strips), or the glass colour over the picture (the player: the video is not ours to blur), or
 /// the same colour solid when glass is off.
 fn bar_fill(st: &AppState, frost: bool) -> Fill {
+    if st.classic_flat() {
+        return Fill::Solid;
+    }
     match (st.settings.frosted_glass, frost) {
         (false, _) => Fill::Solid,
         (true, true) => Fill::Frost,
         (true, false) => Fill::Over,
+    }
+}
+
+/// The palette of the bars and their panels: the reader's dark one in Modern, Classic's own flat
+/// one (opaque dark, its blue, square) in Classic. The places are the same.
+pub(crate) fn media_pal(st: &AppState) -> &'static Palette {
+    if st.classic_flat() { &crate::palette::CLASSIC_DESK } else { &READER }
+}
+
+/// The two inks of a bar: the name and glyphs, the grey line and numbers.
+pub(crate) fn media_inks(st: &AppState) -> (Rgba, Rgba) {
+    if st.classic_flat() {
+        let p = &crate::palette::CLASSIC_DESK;
+        (Rgba::hex(p.text), Rgba::hex(p.glass_ink))
+    } else {
+        (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT))
     }
 }
 
@@ -36,9 +55,9 @@ fn icon(batch: &mut Batch, ic: LineIcon, boxr: Rect, d: f32, col: Rgba) {
 }
 
 /// A round tint behind a lit button (the translation showing, the settings list open).
-fn lit(batch: &mut Batch, boxr: Rect, d: f32) {
+fn lit(batch: &mut Batch, pal: &Palette, boxr: Rect, d: f32) {
     let inner = Rect::new(boxr.x + 4.0 * d, boxr.y + 4.0 * d, boxr.w - 8.0 * d, boxr.h - 8.0 * d);
-    batch.rect(inner, glass::on_fill(&READER), inner.h * 0.5);
+    batch.rect(inner, glass::on_fill(pal), inner.h * 0.5);
 }
 
 /// The track of a slider and what is filled, and the handle. `fill_from_right` is for a slider
@@ -77,6 +96,26 @@ pub(crate) fn slider(batch: &mut Batch, d: f32, touch: Rect, frac: f32, fill_fro
     }
 }
 
+/// A slider in the look: Modern's white capsule (or lens) handle, or Classic's flat square one in
+/// its blue on a dark track, with nothing under it and nothing that grows.
+pub(crate) fn slider_for(batch: &mut Batch, st: &AppState, touch: Rect, frac: f32, fill_from_right: bool, grown: bool) {
+    if !st.classic_flat() {
+        return slider(batch, st.density, touch, frac, fill_from_right, grown);
+    }
+    let (d, pal) = (st.density, &crate::palette::CLASSIC_DESK);
+    let cy = touch.y + touch.h * 0.5;
+    let track = Rect::new(touch.x, cy - 3.0 * d, touch.w, 6.0 * d);
+    batch.rect(track, Rgba::hex(0x303030), 0.0);
+    let kw = 12.0 * d;
+    let len = (touch.w * frac.clamp(0.0, 1.0)).clamp(0.0, touch.w);
+    let (fx, knob) = if fill_from_right { (touch.x + touch.w - len, touch.x + touch.w - len) } else { (touch.x, touch.x + len) };
+    if len > 0.0 {
+        batch.rect(Rect::new(fx, track.y, len, track.h), Rgba::hex(pal.accent), 0.0);
+    }
+    let knob = knob.clamp(touch.x + kw * 0.5, (touch.x + touch.w - kw * 0.5).max(touch.x + kw * 0.5));
+    batch.rect(Rect::new(knob - kw * 0.5, cy - 12.0 * d, kw, 24.0 * d), Rgba::hex(pal.accent), 0.0);
+}
+
 /// The handle at rest: Apple's slider knob, a white capsule 37 by 24.
 const KNOB_W_DP: f32 = 37.0;
 const KNOB_H_DP: f32 = 24.0;
@@ -86,32 +125,31 @@ const KNOB_LENS_H_DP: f32 = 32.0;
 
 /// Two lines of words in a bar: the name (15 medium) over a grey line (13).
 #[allow(clippy::too_many_arguments)]
-fn two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, d: f32, bar: Rect, x: f32, room: f32, name: &str, sub: &str) {
-    let pal = &READER;
+fn two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, inks: (Rgba, Rgba), d: f32, bar: Rect, x: f32, room: f32, name: &str, sub: &str) {
     let (em1, em2) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     let top = bar.y + (bar.h - 38.0 * d) * 0.5;
-    r.text(gl, batch, name, x, label_baseline(top, 20.0 * d, em1), em1, room, Rgba::hex(READER_INK), pal.weight(Role::RowTitle));
-    r.text(gl, batch, sub, x, label_baseline(top + 20.0 * d, 18.0 * d, em2), em2, room, Rgba::hex(READER_INK_SOFT), pal.weight(Role::RowDesc));
+    r.text(gl, batch, name, x, label_baseline(top, 20.0 * d, em1), em1, room, inks.0, pal.weight(Role::RowTitle));
+    r.text(gl, batch, sub, x, label_baseline(top + 20.0 * d, 18.0 * d, em2), em2, room, inks.1, pal.weight(Role::RowDesc));
 }
 
 /// A 13 dp number or time in a bar, centred on the bar's middle line, left aligned at `x`.
-fn bar_words(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, d: f32, bar: Rect, x: f32, room: f32, text: &str) {
-    let pal = &READER;
+fn bar_words(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, soft: Rgba, d: f32, bar: Rect, x: f32, room: f32, text: &str) {
     let em = 13.0 * d;
-    r.text(gl, batch, text, x, label_baseline(bar.y, bar.h, em), em, room, Rgba::hex(READER_INK_SOFT), pal.weight(Role::Chip));
+    r.text(gl, batch, text, x, label_baseline(bar.y, bar.h, em), em, room, soft, pal.weight(Role::Chip));
 }
 
 /// The reader's two bars while they are shown.
 pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(reader) = st.reader.as_ref() else { return };
-    let (d, pal, fill) = (st.density, &READER, bar_fill(st, true));
-    let (ink, soft) = (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT));
+    let (d, pal, fill) = (st.density, media_pal(st), bar_fill(st, true));
+    let inks = media_inks(st);
+    let (ink, soft) = inks;
     let rtl = st.reader_bar_rtl();
 
     // Top: Back, the name over the chapter, Translate (when there is a translation), Settings.
     let tb = st.reader_top_bar();
     // Modern: Back is a round glass button of its own, the title and icons share one capsule.
-    let tb = if st.settings.look == manga_core::model::Look::Modern {
+    let tb = if st.modern() {
         glass::draw_capsule(batch, pal, d, st.reader_top_back(), fill, 0);
         let cap = st.reader_top_capsule();
         glass::draw_bar(batch, pal, d, cap, fill, 0);
@@ -125,16 +163,16 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let (bx, by) = mid(top.back);
     glass::draw_back_chevron(batch, bx, by, d, soft);
     let chapter = reader.chapter().map(|c| c.name.as_str()).unwrap_or("");
-    two_lines(gl, r, batch, d, tb, top.title_x, top.title_w, &reader.manga.title, chapter);
+    two_lines(gl, r, batch, pal, inks, d, tb, top.title_x, top.title_w, &reader.manga.title, chapter);
     if let Some(t) = translate {
         let on = st.settings.show_translated;
         if on {
-            lit(batch, t, d);
+            lit(batch, pal, t, d);
         }
         icon(batch, LineIcon::Translate, t, d, if on { Rgba::hex(pal.accent) } else { soft });
     }
     if st.reader_sheet_open {
-        lit(batch, top.settings, d);
+        lit(batch, pal, top.settings, d);
     }
     icon(batch, LineIcon::Sliders, top.settings, d, if st.reader_sheet_open { Rgba::hex(pal.accent) } else { soft });
 
@@ -152,8 +190,8 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let s = st.reader_bar();
     let total = reader.pages.len().max(1);
     let frac = if total > 1 { reader.current_page as f32 / (total - 1) as f32 } else { 1.0 };
-    slider(batch, d, s, frac, rtl, st.scrubbing);
-    bar_words(gl, r, batch, d, bb, st.reader_count_x(), right.x - st.reader_count_x(), &st.reader_texts.1);
+    slider_for(batch, st, s, frac, rtl, st.scrubbing);
+    bar_words(gl, r, batch, pal, soft, d, bb, st.reader_count_x(), right.x - st.reader_count_x(), &st.reader_texts.1);
 
     if st.scrubbing {
         // The page number over the handle while the finger is on the slider.
@@ -172,15 +210,16 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 
 /// The small page count that stays in the corner while the bars are hidden: a dark glass pill.
 pub(crate) fn draw_reader_corner_count(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let (d, pal) = (st.density, &READER);
+    let (d, pal) = (st.density, media_pal(st));
     let text = &st.reader_texts.1;
+    let soft = media_inks(st).1;
     let em = 13.0 * d;
     let lw = r.measure(text, em, st.width, pal.weight(Role::Chip));
     let (bw, bh) = (lw + 20.0 * d, 28.0 * d);
     let bar = st.reader_bottom_bar();
     let pill = Rect::new(st.width - bw - 16.0 * d, bar.y + bar.h - bh, bw, bh);
     batch.rect(pill, Rgba::hex(pal.glass).with_alpha(pal.glass_alpha), bh * 0.5);
-    r.text(gl, batch, text, pill.x + 10.0 * d, label_baseline(pill.y, bh, em), em, bw, Rgba::hex(READER_INK_SOFT), pal.weight(Role::Chip));
+    r.text(gl, batch, text, pill.x + 10.0 * d, label_baseline(pill.y, bh, em), em, bw, soft, pal.weight(Role::Chip));
 }
 
 /// A whole number as text without making a `String`.
@@ -216,13 +255,14 @@ pub(crate) fn speed_text(s: f32) -> Cow<'static, str> {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, episode: &str, busy: bool, failed: bool, playing: bool, shown_ms: i64) {
     let Some(p) = st.player.as_ref() else { return };
-    let (d, pal, fill) = (st.density, &READER, bar_fill(st, false));
-    let (ink, soft) = (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT));
+    let (d, pal, fill) = (st.density, media_pal(st), bar_fill(st, false));
+    let inks = media_inks(st);
+    let (ink, soft) = inks;
 
     // Top, as on the board: Back, the title over the episode, subtitles and settings. Quality,
     // speed, the episode list, the episode steps and the lock are rows of the settings list.
     let tb = st.player_top_bar();
-    let tb = if st.settings.look == manga_core::model::Look::Modern {
+    let tb = if st.modern() {
         glass::draw_capsule(batch, pal, d, st.player_top_back(), fill, 0);
         let cap = st.player_top_capsule();
         glass::draw_bar(batch, pal, d, cap, fill, 0);
@@ -235,17 +275,17 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let (bx, by) = mid(back);
     glass::draw_back_chevron(batch, bx, by, d, soft);
     let (tx, room) = st.player_title_room();
-    two_lines(gl, r, batch, d, tb, tx, room, title, episode);
+    two_lines(gl, r, batch, pal, inks, d, tb, tx, room, title, episode);
     let c = st.player_subs_rect();
     let on = p.sub_track.is_some();
     if on {
-        lit(batch, c, d);
+        lit(batch, pal, c, d);
     }
     icon(batch, LineIcon::List, c, d, if on { Rgba::hex(pal.accent) } else { soft });
     let sets = st.player_settings_rect();
     let open = p.drawer_open && p.panel == manga_core::player::PlayerPanel::Menu;
     if open {
-        lit(batch, sets, d);
+        lit(batch, pal, sets, d);
     }
     icon(batch, LineIcon::Sliders, sets, d, if open { Rgba::hex(pal.accent) } else { soft });
 
@@ -285,15 +325,15 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let (ex, tx2) = st.player_time_xs();
     let tw = st.player_time_w();
     // A little room over the estimate, so the words are never cut.
-    bar_words(gl, r, batch, d, bb, ex, tw + 12.0 * d, &p.clock_text.0);
-    bar_words(gl, r, batch, d, bb, tx2, tw + 12.0 * d, &p.clock_text.1);
+    bar_words(gl, r, batch, pal, soft, d, bb, ex, tw + 12.0 * d, &p.clock_text.0);
+    bar_words(gl, r, batch, pal, soft, d, bb, tx2, tw + 12.0 * d, &p.clock_text.1);
     let frac = if p.duration_ms > 0 { (shown_ms as f32 / p.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
-    slider(batch, d, st.player_seekbar_rect(), frac, false, p.down.is_some() && p.moved || st.player_seek_held());
+    slider_for(batch, st, st.player_seekbar_rect(), frac, false, p.down.is_some() && p.moved || st.player_seek_held());
     if let Some(b) = st.player_skip_intro_rect() {
-        batch.rect(b, Rgba::hex(READER_MAIN), b.h * 0.5);
+        batch.rect(b, Rgba::hex(if st.classic_flat() { pal.main } else { READER_MAIN }), b.h * 0.5);
         let em = pal.px(Role::Button, d);
         let w = r.measure("Skip intro", em, b.w, pal.weight(Role::Button));
-        r.text(gl, batch, "Skip intro", b.x + (b.w - w) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(0xFFFFFF), pal.weight(Role::Button));
+        r.text(gl, batch, "Skip intro", b.x + (b.w - w) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(if st.classic_flat() { pal.on_main } else { 0xFFFFFF }), pal.weight(Role::Button));
     }
 }
 
@@ -301,9 +341,10 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
 pub(crate) fn draw_unlock_hint(batch: &mut Batch, st: &AppState) {
     let d = st.density;
     let l = st.player_lock_rect();
-    batch.rect(l, Rgba::hex(READER_MAIN), l.h * 0.5);
+    let flat = st.classic_flat();
+    batch.rect(l, Rgba::hex(if flat { media_pal(st).main } else { READER_MAIN }), l.h * 0.5);
     let (cx, cy) = mid(l);
-    glass::draw_line_icon(batch, LineIcon::Lock, cx, cy, 20.0 * d, Rgba::hex(0xFFFFFF));
+    glass::draw_line_icon(batch, LineIcon::Lock, cx, cy, 20.0 * d, Rgba::hex(if flat { media_pal(st).on_main } else { 0xFFFFFF }));
 }
 
 /// A small chevron pointing right, `size` tall.
@@ -320,8 +361,9 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
     use manga_core::player::PlayerPanel;
     use manga_core::ui::PanelAct;
     let Some(p) = st.player.as_ref() else { return };
-    let (d, pal) = (st.density, &READER);
-    let (ink, soft, accent) = (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT), Rgba::hex(pal.accent));
+    let (d, pal) = (st.density, media_pal(st));
+    let (ink, soft) = media_inks(st);
+    let accent = Rgba::hex(pal.accent);
     let dr = st.player_drawer_rect();
     if !grown {
         glass::glass_surface(batch, pal, d, dr, 24.0 * d, Fill::Solid, 0, true);

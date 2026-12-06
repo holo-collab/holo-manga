@@ -680,7 +680,7 @@ fn the_search_field_is_one_glass_capsule_from_back_to_the_cross_with_the_typing_
     st.settings.frosted_glass = false;
     assert_eq!(st.inline_field_rect(), Some(f), "Frosted glass off: the same field in the same place");
     let (_db2, classic) = base(Look::Classic);
-    assert!(classic.inline_field_rect().is_none(), "Classic keeps its Back, cross and underline");
+    assert_eq!(classic.inline_field_rect(), Some(f), "Classic has the same field in the same place");
 }
 
 #[test]
@@ -805,7 +805,8 @@ fn an_unfolded_phone_in_modern_gets_the_glass_pages_and_the_floating_bar_like_a_
 #[test]
 fn classic_and_a_big_tablet_keep_their_rail_and_a_narrow_phone_its_bar() {
     let (_db, st) = unfolded(Look::Classic, 700.0);
-    assert!(st.use_nav_rail() && !st.glass_page(), "Classic keeps the rail from 580 dp");
+    let (_db, m) = unfolded(Look::Modern, 700.0);
+    assert_eq!((st.use_nav_rail(), st.glass_page()), (m.use_nav_rail(), m.glass_page()), "Classic has the same rail or bar as Modern");
     let (_db, st) = unfolded(Look::Modern, 1000.0);
     assert!(st.use_nav_rail(), "a tablet of 900 dp and over keeps the rail");
     let (_db, st) = unfolded(Look::Modern, 400.0);

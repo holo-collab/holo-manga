@@ -22,7 +22,28 @@ use crate::title_screen_tests::{paint, title_state};
 
 const D: f32 = 2.0;
 
+/// The window sizes every check runs at (name, width dp, height dp): the phone, the folded-out
+/// phone, a computer window just under the panel's 900 dp, and two wide ones.
+pub(crate) const SIZES: [(&str, f32, f32); 5] = [("390", 390.0, 844.0), ("691", 691.0, 829.0), ("880", 880.0, 800.0), ("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)];
+
+/// Puts a state into the window size `w_dp` x `h_dp`: under 500 dp wide it stays the phone it was
+/// built as (390 x 844 dp at 2x), under 800 dp it is the folded-out phone (691 x 829 dp at 1.5625x,
+/// still a touch screen), and from 800 dp it is a computer window (the narrow one is under 900 dp).
 fn desk(st: &mut AppState, w_dp: f32, h_dp: f32) {
+    if w_dp < 500.0 {
+        return;
+    }
+    if w_dp < 800.0 {
+        let d = 1.5625;
+        st.density = d;
+        st.width = w_dp * d;
+        st.height = h_dp * d;
+        st.top_ins = 24.0 * d;
+        st.bot_ins = 16.0 * d;
+        st.set_window_width(w_dp * d);
+        st.fit_frame();
+        return;
+    }
     st.desktop = true;
     st.height = h_dp * D;
     st.top_ins = 0.0;
@@ -234,7 +255,7 @@ fn pictures_of_every_page_in_both_looks() {
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+    for (wname, w, h) in SIZES {
         for look in [Look::Modern, Look::Classic] {
             for dark in [true, false] {
                 if look == Look::Classic && !dark {
@@ -245,14 +266,16 @@ fn pictures_of_every_page_in_both_looks() {
                     let px = shot(&gl, &mut r, &mut pages, &mut st);
                     save(&format!("{tag}-{name}-{wname}"), &px);
                 }
-                if wname == "1280" {
+                if wname == "1280" || w < 900.0 {
                     for (name, mut st) in popup_states(&gl, &mut r, &mut pages, look, dark, w, h) {
                         let px = settle(&gl, &mut r, &mut pages, &mut st);
                         save(&format!("{tag}-{name}-{wname}"), &px);
                     }
-                    for (name, mut st) in column_pages_for(look, dark, w, h) {
-                        let px = shot(&gl, &mut r, &mut pages, &mut st);
-                        save(&format!("{tag}-{name}-{wname}"), &px);
+                    if wname == "1280" {
+                        for (name, mut st) in column_pages_for(look, dark, w, h) {
+                            let px = shot(&gl, &mut r, &mut pages, &mut st);
+                            save(&format!("{tag}-{name}-{wname}"), &px);
+                        }
                     }
                 }
             }
@@ -272,7 +295,7 @@ fn frame_shapes(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppSta
 
 /// What Classic must not draw on a computer's window: a rounded corner, glass, a frosted pane, a
 /// soft shadow. Dots (a status dot, a spinner's spokes) are the only round things, and small.
-fn bad_shapes(shapes: &[manga_draw::batch::Instance], d: f32) -> Vec<String> {
+pub(crate) fn bad_shapes(shapes: &[manga_draw::batch::Instance], d: f32) -> Vec<String> {
     use manga_draw::batch::{KIND_FROST, KIND_GLASS, KIND_SHAPE};
     let mut bad = Vec::new();
     for s in shapes {
@@ -302,10 +325,12 @@ fn classic_on_a_computer_window_has_no_rounded_glass_or_shadowed_part() {
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+    for (wname, w, h) in SIZES {
         let mut all = pages_for(&gl, &mut r, &mut pages, Look::Classic, true, w, h);
         if wname == "1280" {
             all.extend(column_pages_for(Look::Classic, true, w, h));
+        }
+        if wname == "1280" || w < 900.0 {
             all.extend(popup_states(&gl, &mut r, &mut pages, Look::Classic, true, w, h));
         }
         for (name, mut st) in all {
@@ -352,7 +377,7 @@ fn classics_category_tabs_are_underlined_words_in_the_chips_row() {
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+    for (wname, w, h) in SIZES {
         let mut by_look = Vec::new();
         for look in [Look::Modern, Look::Classic] {
             let all = pages_for(&gl, &mut r, &mut pages, look, true, w, h);
@@ -414,7 +439,7 @@ fn classics_cards_and_covers_are_square_and_sit_where_modern_puts_them() {
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+    for (wname, w, h) in SIZES {
         let mut firsts: std::collections::HashMap<&str, Vec<Rect>> = Default::default();
         for look in [Look::Modern, Look::Classic] {
             for (name, mut st) in pages_for(&gl, &mut r, &mut pages, look, true, w, h) {

@@ -95,18 +95,22 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
         }
     }
-    glass::draw_label(gl, r, batch, pal, d, left, top + g.theme_label_y, label_w, "Theme");
-    let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
-    let opts = st.theme_option_rects();
-    let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
-    crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+    if st.look_rows_shown() {
+        glass::draw_label(gl, r, batch, pal, d, left, top + g.theme_label_y, label_w, "Theme");
+        let modes = [("Dark", ThemeMode::Dark), ("Light", ThemeMode::Light), ("System", ThemeMode::System)];
+        let opts = st.theme_option_rects();
+        let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
+        crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
+    }
     // Frosted glass and Reduce motion: a card of their own each; on a phone the words use two
     // lines.
     let mut rows: Vec<(Rect, &str, &str, bool)> = Vec::with_capacity(2);
     if st.frosted_row_shown() {
         rows.push((st.frosted_row_rect(), "Frosted glass", st.glass_text(), st.settings.frosted_glass));
     }
-    rows.push((st.reduce_row_rect(), "Reduce motion", st.reduce_motion_text(), st.reduced_motion()));
+    if st.look_rows_shown() {
+        rows.push((st.reduce_row_rect(), "Reduce motion", st.reduce_motion_text(), st.reduced_motion()));
+    }
     for (f, name, words, on) in rows {
         card(batch, pal, d, f);
         let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);

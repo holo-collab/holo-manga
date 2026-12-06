@@ -320,7 +320,7 @@ fn a_narrow_modern_window_uses_the_phones_glass_pages_and_floating_bar() {
         assert!(st.media_switch_below(), "the Manga | Anime switch sits under the title at {w}");
         st.settings.look = Look::Classic;
         st.fit_frame();
-        assert!(!st.glass_page(), "Classic keeps its own look at {w}");
+        assert!(st.glass_page(), "Classic has the same glass pages at {w}");
         // The reader keeps the whole window and no glass page.
         st.settings.look = Look::Modern;
         st.screen = Screen::Reader;
@@ -451,14 +451,6 @@ fn the_repositories_page_in_modern_is_rows_in_one_card_with_a_paste_field_and_gr
         assert_eq!(st.repos.len(), 1, "{w:?}: removed after the second tap");
         assert!(st.repos[0].url.contains("two"));
     }
-}
-
-#[test]
-fn the_repositories_page_in_classic_keeps_its_cards_and_its_header_button() {
-    let (_db, st) = repos_page(None, Look::Classic);
-    assert!(st.repo_paste_rect().is_none());
-    assert_eq!(st.repo_card_rect(0).h, REPO_CARD_H);
-    assert_eq!(st.header_words(), "Add repo");
 }
 
 #[test]

@@ -139,11 +139,11 @@ fn the_big_title_goes_up_with_the_page_on_the_five_tabs() {
         st.scroll_y = 8.1 * d;
         assert!(st.top_scrolled(), "{screen:?}");
     }
-    // Classic keeps its fixed top.
+    // Classic has the same top.
     let (_db, mut st) = library(844.0);
     st.settings.look = Look::Classic;
     scroll_to(&mut st, 200.0);
-    assert!(!st.top_scrolled() && st.big_title_dy() == 0.0 && !st.header_edge_on());
+    assert!(st.top_scrolled() && st.big_title_dy() != 0.0 && st.header_edge_on());
 }
 
 #[test]
@@ -195,15 +195,6 @@ fn the_control_fades_out_and_the_title_does_not_fade_at_all() {
     }
 }
 
-#[test]
-fn classic_and_pages_with_a_fixed_top_have_no_fade() {
-    let (_db, mut st) = library(844.0);
-    st.settings.look = Look::Classic;
-    scroll_to(&mut st, 200.0);
-    let f = st.top_fade();
-    assert_eq!((f.big, f.small, f.switch), (1.0, 0.0, 1.0));
-}
-
 // ---- More scrolls its big title away too ----
 
 #[test]
@@ -221,10 +212,10 @@ fn more_scrolls_its_title_away_under_the_same_fade() {
     assert_eq!(st.big_title_dy(), -10.0 * d, "the big title goes up with the page");
     st.scroll_y = 200.0 * d;
     assert_eq!(st.big_title_dy(), -200.0 * d);
-    // Classic keeps More as it was.
+    // Classic scrolls it the same way.
     let (_db, mut c) = phone_on(Screen::Main(MainTab::More), 844.0, 3);
     c.settings.look = Look::Classic;
-    assert!(!c.title_scrolls());
+    assert!(c.title_scrolls());
 }
 
 // ---- a faded control takes no taps ----

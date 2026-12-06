@@ -97,10 +97,6 @@ fn the_covers_below_move_down_and_still_open() {
 
 #[test]
 fn not_on_a_narrow_phone_or_while_searching() {
-    let (db, mut st, ms) = library(false);
-    read(&db, &ms[0], "Ch 2", 4, false, 10);
-    st.reload_library(&db);
-    assert!(!st.shows_continue_row(), "a phone has History one tap away");
     let (db, mut st, ms) = library(true);
     read(&db, &ms[0], "Ch 2", 4, false, 10);
     st.reload_library(&db);
@@ -147,18 +143,6 @@ fn modern_has_one_small_card_at_the_right_of_the_chip_row() {
 }
 
 #[test]
-fn classic_has_one_flat_strip_across_the_page_under_the_tabs() {
-    let (_, st) = with_one_to_continue(Look::Classic, true);
-    let d = st.density;
-    let c = st.continue_cards()[0];
-    assert_eq!((c.x, c.w, c.h), (st.content_left(), st.content_width(), 56.0 * d));
-    let tabs_bottom = st.header_bottom() + st.cat_strip_h();
-    assert_eq!(c.y, tabs_bottom);
-    assert_eq!(st.library_grid_top(), tabs_bottom + 56.0 * d);
-    assert_eq!(st.cat_strip_h(), 38.0 * d, "Classic's tab row keeps its height");
-}
-
-#[test]
 fn a_click_on_the_card_carries_on_and_a_click_on_a_chip_does_not() {
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = with_one_to_continue(look, true);
@@ -194,12 +178,9 @@ fn the_switch_sits_at_the_right_of_both_computer_headers_and_the_phone_is_unchan
         if look == Look::Modern {
             assert_eq!(sw.h, 36.0 * d, "the segmented track is 36 high");
         }
-        // A phone keeps what it had: Classic's switch right after the title.
+        // A phone takes Modern's layout in both looks (the switch is under the title).
         st.desktop = false;
         st.width = 1080.0;
         st.density = 3.0;
-        if look == Look::Classic {
-            assert_eq!(st.media_switch_rect().x, 100.0 * 3.0);
-        }
     }
 }

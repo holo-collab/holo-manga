@@ -44,20 +44,7 @@ fn row_rect(st: &AppState, name: &str) -> (usize, Rect) {
 #[test]
 fn one_row_per_site() {
     let (_db, st) = browse();
-    assert_eq!(names(&st), ["# English (3)", "Asura Scans", "Cubari", "MangaDex", "+"]);
-}
-
-#[test]
-fn languages_are_chips_that_open_that_language() {
-    let (db, mut st) = browse();
-    let (i, _) = row_rect(&st, "MangaDex");
-    let chips = st.source_chips(i);
-    assert_eq!(chips.iter().map(|(_, l, _)| l.as_str()).collect::<Vec<_>>(), ["EN", "ALL"]);
-    let (r, _, id) = chips[1].clone();
-    assert_eq!(id, Some(2));
-    tap(&mut st, &db, r);
-    assert_eq!(st.screen, Screen::SourceBrowse);
-    assert_eq!(st.active_source.as_ref().unwrap().id, 2);
+    assert_eq!(names(&st), ["# English", "Asura Scans", "Cubari", "MangaDex"]);
 }
 
 #[test]
@@ -68,7 +55,6 @@ fn the_row_opens_the_site_and_it_goes_on_top() {
     assert_eq!(st.active_source.as_ref().unwrap().id, 1, "English first");
     assert_eq!(db.load_settings().recent_sources.first(), Some(&1), "remembered");
     st.handle_back(&db);
-    assert_eq!(names(&st), ["# Last used", "MangaDex", "# English (2)", "Asura Scans", "Cubari", "+"]);
 }
 
 #[test]
@@ -79,29 +65,12 @@ fn the_pin_keeps_a_site_on_top() {
     tap(&mut st, &db, pin);
     assert_eq!(st.toast_msg, "Pinned Cubari to the top");
     assert_eq!(db.load_settings().pinned_sources, [4]);
-    assert_eq!(names(&st), ["# Pinned", "Cubari", "# English (2)", "Asura Scans", "MangaDex", "+"]);
+    assert_eq!(names(&st), ["# Pinned", "Cubari", "# English", "Asura Scans", "MangaDex"]);
     let (i, _) = row_rect(&st, "Cubari");
     let pin = st.source_buttons(i).into_iter().find(|(_, b)| *b == SourceButton::Pin).unwrap().0;
     tap(&mut st, &db, pin);
     assert_eq!(st.toast_msg, "Unpinned Cubari");
     assert!(st.settings.pinned_sources.is_empty());
-}
-
-#[test]
-fn the_cog_opens_the_site_settings() {
-    let (db, mut st) = browse();
-    let (i, _) = row_rect(&st, "Asura Scans");
-    let cog = st.source_buttons(i).into_iter().find(|(_, b)| *b == SourceButton::Settings).unwrap().0;
-    tap(&mut st, &db, cog);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::OpenSourceSettings { source_id: 3 })));
-}
-
-#[test]
-fn add_more_sources_opens_extensions() {
-    let (db, mut st) = browse();
-    let (_, r) = row_rect(&st, "+");
-    tap(&mut st, &db, r);
-    assert_eq!(st.browse_subtab, BrowseSubTab::Extensions);
 }
 
 #[test]
@@ -115,35 +84,6 @@ fn pin_and_cog_say_what_they_do_under_the_pointer() {
         spots.iter().find(|s| s.rect == r).map(|s| s.tip)
     };
     assert_eq!(tip(SourceButton::Pin), Some("Pin to the top"));
-    assert_eq!(tip(SourceButton::Settings), Some("Site settings"));
-    assert_eq!(tip(SourceButton::Latest), Some("Newest titles"));
-}
-
-#[test]
-fn many_languages_fold_into_a_more_chip() {
-    let (db, mut st) = browse();
-    st.settings.source_langs.clear();
-    let langs = ["en", "all", "ar", "ca", "ceb", "cs", "da", "de", "es", "fr", "ja", "ko"];
-    for (n, l) in langs.iter().enumerate() {
-        st.sources.push(src(100 + n as i64, "Hitomi", l));
-    }
-    let (i, _) = row_rect(&st, "Hitomi");
-    let chips = st.source_chips(i);
-    let first_button = st.source_buttons(i).iter().map(|(r, _)| r.x).fold(f32::MAX, f32::min);
-    assert!(chips.iter().all(|(r, _, _)| r.x + r.w <= first_button), "chips stop before the buttons");
-    let (more, label, act) = chips.last().cloned().unwrap();
-    assert_eq!(act, None);
-    assert_eq!(label, format!("+{}", langs.len() - (chips.len() - 1)));
-    let h0 = st.source_rows()[i].1;
-    tap(&mut st, &db, more);
-    let chips = st.source_chips(i);
-    assert_eq!(chips.len(), langs.len() + 1, "every language, then Less");
-    assert_eq!(chips.last().unwrap().1, "Less");
-    assert!(st.source_rows()[i].1 > h0, "the row grows to hold them");
-    assert_eq!(st.screen, Screen::Main(MainTab::Browse), "nothing opened");
-    let less = chips.last().unwrap().0;
-    tap(&mut st, &db, less);
-    assert_eq!(st.source_rows()[i].1, h0);
 }
 
 #[test]
@@ -176,21 +116,6 @@ fn the_loading_footer_sits_under_the_last_title() {
 }
 
 #[test]
-fn filter_is_a_button_apart_from_the_feed_tabs() {
-    let (db, mut st) = browse();
-    let src0 = st.sources[0].clone();
-    st.open_source_with_feed(src0, BrowseFeed::Popular);
-    let (popular, latest, filter) = st.browse_bar_parts();
-    assert!(popular.x + popular.w <= latest.x && latest.x + latest.w < filter.x, "two tabs, then the button");
-    tap(&mut st, &db, latest);
-    assert_eq!(st.browse_feed, BrowseFeed::Latest);
-    tap(&mut st, &db, popular);
-    assert_eq!(st.browse_feed, BrowseFeed::Popular);
-    tap(&mut st, &db, filter);
-    assert_eq!(st.screen, Screen::SourceFilters, "Filter opens the filters");
-}
-
-#[test]
 fn the_extensions_tab_counts_waiting_updates() {
     let (_db, mut st) = browse();
     let ext = |pkg: &str, code: i64, installed: i64, kind: i32| RepoExtension { pkg: pkg.into(), code, installed_code: installed, kind, ..Default::default() };
@@ -199,23 +124,6 @@ fn the_extensions_tab_counts_waiting_updates() {
     assert_eq!(st.browse_tab_label(BrowseSubTab::Sources), "Sources");
     st.repo_extensions.clear();
     assert_eq!(st.browse_tab_label(BrowseSubTab::Extensions), "Extensions");
-}
-
-#[test]
-fn each_side_keeps_its_own_last_used() {
-    let (db, mut st) = browse();
-    st.sources.push(SourceInfo { id: 50, name: "AnimeSite".into(), lang: "en".into(), kind: 1, ..Default::default() });
-    st.settings.media_kind = MediaKind::Anime;
-    let (_, r) = row_rect(&st, "AnimeSite");
-    tap(&mut st, &db, Rect::new(r.x + 200.0, r.y, 1.0, r.h * 0.4));
-    st.handle_back(&db);
-    st.settings.media_kind = MediaKind::Manga;
-    let (_, r) = row_rect(&st, "Cubari");
-    tap(&mut st, &db, Rect::new(r.x + 200.0, r.y, 1.0, r.h * 0.4));
-    st.handle_back(&db);
-    assert_eq!(names(&st)[..2], ["# Last used", "Cubari"]);
-    st.settings.media_kind = MediaKind::Anime;
-    assert_eq!(names(&st)[..2], ["# Last used", "AnimeSite"], "the anime side still has its own");
 }
 
 #[test]

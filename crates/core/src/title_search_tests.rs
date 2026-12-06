@@ -552,58 +552,6 @@ fn classic() -> (MangaDb, AppState) {
     (db, st)
 }
 
-#[test]
-fn classic_tags_and_names_open_the_same_list() {
-    let (db, mut st) = classic();
-    let (c, _) = st.detail_genre_chips[1].clone();
-    tap_rect(&mut st, &db, c);
-    assert_eq!(st.title_menu, Some(TitleMenu::Search));
-    assert_eq!(labels(&st), ["Tag \"Action\"", "Search my library", "Search MangaDex", "Search all sources"]);
-    let b = st.title_menu_rect().unwrap();
-    assert!(b.y >= c.y + c.h && b.x + b.w <= st.width);
-    // Classic's lines are 48 high.
-    assert!(st.title_menu_rows().iter().all(|(r, _)| r.h == 48.0));
-    st.handle_back(&db);
-    let (n, _) = st.detail_author_names[1].clone();
-    tap_rect(&mut st, &db, n);
-    assert_eq!(labels(&st)[0], "Author \"Takeshi Obata\"");
-    // The heading is no button here either.
-    let head = row_rect(&st, "Author \"Takeshi Obata\"");
-    tap_rect(&mut st, &db, head);
-    assert!(st.title_menu.is_some());
-    let r = row_rect(&st, "Search all sources");
-    tap_rect(&mut st, &db, r);
-    assert_eq!((st.screen.clone(), st.global_query.as_str()), (Screen::GlobalSearch, "Takeshi Obata"));
-    st.handle_back(&db);
-    assert_eq!(st.screen, Screen::MangaDetail);
-}
-
-#[test]
-fn classic_plus_n_opens_the_description_and_the_names_and_chips_light() {
-    let (db, mut st) = classic();
-    let (r, _) = st.detail_genre_more.unwrap();
-    tap_rect(&mut st, &db, r);
-    assert!(st.detail_desc_expanded);
-    assert!(st.title_menu.is_none());
-    for r in st.detail_genre_chips.iter().map(|(r, _)| *r).chain(st.detail_author_names.iter().map(|(r, _)| *r)).chain(st.detail_genre_more.map(|(r, _)| r)) {
-        assert!(st.hover_spot_at(r.x + r.w * 0.5, r.y + r.h * 0.5).is_some(), "lit at {r:?}");
-    }
-}
-
-#[test]
-fn classic_library_search_comes_back_to_the_title_in_one_back() {
-    let (db, mut st) = classic();
-    let (c, _) = st.detail_genre_chips[0].clone();
-    st.scroll_y = 40.0;
-    st.max_scroll = 100.0;
-    tap_rect(&mut st, &db, c);
-    let r = row_rect(&st, "Search my library");
-    tap_rect(&mut st, &db, r);
-    assert_eq!((st.screen.clone(), st.library_query.as_str()), (Screen::Main(MainTab::Library), "Fantasy"));
-    st.handle_back(&db);
-    assert_eq!((st.screen.clone(), st.scroll_y), (Screen::MangaDetail, 40.0));
-}
-
 // ---- the library search itself ----
 
 #[test]
@@ -720,16 +668,6 @@ fn a_title_with_tags_but_no_description_can_fold_them_again() {
     tap_rect(&mut st, &db, plus);
     let less = st.title_less_hit().expect("Show less");
     tap_rect(&mut st, &db, less);
-    assert!(!st.detail_desc_expanded);
-}
-
-#[test]
-fn classics_show_less_folds_the_tags_too() {
-    let (db, mut st) = classic();
-    st.detail_desc_expanded = true;
-    st.detail_genre_less = Some(Rect::new(300.0, 520.0, 70.0, 24.0));
-    let r = st.detail_genre_less.unwrap();
-    tap_rect(&mut st, &db, r);
     assert!(!st.detail_desc_expanded);
 }
 

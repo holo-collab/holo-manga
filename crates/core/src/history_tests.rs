@@ -60,7 +60,7 @@ fn the_cross_removes_one_entry_and_nothing_else() {
     assert_eq!(names, ["Ch 3", "Ch 1"]);
     assert_eq!(db.count_history(Some(0)).unwrap(), 2);
     assert_eq!(st.screen, Screen::Main(MainTab::History), "did not open the chapter");
-    assert_eq!(st.toast_msg, "Removed Ch 2 from history");
+    assert_eq!(st.toast_msg, "Removed from history");
     assert_eq!(st.toast_action(), Some(ToastAction::UndoHistory));
     let ch = db.list_chapters(st.history[0].manga_id).unwrap().into_iter().find(|c| c.name == "Ch 2").unwrap();
     assert!(ch.read, "progress kept");

@@ -474,7 +474,8 @@ impl AppState {
         if self.modern() {
             // The app row (60), then 12 to the first card; a wide window has no app row (the
             // side panel carries the app's name).
-            return (super::glass_parts::PAGE_TOP_DP + if wide { 0.0 } else { 60.0 + GAP }) * self.density;
+            let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
+            return (super::glass_parts::PAGE_TOP_DP + note + if wide { 0.0 } else { 60.0 + GAP }) * self.density;
         }
         let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
         (if wide { 12.0 } else { HEADER_H } + note) * self.density
@@ -488,19 +489,22 @@ impl AppState {
         }
         let d = self.density;
         let m = ui_parts::MARGIN_DP * d;
-        Some(Rect::new(self.content_left() + m, self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d - self.scroll_y, (self.content_width() - 2.0 * m).max(1.0), 60.0 * d))
+        let note = if self.new_look_note_shown() { NOTE_SPACE } else { 0.0 };
+        Some(Rect::new(self.content_left() + m, self.header_bottom() + (super::glass_parts::PAGE_TOP_DP + note) * d - self.scroll_y, (self.content_width() - 2.0 * m).max(1.0), 60.0 * d))
     }
 
     /// Old libraries stay on Classic; they get one note on More about the new look. It goes
     /// once it has been closed or tapped, or once they are on Modern.
     pub fn new_look_note_shown(&self) -> bool {
-        self.settings.look == Look::Classic && !self.settings.new_look_note_seen && self.screen == Screen::Main(MainTab::More)
+        self.settings.look == Look::Classic && !self.settings.new_look_note_seen && self.screen == Screen::Main(MainTab::More) && self.more_columns().0 == 1
     }
 
     /// The note's card on screen.
     pub fn new_look_note_rect(&self) -> Rect {
         let d = self.density;
-        Rect::new(self.content_left() + 12.0 * d, self.header_bottom() + (if self.more_columns().0 > 1 { 12.0 } else { HEADER_H } + 6.0) * d - self.scroll_y, self.content_width() - 24.0 * d, NOTE_H * d)
+        // First on the page, at the cards' margin; the app row and the cards start under it.
+        let m = ui_parts::MARGIN_DP * d;
+        Rect::new(self.content_left() + m, self.header_bottom() + super::glass_parts::PAGE_TOP_DP * d - self.scroll_y, self.content_width() - 2.0 * m, NOTE_H * d)
     }
 
     /// The close mark on the note's right end (a roomy touch target).

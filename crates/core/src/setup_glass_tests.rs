@@ -65,13 +65,13 @@ fn every_page_has_a_main_button_of_48_and_a_second_of_44_in_modern() {
 }
 
 #[test]
-fn classic_keeps_its_own_button_heights_for_the_same_buttons() {
+fn classic_has_the_same_button_heights_as_modern() {
     let (mut st, db) = guide(Look::Classic);
     for page in [SetupPage::Welcome, SetupPage::Languages, SetupPage::Done] {
         at(&mut st, &db, page);
         let l = st.setup_layout();
-        assert!(near(l.primary.h, 54.0 * D), "{page:?}");
-        assert!(near(l.secondary.unwrap().h, 40.0 * D), "{page:?}");
+        assert!(near(l.primary.h, 48.0 * D), "{page:?}");
+        assert!(near(l.secondary.unwrap().h, 44.0 * D), "{page:?}");
     }
 }
 

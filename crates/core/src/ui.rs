@@ -3963,12 +3963,12 @@ impl AppState {
         (72.0 * self.density, 48.0 * self.density)
     }
 
-    /// The Modern layout is in use: the Modern look anywhere, and the Classic look in a computer's
-    /// window wide enough for the side panel, where it takes the very same places, sizes and
-    /// arrangement and only draws them in its own square, flat style. Every place that asks where
+    /// The Modern layout is in use: always. The Modern look has it, and the Classic look takes the
+    /// very same places, sizes and arrangement at every size and only draws them in its own
+    /// square, flat style. Every place that asks where
     /// something goes asks this; the look itself (round or square, glass or flat) is `modern_look`.
     pub fn modern(&self) -> bool {
-        self.settings.look == Look::Modern || self.classic_desk()
+        true
     }
 
     /// The Modern look is chosen (round shapes, glass), whatever the window.
@@ -3976,14 +3976,12 @@ impl AppState {
         self.settings.look == Look::Modern
     }
 
-    /// Classic in a computer's window of 900 dp or more, on a page that has the window's chrome
-    /// (not the reader, the player or setup): it uses Modern's computer layout.
-    pub fn classic_desk(&self) -> bool {
-        self.desktop
-            && self.settings.look == Look::Classic
-            && self.window_width > 0.0
-            && self.window_width / self.density.max(0.01) >= 900.0
-            && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
+    /// The Classic look. It takes Modern's layout at every size and on every page (phone, folded
+    /// phone, narrow or wide computer window, reader, player, setup) and draws it in its own
+    /// square, flat style: no rounding, no glass, no shadows. All layout questions are answered
+    /// by `modern()`; material (round or square, glass or flat) by `modern_look()`.
+    pub fn classic_flat(&self) -> bool {
+        self.settings.look == Look::Classic
     }
 
     /// The glass pages: Modern on a phone, where Updates, History, Browse, Extensions and the
@@ -6145,7 +6143,7 @@ impl AppState {
     /// Where the press light should be heading: lit while the pointer is held on a small piece of
     /// glass (Modern only).
     fn glass_press_goal(&self) -> f32 {
-        if self.modern() && self.touch.active && !self.touch.moved && self.press_over.is_some() { 1.0 } else { 0.0 }
+        if self.modern_look() && self.touch.active && !self.touch.moved && self.press_over.is_some() { 1.0 } else { 0.0 }
     }
 
     /// Aims the press springs: the glass lights at once and grows 2.7% (a button) or 1% (a bar);
@@ -9039,8 +9037,11 @@ mod more_two_col_tests;
 #[path = "desk_wide_tests.rs"]
 mod desk_wide_tests;
 #[cfg(test)]
-#[path = "classic_desk_tests.rs"]
-mod classic_desk_tests;
+#[path = "classic_layout_tests.rs"]
+mod classic_layout_tests;
+#[cfg(test)]
+#[path = "classic_motion_tests.rs"]
+mod classic_motion_tests;
 pub use ui_settings_pane::SETTINGS_PANE_W_DP;
 #[cfg(test)]
 #[path = "settings_pane_tests.rs"]

@@ -119,7 +119,7 @@ fn modern_more_stands_as_the_board_the_app_row_then_cards_twelve_apart() {
     assert_eq!(h(Settings), 56.0 * d);
     assert_eq!(h(About), 56.0 * d);
     let (_db, classic) = phone(Look::Classic);
-    assert!(classic.more_app_rect().is_none(), "Classic keeps its centred name");
+    assert_eq!(classic.more_app_rect(), Some(app), "Classic has the same app row");
 }
 
 #[test]
@@ -221,7 +221,7 @@ fn settings_pages_have_sixty_high_rows_in_one_card_under_the_header() {
     let (_db, mut c) = phone(Look::Classic);
     c.screen = Screen::SettingsSub(SettingsSection::Reader);
     let (c0, c1) = (c.settings_row_rect(SettingsSection::Reader, 0), c.settings_row_rect(SettingsSection::Reader, 1));
-    assert_eq!((c0.y, c1.y - c0.y), (c.header_bottom(), 68.0 * d), "Classic keeps its 68");
+    assert_eq!((c0, c1), (r0, r1), "Classic has the same rows");
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn the_settings_pages_show_the_tab_bar_with_more_lit() {
     }
     let (_db, mut c) = phone(Look::Classic);
     c.screen = Screen::Settings;
-    assert_eq!(c.bar_tab(), None, "Classic keeps its pages without the bar");
+    assert_eq!(c.bar_tab(), Some(MainTab::More), "Classic has the bar on these pages too");
 }
 
 #[test]
@@ -387,11 +387,7 @@ fn kinds(st: &AppState) -> Vec<String> {
 fn downloads_groups_now_then_didnt_finish_then_waiting_and_hides_what_is_done() {
     for look in [Look::Modern, Look::Classic] {
         let (_db, st) = downloads(look);
-        let want: Vec<&str> = if look == Look::Modern {
-            vec!["note", "Now", "job 1", "job 2", "Didn't finish", "job 4", "job 5", "Waiting", "job 3"]
-        } else {
-            vec!["Now", "job 1", "job 2", "Didn't finish", "job 4", "job 5", "Waiting", "job 3"]
-        };
+        let want: Vec<&str> = vec!["note", "Now", "job 1", "job 2", "Didn't finish", "job 4", "job 5", "Waiting", "job 3"];
         assert_eq!(kinds(&st), want, "{look:?}");
     }
 }

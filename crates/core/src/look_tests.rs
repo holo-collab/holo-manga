@@ -66,26 +66,6 @@ fn follow_system_uses_the_systems_choice() {
     assert!(st.dark());
 }
 
-#[test]
-fn a_tap_lands_on_the_drawn_category_tab() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let mut st = AppState::new(3.0);
-    st.width = 1080.0;
-    st.height = 2400.0;
-    st.settings.show_category_tabs = true;
-    st.categories = vec![Category { id: 11, name: "Reading".into(), sort_order: 1 }, Category { id: 12, name: "Later".into(), sort_order: 2 }];
-    let y = st.header_bottom() + 10.0;
-    st.cat_tab_hits = vec![Rect::new(20.0, y - 20.0, 100.0, 60.0), Rect::new(120.0, y - 20.0, 300.0, 60.0), Rect::new(420.0, y - 20.0, 150.0, 60.0)];
-    st.active_category = None;
-    st.on_touch(0, 500.0, y, 0, &db);
-    st.on_touch(2, 500.0, y, 30, &db);
-    assert_eq!(st.active_category, Some(11));
-    // A tap past the last drawn tab changes nothing.
-    st.on_touch(0, 900.0, y, 100, &db);
-    st.on_touch(2, 900.0, y, 130, &db);
-    assert_eq!(st.active_category, Some(11));
-}
-
 fn strip_state(overflow: bool) -> (AppState, f32) {
     let mut st = AppState::new(3.0);
     st.width = 1080.0;
@@ -106,38 +86,6 @@ fn strip_state(overflow: bool) -> (AppState, f32) {
 fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
     st.on_touch(0, x, y, 0, db);
     st.on_touch(2, x, y, 30, db);
-}
-
-#[test]
-fn arrows_only_show_when_the_tabs_overflow() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let (mut st, y) = strip_state(false);
-    st.cat_first = 0;
-    // Far left selects the tab drawn there; far right (past the last tab) does nothing.
-    tap(&mut st, &db, 5.0, y);
-    assert_eq!(st.active_category, None);
-    st.active_category = Some(12);
-    tap(&mut st, &db, 1075.0, y);
-    assert_eq!(st.active_category, Some(12));
-    assert_eq!(st.cat_first, 0);
-    tap(&mut st, &db, 5.0, y);
-    assert_eq!(st.cat_first, 0);
-    assert_eq!(st.active_category, None);
-}
-
-#[test]
-fn the_right_arrow_steps_to_the_next_tab_when_they_overflow() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let (mut st, y) = strip_state(true);
-    st.cat_first = 0;
-    tap(&mut st, &db, 1075.0, y);
-    assert_eq!(st.cat_first, 1);
-    // Once the last tab is fully drawn, the arrow stops stepping.
-    st.cat_tab_hits[3] = Rect::new(710.0, y - 20.0, 250.0, 60.0);
-    tap(&mut st, &db, 1075.0, y);
-    assert_eq!(st.cat_first, 1);
-    tap(&mut st, &db, 5.0, y);
-    assert_eq!(st.cat_first, 0);
 }
 
 fn appearance(look: Look) -> AppState {
@@ -177,18 +125,22 @@ fn picking_modern_shows_its_theme_and_glass_rows() {
 }
 
 #[test]
-fn classic_hides_the_modern_only_rows() {
+fn classic_hides_the_rows_that_change_nothing_in_classic() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = appearance(Look::Classic);
-    assert_eq!(st.appearance_head_h(), st.look_cards_h());
-    // Tapping where the Theme row would be is the first of today's rows (display mode list or flip).
-    let before = (st.settings.theme_mode, st.settings.frosted_glass);
-    let y = st.header_bottom() + st.look_cards_h() + 20.0;
-    tap(&mut st, &db, 300.0, y);
-    assert_eq!((st.settings.theme_mode, st.settings.frosted_glass), before);
-    assert!(st.choice_menu.is_some(), "the first of today's rows sits right under the cards");
-    st.settings.look = Look::Modern;
-    assert!(st.appearance_head_h() > st.look_cards_h());
+    let modern = appearance(Look::Modern);
+    // Theme, Frosted glass and Reduce motion only change Modern: Classic does not show them, and
+    // what is below them starts right under the look cards.
+    assert!(st.appearance_head_h() < modern.appearance_head_h());
+    assert_eq!(st.theme_row_rect().h, 0.0);
+    assert_eq!(st.frosted_row_rect().h, 0.0);
+    assert_eq!(st.reduce_row_rect().h, 0.0);
+    assert_eq!(st.appearance_geom().library_label_y, (glass_parts::PAGE_TOP_DP + glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP + glass_parts::LOOK_CARD_H_DP + glass_parts::LABEL_TOP_DP) * st.density);
+    // The look cards still switch the look.
+    let [_, m] = st.look_card_rects();
+    tap(&mut st, &db, m.x + m.w * 0.5, m.y + m.h * 0.5);
+    assert_eq!(st.settings.look, Look::Modern);
+    assert_eq!(st.appearance_head_h(), modern.appearance_head_h());
 }
 
 #[test]
@@ -244,15 +196,15 @@ fn a_tap_beside_the_floating_bar_reaches_the_page() {
     // Under the pill, in the gap to the screen bottom.
     tap(&mut st, &db, bar.x + bar.w * 0.9, bar.y + bar.h + 6.0);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
-    // Classic keeps its full-width bar: the same spot there is a tab.
+    // Classic has the same bar in the same place: the same spots are not a tab there either.
     let mut c = phone(Look::Classic);
     c.screen = Screen::Main(MainTab::Library);
     let cb = c.nav_bar_rect();
-    assert_eq!(cb.x, 0.0);
-    assert_eq!(cb.w, c.width);
-    let cw = c.width;
-    tap(&mut c, &db, cw * 0.9, cb.y + 10.0);
-    assert_eq!(c.screen, Screen::Main(MainTab::More));
+    assert_eq!(cb, bar);
+    tap(&mut c, &db, 4.0, cb.y + cb.h * 0.5);
+    assert_eq!(c.screen, Screen::Main(MainTab::Library));
+    tap(&mut c, &db, cb.x + cb.w * 0.9, cb.y + cb.h + 6.0);
+    assert_eq!(c.screen, Screen::Main(MainTab::Library));
 }
 
 #[test]
@@ -264,10 +216,10 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
     assert_eq!(m.content_bottom(), m.height);
     assert!(m.bottom_bar_top() <= bar.y);
     assert!(m.height - m.bottom_bar_top() >= (62.0 + 21.0) * d);
-    // Classic and the wide layouts are unchanged.
+    // Classic has the same, and the wide layouts are unchanged.
     let c = phone(Look::Classic);
-    assert_eq!(c.bottom_bar_top(), c.height - c.bot_ins - 56.0 * d);
-    assert_eq!(c.content_bottom(), c.bottom_bar_top());
+    assert_eq!(c.bottom_bar_top(), m.bottom_bar_top());
+    assert_eq!(c.content_bottom(), m.content_bottom());
     let mut wide = phone(Look::Modern);
     // The old 600 dp case again: the unfolded phone keeps its rail (`UNFOLDED_RAIL`), so there
     // is no floating bar to clear.
@@ -361,10 +313,10 @@ fn messages_sit_above_the_floating_bar() {
     m.toast_with("Removed", ToastAction::UndoHistory);
     let (box_rect, _) = m.toast_action_rects().unwrap();
     assert!(box_rect.y + box_rect.h <= bar.y, "a message with a button clears the pill");
-    // Classic keeps its places.
+    // Classic has the same places.
     let mut c = phone(Look::Classic);
     c.screen = Screen::Main(MainTab::More);
-    assert_eq!(c.toast_bottom(), c.height - c.bot_ins - 60.0 * 3.0);
+    assert_eq!(c.toast_bottom(), m.toast_bottom());
 }
 
 #[test]
@@ -392,71 +344,27 @@ fn lib_sheet_top(st: &AppState) -> f32 {
 }
 
 #[test]
-fn modern_lib_sheet_taps_hit_the_drawn_rows() {
+fn lib_sheet_taps_hit_the_drawn_rows_in_both_looks() {
     let db = MangaDb::open_in_memory().unwrap();
     let d = 3.0;
-    // Classic keeps its flat bottom sheet.
-    let mut st = phone(Look::Classic);
-    st.lib_sheet_open = true;
-    st.lib_sheet_tab = LibSheetTab::Filter;
-    let top = lib_sheet_top(&st);
-    // Near the bottom of the drawn first row: that row, not the next one.
-    tap(&mut st, &db, 100.0, top + (50.0 + 48.0 - 2.0) * d);
-    assert!(st.library_filter.unread_only, "first row");
-    assert!(!st.library_filter.started_only, "not the second row");
-    // Near the top of the drawn third row, and just inside the reset line.
-    tap(&mut st, &db, 100.0, top + (50.0 + 96.0 + 2.0) * d);
-    assert!(st.library_filter.completed_only, "third row");
-    tap(&mut st, &db, 100.0, top + (50.0 + 144.0 + 2.0) * d);
-    assert!(!st.library_filter.unread_only, "reset");
-    // Modern has one sheet whether Frosted glass is on or off: its rows and tabs take the taps.
-    for frosted in [true, false] {
-        let mut m = phone(Look::Modern);
+    // Both looks have one sheet whether Frosted glass is on or off: its rows and tabs take the taps.
+    for (look, frosted) in [(Look::Modern, true), (Look::Modern, false), (Look::Classic, false)] {
+        let mut m = phone(look);
         m.settings.frosted_glass = frosted;
         m.lib_sheet_open = true;
         m.lib_sheet_tab = LibSheetTab::Filter;
-        let p = m.lib_panel().expect("Modern's sheet");
+        let p = m.lib_panel().expect("the sheet");
         let (r0, r2, r3) = (p.rows[0], p.rows[2], p.rows[3]);
         tap(&mut m, &db, r0.x + 40.0, r0.y + r0.h - 2.0 * d);
-        assert!(m.library_filter.unread_only, "frosted {frosted}: first row");
-        assert!(!m.library_filter.started_only, "frosted {frosted}: not the second row");
+        assert!(m.library_filter.unread_only, "{look:?} frosted {frosted}: first row");
+        assert!(!m.library_filter.started_only, "{look:?} frosted {frosted}: not the second row");
         tap(&mut m, &db, r2.x + 40.0, r2.y + 2.0 * d);
-        assert!(m.library_filter.completed_only, "frosted {frosted}: third row");
+        assert!(m.library_filter.completed_only, "{look:?} frosted {frosted}: third row");
         tap(&mut m, &db, r3.x + 40.0, r3.y + 2.0 * d);
-        assert!(!m.library_filter.unread_only, "frosted {frosted}: reset");
+        assert!(!m.library_filter.unread_only, "{look:?} frosted {frosted}: reset");
         let sort = p.tabs.taps[1];
         tap(&mut m, &db, sort.x + sort.w * 0.5, sort.y + sort.h - 1.0);
-        assert_eq!(m.lib_sheet_tab, LibSheetTab::Sort, "frosted {frosted}: the tab's bottom edge");
-    }
-}
-
-#[test]
-fn modern_migrate_confirm_taps_hit_the_drawn_rows_and_buttons() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let d = 3.0;
-    // Classic's full-width bottom sheet (Modern has its own panel, with Frosted glass on or off).
-    for (look, shift, btn_h) in [(Look::Classic, 0.0, 44.0)] {
-        let open = |look| {
-            let mut st = phone(look);
-            st.settings.frosted_glass = false;
-            st.migrate_confirm = Some(MigrateConfirmState::default());
-            st
-        };
-        let mut st = open(look);
-        let top = st.height - (310.0 * d + st.bot_ins);
-        let body = top + (64.0 + shift) * d;
-        // Bottom edge of the drawn first option: the first, not the second.
-        tap(&mut st, &db, 100.0, body + 45.0 * d);
-        let mc = st.migrate_confirm.as_ref().unwrap();
-        assert!(mc.migrate_chapters && !mc.migrate_categories, "{look:?}: first option");
-        // Bottom edge of the drawn Migrate button starts the move.
-        let btn = body + (138.0 + 16.0) * d;
-        tap(&mut st, &db, 900.0, btn + (btn_h - 1.0) * d);
-        assert!(st.migrate_confirm.as_ref().unwrap().migrating, "{look:?}: migrate button");
-        // Bottom edge of the drawn Cancel button closes the sheet.
-        let mut c = open(look);
-        tap(&mut c, &db, 200.0, btn + (btn_h - 1.0) * d);
-        assert!(c.migrate_confirm.is_none(), "{look:?}: cancel button");
+        assert_eq!(m.lib_sheet_tab, LibSheetTab::Sort, "{look:?} frosted {frosted}: the tab's bottom edge");
     }
 }
 
@@ -602,7 +510,7 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         st.screen = Screen::Main(MainTab::More);
         let d = st.density;
         // Classic's rows are 58 dp; Modern's are the glass grid's 60 (a name and a grey line).
-        let (min, hub_min) = if look == Look::Modern { (56.0, 56.0) } else { (58.0, 68.0) };
+        let (min, hub_min) = (56.0, 56.0);
         let rows = st.more_layout();
         let find = |row| rows.iter().find(|(_, _, r)| *r == row).copied().unwrap();
         let (_, h_dl, _) = find(MoreRow::DownloadedOnly);
@@ -612,7 +520,7 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         // grow; Classic's 12 dp fits this one on one line too (the estimate at this width).
         assert_eq!(h_dl, min * d, "{look:?}: 'Show only titles with downloaded chapters'");
         assert_eq!(h_inc, min * d, "{look:?}: a short line keeps the usual height");
-        assert_eq!(h_about, if look == Look::Modern { 56.0 } else { min } * d, "Modern has no second line on About");
+        assert_eq!(h_about, 56.0 * d, "no second line on About");
         // Rows follow each other with no gap or overlap inside a group, and a tap in the
         // taller row's lower half still opens that row.
         let (y_dl, _, _) = find(MoreRow::DownloadedOnly);
@@ -627,12 +535,12 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         st.screen = Screen::Settings;
         st.set_desc_measured(SettingsSection::DataStorage.subtitle_for(false), st.hub_desc_width_px(), 2, 10);
         let i = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::DataStorage).unwrap();
-        assert_eq!(st.hub_row_lines(i), if look == Look::Modern { 1 } else { 2 });
-        assert_eq!(st.hub_row_h(i) > hub_min * d, look == Look::Classic);
+        assert_eq!(st.hub_row_lines(i), 1);
+        assert!(st.hub_row_h(i) <= hub_min * d);
         let short = SettingsSection::HUB.iter().position(|s| *s == SettingsSection::Reader).unwrap();
         assert_eq!(st.hub_row_h(short), hub_min * d);
         // Rows add up; each tap lands in its own row, top and bottom edge.
-        let mut y = if look == Look::Modern { 11.0 * d } else { 0.0 };
+        let mut y = 11.0 * d;
         for k in 0..SettingsSection::HUB.len() {
             assert!((st.hub_row_top(k) - y).abs() < 0.01);
             assert_eq!(st.hub_row_at(y + 1.0), Some(k));
@@ -788,38 +696,40 @@ fn a_page_scroll_that_turns_sideways_never_slides_the_strip() {
 }
 
 #[test]
-fn buttons_inside_modern_cards_move_in_with_the_card_edge_and_classic_stays() {
-    let mut st = phone(Look::Classic);
-    let d = st.density;
-    assert_eq!(st.card_shift_px(), 0.0);
-    st.history = vec![HistoryEntry { manga_url: "/a".into(), ..Default::default() }];
-    st.screen = Screen::Main(MainTab::History);
-    let classic = st.history_remove_rect(0).unwrap();
-    st.settings.look = Look::Modern;
-    assert_eq!(st.card_shift_px(), 18.0 * d, "rows laid out 14 dp in end up 16 dp inside a card that is 16 dp from the page");
-    let modern = st.history_remove_rect(0).unwrap();
-    // Modern's phone rows are the boards': the cross is a 44 box centred 26 dp in from the
-    // card's edge, and the card is 16 dp in from the page.
-    assert_eq!(modern.w, 44.0 * d);
-    assert!((modern.x + modern.w * 0.5 - (st.width - 16.0 * d - 26.0 * d)).abs() < 0.01, "the cross moves in with the card's right edge");
-    assert!(modern.x + modern.w * 0.5 < classic.x + classic.w * 0.5, "and sits further in than Classic's");
+fn buttons_inside_cards_move_in_with_the_card_edge_in_both_looks() {
+    let mut rects = Vec::new();
+    for look in [Look::Modern, Look::Classic] {
+        let mut st = phone(look);
+        let d = st.density;
+        st.history = vec![HistoryEntry { manga_url: "/a".into(), ..Default::default() }];
+        st.screen = Screen::Main(MainTab::History);
+        assert_eq!(st.card_shift_px(), 18.0 * d, "{look:?}: rows laid out 14 dp in end up 16 dp inside a card that is 16 dp from the page");
+        let r = st.history_remove_rect(0).unwrap();
+        // The cross is a 44 box centred 26 dp in from the card's edge, and the card is 16 dp in from the page.
+        assert_eq!(r.w, 44.0 * d);
+        assert!((r.x + r.w * 0.5 - (st.width - 16.0 * d - 26.0 * d)).abs() < 0.01, "{look:?}: the cross moves in with the card's right edge");
+        rects.push(r);
+    }
+    assert_eq!(rects[0], rects[1], "the same cross in both looks");
 }
 
 #[test]
-fn the_look_cards_keep_their_shape_on_a_wide_page() {
-    // A phone's cards (about 156 to 182 dp wide) are as they were; a wide page never
-    // stretches them past the board's 200 dp, so the small preview keeps its proportions.
-    for dp in [330.0_f32, 360.0, 412.0, 720.0, 1048.0, 2328.0] {
-        let mut st = AppState::new(2.0);
-        st.width = dp * 2.0;
-        st.height = 1600.0;
-        st.screen = Screen::SettingsSub(SettingsSection::Appearance);
-        let [classic, modern] = st.look_card_rects();
-        let half = (dp - 48.0) / 2.0 * 2.0;
-        assert!((classic.w - half.min(400.0)).abs() < 0.01, "{dp}: width {}", classic.w / 2.0);
-        assert_eq!(classic.w, modern.w);
-        assert_eq!(classic.x, 32.0, "the first card is on the 16 dp margin");
-        assert!((modern.x - (classic.x + classic.w + 32.0)).abs() < 0.01, "16 dp between");
-        assert!(classic.w / classic.h < 1.45, "{dp}: never a flat strip ({} by {})", classic.w, classic.h);
+fn the_look_cards_keep_their_shape_in_both_looks() {
+    // A phone's cards (about 143 to 170 dp wide, 172 high) keep their proportions in both looks.
+    for look in [Look::Modern, Look::Classic] {
+        for dp in [330.0_f32, 360.0, 412.0] {
+            let mut st = AppState::new(2.0);
+            st.width = dp * 2.0;
+            st.height = 1600.0;
+            st.settings.look = look;
+            st.screen = Screen::SettingsSub(SettingsSection::Appearance);
+            let [classic, modern] = st.look_card_rects();
+            let half = (dp - 32.0 - 12.0) / 2.0 * 2.0;
+            assert!((classic.w - half).abs() < 0.01, "{look:?} {dp}: width {}", classic.w / 2.0);
+            assert_eq!(classic.w, modern.w);
+            assert_eq!(classic.x, 32.0, "the first card is on the 16 dp margin");
+            assert!((modern.x - (classic.x + classic.w + 24.0)).abs() < 0.01, "12 dp between");
+            assert!(classic.w / classic.h < 1.45, "{dp}: never a flat strip ({} by {})", classic.w, classic.h);
+        }
     }
 }
