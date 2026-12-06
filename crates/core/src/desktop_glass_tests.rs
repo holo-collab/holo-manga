@@ -45,12 +45,12 @@ fn with_continue(st: &mut AppState, chips: bool) {
 // ---- the side panel ----
 
 #[test]
-fn the_side_panel_is_a_solid_232_wide_card_16_in_and_the_page_starts_16_past_it() {
+fn the_side_panel_is_a_flat_264_wide_column_and_the_page_starts_where_it_ends() {
     for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::More), Screen::Settings, Screen::MangaDetail] {
         let st = desk(1280.0, 800.0, screen.clone());
         let p = st.sidebar_rect();
-        assert_eq!((p.x, p.y, p.w, p.h), (16.0, 16.0, 232.0, 768.0), "{screen:?}");
-        assert_eq!(st.side_frame(), 264.0, "{screen:?}: the page starts 16 past the panel");
+        assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 264.0, 800.0), "{screen:?}: Apple's sidebar, top to bottom");
+        assert_eq!(st.side_frame(), 264.0, "{screen:?}: the page starts where the column ends");
         assert_eq!(st.desk_right_gap(), 16.0);
         // Its rows are 44 high with 4 between, under the app mark and inside the panel.
         let (start, item) = st.sidebar_layout();
@@ -379,7 +379,7 @@ fn hovering_the_librarys_capsule_and_the_panel_rows_finds_them_where_they_are_dr
     // A panel row is hovered as the pill drawn.
     let (start, item) = st.sidebar_layout();
     let spot = st.hover_spot_at(100.0, start + item + 20.0).expect("a panel row");
-    assert_eq!(spot.rect, Rect::new(28.0, start + item, 208.0, 44.0));
+    assert_eq!(spot.rect, Rect::new(16.0, start + item, 232.0, 44.0));
     assert!(st.hover_spot_at(6.0, start + item + 20.0).is_none(), "the margin is not a button");
 }
 

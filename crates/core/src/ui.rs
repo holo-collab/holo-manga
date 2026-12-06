@@ -3913,13 +3913,24 @@ impl AppState {
         if self.rail_on() {
             return self.rail_panel_rect();
         }
-        let d = self.density;
         let w = self.nav_rail_width().max(self.side_frame());
         if self.modern() {
-            Rect::new(ui_parts::DESK_INSET_DP * d, ui_parts::DESK_INSET_DP * d, ui_parts::DESK_PANEL_W_DP * d, self.height - 2.0 * ui_parts::DESK_INSET_DP * d)
+            // Apple's sidebar: a flat column from the top of the window to the bottom, as wide
+            // as the strip the page is moved past (no card, no inset).
+            Rect::new(0.0, 0.0, ui_parts::DESK_SIDE_DP * self.density, self.height)
         } else {
             Rect::new(0.0, 0.0, w, self.height)
         }
+    }
+
+    /// Row `i` of the computer's side panel in the Modern look: a capsule 44 high with round ends,
+    /// inset from the column's edges. The one rectangle the drawing, the pointer's light and a
+    /// click all read.
+    pub fn side_row(&self, i: usize) -> Rect {
+        let d = self.density;
+        let p = self.sidebar_rect();
+        let (start, item) = self.sidebar_layout();
+        Rect::new(p.x + ui_parts::SIDE_ROW_INSET_DP * d, start + i as f32 * item, p.w - 2.0 * ui_parts::SIDE_ROW_INSET_DP * d, 44.0 * d)
     }
 
     pub fn wide_sidebar(&self) -> bool {
@@ -6240,9 +6251,10 @@ impl AppState {
                 if kind == 2 {
                     self.side_press = false;
                     let (start, item) = self.sidebar_layout();
-                    // Modern's panel is inset: its margin and the gap beside it are not tabs.
-                    let on_panel = !self.modern() || self.sidebar_rect().contains(x, y);
-                    if on_panel && y >= start && let Some(&tab) = MainTab::ALL.get(((y - start) / item) as usize) {
+                    // Modern's rows are capsules inset in the column: the margin round them is not a tab.
+                    let row = if y >= start { ((y - start) / item) as usize } else { usize::MAX };
+                    let on_panel = !self.modern() || (row < MainTab::ALL.len() && self.side_row(row).contains(x, y));
+                    if on_panel && y >= start && let Some(&tab) = MainTab::ALL.get(row) {
                         self.switch_main_tab(tab, db);
                         self.fit_frame();
                     }
@@ -6592,8 +6604,13 @@ impl AppState {
         // Unfolded Left Navigation Rail OR Folded Bottom 5-tab bar on Main screens
         if self.use_nav_rail() && x < self.nav_rail_width() {
             // Modern's sidebar is an inset panel: the margin around it is not a tab.
-            if self.modern() && self.wide_sidebar() && !self.sidebar_rect().contains(x, y) {
-                return;
+            if self.modern() && self.wide_sidebar() {
+                // The capsules are the tabs; the margin round them is not.
+                let (start, item) = self.sidebar_layout();
+                let row = if y >= start { ((y - start) / item) as usize } else { usize::MAX };
+                if row >= MainTab::ALL.len() || !self.side_row(row).contains(x, y) {
+                    return;
+                }
             }
             // So is the glass rail's: the strip round its panel is not a tab.
             if self.rail_glass() && !self.rail_panel_rect().contains(x, y) {

@@ -30,6 +30,9 @@ pub const DESK_SIDE_DP: f32 = 264.0;
 pub const DESK_ROWS_TOP_DP: f32 = 100.0;
 /// The room above a header row on a computer (the board's 28 less the row's own 5).
 pub const DESK_TOP_DP: f32 = 23.0;
+/// How far in from the side panel's column edges a row's capsule sits (the More page's list uses
+/// the same left inset).
+pub const SIDE_ROW_INSET_DP: f32 = 16.0;
 
 /// The widest a list or settings page's cards get on a computer.
 pub const LIST_WIDTH_DP: f32 = 720.0;

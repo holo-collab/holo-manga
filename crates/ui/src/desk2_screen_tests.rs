@@ -137,7 +137,7 @@ fn the_four_tab_pages_in_a_wide_and_a_normal_window() {
     let Some((gl, mut r, mut pages)) = gpu() else { return };
     for dark in [true, false] {
         for (w, h) in [(2560.0f32, 1300.0f32), (1280.0, 800.0)] {
-            for (tab, name) in [(MainTab::Library, "library"), (MainTab::Updates, "updates"), (MainTab::History, "history"), (MainTab::Browse, "browse")] {
+            for (tab, name) in [(MainTab::Library, "library"), (MainTab::Updates, "updates"), (MainTab::History, "history"), (MainTab::Browse, "browse"), (MainTab::More, "more")] {
                 let (_db, mut st) = window(tab, dark, w, h, 42);
                 paint_all(&gl, &mut r, &st);
                 let px = shot(&gl, &mut r, &mut pages, &mut st);
@@ -173,5 +173,108 @@ fn the_content_and_the_buttons_reach_the_right_margin_of_a_very_wide_window() {
             // And the room beyond the margin is empty.
             assert!(!differs(w - 30, w, hb + 10, 1200), "{tag}: the margin is empty");
         }
+    }
+}
+
+// ---- D: the side panel as Apple's sidebar ----
+
+use crate::palette::palette;
+use crate::settings_draw::{side_capsule, side_hairline, side_tone};
+
+fn dist(a: [u8; 3], c: u32) -> i32 {
+    let b = [(c >> 16) as i32, (c >> 8 & 0xFF) as i32, (c & 0xFF) as i32];
+    (0..3).map(|i| (a[i] as i32 - b[i]).abs()).max().unwrap()
+}
+
+#[test]
+fn the_side_panel_is_a_flat_column_with_neutral_capsule_rows_and_accent_icons() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        for tab in [MainTab::Updates, MainTab::Library] {
+            let (_db, mut st) = window(tab, dark, 1280.0, 800.0, 21);
+            paint_all(&gl, &mut r, &st);
+            let px = shot(&gl, &mut r, &mut pages, &mut st);
+            let w = st.window_w() as usize;
+            let at = |x: f32, y: f32| [px[(y as usize * w + x as usize) * 4], px[(y as usize * w + x as usize) * 4 + 1], px[(y as usize * w + x as usize) * 4 + 2]];
+            let pal = palette(&st);
+            let page = crate::draw_ui::bg(&st);
+            let (tone, cap, line) = (side_tone(pal, page), side_capsule(pal, side_tone(pal, page)), side_hairline(pal, side_tone(pal, page)));
+            let tag = format!("{tab:?} dark={dark}");
+            let (h, side) = (st.height, st.side_frame());
+            // A flat column from the top to the bottom: no card, no rounded corners, no strip round it.
+            for (x, y) in [(1.0, 1.0), (1.0, h - 2.0), (side - 6.0, 1.0), (side - 6.0, h - 2.0), (130.0, h - 100.0), (240.0, 520.0)] {
+                assert!(dist(at(x, y), tone) <= 1, "{tag}: ({x}, {y}) is {:?}, the panel's tone is {tone:06x}", at(x, y));
+            }
+            assert_ne!(tone, page, "{tag}: its own tone");
+            // The hairline is the column's last pixel; the page starts right after it.
+            assert!(dist(at(side - 1.0, 500.0), line) <= 1, "{tag}: hairline {:?} vs {line:06x}", at(side - 1.0, 500.0));
+            assert!(dist(at(side + 4.0, 20.0), page) <= 1 || tab == MainTab::Library, "{tag}: the page follows");
+            // The chosen row (the current tab) is a neutral capsule with round ends, inset.
+            let i = if tab == MainTab::Updates { 1 } else { 0 };
+            let row = st.side_row(i);
+            let mid = row.y + row.h * 0.5;
+            assert!(dist(at(row.x + row.w - 10.0, mid), cap) <= 1, "{tag}: chosen capsule {:?} vs {cap:06x}", at(row.x + row.w - 10.0, mid));
+            assert!(dist(at(row.x + 1.5, row.y + 1.5), tone) <= 1, "{tag}: round ends (the corner is the panel's tone)");
+            assert!(dist(at(row.x + row.h * 0.5 + 1.0, row.y + 1.5), cap) <= 6, "{tag}: the capsule's top edge is straight");
+            // Not an accent tint: the capsule has no more blue in it than grey.
+            let c = at(row.x + row.w - 10.0, mid);
+            assert!((c[2] as i32 - c[0] as i32).abs() <= (tone >> 16 & 0xFF) as i32 / 8 + 14, "{tag}: neutral, not tinted: {c:?}");
+            // Every row's icon is the accent colour, the chosen one's too; names are the text colour.
+            for j in 0..5 {
+                let rr = st.side_row(j);
+                let icon = (rr.x + 12.0, rr.y + 8.0, 28.0, 28.0);
+                let mut accent_px = 0;
+                for yy in 0..icon.3 as usize {
+                    for xx in 0..icon.2 as usize {
+                        let p = at(icon.0 + xx as f32, icon.1 + yy as f32);
+                        if dist(p, pal.accent) < dist(p, pal.text) && dist(p, pal.accent) < 40 {
+                            accent_px += 1;
+                        }
+                    }
+                }
+                assert!(accent_px >= 12, "{tag}: row {j}'s icon is accent ({accent_px} pixels)");
+                // The words: the strongest pixel of the name is the text colour, not the accent.
+                let (mut best, mut bd) = ([0u8; 3], i32::MAX);
+                for yy in (rr.y as usize + 10)..(rr.y as usize + 34) {
+                    for xx in (rr.x as usize + 44)..(rr.x as usize + 120) {
+                        let p = at(xx as f32, yy as f32);
+                        let d0 = dist(p, pal.text);
+                        if d0 < bd {
+                            bd = d0;
+                            best = p;
+                        }
+                    }
+                }
+                assert!(bd < 40 && dist(best, pal.text) < dist(best, pal.accent), "{tag}: row {j}'s name is the text colour (closest {best:?})");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_more_list_is_the_middle_column_in_the_pages_own_colour() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let (_db, mut st) = window(MainTab::More, dark, 1280.0, 800.0, 21);
+        st.fit_frame();
+        assert!(st.more_two_col());
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        let w = st.window_w() as usize;
+        let at = |x: f32, y: f32| [px[(y as usize * w + x as usize) * 4], px[(y as usize * w + x as usize) * 4 + 1], px[(y as usize * w + x as usize) * 4 + 2]];
+        let pal = palette(&st);
+        let page = crate::draw_ui::bg(&st);
+        let side = st.side_frame();
+        let tag = format!("dark={dark}");
+        // The list's empty margin (left of its rows) is the page's colour, not the panel's tone.
+        assert!(dist(at(side + 6.0, 300.0), page) <= 1, "{tag}: list margin {:?} vs page {page:06x}", at(side + 6.0, 300.0));
+        // A hairline on its right, where the section begins, in the same line colour as the panel's.
+        let right = side + manga_core::ui::MORE_PANE_W_DP * st.density;
+        assert!(dist(at(right - 1.0, 300.0), side_hairline(pal, page)) <= 1, "{tag}: right hairline {:?}", at(right - 1.0, 300.0));
+        // The chosen section's capsule is the same neutral capsule as the panel's (on this tone).
+        let rows = st.more_list_rows();
+        let sec = rows.iter().find(|r| r.item == manga_core::ui::MoreItem::Section(st.settings_pane)).unwrap();
+        let rc = sec.rect;
+        let p = at(side + rc.x + rc.w - 10.0 + st.density * 344.0, rc.y + rc.h * 0.5);
+        assert!(dist(p, side_capsule(pal, page)) <= 1, "{tag}: capsule {p:?} vs {:06x}", side_capsule(pal, page));
     }
 }

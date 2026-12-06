@@ -278,7 +278,7 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
 }
 
 #[test]
-fn the_desktop_sidebar_is_an_inset_panel_in_modern() {
+fn the_desktop_sidebar_is_a_flat_column_in_modern() {
     let mut st = AppState::new(1.0);
     st.desktop = true;
     st.width = 1400.0;
@@ -288,9 +288,9 @@ fn the_desktop_sidebar_is_an_inset_panel_in_modern() {
     st.settings.look = Look::Modern;
     assert!(st.wide_sidebar());
     let p = st.sidebar_rect();
-    assert_eq!((p.x, p.y, p.w), (16.0, 16.0, 232.0));
-    assert_eq!(p.h, st.height - 32.0);
-    // Its rows sit inside the panel.
+    assert_eq!((p.x, p.y, p.w), (0.0, 0.0, 264.0));
+    assert_eq!(p.h, st.height);
+    // Its rows sit inside the column.
     let (start, item_h) = st.sidebar_layout();
     assert!(start > p.y && start + item_h * 5.0 < p.y + p.h);
     st.settings.look = Look::Classic;

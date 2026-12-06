@@ -498,7 +498,7 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             }
             // A row of the two-column page's list is lit as a capsule, more faintly than the
             // chosen one.
-            let in_list = st.is_more_list_spot(rect);
+            let in_list = st.is_more_list_spot(rect) || st.is_side_row_spot(rect);
             let rr = if in_list { rect.h * 0.5 } else { wash_r(pal, d, rect) };
             // The light is in window positions; the menu's lines are in the page's own.
             let shift = st.frame_shift();
@@ -645,6 +645,12 @@ pub(crate) fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col:
 pub(crate) fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.stroke(cx - 2.5 * d, cy - 5.5 * d, cx + 3.0 * d, cy, 2.2 * d, col);
     batch.stroke(cx + 3.0 * d, cy, cx - 2.5 * d, cy + 5.5 * d, 2.2 * d, col);
+}
+
+/// A small chevron for a row that opens a page, thinner and shorter than the heavy one.
+pub(crate) fn draw_chevron_small(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+    batch.stroke(cx - 1.8 * d, cy - 4.2 * d, cx + 2.2 * d, cy, 1.6 * d, col);
+    batch.stroke(cx + 2.2 * d, cy, cx - 1.8 * d, cy + 4.2 * d, 1.6 * d, col);
 }
 
 pub(crate) fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
@@ -1978,27 +1984,33 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
 }
 
 /// The desktop's sidebar: the app's name, then each tab with its icon and name.
+/// How far in from the column's left edge the app's mark sits: the rows' own inset.
+fn ui_parts_side_inset(d: f32) -> f32 {
+    manga_core::ui::ui_parts::SIDE_ROW_INSET_DP * d
+}
+
 fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, w: f32) {
     let pal = palette(st);
     let d = st.density;
     let modern = st.settings.look != Look::Classic;
     let panel = st.sidebar_rect();
     if modern {
-        // The strip round the panel: a page drawn beside the sidebar is shifted right, and
-        // this strip would otherwise show the empty window behind it (black, in light).
-        batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
-        // A big panel: near-solid in the card colour with the glass's light edge and shadow, and
-        // no bend or blur (nothing passes under it).
-        glass::shadow(batch, pal, d, panel, 20.0 * d, true);
-        let c = Rgba::hex(pal.card).0;
-        batch.glass_flat(panel, 20.0 * d, [c[0], c[1], c[2], 0.94], glass::is_dark(pal), d, glass::live());
+        // Apple's sidebar: a flat column from the top of the window to the bottom in its own
+        // tone, a hairline where it meets the page. No card, no rounded corners, no shadow, no
+        // glass. It runs to the next whole pixel (the page starts at a fraction of one on most
+        // screens) and the hairline is the last whole pixel of it.
+        let tone = crate::settings_draw::side_tone(pal, bg(st));
+        let edge = panel.w.ceil();
+        let line_w = d.round().max(1.0);
+        batch.rect(Rect::new(0.0, 0.0, edge, st.height), Rgba::hex(tone), 0.0);
+        batch.rect(Rect::new(edge - line_w, 0.0, line_w, st.height), Rgba::hex(crate::settings_draw::side_hairline(pal, tone)), 0.0);
     } else {
         batch.rect(Rect::new(0.0, 0.0, w, st.height), Rgba::hex(pal.bar), 0.0);
         batch.rect(Rect::new(w - d, 0.0, d, st.height), Rgba::hex(pal.div), 0.0);
     }
     // The mark: an open page and a filled one (Modern: on an accent-tinted rounded square, 44
     // across, 16 in from the panel's edge; the name 12 past it).
-    let (lx, ly) = if modern { (panel.x + 16.0 * d, panel.y + 20.0 * d) } else { (20.0 * d, 22.0 * d) };
+    let (lx, ly) = if modern { (panel.x + ui_parts_side_inset(d), panel.y + 20.0 * d) } else { (20.0 * d, 22.0 * d) };
     if modern {
         batch.rect(Rect::new(lx, ly, 44.0 * d, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
         let (mx, my) = (lx + 9.0 * d, ly + 8.0 * d);
@@ -2016,17 +2028,18 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         let y0 = start + i as f32 * item_h;
         let on = *t == active;
         if modern {
-            // Rows are 44 high with 4 between, 12 in from the panel's sides; the chosen one is
-            // tinted like the phone bar's chosen tab.
-            let row = Rect::new(panel.x + 12.0 * d, y0, panel.w - 24.0 * d, 44.0 * d);
+            // Rows are 44 high capsules inset in the column; the chosen one is a neutral capsule
+            // with round ends. The icon is the accent colour whichever row it is, and the name
+            // stays the normal text colour (Apple's sidebar).
+            let _ = y0;
+            let row = st.side_row(i);
             if on {
-                batch.rect(row, glass::on_fill(pal), 14.0 * d);
+                let tone = crate::settings_draw::side_tone(pal, bg(st));
+                batch.rect(row, Rgba::hex(crate::settings_draw::side_capsule(pal, tone)), row.h * 0.5);
             }
-            let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
-            draw_tab_icon(batch, *t, row.x + 23.0 * d, row.y + (row.h - 16.0 * d) * 0.5, d, col, true);
-            let role = if on { Role::SideItemOn } else { Role::SideItem };
-            let em = pal.px(role, d);
-            r.text(gl, batch, t.label(), row.x + 46.0 * d, label_baseline(row.y, row.h, em), em, row.w - 58.0 * d, col, pal.weight(role));
+            draw_tab_icon(batch, *t, row.x + 23.0 * d, row.y + (row.h - 16.0 * d) * 0.5, d, Rgba::hex(pal.accent), true);
+            let em = pal.px(Role::SideItem, d);
+            r.text(gl, batch, t.label(), row.x + 46.0 * d, label_baseline(row.y, row.h, em), em, row.w - 58.0 * d, Rgba::hex(pal.text), pal.weight(Role::SideItem));
             continue;
         }
         if on {
@@ -2047,7 +2060,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         1 => "1 extension installed".to_string(),
         n => format!("{n} extensions installed"),
     };
-    r.text(gl, batch, &note, panel.x + if modern { 24.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+    r.text(gl, batch, &note, panel.x + if modern { 28.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
 }
 
 /// Modern's rail on an unfolded phone: an inset panel like the computer's side panel (glass with

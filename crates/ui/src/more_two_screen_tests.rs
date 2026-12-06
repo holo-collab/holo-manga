@@ -114,12 +114,15 @@ fn no_hairline_between_the_list_and_the_section_at_any_sharpness() {
             let w = st.window_w() as u32;
             let seam = st.frame_shift().round() as u32;
             let y0 = (st.header_bottom() + 4.0 * d) as u32;
-            // The list is its own surface (one tone), the section's page another, and between
-            // them a hairline of pixels: nothing else, and nothing that stops part of the way
-            // down (a stray line of the window's clear colour would).
+            // The list is the middle column, in the page's own colour (the side panel is the
+            // toned one now), and between it and the section a hairline of pixels: nothing else,
+            // and nothing that stops part of the way down (a stray line of the window's clear
+            // colour would).
             let tone = at(&px, w, (seam - 8) as f32, y0 as f32);
             let page = at(&px, w, (seam + 4) as f32, y0 as f32);
-            assert_ne!(tone, page, "{d} dark {dark}: the list is a shade off the page");
+            assert_eq!(tone, page, "{d} dark {dark}: the list is the page's own colour");
+            let line = at(&px, w, (seam - 1) as f32, y0 as f32);
+            assert_ne!(line, page, "{d} dark {dark}: a hairline where the list meets the section");
             let mut worst = 0;
             for x in seam - 4..seam + 2 {
                 let first = at(&px, w, x as f32, y0 as f32);

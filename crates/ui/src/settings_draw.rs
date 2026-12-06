@@ -502,6 +502,27 @@ fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
     (m(16) << 16) | (m(8) << 8) | m(0)
 }
 
+/// The tone of the computer's side panel: the page's own colour mixed a little toward the text
+/// colour (Apple's sidebar: a few shades lighter than a dark page, soft grey beside a pale one).
+pub(crate) fn side_tone(pal: &crate::palette::Palette, page: u32) -> u32 {
+    let k = if glass::is_dark(pal) { SIDE_TONE_DARK } else { SIDE_TONE_LIGHT };
+    mix_rgb(page, pal.text, k)
+}
+
+/// The chosen row's neutral capsule on the panel's tone (and the same capsule on a list).
+pub(crate) fn side_capsule(pal: &crate::palette::Palette, base: u32) -> u32 {
+    let k = if glass::is_dark(pal) { 0.05 } else { 0.07 };
+    mix_rgb(base, pal.text, k)
+}
+
+/// The hairline where the panel meets the next column.
+pub(crate) fn side_hairline(pal: &crate::palette::Palette, base: u32) -> u32 {
+    mix_rgb(base, pal.text, 0.14)
+}
+
+const SIDE_TONE_DARK: f32 = 0.045;
+const SIDE_TONE_LIGHT: f32 = 0.08;
+
 /// The two-column More page's list, left of the section's column (at negative page positions,
 /// which the page shift moves beside the side panel). As Apple's sidebar: its own flat surface
 /// from the top to the bottom of the window, a shade off the page's (lighter on a dark page,
@@ -515,8 +536,10 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let d = st.density;
     let max = st.settings_list_max_scroll();
     st.settings_list_scroll = st.settings_list_scroll.clamp(0.0, max);
-    let tone = mix_rgb(bg(st), pal.text, 0.05);
-    let capsule = mix_rgb(tone, pal.text, 0.09);
+    // The middle column: the page's own colour, a hairline on each side (the side panel's own
+    // marks its left), its name at the top.
+    let tone = bg(st);
+    let capsule = side_capsule(pal, tone);
     let rows = st.more_list_rows();
     let (hb, bottom) = (st.header_bottom(), st.page_bottom());
     // The surface runs one pixel into the section's column (the two meet inside a pixel on
@@ -525,7 +548,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let x0 = -MORE_PANE_W_DP * d;
     let line_w = d.round().max(1.0);
     batch.rect(Rect::new(x0, 0.0, -x0 + 1.0, st.height), Rgba::hex(tone), 0.0);
-    batch.rect(Rect::new(-line_w, 0.0, line_w, st.height), Rgba::hex(pal.row_div), 0.0);
+    batch.rect(Rect::new(-line_w, 0.0, line_w, st.height), Rgba::hex(side_hairline(pal, tone)), 0.0);
     let (ink, accent) = (Rgba::hex(pal.text), Rgba::hex(pal.accent));
     for row in rows.iter() {
         let rc = row.rect;
@@ -547,7 +570,8 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
                 if let Some(e) = g.end {
                     match on {
                         Some(on) => glass::draw_switch(batch, pal, d, e, on),
-                        None => crate::draw_ui::draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
+                        // Small and grey, as Apple's: the pages the rows open.
+                        None => crate::draw_ui::draw_chevron_small(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub).with_alpha(0.75)),
                     }
                 }
                 let (title, note) = st.more_row_text(m);
@@ -568,8 +592,9 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     }
     if let Some(h) = st.more_list_heading() {
         if h.y + h.h > hb && h.y < bottom {
-            let em = pal.px(Role::SectionLabel, d);
-            r.text(gl, batch, "Settings", h.x, label_baseline(h.y, h.h, em), em, h.w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+            // Grey, semibold, about the row text's size (Apple's group heading).
+            let em = pal.px(Role::RowTitle, d);
+            r.text(gl, batch, "Settings", h.x, label_baseline(h.y, h.h, em), em, h.w, Rgba::hex(pal.sub), manga_platform::fonts::Weight::Bold);
         }
     }
     // The header covers rows scrolled under it.

@@ -174,6 +174,12 @@ impl AppState {
         Some(Rect::new(x, self.more_list_top() - self.settings_list_scroll + self.more_list_layout_h().1, w, HEADING_DP * d))
     }
 
+    /// True when the window rectangle is a row of the computer's side panel (Modern): the
+    /// pointer's light is a capsule, fainter than the chosen one.
+    pub fn is_side_row_spot(&self, window_rect: Rect) -> bool {
+        self.desktop && self.modern() && self.side_frame() > 0.0 && window_rect.x + window_rect.w <= self.side_frame() + 0.5
+    }
+
     /// True when the window rectangle is a row of the list (the pointer's light is a capsule).
     pub fn is_more_list_spot(&self, window_rect: Rect) -> bool {
         self.more_two_col() && window_rect.x >= self.side_frame() && window_rect.x + window_rect.w <= self.side_frame() + self.pane_left() + 0.5

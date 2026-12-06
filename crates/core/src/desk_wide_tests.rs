@@ -290,3 +290,55 @@ fn classic_keeps_its_caps_and_narrow_windows_their_layouts() {
         assert!((st.width - (w - 280.0)).abs() < 0.01, "{w}");
     }
 }
+
+// ---- D: the side panel is Apple's sidebar: a flat column ----
+
+fn tap_at(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
+    st.on_touch(0, x, y, 1000, db);
+    st.on_touch(2, x, y, 1030, db);
+}
+
+#[test]
+fn the_side_panel_is_a_flat_column_from_the_top_of_the_window_to_the_bottom() {
+    for w in SIZES {
+        let (_db, st) = room(w, Look::Modern, Screen::Main(MainTab::Updates));
+        let p = st.sidebar_rect();
+        assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 264.0, st.height), "{w}: no inset, no card");
+        assert_eq!(p.w, st.side_frame(), "{w}: the page starts where the column ends");
+    }
+    // Classic's strip is as it was.
+    let (_db, st) = room(1280.0, Look::Classic, Screen::Main(MainTab::Updates));
+    let p = st.sidebar_rect();
+    assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 232.0, st.height));
+}
+
+#[test]
+fn the_rows_are_44_high_capsules_inset_16_from_the_columns_edges() {
+    let (_db, st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Updates));
+    let (start, item) = st.sidebar_layout();
+    for i in 0..5 {
+        let r = st.side_row(i);
+        assert_eq!((r.x, r.w, r.h), (16.0, 264.0 - 32.0, 44.0), "row {i}");
+        assert_eq!(r.y, start + i as f32 * item, "row {i}");
+    }
+    // The pointer's light is the same capsule, and the margin beside it is not a row.
+    for i in 0..5 {
+        let r = st.side_row(i);
+        let spot = st.hover_spot_at(r.x + r.w * 0.5, r.y + r.h * 0.5).expect("a row");
+        assert_eq!(spot.rect, r, "row {i}: the light is the row's capsule");
+        assert!(st.hover_spot_at(6.0, r.y + r.h * 0.5).is_none(), "row {i}: the margin is not a row");
+    }
+}
+
+#[test]
+fn a_tap_on_a_row_picks_that_tab_and_one_in_the_margin_does_not() {
+    for (i, tab) in MainTab::ALL.iter().enumerate() {
+        let (db, mut st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Updates));
+        let r = st.side_row(i);
+        tap_at(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5);
+        assert_eq!(st.home_tab(), *tab, "row {i}");
+        let (db, mut st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Updates));
+        tap_at(&mut st, &db, 5.0, r.y + r.h * 0.5);
+        assert_eq!(st.screen, Screen::Main(MainTab::Updates), "row {i}: the margin does nothing");
+    }
+}

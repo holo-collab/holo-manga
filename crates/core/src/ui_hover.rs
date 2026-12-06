@@ -40,12 +40,12 @@ impl AppState {
                 }
                 Rect::new(p.x + 6.0 * d, start + i * item, p.w - 12.0 * d, item - 4.0 * d)
             } else if self.modern() {
-                // Modern's rows sit inside the inset panel; its margin is not a button.
-                if !self.sidebar_rect().contains(x, y) {
+                // Modern's rows are capsules inset in the column; the margin round one is not a button.
+                let rect = self.side_row(i as usize);
+                if !rect.contains(x, y) {
                     return None;
                 }
-                let p = self.sidebar_rect();
-                Rect::new(p.x + 12.0 * d, start + i * item, p.w - 24.0 * d, 44.0 * d)
+                rect
             } else {
                 Rect::new(8.0 * d, start + i * item, side - 16.0 * d, item)
             };
@@ -633,9 +633,8 @@ impl AppState {
                     for (i, name) in names.into_iter().enumerate() {
                         let tip = if self.wide_sidebar() { "" } else { name };
                         let rect = if self.modern() && self.wide_sidebar() {
-                            // Modern's rows sit inside the inset panel.
-                            let p = self.sidebar_rect();
-                            Rect::new(p.x + 12.0 * d, start + i as f32 * item, p.w - 24.0 * d, 44.0 * d)
+                            // Modern's rows are capsules inset in the column.
+                            self.side_row(i)
                         } else if self.rail_glass() {
                             // The glass rail's items sit inside its inset panel.
                             let p = self.rail_panel_rect();
