@@ -4434,13 +4434,16 @@ impl AppState {
         if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) { "episodes" } else { "chapters" }
     }
 
-    /// The chapter the Start / Continue button opens: the oldest unread one.
+    /// The chapter the Start / Continue button opens: the one left part way (the latest in the
+    /// series when there are several), else the oldest unread one.
     pub fn detail_fab_target(&self) -> Option<(Vec<ChapterItem>, usize)> {
         let chs = self.deduped_detail_chapters();
         if chs.is_empty() {
             return None;
         }
-        let target = chs.iter().rposition(|c| !c.read).unwrap_or(0);
+        // The list is newest first, so the first hit is the latest in the series.
+        let part_way = chs.iter().position(|c| !c.read && (c.last_page_read > 0 || c.position_ms > 0));
+        let target = part_way.or_else(|| chs.iter().rposition(|c| !c.read)).unwrap_or(0);
         Some((chs, target))
     }
 

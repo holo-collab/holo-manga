@@ -519,3 +519,48 @@ fn a_site_that_renames_its_episodes_does_not_list_them_twice() {
     let urls: Vec<String> = db.list_chapters(m.id).unwrap().into_iter().map(|c| c.url).collect();
     assert_eq!(urls, vec!["/play/new/1".to_string()]);
 }
+
+/// Episodes 10 down to 1, newest first, as the title page keeps them.
+fn ten_episodes() -> Vec<ChapterItem> {
+    (1..=10).rev().map(|n| ChapterItem { id: n, name: n.to_string(), chapter_number: n as f32, url: format!("/e{n}"), ..Default::default() }).collect()
+}
+
+#[test]
+fn continue_carries_on_the_episode_left_part_way_not_the_oldest_unwatched() {
+    let (db, mut st) = ui_state();
+    let a = add_title(&db, 9, "/anime", 1);
+    st.open_manga_detail(a, &db);
+    // Episode 10 was stopped part way; 1 to 9 were never watched.
+    st.detail_chapters = ten_episodes();
+    st.detail_chapters[0].position_ms = 600_000;
+    assert_eq!(st.detail_fab_label(), "Continue watching · Episode 10");
+    let (chs, i) = st.detail_fab_target().unwrap();
+    assert_eq!(chs[i].name, "10");
+
+    // Two left part way: the later one in the series.
+    st.detail_chapters[6].position_ms = 30_000;
+    let (chs, i) = st.detail_fab_target().unwrap();
+    assert_eq!(chs[i].name, "10");
+
+    // A finished episode is not "part way", whatever its saved place.
+    st.detail_chapters[0].read = true;
+    let (chs, i) = st.detail_fab_target().unwrap();
+    assert_eq!(chs[i].name, "4", "the other one left part way");
+
+    // Nothing part way: the oldest unwatched, as before.
+    st.detail_chapters[6].position_ms = 0;
+    let (chs, i) = st.detail_fab_target().unwrap();
+    assert_eq!(chs[i].name, "1");
+}
+
+#[test]
+fn continue_carries_on_the_chapter_left_part_way_too() {
+    let (db, mut st) = ui_state();
+    let m = add_title(&db, 5, "/manga", 0);
+    st.open_manga_detail(m, &db);
+    st.detail_chapters = ten_episodes();
+    st.detail_chapters[2].last_page_read = 3;
+    let (chs, i) = st.detail_fab_target().unwrap();
+    assert_eq!(chs[i].name, "8");
+    assert!(st.detail_fab_label().ends_with(", page 4"), "{}", st.detail_fab_label());
+}
