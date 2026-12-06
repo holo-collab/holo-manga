@@ -277,11 +277,19 @@ impl Batch {
     /// glass, marked as a lens so the renderer paints it after the whole page and does not split
     /// its capture for it.
     pub fn glass_lens(&mut self, r: Rect, radius: f32, tint: [f32; 4], dark: bool, density: f32, live: crate::glass::Live) {
+        self.glass_lens_blur(r, radius, tint, dark, density, live, LENS_BLUR);
+    }
+
+    /// `glass_lens` with its own share of the glass's blur (`blur` 0..1). A lens that sits on
+    /// other glass (the tab bar's mark) takes the whole blur, so inside it the page looks as it
+    /// does in the glass around it and no sharp page shows through.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_lens_blur(&mut self, r: Rect, radius: f32, tint: [f32; 4], dark: bool, density: f32, live: crate::glass::Live, blur: f32) {
         self.push(
             r,
             tint,
             [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
-            [radius, LENS_BLUR, 1.0, KIND_GLASS],
+            [radius, blur, 1.0, KIND_GLASS],
             [live.touch.0, live.touch.1, 0.0, density],
         );
     }

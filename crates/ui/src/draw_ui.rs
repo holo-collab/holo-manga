@@ -2016,7 +2016,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let mark = Rect::new(lerp(mx, bar.x + pad, m), lerp(it0.y, bar.y + pad, m), lerp(mw, bar.w - 2.0 * pad, m), lerp(it0.h, bar.h - 2.0 * pad, m));
         let a = 1.0 - manga_core::motion::sstep(0.5, 1.0, mn);
         if a > 0.003 {
-            batch.rect(mark, glass::on_fill(pal).with_alpha(glass::on_fill(pal).0[3] * a), mark.h * 0.5);
+            glass::draw_tab_mark(batch, pal, d, mark, a, st.tab_mark_travelling());
         }
     }
     let em = pal.px(Role::NavLabel, d);

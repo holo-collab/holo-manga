@@ -376,6 +376,11 @@ impl AppState {
         }
     }
 
+    /// The mark is on its way to another tab.
+    pub fn tab_mark_travelling(&self) -> bool {
+        !self.motion.reduced && self.motion.tab_x.is_moving()
+    }
+
     /// How far the mark is stretched while it travels, in dp (`item_w` is a tab's width in
     /// dp).
     pub fn tab_mark_stretch_dp(&self, item_w_dp: f32) -> f32 {

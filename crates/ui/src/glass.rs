@@ -269,6 +269,12 @@ pub(crate) fn draw_lens(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, bo
 /// The lens exactly at `r`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_lens_rect(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, body: Rgba, lift: f32, clear: f32, fade: f32) {
+    draw_lens_rect_blur(batch, pal, d, r, body, lift, clear, fade, manga_draw::batch::LENS_BLUR);
+}
+
+/// `draw_lens_rect` with the lens's own share of the glass's blur.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_lens_rect_blur(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, body: Rgba, lift: f32, clear: f32, fade: f32, blur: f32) {
     if fade <= 0.002 {
         return;
     }
@@ -277,8 +283,33 @@ pub(crate) fn draw_lens_rect(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, 
     shadow_a(batch, pal, d, r, radius, fade * (1.0 + 0.5 * lift));
     let dark = is_dark(pal);
     let live = manga_draw::glass::Live { materialise: fade, thickness: LENS_BASE + LENS_THICK * lift, press: 0.6 * lift, touch: (r.w * 0.5, r.h * 0.5) };
-    batch.glass_lens(r, radius, [body.0[0], body.0[1], body.0[2], body.0[3] * fade * (1.0 - 0.7 * clear)], dark, d, live);
+    batch.glass_lens_blur(r, radius, [body.0[0], body.0[1], body.0[2], body.0[3] * fade * (1.0 - 0.7 * clear)], dark, d, live, blur);
     batch.defer(from);
+}
+
+/// The tint of the small lens of a control at rest: white glass on the light page; on the dark
+/// page a lighter veil, so the white words stay readable. The Manga | Anime thumb and the tab
+/// bar's mark both take it, so they read as one material.
+pub(crate) fn lens_body(pal: &Palette) -> Rgba {
+    Rgba::hex(pal.thumb).with_alpha(if pal.thumb_alpha < 1.0 { 0.16 } else { 0.40 })
+}
+
+/// The tab bar's chosen mark. Modern with Frosted glass on: the same small lens as the
+/// Manga | Anime thumb (same tint, same bend, same rim), quiet at rest, lifting while a finger
+/// is on the bar and while the mark travels between tabs. `fade` 0..1 takes it away by the
+/// shader's own materialise (the shrunk bar uses it). Otherwise the flat tinted pill it always
+/// was. The icons and words are laid over it afterwards, crisp.
+pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, fade: f32, moving: bool) {
+    if pal.round && manga_core::motion::lens_on() {
+        let bar = (mark.x - mark.w * 0.5, mark.y - mark.h * 0.5, mark.w * 2.0, mark.h * 2.0);
+        let lift = manga_core::motion::lift_with(bar, None, moving);
+        // It sits on the bar's own glass: it takes the whole blur, so it shows the page as the bar does.
+        let grow = LENS_GROW * lift;
+        let r = Rect::new(mark.x - mark.w * grow * 0.5, mark.y - mark.h * grow * 0.5, mark.w * (1.0 + grow), mark.h * (1.0 + grow));
+        draw_lens_rect_blur(batch, pal, d, r, lens_body(pal), lift, 0.0, fade, 1.0);
+        return;
+    }
+    batch.rect(mark, on_fill(pal).with_alpha(on_fill(pal).0[3] * fade), mark.h * 0.5);
 }
 
 // ---- Segmented control ----
@@ -311,7 +342,7 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
         // control and while it travels to the other part.
         let lift = manga_core::motion::lift_at((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)));
         // White glass on the light page; on the dark page a lighter veil, so the white words stay readable.
-        draw_lens(batch, pal, d, thumb, Rgba::hex(pal.thumb).with_alpha(if pal.thumb_alpha < 1.0 { 0.16 } else { 0.40 }), lift, 0.0, fade);
+        draw_lens(batch, pal, d, thumb, lens_body(pal), lift, 0.0, fade);
         lens_lift = lift;
     } else {
         // The thumb has a small shadow of its own (the mockup's lift2).

@@ -5694,7 +5694,7 @@ impl AppState {
             Some(true) => 0.01,
             _ => 0.027,
         } * self.pointer_calm();
-        let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::Player);
+        let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::Player) || self.on_glass_tab_bar(self.touch.start_x, self.touch.start_y);
         self.motion.press[0].go(on);
         self.motion.scale[0].go(if on > 0.5 && !still { 1.0 + grow } else { 1.0 });
     }

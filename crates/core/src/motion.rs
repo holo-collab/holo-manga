@@ -369,11 +369,17 @@ pub fn lens_on() -> bool {
 /// is on its way, back down after, with the mouse light's quick spring. Always 0 without the
 /// lens or with Reduce motion, and nothing is kept for a control that is at rest.
 pub fn lift_at(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>) -> f32 {
+    lift_with(r, follow, false)
+}
+
+/// `lift_at`, and also up while `moving` (a piece that travels by its own spring, such as the
+/// tab bar's mark, tells it so here).
+pub fn lift_with(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool) -> f32 {
     let f = FRAME.with(|f| f.get());
     if f.reduced || !lens_on() {
         return 0.0;
     }
-    let held = DOWN.with(|d| d.get()).is_some_and(|(px, py)| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3);
+    let held = moving || DOWN.with(|d| d.get()).is_some_and(|(px, py)| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3);
     let follow = follow.map(|(x, y)| knob_key(f.page, x, y, f.scroll));
     let target = if held || follow.is_some_and(knob_moving_now) { 1.0 } else { 0.0 };
     let key = {
@@ -879,6 +885,29 @@ mod tests {
 #[cfg(test)]
 mod slowmo_tests {
     use super::slowmo_factor;
+
+    #[test]
+    fn a_piece_that_travels_by_its_own_spring_lifts_while_it_does_and_settles_after() {
+        use crate::motion::{knobs_moving, lift_with, set_frame, set_lens, set_touch, step_knobs};
+        set_lens(true);
+        set_touch(None);
+        set_frame(false, 9100, 0.0);
+        let r = (10.0, 10.0, 200.0, 60.0);
+        assert_eq!(lift_with(r, None, false), 0.0, "at rest, down");
+        let mut up = 0.0;
+        for _ in 0..30 {
+            step_knobs(1.0 / 60.0, false);
+            up = lift_with(r, None, true);
+        }
+        assert!(up > 0.9, "up while it travels: {up}");
+        for _ in 0..90 {
+            step_knobs(1.0 / 60.0, false);
+            lift_with(r, None, false);
+        }
+        step_knobs(1.0 / 60.0, false);
+        assert!(lift_with(r, None, false) < 0.01, "back down after");
+        assert!(!knobs_moving());
+    }
 
     #[test]
     fn slow_motion_is_for_debug_builds_only() {

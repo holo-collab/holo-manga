@@ -164,6 +164,91 @@ fn a_held_knob_is_a_lens_taller_than_the_track_with_one_clean_edge_over_off_and_
     }
 }
 
+const MARK: Rect = Rect { x: 100.0, y: 100.0, w: 70.0 * D, h: 52.0 * D };
+
+fn tab_mark(pal: &Palette, fade: f32, moving: bool, page: u64) -> Batch {
+    set_frame(false, page, 0.0);
+    let mut b = Batch::new();
+    crate::glass::draw_tab_mark(&mut b, pal, D, MARK, fade, moving);
+    b
+}
+
+/// What the tab bar's mark drew before it was glass (pinned from the build before): Classic and
+/// Modern with Frosted glass off.
+#[test]
+fn without_the_lens_the_tab_mark_is_the_flat_pill_it_always_was() {
+    const PINS: [(&str, u64); 3] = [("light", 14497123272205321368), ("dark", 2065712856069005232), ("classic", 1120763481121129152)];
+    set_lens(false);
+    set_touch(None);
+    for (k, (name, pin)) in PINS.into_iter().enumerate() {
+        let pal = match name {
+            "light" => &MODERN_LIGHT,
+            "dark" => &MODERN_DARK,
+            _ => &CLASSIC,
+        };
+        let b = tab_mark(pal, 1.0, k == 1, 5000 + k as u64);
+        assert_eq!(glass_pieces(&b), 0, "{name}: no glass without the lens");
+        assert_eq!(hash(&b), pin, "{name}: the flat pill is unchanged");
+    }
+}
+
+#[test]
+fn the_tab_mark_is_the_same_glass_lens_as_the_segmented_thumb_and_not_a_flat_pill() {
+    set_lens(true);
+    set_touch(None);
+    for (k, pal) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
+        let b = tab_mark(pal, 1.0, false, 5100 + k as u64);
+        assert_eq!(glass_pieces(&b), 1, "one lens");
+        let g = b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap();
+        assert!(g.extra[2] < 0.5 && g.params[2] > 0.5, "real glass, marked as a lens");
+        let body = crate::glass::lens_body(pal);
+        assert!((g.color[3] - body.0[3]).abs() < 0.001, "the thumb's own tint strength: {} against {}", g.color[3], body.0[3]);
+        assert!((g.rect[2] - MARK.w).abs() < 0.5 && (g.rect[3] - MARK.h).abs() < 0.5, "at rest it is exactly the mark: {:?}", g.rect);
+        assert!((g.params[1] - 1.0).abs() < 0.001, "over the bar's own frost it shows the same blurred page the bar shows, not a sharp page: {}", g.params[1]);
+        let of = crate::glass::on_fill(pal);
+        let flat = b.instances().iter().filter(|i| i.params[3] != KIND_GLASS && (0..3).all(|c| (i.color[c] - of.0[c]).abs() < 0.01) && i.color[3] > 0.05).count();
+        assert_eq!(flat, 0, "no flat blue pill under or over it");
+    }
+}
+
+#[test]
+fn the_tab_mark_lifts_while_pressed_and_while_it_travels_and_settles_after() {
+    set_lens(true);
+    let width = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| i.rect[2]).unwrap();
+    set_touch(None);
+    let rest = width(&tab_mark(&MODERN_LIGHT, 1.0, false, 5200));
+    let mut lifted = 0.0;
+    for _ in 0..30 {
+        step_knobs(1.0 / 60.0, false);
+        lifted = width(&tab_mark(&MODERN_LIGHT, 1.0, true, 5200));
+    }
+    assert!(lifted > rest * 1.04, "it grows on its way between tabs: {rest} -> {lifted}");
+    for _ in 0..90 {
+        step_knobs(1.0 / 60.0, false);
+        tab_mark(&MODERN_LIGHT, 1.0, false, 5200);
+    }
+    assert!((width(&tab_mark(&MODERN_LIGHT, 1.0, false, 5200)) - rest).abs() < 0.01, "and settles back");
+    // Held by a finger on the bar: the same.
+    set_touch(Some((MARK.x + 5.0, MARK.y + 5.0)));
+    for _ in 0..30 {
+        step_knobs(1.0 / 60.0, false);
+        lifted = width(&tab_mark(&MODERN_LIGHT, 1.0, false, 5200));
+    }
+    assert!(lifted > rest * 1.04, "and under a finger: {lifted}");
+    set_touch(None);
+}
+
+#[test]
+fn a_half_faded_tab_mark_takes_its_glass_with_it() {
+    set_lens(true);
+    set_touch(None);
+    let a = tab_mark(&MODERN_DARK, 0.5, false, 5300);
+    let b = tab_mark(&MODERN_DARK, 1.0, false, 5301);
+    let c = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().color[3];
+    assert!((c(&a) - c(&b) * 0.5).abs() < 0.01);
+    assert_eq!(tab_mark(&MODERN_DARK, 0.0, false, 5302).instances().len(), 0);
+}
+
 #[test]
 fn the_switch_box_is_what_it_always_was_so_no_row_changes() {
     use manga_core::ui::glass_parts as gp;
