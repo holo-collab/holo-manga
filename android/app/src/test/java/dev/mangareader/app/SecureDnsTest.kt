@@ -114,4 +114,67 @@ class SecureDnsTest {
         assertSame(plain.hostnameVerifier.javaClass, ours.hostnameVerifier.javaClass)
         assertEquals(plain.certificatePinner, ours.certificatePinner)
     }
+
+    // A carrier that answers a lookup with a block page's address: the lookup "works", the connection is refused.
+    @Test fun distrustedHost_asksSecureFirst_inOnFailureMode() {
+        val sys = Fake(addr); val sec = Fake(addr)
+        val d = dns(SecureDnsMode.FALLBACK, sys, sec)
+        d.lookup("site.example")
+        eq(0, sec.calls.get())
+        assertTrue(d.distrust("site.example"))
+        d.lookup("site.example")
+        eq(1, sec.calls.get())
+        eq(1, sys.calls.get())
+    }
+
+    @Test fun distrustedHost_secureDown_fallsBackToSystem() {
+        val sys = Fake(addr); val sec = Fake(null)
+        val d = dns(SecureDnsMode.FALLBACK, sys, sec)
+        d.lookup("site.example")
+        d.distrust("site.example")
+        assertEquals(addr, d.lookup("site.example"))
+    }
+
+    @Test fun distrust_isNotNeededWhenTheAnswerWasAlreadySecure() {
+        val d = dns(SecureDnsMode.FALLBACK, Fake(null), Fake(addr))
+        d.lookup("site.example")
+        assertTrue(!d.distrust("site.example"))
+        assertTrue(!dns(SecureDnsMode.ALWAYS, Fake(addr), Fake(addr)).also { it.lookup("site.example") }.distrust("site.example"))
+        assertTrue(!dns(SecureDnsMode.OFF, Fake(addr), Fake(addr)).also { it.lookup("site.example") }.distrust("site.example"))
+    }
+
+    @Test fun distrust_endsWithItsTimeLimit() {
+        var t = 0L
+        val sys = Fake(addr); val sec = Fake(addr)
+        val d = dns(SecureDnsMode.FALLBACK, sys, sec, { t })
+        d.lookup("site.example"); d.distrust("site.example")
+        t = 11 * 60_000L
+        d.lookup("site.example")
+        eq(0, sec.calls.get())
+    }
+
+    @Test fun refusedConnection_isRetriedOnceWithTheSecureAddress() {
+        // 127.0.0.2 plays the block page (nothing listens), 127.0.0.1 the real site.
+        val server = java.net.ServerSocket(0, 5, InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1)))
+        val port = server.localPort
+        Thread {
+            while (!server.isClosed) {
+                try {
+                    val c = server.accept()
+                    c.getInputStream().read(ByteArray(2048))
+                    c.getOutputStream().write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".toByteArray())
+                    c.close()
+                } catch (_: Exception) {}
+            }
+        }.start()
+        try {
+            val bad = listOf(InetAddress.getByAddress("site.example", byteArrayOf(127, 0, 0, 2)))
+            val good = listOf(InetAddress.getByAddress("site.example", byteArrayOf(127, 0, 0, 1)))
+            val d = dns(SecureDnsMode.FALLBACK, Fake(bad), Fake(good))
+            val client = OkHttpClient.Builder().dns(d).addInterceptor(DnsDistrustInterceptor(d)).build()
+            client.newCall(okhttp3.Request.Builder().url("http://site.example:$port/").build()).execute().use {
+                eq(200, it.code)
+            }
+        } finally { server.close() }
+    }
 }
