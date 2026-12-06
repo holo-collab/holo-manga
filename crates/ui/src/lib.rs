@@ -41,3 +41,5 @@ mod glass_lens_tests;
 mod settings_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod addons_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod pop_screen_tests;

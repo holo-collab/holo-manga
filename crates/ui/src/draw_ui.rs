@@ -326,7 +326,7 @@ fn draw_app_frame(
         draw_migrate_confirm_sheet(gl, r, batch, st);
     }
 
-    if st.choice_menu.is_some() {
+    if st.choice_menu.is_some() && !st.pop_glass() {
         draw_choice_list(gl, r, batch, st);
     }
     if st.cover_menu.is_some() {
@@ -345,6 +345,10 @@ fn draw_app_frame(
         if st.dl_sheet().is_some() {
             over_to = batch.len();
         }
+    }
+    // A glass list from a control moves on its own (it is not part of the rising sheets).
+    if st.pop_glass() && (st.choice_menu.is_some() || st.pop_ghost.is_some()) {
+        crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);

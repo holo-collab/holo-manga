@@ -314,22 +314,7 @@ impl AppState {
     /// of the chip has room it sits as close as it can within those limits.
     pub(crate) fn title_search_box(&self, w: f32, h: f32) -> Option<Rect> {
         let a = self.title_search.as_ref()?.anchor;
-        let d = self.density;
-        let side = gp::SIDE_DP * d;
-        let x = a.x.clamp(side, (self.width - w - side).max(side));
-        let top = self.top_ins + 8.0 * d;
-        let bottom = if self.floating_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins } - 8.0 * d;
-        let below = a.y + a.h + 6.0 * d;
-        let above = a.y - h - 6.0 * d;
-        let y = if below + h <= bottom {
-            below
-        } else if above >= top && above + h <= bottom {
-            above
-        } else {
-            // Neither fits: as near the chip as the limits allow.
-            below.min(bottom - h).max(top)
-        };
-        Some(Rect::new(x, y, w, h))
+        Some(self.place_menu(a, a.x, gp::SIDE_DP * self.density, w, h))
     }
 
     /// Runs one of the three searches for the open list's words.

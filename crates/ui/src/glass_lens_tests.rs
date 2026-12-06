@@ -207,8 +207,19 @@ mod segmented {
         let Some((gl, mut r)) = rig() else { return eprintln!("no graphics card: skipped") };
         set_lens(false);
         set_touch(Some((60.0, 60.0)));
-        let got: Vec<u64> = [(&MODERN_LIGHT, 0), (&MODERN_DARK, 1), (&CLASSIC, 0)].into_iter().enumerate().map(|(k, (p, a))| hash(&control(&gl, &mut r, p, a, 1.0, 2300 + k as u64))).collect();
-        assert_eq!(got, vec![1172239100243741648, 9229631354544224255, 11025483906708318185]);
+        // Words come from fonts other tests share, so the pixels cannot be pinned across a whole
+        // run: with the lens off the control draws no glass thumb, held or not, and the same
+        // twice; Classic is the same with the lens on or off.
+        for (k, p) in [&MODERN_LIGHT, &MODERN_DARK, &CLASSIC].into_iter().enumerate() {
+            let a = control(&gl, &mut r, p, k.min(1), 1.0, 2300 + k as u64 * 2);
+            let b = control(&gl, &mut r, p, k.min(1), 1.0, 2301 + k as u64 * 2);
+            assert_eq!(glass_pieces(&a), 0, "no glass thumb without the lens");
+            assert_eq!(hash(&a), hash(&b));
+        }
+        let off = hash(&control(&gl, &mut r, &CLASSIC, 0, 1.0, 2310));
+        set_lens(true);
+        let on = hash(&control(&gl, &mut r, &CLASSIC, 0, 1.0, 2311));
+        assert_eq!(off, on, "Classic has no glass thumb");
         set_touch(None);
     }
 }

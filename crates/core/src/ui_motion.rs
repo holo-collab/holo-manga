@@ -115,7 +115,7 @@ impl AppState {
     pub fn overlay_open(&self) -> bool {
         self.lib_sheet_open
             || self.migrate_confirm.is_some()
-            || self.choice_menu.is_some()
+            || (self.choice_menu.is_some() && !self.pop_glass())
             || self.cover_menu.is_some()
             || self.history_dialog.is_some()
             || self.addons.asking_delete.is_some()
@@ -159,12 +159,18 @@ impl AppState {
         self.motion.reduced = self.reduced_motion();
         if !self.modern() {
             let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
+            for s in [&mut m.menu, &mut m.pop, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
                 s.x = s.to;
                 s.v = 0.0;
             }
             self.menu_ghost = None;
+            self.pop_ghost = None;
             return;
+        }
+        self.keep_pop_ghost();
+        let pg = self.pop_goal();
+        if pg != self.motion.pop.to {
+            self.motion.pop.go(pg);
         }
         let goal = self.menu_goal();
         if goal != self.motion.menu.to {
@@ -213,6 +219,7 @@ impl AppState {
             return false;
         }
         self.menu_goal() != self.motion.menu.to
+            || self.pop_goal() != self.motion.pop.to
             || self.overlay_goal() != self.motion.sheet.to
             || self.toast_goal() != self.motion.toast.to
             || self.mini_goal() != self.motion.mini.to
@@ -227,6 +234,7 @@ impl AppState {
         self.aim_motion();
         self.motion.advance(ms);
         self.drop_settled_ghost();
+        self.drop_settled_pop();
     }
 
     // ---- the glass menu ----
@@ -270,6 +278,9 @@ impl AppState {
     /// never drawn outside the shape, opening or closing. Anything that is not a line of that
     /// menu is returned as it is, at full strength.
     pub fn menu_light(&self, rect: Rect) -> (Rect, f32) {
+        if let Some(lit) = self.pop_light(rect) {
+            return lit;
+        }
         let Some(v) = self.title_menu_view() else { return (rect, 1.0) };
         if !self.modern() || self.motion.reduced || !v.rows.iter().any(|(r, _)| *r == rect) {
             return (rect, 1.0);
