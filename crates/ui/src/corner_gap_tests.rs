@@ -247,6 +247,12 @@ fn a_more_rows_icon_and_switch_keep_one_gap_in_the_cards_corners() {
         for (c, name) in [(Corner::TL, "icon TL"), (Corner::BL, "icon BL"), (Corner::TR, "switch TR"), (Corner::BR, "switch BR")] {
             let g = corner_gaps(&px, card, d, fill, c);
             eprintln!("more {name} {tag}: h {:.1} v {:.1} diag {:.1}", g.h, g.v, g.diag);
+            // Rows are 56 high: the 28 dp switch is 14 from the top and bottom, 16 from the
+            // right edge and 16 from the curve; the line icon's box is 16 from the left and top
+            // (its drawing is smaller than the box, so the ink is never nearer than that).
+            if name.starts_with("switch") && g.v < 20.0 {
+                assert!((g.h - 16.0).abs() <= 1.0 && (g.diag - 16.0).abs() <= 1.0 && (g.v - 14.0).abs() <= 1.0, "more {name} {tag}");
+            }
         }
     }
 }

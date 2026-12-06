@@ -258,8 +258,8 @@ pub fn chip_fade(right: f32, d: f32) -> [(f32, f32, f32); FADE_STEPS] {
 pub const ROW_PAD_X_DP: f32 = 16.0;
 pub const ROW_PAD_Y_DP: f32 = 8.0;
 pub const ROW_GAP_DP: f32 = 12.0;
-pub const ROW_MIN_ONE_DP: f32 = 52.0;
-pub const ROW_MIN_TWO_DP: f32 = 60.0;
+pub const ROW_MIN_ONE_DP: f32 = 56.0;
+pub const ROW_MIN_TWO_DP: f32 = 56.0;
 /// A second line (13 dp text on an 18 dp line) after the first.
 pub const ROW_DESC_LINE_DP: f32 = 18.0;
 pub const LEAD_ICON_DP: f32 = 24.0;
@@ -815,8 +815,8 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_52_for_a_name_and_60_for_a_name_with_a_grey_line() {
-        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [52.0, 60.0, 73.0, 91.0]);
+    fn rows_are_56_for_a_name_and_for_a_name_with_a_grey_line() {
+        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [56.0, 56.0, 73.0, 91.0]);
         // The text block is centred: the same place for a name and one line, and a name and two.
         let (t1, d1) = row_baselines_dp(60.0, 1);
         assert!((t1 - 26.6).abs() < 0.1 && (d1 - 45.2).abs() < 0.1, "{t1} {d1}");
