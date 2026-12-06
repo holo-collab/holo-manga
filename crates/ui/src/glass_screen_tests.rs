@@ -224,7 +224,7 @@ fn mockup_middle(page: [f32; 3], dark: bool, h_dp: f32) -> [f32; 3] {
     // Round 2: from G_BIG_FROM dp up to G_BIG_H the glass turns near-opaque (the mockup's own
     // numbers are kept for everything smaller).
     let x = ((h_dp - 120.0) / 80.0).clamp(0.0, 1.0);
-    let amount = old + (0.98 - old) * (x * x * (3.0 - 2.0 * x));
+    let amount = old + (0.88 - old) * (x * x * (3.0 - 2.0 * x));
     let mut out = [0.0; 3];
     for i in 0..3 {
         let g = (l + (page[i] - l) * sat).clamp(0.0, 1.0);
@@ -394,6 +394,36 @@ fn glass_two_hundred_dp_and_taller_leaves_no_readable_text_under_it() {
         // Contrast 0.004 is one step of 255 between ink and paper: nothing to read. (Before this rule
         // the same piece left 0.025, six steps.)
         assert!(left < 0.004, "dark={dark}: the text under big glass still shows at {left} of full contrast");
+    }
+}
+
+/// Word-sized marks: 20 px strokes every 48 px, far too coarse for the page's ordinary blur to
+/// flatten (on a phone, real text is this coarse against that blur).
+fn coarse_text(b: &mut Batch, dark: bool) {
+    let (paper, ink) = if dark { (0x000000, 0xFFFFFF) } else { (0xFFFFFF, 0x000000) };
+    b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(paper), 0.0);
+    for i in 0..(W / 48 + 1) {
+        b.rect(Rect::new(i as f32 * 48.0, 0.0, 20.0, H as f32), Rgba::hex(ink), 0.0);
+    }
+}
+
+#[test]
+fn large_glass_melts_word_sized_marks_by_frost_not_by_paint() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let shown = render(&gl, &mut r, |b| {
+            coarse_text(b, dark);
+            piece(b, dark, BIG);
+        });
+        let left = text_left(&shown, BIG);
+        assert!(left < 0.02, "dark={dark}: word-sized marks still show under big glass at {left} of full contrast");
+        // And it is still glass, not paint: a red page colours it.
+        let red = render(&gl, &mut r, |b| {
+            b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(0xD02020), 0.0);
+            piece(b, dark, BIG);
+        });
+        let m = px(&red, (BIG.x + BIG.w * 0.5) as u32, (BIG.y + BIG.h * 0.5) as u32);
+        assert!(m[0] - m[2] > 0.03, "dark={dark}: the page's colour no longer comes through big glass ({m:?})");
     }
 }
 

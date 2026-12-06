@@ -283,7 +283,19 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
     if (!flat) {
         let at = (v.pos.xy - n * bend * G_BEND * thick * mat * dens) / screen.size;
         let sharp = textureSampleLevel(grab, samp, at, 0.0).rgb;
-        let soft = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
+        var soft = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
+        if (bigx > 0.003) {
+            // Large glass: the blurred page averaged again over a wide disc (inside the glass).
+            var wide = soft;
+            let reach = G_BIG_FROST * dens;
+            for (var k = 0; k < 16; k++) {
+                let fk = f32(k) + 0.5;
+                let an = fk * 2.39996;
+                let q = clamp(p + vec2<f32>(cos(an), sin(an)) * reach * sqrt(fk / 16.0), -half_size, half_size) - p;
+                wide += textureSampleLevel(backdrop, samp, at + q / screen.size, 0.0).rgb;
+            }
+            soft = mix(soft, wide / 17.0, bigx);
+        }
         // A lens (v.params.z) keeps what is under it readable: its own, smaller share of blur (v.params.y).
         g = mix(sharp, soft, mix((G_BLUR_MIX - G_BLUR_RIM * bend) * select(1.0, v.params.y, v.params.z > 0.5), 1.0, bigx));
         g = sat(g, G_SAT);

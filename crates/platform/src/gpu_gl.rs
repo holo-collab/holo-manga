@@ -196,6 +196,18 @@ vec4 glass(vec2 p, vec2 half_size) {
         vec2 at = vec2(top.x, u_screen.y - top.y) / u_screen;
         vec3 sharp = texture(u_grab, at).rgb;
         vec3 soft = texture(u_backdrop, at).rgb;
+        if (bigx > 0.003) {
+            // Large glass: the blurred page averaged again over a wide disc (inside the glass).
+            vec3 wide = soft;
+            float reach = G_BIG_FROST * dens;
+            for (int k = 0; k < 16; k++) {
+                float fk = float(k) + 0.5;
+                float an = fk * 2.39996;
+                vec2 q = clamp(p + vec2(cos(an), sin(an)) * reach * sqrt(fk / 16.0), -half_size, half_size) - p;
+                wide += texture(u_backdrop, vec2(top.x + q.x, u_screen.y - (top.y + q.y)) / u_screen).rgb;
+            }
+            soft = mix(soft, wide / 17.0, bigx);
+        }
         // A lens (v_params.z) keeps what is under it readable: its own, smaller share of blur (v_params.y).
         g = mix(sharp, soft, mix((G_BLUR_MIX - G_BLUR_RIM * bend) * ((v_params.z > 0.5) ? v_params.y : 1.0), 1.0, bigx));
         g = sat(g, G_SAT);
