@@ -43,11 +43,11 @@ pub struct Pin {
 // download instead, with "not published yet").
 // ====================================================================================
 #[cfg(target_os = "linux")]
-const FILE: Pin = Pin { asset: "holo-torrentio-service-linux-x64", size: 0, sha256: TO_FILL };
+const FILE: Pin = Pin { asset: "holo-torrentio-linux-x64", size: 0, sha256: TO_FILL };
 #[cfg(windows)]
-const FILE: Pin = Pin { asset: "holo-torrentio-service-windows-x64.exe", size: 0, sha256: TO_FILL };
+const FILE: Pin = Pin { asset: "holo-torrentio-windows-x64.exe", size: 0, sha256: TO_FILL };
 #[cfg(target_os = "macos")]
-const FILE: Pin = Pin { asset: "holo-torrentio-service-mac-arm64", size: 0, sha256: TO_FILL };
+const FILE: Pin = Pin { asset: "holo-torrentio-macos-arm64", size: 0, sha256: TO_FILL };
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 const FILE: Pin = Pin { asset: "none", size: 0, sha256: TO_FILL };
 
@@ -400,6 +400,22 @@ pub fn install_fake(data: &Path) -> Pin {
 
 #[cfg(test)]
 mod tests {
+    /// The files the add-on's release carries are named like this (the sizes and sums are filled
+    /// in by the lead after publishing; the build refuses the placeholders).
+    #[test]
+    fn the_release_file_is_named_as_the_release_names_it() {
+        let want = if cfg!(target_os = "linux") {
+            "holo-torrentio-linux-x64"
+        } else if cfg!(windows) {
+            "holo-torrentio-windows-x64.exe"
+        } else {
+            "holo-torrentio-macos-arm64"
+        };
+        assert_eq!(unpublished().asset, want);
+        assert!(is_placeholder(&unpublished()), "the sum is still the marked placeholder");
+        assert_eq!(unpublished().size, 0);
+    }
+
     use super::*;
     use std::io::Read;
     use std::path::{Path, PathBuf};
