@@ -1043,6 +1043,9 @@ impl AppState {
             if let Some(f) = &b.frosted {
                 self.push_clipped(out, at(f), "");
             }
+            if let Some(f) = &b.reduce {
+                self.push_clipped(out, at(f), "");
+            }
             for (k, r) in b.rows.iter().enumerate() {
                 if self.settings_row_acts(b.sec, k) {
                     self.push_clipped(out, at(r), "");

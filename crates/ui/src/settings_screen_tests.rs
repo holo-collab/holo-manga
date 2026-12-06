@@ -267,3 +267,71 @@ fn no_settings_note_is_cut_on_a_phone() {
     assert!(wrapped > 0, "some notes do wrap at this width");
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// The wide page's Frosted glass and Reduce motion notes are never cut: each wraps to as many
+/// lines as it needs (three at most), its row grows with it, the rows below move down, and the
+/// taps and the hover light read the same rectangles.
+#[test]
+fn the_wide_page_toggle_notes_are_never_cut() {
+    use crate::palette::{palette, Role};
+    use manga_core::ui::SetRowKind;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut bad = Vec::new();
+    let mut wrapped = 0;
+    for dens in [1.0_f32, 1.5] {
+        for wide in [1280.0_f32, 1440.0, 1707.0, 1920.0] {
+            for chosen in [false, true] {
+                let (_db, mut st) = base(true, Look::Modern);
+                st.density = dens;
+                st.desktop = true;
+                st.settings.reduce_chosen = chosen;
+                st.width = wide * dens;
+                st.height = 900.0 * dens;
+                st.set_window_width(wide * dens);
+                st.screen = Screen::Settings;
+                assert!(st.settings_wide(), "{wide}");
+                let pal = palette(&st);
+                let (em, wt) = (pal.px(Role::RowDesc, dens), pal.weight(Role::RowDesc));
+                let rows = st.appearance_toggle_rows();
+                for sec in manga_core::ui::WIDE_SECTIONS {
+                    let all = st.settings_rows(sec);
+                    let (_, col_w) = st.settings_columns();
+                    crate::parts::measure_notes(&mut r, &st, pal, &all, 0.0, col_w + 2.0 * manga_core::ui::glass_parts::SIDE_DP * dens);
+                }
+                let (_, col_w) = st.settings_columns();
+                let frame_w = col_w + 2.0 * manga_core::ui::glass_parts::SIDE_DP * dens;
+                crate::parts::measure_notes(&mut r, &st, pal, &rows, 0.0, frame_w);
+                let lay = st.settings_wide_layout();
+                let b = lay.boxes.iter().find(|b| b.sec == SettingsSection::Appearance).unwrap();
+                let (f, rd) = (b.frosted.unwrap(), b.reduce.unwrap());
+                for (rect, (title, note, _)) in [f, rd].iter().zip(&rows) {
+                    let room = st.settings_note_room_px(&SetRowKind::Toggle(false), 0.0, frame_w);
+                    let lines = crate::parts::wrap_note(&mut r, note, em, room, wt, manga_core::ui::NOTE_MAX_LINES);
+                    let name = format!("{wide} wide x{dens} chosen={chosen} \"{title}\"");
+                    if lines.len() > 1 {
+                        wrapped += 1;
+                    }
+                    if crate::parts::note_is_cut(&mut r, note, &lines, em, room, wt) {
+                        bad.push(format!("{name}: still cut after {} lines", lines.len()));
+                    }
+                    let want = st.settings_row_h2_px(1, lines.len().max(1));
+                    if (rect.h - want).abs() > 0.5 {
+                        bad.push(format!("{name}: row is {:.0} dp, {} lines want {:.0} dp", rect.h / dens, lines.len(), want / dens));
+                    }
+                }
+                if (rd.y - (f.y + f.h)).abs() > 0.01 {
+                    bad.push(format!("{wide}: Reduce motion does not start where Frosted glass ends"));
+                }
+                if let Some(first) = b.rows.first() {
+                    if (first.y - (rd.y + rd.h)).abs() > 0.01 {
+                        bad.push(format!("{wide}: the Library display row does not follow Reduce motion"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrapped > 0, "some note wraps in these windows");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
