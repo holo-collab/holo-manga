@@ -51,6 +51,8 @@ impl AppState {
             Screen::Extensions if self.repos_glass() => (HeaderKind::Opened, Trailing::None),
             Screen::Extensions | Screen::Categories => (HeaderKind::Opened, Trailing::Text(text())),
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
+            // The two-pane Settings: the section's name over its page. Back is above the list.
+            Screen::SettingsSub(_) if self.settings_two_pane() => (HeaderKind::Tab, Trailing::None),
             _ => (HeaderKind::Opened, Trailing::None),
         })
     }
@@ -125,6 +127,9 @@ impl AppState {
         if matches!(self.screen, Screen::Main(_)) && !self.ext_has_back() {
             return None;
         }
+        if self.settings_two_pane() {
+            return Some(self.settings_list_back());
+        }
         if self.modern() {
             return self.header_rects().lead;
         }
@@ -138,6 +143,10 @@ impl AppState {
         let d = self.density;
         if !self.modern() {
             return self.content_left() + 54.0 * d;
+        }
+        if self.settings_two_pane() {
+            let b = self.settings_list_back();
+            return b.x + b.w + 6.0 * d;
         }
         self.header_rects().lead.map_or(self.content_left() + 54.0 * d, |l| l.x + l.w + 6.0 * d)
     }

@@ -1289,6 +1289,10 @@ pub struct AppState {
     /// The wide Settings page's layout, and the section a link asked to scroll to.
     pub settings_wide_cache: std::cell::RefCell<Option<(u64, std::rc::Rc<ui_settings_wide::SettingsWide>)>>,
     pub settings_focus: Option<SettingsSection>,
+    /// The wide touch layout's Settings: the section open in the right pane (the last one
+    /// shown), and how far the list of sections is scrolled.
+    pub settings_pane: SettingsSection,
+    pub settings_list_scroll: f32,
     /// The few titles the wide History page offers to carry on (see `reload_history_pickups`).
     pub history_pickups: Vec<ContinueItem>,
     /// What the pickups were built from (the history's entries), and how many times they were
@@ -1655,6 +1659,8 @@ impl AppState {
             title_static: (0, std::sync::Arc::new(TitleStatic { cover_key: String::new(), status: String::new(), name: std::sync::Arc::from("") })),
             continue_items: Vec::new(),
             settings_wide_cache: std::cell::RefCell::new(None),
+            settings_pane: SettingsSection::Appearance,
+            settings_list_scroll: 0.0,
             settings_focus: None,
             history_pickups: Vec::new(),
             history_pickups_key: None,
@@ -3776,11 +3782,13 @@ impl AppState {
     /// Where a page's own left edge is in the window: past the sidebar and the column's gutter.
     /// Drawing shifts by it, and every position coming in is moved back by it.
     pub fn frame_shift(&self) -> f32 {
-        self.side_frame() + self.col_inset()
+        self.side_frame() + self.col_inset() + self.pane_left()
     }
 
     /// Gives the page its width: the window less the sidebar and the column's gutters.
     pub fn fit_frame(&mut self) {
+        // The wide touch layout's Settings: the open section beside the list of sections.
+        self.settings_pane_sync();
         // A section's page in a window that became wide is the one Settings page, scrolled there.
         if let Screen::SettingsSub(sec) = self.screen {
             if sec != SettingsSection::AiService && self.settings_one_page() {
@@ -3789,7 +3797,7 @@ impl AppState {
             }
         }
         if self.window_width > 0.0 {
-            self.width = if self.desktop && self.side_frame() > 0.0 && self.column_screen() { self.desk_page_width() } else { (self.frame_room() - 2.0 * self.col_inset()).max(1.0) };
+            self.width = if self.desktop && self.side_frame() > 0.0 && self.column_screen() { self.desk_page_width() } else { (self.frame_room() - 2.0 * self.col_inset() - self.pane_left()).max(1.0) };
             if self.desktop {
                 // A value the host set is never lost: the page uses the larger of it and the
                 // Modern desktop's own top pad.
@@ -4098,6 +4106,11 @@ impl AppState {
                 self.settings_focus = Some(sec);
                 Screen::Settings
             }
+            other => other,
+        };
+        // The wide touch layout opens the last section beside the list instead.
+        let next = match next {
+            Screen::Settings if self.rail_on() && self.pane_room_ok() => Screen::SettingsSub(self.settings_pane),
             other => other,
         };
         self.close_inline_search();
@@ -5875,7 +5888,12 @@ impl AppState {
             self.private_count = db.count_private_library(self.kind());
             self.reload_history(db, self.kind());
         }
-        if let Some((prev, prev_scroll)) = self.back_stack.pop() {
+        let mut popped = self.back_stack.pop();
+        // The wide touch layout has no page of sections to go back to: Settings is left whole.
+        if matches!(popped, Some((Screen::Settings, _))) && self.pane_room_ok() {
+            popped = self.back_stack.pop().or(popped);
+        }
+        if let Some((prev, prev_scroll)) = popped {
             let from_languages = self.screen == Screen::Languages;
             let back_to_title = prev == Screen::MangaDetail;
             self.screen = prev;
@@ -6249,7 +6267,10 @@ impl AppState {
                 } else if self.touch.moved && self.drag_search_row(x, y) {
                     // A row of covers follows the finger; the page stays put.
                 } else if self.touch.moved {
-                    if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
+                    if self.touch_on_settings_list(self.touch.start_x) {
+                        // The list of sections scrolls by itself; the section's page stays.
+                        self.settings_list_drag(dy);
+                    } else if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
                         // Pull to refresh: dragging down at the top of a manga page.
                         let can_pull = self.screen == Screen::MangaDetail && !self.detail_loading;
                         if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
@@ -6349,7 +6370,7 @@ impl AppState {
                                 r.strip_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
                             }
                         }
-                    } else if self.search_row_sideways == Some(true) || strip_slid {
+                    } else if self.search_row_sideways == Some(true) || strip_slid || self.touch_on_settings_list(self.touch.start_x) {
                         self.fling_vel = 0.0;
                     } else {
                         self.fling_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
@@ -6382,7 +6403,7 @@ impl AppState {
 
     fn handle_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         // The empty strips either side of a list page's column are not part of the page.
-        if self.side_frame() > 0.0 && self.column_screen() && (x < 0.0 || x >= self.width) {
+        if self.side_frame() > 0.0 && self.column_screen() && (x < 0.0 || x >= self.width) && !self.touch_on_settings_list(x) {
             return;
         }
         let d = self.density;
@@ -6414,6 +6435,18 @@ impl AppState {
         }
         if self.cover_menu.is_some() {
             self.cover_menu_tap(x, y, db);
+            return;
+        }
+        // The wide touch layout's list of sections, left of the section's page: its Back
+        // button (the page's) and its rows.
+        if self.touch_on_settings_list(x) {
+            if y < hb {
+                if self.settings_list_back().contains(x, y) || x < self.back_zone_right() {
+                    self.handle_back(db);
+                }
+            } else {
+                self.settings_list_tap(x, y);
+            }
             return;
         }
         if matches!(self.screen, Screen::Setup(_)) {
@@ -8816,6 +8849,12 @@ pub mod ui_flow;
 mod ui_deep;
 #[path = "ui_settings_wide.rs"]
 mod ui_settings_wide;
+#[path = "ui_settings_pane.rs"]
+mod ui_settings_pane;
+pub use ui_settings_pane::SETTINGS_PANE_W_DP;
+#[cfg(test)]
+#[path = "settings_pane_tests.rs"]
+mod settings_pane_tests;
 pub use ui_settings_wide::{CLASSIC_NAME_LINE_DP, SecBox, SetRowKind, SettingsWide, NAME_MAX_LINES, NOTE_MAX_LINES, QUALCOMM_ROW, WIDE_SECTIONS};
 #[cfg(test)]
 #[path = "desk_room_tests.rs"]
