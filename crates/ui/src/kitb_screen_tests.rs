@@ -244,3 +244,28 @@ fn the_download_migrate_and_reader_sheets_wear_the_kits_header() {
         assert!(cancel.x < go.x && (go.y + go.h * 0.5 - (cancel.y + cancel.h * 0.5)).abs() < 1.0, "X at the left, Migrate at the right of one row");
     }
 }
+
+#[test]
+fn the_readers_top_bar_is_a_round_back_button_and_one_capsule_for_the_name_and_icons() {
+    use crate::media_screen_tests::reader_state;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for light in [false, true] {
+        let mut st = reader_state(Look::Modern, light, true, &gl, &mut pages);
+        shot(&gl, &mut r, &mut pages, &mut st);
+        for _ in 0..12 {
+            st.advance_motion_ms(100.0);
+        }
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("reader-{}", if light { "light" } else { "dark" }), &px);
+        let d = st.density;
+        let (back, cap) = (st.reader_top_back(), st.reader_top_capsule());
+        assert_eq!((back.w, back.h), (44.0 * d, 44.0 * d), "a round 44 Back");
+        assert!(cap.x >= back.x + back.w + 8.0 * d - 0.5, "the capsule is a separate piece beside it");
+        // Both pieces are drawn: ink (the chevron) in Back and the title's words in the capsule.
+        let mid = |r: manga_draw::Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+        let (bx, by) = mid(back);
+        let around = px_at(&px, back.x + 3.0 * d, by);
+        let ink = (0..9).any(|k| px_at(&px, bx - 6.0 * d + k as f32 * 1.5 * d, by) != around);
+        assert!(ink, "light={light}: the chevron is drawn in the round Back button");
+    }
+}

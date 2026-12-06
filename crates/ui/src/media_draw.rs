@@ -101,7 +101,16 @@ pub(crate) fn draw_reader_hud(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 
     // Top: Back, the name over the chapter, Translate (when there is a translation), Settings.
     let tb = st.reader_top_bar();
-    glass::draw_bar(batch, pal, d, tb, fill, 0);
+    // Modern: Back is a round glass button of its own, the title and icons share one capsule.
+    let tb = if st.settings.look == manga_core::model::Look::Modern {
+        glass::draw_capsule(batch, pal, d, st.reader_top_back(), fill, 0);
+        let cap = st.reader_top_capsule();
+        glass::draw_bar(batch, pal, d, cap, fill, 0);
+        cap
+    } else {
+        glass::draw_bar(batch, pal, d, tb, fill, 0);
+        tb
+    };
     let translate = st.reader_translate_switch();
     let top = st.reader_top_buttons(translate.is_some());
     let (bx, by) = mid(top.back);
@@ -204,7 +213,15 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     // Top, as on the board: Back, the title over the episode, subtitles and settings. Quality,
     // speed, the episode list, the episode steps and the lock are rows of the settings list.
     let tb = st.player_top_bar();
-    glass::draw_bar(batch, pal, d, tb, fill, 0);
+    let tb = if st.settings.look == manga_core::model::Look::Modern {
+        glass::draw_capsule(batch, pal, d, st.player_top_back(), fill, 0);
+        let cap = st.player_top_capsule();
+        glass::draw_bar(batch, pal, d, cap, fill, 0);
+        cap
+    } else {
+        glass::draw_bar(batch, pal, d, tb, fill, 0);
+        tb
+    };
     let back = st.player_back_rect();
     let (bx, by) = mid(back);
     glass::draw_back_chevron(batch, bx, by, d, soft);

@@ -26,8 +26,7 @@ impl AppState {
     pub fn player_back_rect(&self) -> Rect {
         let d = self.density;
         if self.modern() {
-            let bar = self.player_top_bar();
-            return self.player_top_box(bar.x + MEDIA_PAD_DP * d, MEDIA_BTN_DP * d);
+            return self.player_top_back();
         }
         Rect::new(0.0, self.top_ins, 64.0 * d, 64.0 * d)
     }

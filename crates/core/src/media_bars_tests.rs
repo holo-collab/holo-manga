@@ -96,10 +96,16 @@ fn the_top_bar_holds_back_the_words_translate_and_settings() {
         assert_eq!((b.w, b.h), (44.0 * D, 44.0 * D));
         assert_eq!(b.y + b.h * 0.5, bar.y + bar.h * 0.5, "centred in the bar");
     }
-    assert_eq!(t.back.x, bar.x + 5.0 * D, "back at the left, 5 in");
-    assert_eq!(t.settings.x + t.settings.w, bar.x + bar.w - 5.0 * D, "settings at the right, 5 in");
+    // The kit's top bar: Back is a round button of its own, and one capsule beside it holds the
+    // name and the icons.
+    let cap = st.reader_top_capsule();
+    assert_eq!(t.back.x, bar.x, "back is its own round button at the left");
+    assert_eq!(cap.x, t.back.x + t.back.w + 8.0 * D, "the capsule starts 8 after it");
+    assert_eq!((cap.h, t.back.h), (44.0 * D, 44.0 * D));
+    assert_eq!(cap.x + cap.w, bar.x + bar.w, "and runs to the row's end");
+    assert_eq!(t.settings.x + t.settings.w, cap.x + cap.w - 5.0 * D, "settings at the capsule's right, 5 in");
     assert_eq!(translate.x + translate.w, t.settings.x, "translate beside settings");
-    assert_eq!(t.title_x, t.back.x + t.back.w, "the name starts where back ends");
+    assert_eq!(t.title_x, cap.x + 14.0 * D, "the name starts 14 inside the capsule");
     assert_eq!(t.title_x + t.title_w, translate.x, "and stops where translate begins");
     let plain = st.reader_top_buttons(false);
     assert!(plain.translate.is_none());
@@ -349,7 +355,7 @@ fn the_top_bar_is_back_title_subtitles_and_settings_as_on_the_board() {
         assert_eq!(r.y + r.h * 0.5, bar.y + bar.h * 0.5, "{name} is centred in the bar");
         assert!(r.x >= bar.x && r.x + r.w <= bar.x + bar.w, "{name} is inside the bar");
     }
-    assert_eq!(back.x, bar.x + 5.0 * D, "back is first");
+    assert_eq!(back.x, bar.x, "back is first, its own round button");
     assert_eq!(set.x + set.w, bar.x + bar.w - 5.0 * D, "settings is last");
     assert_eq!(subs.x + subs.w, set.x, "subtitles sits just before settings");
     let (tx, room) = st.player_title_room();

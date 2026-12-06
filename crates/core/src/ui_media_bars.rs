@@ -110,17 +110,53 @@ impl AppState {
         }
     }
 
+    /// Modern's top bar is two glass pieces, as the kit's: Back as a round button of its own at
+    /// the left, and one capsule beside it holding the title and the icons. `bar` is the whole
+    /// row; this is the round Back button.
+    pub(crate) fn media_top_back(&self, bar: Rect) -> Rect {
+        let c = MEDIA_BTN_DP * self.density;
+        Rect::new(bar.x, bar.y + (bar.h - c) * 0.5, c, c)
+    }
+
+    /// The capsule beside Back, from 8 dp after it to the row's end, 44 dp high.
+    pub(crate) fn media_top_capsule(&self, bar: Rect) -> Rect {
+        let (d, c) = (self.density, MEDIA_BTN_DP * self.density);
+        let x = bar.x + c + 8.0 * d;
+        Rect::new(x, bar.y + (bar.h - c) * 0.5, (bar.x + bar.w - x).max(1.0), c)
+    }
+
+    /// The reader's top capsule (the title and the icons), Modern.
+    pub fn reader_top_capsule(&self) -> Rect {
+        self.media_top_capsule(self.reader_top_bar())
+    }
+
+    /// The reader's round Back button, Modern.
+    pub fn reader_top_back(&self) -> Rect {
+        self.media_top_back(self.reader_top_bar())
+    }
+
+    /// The player's top capsule, Modern.
+    pub fn player_top_capsule(&self) -> Rect {
+        self.media_top_capsule(self.player_top_bar())
+    }
+
+    /// The player's round Back button, Modern.
+    pub fn player_top_back(&self) -> Rect {
+        self.media_top_back(self.player_top_bar())
+    }
+
     /// The parts of the top bar. `with_translate` leaves room for the translate button.
     pub fn reader_top_buttons(&self, with_translate: bool) -> ReaderTop {
         let d = self.density;
         if self.modern() {
             let bar = self.reader_top_bar();
+            let cap = self.reader_top_capsule();
             let c = MEDIA_BTN_DP * d;
             let y = bar.y + (bar.h - c) * 0.5;
-            let back = Rect::new(bar.x + MEDIA_PAD_DP * d, y, c, c);
-            let settings = Rect::new(bar.x + bar.w - MEDIA_PAD_DP * d - c, y, c, c);
+            let back = self.reader_top_back();
+            let settings = Rect::new(cap.x + cap.w - MEDIA_PAD_DP * d - c, y, c, c);
             let translate = with_translate.then(|| Rect::new(settings.x - c, y, c, c));
-            let title_x = back.x + back.w;
+            let title_x = cap.x + 14.0 * d;
             let right = translate.map_or(settings.x, |t| t.x);
             ReaderTop { back, translate, settings, title_x, title_w: (right - title_x).max(0.0) }
         } else {
@@ -274,7 +310,7 @@ impl AppState {
         } else {
             self.player_look_rect().x
         };
-        let x = left.x + left.w;
+        let x = if self.modern() { self.player_top_capsule().x + 14.0 * d } else { left.x + left.w };
         (x, (stop - 8.0 * d - x).max(40.0 * d))
     }
 
