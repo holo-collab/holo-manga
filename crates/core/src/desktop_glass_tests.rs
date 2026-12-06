@@ -160,12 +160,12 @@ fn chips_scrolled_under_the_header_take_no_taps() {
 }
 
 #[test]
-fn the_cover_columns_at_1280_and_1920_are_140_to_160_wide() {
-    for (w, cols) in [(1280.0, 6), (1920.0, 10)] {
+fn the_cover_columns_at_1280_and_1920_grow_with_the_window() {
+    for (w, cols) in [(1280.0, 5), (1920.0, 8)] {
         let st = desk(w, 800.0, Screen::Main(MainTab::Library));
         assert_eq!(st.grid_cols(), cols, "{w}");
         let g = st.grid_metrics(false);
-        assert!((140.0..=160.01).contains(&g.card_w), "{w}: {}", g.card_w);
+        assert!((150.0..=235.0).contains(&g.card_w), "{w}: {}", g.card_w);
         assert_eq!(g.gap_x.max(16.0), g.gap_x);
         // The first and last cover are 16 from the page's edges (32 from the window's right).
         let first = st.grid_card_rect(0, 0.0, false);

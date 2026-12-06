@@ -57,6 +57,35 @@ pub fn desktop_grid(avail: f32, d: f32, pad: f32, gap: f32) -> (usize, f32, f32)
     (cols, if cols == 1 { w.max(40.0) } else { w }, gap)
 }
 
+/// The least width a Modern computer's cover gets (dp), by the room the grid has (dp): 140 in a
+/// window with no room to spare, rising to about 150 at a 1280 window (1000 of room), 185 at 1920,
+/// 225 at 2560, and never more than 230.
+pub fn least_cover_dp(avail_dp: f32) -> f32 {
+    // (room, least width) corners; straight lines between them, flat before the first and after
+    // the last. Under 900 of room (a window too narrow for the side panel) it is today's 140.
+    const CORNERS: [(f32, f32); 5] = [(900.0, 140.0), (1000.0, 150.0), (1640.0, 185.0), (2280.0, 225.0), (2360.0, 230.0)];
+    if avail_dp <= CORNERS[0].0 {
+        return CORNERS[0].1;
+    }
+    for w in CORNERS.windows(2) {
+        let ((x0, y0), (x1, y1)) = (w[0], w[1]);
+        if avail_dp <= x1 {
+            return y0 + (y1 - y0) * (avail_dp - x0) / (x1 - x0);
+        }
+    }
+    CORNERS[CORNERS.len() - 1].1
+}
+
+/// A Modern computer's cover grid: as `desktop_grid`, but the least cover width grows with the
+/// room (`least_cover_dp`), so covers get bigger as the window does while more of them fit.
+pub fn desktop_grid_modern(avail: f32, d: f32, pad: f32, gap: f32) -> (usize, f32, f32) {
+    let min_w = least_cover_dp(avail / d) * d;
+    let inner = (avail - 2.0 * pad).max(1.0);
+    let cols = (((inner + gap) / (min_w + gap)).floor() as usize).max(1);
+    let w = (inner - gap * (cols as f32 - 1.0)) / cols as f32;
+    (cols, if cols == 1 { w.max(40.0) } else { w }, gap)
+}
+
 /// The three kinds of button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ButtonKind {

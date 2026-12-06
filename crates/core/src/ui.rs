@@ -4090,7 +4090,7 @@ impl AppState {
         }
         if self.desktop {
             let (pad, _, gap, _) = self.desktop_grid_spacing();
-            return ui_parts::desktop_grid(self.content_width(), self.density, pad, gap).0;
+            return self.desk_grid(pad, gap).0;
         }
         let base = self.settings.library_columns.clamp(2, 5) as usize;
         let dp_w = self.content_width() / self.density;
@@ -4098,6 +4098,15 @@ impl AppState {
             (base + 2).min(6)
         } else {
             base
+        }
+    }
+
+    /// A computer's cover grid: Modern's covers grow with the room, Classic's keep today's rule.
+    pub(crate) fn desk_grid(&self, pad: f32, gap: f32) -> (usize, f32, f32) {
+        if self.modern() {
+            ui_parts::desktop_grid_modern(self.content_width(), self.density, pad, gap)
+        } else {
+            ui_parts::desktop_grid(self.content_width(), self.density, pad, gap)
         }
     }
 
@@ -8213,7 +8222,7 @@ impl AppState {
             // Covers 140 to 160 dp wide; Modern's titles sit under them (two lines, no site
             // name), Classic's on a band over the bottom unless the setting asks for room below.
             let (pad, pad_top, gap, gap_y) = self.desktop_grid_spacing();
-            let (_, card_w, gap_x) = ui_parts::desktop_grid(self.content_width(), d, pad, gap);
+            let (_, card_w, gap_x) = self.desk_grid(pad, gap);
             // Modern's covers are the boards' 2:3 with the name 6 under in a box 34 high.
             let below = if self.modern() { (NAME_GAP_DP + NAME_BOX_DP) * d } else if comfortable { 44.0 * d } else { 0.0 };
             let ratio = if self.modern() { 1.5 } else { 1.48 };
@@ -8965,6 +8974,9 @@ pub use ui_more_two::{MoreItem, MoreListRow, MORE_COLUMN_MAX_DP, MORE_PANE_W_DP}
 #[cfg(test)]
 #[path = "more_two_col_tests.rs"]
 mod more_two_col_tests;
+#[cfg(test)]
+#[path = "desk_wide_tests.rs"]
+mod desk_wide_tests;
 pub use ui_settings_pane::SETTINGS_PANE_W_DP;
 #[cfg(test)]
 #[path = "settings_pane_tests.rs"]

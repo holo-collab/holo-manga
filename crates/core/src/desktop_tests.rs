@@ -28,7 +28,7 @@ fn desktop_covers_are_140_to_160_points_wide_so_a_wider_window_shows_more() {
     assert_eq!(cols(Look::Classic, 500.0), 3, "a narrow window still fits what it can");
     // ... and Modern (beside the 264 point panel, 16 point margins and gaps): 3, 6, 10 and 14
     // across at four sizes.
-    for (win, want) in [(900.0, 3), (1280.0, 6), (1920.0, 10), (2560.0, 14)] {
+    for (win, want) in [(900.0, 3), (1280.0, 5), (1920.0, 8), (2560.0, 9)] {
         let mut st = library(true, win);
         st.settings.look = Look::Modern;
         st.fit_frame();
@@ -36,7 +36,7 @@ fn desktop_covers_are_140_to_160_points_wide_so_a_wider_window_shows_more() {
         let g = st.grid_metrics(false);
         let w = g.card_w / 1.5;
         // At least 140; a row with room left makes the covers wider, never the gap.
-        assert!((140.0..=190.0).contains(&w), "{win}: a cover {w} wide");
+        assert!((140.0..=250.0).contains(&w), "{win}: a cover {w} wide");
     }
 }
 
@@ -65,12 +65,12 @@ fn desktop_covers_sit_on_the_boards_grid_with_room_for_two_title_lines() {
     st.settings.look = Look::Modern;
     st.fit_frame();
     let g = st.grid_metrics(false);
-    // 1000 points beside the panel less 2 * 16 margin: six covers with 16 points between,
+    // 1000 points beside the panel less 2 * 16 margin: five covers (the least width is 150 here) with 16 points between,
     // 2:3, the name 6 under the cover in a box 34 high, 20 between the rows.
-    assert!((g.card_w - (968.0 - 5.0 * 16.0) / 6.0 * 1.5).abs() < 0.01, "{}", g.card_w / 1.5);
+    assert!((g.card_w - (968.0 - 4.0 * 16.0) / 5.0 * 1.5).abs() < 0.01, "{}", g.card_w / 1.5);
     assert!((g.cover_h - g.card_w * 1.5).abs() < 0.01);
     assert_eq!((g.pad, g.gap_y, g.below), (16.0 * 1.5, 20.0 * 1.5, 40.0 * 1.5), "titles go under the cover");
-    let r = st.grid_card_rect(7, 100.0, false);
+    let r = st.grid_card_rect(6, 100.0, false);
     // The page is drawn in its own frame, 16 in from the panel's gap.
     let want_x = 16.0 * 1.5 + g.card_w + g.gap_x;
     assert!((r.x - want_x).abs() < 0.01, "second column");

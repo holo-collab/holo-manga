@@ -209,9 +209,9 @@ fn a_source_on_a_computer_has_the_glass_header_and_bar_and_keeps_its_cover_grid(
         let (pop, lat, _) = st.browse_bar_parts();
         assert_eq!(pop.x, st.content_left() + 16.0, "on the margin at {w}");
         assert!(lat.x > pop.x && lat.x + lat.w - pop.x <= 360.0 + 0.01, "a short control, not the page's width, at {w}");
-        // The cover grid keeps its 140 to 160 dp covers.
+        // The cover grid grows with the window: 150 to 235 dp covers at these sizes.
         let g = st.grid_metrics(true);
-        assert!(g.card_w >= 140.0 && g.card_w <= 160.0, "cover {} at {w}", g.card_w);
+        assert!(g.card_w >= 150.0 && g.card_w <= 235.0, "cover {} at {w}", g.card_w);
         // The control switches the feed on the rects it is drawn on.
         tap_page(&mut st, &db, lat);
         assert_eq!(st.browse_feed, BrowseFeed::Latest, "at {w}");
@@ -250,7 +250,7 @@ fn search_on_a_computer_is_the_glass_page_with_a_field_in_the_header_and_140_to_
         let f = st.search_field_rect().expect("the field is in the header");
         assert!(f.x >= st.content_left() && f.x + f.w <= st.content_left() + st.content_width(), "inside the page at {w}");
         let card = st.search_card_w();
-        assert!((140.0..=160.0).contains(&card), "cover {card} at {w}");
+        assert!((150.0..=235.0).contains(&card), "cover {card} at {w}");
         assert_eq!(st.search_cover_h(), card * 1.5);
         // A tap on a cover in the first row opens that title on the drawn rect.
         let rows = st.search_page_layout(false);
@@ -501,7 +501,10 @@ fn search_page(look: Look, field_in_use: bool) -> AppState {
 #[test]
 fn on_the_modern_search_page_back_the_cross_the_chips_and_the_covers_light_with_the_field_in_use_or_not() {
     for in_use in [true, false] {
-        let st = search_page(Look::Modern, in_use);
+        let mut st = search_page(Look::Modern, in_use);
+        // Tall enough that the (bigger) result covers leave the foot of the page empty.
+        st.height = 1800.0;
+        st.fit_frame();
         assert!(st.glass_page() && st.desktop);
         let back = st.back_rect().expect("Back is drawn");
         assert!(lit(&st, back), "in_use={in_use}: Back lights where it is drawn");
