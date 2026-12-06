@@ -1177,6 +1177,8 @@ pub struct AppState {
     /// The panel and the list inside it as of the last frame (told apart so a change of list
     /// starts a cross-fade).
     pub(crate) pop_sub_seen: Option<(u64, u64)>,
+    pub(crate) pop_view_seen: Option<ui_pop::PopView>,
+    pub(crate) pop_swap_prev: Option<ui_pop::PopView>,
     /// The tab bar was on screen last frame (so the tab mark slides rather than jumps).
     pub bar_seen: bool,
     /// The page drawn last frame (see `page_change_seen`), and how the page change now under
@@ -1574,6 +1576,8 @@ impl AppState {
             menu_ghost: None,
             pop_ghost: None,
             pop_sub_seen: None,
+            pop_view_seen: None,
+            pop_swap_prev: None,
             bar_seen: false,
             page_seen: None,
             page_back_hint: false,

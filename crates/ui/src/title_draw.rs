@@ -668,15 +668,24 @@ pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
     glass::draw_menu_frame_live(batch, pal, d, m, shape.radius, frost_over_page(st), bg(st), live);
-    if shape.words <= 0.01 {
+    draw_lines_only(gl, r, batch, st, from, shape, lines, 1.0);
+}
+
+/// The lines of a glass menu on the glass that is already drawn, faded by `fade` (a list that is
+/// changing into another one fades out while the other fades in).
+pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, from: Rect, shape: &manga_core::motion::MenuShape, lines: &[GlassLine], fade: f32) {
+    let pal = palette(st);
+    let d = st.density;
+    if shape.materialise < manga_core::motion::MENU_DRAWN_FROM || shape.words * fade <= 0.01 {
         return;
     }
+    let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     // The lines keep their places in the finished menu, carried along with its top left corner.
     let (dx, dy) = (shape.x - from.x, shape.y - from.y);
     let (em, mem) = (pal.px(Role::RowTitle, d), pal.px(Role::Meta, d));
     for line in lines {
         let rect = Rect::new(line.rect.x + dx, line.rect.y + dy, line.rect.w, line.rect.h);
-        let a = shape.words * line_covered(m, rect);
+        let a = shape.words * fade * line_covered(m, rect);
         if a <= 0.004 {
             continue;
         }
@@ -750,24 +759,46 @@ pub(crate) fn draw_pop_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
             });
         }
     }
-    let lines: Vec<GlassLine> = view
-        .lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| GlassLine {
-            rect: l.rect,
-            label: l.label.clone(),
-            icon: l.act.and_then(crate::library_draw::menu_icon),
-            lock: false,
-            danger: l.danger,
-            heading: false,
-            tick: if view.tight_rules || l.on { Some(l.on) } else { None },
-            rule_before: l.rule_before,
-            rule_tight: view.tight_rules && i > 0,
-            note: l.note.clone(),
-        })
-        .collect();
+    let to_lines = |v: &manga_core::ui::PopView| -> Vec<GlassLine> {
+        v.lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| GlassLine {
+                rect: l.rect,
+                label: l.label.clone(),
+                icon: l.act.and_then(crate::library_draw::menu_icon),
+                lock: false,
+                danger: l.danger,
+                heading: false,
+                tick: if v.tight_rules || l.on { Some(l.on) } else { None },
+                rule_before: l.rule_before,
+                rule_tight: v.tight_rules && i > 0,
+                note: l.note.clone(),
+            })
+            .collect()
+    };
+    let lines = to_lines(&view);
+    // Its inside just changed to another list: the glass follows the new rows (see `pop_shape`),
+    // the old words fade out as the new ones fade in.
+    if let Some(prev) = st.pop_swap_prev() {
+        let k = st.motion.swap.x.clamp(0.0, 1.0);
+        draw_glass_lines_faded(gl, r, batch, st, view.rect, &shape, &lines, k);
+        draw_lines_only(gl, r, batch, st, prev.rect, &shape, &to_lines(prev), 1.0 - k);
+        return;
+    }
     draw_glass_lines(gl, r, batch, st, view.rect, &shape, &lines);
+}
+
+/// `draw_glass_lines` with the lines faded in by `fade`.
+fn draw_glass_lines_faded(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, from: Rect, shape: &manga_core::motion::MenuShape, lines: &[GlassLine], fade: f32) {
+    if shape.materialise < manga_core::motion::MENU_DRAWN_FROM {
+        return;
+    }
+    let pal = palette(st);
+    let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
+    let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
+    glass::draw_menu_frame_live(batch, pal, st.density, m, shape.radius, frost_over_page(st), bg(st), live);
+    draw_lines_only(gl, r, batch, st, from, shape, lines, fade);
 }
 
 /// The glass menu of the header's More (and of the filter): icon, words, a rule before

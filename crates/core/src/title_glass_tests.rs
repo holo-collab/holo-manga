@@ -1047,3 +1047,33 @@ fn the_hold_menu_of_a_library_cover_still_lifts_the_cover() {
 fn manga_core_category(id: i64, name: &str) -> crate::model::Category {
     crate::model::Category { id, name: name.into(), sort_order: id as i32 }
 }
+
+// ---- Round 2, E7: "Move to category" turns the held cover's menu into the category list ----
+
+#[test]
+fn the_held_cover_menu_changes_into_the_category_list_with_its_height_following_the_spring() {
+    let (db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.categories = vec![manga_core_category(11, "Reading"), manga_core_category(12, "On hold"), manga_core_category(13, "Finished")];
+    let from = st.title_flow().cover;
+    let m = st.detail_manga.clone().unwrap();
+    st.open_cover_menu(m, from);
+    for _ in 0..60 {
+        st.advance_motion_ms(16.0);
+    }
+    let before = st.pop_view().expect("the hold menu");
+    let line = before.lines.iter().find(|l| l.label == "Move to category").expect("the line").rect;
+    st.cover_menu_tap(line.x + line.w * 0.5, line.y + line.h * 0.5, &db);
+    let now = st.pop_view().expect("the category list");
+    assert_eq!(now.key, before.key, "it is the same menu: it must not start again from its source");
+    assert_ne!(now.sub, before.sub, "but its inside has changed");
+    assert!((now.rect.h - before.rect.h).abs() > 1.0, "the two lists differ in height ({} against {})", before.rect.h, now.rect.h);
+    st.advance_motion_ms(16.0);
+    let first = st.pop_shape(&now);
+    assert!((first.h - before.rect.h).abs() < (now.rect.h - before.rect.h).abs() * 0.5, "on the first frame the glass is still about the old height: {} (old {}, new {})", first.h, before.rect.h, now.rect.h);
+    for _ in 0..80 {
+        st.advance_motion_ms(16.0);
+    }
+    let last = st.pop_shape(&now);
+    assert!((last.h - now.rect.h).abs() < 1.0, "it ends at the new height: {} against {}", last.h, now.rect.h);
+}

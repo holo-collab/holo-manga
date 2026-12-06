@@ -403,10 +403,10 @@ impl AppState {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
-            (1u8, menu.from.x.to_bits(), menu.from.y.to_bits(), menu.categories, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
+            (1u8, menu.from.x.to_bits(), menu.from.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
-        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: !menu.on_page, panel: None, sub: 0 })
+        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: !menu.on_page, panel: None, sub: menu.categories as u64 })
     }
 
     /// The lifted cover as it is now: from its grid place to the preview place with the menu's
@@ -435,7 +435,13 @@ impl AppState {
     /// The list's shape right now (the title menu's growth: see `motion::menu_shape`).
     pub fn pop_shape(&self, v: &PopView) -> MenuShape {
         let d = self.density;
-        let (a, t) = (v.source, v.rect);
+        let (a, mut t) = (v.source, v.rect);
+        // Its inside just changed to another list: the glass follows the new rows by the spring.
+        if let (Some(prev), false) = (self.pop_swap_prev.as_ref(), self.motion.reduced) {
+            let k = self.motion.swap.x.clamp(0.0, 1.0);
+            let l = |a: f32, b: f32| a + (b - a) * k;
+            t = Rect::new(l(prev.rect.x, t.x), l(prev.rect.y, t.y), l(prev.rect.w, t.w), l(prev.rect.h, t.h));
+        }
         menu_shape(self.motion.pop.x, self.motion.reduced, [a.x, a.y, a.w, a.h], a.h * 0.5, [t.x, t.y, t.w, t.h], gp::MENU_GROWN_R_DP * d)
     }
 
@@ -457,15 +463,29 @@ impl AppState {
     /// A panel's inside changed to another list (a tab, a player list): the old fades out as
     /// the new fades in.
     pub(crate) fn note_panel_list(&mut self) {
-        let now = if self.pop_open() { self.panel_glass().map(|v| (v.key, v.sub)) } else { None };
+        let view = if self.pop_open() { self.pop_live() } else { None };
+        let now = view.as_ref().map(|v| (v.key, v.sub));
         if let (Some(a), Some(b)) = (self.pop_sub_seen, now) {
             if a.0 == b.0 && a.1 != b.1 {
                 self.motion.swap.x = 0.0;
                 self.motion.swap.v = 0.0;
                 self.motion.swap.go(1.0);
+                // A list from a control (not a panel): its glass changes height and its words
+                // change over from the list that was there.
+                self.pop_swap_prev = self.pop_view_seen.take().filter(|p| p.panel.is_none());
             }
         }
+        if self.motion.swap.x >= 0.999 && !self.motion.swap.is_moving() {
+            self.pop_swap_prev = None;
+        }
         self.pop_sub_seen = now;
+        self.pop_view_seen = view;
+    }
+
+    /// The list that was there before its inside changed, while the glass still moves to the
+    /// new one (see `note_panel_list`).
+    pub fn pop_swap_prev(&self) -> Option<&PopView> {
+        self.pop_swap_prev.as_ref()
     }
 
     /// The shrinking list is gone once its spring has come home.
