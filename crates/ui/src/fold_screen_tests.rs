@@ -152,3 +152,38 @@ fn the_fold_title_page_with_the_rail_choice_draws() {
         let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("B-{tag}-Title"));
     }
 }
+
+/// Opening a page, going Back and changing tab: the rail's glass panel is drawn at the same
+/// place in every frame while the page beside it moves.
+#[test]
+fn the_rail_stays_still_while_the_page_beside_it_moves() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (db, mut st) = fold(true, Look::Modern, 12, 0);
+    st.motion.slow = 1.0;
+    st.switch_main_tab(MainTab::More, &db);
+    for _ in 0..30 {
+        st.advance_motion_ms(100.0);
+        let mut b = Batch::new();
+        draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+    }
+    let panel = st.rail_panel_rect();
+    let panel_seen = |b: &Batch| b.instances().iter().any(|i| i.params[3] == KIND_GLASS && (i.rect[0] - panel.x).abs() < 0.5 && (i.rect[1] - panel.y).abs() < 0.5 && (i.rect[2] - panel.w).abs() < 0.5 && (i.rect[3] - panel.h).abs() < 0.5);
+    let mut moving_frames = 0;
+    for step in 0..3 {
+        match step {
+            0 => st.push_screen(Screen::Settings),
+            1 => st.handle_back(&db),
+            _ => st.switch_main_tab(MainTab::Browse, &db),
+        }
+        for _ in 0..14 {
+            st.advance_motion_ms(16.0);
+            let mut b = Batch::new();
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+            assert!(panel_seen(&b), "step {step}: the rail's panel is where it always is");
+            if st.motion.moving() {
+                moving_frames += 1;
+            }
+        }
+    }
+    assert!(moving_frames > 5, "the pages really were moving: {moving_frames}");
+}
