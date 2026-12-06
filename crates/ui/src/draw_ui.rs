@@ -3427,7 +3427,7 @@ fn draw_migrate_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
     let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::Migrate) else { return };
     let from = batch.len();
     if st.migrate_confirm.is_some() {
-        draw_migrate_confirm_sheet(gl, r, batch, st, true);
+        crate::grow::flat_lenses(|| draw_migrate_confirm_sheet(gl, r, batch, st, true));
     }
     crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
 }
@@ -6034,7 +6034,7 @@ fn draw_reader_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::ReaderSettings) else { return };
     let from = batch.len();
     if st.reader_sheet_open {
-        draw_reader_sheet(gl, r, batch, st, true);
+        crate::grow::flat_lenses(|| draw_reader_sheet(gl, r, batch, st, true));
     }
     // Solid: the bars are still drawn behind it and must not show through the words.
     crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
@@ -6410,7 +6410,7 @@ fn draw_player_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         if st.player_narrow_bar() {
             q = q.split_whitespace().next().unwrap_or("Server").to_string();
         }
-        crate::media_draw::draw_player_drawer(gl, r, batch, st, &q, true);
+        crate::grow::flat_lenses(|| crate::media_draw::draw_player_drawer(gl, r, batch, st, &q, true));
     }
     crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
 }

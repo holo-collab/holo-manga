@@ -557,7 +557,7 @@ pub(crate) fn draw_dl_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
     let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::Download) else { return };
     let from = batch.len();
     if let Some(sh) = st.dl_sheet() {
-        draw_dl_content(gl, r, batch, st, &sh);
+        crate::grow::flat_lenses(|| draw_dl_content(gl, r, batch, st, &sh));
     }
     crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
 }

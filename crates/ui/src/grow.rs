@@ -36,6 +36,16 @@ pub(crate) struct Frame<'a> {
     pub under: u32,
 }
 
+/// Draws a panel's content with its switches and thumbs flat (not the bending lens). A lens
+/// sees the page behind the panel, not the panel's own frosted glass, so inside a panel it
+/// would show the page's words crisp through the thumb.
+pub(crate) fn flat_lenses(f: impl FnOnce()) {
+    let was = manga_core::motion::lens_on();
+    manga_core::motion::set_lens(false);
+    f();
+    manga_core::motion::set_lens(was);
+}
+
 /// The glass fill of the panels that hang over the page (not over a picture).
 pub(crate) fn page_frame(st: &AppState) -> Frame<'static> {
     Frame { pal: palette(st), fill: crate::draw_ui::control_glass(st), under: bg(st) }
@@ -169,6 +179,18 @@ mod tests {
 
     fn inst(x: f32, y: f32, w: f32, h: f32) -> Instance {
         Instance { rect: [x, y, w, h], color: [1.0; 4], uv: [0.0; 4], params: [0.0; 4], extra: [0.0; 4] }
+    }
+
+    #[test]
+    fn the_content_of_a_panel_is_drawn_with_flat_thumbs_and_the_lens_comes_back_after() {
+        manga_core::motion::set_lens(true);
+        let mut inside = true;
+        flat_lenses(|| inside = manga_core::motion::lens_on());
+        assert!(!inside, "no lens while the panel's content is drawn");
+        assert!(manga_core::motion::lens_on(), "and the page's own lenses are as they were after");
+        manga_core::motion::set_lens(false);
+        flat_lenses(|| {});
+        assert!(!manga_core::motion::lens_on());
     }
 
     #[test]

@@ -17,7 +17,7 @@ pub(crate) fn draw_lib_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let Some(view) = grow::view_of(st, PanelKind::Library) else { return };
     let from = batch.len();
     if let Some(p) = st.lib_panel() {
-        draw_content(gl, r, batch, st, &p);
+        crate::grow::flat_lenses(|| draw_content(gl, r, batch, st, &p));
     }
     grow::finish(batch, st, &view, from, grow::page_frame(st));
 }
