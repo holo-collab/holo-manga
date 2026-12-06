@@ -3412,6 +3412,12 @@ impl AppState {
         (self.width / self.density.max(1.0)) >= 580.0
     }
 
+    /// The wide touch layout: Modern on a phone or tablet, the glass rail beside the page, and
+    /// at least 560 dp of room beside it (the opened Fold and anything wider).
+    pub fn wide_touch(&self) -> bool {
+        self.modern() && !self.desktop && self.rail_on() && self.content_width() / self.density.max(1.0) >= 560.0
+    }
+
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
         if !self.desktop && self.modern() {

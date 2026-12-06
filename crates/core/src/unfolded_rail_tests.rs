@@ -319,3 +319,23 @@ fn classic_narrow_widths_and_computers_have_no_glass_rail_frame() {
     assert_eq!(st.side_frame(), 264.0, "the computer's own frame, as before");
     assert!(!st.rail_on() && !st.rail_glass());
 }
+
+#[test]
+fn wide_touch_is_the_modern_phone_with_the_rail_and_560_dp_of_room() {
+    let (_db, mut st) = fold(Look::Modern, 2);
+    assert!(st.wide_touch(), "the Fold open: {} dp of room", st.content_width() / D);
+    st.set_window_width(1000.0 * D);
+    st.fit_frame();
+    assert!(st.wide_touch(), "a tablet");
+    // A folded phone has no rail.
+    st.set_window_width(390.0 * D);
+    st.fit_frame();
+    assert!(!st.wide_touch());
+    // Classic never.
+    let (_db, st) = fold(Look::Classic, 2);
+    assert!(!st.wide_touch());
+    // A computer never.
+    let (_db, mut st) = fold(Look::Modern, 2);
+    st.desktop = true;
+    assert!(!st.wide_touch());
+}
