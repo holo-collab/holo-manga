@@ -335,6 +335,25 @@ fn draw_app_frame(
         Screen::Reader | Screen::Player => {}
     }
 
+    if st.search_morphing() {
+        // The old header's words and controls leave as the field grows (and return as it
+        // shrinks), before the glass field samples the page under it.
+        let keep = 1.0 - st.search_cover();
+        let band = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
+        let from = batch.controls_from();
+        let n = batch.len();
+        batch.map_range(from, n, |mut i| {
+            let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+            if cx >= band.x && cx <= band.x + band.w && cy >= 0.0 && cy <= band.y + band.h {
+                for c in &mut i.color {
+                    *c *= keep;
+                }
+            }
+            i
+        });
+        draw_inline_field(batch, st, st.search_morph());
+    }
+
     let over_from = batch.len();
     #[cfg(test)]
     OVER_FROM.with(|c| c.set(over_from));
@@ -377,6 +396,7 @@ fn draw_app_frame(
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
     crate::overlay_motion::finish(batch, st, (over_from, over_to), (pill_from, pill_to));
+    crate::pick_dissolve::finish(batch, st);
     crate::page_slide::finish(batch, st);
     let side = st.side_frame();
     if side > 0.0 {
@@ -962,6 +982,30 @@ fn draw_holo_checkbox(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, 
     }
 }
 
+/// Modern with Frosted glass on: the inline search's one glass field from Back to the cross,
+/// `m` of the way open (1 is whole). It grows out of the search button it was opened from
+/// (`motion::menu_shape`: place, size and corner move together, the glass forming in the first
+/// part, the chevron and cross arriving last); the page colour covers the old header as it
+/// grows. Reduced motion: the whole field fades in place.
+fn draw_inline_field(batch: &mut Batch, st: &AppState, m: f32) {
+    batch.mark_controls();
+    let (pal, d) = (palette(st), st.density);
+    let Some(f) = st.inline_field_rect() else { return };
+    let from = st.search_from.unwrap_or(f);
+    let sh = manga_core::motion::menu_shape(m, st.motion.reduced, [from.x, from.y, from.w, from.h], from.h * 0.5, [f.x, f.y, f.w, f.h], f.h * 0.5);
+    let cover = st.search_cover();
+    let band = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
+    batch.rect(band, Rgba::hex(bar_fill(st, pal)).with_alpha(cover), 0.0);
+    let live = manga_draw::glass::Live { materialise: sh.materialise, thickness: sh.thickness, ..Default::default() };
+    glass::glass_surface_live(batch, pal, d, Rect::new(sh.x, sh.y, sh.w, sh.h), sh.radius, control_glass(st), bg(st), false, live);
+    if sh.words > 0.01 {
+        let ink = glass::glass_ink(pal, false).with_alpha(sh.words);
+        let cy = f.y + f.h * 0.5;
+        glass::draw_back_chevron(batch, f.x + 22.0 * d, cy, d, ink);
+        glass::draw_cross(batch, f.x + f.w - 22.0 * d, cy, d, ink);
+    }
+}
+
 fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     batch.mark_controls();
     let pal = palette(st);
@@ -972,6 +1016,10 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let cw = st.content_width();
     batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
     let cy = gp::header_cy(st.top_ins, d);
+    if st.inline_field_rect().is_some() {
+        draw_inline_field(batch, st, 1.0);
+        return;
+    }
     if pal.round {
         // Back and Clear are round glass buttons at the margins; the field's underline runs
         // between them where the system's text box sits.
@@ -1011,7 +1059,7 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
 
 fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, tab: MainTab) {
     let pal = palette(st);
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
         return;
     }
@@ -1652,7 +1700,7 @@ fn draw_sub_header_with_search(
     show_search: bool,
 ) {
     let pal = palette(st);
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
         return;
     }
@@ -1714,7 +1762,7 @@ fn draw_search_header_with_lang(
 ) {
     batch.mark_controls();
     let pal = palette(st);
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
         return;
     }
@@ -1891,6 +1939,11 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         draw_sidebar(gl, r, batch, st, active, st.nav_rail_width());
     } else if st.use_nav_rail() {
         draw_nav_rail(gl, r, batch, st, active);
+        // Picking covers: the tray, in the page's room beside the rail.
+        if st.rail_glass() && st.library_tray_drawn() {
+            batch.mark_controls();
+            crate::library_draw::draw_tray(gl, r, batch, st);
+        }
     } else {
         draw_bottom_tabs(gl, r, batch, st, active);
     }
@@ -1969,7 +2022,47 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     r.text(gl, batch, &note, panel.x + if modern { 24.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
 }
 
+/// Modern's rail on an unfolded phone: an inset panel like the computer's side panel (glass with
+/// Frosted glass on, a flat card without), the chosen item tinted with its icon and word in the
+/// accent, no accent bar and no divider.
+fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    let pal = palette(st);
+    let d = st.density;
+    let rail_w = st.nav_rail_width();
+    let panel = st.rail_panel_rect();
+    // The strip round the panel is the page's own colour (a page beside the rail is shifted
+    // right and this strip would otherwise show what is behind it).
+    batch.rect(Rect::new(0.0, 0.0, rail_w, st.height), Rgba::hex(bg(st)), 0.0);
+    let c = Rgba::hex(pal.card).0;
+    if glass_on(st) {
+        glass::shadow(batch, pal, d, panel, 20.0 * d, true);
+        batch.glass_flat(panel, 20.0 * d, [c[0], c[1], c[2], 0.94], glass::is_dark(pal), d, glass::live());
+    } else {
+        batch.rect(panel, Rgba::hex(pal.card), 20.0 * d);
+    }
+    let (start_y, item_h) = st.nav_rail_layout();
+    let em = pal.px(Role::NavLabel, d);
+    for (i, t) in MainTab::ALL.iter().enumerate() {
+        let y0 = start_y + i as f32 * item_h;
+        let on = *t == active;
+        let cell = Rect::new(panel.x + 6.0 * d, y0, panel.w - 12.0 * d, item_h - 4.0 * d);
+        if on {
+            batch.rect(cell, glass::on_fill(pal), 16.0 * d);
+        }
+        let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
+        let cx = cell.x + cell.w * 0.5;
+        draw_tab_icon(batch, *t, cx, cell.y + 9.0 * d, d, col, true);
+        let room = cell.w - 2.0 * d;
+        let label = t.label();
+        let tw = r.measure(label, em, room, pal.weight(Role::NavLabel));
+        r.text(gl, batch, label, cx - tw * 0.5, label_baseline(cell.y + 34.0 * d, 16.0 * d, em), em, room, col, pal.weight(Role::NavLabel));
+    }
+}
+
 fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    if st.rail_glass() {
+        return draw_glass_rail(gl, r, batch, st, active);
+    }
     let pal = palette(st);
     let d = st.density;
     let rail_w = st.nav_rail_width();
@@ -2063,7 +2156,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let mark = Rect::new(lerp(mx, bar.x + pad, m), lerp(it0.y, bar.y + pad, m), lerp(mw, bar.w - 2.0 * pad, m), lerp(it0.h, bar.h - 2.0 * pad, m));
         let a = 1.0 - manga_core::motion::sstep(0.5, 1.0, mn);
         if a > 0.003 {
-            batch.rect(mark, glass::on_fill(pal).with_alpha(glass::on_fill(pal).0[3] * a), mark.h * 0.5);
+            glass::draw_tab_mark(batch, pal, d, mark, a, st.tab_mark_travelling());
         }
     }
     let em = pal.px(Role::NavLabel, d);
@@ -3041,7 +3134,7 @@ fn draw_private_library(
     }
 
     // Top bar header (drawn last so it covers scrolling cards cleanly)
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
     } else {
         if pal.round {

@@ -345,6 +345,11 @@ impl AppState {
         }
     }
 
+    /// A finger is down on the seek slider (its knob turns to glass while this is so).
+    pub fn player_seek_held(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.down.is_some() && matches!(p.drag, Drag::SeekBar))
+    }
+
     fn player_down(&mut self, x: f32, y: f32, now: u64) {
         let bar = self.player_seekbar_rect();
         let drawer = self.player_drawer_rect();

@@ -549,6 +549,15 @@ pub enum PendingPrivateAction {
     ClearPrivateLibrary,
 }
 
+/// A tall unfolded phone (580 to 900 dp wide) in Modern: true gives the restyled glass side rail
+/// beside the tab pages (B), false the phone's layout with the floating bar (A). One constant.
+pub const UNFOLDED_RAIL: bool = true;
+/// A screen lower than this many dp always keeps the side rail. A phone on its side is about 400
+/// dp tall and the floating bar plus the header would take a third of it; the tall Fold shape
+/// is over 690, so 500 sits well between the two.
+pub const RAIL_ALWAYS_BELOW_DP: f32 = 500.0;
+/// The glass rail's strip: a 68 dp panel with 12 dp round it.
+pub const RAIL_GLASS_W_DP: f32 = 92.0;
 pub const PROMPT_ADD_REPO: i32 = 1;
 pub const PROMPT_ADD_CATEGORY: i32 = 2;
 pub const PROMPT_TRANSLATE_ADDRESS: i32 = 3;
@@ -1170,6 +1179,13 @@ pub struct AppState {
     pub motion: crate::motion::Motion,
     /// Set by the drawing: the pointer is on a small piece of glass (Some(true) for a bar).
     pub press_over: Option<bool>,
+    /// Where the inline search's field grew from (the search button), kept while it shrinks back.
+    pub search_from: Option<Rect>,
+    /// The next close of the inline search shrinks its field back into the button.
+    pub(crate) search_shrink: bool,
+    /// The typing box's command, held while the field grows (the native box would show at its
+    /// final place over the growing glass); sent when the field has mostly grown.
+    pub(crate) search_wait: Option<AppCmd>,
     /// The device asks for less motion (told by the host); the Appearance switch can override it.
     pub system_reduced: bool,
     /// The title menu that is shrinking back into its button after a tap closed it.
@@ -1362,6 +1378,9 @@ pub struct AppState {
     pub cmds: Vec<AppCmd>,
     /// Running in the desktop window: layouts for a wide window and a mouse.
     pub desktop: bool,
+    /// Which layout a tall unfolded phone gets: true the restyled side rail, false the phone's
+    /// own layout with the floating bar. Starts at `UNFOLDED_RAIL`; tests flip it.
+    pub unfolded_rail: bool,
     /// The computer's graphics card and video player can run NVIDIA RTX Super Resolution.
     pub rtx_video: bool,
     /// ...and RTX Video HDR, which turns ordinary video into HDR.
@@ -1575,6 +1594,9 @@ impl AppState {
             last_frame: Instant::now(),
             motion: crate::motion::Motion::default(),
             press_over: None,
+            search_from: None,
+            search_shrink: false,
+            search_wait: None,
             system_reduced: false,
             menu_ghost: None,
             pop_ghost: None,
@@ -1678,6 +1700,7 @@ impl AppState {
             toast_pressed: false,
             cmds: Vec::new(),
             desktop: false,
+            unfolded_rail: UNFOLDED_RAIL,
             rtx_video: false,
             rtx_hdr: false,
             graphics_name: String::new(),
@@ -2603,6 +2626,7 @@ impl AppState {
     /// Shows the box over the top bar; `focus` raises the keyboard into it.
     fn show_inline_search(&mut self, initial: String, hint: &str, focus: bool) {
         let d = self.density;
+        let growing = self.begin_search_motion(focus);
         self.search_active = true;
         self.search_text = initial.clone();
         let (top_px, height_px, left_px, right_px) = match (self.search_field_rect(), self.search_clear_rect()) {
@@ -2616,7 +2640,13 @@ impl AppState {
                 (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
             ),
         };
-        self.cmds.push(AppCmd::ShowInlineSearch { show: true, focus, initial, hint: hint.to_string(), top_px, height_px, left_px, right_px });
+        let cmd = AppCmd::ShowInlineSearch { show: true, focus, initial, hint: hint.to_string(), top_px, height_px, left_px, right_px };
+        if growing && !self.motion.reduced {
+            self.search_wait = Some(cmd);
+        } else {
+            self.search_wait = None;
+            self.cmds.push(cmd);
+        }
     }
 
     /// The search applied to the screen showing now, and the box's hint
@@ -2669,6 +2699,7 @@ impl AppState {
                 self.handle_back(db);
             }
             Screen::SourceBrowse => {
+                self.search_shrink = true;
                 self.close_inline_search();
                 if self.browse_feed == BrowseFeed::Search {
                     self.set_browse_feed(BrowseFeed::Popular, String::new());
@@ -2683,6 +2714,7 @@ impl AppState {
             }
             _ => {
                 self.on_inline_search_changed(String::new());
+                self.search_shrink = true;
                 self.close_inline_search();
             }
         }
@@ -2707,7 +2739,36 @@ impl AppState {
             && !self.browse_query.trim().is_empty()
     }
 
+    /// Starts the field's growth out of the search button the finger just tapped (a tap that
+    /// opens the box); any other way in (a page that arrives with its search applied) has the
+    /// field whole at once.
+    fn begin_search_motion(&mut self, tapped: bool) -> bool {
+        if self.search_active || self.inline_field_rect().is_none() {
+            return false;
+        }
+        let at = (self.touch.start_x, self.touch.start_y);
+        let from = if tapped { self.header_rects().boxes.iter().take(self.header_rects().n_boxes).find(|b| b.contains(at.0, at.1)).copied() } else { None };
+        let m = &mut self.motion.search;
+        match from {
+            Some(b) => {
+                self.search_from = Some(b);
+                (m.x, m.v, m.to) = (0.0, 0.0, 0.0);
+                true
+            }
+            None => {
+                (m.x, m.v, m.to) = (1.0, 0.0, 1.0);
+                false
+            }
+        }
+    }
+
     pub fn close_inline_search(&mut self) {
+        if !std::mem::take(&mut self.search_shrink) {
+            // Left with the page, not by Back: no field shrinking over another page's header.
+            let m = &mut self.motion.search;
+            (m.x, m.v, m.to) = (0.0, 0.0, 0.0);
+        }
+        self.search_wait = None;
         if self.search_active {
             self.search_active = false;
             self.cmds.push(AppCmd::ShowInlineSearch {
@@ -3340,7 +3401,7 @@ impl AppState {
     /// of its own under the title row (the boards' tab header). On a computer, and in
     /// Classic, it stays in the title row.
     pub fn media_switch_below(&self) -> bool {
-        self.modern() && self.phone_layout() && !self.use_nav_rail() && self.shows_media_switch()
+        self.modern() && self.phone_layout() && (!self.use_nav_rail() || self.rail_glass()) && self.shows_media_switch()
     }
 
     pub fn tab_bar_height(&self) -> f32 {
@@ -3353,7 +3414,26 @@ impl AppState {
 
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
-        matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide() && !self.narrow_desk()
+        matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide() && !self.narrow_desk() && !self.unfolded_glass()
+    }
+
+    /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide, on a screen tall enough
+    /// for the bar, and with `unfolded_rail` off: the phone's glass pages and floating tab bar,
+    /// as a computer's window of that width has, instead of the side rail. Classic, tablets of
+    /// 900 dp and over and short screens always keep the rail.
+    pub fn unfolded_glass(&self) -> bool {
+        self.modern() && !self.desktop && self.width / self.density.max(1.0) < 900.0 && !self.too_low_for_bar() && !self.unfolded_rail
+    }
+
+    /// Lower than `RAIL_ALWAYS_BELOW_DP` a screen is too low for the floating bar.
+    pub fn too_low_for_bar(&self) -> bool {
+        self.height / self.density.max(1.0) < RAIL_ALWAYS_BELOW_DP
+    }
+
+    /// Modern on an unfolded phone or tablet with the side rail: the rail is an inset glass
+    /// panel, and the tab pages are the phone's glass pages in the room beside it.
+    pub fn rail_glass(&self) -> bool {
+        self.modern() && !self.desktop && self.use_nav_rail()
     }
 
     pub fn nav_rail_width(&self) -> f32 {
@@ -3361,9 +3441,20 @@ impl AppState {
             0.0
         } else if self.wide_sidebar() {
             232.0 * self.density
+        } else if self.rail_glass() {
+            RAIL_GLASS_W_DP * self.density
         } else {
             80.0 * self.density
         }
+    }
+
+    /// Modern's rail on an unfolded phone: an inset glass panel 12 dp in from the strip's left
+    /// and 8 dp under the status bar and above the bottom edge, the way the computer's side panel
+    /// sits in its window.
+    pub fn rail_panel_rect(&self) -> Rect {
+        let d = self.density;
+        let top = self.top_ins + 8.0 * d;
+        Rect::new(12.0 * d, top, (RAIL_GLASS_W_DP - 24.0) * d, (self.height - self.bot_ins - 8.0 * d - top).max(1.0))
     }
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
@@ -3701,7 +3792,7 @@ impl AppState {
         if self.desktop {
             return self.narrow_desk() || self.desk_glass_screen();
         }
-        !self.use_nav_rail()
+        !self.use_nav_rail() || self.rail_glass()
     }
 
     /// The pages that, on a Modern computer beside the side panel, use the glass page layouts
@@ -3732,6 +3823,13 @@ impl AppState {
         let d = self.density;
         if self.wide_sidebar() {
             return self.sidebar_layout();
+        }
+        if self.rail_glass() {
+            // Inside the glass panel, from its top: five items that share what the panel has,
+            // at most 64 dp each.
+            let p = self.rail_panel_rect();
+            let item_h = (64.0 * d).min((p.h - 16.0 * d) / MainTab::ALL.len() as f32);
+            return (p.y + 8.0 * d, item_h);
         }
         let item_h = 72.0 * d;
         let total_h = item_h * MainTab::ALL.len() as f32;
@@ -3794,7 +3892,8 @@ impl AppState {
         if self.floating_bar() {
             self.full_bar_rect().y
         } else if self.use_nav_rail() {
-            self.height - self.bot_ins
+            // Picking covers beside the glass rail: the tray takes the bar's place at the foot of the page.
+            if self.rail_glass() && self.library_tray_drawn() { self.full_bar_rect().y } else { self.height - self.bot_ins }
         } else {
             self.height - self.bot_ins - self.tab_bar_height()
         }
@@ -5749,7 +5848,7 @@ impl AppState {
             Some(true) => 0.01,
             _ => 0.027,
         } * self.pointer_calm();
-        let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::Player);
+        let still = self.motion.reduced || matches!(self.screen, Screen::Reader | Screen::Player) || self.on_glass_tab_bar(self.touch.start_x, self.touch.start_y);
         self.motion.press[0].go(on);
         self.motion.scale[0].go(if on > 0.5 && !still { 1.0 + grow } else { 1.0 });
     }
@@ -6254,6 +6353,10 @@ impl AppState {
         if self.use_nav_rail() && x < self.nav_rail_width() {
             // Modern's sidebar is an inset panel: the margin around it is not a tab.
             if self.modern() && self.wide_sidebar() && !self.sidebar_rect().contains(x, y) {
+                return;
+            }
+            // So is the glass rail's: the strip round its panel is not a tab.
+            if self.rail_glass() && !self.rail_panel_rect().contains(x, y) {
                 return;
             }
             let (start_y, item_h) = self.nav_rail_layout();
@@ -8537,6 +8640,9 @@ mod panel_grow_tests;
 #[cfg(test)]
 #[path = "motion_ui_tests.rs"]
 mod motion_ui_tests;
+#[cfg(test)]
+#[path = "unfolded_rail_tests.rs"]
+mod unfolded_rail_tests;
 pub use ui_motion::{page_key, MenuView, PageGo};
 #[path = "ui_title_search.rs"]
 mod ui_title_search;

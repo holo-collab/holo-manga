@@ -47,6 +47,10 @@ fn a_press_on_glass_lights_it_and_a_release_settles_back_to_rest() {
 #[test]
 fn a_bar_grows_one_percent() {
     let (db, mut st) = state(true);
+    // (300, 2200) is on the tab bar. With Frosted glass on the tab bar no longer grows (its mark
+    // lifts as a lens instead, see the tests below), so this keeps the 1% growth for a bar
+    // with the glass off.
+    st.settings.frosted_glass = false;
     st.on_touch(0, 300.0, 2200.0, 1000, &db);
     st.press_over = Some(true);
     for _ in 0..60 {
@@ -88,4 +92,40 @@ fn classic_never_moves() {
     assert_eq!(st.glass_press_goal(), 0.0);
     st.step_scroll();
     assert!(!st.motion.moving());
+}
+
+/// The middle of the first tab's item in the phone's floating bar.
+fn tab_item_middle(st: &AppState) -> (f32, f32) {
+    let bar = st.nav_bar_rect();
+    let it = glass_parts::bar_item(bar, 1, MainTab::ALL.len(), st.density);
+    (it.x + it.w * 0.5, it.y + it.h * 0.5)
+}
+
+#[test]
+fn a_press_on_the_tab_bar_lights_the_glass_but_the_bar_does_not_grow() {
+    let (db, mut st) = state(true);
+    st.settings.frosted_glass = true;
+    assert!(st.floating_bar(), "the phone's bar");
+    let (x, y) = tab_item_middle(&st);
+    st.on_touch(0, x, y, 1000, &db);
+    st.press_over = Some(true);
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        st.step_scroll();
+    }
+    assert!(st.motion.press[0].x > 0.9, "the glass still lights: {}", st.motion.press[0].x);
+    assert_eq!(st.motion.scale[0].x, 1.0, "the bar stays its size, the mark lifts instead");
+}
+
+#[test]
+fn a_press_on_the_tab_bar_lays_no_flat_patch_over_the_tab_with_glass_on_and_does_with_it_off() {
+    let (db, mut st) = state(true);
+    st.settings.frosted_glass = true;
+    let (x, y) = tab_item_middle(&st);
+    st.on_touch(0, x, y, 1000, &db);
+    assert_eq!(st.pressed, None, "glass has its own light");
+    st.on_touch(2, x, y, 1010, &db);
+    st.settings.frosted_glass = false;
+    st.on_touch(0, x, y, 2000, &db);
+    assert!(st.pressed.is_some(), "frosted glass off keeps what it always did");
 }

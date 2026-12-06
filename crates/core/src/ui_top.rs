@@ -112,7 +112,7 @@ impl AppState {
     /// beside a computer's side panel), and the Private library.
     pub fn title_scrolls(&self) -> bool {
         self.top_scrolls()
-            || (self.modern() && self.phone_layout() && !self.use_nav_rail() && self.screen == Screen::Main(MainTab::More))
+            || (self.modern() && self.phone_layout() && (!self.use_nav_rail() || self.rail_glass()) && self.screen == Screen::Main(MainTab::More))
             || (self.desk_under_glass() && matches!(self.screen, Screen::Main(_)))
     }
 

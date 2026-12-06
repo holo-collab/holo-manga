@@ -4,9 +4,19 @@
 use super::*;
 
 impl AppState {
+    /// The point is on the phone's floating tab bar and its glass is on (Modern with Frosted
+    /// glass): the bar lifts the chosen mark as a lens instead of growing or laying a patch.
+    pub(crate) fn on_glass_tab_bar(&self, x: f32, y: f32) -> bool {
+        self.settings.frosted_glass && self.floating_bar() && !self.library_tray_drawn() && self.nav_bar_rect().contains(x, y)
+    }
+
     /// What lights up for a touch at (x, y): a button, or a row or cover of the list.
     pub(crate) fn press_target(&self, x: f32, y: f32) -> Option<Rect> {
         if self.desktop || matches!(self.screen, Screen::Reader | Screen::Player) {
+            return None;
+        }
+        // The tab bar's glass lights under the finger and its mark lifts: no flat patch on top.
+        if self.on_glass_tab_bar(x, y) {
             return None;
         }
         if let Some(s) = self.hover_spot_at(x, y) {

@@ -10,6 +10,7 @@ pub(crate) mod lib_panel_draw;
 pub(crate) mod glass;
 pub(crate) mod media_draw;
 pub(crate) mod parts;
+pub(crate) mod pick_dissolve;
 pub(crate) mod library_draw;
 pub(crate) mod pages_draw;
 pub(crate) mod title_draw;
@@ -49,3 +50,11 @@ mod addons_screen_tests;
 mod pop_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod overlay_order_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod search_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod pick_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod tab_mark_contrast_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod fold_screen_tests;

@@ -653,3 +653,172 @@ fn no_light_on_the_lines_of_a_sheet_that_is_still_rising() {
     run_to_rest(&mut st);
     assert!(st.hover_light_allowed(line));
 }
+
+// ---- inline search: a glass field that grows out of the search button ----
+
+/// The Library's search button (the header capsule's first control).
+fn search_button(st: &AppState) -> Rect {
+    st.header_rects().boxes[0]
+}
+
+fn open_search_by_tap(st: &mut AppState, db: &MangaDb) {
+    let b = search_button(st);
+    tap_rect(st, db, b);
+    assert!(st.search_active, "the tap opened the search");
+}
+
+#[test]
+fn the_search_field_is_one_glass_capsule_from_back_to_the_cross_with_the_typing_box_inside_it() {
+    let (_db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    let f = st.inline_field_rect().expect("a glass field in Modern with Frosted glass on");
+    let d = 3.0;
+    assert_eq!((f.x, f.x + f.w), (st.content_left() + 16.0 * d, st.content_left() + st.content_width() - 16.0 * d));
+    assert_eq!(f.h, 44.0 * d);
+    st.open_inline_search(String::new(), "Search...");
+    let Some(AppCmd::ShowInlineSearch { left_px, right_px, .. }) = st.cmds.iter().rev().find(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).cloned() else { panic!("no box") };
+    assert!(left_px as f32 >= f.x + 22.0 * d && (st.width - right_px as f32) <= f.x + f.w - 22.0 * d, "the box sits inside the field's rounded ends");
+    st.settings.frosted_glass = false;
+    assert!(st.inline_field_rect().is_none(), "Frosted glass off keeps the old Back, cross and underline");
+}
+
+#[test]
+fn a_tap_on_the_search_button_grows_the_field_out_of_it_and_back_shrinks_it_into_it() {
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    let btn = search_button(&st);
+    assert_eq!(st.search_morph(), 0.0);
+    open_search_by_tap(&mut st, &db);
+    assert_eq!(st.search_from, Some(btn), "it grows from the button's own place");
+    st.advance_motion_ms(16.0);
+    assert!(st.search_morph() < 0.5, "it starts at the button, not as a finished header: {}", st.search_morph());
+    st.advance_motion_ms(120.0);
+    let mid = st.search_morph();
+    assert!(mid > 0.05 && mid < 0.95, "on its way: {mid}");
+    assert!(st.needs_scroll_frame(), "the host keeps drawing while it grows");
+    st.advance_motion_ms(1500.0);
+    assert!((st.search_morph() - 1.0).abs() < 0.001);
+    // Back: the field shrinks into the button.
+    let cl = st.content_left();
+    tap(&mut st, &db, cl + 30.0, 100.0);
+    assert!(!st.search_active, "Back closed it");
+    st.advance_motion_ms(120.0);
+    let mid = st.search_morph();
+    assert!(mid > 0.05 && mid < 0.95, "shrinking, not gone at once: {mid}");
+    st.advance_motion_ms(1500.0);
+    assert_eq!(st.search_morph(), 0.0);
+    assert!(!st.needs_scroll_frame(), "nothing runs at rest");
+}
+
+fn box_shown(st: &AppState) -> bool {
+    st.cmds.iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. }))
+}
+
+#[test]
+fn the_typing_box_and_keyboard_come_when_the_field_has_mostly_grown_not_before() {
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.cmds.clear();
+    open_search_by_tap(&mut st, &db);
+    assert!(!box_shown(&st), "the native box would sit over the growing field at its final place");
+    st.advance_motion_ms(16.0);
+    assert!(!box_shown(&st));
+    for _ in 0..25 {
+        st.advance_motion_ms(16.0);
+    }
+    assert!(box_shown(&st), "it comes once the field is most of the way");
+    let n = st.cmds.iter().filter(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).count();
+    st.advance_motion_ms(1000.0);
+    assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).count(), n, "once only");
+    // Opened with the same tap and closed again before it came: nothing is shown late.
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.cmds.clear();
+    open_search_by_tap(&mut st, &db);
+    let cl = st.content_left();
+    tap(&mut st, &db, cl + 30.0, 100.0);
+    for _ in 0..60 {
+        st.advance_motion_ms(16.0);
+    }
+    assert!(!box_shown(&st), "closed before it came: it never shows");
+    // A programmatic open (no finger on a button) shows it at once, as before.
+    let (_db, mut st) = base(Look::Modern);
+    st.cmds.clear();
+    st.open_inline_search(String::new(), "Search...");
+    assert!(box_shown(&st));
+}
+
+#[test]
+fn leaving_the_page_with_the_search_open_or_arriving_with_one_applied_has_no_growth() {
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    open_search_by_tap(&mut st, &db);
+    st.advance_motion_ms(1500.0);
+    st.switch_main_tab(MainTab::Updates, &db);
+    st.advance_motion_ms(16.0);
+    assert!(!st.search_active);
+    assert_eq!(st.search_morph(), 0.0, "no shrinking field over another page's header");
+    st.library_query = "x".into();
+    st.switch_main_tab(MainTab::Library, &db);
+    st.advance_motion_ms(16.0);
+    assert!(st.search_active, "arrives with its search applied");
+    assert_eq!(st.search_morph(), 1.0, "already whole");
+}
+
+#[test]
+fn classic_and_frosted_glass_off_have_no_search_motion() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (db, mut st) = base(look);
+        st.settings.frosted_glass = frosted;
+        st.open_inline_search(String::new(), "Search...");
+        st.advance_motion_ms(16.0);
+        assert_eq!(st.search_morph(), 1.0, "{look:?}: the header is simply there");
+        let _ = &db;
+    }
+}
+
+// ---- an unfolded phone (580 dp and over, not a computer) ----
+
+/// A phone (not a computer) `w_dp` wide at 3x on a main page.
+fn unfolded(look: Look, w_dp: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = base(look);
+    st.width = w_dp * 3.0;
+    // These are the tests of layout A, the phone's own layout with the floating bar; B (the
+    // glass rail) is in `unfolded_rail_tests`.
+    st.unfolded_rail = false;
+    (db, st)
+}
+
+#[test]
+fn an_unfolded_phone_in_modern_gets_the_glass_pages_and_the_floating_bar_like_a_narrow_computer_window() {
+    for w in [580.0, 700.0, 840.0, 899.0] {
+        let (_db, st) = unfolded(Look::Modern, w);
+        assert!(st.is_unfolded_wide(), "{w} dp is the unfolded width");
+        assert!(!st.use_nav_rail(), "{w}: no flat side rail in Modern");
+        assert!(st.glass_page() && st.floating_bar(), "{w}: the glass pages and the floating bar");
+        assert_eq!(st.nav_rail_width(), 0.0);
+    }
+}
+
+#[test]
+fn classic_and_a_big_tablet_keep_their_rail_and_a_narrow_phone_its_bar() {
+    let (_db, st) = unfolded(Look::Classic, 700.0);
+    assert!(st.use_nav_rail() && !st.glass_page(), "Classic keeps the rail from 580 dp");
+    let (_db, st) = unfolded(Look::Modern, 1000.0);
+    assert!(st.use_nav_rail(), "a tablet of 900 dp and over keeps the rail");
+    let (_db, st) = unfolded(Look::Modern, 400.0);
+    assert!(!st.use_nav_rail() && st.floating_bar(), "an ordinary phone");
+}
+
+#[test]
+fn crossing_the_limit_between_the_bar_and_the_rail_keeps_the_page_and_its_search() {
+    let (db, mut st) = unfolded(Look::Modern, 700.0);
+    st.switch_main_tab(MainTab::History, &db);
+    st.history_query = "frieren".into();
+    for w in [950.0, 700.0, 950.0, 600.0] {
+        st.width = w * 3.0;
+        st.advance_motion_ms(16.0);
+        assert_eq!(st.screen, Screen::Main(MainTab::History), "{w}: still on History");
+        assert_eq!(st.history_query, "frieren", "{w}: its search is kept");
+    }
+}

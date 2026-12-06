@@ -164,6 +164,145 @@ fn a_held_knob_is_a_lens_taller_than_the_track_with_one_clean_edge_over_off_and_
     }
 }
 
+const MARK: Rect = Rect { x: 100.0, y: 100.0, w: 70.0 * D, h: 52.0 * D };
+
+fn tab_mark(pal: &Palette, fade: f32, moving: bool, page: u64) -> Batch {
+    set_frame(false, page, 0.0);
+    let mut b = Batch::new();
+    crate::glass::draw_tab_mark(&mut b, pal, D, MARK, fade, moving);
+    b
+}
+
+/// What the tab bar's mark drew before it was glass (pinned from the build before): Classic and
+/// Modern with Frosted glass off.
+#[test]
+fn without_the_lens_the_tab_mark_is_the_flat_pill_it_always_was() {
+    const PINS: [(&str, u64); 3] = [("light", 14497123272205321368), ("dark", 2065712856069005232), ("classic", 1120763481121129152)];
+    set_lens(false);
+    set_touch(None);
+    for (k, (name, pin)) in PINS.into_iter().enumerate() {
+        let pal = match name {
+            "light" => &MODERN_LIGHT,
+            "dark" => &MODERN_DARK,
+            _ => &CLASSIC,
+        };
+        let b = tab_mark(pal, 1.0, k == 1, 5000 + k as u64);
+        assert_eq!(glass_pieces(&b), 0, "{name}: no glass without the lens");
+        assert_eq!(hash(&b), pin, "{name}: the flat pill is unchanged");
+    }
+}
+
+#[test]
+fn the_tab_mark_is_the_same_glass_lens_as_the_segmented_thumb_and_not_a_flat_pill() {
+    set_lens(true);
+    set_touch(None);
+    for (k, pal) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
+        let b = tab_mark(pal, 1.0, false, 5100 + k as u64);
+        assert_eq!(glass_pieces(&b), 1, "one lens");
+        let g = b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap();
+        assert!(g.extra[2] < 0.5 && g.params[2] > 0.5, "real glass, marked as a lens");
+        let body = crate::glass::lens_body_on_glass(pal);
+        assert!((g.color[3] - body.0[3]).abs() < 0.001, "the tint a lens on a bar's glass takes: {} against {}", g.color[3], body.0[3]);
+        assert!((g.rect[2] - MARK.w).abs() < 0.5 && (g.rect[3] - MARK.h).abs() < 0.5, "at rest it is exactly the mark: {:?}", g.rect);
+        assert!((g.params[1] - 1.0).abs() < 0.001, "over the bar's own frost it shows the same blurred page the bar shows, not a sharp page: {}", g.params[1]);
+        let of = crate::glass::on_fill(pal);
+        let flat = b.instances().iter().filter(|i| i.params[3] != KIND_GLASS && (0..3).all(|c| (i.color[c] - of.0[c]).abs() < 0.01) && i.color[3] > 0.05).count();
+        assert_eq!(flat, 0, "no flat blue pill under or over it");
+    }
+}
+
+#[test]
+fn the_tab_mark_lifts_while_pressed_and_while_it_travels_and_settles_after() {
+    set_lens(true);
+    let width = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| i.rect[2]).unwrap();
+    set_touch(None);
+    let rest = width(&tab_mark(&MODERN_LIGHT, 1.0, false, 5200));
+    let mut lifted = 0.0;
+    for _ in 0..30 {
+        step_knobs(1.0 / 60.0, false);
+        lifted = width(&tab_mark(&MODERN_LIGHT, 1.0, true, 5200));
+    }
+    assert!(lifted > rest * 1.04, "it grows on its way between tabs: {rest} -> {lifted}");
+    for _ in 0..90 {
+        step_knobs(1.0 / 60.0, false);
+        tab_mark(&MODERN_LIGHT, 1.0, false, 5200);
+    }
+    assert!((width(&tab_mark(&MODERN_LIGHT, 1.0, false, 5200)) - rest).abs() < 0.01, "and settles back");
+    // Held by a finger on the bar: the same.
+    set_touch(Some((MARK.x + 5.0, MARK.y + 5.0)));
+    for _ in 0..30 {
+        step_knobs(1.0 / 60.0, false);
+        lifted = width(&tab_mark(&MODERN_LIGHT, 1.0, false, 5200));
+    }
+    assert!(lifted > rest * 1.04, "and under a finger: {lifted}");
+    set_touch(None);
+}
+
+#[test]
+fn a_half_faded_tab_mark_takes_its_glass_with_it() {
+    set_lens(true);
+    set_touch(None);
+    let a = tab_mark(&MODERN_DARK, 0.5, false, 5300);
+    let b = tab_mark(&MODERN_DARK, 1.0, false, 5301);
+    let c = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().color[3];
+    assert!((c(&a) - c(&b) * 0.5).abs() < 0.01);
+    assert_eq!(tab_mark(&MODERN_DARK, 0.0, false, 5302).instances().len(), 0);
+}
+
+const SLIDER: Rect = Rect { x: 100.0, y: 100.0, w: 300.0 * D, h: 44.0 * D };
+
+fn slider_at(grown: bool, page: u64) -> Batch {
+    set_frame(false, page, 0.0);
+    let mut b = Batch::new();
+    crate::media_draw::slider(&mut b, D, SLIDER, 0.4, false, grown);
+    b
+}
+
+/// What the reader's and the player's slider drew before its knob could turn to glass (pinned
+/// from the build before): the lens off, held or not.
+#[test]
+fn without_the_lens_the_slider_draws_exactly_what_it_always_did() {
+    const PINS: [(bool, u64); 2] = [(false, 10372752026580194676), (true, 12517510846879205566)];
+    set_lens(false);
+    set_touch(Some((SLIDER.x + SLIDER.w * 0.4, SLIDER.y + SLIDER.h * 0.5)));
+    for (k, (grown, pin)) in PINS.into_iter().enumerate() {
+        let b = slider_at(grown, 6000 + k as u64);
+        assert_eq!(glass_pieces(&b), 0);
+        assert_eq!(hash(&b), pin, "grown {grown}");
+    }
+    set_touch(None);
+}
+
+#[test]
+fn a_held_slider_knob_turns_to_a_glass_lens_and_goes_back_to_the_white_knob() {
+    set_lens(true);
+    set_touch(None);
+    let rest = slider_at(false, 6100);
+    assert_eq!(glass_pieces(&rest), 0, "at rest the knob is the plain white one");
+    let mut held = rest;
+    for _ in 0..40 {
+        step_knobs(1.0 / 60.0, false);
+        held = slider_at(true, 6100);
+    }
+    let lens = held.instances().iter().find(|i| i.params[3] == KIND_GLASS).expect("the knob turned to glass while held");
+    assert!(lens.extra[2] < 0.5 && lens.params[2] > 0.5, "real glass, marked as a lens");
+    assert!((lens.params[1] - 1.0).abs() < 0.001, "it sits on the bar's own glass, so it shows the bar's blurred page");
+    assert!(lens.rect[2] > 30.0 * D && lens.rect[3] > 24.0 * D, "bigger than the 20 dp knob: {:?}", lens.rect);
+    let cx = lens.rect[0] + lens.rect[2] * 0.5;
+    assert!((cx - (SLIDER.x + SLIDER.w * 0.4)).abs() < 1.0, "centred on the value: {cx}");
+    // One edge: no white disc left around it.
+    let white = held.instances().iter().filter(|i| i.params[3] != KIND_GLASS && i.color[0] > 0.9 && i.color[1] > 0.9 && i.color[2] > 0.9 && i.color[3] > 0.2 && (i.rect[2] - i.rect[3]).abs() < 1.0 && i.rect[2] < 30.0 * D).count();
+    assert_eq!(white, 0, "no white knob under the glass");
+    set_touch(None);
+    slider_at(false, 6100);
+    for _ in 0..90 {
+        step_knobs(1.0 / 60.0, false);
+        slider_at(false, 6100);
+    }
+    assert_eq!(glass_pieces(&slider_at(false, 6100)), 0, "back to the white knob");
+    assert!(!knobs_moving());
+}
+
 #[test]
 fn the_switch_box_is_what_it_always_was_so_no_row_changes() {
     use manga_core::ui::glass_parts as gp;

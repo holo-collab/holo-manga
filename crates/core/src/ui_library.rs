@@ -223,7 +223,7 @@ impl AppState {
 
     /// The phone Library in Modern: the one that flows under a one-row header.
     pub fn library_flow(&self) -> bool {
-        self.modern() && self.screen == Screen::Main(MainTab::Library) && ((self.phone_layout() && !self.use_nav_rail()) || self.desk_under_glass())
+        self.modern() && self.screen == Screen::Main(MainTab::Library) && ((self.phone_layout() && (!self.use_nav_rail() || self.rail_glass())) || self.desk_under_glass())
     }
 
     /// The page has reached the header: it shows its small title and frosted edge.
@@ -653,7 +653,9 @@ impl AppState {
 
     /// The whole bar's place (its scroll range never changes with the shrinking).
     pub fn full_bar_rect(&self) -> Rect {
-        let bar = glass_parts::tab_bar(self.width, self.height, self.bot_ins, self.density);
+        // Beside a side rail the bar (or the picking tray) is the page's width, not the screen's.
+        let mut bar = glass_parts::tab_bar(self.content_width(), self.height, self.bot_ins, self.density);
+        bar.x += self.content_left();
         if self.desktop {
             // A computer's selection tray is a bar in the middle of the page, not edge to edge.
             let w = bar.w.min(560.0 * self.density);
@@ -802,6 +804,22 @@ impl AppState {
         self.library_flow() && self.selecting_titles()
     }
 
+    /// How far the picking tray has taken over from the tab bar, 0..1 (1 and 0 at once in Classic
+    /// and with Frosted glass off).
+    pub fn tray_morph(&self) -> f32 {
+        if self.modern() && self.settings.frosted_glass { self.motion.pick.x.clamp(0.0, 1.0) } else if self.tray_on() { 1.0 } else { 0.0 }
+    }
+
+    /// How far the picking header has taken over from the ordinary one, 0..1.
+    pub fn pick_header_morph(&self) -> f32 {
+        self.tray_morph()
+    }
+
+    /// Covers or chapters are being picked.
+    pub fn tray_on(&self) -> bool {
+        self.library_tray_drawn() || self.title_tray_on()
+    }
+
     /// The tray is the tab bar's place with four equal items.
     pub fn tray_item_rects(&self) -> [Rect; 4] {
         let bar = self.full_bar_rect();
@@ -862,7 +880,7 @@ impl AppState {
             return;
         }
         match act {
-            TrayAct::Category => self.open_category_list(MenuFor::Picked, Rect::default(), false),
+            TrayAct::Category => self.open_category_list(MenuFor::Picked, self.tray_item_rects()[0], false),
             TrayAct::MarkRead => {
                 self.mark_titles_read(&picked, db);
             }
