@@ -535,7 +535,11 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let screen = (st.window_w() as i32, st.height as i32);
     if let Some(sheet) = st.dl_sheet() {
-        draw_dl_sheet(gl, r, batch, st, &sheet, screen);
+        // The glass look draws the list as a panel that grows out of its button (see
+        // `draw_dl_panel`); the plain looks keep their sheet.
+        if !st.pop_glass() {
+            draw_dl_sheet(gl, r, batch, st, &sheet, screen);
+        }
     } else if st.title_flow_on() && (st.title_menu.is_some() || st.menu_ghost.is_some()) {
         draw_glass_menu(gl, r, batch, st, screen);
     }
@@ -544,8 +548,18 @@ pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, bat
 /// How a sheet or menu lying over the page is filled: with Frosted glass on, the page behind
 /// it is blurred into it (captured now, for this one piece, and only while it is open);
 /// otherwise the plain glass colour.
-fn frost_over_page(st: &AppState) -> glass::Fill {
+pub(crate) fn frost_over_page(st: &AppState) -> glass::Fill {
     control_glass(st)
+}
+
+/// The Download list as the glass panel that grows out of the Download button.
+pub(crate) fn draw_dl_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::Download) else { return };
+    let from = batch.len();
+    if let Some(sh) = st.dl_sheet() {
+        crate::grow::flat_lenses(|| draw_dl_content(gl, r, batch, st, &sh));
+    }
+    crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
 }
 
 fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet, _screen: (i32, i32)) {
@@ -559,6 +573,14 @@ fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
         batch.rect(sh.sheet, Rgba::hex(pal.menu), 0.0);
         batch.outline(sh.sheet, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
     }
+    draw_dl_content(gl, r, batch, st, sh);
+}
+
+/// The words, rows and Cancel button of the Download list (the glass or the plain box is under
+/// them).
+fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet) {
+    let pal = palette(st);
+    let d = st.density;
     let ink = Rgba::hex(pal.text);
     let gink = glass::glass_ink(pal, false);
     let em = pal.px(Role::SubTitle, d);
@@ -646,15 +668,24 @@ pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
     glass::draw_menu_frame_live(batch, pal, d, m, shape.radius, frost_over_page(st), bg(st), live);
-    if shape.words <= 0.01 {
+    draw_lines_only(gl, r, batch, st, from, shape, lines, 1.0);
+}
+
+/// The lines of a glass menu on the glass that is already drawn, faded by `fade` (a list that is
+/// changing into another one fades out while the other fades in).
+pub(crate) fn draw_lines_only(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, from: Rect, shape: &manga_core::motion::MenuShape, lines: &[GlassLine], fade: f32) {
+    let pal = palette(st);
+    let d = st.density;
+    if shape.materialise < manga_core::motion::MENU_DRAWN_FROM || shape.words * fade <= 0.01 {
         return;
     }
+    let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
     // The lines keep their places in the finished menu, carried along with its top left corner.
     let (dx, dy) = (shape.x - from.x, shape.y - from.y);
     let (em, mem) = (pal.px(Role::RowTitle, d), pal.px(Role::Meta, d));
     for line in lines {
         let rect = Rect::new(line.rect.x + dx, line.rect.y + dy, line.rect.w, line.rect.h);
-        let a = shape.words * line_covered(m, rect);
+        let a = shape.words * fade * line_covered(m, rect);
         if a <= 0.004 {
             continue;
         }
@@ -696,6 +727,9 @@ pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch:
 /// between each.
 pub(crate) fn draw_pop_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let Some(view) = st.pop_view() else { return };
+    if view.panel.is_some() {
+        return;
+    }
     let shape = st.pop_shape(&view);
     let pal = palette(st);
     // The dim comes in and goes out with the spring (the page itself is not blurred or washed).
@@ -725,24 +759,46 @@ pub(crate) fn draw_pop_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
             });
         }
     }
-    let lines: Vec<GlassLine> = view
-        .lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| GlassLine {
-            rect: l.rect,
-            label: l.label.clone(),
-            icon: l.act.and_then(crate::library_draw::menu_icon),
-            lock: false,
-            danger: l.danger,
-            heading: false,
-            tick: if view.tight_rules || l.on { Some(l.on) } else { None },
-            rule_before: l.rule_before,
-            rule_tight: view.tight_rules && i > 0,
-            note: l.note.clone(),
-        })
-        .collect();
+    let to_lines = |v: &manga_core::ui::PopView| -> Vec<GlassLine> {
+        v.lines
+            .iter()
+            .enumerate()
+            .map(|(i, l)| GlassLine {
+                rect: l.rect,
+                label: l.label.clone(),
+                icon: l.act.and_then(crate::library_draw::menu_icon),
+                lock: false,
+                danger: l.danger,
+                heading: false,
+                tick: if v.tight_rules || l.on { Some(l.on) } else { None },
+                rule_before: l.rule_before,
+                rule_tight: v.tight_rules && i > 0,
+                note: l.note.clone(),
+            })
+            .collect()
+    };
+    let lines = to_lines(&view);
+    // Its inside just changed to another list: the glass follows the new rows (see `pop_shape`),
+    // the old words fade out as the new ones fade in.
+    if let Some(prev) = st.pop_swap_prev() {
+        let k = st.motion.swap.x.clamp(0.0, 1.0);
+        draw_glass_lines_faded(gl, r, batch, st, view.rect, &shape, &lines, k);
+        draw_lines_only(gl, r, batch, st, prev.rect, &shape, &to_lines(prev), 1.0 - k);
+        return;
+    }
     draw_glass_lines(gl, r, batch, st, view.rect, &shape, &lines);
+}
+
+/// `draw_glass_lines` with the lines faded in by `fade`.
+fn draw_glass_lines_faded(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, from: Rect, shape: &manga_core::motion::MenuShape, lines: &[GlassLine], fade: f32) {
+    if shape.materialise < manga_core::motion::MENU_DRAWN_FROM {
+        return;
+    }
+    let pal = palette(st);
+    let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
+    let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
+    glass::draw_menu_frame_live(batch, pal, st.density, m, shape.radius, frost_over_page(st), bg(st), live);
+    draw_lines_only(gl, r, batch, st, from, shape, lines, fade);
 }
 
 /// The glass menu of the header's More (and of the filter): icon, words, a rule before

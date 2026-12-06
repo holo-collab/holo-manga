@@ -271,14 +271,16 @@ fn chevron(batch: &mut Batch, cx: f32, cy: f32, size: f32, w: f32, col: Rgba) {
 /// The player's side panel in Modern: a glass panel 16 in from the edges. A line with no action
 /// is a section label; the rest are 44 dp rows with their end glyph (a tick for the current
 /// pick, a value and a chevron for a list that opens, an icon for an action).
-pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, quality: &str) {
+pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, quality: &str, grown: bool) {
     use manga_core::player::PlayerPanel;
     use manga_core::ui::PanelAct;
     let Some(p) = st.player.as_ref() else { return };
     let (d, pal) = (st.density, &READER);
     let (ink, soft, accent) = (Rgba::hex(READER_INK), Rgba::hex(READER_INK_SOFT), Rgba::hex(pal.accent));
     let dr = st.player_drawer_rect();
-    glass::glass_surface(batch, pal, d, dr, 24.0 * d, Fill::Solid, 0, true);
+    if !grown {
+        glass::glass_surface(batch, pal, d, dr, 24.0 * d, Fill::Solid, 0, true);
+    }
     let (inset, em, label_em) = (20.0 * d, pal.px(Role::Button, d), pal.px(Role::SectionLabel, d));
     let end_x = dr.x + dr.w - inset;
 

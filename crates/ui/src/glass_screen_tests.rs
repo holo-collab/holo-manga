@@ -220,7 +220,11 @@ fn mockup_middle(page: [f32; 3], dark: bool, h_dp: f32) -> [f32; 3] {
     let big = manga_draw::glass::big(h_dp);
     let sat = 1.0 + 0.35 * manga_draw::glass::K;
     let l = page[0] * 0.299 + page[1] * 0.587 + page[2] * 0.114;
-    let amount = (t[3] * (1.0 + 0.7 * big)).min(0.8);
+    let old = (t[3] * (1.0 + 0.7 * big)).min(0.8);
+    // Round 2: from G_BIG_FROM dp up to G_BIG_H the glass turns near-opaque (the mockup's own
+    // numbers are kept for everything smaller).
+    let x = ((h_dp - 120.0) / 80.0).clamp(0.0, 1.0);
+    let amount = old + (0.98 - old) * (x * x * (3.0 - 2.0 * x));
     let mut out = [0.0; 3];
     for i in 0..3 {
         let g = (l + (page[i] - l) * sat).clamp(0.0, 1.0);
@@ -351,4 +355,83 @@ fn a_pressed_capsule_lights_under_the_finger_and_grows_a_little() {
     let again = shot(&mut r, false, 0.0, 1.0);
     assert_eq!(rest, again);
     r.press = Default::default();
+}
+
+// ---- Big glass hides the page's text (round 2, point 1) ----
+
+const BIG: Rect = Rect { x: 100.0, y: 30.0, w: 240.0, h: 240.0 };
+
+/// Text-like fine stripes: 2 px strokes every 5 px, ink on paper.
+fn fine_text(b: &mut Batch, dark: bool) {
+    let (paper, ink) = if dark { (0x000000, 0xFFFFFF) } else { (0xFFFFFF, 0x000000) };
+    b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(paper), 0.0);
+    for i in 0..(W / 5) {
+        b.rect(Rect::new(i as f32 * 5.0, 0.0, 2.0, H as f32), Rgba::hex(ink), 0.0);
+    }
+}
+
+fn piece(b: &mut Batch, dark: bool, at: Rect) {
+    b.glass(at, 32.0, manga_draw::glass::tint(dark), dark, 1.0, Live::default());
+}
+
+/// How much of the text still shows in the middle of a piece: highest minus lowest brightness
+/// along a row (0 is flat, 1 is the full ink-on-paper contrast).
+fn text_left(img: &[u8], at: Rect) -> f32 {
+    let y = (at.y + at.h * 0.5) as u32;
+    let v: Vec<f32> = ((at.x + 40.0) as u32..(at.x + at.w - 40.0) as u32).map(|x| lum(px(img, x, y))).collect();
+    v.iter().cloned().fold(0.0, f32::max) - v.iter().cloned().fold(1.0, f32::min)
+}
+
+#[test]
+fn glass_two_hundred_dp_and_taller_leaves_no_readable_text_under_it() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let shown = render(&gl, &mut r, |b| {
+            fine_text(b, dark);
+            piece(b, dark, BIG);
+        });
+        let left = text_left(&shown, BIG);
+        // Contrast 0.004 is one step of 255 between ink and paper: nothing to read. (Before this rule
+        // the same piece left 0.025, six steps.)
+        assert!(left < 0.004, "dark={dark}: the text under big glass still shows at {left} of full contrast");
+    }
+}
+
+#[test]
+fn glass_of_a_button_size_is_drawn_exactly_as_before() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    // A fingerprint of the picture, taken with the numbers as they were before big glass got
+    // deeper: if a small piece changes by even one step, this changes.
+    let mut sums = [0u64; 2];
+    for (k, dark) in [true, false].into_iter().enumerate() {
+        let img = render(&gl, &mut r, |b| {
+            fine_text(b, dark);
+            piece(b, dark, CAP);
+        });
+        sums[k] = img.iter().enumerate().fold(0u64, |a, (i, v)| a.wrapping_mul(31).wrapping_add(*v as u64 + i as u64 % 7));
+    }
+    assert_eq!(sums, SMALL_GLASS_BEFORE, "small glass changed: {sums:?}");
+}
+
+const SMALL_GLASS_BEFORE: [u64; 2] = [10930905746116202666, 8499364866929869028];
+
+#[test]
+fn big_glass_hides_text_drawn_after_the_first_glass_of_the_screen() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    // The app's order: a small glass button high on the page, then the page's rows and text
+    // (drawn after it), then a big panel over them. The one shared capture is taken before the
+    // first glass, so without a fresh capture for the panel the rows never reach its frost.
+    for dark in [true, false] {
+        let shown = render(&gl, &mut r, |b| {
+            let (paper, ink) = if dark { (0x000000, 0xFFFFFF) } else { (0xFFFFFF, 0x000000) };
+            b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(paper), 0.0);
+            piece(b, dark, Rect::new(10.0, 4.0, 60.0, 20.0));
+            for i in 0..(W / 5) {
+                b.rect(Rect::new(i as f32 * 5.0, 30.0, 2.0, H as f32 - 30.0), Rgba::hex(ink), 0.0);
+            }
+            piece(b, dark, BIG);
+        });
+        let left = text_left(&shown, BIG);
+        assert!(left < 0.004, "dark={dark}: text drawn after the first glass shows through the big panel at {left}");
+    }
 }

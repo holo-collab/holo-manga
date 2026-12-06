@@ -285,6 +285,7 @@ impl AppState {
                             migrate_categories: true,
                             delete_old: true,
                             migrating: false,
+                            from: Rect::new(x - 28.0 * d, y - 28.0 * d, 56.0 * d, 56.0 * d),
                         });
                     }
                 } else {

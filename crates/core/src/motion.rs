@@ -91,6 +91,8 @@ pub struct Motion {
     pub menu: Spring,
     /// The glass list from a control (a Settings row's value, a held cover): the menu's spring.
     pub pop: Spring,
+    /// One list inside a grown panel giving way to another (0 the old, 1 the new).
+    pub swap: Spring,
     pub page: Spring,
     /// A sheet or dialog opening (1) or closing (0), and the message pill.
     pub sheet: Spring,
@@ -117,6 +119,7 @@ impl Default for Motion {
         Motion {
             menu: Spring::new(0.0, preset::MENU),
             pop: Spring::new(0.0, preset::MENU),
+            swap: Spring::new(1.0, preset::HOVER),
             page: Spring::new(0.0, preset::PAGE),
             sheet: Spring::new(0.0, preset::SHEET),
             toast: Spring::new(0.0, preset::TOAST),
@@ -145,7 +148,7 @@ pub(crate) fn slowmo_factor(debug: bool, value: Option<&str>) -> f32 {
 
 impl Motion {
     fn all(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.menu, &mut self.pop, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
+        [&mut self.menu, &mut self.pop, &mut self.swap, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
     }
 
     /// Steps every spring by `dt` real seconds. Returns whether anything is still moving.
@@ -182,7 +185,7 @@ impl Motion {
 
     /// True while any spring has not settled: the hosts keep drawing frames while this is so.
     pub fn moving(&self) -> bool {
-        [&self.menu, &self.pop, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
+        [&self.menu, &self.pop, &self.swap, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
     }
 }
 

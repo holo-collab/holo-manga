@@ -57,6 +57,19 @@ pub(crate) fn glass_over(pal: &Palette, under: u32) -> u32 {
 /// The page pass's name for the desktop's current video picture.
 pub const VIDEO_FRAME: &str = "video";
 
+/// Everything drawn from here on opens over the page: it is painted over the page's glass
+/// thumbs and knobs, which are painted after the page at the place its controls begin. The one
+/// place this is said for every overlay (dialogs, menus, lists, panels, messages).
+pub(crate) fn begin_overlays(batch: &mut Batch) {
+    batch.controls_no_later_than(batch.len());
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Where the overlays began in the last frame `draw_app` made (tests only).
+    pub(crate) static OVER_FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn draw_app(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -85,6 +98,7 @@ pub fn draw_app(
     // A new page may have just been opened: its slide starts with this frame.
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
+    crate::grow::idle(st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
     st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && st.floating_bar();
     st.press_over = if modern { r.pressed_glass() } else { None };
@@ -319,11 +333,14 @@ fn draw_app_frame(
     }
 
     let over_from = batch.len();
-    if st.lib_sheet_open {
+    #[cfg(test)]
+    OVER_FROM.with(|c| c.set(over_from));
+    begin_overlays(batch);
+    if st.lib_sheet_open && !st.pop_glass() {
         draw_lib_sheet(gl, r, batch, st);
     }
-    if st.migrate_confirm.is_some() {
-        draw_migrate_confirm_sheet(gl, r, batch, st);
+    if st.migrate_confirm.is_some() && !st.pop_glass() {
+        draw_migrate_confirm_sheet(gl, r, batch, st, false);
     }
 
     if st.choice_menu.is_some() && !st.pop_glass() {
@@ -350,6 +367,9 @@ fn draw_app_frame(
     if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) {
         crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }
+    crate::lib_panel_draw::draw_lib_panel(gl, r, batch, st);
+    crate::title_draw::draw_dl_panel(gl, r, batch, st);
+    draw_migrate_panel(gl, r, batch, st);
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
@@ -515,7 +535,10 @@ fn draw_page_wait(
         r.text(gl, batch, &title, cx - tw * 0.5, cy - 12.0 * d, pal.px(Role::Heading, d), wide, Rgba::hex(pal.text), pal.weight(Role::Heading));
         let ew = r.measure(err, pal.px(Role::RowDesc, d), wide, pal.weight(Role::RowDesc)).min(wide);
         r.text(gl, batch, err, cx - ew * 0.5, cy + 14.0 * d, pal.px(Role::RowDesc, d), wide, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        if let Some(b) = retry {
+        if let Some(b) = retry.filter(|_| pal.round) {
+            // Modern: its own tinted pill (content, so no glass).
+            crate::parts::draw_button(gl, r, batch, pal, d, b, "Retry", ButtonKind::Tinted, false);
+        } else if let Some(b) = retry {
             batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
             batch.outline(b, Rgba::hex(pal.accent), 0.0, 1.5 * d);
             let lw = r.measure("Retry", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
@@ -1327,8 +1350,8 @@ pub(crate) fn draw_play_triangle(batch: &mut Batch, cx: f32, cy: f32, d: f32, co
 /// The card between chapters: what was finished, what's next, a skipped-chapter warning,
 /// and its buttons, on the reader's black.
 fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    // Part of the reader, which stays as it is in every look: always on black.
-    let pal = &CLASSIC;
+    // On the reader's black, in the look's own palette (Modern's round buttons and type; no glass).
+    let pal = crate::palette::reader_content_palette(st);
     let Some(card) = st.chapter_card() else { return };
     let d = st.density;
     let (w, h) = (st.width, st.height);
@@ -1361,6 +1384,14 @@ fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         r.text(gl, batch, gap, x.max((w - col_w) * 0.5), y, pal.px(Role::RowDesc, d), col_w, Rgba::hex(pal.warn_text), pal.weight(Role::RowDesc));
     }
     for (b, kind) in st.chapter_card_buttons() {
+        if pal.round {
+            let (lbl, k) = match kind {
+                CardButton::ReadNext => ("Read next chapter", ButtonKind::Primary),
+                CardButton::AddToLibrary => ("Add this series to my library", ButtonKind::Tinted),
+            };
+            crate::parts::draw_button(gl, r, batch, pal, d, b, lbl, k, false);
+            continue;
+        }
         let (lbl, fill, fg) = match kind {
             CardButton::ReadNext => ("Read next chapter", Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
             CardButton::AddToLibrary => ("Add this series to my library", Rgba::hex(pal.accent).with_alpha(0.16), Rgba::hex(pal.accent)),
@@ -3342,10 +3373,11 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 
     let body_top = top + st.lib_sheet_offsets().1;
     let row_h = 48.0 * d;
+    let words = st.lib_words();
     match st.lib_sheet_tab {
         LibSheetTab::Filter => {
             let filters = [
-                ("Unread", st.library_filter.unread_only),
+                (words.unread, st.library_filter.unread_only),
                 ("Started", st.library_filter.started_only),
                 ("Completed", st.library_filter.completed_only),
             ];
@@ -3366,7 +3398,7 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
                     r.text(gl, batch, arrow, 20.0 * d, y + 30.0 * d, pal.px(Role::Button, d), 24.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
                 }
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
-                r.text(gl, batch, s.label(), 52.0 * d, y + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 72.0 * d, col, pal.weight(Role::RowTitle));
+                r.text(gl, batch, words.sort[i], 52.0 * d, y + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 72.0 * d, col, pal.weight(Role::RowTitle));
             }
         }
         LibSheetTab::Display => {
@@ -3395,7 +3427,7 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             // Row 2: Unread badges
             let y2 = body_top + row_h * 2.0;
             draw_holo_checkbox(batch, pal, 20.0 * d, y2 + 14.0 * d, d, st.settings.show_unread_badges);
-            r.text(gl, batch, "Show unread count badge", 54.0 * d, y2 + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 74.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            r.text(gl, batch, words.badge, 54.0 * d, y2 + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 74.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             // Row 3: Category tabs
             let y3 = body_top + row_h * 3.0;
             draw_holo_checkbox(batch, pal, 20.0 * d, y3 + 14.0 * d, d, st.settings.show_category_tabs);
@@ -3406,42 +3438,68 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 
 // --- Migration Confirm Sheet ---
 
-fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+/// The Migrate question as the glass panel that grows out of the result that was tapped.
+fn draw_migrate_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::Migrate) else { return };
+    let from = batch.len();
+    if st.migrate_confirm.is_some() {
+        crate::grow::flat_lenses(|| draw_migrate_confirm_sheet(gl, r, batch, st, true));
+    }
+    crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
+}
+
+fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, grown: bool) {
     let pal = palette(st);
     let Some(mc) = st.migrate_confirm.as_ref() else { return };
     let d = st.density;
-    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.65), 0.0);
-
-    let sheet_h = 310.0 * d + st.bot_ins;
-    let top = st.height - sheet_h;
-    draw_sheet_panel(batch, pal, d, st.width, top, sheet_h);
+    let panel = st.migrate_panel();
+    let words = st.migrate_words();
+    let (px, pw) = (panel.x, panel.w);
+    if !grown {
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.65), 0.0);
+        draw_sheet_panel(batch, pal, d, st.width, panel.y, panel.h);
+    }
+    let top = panel.y;
 
     let (hy, body_top, row_h, btn_y, btn_h) = st.migrate_confirm_layout();
-    r.text(gl, batch, "Migrate manga?", 20.0 * d, top + 30.0 * d + hy, pal.px(Role::Heading, d), st.width - 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Heading));
+    r.text(gl, batch, words.title, px + 20.0 * d, top + 30.0 * d + hy, pal.px(Role::Heading, d), pw - 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Heading));
     let sub = format!("To {}  ·  {}", mc.new_source_name, mc.new_manga.title);
-    r.text(gl, batch, &sub, 20.0 * d, top + 52.0 * d + hy, pal.px(Role::RowDesc, d), st.width - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    r.text(gl, batch, &sub, px + 20.0 * d, top + 52.0 * d + hy, pal.px(Role::RowDesc, d), pw - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
 
     let opts = [
-        ("Transfer read chapter progress", mc.migrate_chapters),
-        ("Keep categories", mc.migrate_categories),
-        ("Remove old entry from Library", mc.delete_old),
+        (words.progress, mc.migrate_chapters),
+        (words.categories, mc.migrate_categories),
+        (words.remove, mc.delete_old),
     ];
     for (i, (lbl, on)) in opts.iter().enumerate() {
         let y = body_top + i as f32 * row_h;
+        if grown {
+            // The glass look: the words, and a switch at the end of the line.
+            let row = Rect::new(px, y, pw, row_h);
+            let sw = Rect::new(px + pw - 20.0 * d - gp::SWITCH_W_DP * d, y + (row_h - gp::SWITCH_H_DP * d) * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
+            r.text(gl, batch, lbl, px + 20.0 * d, label_baseline(row.y, row.h, pal.px(Role::RowTitle, d)), pal.px(Role::RowTitle, d), sw.x - px - 32.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            glass::draw_switch(batch, pal, d, sw, *on);
+            continue;
+        }
         draw_holo_checkbox(batch, pal, 20.0 * d, y + 13.0 * d, d, *on);
         r.text(gl, batch, lbl, 54.0 * d, y + 29.0 * d, pal.px(Role::RowTitle, d), st.width - 74.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     }
 
-    let bw = (st.width - 44.0 * d) * 0.5;
-    let btn_r = (pal.r_button * d).min(22.0 * d);
+    let bw = (pw - 44.0 * d) * 0.5;
     let btn_h = btn_h.min(44.0 * d);
+    let mlbl = if mc.migrating { "Migrating…" } else { "Migrate" };
+    if grown {
+        crate::parts::draw_button(gl, r, batch, pal, d, Rect::new(px + 16.0 * d, btn_y, bw, btn_h), "Cancel", ButtonKind::Quiet, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, Rect::new(px + 28.0 * d + bw, btn_y, bw, btn_h), mlbl, ButtonKind::Primary, false);
+        return;
+    }
+    let btn_r = (pal.r_button * d).min(22.0 * d);
     batch.rect(Rect::new(16.0 * d, btn_y, bw, btn_h), Rgba::hex(if pal.round { pal.raised } else { pal.card }), btn_r);
     let cw = r.measure("Cancel", pal.px(Role::Button, d), bw, pal.weight(Role::Button));
     r.text(gl, batch, "Cancel", 16.0 * d + (bw - cw) * 0.5, btn_y + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.sub), pal.weight(Role::Button));
 
     let rx = 28.0 * d + bw;
     batch.rect(Rect::new(rx, btn_y, bw, 44.0 * d), Rgba::hex(pal.main), btn_r);
-    let mlbl = if mc.migrating { "Migrating…" } else { "Migrate" };
     let mw = r.measure(mlbl, pal.px(Role::Button, d), bw, pal.weight(Role::Button));
     r.text(gl, batch, mlbl, rx + (bw - mw) * 0.5, btn_y + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Button));
 }
@@ -5653,6 +5711,9 @@ fn draw_reader_screen(
 ) {
     manga_platform::gpu::clear(gl, screen);
 
+    // What the reader says on its black page wears the look's own palette (loading, Retry, the
+    // card between chapters).
+    let wait_pal: &'static Palette = crate::palette::reader_content_palette(st);
     let d = st.density;
     let w = st.width;
     let h = st.height;
@@ -5703,7 +5764,7 @@ fn draw_reader_screen(
                             batch.rect(dst, Rgba::hex(0x141414), 0.0);
                             let retry = (idx == reader.current_page).then_some(retry_rect);
                             draw_page_wait(
-                                gl, r, batch, &CLASSIC, animating, d, w * 0.5, top + disp_h * 0.5, idx + 1,
+                                gl, r, batch, wait_pal, animating, d, w * 0.5, top + disp_h * 0.5, idx + 1,
                                 reader.page_progress.get(&idx).copied(), reader.page_errors.get(&idx), retry,
                             );
                         }
@@ -5770,7 +5831,7 @@ fn draw_reader_screen(
                     let retry = (err.is_some() && !retry_shown && drag.abs() < 1.0).then_some(retry_rect);
                     retry_shown |= retry.is_some();
                     draw_page_wait(
-                        gl, r, batch, &CLASSIC, animating, d, slot_x + half_w * 0.5 + drag, h * 0.5, idx + 1,
+                        gl, r, batch, wait_pal, animating, d, slot_x + half_w * 0.5 + drag, h * 0.5, idx + 1,
                         reader.page_progress.get(&idx).copied(), err, retry,
                     );
                 }
@@ -5810,7 +5871,7 @@ fn draw_reader_screen(
                 if !draw_single(page_pass, cur, drag, reader.zoom, reader.pan_x, reader.pan_y) {
                     let retry = (drag.abs() < 1.0).then_some(retry_rect);
                     draw_page_wait(
-                        gl, r, batch, &CLASSIC, animating, d, w * 0.5 + drag, h * 0.5, cur + 1,
+                        gl, r, batch, wait_pal, animating, d, w * 0.5 + drag, h * 0.5, cur + 1,
                         reader.page_progress.get(&cur).copied(), reader.page_errors.get(&cur), retry,
                     );
                 }
@@ -5832,13 +5893,15 @@ fn draw_reader_screen(
             }
         }
     } else if reader.loading_pages {
-        draw_spinner(batch, &CLASSIC, animating, w * 0.5, h * 0.5 - 22.0 * d, 14.0 * d);
+        draw_spinner(batch, wait_pal, animating, w * 0.5, h * 0.5 - 22.0 * d, 14.0 * d);
         let lbl = "Loading chapter...";
         let lw = r.measure(lbl, 14.0 * d, w, Weight::Regular);
-        r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, Rgba::hex(0x9A9A9A), Weight::Regular);
+        r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, if wait_pal.round { Rgba::hex(wait_pal.sub) } else { Rgba::hex(0x9A9A9A) }, Weight::Regular);
     } else if let Some(err) = reader.error.as_ref() {
         // Wrapped over as many lines as it needs (a few at most), never cut.
-        draw_wrapped_text(gl, r, batch, err, 20.0 * d, h * 0.48, 14.0 * d, 20.0 * d, w - 40.0 * d, 6, Rgba::hex(0xFF4444), Weight::Regular);
+        // Classic keeps its red; Modern uses its own error colour.
+        let ink = if wait_pal.round { Rgba::hex(wait_pal.error_text) } else { Rgba::hex(0xFF4444) };
+        draw_wrapped_text(gl, r, batch, err, 20.0 * d, h * 0.48, 14.0 * d, 20.0 * d, w - 40.0 * d, 6, ink, Weight::Regular);
     }
 
     if st.chapter_card().is_some() {
@@ -5971,8 +6034,10 @@ fn draw_reader_screen(
         }
     }
 
-    if st.reader_sheet_open {
-        draw_reader_sheet(gl, r, batch, st);
+    if st.pop_glass() {
+        draw_reader_panel(gl, r, batch, st);
+    } else if st.reader_sheet_open {
+        draw_reader_sheet(gl, r, batch, st, false);
     }
 
     draw_hover(gl, r, batch, st);
@@ -5982,12 +6047,26 @@ fn draw_reader_screen(
 
 /// The reader's settings list along the bottom: the four reading modes with the current one
 /// ticked, "Use for every series" when this series differs, then two switches.
-fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+/// The reader's settings as the glass panel that grows out of the settings button (Modern with
+/// Frosted glass on): the reader's dark glass, no dim over the page.
+fn draw_reader_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::ReaderSettings) else { return };
+    let from = batch.len();
+    if st.reader_sheet_open {
+        crate::grow::flat_lenses(|| draw_reader_sheet(gl, r, batch, st, true));
+    }
+    // Solid: the bars are still drawn behind it and must not show through the words.
+    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
+}
+
+fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, grown: bool) {
     use manga_core::ui::SheetRow;
     let Some(reader) = st.reader.as_ref() else { return };
     let d = st.density;
-    // Dim the page so the list reads as on top of it.
-    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
+    // Dim the page so the list reads as on top of it (the grown panel hangs from a button: no dim).
+    if !grown {
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
+    }
     let p = st.reader_sheet_rect();
     // Modern: the reader's dark glass, like its bars. Classic: the square dark panel.
     let modern = st.settings.look == Look::Modern;
@@ -5997,7 +6076,9 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     } else {
         (Rgba::hex(0x33B5E5), Rgba::hex(0xF5F5F5), Rgba::hex(0x9A9A9A))
     };
-    if modern {
+    if grown {
+        // The glass is drawn by `grow`.
+    } else if modern {
         // Solid: the bars are still drawn behind it and must not show through the words.
         glass::draw_sheet_frame(batch, rpal, d, p, Fill::Solid, 0);
     } else {
@@ -6331,9 +6412,26 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         r.text(gl, batch, &says(st, "Tap to try again"), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
     }
 
-    if drawer {
+    if st.pop_glass() {
+        draw_player_panel(gl, r, batch, st);
+    } else if drawer {
         draw_player_drawer(gl, r, batch, st);
     }
+}
+
+/// The player's settings as the glass panel that grows out of the button that opened it (Modern
+/// with Frosted glass on); the lists inside cross-fade.
+fn draw_player_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::PlayerSettings) else { return };
+    let from = batch.len();
+    if let Some(p) = st.player.as_ref().filter(|p| p.drawer_open) {
+        let mut q = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
+        if st.player_narrow_bar() {
+            q = q.split_whitespace().next().unwrap_or("Server").to_string();
+        }
+        crate::grow::flat_lenses(|| crate::media_draw::draw_player_drawer(gl, r, batch, st, &q, true));
+    }
+    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
 }
 
 /// The server / quality list on the right.
@@ -6345,7 +6443,7 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         if st.player_narrow_bar() {
             q = q.split_whitespace().next().unwrap_or("Server").to_string();
         }
-        crate::media_draw::draw_player_drawer(gl, r, batch, st, &q);
+        crate::media_draw::draw_player_drawer(gl, r, batch, st, &q, false);
         return;
     }
     let dr = st.player_drawer_rect();

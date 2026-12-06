@@ -113,12 +113,12 @@ impl AppState {
     /// the question sheet, the choice list, the hold menu on a cover, the Download list, the
     /// History and Add-ons questions).
     pub fn overlay_open(&self) -> bool {
-        self.lib_sheet_open
-            || self.migrate_confirm.is_some()
+        (self.lib_sheet_open && !self.pop_glass())
+            || (self.migrate_confirm.is_some() && !self.pop_glass())
             || ((self.choice_menu.is_some() || self.cover_menu.is_some()) && !self.pop_glass())
             || self.history_dialog.is_some()
             || self.addons.asking_delete.is_some()
-            || self.dl_sheet().is_some()
+            || (self.dl_sheet().is_some() && !self.pop_glass())
     }
 
     /// How far the sheet or dialog has come (0 gone, 1 whole). Reduced motion's spring has no
@@ -158,7 +158,7 @@ impl AppState {
         self.motion.reduced = self.reduced_motion();
         if !self.modern() {
             let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.pop, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
+            for s in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
                 s.x = s.to;
                 s.v = 0.0;
             }
@@ -167,6 +167,7 @@ impl AppState {
             return;
         }
         self.keep_pop_ghost();
+        self.note_panel_list();
         let pg = self.pop_goal();
         if pg != self.motion.pop.to {
             self.motion.pop.go(pg);

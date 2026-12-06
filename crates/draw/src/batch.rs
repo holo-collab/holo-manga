@@ -106,6 +106,14 @@ impl Batch {
         }
     }
 
+    /// What is drawn from `at` on (a panel over the page) is painted over the lenses drawn before
+    /// it, not under them: the controls begin there, unless they already begin earlier.
+    pub fn controls_no_later_than(&mut self, at: usize) {
+        if self.controls.is_none_or(|c| c > at) {
+            self.controls = Some(at.min(self.items.len()));
+        }
+    }
+
     /// The page, as drawn so far: everything before its controls.
     pub fn page_part(&self) -> &[Instance] {
         &self.items[..self.controls.unwrap_or(self.items.len()).min(self.items.len())]
@@ -481,6 +489,22 @@ mod tests {
         assert_eq!(o[3].rect[2], 50.0, "and the header after the lens");
         assert_eq!((o[2].params[2], o[2].extra[2]), (1.0, 0.0), "real glass, marked as a lens");
         assert_eq!(b.instances().len(), 4, "the batch itself is as it was drawn");
+    }
+
+    #[test]
+    fn a_panel_pinned_at_a_place_stays_over_the_lenses_drawn_before_it() {
+        let mut b = Batch::new();
+        let a = b.len();
+        b.glass_lens(Rect::new(1.0, 1.0, 4.0, 4.0), 2.0, [1.0; 4], false, 1.0, crate::glass::Live::default());
+        b.defer(a);
+        let at = b.len();
+        b.rect(Rect::new(0.0, 0.0, 99.0, 99.0), Rgba::hex(0x00ff00), 0.0); // the panel
+        // Without a marker the page's lens is carried to the very end, over the panel.
+        assert_eq!(b.in_draw_order().expect("deferred")[1].params[3], KIND_GLASS);
+        b.controls_no_later_than(at);
+        let o = b.in_draw_order().expect("deferred");
+        assert_eq!(o[0].params[3], KIND_GLASS, "the lens first");
+        assert_eq!(o[1].rect[2], 99.0, "then the panel over it");
     }
 
     #[test]

@@ -5,6 +5,8 @@ pub mod draw_ui;
 pub mod palette;
 mod page_slide;
 mod overlay_motion;
+pub(crate) mod grow;
+pub(crate) mod lib_panel_draw;
 pub(crate) mod glass;
 pub(crate) mod media_draw;
 pub(crate) mod parts;
@@ -43,3 +45,5 @@ mod settings_screen_tests;
 mod addons_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pop_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod overlay_order_tests;

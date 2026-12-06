@@ -265,6 +265,21 @@ impl AppState {
             out.extend(m.layout.items.iter().map(|(rect, _)| HoverSpot { rect: *rect, tip: "" }));
             return true;
         }
+        if self.lib_sheet_open && self.pop_glass() {
+            if let Some(p) = self.lib_panel() {
+                for (i, t) in LibSheetTab::ALL.iter().enumerate() {
+                    if *t != self.lib_sheet_tab {
+                        out.push(HoverSpot { rect: p.tabs.taps[i], tip: "" });
+                    }
+                }
+                let skip = usize::from(p.modes.is_some());
+                out.extend(p.rows.iter().skip(skip).map(|r| HoverSpot { rect: *r, tip: "" }));
+                if let Some(m) = p.modes {
+                    out.extend(m.taps[..m.n].iter().map(|r| HoverSpot { rect: *r, tip: "" }));
+                }
+            }
+            return true;
+        }
         if self.lib_sheet_open {
             let sheet_h = 372.0 * d + self.bot_ins;
             let top = self.height - sheet_h;

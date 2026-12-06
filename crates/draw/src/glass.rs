@@ -43,6 +43,12 @@ pub const TABLE: &[(&str, f32)] = &[
     ("G_PRESS_REACH_THICK", 30.0),
     // Glass this tall (dp) counts as large: the shadow and the tint are at their deepest.
     ("G_BIG_H", 200.0),
+    // Round 2 rule for large glass: from this height (dp) up to G_BIG_H the glass turns from
+    // the normal frost to a near-opaque one (all blurred page, this much tint), so that under a
+    // panel of about 200 dp and taller the page's text can no longer be read. Under it
+    // (buttons, the tab bar, thumbs) nothing changes.
+    ("G_BIG_FROM", 120.0),
+    ("G_BIG_TINT", 0.98),
     // The fade under a scrolled header (the mockup's `edge`): full to FADE_START_DP from the top
     // of the screen, easing to nothing at FADE_END_DP; at full it is this share of the page
     // mixed this far toward the page colour from the blurred page.

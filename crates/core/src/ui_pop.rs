@@ -32,6 +32,29 @@ pub struct PopCover {
     pub name: Rect,
 }
 
+/// Which panel (not a list of lines) grows out of its button: the Library's filter sheet, the
+/// Download list, the Migrate question, the reader's and the player's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelKind {
+    Library,
+    Download,
+    Migrate,
+    ReaderSettings,
+    PlayerSettings,
+}
+
+/// The Library sheet as a glass panel: where its parts are for the tab that is showing.
+#[derive(Clone, Debug)]
+pub struct LibPanel {
+    pub panel: Rect,
+    /// Filter | Sort | Display.
+    pub tabs: gp::Segmented,
+    /// The lines of the tab that is showing (on Display: the three modes come first, as `modes`).
+    pub rows: Vec<Rect>,
+    /// Display's Compact | Comfort | List control (it sits where the first line would).
+    pub modes: Option<gp::Segmented>,
+}
+
 /// The menu as drawn: what it grew from, its finished place, its lines.
 #[derive(Clone, Debug)]
 pub struct PopView {
@@ -46,9 +69,216 @@ pub struct PopView {
     pub tight_rules: bool,
     /// The page is dimmed behind it (the held cover's menu).
     pub dim: bool,
+    /// Set for a panel: which one. Its content is drawn by the page that owns it.
+    pub panel: Option<PanelKind>,
+    /// Which list inside the panel shows (a tab, a player list): when it changes the old
+    /// content fades out as the new fades in.
+    pub sub: u64,
+}
+
+/// The words of the Library sheet that change with the half of the Library: an anime is
+/// watched and has episodes, never read.
+#[derive(Clone, Copy, Debug)]
+pub struct LibWords {
+    pub unread: &'static str,
+    /// In the order of `LibrarySort::ALL`.
+    pub sort: [&'static str; 6],
+    pub badge: &'static str,
+}
+
+/// The words of the Migrate question.
+#[derive(Clone, Copy, Debug)]
+pub struct MigrateWords {
+    pub title: &'static str,
+    pub progress: &'static str,
+    pub categories: &'static str,
+    pub remove: &'static str,
 }
 
 impl AppState {
+    /// The Migrate question's words: an anime is watched, never read; the glass look's lines
+    /// are short enough for the room before the switch.
+    pub fn migrate_words(&self) -> MigrateWords {
+        let anime = self.migrate_confirm.as_ref().is_some_and(|m| m.old_manga.kind == 1);
+        let glass = self.pop_glass();
+        MigrateWords {
+            title: if anime { "Migrate anime?" } else { "Migrate manga?" },
+            progress: match (anime, glass) {
+                (true, true) => "Keep my watching progress",
+                (true, false) => "Transfer watched episode progress",
+                (false, true) => "Keep my reading progress",
+                (false, false) => "Transfer read chapter progress",
+            },
+            categories: "Keep categories",
+            remove: if glass { "Remove the old entry" } else { "Remove old entry from Library" },
+        }
+    }
+
+    /// The Library sheet's words for the half (manga or anime) that shows.
+    pub fn lib_words(&self) -> LibWords {
+        if self.settings.media_kind == MediaKind::Anime {
+            LibWords {
+                unread: "Unwatched",
+                sort: ["Alphabetically", "Last watched", "Unwatched count", "Total episodes", "Latest episode", "Date added"],
+                badge: "Show unwatched count badge",
+            }
+        } else {
+            LibWords {
+                unread: "Unread",
+                sort: ["Alphabetically", "Last read", "Unread count", "Total chapters", "Latest chapter", "Date added"],
+                badge: "Show unread count badge",
+            }
+        }
+    }
+
+    /// The panel that is open, when it is a glass one.
+    pub(crate) fn panel_kind(&self) -> Option<PanelKind> {
+        if !self.pop_glass() {
+            return None;
+        }
+        if self.lib_sheet_open {
+            return Some(PanelKind::Library);
+        }
+        if self.title_menu == Some(TitleMenu::Download) && self.dl_sheet().is_some() {
+            return Some(PanelKind::Download);
+        }
+        if self.migrate_confirm.is_some() {
+            return Some(PanelKind::Migrate);
+        }
+        if self.reader_sheet_open && self.screen == Screen::Reader {
+            return Some(PanelKind::ReaderSettings);
+        }
+        if self.screen == Screen::Player && self.player.as_ref().is_some_and(|p| p.drawer_open) {
+            return Some(PanelKind::PlayerSettings);
+        }
+        None
+    }
+
+    /// The filter button the Library's sheet grows out of.
+    fn lib_anchor(&self) -> Rect {
+        let h = self.header_rects();
+        if h.n_boxes > 1 {
+            h.boxes[1]
+        } else {
+            let d = self.density;
+            Rect::new(self.width - 60.0 * d, self.top_ins + 5.0 * d, 44.0 * d, 44.0 * d)
+        }
+    }
+
+    /// Where the Migrate question is: along the bottom, full width, in the plain looks; an inset
+    /// glass panel in the middle of the page in the glass look.
+    pub fn migrate_panel(&self) -> Rect {
+        let d = self.density;
+        if !self.pop_glass() {
+            let h = 310.0 * d + self.bot_ins;
+            return Rect::new(0.0, self.height - h, self.width, h);
+        }
+        let w = (420.0 * d).min(self.width - 2.0 * gp::SIDE_DP * d);
+        let h = 310.0 * d;
+        Rect::new((self.width - w) * 0.5, (self.height * 0.5 - h * 0.5).max(self.top_ins + 8.0 * d), w, h)
+    }
+
+    /// The Library sheet's places as a glass panel, hung under the filter button; None unless
+    /// it is open as one.
+    pub fn lib_panel(&self) -> Option<LibPanel> {
+        if self.panel_kind() != Some(PanelKind::Library) {
+            return None;
+        }
+        let d = self.density;
+        let anchor = self.lib_anchor();
+        let side = gp::SIDE_DP * d;
+        let w = (360.0 * d).min(self.width - 2.0 * side);
+        let row_h = gp::MENU_ITEM_H_DP * d;
+        // The tabs, then room for the longest tab (Sort), so the panel does not change size.
+        let head = (12.0 + gp::SEG_H_DP + 8.0) * d;
+        let body = LibrarySort::ALL.len() as f32 * row_h;
+        let h = head + body + gp::MENU_PAD_Y_DP * d;
+        let x_lo = (self.content_left() + 8.0 * d).max(side);
+        let panel = self.place_menu(anchor, anchor.x + anchor.w - w, x_lo, w, h);
+        let tabs = gp::segmented(panel.x + 12.0 * d, panel.y + 12.0 * d, panel.w - 24.0 * d, 3, d);
+        let top = panel.y + head;
+        let n = match self.lib_sheet_tab {
+            LibSheetTab::Filter => 4,
+            LibSheetTab::Sort => LibrarySort::ALL.len(),
+            LibSheetTab::Display => 4,
+        };
+        let mut rows: Vec<Rect> = Vec::with_capacity(n);
+        let mut y = top;
+        for i in 0..n {
+            // On Display the first slot holds the three modes: a little taller.
+            let rh = if self.lib_sheet_tab == LibSheetTab::Display && i == 0 { row_h + 8.0 * d } else { row_h };
+            rows.push(Rect::new(panel.x, y, panel.w, rh));
+            y += rh;
+        }
+        let modes = (self.lib_sheet_tab == LibSheetTab::Display).then(|| gp::segmented(panel.x + 12.0 * d, rows[0].y + 4.0 * d, panel.w - 24.0 * d, 3, d));
+        Some(LibPanel { panel, tabs, rows, modes })
+    }
+
+    /// A tap while the Library's glass panel is open.
+    pub(crate) fn lib_panel_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some(p) = self.lib_panel() else { return };
+        if !p.panel.contains(x, y) {
+            self.lib_sheet_open = false;
+            return;
+        }
+        if let Some(i) = p.tabs.hit(x, y) {
+            self.lib_sheet_tab = LibSheetTab::ALL[i];
+            return;
+        }
+        if let Some(m) = p.modes.and_then(|s| s.hit(x, y)) {
+            self.lib_sheet_row(0, m, db);
+            self.scroll_y = 0.0;
+            return;
+        }
+        if let Some(i) = p.rows.iter().position(|r| r.contains(x, y)) {
+            if self.lib_sheet_tab == LibSheetTab::Display && i == 0 {
+                return;
+            }
+            self.lib_sheet_row(i, 0, db);
+            self.scroll_y = 0.0;
+        }
+    }
+
+    /// The open panel as a view: what it grows from, where it ends, and its lines (for the
+    /// mouse light).
+    fn panel_glass(&self) -> Option<PopView> {
+        let kind = self.panel_kind()?;
+        let (source, rect, rows, dim, sub) = match kind {
+            PanelKind::Library => {
+                let p = self.lib_panel()?;
+                let rows = p.rows.iter().copied().filter(|r| !(self.lib_sheet_tab == LibSheetTab::Display && *r == p.rows[0])).collect::<Vec<_>>();
+                (self.lib_anchor(), p.panel, rows, false, self.lib_sheet_tab as u64 + 1)
+            }
+            PanelKind::Download => {
+                let sh = self.dl_sheet()?;
+                (self.title_flow().download, sh.sheet, sh.rows.to_vec(), false, 0)
+            }
+            PanelKind::Migrate => {
+                let from = self.migrate_confirm.as_ref()?.from;
+                (from, self.migrate_panel(), Vec::new(), true, 0)
+            }
+            PanelKind::ReaderSettings => {
+                (self.reader_settings_button(), self.reader_sheet_rect(), self.reader_sheet_rows().into_iter().map(|(r, _)| r).collect(), false, 0)
+            }
+            PanelKind::PlayerSettings => {
+                let p = self.player.as_ref()?;
+                // The panel that opened from the subtitles button grows out of that one; every
+                // other list comes from the settings button.
+                let source = if p.panel == crate::player::PlayerPanel::Subtitles { self.player_subs_rect() } else { self.player_settings_rect() };
+                (source, self.player_drawer_rect(), Vec::new(), false, p.panel as u64 + 1)
+            }
+            _ => return None,
+        };
+        let lines = rows.into_iter().map(|rect| PopLine { rect, label: String::new(), on: false, note: None, act: None, danger: false, rule_before: false }).collect();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            (kind, self.width.to_bits(), self.height.to_bits(), rect.x.to_bits(), rect.y.to_bits()).hash(&mut hs);
+            hs.finish()
+        };
+        Some(PopView { key, source, rect, lines, cover: None, tight_rules: false, dim, panel: Some(kind), sub })
+    }
+
     /// Lists from a control are glass in Modern with Frosted glass on; Classic and Frosted glass
     /// off keep their plain lists (and their dim).
     pub fn pop_glass(&self) -> bool {
@@ -57,7 +287,7 @@ impl AppState {
 
     /// A glass list is open (a Settings row's list).
     fn pop_open(&self) -> bool {
-        self.pop_glass() && (self.choice_menu.is_some() || self.cover_menu.is_some())
+        self.pop_glass() && (self.choice_menu.is_some() || self.cover_menu.is_some() || self.panel_kind().is_some())
     }
 
     /// Where the glass list is heading: open (1) or not (0).
@@ -126,15 +356,17 @@ impl AppState {
             (c as u32, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
-        Some(PopView { key, source, rect, lines, cover: None, tight_rules: true, dim: false })
+        Some(PopView { key, source, rect, lines, cover: None, tight_rules: true, dim: false, panel: None, sub: 0 })
     }
 
     /// The open glass menu, whoever opened it.
     fn pop_live(&self) -> Option<PopView> {
         if self.choice_menu.is_some() {
             self.choice_glass()
-        } else {
+        } else if self.cover_menu.is_some() {
             self.cover_glass()
+        } else {
+            self.panel_glass()
         }
     }
 
@@ -145,6 +377,8 @@ impl AppState {
         let l = &menu.layout;
         let d = self.density;
         let (cover, source) = match &menu.target {
+            // From a title's own page: the list grows out of the control that offered it.
+            MenuFor::Title(_) if menu.on_page => (None, menu.from),
             MenuFor::Title(m) => {
                 let c = l.cover;
                 let src = match l.menu_beside {
@@ -169,10 +403,10 @@ impl AppState {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
-            (1u8, menu.from.x.to_bits(), menu.from.y.to_bits(), menu.categories, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
+            (1u8, menu.from.x.to_bits(), menu.from.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
-        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: true })
+        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: !menu.on_page, panel: None, sub: menu.categories as u64 })
     }
 
     /// The lifted cover as it is now: from its grid place to the preview place with the menu's
@@ -201,7 +435,13 @@ impl AppState {
     /// The list's shape right now (the title menu's growth: see `motion::menu_shape`).
     pub fn pop_shape(&self, v: &PopView) -> MenuShape {
         let d = self.density;
-        let (a, t) = (v.source, v.rect);
+        let (a, mut t) = (v.source, v.rect);
+        // Its inside just changed to another list: the glass follows the new rows by the spring.
+        if let (Some(prev), false) = (self.pop_swap_prev.as_ref(), self.motion.reduced) {
+            let k = self.motion.swap.x.clamp(0.0, 1.0);
+            let l = |a: f32, b: f32| a + (b - a) * k;
+            t = Rect::new(l(prev.rect.x, t.x), l(prev.rect.y, t.y), l(prev.rect.w, t.w), l(prev.rect.h, t.h));
+        }
         menu_shape(self.motion.pop.x, self.motion.reduced, [a.x, a.y, a.w, a.h], a.h * 0.5, [t.x, t.y, t.w, t.h], gp::MENU_GROWN_R_DP * d)
     }
 
@@ -218,6 +458,34 @@ impl AppState {
                 g.lines = v.lines;
             }
         }
+    }
+
+    /// A panel's inside changed to another list (a tab, a player list): the old fades out as
+    /// the new fades in.
+    pub(crate) fn note_panel_list(&mut self) {
+        let view = if self.pop_open() { self.pop_live() } else { None };
+        let now = view.as_ref().map(|v| (v.key, v.sub));
+        if let (Some(a), Some(b)) = (self.pop_sub_seen, now) {
+            if a.0 == b.0 && a.1 != b.1 {
+                self.motion.swap.x = 0.0;
+                self.motion.swap.v = 0.0;
+                self.motion.swap.go(1.0);
+                // A list from a control (not a panel): its glass changes height and its words
+                // change over from the list that was there.
+                self.pop_swap_prev = self.pop_view_seen.take().filter(|p| p.panel.is_none());
+            }
+        }
+        if self.motion.swap.x >= 0.999 && !self.motion.swap.is_moving() {
+            self.pop_swap_prev = None;
+        }
+        self.pop_sub_seen = now;
+        self.pop_view_seen = view;
+    }
+
+    /// The list that was there before its inside changed, while the glass still moves to the
+    /// new one (see `note_panel_list`).
+    pub fn pop_swap_prev(&self) -> Option<&PopView> {
+        self.pop_swap_prev.as_ref()
     }
 
     /// The shrinking list is gone once its spring has come home.

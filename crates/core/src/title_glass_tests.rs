@@ -335,7 +335,8 @@ fn the_download_button_opens_the_five_choices() {
     assert_eq!(sh.rows.len(), 5);
     assert!(sh.rows.iter().all(|r| r.h == gp::ROW_MIN_TWO_DP * st.density));
     assert_eq!(sh.cancel.h, 44.0 * st.density);
-    assert!(sh.sheet.y + sh.sheet.h <= st.height - 8.0 * st.density + 0.5, "8 up from the bottom");
+    // Modern with glass hangs it from the button (below); the 8 dp rule is for the plain bottom sheet.
+    assert!(sh.sheet.y + sh.sheet.h <= st.height - 8.0 * st.density + 0.5, "inside the screen's bottom margin");
 }
 
 #[test]
@@ -921,7 +922,9 @@ fn rows_under_the_header_are_not_tapped_through_it() {
 
 #[test]
 fn the_download_sheet_floats_8_dp_from_the_sides_and_the_bottom() {
+    // The plain bottom sheet (Modern with Frosted glass off; with glass the list hangs from its button).
     let (db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = false;
     let f = st.title_flow();
     tap_rect(&mut st, &db, f.download);
     let d = st.density;
@@ -940,4 +943,137 @@ fn the_download_sheet_floats_8_dp_from_the_sides_and_the_bottom() {
     let gap = st.height - (ds.sheet.y + ds.sheet.h);
     assert!((gap - (48.0 + 8.0) * d).abs() < 0.01, "sheet bottom is bar + 8 dp from the edge, not {} dp", gap / d);
     assert!(ds.cancel.y + ds.cancel.h <= st.height - st.bot_ins, "Cancel is clear of the system buttons");
+}
+
+// ---- the Download list grows out of the Download button (E10, E11) ----
+
+fn run_rest(st: &mut AppState) {
+    let mut n = 0;
+    while st.needs_scroll_frame() {
+        st.advance_motion_ms(16.0);
+        n += 1;
+        assert!(n < 600, "never settles");
+    }
+}
+
+#[test]
+fn the_download_list_grows_out_of_the_download_button_on_a_phone_and_shrinks_back() {
+    let (db, mut st) = phone(Look::Modern);
+    let f = st.title_flow();
+    tap_rect(&mut st, &db, f.download);
+    st.advance_motion_ms(0.0);
+    let v = st.pop_view().expect("a glass panel in Modern with Frosted glass on");
+    assert_eq!(v.panel, Some(PanelKind::Download));
+    assert_eq!(v.source, f.download, "it starts at the Download button");
+    let sh = st.dl_sheet().unwrap();
+    assert_eq!(v.rect, sh.sheet);
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [f.download.x, f.download.y, f.download.w, f.download.h], "first frame: the button");
+    let below = sh.sheet.y >= f.download.y + f.download.h;
+    let above = sh.sheet.y + sh.sheet.h <= f.download.y;
+    // Too tall for either side of the button: it covers the button, the screen's bottom margin kept.
+    let over = sh.sheet.x < f.download.x + f.download.w && sh.sheet.x + sh.sheet.w > f.download.x && sh.sheet.y <= f.download.y + f.download.h;
+    assert!(below || above || over, "it hangs from the button: {:?}", sh.sheet);
+    assert!(sh.sheet.y + sh.sheet.h <= st.height - 8.0 * st.density + 0.5);
+    run_rest(&mut st);
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h]);
+    assert!(!st.overlay_open(), "it is not the rising sheet any more");
+    st.handle_back(&db);
+    assert_eq!(st.title_menu, None);
+    let g = st.pop_view().expect("drawn while it shrinks");
+    assert_eq!(g.rect, v.rect);
+    run_rest(&mut st);
+    assert!(st.pop_view().is_none());
+}
+
+#[test]
+fn a_tap_on_a_download_line_still_queues_it_from_the_grown_list() {
+    let (db, mut st) = phone(Look::Modern);
+    let f = st.title_flow();
+    tap_rect(&mut st, &db, f.download);
+    run_rest(&mut st);
+    let row = st.dl_sheet().unwrap().rows[0];
+    tap_rect(&mut st, &db, row);
+    assert_eq!(st.title_menu, None);
+    assert_eq!(queued(&st), ["Chapter 1"], "the first line queues the next chapter");
+}
+
+#[test]
+fn classic_and_frosted_glass_off_keep_the_download_sheet_at_the_bottom() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (db, mut st) = phone(look);
+        st.settings.frosted_glass = frosted;
+        let b = if look == Look::Classic { st.title_action_buttons().into_iter().find(|(_, b)| *b == TitleButton::Download).map(|(r, _)| r).unwrap() } else { st.title_flow().download };
+        tap_rect(&mut st, &db, b);
+        st.advance_motion_ms(0.0);
+        assert!(st.pop_view().is_none(), "{look:?}");
+        let sh = st.dl_sheet().unwrap();
+        assert!(sh.sheet.y + sh.sheet.h > st.height - 16.0 * st.density, "{look:?}: still along the bottom");
+        assert!(st.overlay_open());
+    }
+}
+
+// ---- Round 2, E8: the category list opened from a title page ----
+
+#[test]
+fn the_category_list_from_a_title_page_grows_out_of_the_more_button_with_no_lifted_cover() {
+    let (_db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.categories = vec![manga_core_category(11, "Reading"), manga_core_category(12, "On hold")];
+    let hr = st.header_rects();
+    let more = hr.trailing.unwrap_or(hr.boxes[hr.n_boxes.saturating_sub(1)]);
+    st.add_detail_to_category();
+    let v = st.pop_view().expect("the category list is the shared glass menu");
+    assert!(v.cover.is_none(), "the title's cover is already on the page: nothing lifts");
+    assert_eq!(v.source, more, "the list grows out of the More button that offered it");
+    assert!(!v.dim, "the page behind is not dimmed");
+    assert!(v.rect.y >= more.y, "the list hangs from the button: {:?} against {:?}", v.rect, more);
+    assert!(v.rect.x >= 0.0 && v.rect.x + v.rect.w <= st.width, "inside the screen");
+    assert!(v.lines.iter().any(|l| l.label == "Default") && v.lines.iter().any(|l| l.label == "Reading"));
+}
+
+#[test]
+fn the_hold_menu_of_a_library_cover_still_lifts_the_cover() {
+    let (_db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = true;
+    let from = st.title_flow().cover;
+    let m = st.detail_manga.clone().unwrap();
+    st.open_cover_menu(m, from);
+    let v = st.pop_view().expect("glass menu");
+    assert!(v.cover.is_some(), "the held cover's menu keeps its lifted cover");
+}
+
+fn manga_core_category(id: i64, name: &str) -> crate::model::Category {
+    crate::model::Category { id, name: name.into(), sort_order: id as i32 }
+}
+
+// ---- Round 2, E7: "Move to category" turns the held cover's menu into the category list ----
+
+#[test]
+fn the_held_cover_menu_changes_into_the_category_list_with_its_height_following_the_spring() {
+    let (db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.categories = vec![manga_core_category(11, "Reading"), manga_core_category(12, "On hold"), manga_core_category(13, "Finished")];
+    let from = st.title_flow().cover;
+    let m = st.detail_manga.clone().unwrap();
+    st.open_cover_menu(m, from);
+    for _ in 0..60 {
+        st.advance_motion_ms(16.0);
+    }
+    let before = st.pop_view().expect("the hold menu");
+    let line = before.lines.iter().find(|l| l.label == "Move to category").expect("the line").rect;
+    st.cover_menu_tap(line.x + line.w * 0.5, line.y + line.h * 0.5, &db);
+    let now = st.pop_view().expect("the category list");
+    assert_eq!(now.key, before.key, "it is the same menu: it must not start again from its source");
+    assert_ne!(now.sub, before.sub, "but its inside has changed");
+    assert!((now.rect.h - before.rect.h).abs() > 1.0, "the two lists differ in height ({} against {})", before.rect.h, now.rect.h);
+    st.advance_motion_ms(16.0);
+    let first = st.pop_shape(&now);
+    assert!((first.h - before.rect.h).abs() < (now.rect.h - before.rect.h).abs() * 0.5, "on the first frame the glass is still about the old height: {} (old {}, new {})", first.h, before.rect.h, now.rect.h);
+    for _ in 0..80 {
+        st.advance_motion_ms(16.0);
+    }
+    let last = st.pop_shape(&now);
+    assert!((last.h - now.rect.h).abs() < 1.0, "it ends at the new height: {} against {}", last.h, now.rect.h);
 }

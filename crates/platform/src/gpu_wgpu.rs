@@ -271,6 +271,8 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
         sd_round_rect(p + vec2<f32>(0.0, 1.0), half_size, rad) - sd_round_rect(p - vec2<f32>(0.0, 1.0), half_size, rad)) + vec2<f32>(0.00001));
     let h_dp = v.size.y / dens;
     let big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
+    // Large glass (not a lens) is near-opaque: see G_BIG_FROM in the shared table.
+    let bigx = smoothstep(G_BIG_FROM, G_BIG_H, h_dp) * select(1.0, 0.0, v.params.z > 0.5);
     let bevel = clamp(G_BEVEL_FRAC * min(v.size.x, v.size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
     let t = clamp(-d / bevel, 0.0, 1.0);
     let hh = sqrt(2.0 * t - t * t);
@@ -283,9 +285,9 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
         let sharp = textureSampleLevel(grab, samp, at, 0.0).rgb;
         let soft = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
         // A lens (v.params.z) keeps what is under it readable: its own, smaller share of blur (v.params.y).
-        g = mix(sharp, soft, (G_BLUR_MIX - G_BLUR_RIM * bend) * select(1.0, v.params.y, v.params.z > 0.5));
+        g = mix(sharp, soft, mix((G_BLUR_MIX - G_BLUR_RIM * bend) * select(1.0, v.params.y, v.params.z > 0.5), 1.0, bigx));
         g = sat(g, G_SAT);
-        g = mix(g, v.color.rgb, min(v.color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP) * (1.0 - G_TINT_RIM * bend) * mat);
+        g = mix(g, v.color.rgb, mix(min(v.color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, bigx) * (1.0 - G_TINT_RIM * bend) * mat);
         a_out = 1.0;
     }
     let rim = pow(1.0 - t, G_RIM_POW);

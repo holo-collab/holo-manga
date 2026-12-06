@@ -208,7 +208,7 @@ impl AppState {
         match logical {
             0 => ("Display", self.settings.library_display.label().to_string()),
             1 => ("Columns", self.settings.library_columns.to_string()),
-            2 => ("Unread badges", String::new()),
+            2 => (if self.settings.media_kind == MediaKind::Anime { "Unwatched badges" } else { "Unread badges" }, String::new()),
             _ => ("Interface size", ui_scale_label(self.settings.ui_scale).to_string()),
         }
     }
@@ -412,7 +412,8 @@ impl AppState {
             ),
             Choice::GridColumns => (COLUMNS.iter().map(|n| format!("{n} columns")).collect(), pos(COLUMNS.iter().position(|n| *n == s.library_columns))),
             Choice::LibrarySort => (
-                LibrarySort::ALL.iter().map(|v| v.label().to_string()).collect(),
+                // The words of the half that shows: an anime never says read or chapter.
+                if self.settings.media_kind == MediaKind::Anime { self.lib_words().sort.iter().map(|w| w.to_string()).collect() } else { LibrarySort::ALL.iter().map(|v| v.label().to_string()).collect() },
                 pos(LibrarySort::ALL.iter().position(|v| *v == s.library_sort)),
             ),
             Choice::ReaderMode => (MODES.iter().map(|m| m.label().to_string()).collect(), pos(MODES.iter().position(|m| *m == s.default_reader_mode))),
