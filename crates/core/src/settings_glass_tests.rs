@@ -266,15 +266,15 @@ fn appearance_stands_where_the_board_has_it() {
     let (_db, st) = appearance(Look::Modern, false);
     let (d, hb) = (st.density, st.header_bottom());
     let [classic, modern] = st.look_card_rects();
-    assert_eq!(classic.y, hb + 41.0 * d, "label Look, then the cards");
+    assert_eq!(classic.y, hb + 43.0 * d, "label Look, then the cards");
     assert_eq!(classic.h, 172.0 * d);
     assert_eq!((classic.x, modern.x - classic.x - classic.w), (16.0 * d, 12.0 * d));
     assert_eq!(modern.x + modern.w, W - 16.0 * d);
     let seg = st.theme_option_rects();
-    assert_eq!(seg[0].y, hb + (41.0 + 172.0 + 24.0 + 26.0 + 4.0) * d, "label Theme 24 under the cards, then the track");
+    assert_eq!(seg[0].y, hb + (43.0 + 172.0 + 28.0 + 26.0 + 6.0) * d, "label Theme 28 under the cards, then the track");
     assert_eq!(seg[0].h, 36.0 * d);
     let f = st.frosted_row_rect();
-    assert_eq!(f.y, hb + (41.0 + 172.0 + 24.0 + 26.0 + 4.0 + 36.0 + 12.0) * d);
+    assert_eq!(f.y, hb + (43.0 + 172.0 + 28.0 + 26.0 + 6.0 + 36.0 + 12.0) * d);
 }
 
 #[test]
@@ -427,7 +427,7 @@ fn a_didnt_finish_row_has_its_reason_on_two_lines_and_a_red_retry_in_the_end_box
     assert!(st.download_job_two_line(i));
     assert_eq!(st.download_job_desc(i), "Chapter 4 · The site didn't answer");
     let p = st.download_job_parts(i).unwrap();
-    assert_eq!(p.row.h, 82.0 * st.density);
+    assert_eq!(p.row.h, 90.0 * st.density);
     let (retry, kind) = st.download_job_buttons(i)[0];
     assert_eq!(kind, DlButton::Retry);
     assert_eq!(retry, p.end, "the retry glyph is the end box");
@@ -704,7 +704,7 @@ fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it()
     assert_eq!(r.y, f.y + f.h + 12.0 * d, "12 dp under Frosted glass, as that is under Theme");
     assert_eq!((r.x, r.w, r.h), (f.x, f.w, f.h));
     let geom = st.appearance_geom();
-    assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 24.0 * d, "the Library label moved down by the new card");
+    assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 28.0 * d, "the Library label moved down by the new card");
     assert!(!st.reduced_motion());
     tap_rect(&mut st, &db, r);
     assert!(st.reduced_motion() && st.settings.reduce_chosen);

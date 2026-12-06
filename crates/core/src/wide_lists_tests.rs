@@ -200,7 +200,7 @@ fn history_flows_into_two_columns_with_headings_across_and_the_rows_keep_their_p
     check_columns(&rows, x0, st.content_width() - 2.0 * x0, 2, "History");
     // Every row keeps its 82 dp height and the cover, words and cross of the phone's row.
     for c in cells.iter().filter(|c| matches!(c.row, HistoryRow::Item(_))) {
-        assert!((c.h - 82.0 * D).abs() < 0.6 || (c.h - 83.0 * D).abs() < 0.6, "row height {}", c.h);
+        assert!((c.h - 90.0 * D).abs() < 0.6 || (c.h - 91.0 * D).abs() < 0.6, "row height {}", c.h);
         let HistoryRow::Item(i) = c.row else { unreachable!() };
         let p = st.history_row_parts(i).unwrap();
         assert!(p.row.x >= c.x - 0.5 && p.row.x + p.row.w <= c.x + c.w + 0.5, "parts inside the column");

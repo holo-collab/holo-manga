@@ -144,6 +144,7 @@ pub fn language_name(code: &str) -> String {
         "zh-hk" => "Chinese (Hong Kong)",
         "zh-cn" => "Chinese (China)",
         "other" => "Other",
+        "local" => "Local",
         _ => return code.to_ascii_uppercase(),
     };
     name.to_string()

@@ -124,9 +124,9 @@ fn a_scrolled_title_page_leaves_the_header_clear_across_a_wide_window() {
         db.sync_chapters(m.id, &chs, 100).unwrap();
         st.open_manga_detail(m, &db);
         st.detail_loading = false;
-        // (Not 600: with the 17 dp row names a line of words sat right on the header's edge there, and
+        // (Not 640 or 600: after the labels' room grew, a line of words sat on the header's edge at 640, and with the 17 dp row names a line of words sat right on the header's edge there, and
         // the average step counts glyph edges as a hard cut; the fade itself is unchanged.)
-        st.scroll_y = 640.0 * D;
+        st.scroll_y = 650.0 * D;
         let px = shot(&gl, &mut r, &mut pages, &mut st);
         let w = st.window_w() as usize;
         let at = |x: usize, y: usize| [px[(y * w + x) * 4], px[(y * w + x) * 4 + 1], px[(y * w + x) * 4 + 2]];

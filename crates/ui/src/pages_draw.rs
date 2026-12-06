@@ -44,11 +44,11 @@ fn draw_rule(batch: &mut Batch, pal: &Palette, d: f32, card_x: f32, card_w: f32,
     batch.rect(Rect::new(text_x, y, (right - text_x).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
 }
 
-/// A row's name and grey line, centred as a block in the 82 high row. A greyed name is a
+/// A row's name and grey line, centred as a block in the 90 high row. A greyed name is a
 /// row that was read.
 #[allow(clippy::too_many_arguments)]
 fn draw_two_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, parts: &UpdRowParts, title: &str, desc: &str, greyed: bool) {
-    let (t, ds) = gp::row_baselines_dp(82.0, 1);
+    let (t, ds) = gp::row_baselines_dp(gp::THUMB_ROW_DP, 1);
     let ink = Rgba::hex(if greyed { pal.sub } else { pal.text });
     r.text(gl, batch, title, parts.text_x, parts.row.y + t * d, pal.px(Role::RowTitle, d), parts.text_w, ink, pal.weight(Role::RowTitle));
     r.text(gl, batch, desc, parts.text_x, parts.row.y + ds * d, pal.px(Role::RowDesc, d), parts.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));

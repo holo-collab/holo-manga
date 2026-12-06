@@ -935,7 +935,7 @@ const PAGE_INSET: f32 = manga_core::ui::ui_parts::MARGIN_DP;
 const CARD_INSET: f32 = PAGE_INSET;
 /// The page margin of the screens that have moved to the shared value (More, Settings,
 /// Categories); their rows' content sits this much further in than the old inset left it.
-const INSET_SHIFT: f32 = PAGE_INSET - 6.0;
+const INSET_SHIFT: f32 = manga_core::ui::ui_parts::OLD_ROW_SHIFT_DP;
 
 /// Modern: draws one rounded card behind each run of consecutive item rows
 /// (the dividers: see [draw_row_divider]). `rows` are `(top, height, is_item)` in screen
@@ -1035,6 +1035,37 @@ fn draw_row_divider(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, di
 #[allow(clippy::too_many_arguments)]
 fn draw_row_divider_at(batch: &mut Batch, pal: &Palette, d: f32, x: f32, w: f32, div_x: f32, y: f32, inset_dp: f32) {
     batch.rect(Rect::new(x + (inset_dp + div_x) * d, y - d, w - (2.0 * inset_dp + div_x + 16.0) * d, d), Rgba::hex(pal.row_div), 0.0);
+}
+
+/// Modern's source row on the shared row grid: the tile 16 dp from the card's side, the name
+/// and its second line after a 16 dp gap, the Latest pill (computer) and the pin 16 dp from the
+/// other side. The card and the divider are drawn by the caller.
+#[allow(clippy::too_many_arguments)]
+fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, pal: &Palette, d: f32, i: usize, ids: &[i64], main_id: i64, src: &manga_core::model::SourceInfo, y: f32) {
+    let Some(p) = st.source_row_parts(i) else { return };
+    let dy = y - p.card.y;
+    let off = |b: Rect| Rect::new(b.x, b.y + dy, b.w, b.h);
+    let av = off(p.tile);
+    let pill_col = if src.is_local { pal.green } else { pal.accent };
+    batch.rect(av, Rgba::hex(pill_col).with_alpha(0.18), 12.0 * d);
+    let letter: String = src.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let lw = r.measure(&letter, pal.px(Role::Heading, d), av.w, pal.weight(Role::Heading));
+    r.text(gl, batch, &letter, av.x + (av.w - lw) * 0.5, av.y + av.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), av.w, Rgba::hex(pill_col), pal.weight(Role::Heading));
+    let cy = y + p.card.h * 0.5;
+    r.text(gl, batch, &src.name, p.text_x, cy - 3.0 * d, pal.px(Role::RowTitle, d), p.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let meta = st.site_second_line(ids);
+    r.text(gl, batch, &meta, p.text_x, cy + 19.0 * d, pal.px(Role::Meta, d), p.text_w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+    if let Some(b) = p.latest.map(off) {
+        batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.14), pill(pal, b.h));
+        let lw = r.measure("Latest", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
+        r.text(gl, batch, "Latest", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+    }
+    if let Some(b) = p.pin.map(off) {
+        let pinned = st.site_pinned(ids);
+        let (icon, col) = if pinned { (LineIcon::PinFilled, glass::glass_ink(pal, false)) } else { (LineIcon::Pin, Rgba::hex(pal.sub)) };
+        glass::draw_line_icon(batch, icon, b.x + b.w * 0.5, b.y + b.h * 0.5, 20.0 * d, col);
+    }
+    let _ = main_id;
 }
 
 /// A switch. `x`, `y` are the top left of the 44 by 22 box Classic draws in. Modern draws
@@ -2877,7 +2908,12 @@ fn draw_main_content(
                             }
                             match row {
                                 SourceRow::Header(title) => {
-                                    draw_section_label(gl, r, batch, pal, d, &title, cx + 16.0 * d, y + 21.0 * d, cw - 32.0 * d);
+                                    if modern {
+                                        // The same label as History's and Settings': on the card's text line.
+                                        glass::draw_label(gl, r, batch, pal, d, cx, y, cw - 2.0 * gp::LABEL_X_DP * d, &title);
+                                    } else {
+                                        draw_section_label(gl, r, batch, pal, d, &title, cx + 16.0 * d, y + 21.0 * d, cw - 32.0 * d);
+                                    }
                                 }
                                 SourceRow::AddMore => {
                                     let m = if modern { PAGE_INSET } else { 14.0 } * d;
@@ -2895,10 +2931,14 @@ fn draw_main_content(
                                             // A tile in a column is its own card.
                                             batch.rect(Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, rh), Rgba::hex(pal.card), pal.r_card * d);
                                         } else if after_site {
-                                            draw_row_divider(batch, pal, d, cx, cw, 64.0, y);
+                                            draw_row_divider(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y);
                                         }
                                     } else {
                                         batch.rect(Rect::new(cx, y, cw, rh - d), Rgba::hex(pal.card), 0.0);
+                                    }
+                                    if modern {
+                                        draw_modern_site_row(gl, r, batch, st, pal, d, i, &ids, main_id, &src, y);
+                                        continue;
                                     }
                                     // First letter of the site in a square (Modern: a rounded one).
                                     let pill_col = if src.is_local { pal.green } else { pal.accent };
@@ -4987,7 +5027,7 @@ fn draw_extensions_body(
     }
     y += if quiet_header { 4.0 } else { 32.0 } * d;
 
-    let row_h = manga_core::ui::EXT_ROW_H * d;
+    let row_h = st.ext_row_dp() * d;
     let manage_y = y0 + st.ext_manage_row_y(filtered.len());
     let total_h = (manage_y - y0) + manga_core::ui::EXT_MANAGE_H * d + 24.0 * d;
     st.max_scroll = (total_h - view_h).max(0.0);
@@ -5020,7 +5060,7 @@ fn draw_extensions_body(
             let sh = if modern { INSET_SHIFT * d } else { 0.0 };
             if modern {
                 if row_no > 0 {
-                    draw_row_divider(batch, pal, d, cx, cw, 60.0, y);
+                    draw_row_divider(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y);
                 }
             } else {
                 let card_bg = if need_cnt > 0 { Rgba::hex(pal.warn_bg) } else { Rgba::hex(pal.card) };
@@ -5043,18 +5083,18 @@ fn draw_extensions_body(
                 r.text(gl, batch, &lang, cx + 19.0 * d + sh, y + 36.0 * d, pal.px(Role::Badge, d), 34.0 * d, Rgba::hex(lcol), pal.weight(Role::Badge));
             }
 
-            let name_max = cw - 168.0 * d - 2.0 * sh - if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
-            r.text(gl, batch, &ext.name, cx + (if modern { 70.0 } else { 66.0 }) * d + sh, y + 27.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            let name_max = cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh - if ext.nsfw != 0 { 36.0 * d } else { 0.0 };
+            r.text(gl, batch, &ext.name, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), name_max, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if ext.nsfw != 0 {
                 // A quiet grey tag: it says what the site is without shouting.
                 let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), name_max, pal.weight(Role::RowTitle));
                 let tx = cx + 66.0 * d + sh + nw + 8.0 * d;
-                batch.rect(Rect::new(tx, y + 13.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), pill(pal, 18.0 * d));
-                r.text(gl, batch, "18+", tx + 5.0 * d, y + 26.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
+                batch.rect(Rect::new(tx, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), pill(pal, 18.0 * d));
+                r.text(gl, batch, "18+", tx + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
             }
             let sub = AppState::ext_row_subtitle(ext, need_cnt);
             let sub_col = if need_cnt > 0 && !modern { Rgba::hex(pal.orange) } else { Rgba::hex(pal.sub) };
-            r.text(gl, batch, &sub, cx + (if modern { 70.0 } else { 66.0 }) * d + sh, y + 48.0 * d, pal.px(Role::Meta, d), cw - 168.0 * d - 2.0 * sh, sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
+            r.text(gl, batch, &sub, cx + (if modern { 74.0 } else { 66.0 }) * d + sh, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), cw - if modern { 180.0 } else { 168.0 } * d - 2.0 * sh, sub_col, pal.weight(if need_cnt > 0 { Role::Chip } else { Role::Meta }));
 
             let (lbl, col) = if st.ext_installing.contains(&ext.pkg) {
                 ("Installing", pal.sub)
@@ -5101,16 +5141,16 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let (cx, cw) = (st.content_left(), st.content_width());
     let counts = AppState::ext_group_counts(list);
     let wide = st.ext_columns().0 > 1;
-    let row_h = manga_core::ui::EXT_ROW_H * d;
+    let row_h = st.ext_row_dp() * d;
     let bounds = [(0, counts.0), (counts.0, counts.0 + counts.1), (counts.0 + counts.1, list.len())];
     for (g, (a, b)) in bounds.iter().enumerate() {
         let Some(ly) = st.ext_label_y(g, counts, list.len()) else { continue };
-        let (label_y, card_y) = (y0 + ly, y0 + ly + 30.0 * d);
+        let (label_y, card_y) = (y0 + ly, y0 + ly + st.ext_label_dp() * d);
         let card_h = if b > a { st.ext_item_y(b - 1, counts) + row_h - st.ext_item_y(*a, counts) } else { 0.0 };
         if card_y + card_h < cull || label_y > top + view_h + row_h {
             continue;
         }
-        draw_section_label(gl, r, batch, pal, d, manga_core::ui::EXT_GROUPS[g], cx + 16.0 * d, label_y + 21.0 * d, cw - 32.0 * d);
+        glass::draw_label(gl, r, batch, pal, d, cx, label_y, cw - 2.0 * gp::LABEL_X_DP * d, manga_core::ui::EXT_GROUPS[g]);
         if !wide {
             batch.rect(Rect::new(cx + CARD_INSET * d, card_y, cw - 2.0 * CARD_INSET * d, card_h - d), Rgba::hex(pal.card), pal.r_card * d);
         }
@@ -5125,24 +5165,24 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             if wide {
                 batch.rect(Rect::new(cx + CARD_INSET * d, y, cw - 2.0 * CARD_INSET * d, row_h), Rgba::hex(pal.card), pal.r_card * d);
             } else if k > 0 {
-                draw_row_divider(batch, pal, d, cx, cw, 60.0, y);
+                draw_row_divider(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y);
             }
             let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
             batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), 12.0 * d);
             let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
             let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
             r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(pal.accent), pal.weight(Role::Heading));
-            let tx = cx + 70.0 * d + sh;
-            let tw = cw - 168.0 * d - 2.0 * sh;
-            r.text(gl, batch, &ext.name, tx, y + 27.0 * d, pal.px(Role::RowTitle, d), tw - if ext.nsfw != 0 { 36.0 * d } else { 0.0 }, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            let tx = cx + 74.0 * d + sh;
+            let tw = cw - 180.0 * d - 2.0 * sh;
+            r.text(gl, batch, &ext.name, tx, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), tw - if ext.nsfw != 0 { 36.0 * d } else { 0.0 }, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if ext.nsfw != 0 {
                 let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), tw - 36.0 * d, pal.weight(Role::RowTitle));
                 let ox = tx + nw + 8.0 * d;
-                batch.rect(Rect::new(ox, y + 13.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), 9.0 * d);
-                r.text(gl, batch, "18+", ox + 5.0 * d, y + 26.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
+                batch.rect(Rect::new(ox, y + row_h * 0.5 - 19.0 * d, 28.0 * d, 18.0 * d), Rgba::hex(pal.sub).with_alpha(0.16), 9.0 * d);
+                r.text(gl, batch, "18+", ox + 5.0 * d, y + row_h * 0.5 - 5.5 * d, pal.px(Role::Badge, d), 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Badge));
             }
             let sub = AppState::ext_row_subtitle(ext, *need);
-            r.text(gl, batch, &sub, tx, y + 48.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+            r.text(gl, batch, &sub, tx, y + row_h * 0.5 + 16.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
             let lbl = if st.ext_installing.contains(&ext.pkg) {
                 "Installing"
             } else if ext.installed_code >= ext.code && ext.installed_code > 0 {

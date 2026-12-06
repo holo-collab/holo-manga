@@ -179,8 +179,15 @@ pub const SEG_MAX: usize = 3;
 pub const PAGE_TOP_DP: f32 = 11.0;
 /// The two look cards on Appearance.
 pub const LOOK_CARD_H_DP: f32 = 172.0;
-/// A list row with a thumbnail (Downloads): the 66 high cover and 8 above and below.
-pub const THUMB_ROW_DP: f32 = 82.0;
+/// How far above and below a picture in a list row (a cover, a source's tile): the picture
+/// stays clear of the card's 26 dp curve and the rows do not feel packed.
+pub const THUMB_PAD_Y_DP: f32 = 12.0;
+/// A list row with a cover (History, Updates, Downloads): the 66 high cover and 12 above and below.
+pub const THUMB_ROW_DP: f32 = 66.0 + 2.0 * THUMB_PAD_Y_DP;
+/// A row with a 44 square tile (a source): the tile and 12 above and below.
+pub const TILE_ROW_DP: f32 = SLOT_DP + 2.0 * THUMB_PAD_Y_DP;
+/// Between a picture and the words after it.
+pub const SLOT_GAP_DP: f32 = 16.0;
 
 /// A segmented control on a plain track. `thumbs` are where the chosen thumb sits for each
 /// part (30 high, inside the padding); `taps` are the full-height columns taps land in.
@@ -335,7 +342,7 @@ pub fn row_grid(row: Rect, lead: RowLead, end: RowEnd, d: f32) -> RowGrid {
         RowLead::Slot => {
             let s = SLOT_DP * d;
             g.lead = Some(Rect::new(row.x + pad, cy - s * 0.5, s, s));
-            g.text_x += s + gap;
+            g.text_x += s + SLOT_GAP_DP * d;
         }
     }
     g.end = match end {
@@ -371,17 +378,17 @@ pub const TICK_DP: f32 = 24.0;
 
 // ---- Labels and notes ----
 
-/// A section label: 17 dp semi-bold, 24 above, 8 below, its words on the card's text line
+/// A section label: 17 dp semi-bold, 28 above, 10 below, its words on the card's text line
 /// (16 dp margin plus 16 dp card padding = 32).
-pub const LABEL_TOP_DP: f32 = 24.0;
-pub const LABEL_BOTTOM_DP: f32 = 8.0;
+pub const LABEL_TOP_DP: f32 = 28.0;
+pub const LABEL_BOTTOM_DP: f32 = 10.0;
 pub const LABEL_H_DP: f32 = 22.0;
 pub const LABEL_X_DP: f32 = 32.0;
 /// A note line sits 12 above and is 15 dp grey text, with an optional 14 dp icon.
 pub const NOTE_TOP_DP: f32 = 12.0;
 pub const NOTE_ICON_DP: f32 = 14.0;
 
-/// The whole block a label takes: 24 + 22 + 8.
+/// The whole block a label takes: 28 + 22 + 10.
 pub fn label_block_dp() -> f32 {
     LABEL_TOP_DP + LABEL_H_DP + LABEL_BOTTOM_DP
 }
@@ -765,7 +772,7 @@ mod tests {
             assert!(near(icon.text_x, 68.0 * d), "icon in a 24 box: 68");
             assert!(near(icon.lead.unwrap().w, 24.0 * d));
             let slot = row_grid(card, RowLead::Slot, RowEnd::None, d);
-            assert!(near(slot.text_x, 88.0 * d), "picture slot of 44: 88");
+            assert!(near(slot.text_x, 92.0 * d), "picture slot of 44, 16 between it and the words: 92");
             assert!(near(slot.lead.unwrap().w, 44.0 * d));
         }
     }
@@ -831,9 +838,9 @@ mod tests {
     }
 
     #[test]
-    fn a_label_sits_24_below_what_is_above_and_8_above_what_it_names_at_x_32() {
-        assert_eq!((LABEL_TOP_DP, LABEL_BOTTOM_DP, LABEL_X_DP), (24.0, 8.0, 32.0));
-        assert_eq!(label_block_dp(), 54.0);
+    fn a_label_sits_28_below_what_is_above_and_10_above_what_it_names_at_x_32() {
+        assert_eq!((LABEL_TOP_DP, LABEL_BOTTOM_DP, LABEL_X_DP), (28.0, 10.0, 32.0));
+        assert_eq!(label_block_dp(), 60.0);
     }
 
     #[test]

@@ -247,7 +247,7 @@ impl AppState {
     /// How far a Modern card's content sits in beyond the old 6 dp inset (the card is on the
     /// shared 16 dp margin); zero in Classic.
     pub fn card_shift_px(&self) -> f32 {
-        if self.modern() { (ui_parts::MARGIN_DP - 6.0) * self.density } else { 0.0 }
+        if self.modern() { ui_parts::OLD_ROW_SHIFT_DP * self.density } else { 0.0 }
     }
 
     /// Where the Settings hub's grey text has room to run (pixels).

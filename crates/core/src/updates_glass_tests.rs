@@ -311,7 +311,7 @@ fn updates_rows_stand_on_the_row_grid_with_a_44_by_66_cover_and_an_end_glyph() {
     assert_eq!((parts.thumb.w, parts.thumb.h), (44.0 * d, 66.0 * d), "44 by 66, 2:3");
     assert_eq!(parts.thumb.x, g.lead.unwrap().x);
     assert!((parts.thumb.y + parts.thumb.h * 0.5 - (parts.row.y + parts.row.h * 0.5)).abs() < 0.01, "centred in its row");
-    assert_eq!(parts.row.h, 82.0 * d, "8 above, the 66 cover, 8 below");
+    assert_eq!(parts.row.h, 90.0 * d, "12 above, the 66 cover, 12 below");
     assert!((parts.end.x + parts.end.w * 0.5 - (parts.row.x + parts.row.w - 26.0 * d)).abs() < 0.01, "the glyph is 26 from the card's edge");
 }
 
@@ -334,11 +334,11 @@ fn the_flow_is_the_note_then_a_label_then_one_card_a_day() {
     // The first card starts 8 under its label.
     let (y1, _, r1) = &rows[2];
     assert!(matches!(r1, UpdatesRow::Item(_)));
-    assert_eq!(*y1, rows[1].0 + rows[1].1 + 8.0 * d);
-    // Rows in one card touch, with a 1 dp rule between: 82 then 83.
-    assert_eq!(rows[2].1, 82.0 * d);
+    assert_eq!(*y1, rows[1].0 + rows[1].1 + 10.0 * d);
+    // Rows in one card touch, with a 1 dp rule between: 90 then 91.
+    assert_eq!(rows[2].1, 90.0 * d);
     assert_eq!(rows[3].0, rows[2].0 + rows[2].1);
-    assert_eq!(rows[3].1, 83.0 * d);
+    assert_eq!(rows[3].1, 91.0 * d);
 }
 
 #[test]
@@ -352,7 +352,7 @@ fn a_new_day_gets_a_label_24_under_the_card_above() {
     let heads: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| matches!(r.2, UpdatesRow::Header(_))).map(|(i, _)| i).collect();
     assert_eq!(heads.len(), 2);
     let (prev, label) = (&rows[heads[1] - 1], &rows[heads[1]]);
-    assert_eq!(label.0, prev.0 + prev.1 + 24.0 * d);
+    assert_eq!(label.0, prev.0 + prev.1 + 28.0 * d);
 }
 
 #[test]
@@ -408,13 +408,13 @@ fn a_card_of_several_chapters_keeps_its_read_and_download_all_buttons() {
     let d = st.density;
     let i = st.updates.iter().position(|u| u.manga_title == "Clover").unwrap();
     let parts = st.updates_row_parts(i).unwrap();
-    assert_eq!(parts.row.h, 126.0 * d, "the 82 of a row, then the buttons' line");
+    assert_eq!(parts.row.h, 134.0 * d, "the 90 of a row, then the buttons' line");
     let buttons = st.updates_buttons(i);
     assert_eq!(buttons.len(), 2);
     for (r, _) in &buttons {
         assert_eq!(r.h, 36.0 * d);
         assert!(r.x >= parts.text_x - 0.01, "the buttons sit under the words");
-        assert!(r.y >= parts.row.y + 82.0 * d - 0.01 && r.y + r.h <= parts.row.y + parts.row.h, "inside the row's own height");
+        assert!(r.y >= parts.row.y + 90.0 * d - 0.01 && r.y + r.h <= parts.row.y + parts.row.h, "inside the row's own height");
     }
     tap_rect(&mut st, &db, buttons[1].0);
     let n = st.cmds.iter().filter(|c| matches!(c, AppCmd::DownloadChapter { .. })).count();

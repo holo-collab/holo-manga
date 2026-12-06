@@ -9038,6 +9038,9 @@ mod settings_seam_tests;
 #[cfg(test)]
 #[path = "grid_fill_tests.rs"]
 mod grid_fill_tests;
+#[cfg(test)]
+#[path = "list_insets_tests.rs"]
+mod list_insets_tests;
 pub use ui_downloads::{DlButton, DlJobParts, DlRow, DlRowAt, DlState, DlView, DownloadJob};
 #[path = "ui_choices.rs"]
 mod ui_choices;

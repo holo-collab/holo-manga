@@ -2,6 +2,7 @@
 //! "Pinned" on top, a pin and a cog on every row, and "Add more sources" at the end.
 
 use super::*;
+use glass_parts as gp;
 
 /// A line in the Sources list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +33,23 @@ pub enum SourceButton {
 
 const SEC_H: f32 = 30.0;
 const ROW_H: f32 = 64.0;
+/// Modern's Latest pill on a computer: 68 by 36.
+const LATEST_W_DP: f32 = 68.0;
+/// The pin's drawing is 20 dp in its 44 dp box; the pill stands this far from it.
+const PIN_MARK_DP: f32 = 20.0;
+const LATEST_GAP_DP: f32 = 4.0;
+
+/// Where the parts of one Modern source row are: the card it sits in, the tile, the words'
+/// left edge and room, and the buttons at the end.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct SiteParts {
+    pub card: Rect,
+    pub tile: Rect,
+    pub text_x: f32,
+    pub text_w: f32,
+    pub latest: Option<Rect>,
+    pub pin: Option<Rect>,
+}
 const ADD_H: f32 = 56.0;
 /// Each extra line of language chips when a site shows them all.
 const CHIP_LINE: f32 = 26.0;
@@ -132,20 +150,23 @@ impl AppState {
         let gap = ui_flow::GAP_DP * d;
         let (groups, add_more) = self.source_groups();
         let mut out = Vec::new();
-        let mut y = 0.0;
-        for (title, sites) in groups {
-            // Modern: a later group starts a little lower, as the label sits between cards.
-            if self.modern() && y > 0.0 {
-                y += 12.0 * d;
+        let modern = self.modern();
+        // Modern: the same label block as History's (10 dp under the control, the label box, the
+        // gap to its card, and the label top between groups) and rows as tall as their tile.
+        let mut y = if modern { 10.0 * d } else { 0.0 };
+        let (sec_h, row_h) = if modern { ((gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d, gp::TILE_ROW_DP * d) } else { (SEC_H * d, ROW_H * d) };
+        for (n, (title, sites)) in groups.into_iter().enumerate() {
+            if modern && n > 0 {
+                y += gp::LABEL_TOP_DP * d;
             }
-            out.push(SrcCell { y, h: SEC_H * d, row: SourceRow::Header(title), fx: page_x, fw: page_w });
-            y += SEC_H * d;
+            out.push(SrcCell { y, h: sec_h, row: SourceRow::Header(title), fx: page_x, fw: page_w });
+            y += sec_h;
             for line in sites.chunks(cols) {
                 let (fw, mut tallest) = (col_w + 2.0 * inset, 0.0_f32);
                 for (c, ids) in line.iter().enumerate() {
                     let fx = if cols > 1 { page_x + ui_flow::col_x(c, col_w, gap) } else { page_x };
                     let fw = if cols > 1 { fw } else { page_w };
-                    let h = ROW_H * d + self.site_chip_layout(ids, 0.0, fx, fw).1 as f32 * CHIP_LINE * d;
+                    let h = row_h + self.site_chip_layout(ids, 0.0, fx, fw).1 as f32 * CHIP_LINE * d;
                     out.push(SrcCell { y, h, row: SourceRow::Site(ids.clone()), fx, fw });
                     tallest = tallest.max(h);
                     if cols == 1 {
@@ -232,6 +253,17 @@ impl AppState {
     fn site_buttons(&self, ids: &[i64], y: f32, fx: f32, fw: f32) -> Vec<(Rect, SourceButton)> {
         let Some(main) = self.source_by_id(self.site_main(ids)) else { return Vec::new() };
         let d = self.density;
+        if self.modern() {
+            let p = self.site_parts(ids, y, self.source_row_h(ids, fx, fw), fx, fw);
+            let mut out = Vec::new();
+            if let Some(b) = p.latest {
+                out.push((b, SourceButton::Latest));
+            }
+            if let Some(b) = p.pin {
+                out.push((b, SourceButton::Pin));
+            }
+            return out;
+        }
         let mut x = fx + fw - 10.0 * d - self.card_shift_px();
         let mut out = Vec::new();
         if self.desktop && main.supports_latest {
@@ -252,6 +284,44 @@ impl AppState {
             out.push((Rect::new(x - 40.0 * d, y + 12.0 * d, 40.0 * d, 40.0 * d), SourceButton::Pin));
         }
         out
+    }
+
+    /// A Modern row's height (its tile and the room round it).
+    fn source_row_h(&self, _ids: &[i64], _fx: f32, _fw: f32) -> f32 {
+        gp::TILE_ROW_DP * self.density
+    }
+
+    /// The parts of the Modern row of a site that starts at `y`, `h` high, in the frame `fx`,
+    /// `fw` wide. The tile is 16 dp from the card's left edge and the last button 16 dp from
+    /// its right edge (the pin's drawing, 20 dp in a 44 box, counts as the edge).
+    fn site_parts(&self, ids: &[i64], y: f32, h: f32, fx: f32, fw: f32) -> SiteParts {
+        let d = self.density;
+        let inset = ui_parts::card_inset_dp(true) * d;
+        let card = Rect::new(fx + inset, y, fw - 2.0 * inset, h);
+        let main = self.source_by_id(self.site_main(ids));
+        let has_pin = main.is_some_and(|m| !m.is_local);
+        let g = gp::row_grid(card, gp::RowLead::Slot, if has_pin { gp::RowEnd::Glyph } else { gp::RowEnd::None }, d);
+        let tile = g.lead.unwrap_or_default();
+        let pin = g.end;
+        let cy = card.y + card.h * 0.5;
+        let mut right = pin.map_or(card.x + card.w - gp::ROW_PAD_X_DP * d, |b| b.x + b.w * 0.5 - PIN_MARK_DP * d * 0.5 - LATEST_GAP_DP * d);
+        let mut latest = None;
+        if self.desktop && main.is_some_and(|m| m.supports_latest) {
+            let (w, bh) = (LATEST_W_DP * d, gp::SEG_H_DP * d);
+            latest = Some(Rect::new(right - w, cy - bh * 0.5, w, bh));
+            right -= w + gp::ROW_GAP_DP * d;
+        }
+        let text_w = (right - g.text_x).max(0.0);
+        SiteParts { card, tile, text_x: g.text_x, text_w, latest, pin }
+    }
+
+    /// The parts of source row `i` (Modern only).
+    pub fn source_row_parts(&self, i: usize) -> Option<SiteParts> {
+        if !self.modern() {
+            return None;
+        }
+        let (y, ids, fx, fw) = self.source_row_at(i)?;
+        Some(self.site_parts(&ids, y, self.source_row_h(&ids, fx, fw), fx, fw))
     }
 
     /// Row `i`'s languages as chips on its second line: `(rect, label, source id)`. When
