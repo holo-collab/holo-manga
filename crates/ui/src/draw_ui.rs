@@ -443,7 +443,8 @@ fn grey_patch_wanted(batch: &Batch, st: &AppState) -> bool {
     if st.pressed.is_none() {
         return false;
     }
-    if !palette(st).round {
+    let pal = palette(st);
+    if !pal.round || pal.square {
         return true;
     }
     let at = (st.touch.start_x + st.frame_shift(), st.touch.start_y);
@@ -6927,7 +6928,7 @@ mod glass_tests {
     fn glass_off_still_draws_the_bar_and_controls_in_the_glass_colour() {
         for (look, glass, bar, control) in [
             (Look::Modern, true, Fill::Frost, Fill::Frost),
-            (Look::Classic, true, Fill::Solid, Fill::Tint),
+            (Look::Classic, true, Fill::Solid, Fill::Solid),
             (Look::Modern, false, Fill::Solid, Fill::Solid),
         ] {
             let st = main_screen(look, glass);
