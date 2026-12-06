@@ -1048,7 +1048,7 @@ pub(crate) fn set_round_icons(on: bool) {
     ROUND_ICONS.with(|c| c.set(on));
 }
 
-fn round_icons() -> bool {
+pub(crate) fn round_icons() -> bool {
     ROUND_ICONS.with(|c| c.get())
 }
 

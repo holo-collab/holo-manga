@@ -514,3 +514,20 @@ fn frosted_glass_changes_nothing_in_classic_on_a_computer() {
         }
     }
 }
+
+/// Classic is the light look: the tab bar's icons are Classic's own few-stroke outlines, not the
+/// filled drawings Modern cuts out of scanlines, so a page costs far fewer shapes than Modern's.
+#[test]
+fn classics_library_is_far_cheaper_to_draw_than_moderns() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let mut counts = Vec::new();
+    for look in [Look::Classic, Look::Modern] {
+        let all = pages_for(&gl, &mut r, &mut pages, look, true, 400.0, 860.0);
+        let (_, mut st) = all.into_iter().find(|(n, _)| *n == "library").unwrap();
+        counts.push(frame_shapes(&gl, &mut r, &mut pages, &mut st).len());
+    }
+    assert!(counts[0] * 2 < counts[1], "Classic's library draws {} shapes, Modern's {}", counts[0], counts[1]);
+}

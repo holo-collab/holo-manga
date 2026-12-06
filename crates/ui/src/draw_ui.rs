@@ -2084,6 +2084,12 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
 /// compass's needle are cut out of the fill, so the bar's glass shows through them. The labelled
 /// side panel keeps `draw_tab_icon`'s outlines.
 pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f32, d: f32, size_dp: f32, col: Rgba) {
+    if !glass::round_icons() {
+        // Classic: its own outline icons (a few strokes each), not the filled drawings.
+        let dd = d * size_dp / BAR_ICON_FILLED_DP;
+        draw_tab_icon(batch, t, cx, cy - 8.0 * dd, dd, col, false);
+        return;
+    }
     crate::filled_icons::draw(batch, t, cx, cy, size_dp * d, col);
 }
 
