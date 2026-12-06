@@ -169,7 +169,7 @@ fn the_phone_library_in_each_of_the_boards_states() {
         let (sx, sy) = centre(sel);
         st.on_touch(0, sx, sy, 0, &db);
         st.on_touch(2, sx, sy, 30, &db);
-        for i in [2usize, 3, 7] {
+        for i in [2usize, 3, 4] {
             let (x, y) = centre(st.grid_card_rect(i, st.library_grid_top(), false));
             st.on_touch(0, x, y, 0, &db);
             st.on_touch(2, x, y, 30, &db);
