@@ -84,6 +84,12 @@ pub(crate) fn lifted_shadow(dark: bool) -> (f32, f32, f32) {
     if dark { (18.0, 20.0, 0.45) } else { (18.0 * SHADOW_LIGHT_DOWN, 20.0, 0.45 * SHADOW_LIGHT_STRENGTH) }
 }
 
+/// How strong the small shadow under a glass switch's knob is: fainter on the light page, where
+/// a dark shadow shows far more. (The plain switch, with Frosted glass off, keeps its own.)
+pub(crate) fn knob_shadow(pal: &Palette) -> f32 {
+    if is_dark(pal) { 0.25 } else { 0.14 }
+}
+
 /// Whether the palette is a dark one (picks the glass tint and the light edge).
 pub(crate) fn is_dark(pal: &Palette) -> bool {
     let lum = |c: u32| (((c >> 16) & 0xFF) as f32 * 0.299 + ((c >> 8) & 0xFF) as f32 * 0.587 + (c & 0xFF) as f32 * 0.114) / 255.0;
@@ -437,7 +443,7 @@ fn draw_glass_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32,
     let r = Rect::new(kx - lw * 0.5, cy - lh * 0.5, lw, lh);
     let white = 1.0 - manga_core::motion::sstep(0.1, 0.6, lift);
     if white > 0.002 {
-        batch.glow(Rect::new(r.x, r.y + 2.0 * d, r.w, r.h), Rgba::hex(0x000000).with_alpha(0.25 * white), r.h * 0.5, 4.0 * d);
+        batch.glow(Rect::new(r.x, r.y + 2.0 * d, r.w, r.h), Rgba::hex(0x000000).with_alpha(knob_shadow(pal) * white), r.h * 0.5, 4.0 * d);
         batch.rect(r, Rgba::hex(0xFFFFFF).with_alpha(white), r.h * 0.5);
     }
     let glass = manga_core::motion::sstep(0.0, 0.5, lift);

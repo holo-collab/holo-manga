@@ -731,6 +731,13 @@ mod tests {
     }
 
     #[test]
+    fn a_glass_switch_knobs_shadow_is_fainter_on_the_light_page() {
+        use crate::glass::knob_shadow;
+        assert_eq!(knob_shadow(&MODERN_DARK), 0.25, "the dark page keeps its shadow");
+        assert!((0.10..=0.16).contains(&knob_shadow(&MODERN_LIGHT)), "light: {}", knob_shadow(&MODERN_LIGHT));
+    }
+
+    #[test]
     fn the_cover_menus_name_reads_on_the_scrim_in_every_theme() {
         for (name, p) in [("classic", CLASSIC), ("dark", MODERN_DARK), ("light", MODERN_LIGHT)] {
             let page = over(p.scrim, p.scrim_alpha, p.bg);
