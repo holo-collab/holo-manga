@@ -242,3 +242,24 @@ fn small_glass_has_a_visible_thin_rim_all_round() {
         assert!(rim.params[1] <= 1.6 * D, "{name}: and stays thin");
     }
 }
+
+/// The owner's phone, 2026-12-06: going from More to Settings the Back button flickered before it
+/// settled. A recording showed the button forming without its rim line, which then appeared in
+/// one frame at the very end. The line comes in with the glass.
+#[test]
+fn a_forming_capsules_rim_line_comes_in_with_the_glass_not_in_one_step_at_the_end() {
+    use crate::glass::{draw_capsule_formed, Fill};
+    for (name, p) in [("dark", &MODERN_DARK), ("light", &MODERN_LIGHT)] {
+        let r = Rect::new(10.0, 10.0, 44.0 * D, 44.0 * D);
+        let rim_at = |form: f32| {
+            let mut b = Batch::new();
+            draw_capsule_formed(&mut b, p, D, r, Fill::Solid, p.bg, form);
+            b.instances().iter().find(|i| i.params[1] > 0.0 && i.params[3] == 0.0 && (i.rect[2] - r.w).abs() < 0.5).map(|i| i.color[3]).unwrap_or(0.0)
+        };
+        let whole = rim_at(1.0);
+        assert!(whole > 0.1, "{name}: the settled button has its line");
+        let (half, nearly) = (rim_at(0.5), rim_at(0.99));
+        assert!(half > whole * 0.3 && half < whole * 0.7, "{name}: half formed, the line is half there: {half} of {whole}");
+        assert!(nearly > whole * 0.9, "{name}: and nearly whole just before it settles: {nearly} of {whole}");
+    }
+}

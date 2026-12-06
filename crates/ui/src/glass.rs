@@ -197,6 +197,11 @@ pub(crate) fn draw_capsule_formed(batch: &mut Batch, pal: &Palette, d: f32, rect
     }
     let live = manga_draw::glass::Live { materialise: form, ..Default::default() };
     glass_surface_live(batch, pal, d, rect, rect.h * 0.5, fill, under, false, live);
+    if pal.round {
+        // The rim line comes in with the glass (drawn only once whole, it appeared in one frame).
+        let c = rim_colour(pal);
+        batch.outline(rect, Rgba([c.0[0], c.0[1], c.0[2], c.0[3] * form.clamp(0.0, 1.0)]), rect.h * 0.5, d);
+    }
 }
 
 /// The kit's search field: a plain capsule in the neutral field grey (no glass, no rim, no
