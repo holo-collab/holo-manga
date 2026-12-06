@@ -172,10 +172,15 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 draw_two_lines(gl, r, batch, pal, d, &parts, &u.manga_title, &line, greyed);
                 let ask = missing.then(|| (u.source_id, u.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
-                glass::draw_line_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, cx, cy, 20.0 * d, Rgba::hex(pal.sub));
+                if st.updates_end_glyph(*i) != manga_core::ui::UpdGlyph::None {
+                    glass::draw_line_icon(batch, if all_saved { LineIcon::Select } else { LineIcon::Down }, cx, cy, 20.0 * d, Rgba::hex(pal.sub));
+                }
                 // A card of several chapters has its two buttons under the words.
                 if grouped {
                     for (b, kind) in st.updates_buttons_pair_in(cell.x, *ry, *rh).into_iter().flatten() {
+                        if kind == UpdButton::Download && st.updates_end_glyph(*i) == manga_core::ui::UpdGlyph::None {
+                            continue;
+                        }
                         let label: &str = match kind {
                             UpdButton::Read if st.kind() == 1 => "Watch",
                             UpdButton::Read => "Read",

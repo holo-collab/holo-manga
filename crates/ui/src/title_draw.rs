@@ -155,7 +155,9 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     } else {
         draw_icon_button(gl, r, batch, st, pal, f.library, "Add to library", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
     }
-    draw_icon_button(gl, r, batch, st, pal, f.download, "Download", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+    if f.download.w > 0.0 {
+        draw_icon_button(gl, r, batch, st, pal, f.download, "Download", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+    }
 
     // The description: two lines folded, all of it open.
     if let Some(dr) = f.desc {
@@ -303,6 +305,7 @@ pub(crate) fn draw_end_glyph(batch: &mut Batch, pal: &Palette, d: f32, end: Chap
     let sub = Rgba::hex(pal.sub);
     match end {
         ChapterEnd::Download => glass::draw_line_icon(batch, LineIcon::Down, cx, cy, 20.0 * d, sub),
+        ChapterEnd::None => {}
         ChapterEnd::Waiting => glass::draw_line_icon(batch, LineIcon::Clock, cx, cy, 20.0 * d, sub),
         ChapterEnd::Done => glass::draw_downloaded_mark(batch, pal, d, cx, cy),
         ChapterEnd::Retry => glass::draw_line_icon(batch, LineIcon::Retry, cx, cy, 20.0 * d, Rgba::hex(pal.red)),

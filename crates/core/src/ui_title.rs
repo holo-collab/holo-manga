@@ -59,6 +59,8 @@ pub enum ChapterEnd {
     Done,
     /// Didn't finish: a red retry arrow.
     Retry,
+    /// Nothing: the title streams (the Torrentio add-on) and keeps no files.
+    None,
 }
 
 /// The state words under a chapter's name (the date and the group come before them).
@@ -346,8 +348,36 @@ impl AppState {
         !self.download_jobs.is_empty() && self.download_jobs.iter().any(|j| j.chapter.id == id && matches!(j.state, DlState::Failed(_)))
     }
 
+    /// The open title can keep files on the device. The add-on's titles stream and keep none
+    /// (the design's non-goal), so every download control is left off them.
+    pub fn title_keeps_files(&self) -> bool {
+        self.detail_manga.as_ref().is_none_or(|m| Self::source_keeps_files(m.source_id))
+    }
+
+    /// Titles of this source can be downloaded.
+    pub(crate) fn source_keeps_files(source_id: i64) -> bool {
+        !is_torrentio_source(source_id)
+    }
+
+    /// For a title that keeps no files: In library takes the Download button's room and the
+    /// Download button is not there (an empty rect at the foot of the first).
+    fn solo_library(&self, library: Rect, download: Rect) -> (Rect, Rect) {
+        if self.title_keeps_files() {
+            return (library, download);
+        }
+        let w = (download.x + download.w).max(library.x + library.w) - library.x;
+        (Rect::new(library.x, library.y, w, library.h), Rect::new(library.x, library.y + library.h, 0.0, 0.0))
+    }
+
+    fn solo_library_of(&self, pair: (Rect, Rect)) -> (Rect, Rect) {
+        self.solo_library(pair.0, pair.1)
+    }
+
     /// The glyph at the end of a chapter's row, from the downloads the app tracks.
     pub fn chapter_end(&self, ch: &ChapterItem) -> ChapterEnd {
+        if !self.title_keeps_files() {
+            return ChapterEnd::None;
+        }
         if !ch.downloaded_path.is_empty() {
             return ChapterEnd::Done;
         }
@@ -366,7 +396,7 @@ impl AppState {
             ChapterEnd::Retry => return RowStatus::DidntFinish,
             ChapterEnd::Ring(p) => return RowStatus::Downloading(p),
             ChapterEnd::Waiting => return RowStatus::Waiting,
-            ChapterEnd::Download | ChapterEnd::Done => {}
+            ChapterEnd::Download | ChapterEnd::Done | ChapterEnd::None => {}
         }
         if self.sharpening_chapters.contains(&ch.id) {
             RowStatus::Sharpening
@@ -600,8 +630,7 @@ impl AppState {
         }
         let half = (w - 12.0 * d) * 0.5;
         let h = gp::BTN_STAND_DP * d;
-        let library = Rect::new(x0, y, half, h);
-        let download = Rect::new(x0 + half + 12.0 * d, y, half, h);
+        let (library, download) = self.solo_library(Rect::new(x0, y, half, h), Rect::new(x0 + half + 12.0 * d, y, half, h));
         y += h;
         let total = self.title_desc_total_lines();
         let folds = total > TITLE_DESC_FOLDED_LINES;
@@ -654,7 +683,7 @@ impl AppState {
             y += gp::BTN_MAIN_DP * d + 12.0 * d;
         }
         let h = gp::BTN_STAND_DP * d;
-        let (library, download) = Self::title_two_buttons(x0, y, lw, h, self.title_library_label(), "Download", d);
+        let (library, download) = self.solo_library_of(Self::title_two_buttons(x0, y, lw, h, self.title_library_label(), "Download", d));
         // The right column.
         let x1 = x0 + lw + DESK_COLS_GAP_DP * d;
         let w1 = (self.width - x0 - x1).max(1.0);
@@ -768,7 +797,7 @@ impl AppState {
             y += gp::BTN_MAIN_DP * d + 12.0 * d;
         }
         let h = gp::BTN_STAND_DP * d;
-        let (library, download) = Self::title_two_buttons_with(x0, y, lw, h, self.title_library_label(), "Download", d, 14.0 * d);
+        let (library, download) = self.solo_library_of(Self::title_two_buttons_with(x0, y, lw, h, self.title_library_label(), "Download", d, 14.0 * d));
         (cover, name, main, note, library, download, download.y + download.h)
     }
 
@@ -1343,6 +1372,9 @@ impl AppState {
         let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
             self.toast("Local chapters are already on device");
+            return 0;
+        }
+        if !Self::source_keeps_files(m.source_id) {
             return 0;
         }
         if !self.has_installed_source(m.source_id) {

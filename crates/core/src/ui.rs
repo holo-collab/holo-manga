@@ -5624,6 +5624,10 @@ impl AppState {
             self.toast("Local chapters are already on device");
             return;
         }
+        // The add-on streams and keeps no files: nothing of it ever reaches the queue.
+        if !Self::source_keeps_files(m.source_id) {
+            return;
+        }
         if !self.has_installed_source(m.source_id) {
             self.toast("Extension not installed");
             return;
@@ -5652,6 +5656,9 @@ impl AppState {
         let anime = m.kind == 1;
         if m.source_id == LOCAL_SOURCE_ID {
             self.toast("Local chapters are already on device");
+            return;
+        }
+        if !Self::source_keeps_files(m.source_id) {
             return;
         }
         if !self.has_installed_source(m.source_id) {

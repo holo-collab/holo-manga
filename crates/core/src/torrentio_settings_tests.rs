@@ -329,3 +329,76 @@ fn a_title_from_the_addon_names_its_source_even_when_the_addon_is_missing() {
     st.detail_error = Some("boom".into());
     assert!(!st.title_error_words().unwrap().1.contains("The site"), "{:?}", st.title_error_words());
 }
+
+// ---- The add-on streams; it keeps no files: no download control anywhere for its titles ----
+
+fn episodes_of(db: &MangaDb, st: &mut AppState, source: i64) -> MangaItem {
+    let m = db.upsert_manga(&MangaItem { source_id: source, url: "kitsu:1".into(), title: "Frieren".into(), kind: 1, in_library: true, ..Default::default() }).unwrap();
+    let chs: Vec<ChapterItem> = (1..=3).map(|i| ChapterItem { url: format!("series/kitsu:1:{i}"), name: format!("Episode {i}"), chapter_number: i as f32, ..Default::default() }).collect();
+    db.sync_chapters(m.id, &chs, 1).unwrap();
+    st.open_manga_detail(m.clone(), db);
+    st.detail_loading = false;
+    st.cmds.clear();
+    m
+}
+
+#[test]
+fn an_addon_title_shows_no_download_control_and_starts_no_download() {
+    for desktop in [false, true] {
+        for look in [Look::Modern, Look::Classic] {
+            let (db, mut st) = with_addon(desktop, look);
+            episodes_of(&db, &mut st, TORRENTIO_FILMS);
+            let tag = format!("desktop={desktop} {look:?}");
+            // Rows end in no arrow.
+            let rows = st.title_rows();
+            assert!(!rows.is_empty(), "{tag}");
+            assert!(rows.iter().all(|c| st.chapter_end(c) == ChapterEnd::None), "{tag}");
+            // The Download button is gone: In library takes its place, and a tap there opens no menu.
+            let f = st.title_flow();
+            assert_eq!(f.download.w, 0.0, "{tag}: {:?}", f.download);
+            assert!(f.library.w > 0.0);
+            st.open_title_menu(TitleMenu::Download);
+            assert_ne!(st.title_menu, Some(TitleMenu::Download), "{tag}");
+            // Picking rows offers no Download or Delete download.
+            st.chapter_selection = Some(ChapterSelection { keep: true, ..Default::default() });
+            let ch = st.title_rows()[0].clone();
+            st.chapter_selection.as_mut().unwrap().ids.insert(ch.id);
+            let acts = st.selection_actions();
+            assert!(!acts.contains(&SelAction::Download) && !acts.contains(&SelAction::DeleteDownloads), "{tag}: {acts:?}");
+            st.chapter_selection = None;
+            // Every way in is shut: the row end, the sheet's lines, the batch, the queue.
+            st.on_download_button(&ch, &db, 1_000);
+            st.queue_chapter_download(&ch);
+            st.queue_batch_download_unread(5);
+            st.download_chapters(&st.title_rows());
+            assert!(st.downloading_chapters.is_empty() && st.download_jobs.is_empty(), "{tag}");
+            assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. } | AppCmd::DownloadEpisode { .. })), "{tag}: {:?}", st.cmds);
+        }
+    }
+}
+
+#[test]
+fn another_source_keeps_all_its_download_controls() {
+    let (db, mut st) = with_addon(false, Look::Modern);
+    episodes_of(&db, &mut st, 11);
+    let rows = st.title_rows();
+    assert!(rows.iter().all(|c| st.chapter_end(c) == ChapterEnd::Download));
+    assert!(st.title_flow().download.w > 0.0);
+    assert!(st.title_action_buttons().iter().any(|(_, b)| *b == TitleButton::Download));
+}
+
+#[test]
+fn an_update_row_of_an_addon_title_has_no_download_arrow_or_download_all() {
+    let (db, mut st) = with_addon(false, Look::Modern);
+    let m = episodes_of(&db, &mut st, TORRENTIO_ANIME);
+    let chs = db.list_chapters(m.id).unwrap();
+    let entry = |c: &ChapterItem| UpdateEntry { manga_id: m.id, source_id: m.source_id, manga_url: m.url.clone(), manga_title: m.title.clone(), chapter_id: c.id, chapter_url: c.url.clone(), chapter_name: c.name.clone(), date_fetch_ms: 1_000, ..Default::default() };
+    st.updates = chs.iter().map(entry).collect();
+    st.screen = Screen::Main(MainTab::Updates);
+    assert_eq!(st.updates_end_glyph(0), UpdGlyph::None);
+    assert!(st.updates_buttons(0).iter().all(|(_, b)| *b != UpdButton::Download), "{:?}", st.updates_buttons(0));
+    st.cmds.clear();
+    st.download_update_group(0, &db);
+    assert!(st.downloading_chapters.is_empty() && st.download_jobs.is_empty());
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::DownloadChapter { .. } | AppCmd::DownloadEpisode { .. })), "{:?}", st.cmds);
+}

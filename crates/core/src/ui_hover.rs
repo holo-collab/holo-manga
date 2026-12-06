@@ -911,7 +911,10 @@ impl AppState {
             let (ry, rh) = (c.y, c.h);
             match c.row {
                 UpdatesRow::Item(i) => {
-                    for (rect, _) in self.updates_buttons_pair_in(c.x, ry, rh).filter(|_| self.updates_group(i).len() > 1).into_iter().flatten() {
+                    for (rect, kind) in self.updates_buttons_pair_in(c.x, ry, rh).filter(|_| self.updates_group(i).len() > 1).into_iter().flatten() {
+                        if kind == UpdButton::Download && self.updates_end_glyph(i) == UpdGlyph::None {
+                            continue;
+                        }
                         self.push_clipped(out, rect, "");
                     }
                     let rect = match self.updates_row_parts(i) {

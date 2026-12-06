@@ -270,7 +270,8 @@ impl AppState {
     /// computer lists only what applies.
     pub fn selection_actions(&self) -> Vec<SelAction> {
         let Some(sel) = self.chapter_selection.as_ref() else { return Vec::new() };
-        let local = self.detail_manga.as_ref().is_some_and(|m| m.source_id == LOCAL_SOURCE_ID);
+        // Local titles are on the device already; the add-on's titles stream and keep nothing.
+        let local = self.detail_manga.as_ref().is_some_and(|m| m.source_id == LOCAL_SOURCE_ID) || !self.title_keeps_files();
         if !self.desktop {
             let mut out = vec![SelAction::MarkRead, SelAction::MarkUnread];
             if !local {

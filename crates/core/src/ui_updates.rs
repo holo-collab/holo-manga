@@ -34,6 +34,8 @@ pub enum UpdGlyph {
     Download,
     /// A grey tick: saved already. A state, not a button.
     Done,
+    /// Nothing: the title streams (the Torrentio add-on) and keeps no files.
+    None,
 }
 
 /// The parts of one glass row, where the page is now. `row` is the part the grid lays out (82
@@ -370,6 +372,9 @@ impl AppState {
     /// What the end of update `i`'s row shows: the download arrow, or a tick once every chapter
     /// of the card is saved.
     pub fn updates_end_glyph(&self, i: usize) -> UpdGlyph {
+        if self.updates.get(i).is_some_and(|u| !Self::source_keeps_files(u.source_id)) {
+            return UpdGlyph::None;
+        }
         if self.updates_group(i).iter().all(|&j| self.updates.get(j).is_some_and(|u| u.downloaded)) { UpdGlyph::Done } else { UpdGlyph::Download }
     }
 
@@ -485,6 +490,9 @@ impl AppState {
             .filter(|_| self.updates_group(i).len() > 1)
             .and_then(|c| self.updates_buttons_pair_in(c.x, c.y, c.h))
             .map_or_else(Vec::new, |p| p.to_vec())
+            .into_iter()
+            .filter(|(_, b)| *b != UpdButton::Download || self.updates.get(i).is_none_or(|u| Self::source_keeps_files(u.source_id)))
+            .collect()
     }
 
     /// The buttons of the row at list position `ry` with height `rh` (none on a plain row).
@@ -605,8 +613,11 @@ impl AppState {
     }
 
     /// Downloads every chapter of the card that isn't downloaded or downloading, oldest first.
-    fn download_update_group(&mut self, i: usize, db: &MangaDb) {
+    pub(crate) fn download_update_group(&mut self, i: usize, db: &MangaDb) {
         let Some(u) = self.updates.get(i).cloned() else { return };
+        if !Self::source_keeps_files(u.source_id) {
+            return;
+        }
         let Ok(Some(m)) = db.get_manga_by_id(u.manga_id) else { return };
         if !self.has_installed_source(m.source_id) {
             self.toast(self.site_error(m.source_id, "Extension not installed".into()));

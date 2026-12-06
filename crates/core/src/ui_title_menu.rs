@@ -89,11 +89,10 @@ impl AppState {
         let left_w = if self.detail_is_two_pane() { self.detail_left_pane_w() } else { self.width };
         let y = self.title_info_top() + 180.0 * d;
         let w = left_w / 3.0;
-        [TitleButton::Library, TitleButton::Download, TitleButton::More]
-            .into_iter()
-            .enumerate()
-            .map(|(i, b)| (Rect::new(i as f32 * w, y, w, 58.0 * d), b))
-            .collect()
+        let keeps = self.title_keeps_files();
+        let buttons: Vec<TitleButton> = [TitleButton::Library, TitleButton::Download, TitleButton::More].into_iter().filter(|b| keeps || *b != TitleButton::Download).collect();
+        let w = left_w / buttons.len() as f32;
+        buttons.into_iter().enumerate().map(|(i, b)| (Rect::new(i as f32 * w, y, w, 58.0 * d), b)).collect()
     }
 
     /// The chapter list's header on screen.
@@ -122,6 +121,9 @@ impl AppState {
     }
 
     pub fn open_title_menu(&mut self, menu: TitleMenu) {
+        if menu == TitleMenu::Download && !self.title_keeps_files() {
+            return;
+        }
         self.title_menu = Some(menu);
         self.menu_ghost = None;
         // The sheet's lines are worked out once, as they are when it opens.

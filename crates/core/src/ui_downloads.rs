@@ -88,6 +88,10 @@ const CLASSIC_ROW_H: f32 = 68.0;
 impl AppState {
     /// A download was just started for `ch` of `m`: list it (replacing an older line for it).
     pub(crate) fn track_download(&mut self, m: &MangaItem, ch: &ChapterItem) {
+        // The Downloads queue never receives a title of the add-on (it streams, it keeps no file).
+        if !Self::source_keeps_files(m.source_id) {
+            return;
+        }
         self.download_jobs.retain(|j| j.chapter.id != ch.id);
         self.download_jobs.push(DownloadJob { manga: m.clone(), chapter: ch.clone(), state: DlState::Running });
     }
