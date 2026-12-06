@@ -9,8 +9,7 @@ use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
 
-use crate::draw_ui::{bg, control_glass, wrap_lines};
-use crate::glass;
+use crate::draw_ui::wrap_lines;
 use crate::palette::{palette, Role};
 use crate::parts::draw_button;
 
@@ -67,31 +66,11 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     }
 }
 
-/// The box that asks before an add-on is deleted: a dim over the page, the title and what
-/// will stop working, then Cancel and Delete (the red one).
+/// The box that asks before an add-on is deleted: the title and what will stop working, then
+/// Cancel and Delete (the red one), drawn as every alert is.
 pub(crate) fn draw_addon_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let Some((b, [cancel, delete])) = st.addon_dialog_rects() else { return };
+    let Some((b, buttons)) = st.addon_dialog_rects() else { return };
     let Some(a) = st.addons.asking_delete else { return };
     let (title, text) = a.delete_question();
-    let pal = palette(st);
-    let d = st.density;
-    glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
-    if pal.round {
-        glass::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
-    } else {
-        batch.rect(b, Rgba::hex(pal.menu), 0.0);
-        batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
-    }
-    let ink = glass::glass_ink(pal, false);
-    let (tem, bem) = (pal.px(Role::SubTitle, d), pal.px(Role::Meta, d));
-    let room = b.w - 40.0 * d;
-    let tw = r.measure(&title, tem, room, pal.weight(Role::SubTitle));
-    r.text(gl, batch, &title, b.x + (b.w - tw) * 0.5, label_baseline(b.y + 22.0 * d, 21.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
-    for (i, line) in wrap_lines(r, text, bem, room, 3, pal.weight(Role::Meta)).iter().enumerate() {
-        let lw = r.measure(line, bem, room, pal.weight(Role::Meta));
-        let top = b.y + (22.0 + 21.0 + 6.0) * d + i as f32 * gp::ROW_DESC_LINE_DP * d;
-        r.text(gl, batch, line, b.x + (b.w - lw) * 0.5, label_baseline(top, gp::ROW_DESC_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Meta));
-    }
-    draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
-    draw_button(gl, r, batch, pal, d, delete, "Delete", ButtonKind::Quiet, true);
+    crate::pages_draw::draw_alert(gl, r, batch, st, b, buttons, &title, text, "Delete");
 }

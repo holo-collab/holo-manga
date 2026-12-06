@@ -322,12 +322,12 @@ fn the_flow_is_the_note_then_a_label_then_one_card_a_day() {
     let rows = st.updates_layout(0.0);
     assert!(matches!(rows[0].2, UpdatesRow::Note));
     assert_eq!(rows[0].0, 6.0 * d, "12 under the switch, which ends 6 above the header's bottom");
-    assert_eq!(rows[0].1, 18.0 * d);
+    assert_eq!(rows[0].1, 20.0 * d);
     match &rows[1] {
         (y, h, UpdatesRow::Header(l)) => {
             assert_eq!(l, "Today");
             assert_eq!(*y, rows[0].0 + rows[0].1 + 16.0 * d, "16 under the note");
-            assert_eq!(*h, 18.0 * d);
+            assert_eq!(*h, 22.0 * d);
         }
         other => panic!("{other:?}"),
     }

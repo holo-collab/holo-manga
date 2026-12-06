@@ -21,9 +21,16 @@ fn card(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
     batch.rect(rect, Rgba::hex(pal.card), pal.r_card * d);
 }
 
-/// The rule above a card's second and later rows: the whole width of the card.
+/// The rule above a card's second and later rows, as Apple draws it: it starts 16 dp in from
+/// the card's left edge and stops 16 dp short of its right edge.
 pub(crate) fn rule(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32) {
-    batch.rect(Rect::new(card.x, y, card.w, d), Rgba::hex(pal.row_div), 0.0);
+    rule_from(batch, pal, d, card, y, card.x + gp::ROW_PAD_X_DP * d);
+}
+
+/// The same rule for a row that starts with a picture or an icon: it starts at the words (`x`).
+pub(crate) fn rule_from(batch: &mut Batch, pal: &Palette, d: f32, card: Rect, y: f32, x: f32) {
+    let right = card.x + card.w - gp::ROW_PAD_X_DP * d;
+    batch.rect(Rect::new(x, y, (right - x).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
 }
 
 // ---- More ----
@@ -78,7 +85,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             batch.rect(t, Rgba::hex(*col), if round { 6.0 * d } else { 0.0 });
         }
         let y0 = c.y + 122.0 * d;
-        let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
+        let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
         r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if on {
@@ -152,7 +159,11 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
             if logical == 2 {
                 glass::draw_switch(batch, pal, d, e, st.settings.show_unread_badges);
             } else {
-                glass::draw_line_icon(batch, LineIcon::Chev, e.x + e.w * 0.5, e.y + e.h * 0.5, 18.0 * d, Rgba::hex(pal.sub));
+                if st.setting_choice_at(manga_core::ui::SettingsSection::Appearance, i).is_some() {
+                    crate::draw_ui::draw_row_updown(batch, pal, d, e);
+                } else {
+                    crate::draw_ui::draw_row_chevron(batch, pal, d, e);
+                }
             }
         }
     }
@@ -219,16 +230,16 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 glass::draw_label(gl, r, batch, pal, d, left, y, cw - 2.0 * gp::LABEL_X_DP * d, label);
                 if *label == "Didn't finish" {
                     // Clear unfinished and Retry all, right-aligned on the label's line.
-                    let em = pal.px(Role::SectionLabel, d);
+                    let em = pal.px(Role::Button, d);
                     let (clear, retry) = ("Clear unfinished", "Retry all");
-                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::SectionLabel)));
-                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::SectionLabel)));
+                    let cwid = st.cached_text_w(clear, em, || r.measure(clear, em, 400.0 * d, pal.weight(Role::Button)));
+                    let rwid = st.cached_text_w(retry, em, || r.measure(retry, em, 400.0 * d, pal.weight(Role::Button)));
                     st.set_dl_action_widths(cwid, rwid);
                     if let Some((c, rt)) = st.downloads_header_actions() {
                         let base = label_baseline(y, gp::LABEL_H_DP * d, em);
                         let (rx, cx) = (rt.x + rt.w - 8.0 * d - rwid, c.x + c.w - 8.0 * d - cwid);
-                        r.text(gl, batch, clear, cx, base, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
-                        r.text(gl, batch, retry, rx, base, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::SectionLabel));
+                        r.text(gl, batch, clear, cx, base, em, cwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
+                        r.text(gl, batch, retry, rx, base, em, rwid + 4.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
                     }
                 }
             }
@@ -236,7 +247,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 let i = *i;
                 let Some(p) = st.download_job_parts_at(at) else { continue };
                 if after_job && at.cell.is_none() {
-                    rule(batch, pal, d, p.row, p.row.y);
+                    rule_from(batch, pal, d, p.row, p.row.y, p.text_x);
                 }
                 let rad = 8.0 * d;
                 batch.rect(p.thumb, Rgba::hex(pal.placeholder), rad);
@@ -282,7 +293,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 if matches!(j.state, DlState::Failed(_)) {
                     glass::draw_line_icon(batch, LineIcon::Retry, ex, ey, 20.0 * d, Rgba::hex(pal.red));
                 } else {
-                    glass::draw_cross(batch, ex, ey, d * 0.9, Rgba::hex(pal.sub));
+                    crate::draw_ui::draw_clear_mark(batch, pal, d, ex, ey);
                 }
             }
         }
@@ -311,7 +322,7 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
                 batch.rect(Rect::new(inner.x + pad + cx * (tw + gap), inner.y + pad + cy * (th + gap), tw, th), Rgba::hex(*col), if round { 6.0 * d } else { 0.0 });
             }
             let y0 = c.y + 122.0 * d;
-            let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
+            let (tb, db) = (gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0);
             r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             if on {
@@ -400,7 +411,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 continue;
             }
             let frame_inset = gp::SIDE_DP * d;
-            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false);
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false, false);
             if k == 1 {
                 rule(batch, pal, d, f, f.y + f.h);
             }
@@ -412,7 +423,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             if rr.y + rr.h < hb || rr.y > bottom {
                 continue;
             }
-            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, st.settings_row_blocked(b.sec, k).is_some());
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (rr.x - frame_inset, rr.w + 2.0 * frame_inset), rr.y, rr.h, k, title, sub, kind, st.settings_row_blocked(b.sec, k).is_some(), st.setting_choice_at(b.sec, k).is_some());
         }
     }
 }

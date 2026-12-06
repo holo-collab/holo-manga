@@ -270,7 +270,7 @@ pub const GLASS_LENS_W_DP: f32 = 46.0;
 pub const GLASS_LENS_H_DP: f32 = 34.0;
 
 /// The name's line box and the gap under it, in a row with grey lines.
-pub const ROW_NAME_LINE_DP: f32 = 18.0;
+pub const ROW_NAME_LINE_DP: f32 = 20.0;
 
 /// A row's height: `desc_lines` grey lines under the name. A name alone is 52, a name with
 /// one grey line 60 (their content is shorter than that), and more lines make the row as
@@ -288,7 +288,7 @@ pub fn row_min_dp(desc_lines: usize) -> f32 {
 pub fn row_baselines_dp(h: f32, desc_lines: usize) -> (f32, f32) {
     let block = ROW_NAME_LINE_DP + if desc_lines > 0 { 1.0 + desc_lines as f32 * ROW_DESC_LINE_DP } else { 0.0 };
     let off = (h - block) * 0.5;
-    (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
+    (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,17 +371,17 @@ pub const TICK_DP: f32 = 24.0;
 
 // ---- Labels and notes ----
 
-/// A section label: 13 dp semi-bold, 24 above, 8 below, its words on the card's text line
+/// A section label: 17 dp semi-bold, 24 above, 8 below, its words on the card's text line
 /// (16 dp margin plus 16 dp card padding = 32).
 pub const LABEL_TOP_DP: f32 = 24.0;
 pub const LABEL_BOTTOM_DP: f32 = 8.0;
-pub const LABEL_H_DP: f32 = 18.0;
+pub const LABEL_H_DP: f32 = 22.0;
 pub const LABEL_X_DP: f32 = 32.0;
-/// A note line sits 12 above and is 13 dp grey text, with an optional 14 dp icon.
+/// A note line sits 12 above and is 15 dp grey text, with an optional 14 dp icon.
 pub const NOTE_TOP_DP: f32 = 12.0;
 pub const NOTE_ICON_DP: f32 = 14.0;
 
-/// The whole block a label takes: 24 + 18 + 8.
+/// The whole block a label takes: 24 + 22 + 8.
 pub fn label_block_dp() -> f32 {
     LABEL_TOP_DP + LABEL_H_DP + LABEL_BOTTOM_DP
 }
@@ -397,7 +397,7 @@ pub struct NoteLine {
     pub h: f32,
 }
 
-pub const NOTE_H_DP: f32 = 18.0;
+pub const NOTE_H_DP: f32 = 20.0;
 
 pub fn note_line(left: f32, top: f32, width: f32, with_icon: bool, d: f32) -> NoteLine {
     let x = left + LABEL_X_DP * d;
@@ -545,30 +545,81 @@ pub fn sheet_cancel(sheet: Rect, rows_h: f32, d: f32) -> Rect {
     Rect::new(sheet.x + 16.0 * d, sheet_rows_top(sheet, d) + rows_h + 8.0 * d, sheet.w - 32.0 * d, c)
 }
 
+/// The header of a sheet as the kit draws it: a short grabber 6 dp from the top, under it a round
+/// 44 dp X at the left with the sheet's title beside it. The words under the header start
+/// `SHEET_BAR_DP` from the sheet's top.
+pub const SHEET_BAR_DP: f32 = 14.0 + CONTROL_DP + 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct SheetBar {
+    pub grab: Rect,
+    /// The round X that closes the sheet.
+    pub close: Rect,
+    /// The title's left edge and room, and the middle of the X's row.
+    pub title_x: f32,
+    pub title_w: f32,
+    pub cy: f32,
+}
+
+/// Where the parts of the header of `sheet` go.
+pub fn sheet_bar(sheet: Rect, d: f32) -> SheetBar {
+    let (w, h) = (GRAB_W_DP * d, GRAB_H_DP * d);
+    let grab = Rect::new(sheet.x + (sheet.w - w) * 0.5, sheet.y + 6.0 * d, w, h);
+    let s = CONTROL_DP * d;
+    let close = Rect::new(sheet.x + 12.0 * d, sheet.y + 14.0 * d, s, s);
+    let title_x = close.x + close.w + 12.0 * d;
+    SheetBar { grab, close, title_x, title_w: (sheet.x + sheet.w - 16.0 * d - title_x).max(1.0), cy: close.y + close.h * 0.5 }
+}
+
+/// A sheet along the bottom with `body_h` pixels of words under its header: 8 dp in from the
+/// sides (at most `max_w_dp` wide, centred on a wide screen) and its foot at `bottom`.
+pub fn bottom_sheet(width: f32, bottom: f32, body_h: f32, max_w_dp: f32, d: f32) -> Rect {
+    let w = (width - 2.0 * SHEET_SIDE_DP * d).min(max_w_dp * d).max(1.0);
+    let h = SHEET_BAR_DP * d + body_h;
+    Rect::new((width - w) * 0.5, bottom - h, w, h)
+}
+
 // ---- Dialog ----
 
 pub const DIALOG_SIDE_DP: f32 = 32.0;
-pub const DIALOG_R_DP: f32 = 28.0;
+/// Apple's alert corner: the buttons' radius (24) plus the 14 dp between a button and the edge.
+pub const DIALOG_R_DP: f32 = 38.0;
+/// The words of an alert start 22 dp in; its buttons 14 dp in, 48 high, 8 apart.
+pub const DIALOG_PAD_DP: f32 = 22.0;
+pub const DIALOG_BTN_PAD_DP: f32 = 14.0;
+pub const DIALOG_BTN_GAP_DP: f32 = 8.0;
+/// A line of an alert's message (15 dp grey words).
+pub const ALERT_LINE_DP: f32 = 20.0;
 
-/// A confirmation box, centred a little above the middle: 32 in from the sides; a 17 dp
-/// title, `desc_lines` lines of 13 dp text (18 each), 18 dp, then two 44 dp buttons 10
-/// apart, with padding 22 above and 16 below. Returns `(box, [left button, right button])`.
+/// How many lines an alert's message takes in `room_dp`, from the letters (the draw side wraps
+/// to the same number). 15 dp words average about 7.3 dp a letter.
+pub fn alert_lines(text: &str, room_dp: f32) -> usize {
+    ((text.chars().count() as f32 * 7.3 / room_dp.max(60.0)).ceil() as usize).clamp(1, 4)
+}
+
+/// A confirmation box as Apple draws an alert, centred a little above the middle: 32 in from
+/// the sides; a 22 dp padding, the 17 dp title (22 high), 6, `desc_lines` lines of message
+/// (20 each), 22, then two 48 dp capsule buttons 8 apart, 14 in from the edges and 14 above
+/// the bottom. Returns `(box, [left button, right button])`.
 pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rect; 2]) {
-    let h = (22.0 + 21.0 + 6.0 + desc_lines as f32 * ROW_DESC_LINE_DP + 18.0 + CONTROL_DP + 16.0) * d;
+    let btn = BTN_MAIN_DP;
+    let h = (DIALOG_PAD_DP + 22.0 + 6.0 + desc_lines as f32 * ALERT_LINE_DP + 22.0 + btn + DIALOG_BTN_PAD_DP) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).max(1.0);
     let b = Rect::new(DIALOG_SIDE_DP * d, height * 0.45 - h * 0.5, w, h);
-    let bw = (w - 40.0 * d - 10.0 * d) * 0.5;
-    let by = b.y + b.h - 16.0 * d - CONTROL_DP * d;
-    (b, [Rect::new(b.x + 20.0 * d, by, bw, CONTROL_DP * d), Rect::new(b.x + 20.0 * d + bw + 10.0 * d, by, bw, CONTROL_DP * d)])
+    let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
+    let bw = (w - 2.0 * pad - gap) * 0.5;
+    let by = b.y + b.h - pad - btn * d;
+    (b, [Rect::new(b.x + pad, by, bw, btn * d), Rect::new(b.x + pad + bw + gap, by, bw, btn * d)])
 }
 
 // ---- Menu ----
 
-pub const MENU_R_DP: f32 = 20.0;
-/// The grown menu's corner (the approved look), a little rounder than a still menu's.
-pub const MENU_GROWN_R_DP: f32 = 26.0;
+pub const MENU_R_DP: f32 = 32.0;
+/// The grown menu's corner: the same as a still menu's, so a menu does not change shape when it
+/// has finished growing (Apple's menu corner is 32).
+pub const MENU_GROWN_R_DP: f32 = 32.0;
 pub const MENU_PAD_Y_DP: f32 = 6.0;
-pub const MENU_ITEM_H_DP: f32 = 44.0;
+pub const MENU_ITEM_H_DP: f32 = 42.0;
 /// A rule between groups: 1 dp with 4 dp above and below.
 pub const MENU_RULE_DP: f32 = 9.0;
 
@@ -752,14 +803,14 @@ mod tests {
 
     #[test]
     fn rows_are_52_for_a_name_and_60_for_a_name_with_a_grey_line() {
-        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [52.0, 60.0, 71.0, 89.0]);
+        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [52.0, 60.0, 73.0, 91.0]);
         // The text block is centred: the same place for a name and one line, and a name and two.
         let (t1, d1) = row_baselines_dp(60.0, 1);
-        assert!((t1 - 25.9).abs() < 0.1 && (d1 - 44.2).abs() < 0.1, "{t1} {d1}");
-        let (t2, d2) = row_baselines_dp(71.0, 2);
-        assert!((t2 - 22.4).abs() < 0.1 && (d2 - 40.7).abs() < 0.1, "{t2} {d2}");
+        assert!((t1 - 26.6).abs() < 0.1 && (d1 - 45.2).abs() < 0.1, "{t1} {d1}");
+        let (t2, d2) = row_baselines_dp(73.0, 2);
+        assert!((t2 - 24.1).abs() < 0.1 && (d2 - 42.7).abs() < 0.1, "{t2} {d2}");
         let (t0, _) = row_baselines_dp(52.0, 0);
-        assert!((t0 - 31.4).abs() < 0.1, "a name alone sits in the middle (26 plus half a cap): {t0}");
+        assert!((t0 - 32.1).abs() < 0.1, "a name alone sits in the middle (26 plus half a cap): {t0}");
     }
 
     #[test]
@@ -770,7 +821,7 @@ mod tests {
             assert!(near(i.x, 32.0 * d) && near(i.w, 14.0 * d) && near(i.h, 14.0 * d));
             assert!(near(n.text_x, 52.0 * d), "32 + 14 + 6");
             assert!(near(n.text_x + n.text_w, 328.0 * d), "the words stop at the right label line");
-            assert!(near(i.y + i.h * 0.5, 200.0 * d + 9.0 * d), "the icon is centred on the 18 high line");
+            assert!(near(i.y + i.h * 0.5, 200.0 * d + 10.0 * d), "the icon is centred on the 20 high line");
             let plain = note_line(16.0 * d, 0.0, 328.0 * d, false, d);
             assert!(plain.icon.is_none() && near(plain.text_x, 48.0 * d));
         }
@@ -782,7 +833,7 @@ mod tests {
     #[test]
     fn a_label_sits_24_below_what_is_above_and_8_above_what_it_names_at_x_32() {
         assert_eq!((LABEL_TOP_DP, LABEL_BOTTOM_DP, LABEL_X_DP), (24.0, 8.0, 32.0));
-        assert_eq!(label_block_dp(), 50.0);
+        assert_eq!(label_block_dp(), 54.0);
     }
 
     #[test]
@@ -879,27 +930,30 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_is_32_in_with_two_44_buttons_10_apart() {
+    fn the_dialog_is_32_in_with_two_48_buttons_8_apart_as_apples_alert() {
         for d in DENSITIES {
             let (b, [l, r]) = dialog(360.0 * d, 720.0 * d, 2, d);
             assert!(near(b.x, 32.0 * d) && near(b.w, 296.0 * d));
-            assert!(near(l.h, 44.0 * d) && near(r.h, 44.0 * d) && near(l.w, r.w));
-            assert!(near(r.x - (l.x + l.w), 10.0 * d));
-            assert!(near(l.x - b.x, 20.0 * d) && near(b.x + b.w - (r.x + r.w), 20.0 * d));
-            assert!(near(b.y + b.h - (l.y + l.h), 16.0 * d));
-            assert!(near(b.h, (22.0 + 21.0 + 6.0 + 36.0 + 18.0 + 44.0 + 16.0) * d));
+            assert!(near(l.h, 48.0 * d) && near(r.h, 48.0 * d) && near(l.w, r.w));
+            assert!(near(r.x - (l.x + l.w), 8.0 * d));
+            assert!(near(l.x - b.x, 14.0 * d) && near(b.x + b.w - (r.x + r.w), 14.0 * d));
+            assert!(near(b.y + b.h - (l.y + l.h), 14.0 * d));
+            assert!(near(b.h, (22.0 + 22.0 + 6.0 + 40.0 + 22.0 + 48.0 + 14.0) * d));
         }
+        assert_eq!(alert_lines("Short.", 252.0), 1);
+        assert_eq!(alert_lines(&"x".repeat(90), 252.0), 3);
+        assert_eq!(alert_lines(&"x".repeat(900), 252.0), 4, "never more than four");
     }
 
     #[test]
-    fn a_menu_has_44_items_6_padding_and_9_dp_rules() {
+    fn a_menu_has_42_items_6_padding_and_9_dp_rules() {
         for d in DENSITIES {
             let m = menu(24.0 * d, 480.0 * d, 250.0 * d, 5, 1, d);
-            assert!(near(m.h, (12.0 + 5.0 * 44.0 + 9.0) * d));
+            assert!(near(m.h, (12.0 + 5.0 * 42.0 + 9.0) * d));
             let first = menu_item(m, 0, 0, d);
-            assert!(near(first.y, m.y + 6.0 * d) && near(first.h, 44.0 * d) && near(first.w, 250.0 * d));
+            assert!(near(first.y, m.y + 6.0 * d) && near(first.h, 42.0 * d) && near(first.w, 250.0 * d));
             let after_rule = menu_item(m, 4, 1, d);
-            assert!(near(after_rule.y, m.y + (6.0 + 4.0 * 44.0 + 9.0) * d));
+            assert!(near(after_rule.y, m.y + (6.0 + 4.0 * 42.0 + 9.0) * d));
             assert!(near(after_rule.y + after_rule.h + 6.0 * d, m.y + m.h), "the last item ends 6 above the foot");
         }
     }

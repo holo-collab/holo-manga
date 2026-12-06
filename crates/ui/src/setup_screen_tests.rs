@@ -195,7 +195,14 @@ fn the_empty_pages_are_drawn_by_one_part() {
             assert!(!near(at(&px, t.x + 6.0, t.y + t.h * 0.5), bgc), "{key} {name}: the tile is drawn");
             let b = layout.open;
             assert!(!near(at(&px, b.x + 8.0, b.y + b.h * 0.5), bgc), "{key} {name}: the button is drawn where it is tapped");
-            assert!(!near(at(&px, b.x + 8.0, b.y + b.h * 0.5), hex3(pal.main)), "{key} {name}: grey, not the main colour");
+            if look == Look::Modern {
+                // Sampled past the capsule's round end; the glass lays a faint top-to-bottom sheen
+                // over the fill, so the colour is the main one within that sheen.
+                let (got, want) = (at(&px, b.x + b.h, b.y + b.h * 0.5), hex3(pal.main));
+                assert!(got.iter().zip(want).all(|(x, y)| (*x as i32 - y as i32).abs() <= 24), "{key} {name}: the kit's accent capsule, the page's main action: {got:?} for {want:?}");
+            } else {
+                assert!(!near(at(&px, b.x + 8.0, b.y + b.h * 0.5), hex3(pal.main)), "{key} {name}: grey, not the main colour");
+            }
             save(&format!("empty-{key}-{name}"), &px);
         }
         if look == Look::Modern {

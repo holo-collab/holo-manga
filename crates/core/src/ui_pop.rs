@@ -47,6 +47,8 @@ pub enum PanelKind {
 #[derive(Clone, Debug)]
 pub struct LibPanel {
     pub panel: Rect,
+    /// The grabber, the round X and the title's place.
+    pub bar: gp::SheetBar,
     /// Filter | Sort | Display.
     pub tabs: gp::Segmented,
     /// The lines of the tab that is showing (on Display: the three modes come first, as `modes`).
@@ -85,6 +87,10 @@ pub struct LibWords {
     pub sort: [&'static str; 6],
     pub badge: &'static str,
 }
+
+/// The Migrate sheet's line saying where to, and the height of an option line (glass look).
+pub const MIGRATE_SUB_DP: f32 = 28.0;
+pub const MIGRATE_ROW_DP: f32 = 52.0;
 
 /// The words of the Migrate question.
 #[derive(Clone, Copy, Debug)]
@@ -173,30 +179,27 @@ impl AppState {
             let h = 310.0 * d + self.bot_ins;
             return Rect::new(0.0, self.height - h, self.width, h);
         }
-        let w = (420.0 * d).min(self.width - 2.0 * gp::SIDE_DP * d);
-        let h = 310.0 * d;
-        Rect::new((self.width - w) * 0.5, (self.height * 0.5 - h * 0.5).max(self.top_ins + 8.0 * d), w, h)
+        // The kit's sheet along the bottom: its header (X, title, Migrate), the line saying where
+        // to, then the three options.
+        gp::bottom_sheet(self.width, self.sheet_bottom(), (MIGRATE_SUB_DP + 3.0 * MIGRATE_ROW_DP + 12.0) * d, 520.0, d)
     }
 
-    /// The Library sheet's places as a glass panel, hung under the filter button; None unless
-    /// it is open as one.
+    /// The Library sheet's places as a glass sheet along the bottom (the kit's: 8 dp in from the
+    /// sides, a grabber, a round X with the title beside it, then its tabs and lines); None unless
+    /// it is open as one. It grows out of the filter button.
     pub fn lib_panel(&self) -> Option<LibPanel> {
         if self.panel_kind() != Some(PanelKind::Library) {
             return None;
         }
         let d = self.density;
-        let anchor = self.lib_anchor();
-        let side = gp::SIDE_DP * d;
-        let w = (360.0 * d).min(self.width - 2.0 * side);
         let row_h = gp::MENU_ITEM_H_DP * d;
-        // The tabs, then room for the longest tab (Sort), so the panel does not change size.
-        let head = (12.0 + gp::SEG_H_DP + 8.0) * d;
+        // The tabs, then room for the longest tab (Sort), so the sheet does not change size.
+        let head = (gp::SEG_H_DP + 8.0) * d;
         let body = LibrarySort::ALL.len() as f32 * row_h;
-        let h = head + body + gp::MENU_PAD_Y_DP * d;
-        let x_lo = (self.content_left() + 8.0 * d).max(side);
-        let panel = self.place_menu(anchor, anchor.x + anchor.w - w, x_lo, w, h);
-        let tabs = gp::segmented(panel.x + 12.0 * d, panel.y + 12.0 * d, panel.w - 24.0 * d, 3, d);
-        let top = panel.y + head;
+        let panel = gp::bottom_sheet(self.width, self.sheet_bottom(), head + body + 12.0 * d, 520.0, d);
+        let bar = gp::sheet_bar(panel, d);
+        let tabs = gp::segmented(panel.x + 16.0 * d, panel.y + gp::SHEET_BAR_DP * d, panel.w - 32.0 * d, 3, d);
+        let top = panel.y + gp::SHEET_BAR_DP * d + head;
         let n = match self.lib_sheet_tab {
             LibSheetTab::Filter => 4,
             LibSheetTab::Sort => LibrarySort::ALL.len(),
@@ -210,14 +213,19 @@ impl AppState {
             rows.push(Rect::new(panel.x, y, panel.w, rh));
             y += rh;
         }
-        let modes = (self.lib_sheet_tab == LibSheetTab::Display).then(|| gp::segmented(panel.x + 12.0 * d, rows[0].y + 4.0 * d, panel.w - 24.0 * d, 3, d));
-        Some(LibPanel { panel, tabs, rows, modes })
+        let modes = (self.lib_sheet_tab == LibSheetTab::Display).then(|| gp::segmented(panel.x + 16.0 * d, rows[0].y + 4.0 * d, panel.w - 32.0 * d, 3, d));
+        Some(LibPanel { panel, bar, tabs, rows, modes })
+    }
+
+    /// Where a sheet's foot rests: 8 dp above the bottom of the screen, above the system buttons.
+    pub fn sheet_bottom(&self) -> f32 {
+        self.height - self.bot_ins - gp::SHEET_BOTTOM_DP * self.density
     }
 
     /// A tap while the Library's glass panel is open.
     pub(crate) fn lib_panel_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let Some(p) = self.lib_panel() else { return };
-        if !p.panel.contains(x, y) {
+        if !p.panel.contains(x, y) || p.bar.close.contains(x, y) {
             self.lib_sheet_open = false;
             return;
         }

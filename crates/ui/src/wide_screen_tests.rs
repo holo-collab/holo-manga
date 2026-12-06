@@ -116,7 +116,8 @@ fn settings_draws_its_list_of_sections_beside_the_open_section_and_marks_the_ope
             assert!(n > 150, "{tag}: row {i} shows its icon and name ({n} marks)");
         }
         // The section's page is drawn right of the list: its first card is not the page colour.
-        let right = px_at(&px, shift + 40.0 * D, st.header_bottom() + 40.0 * D);
+        // (The label over the first card is 22 dp high now, so the card starts 46 under the header.)
+        let right = px_at(&px, shift + 40.0 * D, st.header_bottom() + 50.0 * D);
         assert_ne!(right, bg, "{tag}: the open section's card is on the right");
         // Nothing of the list is under the rail.
         let rail = st.side_frame();

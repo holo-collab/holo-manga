@@ -106,23 +106,33 @@ fn every_empty_page_is_laid_out_by_the_same_part() {
         let a = up.updates_empty_page().unwrap().layout;
         let b = hi.history_empty_page().unwrap().layout;
         let c = br.browse_empty_page().unwrap().layout;
+        let modern = look == Look::Modern;
         for e in [a, b, c] {
-            assert!((e.icon.w - 64.0 * d).abs() < 0.01 && (e.icon.h - 64.0 * d).abs() < 0.01, "{look:?}: a 64 tile");
+            // Modern: the kit's circle (56) and wide capsules at the bottom; Classic: a 64 tile.
+            let icon = if modern { 56.0 } else { 64.0 };
+            assert!((e.icon.w - icon * d).abs() < 0.01 && (e.icon.h - icon * d).abs() < 0.01, "{look:?}: the symbol's {icon} dp shape");
             assert!((e.title.h - 21.0 * d).abs() < 0.01, "{look:?}: the 17 line sits in 21");
             assert!(e.icon.x + e.icon.w * 0.5 - (up.content_left() + up.content_width() * 0.5) < 0.01, "{look:?}: centred");
-            let want = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, look == Look::Modern) * d;
-            assert!((e.open.h - want).abs() < 0.01, "{look:?}: the one button is the second size, {} vs {}", e.open.h, want);
+            let want = if modern { gp::BTN_MAIN_DP * d } else { ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, false) * d };
+            assert!((e.open.h - want).abs() < 0.01, "{look:?}: the one button, {} vs {}", e.open.h, want);
             if e.second.h > 0.0 {
-                assert!((e.second.h - want).abs() < 0.01, "{look:?}: a second grey button is the same size");
+                assert!((e.second.h - want).abs() < 0.01, "{look:?}: a second button is the same size");
             }
-            assert!((e.open.y - (e.text.y + e.text.h + 24.0 * d)).abs() < 0.01, "{look:?}: 24 under the words");
+            if modern {
+                let bar = up.bottom_bar_top();
+                assert!((e.open.y + e.open.h - (bar - 16.0 * d)).abs() < 0.01, "the main button ends 16 above the bar");
+                assert!((e.open.x - (up.content_left() + 16.0 * d)).abs() < 0.01 && (e.open.w - (up.content_width() - 32.0 * d)).abs() < 0.01, "a wide capsule");
+                assert!(e.text.y + e.text.h < e.open.y, "the words are above the buttons");
+            } else {
+                assert!((e.open.y - (e.text.y + e.text.h + 24.0 * d)).abs() < 0.01, "{look:?}: 24 under the words");
+            }
         }
-        if look == Look::Modern {
-            // The Library's page is the same part with its two buttons (main, then second).
+        if modern {
+            // The Library's page is the same part with its two buttons: the main one lowest.
             let l = li.empty_library_layout().expect("an empty library");
-            assert!((l.icon.w - 64.0 * d).abs() < 0.01 && (l.title.h - 21.0 * d).abs() < 0.01);
-            assert!((l.open.h - gp::BTN_MAIN_DP * d).abs() < 0.01 && (l.second.h - gp::BTN_STAND_DP * d).abs() < 0.01);
-            assert!((l.second.y - (l.open.y + l.open.h + 12.0 * d)).abs() < 0.01);
+            assert!((l.icon.w - 56.0 * d).abs() < 0.01 && (l.title.h - 21.0 * d).abs() < 0.01);
+            assert!((l.open.h - gp::BTN_MAIN_DP * d).abs() < 0.01 && (l.second.h - gp::BTN_MAIN_DP * d).abs() < 0.01);
+            assert!((l.open.y - (l.second.y + l.second.h + 12.0 * d)).abs() < 0.01);
         }
     }
 }
@@ -170,7 +180,7 @@ fn browse_with_no_sources_also_offers_read_my_own_files() {
     let (db, mut st) = phone(Look::Modern, MainTab::Browse);
     let p = st.browse_empty_page().unwrap();
     assert_eq!(p.second_button.as_deref(), Some("Read my own files"));
-    assert!((p.layout.second.h - 44.0 * 3.0).abs() < 0.01);
+    assert!((p.layout.second.h - 48.0 * 3.0).abs() < 0.01);
     tap_rect(&mut st, &db, p.layout.second);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickLocalFolder)));
 }

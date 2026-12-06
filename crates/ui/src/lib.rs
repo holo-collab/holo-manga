@@ -5,6 +5,7 @@ pub mod draw_ui;
 pub mod palette;
 mod page_slide;
 mod round_icons;
+mod sheet_bar;
 mod overlay_motion;
 pub(crate) mod grow;
 pub(crate) mod lib_panel_draw;
@@ -76,3 +77,5 @@ mod more_two_screen_tests;
 mod chip_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod desk2_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod kitb_screen_tests;

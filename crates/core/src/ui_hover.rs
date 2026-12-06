@@ -327,6 +327,12 @@ impl AppState {
             for i in 0..3 {
                 out.push(HoverSpot { rect: Rect::new(0.0, body_top + i as f32 * row_h, self.width, row_h), tip: "" });
             }
+            if self.pop_glass() {
+                let (cancel, go) = self.migrate_confirm_buttons();
+                out.push(HoverSpot { rect: cancel, tip: "" });
+                out.push(HoverSpot { rect: go, tip: "" });
+                return true;
+            }
             out.push(HoverSpot { rect: Rect::new(0.0, btn_top, self.width * 0.45, btn_h), tip: "" });
             out.push(HoverSpot { rect: Rect::new(self.width * 0.45, btn_top, self.width * 0.55, btn_h), tip: "" });
             return true;

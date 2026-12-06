@@ -7504,6 +7504,12 @@ impl AppState {
     pub fn migrate_confirm_layout(&self) -> (f32, f32, f32, f32, f32) {
         let d = self.density;
         let top = self.migrate_panel().y;
+        if self.pop_glass() {
+            // The glass sheet: the header's buttons are the "buttons" row, the options follow the
+            // line that says where to.
+            let bar = glass_parts::sheet_bar(self.migrate_panel(), d);
+            return (0.0, top + (glass_parts::SHEET_BAR_DP + ui_pop::MIGRATE_SUB_DP) * d, ui_pop::MIGRATE_ROW_DP * d, bar.close.y, glass_parts::CONTROL_DP * d);
+        }
         let shift = if self.modern() { 12.0 * d } else { 0.0 };
         let body = top + 64.0 * d + shift;
         let row = 46.0 * d;
@@ -7514,6 +7520,12 @@ impl AppState {
     pub fn migrate_confirm_buttons(&self) -> (Rect, Rect) {
         let d = self.density;
         let panel = self.migrate_panel();
+        if self.pop_glass() {
+            // Cancel is the header's round X; Migrate is the action capsule at its right.
+            let bar = glass_parts::sheet_bar(panel, d);
+            let w = 112.0 * d;
+            return (bar.close, Rect::new(panel.x + panel.w - 16.0 * d - w, bar.close.y + (bar.close.h - glass_parts::BTN_ROW_DP * d) * 0.5, w, glass_parts::BTN_ROW_DP * d));
+        }
         let (_, _, _, top, h) = self.migrate_confirm_layout();
         let bw = (panel.w - 44.0 * d) * 0.5;
         (Rect::new(panel.x + 16.0 * d, top, bw, h), Rect::new(panel.x + 28.0 * d + bw, top, bw, h))

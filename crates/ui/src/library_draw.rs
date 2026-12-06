@@ -249,12 +249,13 @@ pub(crate) fn draw_empty_view(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         EmptyIcon::Clock => LineIcon::Clock,
         EmptyIcon::Compass => LineIcon::Compass,
     };
-    let button = p.button.as_deref().map(|b| (b, ButtonKind::Quiet));
+    // The page's one main action is the kit's wide accent capsule in Modern.
+    let button = p.button.as_deref().map(|b| (b, if pal.round { ButtonKind::Primary } else { ButtonKind::Quiet }));
     let second = p.second_button.as_deref().map(|b| (b, ButtonKind::Quiet));
     draw_empty_parts(gl, r, batch, st, pal, &p.layout, icon, &p.title, &p.text, [button, second]);
 }
 
-/// The one part every empty page is drawn with: a tile with a line icon, the 17 line, the
+/// The one part every empty page is drawn with: a circle (Classic: a tile) with a line icon, the 17 line, the
 /// grey line (at most two lines, centred) and up to two buttons, each in the rectangle
 /// `EmptyLayout` gave it. Round in Modern, square in Classic.
 #[allow(clippy::too_many_arguments)]
@@ -271,7 +272,8 @@ pub(crate) fn draw_empty_parts(
     buttons: [Option<(&str, ButtonKind)>; 2],
 ) {
     let d = st.density;
-    batch.rect(e.icon, glass::ctl_fill(pal), if pal.round { 20.0 * d } else { 0.0 });
+    // The kit's empty page puts its symbol in a circle (Classic keeps its square tile).
+    batch.rect(e.icon, glass::ctl_fill(pal), if pal.round { e.icon.h * 0.5 } else { 0.0 });
     glass::draw_line_icon(batch, icon, e.icon.x + e.icon.w * 0.5, e.icon.y + e.icon.h * 0.5, 28.0 * d, Rgba::hex(pal.sub));
     let cx = e.title.x + e.title.w * 0.5;
     let (tem, bem) = (pal.px(Role::SubTitle, d), pal.px(Role::Body, d));
