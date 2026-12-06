@@ -87,14 +87,19 @@ fn at_form(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4],
 /// `i` at `a` (0 gone, 1 whole) where it stands. Real glass forms the way glass does: the shader
 /// eases in its bend, tint and light edge (`materialise`) and, for a pane, the blurred body
 /// itself (`params[1]`, how much of the body is held back), so the pane does not pop in whole
-/// on the first frame. Everything else (and flat glass) fades by its colour.
+/// on the first frame. Everything else (and flat glass, which also scales its light edge) fades
+/// by its colour.
 fn fade(mut i: Instance, a: f32) -> Instance {
-    if is_real_glass(&i) {
+    if i.params[3] == manga_draw::batch::KIND_GLASS {
+        // Glass's light edge is added by the shader on top of its colour, so every kind of glass
+        // scales it by `materialise` (flat glass also fades its colour, below).
         i.uv[1] *= a;
-        if i.params[2] < 0.5 {
-            i.params[1] = 1.0 - a;
+        if is_real_glass(&i) {
+            if i.params[2] < 0.5 {
+                i.params[1] = 1.0 - a;
+            }
+            return i;
         }
-        return i;
     }
     for c in &mut i.color {
         *c *= a;
@@ -262,8 +267,9 @@ mod tests {
         let bb = [100.0, 900.0, 980.0, 1400.0];
         let f = glass_panel(true);
         let half = at_form(f, 0.5, Style::Form, false, bb, 1080.0, 2400.0);
-        assert_eq!(half.uv[1], f.uv[1]);
         assert!((half.color[3] - f.color[3] * 0.5).abs() < 1e-6, "flat glass fades its colour");
+        assert_eq!(half.params[1], f.params[1], "and has no blurred body to hold back");
+        assert!((half.uv[1] - 0.5).abs() < 1e-6, "its light edge is added on top of the colour, so it fades by materialise too: {:?}", half.uv);
     }
 
     #[test]
