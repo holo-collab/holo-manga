@@ -332,8 +332,14 @@ impl Prompt {
         Rect::new(b.x + pad, b.y + 64.0 * d, b.w - 2.0 * pad, 40.0 * d)
     }
 
-    /// Draws over the app's frame.
+    /// Draws over the app's frame. Classic in a computer's window has Modern's box, drawn square.
     pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+        manga_draw::batch::set_square(st.classic_desk());
+        self.draw_shapes(gl, r, batch, st);
+        manga_draw::batch::set_square(false);
+    }
+
+    fn draw_shapes(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
         let d = st.density;
         batch.clear();
         match self.inline_rect(st.window_w(), st.frame_shift()) {
