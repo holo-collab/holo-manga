@@ -43,6 +43,8 @@ pub enum Msg {
     /// A source's settings entries (see settings_panel).
     Settings { source: i64, json: String, err: String },
     Resolved { json: String, err: String },
+    /// The add-on's numbers for the version that loads (the loading line).
+    TorrentStats(manga_core::player::TorrentStats),
     /// A video's address ready to play, and the hold that keeps its relay up.
     PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
     PlayFailed(String),
@@ -203,6 +205,8 @@ pub struct Host {
     images: Pool,
     /// Two chapters at a time, so a big queue doesn't crowd out browsing.
     downloads: Pool,
+    /// The add-on's quick calls (numbers, close), apart from the busy lists.
+    tio_calls: Pool,
 }
 
 /// The extension helper stops after this long unused, giving its memory back.
@@ -669,7 +673,7 @@ impl Host {
                 let _ = s.idle_changed.wait_timeout(limit, every);
             }
         });
-        Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(6, "images"), downloads: Pool::new(2, "downloads") }
+        Host { shared, lists: Pool::new(4, "lists"), images: Pool::new(6, "images"), downloads: Pool::new(2, "downloads"), tio_calls: Pool::new(1, "tio-calls") }
     }
 
     /// Downloads the Torrentio add-on from its release (or the test override), checked against
@@ -963,6 +967,26 @@ impl Host {
                     Err(e) => (String::new(), e),
                 };
                 s.send(Msg::Resolved { json, err });
+            }),
+            // The loading line's numbers: only asked of an add-on that is already running, on a
+            // place of their own so a long resolve never holds them back.
+            AppCmd::PollTorrentStats { hash } => self.tio_calls.run(move || {
+                let Some(t) = s.tio_running() else { return };
+                if let Ok(v) = t.stats(&hash) {
+                    s.send(Msg::TorrentStats(manga_core::player::TorrentStats {
+                        down_bps: v["down_bps"].as_u64().unwrap_or(0),
+                        sharers: v["sharers"].as_u64().unwrap_or(0) as u32,
+                        have_bytes: v["have_bytes"].as_u64().unwrap_or(0),
+                        waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
+                        blocked: v["state"] == "blocked",
+                    }));
+                }
+            }),
+            // The player closed: a running add-on pauses what it was fetching and stops sharing.
+            AppCmd::CloseTorrent => self.tio_calls.run(move || {
+                if let Some(t) = s.tio_running() {
+                    let _ = t.close();
+                }
             }),
             AppCmd::PlayVideo { url, headers, resume_ms, title } => self.lists.run(move || {
                 // Saved files play as they are; anything online goes through the relay, which
@@ -1397,6 +1421,49 @@ mod tests {
         assert_eq!((played, resume_ms), (url, 5), "the player gets the add-on's own address");
         assert!(hold.is_none(), "nothing of the extension helper is held");
         assert!(!host.engine_running(), "no relay, so no Java");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn asked(dir: &Path) -> String {
+        std::fs::read_to_string(torrentio::dir(dir).join("data/requests.log")).unwrap_or_default()
+    }
+
+    #[test]
+    fn asking_for_the_numbers_gives_the_players_loading_line_its_words() {
+        use manga_core::player::TorrentStats;
+        let (host, rx, dir) = with_addon("tio-stats");
+        // Nothing running, nothing asked: the poll never wakes the add-on.
+        host.handle(AppCmd::PollTorrentStats { hash: "a".repeat(40) });
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(started(&dir), 0, "a poll alone never starts the add-on");
+        host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
+        assert!(matches!(next_not_sources(&rx), Msg::Resolved { .. }));
+        host.handle(AppCmd::PollTorrentStats { hash: "a".repeat(40) });
+        let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
+        assert_eq!(got, TorrentStats { down_bps: 2048, sharers: 3, have_bytes: 4096, waited_ms: 1500, blocked: false });
+        host.handle(AppCmd::PollTorrentStats { hash: "b".repeat(40) });
+        let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
+        assert!(got.blocked, "a metered connection with mobile data off says blocked");
+        assert!(asked(&dir).contains(&format!("stats?hash={}", "a".repeat(40))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_the_player_tells_the_addon_and_only_a_running_one() {
+        let (host, rx, dir) = with_addon("tio-close");
+        host.handle(AppCmd::CloseTorrent);
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(started(&dir), 0, "closing never starts the add-on");
+        host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
+        assert!(matches!(next_not_sources(&rx), Msg::Resolved { .. }));
+        host.handle(AppCmd::CloseTorrent);
+        for _ in 0..100 {
+            if asked(&dir).contains("/close ") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(asked(&dir).lines().any(|l| l.starts_with("POST /") && l.contains("/close ")), "{}", asked(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

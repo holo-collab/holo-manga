@@ -496,7 +496,7 @@ mod tests {
         assert!(t.owns_url(r["url"].as_str().unwrap()));
         // An error under the secret comes back as its own sentence.
         assert_eq!(t.resolve("tio|bad|1").err().unwrap(), "Nobody is sharing this version right now. Pick another one.");
-        assert_eq!(t.stats("a".repeat(40).as_str()).unwrap()["state"], "ready");
+        assert_eq!(t.stats("a".repeat(40).as_str()).unwrap()["state"], "loading");
         assert!(t.settings().is_ok());
         assert!(t.close().is_ok());
         let log = std::fs::read_to_string(data_of(&d).join("requests.log")).unwrap();

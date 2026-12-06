@@ -61,7 +61,10 @@ class H(BaseHTTPRequestHandler):
         if path == "cover.png":
             return self.reply(200, png(), "image/png")
         if path == "stats":
-            return self.reply(200, {"state": "ready", "error": ""})
+            hash = query.split("hash=")[-1]
+            if hash.startswith("b" * 8):
+                return self.reply(200, {"state": "blocked", "down_bps": 0, "sharers": 0, "have_bytes": 0, "waited_ms": 0, "error": "You are on mobile data."})
+            return self.reply(200, {"state": "loading", "down_bps": 2048, "up_bps": 10, "sharers": 3, "have_bytes": 4096, "file_bytes": 99999, "waited_ms": 1500, "since_last_byte_ms": 40, "error": ""})
         if path == "settings":
             return self.reply(200, {"store_limit_bytes": 1, "mobile_data": False})
         if path in ("close", "network"):
