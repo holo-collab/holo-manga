@@ -89,7 +89,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
         if on {
-            batch.outline(*c, Rgba::hex(pal.switch_on), pal.r_card * d, 2.0 * d);
+            batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
             glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
         } else {
             batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);
@@ -287,7 +287,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                     // The bar sits 6 under the grey line: 4 high.
                     let bar = Rect::new(p.text_x, p.row.y + 60.5 * d, p.text_w, 4.0 * d);
                     batch.rect(bar, Rgba::hex(pal.track).with_alpha(pal.track_alpha), 2.0 * d);
-                    batch.rect(Rect::new(bar.x, bar.y, bar.w * share.max(0.02), bar.h), Rgba::hex(pal.switch_on), 2.0 * d);
+                    batch.rect(Rect::new(bar.x, bar.y, bar.w * share.max(0.02), bar.h), Rgba::hex(pal.main), 2.0 * d);
                 }
                 let (ex, ey) = (p.end.x + p.end.w * 0.5, p.end.y + p.end.h * 0.5);
                 if matches!(j.state, DlState::Failed(_)) {
@@ -326,7 +326,7 @@ fn draw_wide_look_cards(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             r.text(gl, batch, name, c.x + 12.0 * d, y0 + tb * d, pal.px(Role::RowTitle, d), c.w - 24.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             r.text(gl, batch, what, c.x + 12.0 * d, y0 + db * d, pal.px(Role::RowDesc, d), c.w - 24.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             if on {
-                batch.outline(*c, Rgba::hex(pal.switch_on), pal.r_card * d, 2.0 * d);
+                batch.outline(*c, Rgba::hex(pal.main), pal.r_card * d, 2.0 * d);
                 glass::draw_tick(batch, pal, d, c.x + c.w - 22.0 * d, c.y + 22.0 * d, true);
             } else {
                 batch.outline(*c, Rgba::hex(pal.row_div), pal.r_card * d, 1.0 * d);

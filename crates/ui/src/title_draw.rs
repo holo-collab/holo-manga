@@ -308,7 +308,7 @@ pub(crate) fn draw_end_glyph(batch: &mut Batch, pal: &Palette, d: f32, end: Chap
             batch.outline(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), track(pal), r, w);
             if p > 0 {
                 let n = ((p as usize * 36) / 100).max(2);
-                let col = Rgba::hex(pal.switch_on);
+                let col = Rgba::hex(pal.main);
                 let mut prev = (cx, cy - r);
                 for i in 1..=n {
                     let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * (p as f32 / 100.0) * i as f32 / n as f32;

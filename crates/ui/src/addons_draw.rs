@@ -21,7 +21,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     let hb = st.header_bottom();
     st.max_scroll = st.addons_max_scroll();
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
-    let bar_on = if pal.round { pal.switch_on } else { pal.accent };
+    let bar_on = if pal.round { pal.main } else { pal.accent };
     for row in st.addon_rows() {
         let card = row.card;
         if card.y + card.h < hb || card.y > st.height {

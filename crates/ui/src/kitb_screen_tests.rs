@@ -306,3 +306,27 @@ fn every_settings_section_is_drawn_and_none_of_its_words_run_past_the_card() {
         }
     }
 }
+
+/// The switch is green in Apple's colours, and only the switch: the ring round the chosen look
+/// (and the other marks that used to share the switch's blue) is the accent.
+#[test]
+fn the_chosen_looks_ring_is_the_accent_and_not_the_switchs_green() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let (_db, mut st) = settings_state(dark, Look::Modern, Some(SettingsSection::Appearance));
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        let pal = palette(&st);
+        // The look tiles and the theme control fill the top of the page; the first switch row
+        // starts below this band.
+        let (mut green, mut blue) = (0, 0);
+        for y in (0..(H as f32 * 0.40) as u32).step_by(2) {
+            for x in 0..W {
+                let p = px_at(&px, x as f32, y as f32);
+                green += near(p, pal.switch_on, 20) as u32;
+                blue += near(p, pal.main, 20) as u32;
+            }
+        }
+        assert_eq!(green, 0, "dark={dark}: nothing above the switches is the switch's green");
+        assert!(blue > 200, "dark={dark}: the chosen look's ring and tick are the accent ({blue} pixels)");
+    }
+}

@@ -1344,7 +1344,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             if st.filter_dot() {
                 // Something is hiding titles: a dot, 9 from the corner, 8 across.
                 let b = h.boxes[1];
-                batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.switch_on));
+                batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.main));
             }
             if h.n_boxes > 2 {
                 // A computer keeps its refresh button.
@@ -1405,7 +1405,7 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                     if st.extensions_dot() {
                         // Updates are waiting: a dot at the corner of the button.
                         let b = h.boxes[1];
-                        batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.switch_on));
+                        batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.main));
                     }
                 }
             }
