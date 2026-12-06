@@ -167,19 +167,19 @@ fn the_glass_rails_items_are_inside_its_panel_centred_in_its_height_and_a_tap_on
     // The panel is only as tall as its items (the floating bar's padding above the first and
     // below the last, like that bar turned upright) and sits in the middle of the screen's height.
     let pad = glass_parts::BAR_PAD_DP * D;
-    let (first_top, last_bottom) = (start, start + item_h * 5.0 - 4.0 * D);
+    let (first_top, last_bottom) = (start, start + item_h * 5.0);
     assert!((p.y - (first_top - pad)).abs() < 0.5 && (p.y + p.h - (last_bottom + pad)).abs() < 0.5, "the panel hugs the items: panel {}..{}, items {first_top}..{last_bottom}, padding {pad}", p.y, p.y + p.h);
     let safe_mid = (st.top_ins + st.height - st.bot_ins) * 0.5;
     assert!((p.y + p.h * 0.5 - safe_mid).abs() < 1.0, "the panel is in the middle of the screen's height: panel middle {}, screen middle {safe_mid}", p.y + p.h * 0.5);
     assert!(p.h < st.height * 0.6, "not from the top of the screen to the bottom: {} of {}", p.h, st.height);
     assert!(p.x > 0.0 && p.x + p.w < st.side_frame(), "the panel is inset from the strip's edges");
     for (i, tab) in MainTab::ALL.iter().enumerate() {
-        let (x, y) = (p.x + p.w * 0.5, start + item_h * (i as f32 + 0.5) - 2.0 * D);
+        let (x, y) = (p.x + p.w * 0.5, start + item_h * (i as f32 + 0.5));
         st.on_touch(0, x, y, 1000, &db);
         st.on_touch(2, x, y, 1030, &db);
         assert_eq!(st.screen, Screen::Main(*tab), "item {i}");
         let hover = st.hover_spot_at(x, y).expect("a hover spot on the item");
-        assert!(p.contains(hover.rect.x, hover.rect.y) && p.contains(hover.rect.x + hover.rect.w, hover.rect.y + hover.rect.h), "{tab:?}: lit inside the panel: {:?}", hover.rect);
+        assert!(hover.rect.x >= p.x && hover.rect.y >= p.y && hover.rect.x + hover.rect.w <= p.x + p.w + 0.01 && hover.rect.y + hover.rect.h <= p.y + p.h + 0.01, "{tab:?}: lit inside the panel: {:?}", hover.rect);
     }
     // The strip round the panel is not a tab.
     st.switch_main_tab(MainTab::Library, &db);
@@ -303,7 +303,7 @@ fn back_and_tab_changes_keep_the_rails_place_and_the_chosen_item_follows_the_pag
     // A tap on the rail's Browse item from a deep page goes to Browse.
     st.push_screen(Screen::Settings);
     st.fit_frame();
-    let (x, y) = (panel.x + panel.w * 0.5, layout.0 + layout.1 * 3.5 - 2.0 * D);
+    let (x, y) = (panel.x + panel.w * 0.5, layout.0 + layout.1 * 3.5);
     st.on_touch(0, x, y, 1000, &db);
     st.on_touch(2, x, y, 1030, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::Browse), "the rail works from a page opened from a tab");
@@ -356,10 +356,10 @@ fn wide_touch_is_the_modern_phone_with_the_rail_and_560_dp_of_room() {
 fn on_a_short_screen_the_rails_panel_takes_the_height_there_is_with_8_dp_from_the_safe_edges() {
     let (_db, mut st) = fold(Look::Modern, 4);
     st.set_window_width(830.0 * D);
-    for h in [330.0, 300.0, 250.0] {
+    for h in [300.0, 280.0, 250.0] {
         st.height = h * D;
         let (p, (start, item_h)) = (st.rail_panel_rect(), st.sidebar_layout());
         assert!((p.y - (st.top_ins + 8.0 * D)).abs() < 0.5 && (p.y + p.h - (st.height - st.bot_ins - 8.0 * D)).abs() < 0.5, "{h} dp: the panel takes the height there is: {p:?}");
-        assert!(start >= p.y && start + item_h * 5.0 - 4.0 * D <= p.y + p.h + 0.5, "{h} dp: all five items inside the panel, nothing cut");
+        assert!(start >= p.y && start + item_h * 5.0 <= p.y + p.h + 0.5, "{h} dp: all five items inside the panel, nothing cut");
     }
 }

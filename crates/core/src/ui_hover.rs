@@ -27,19 +27,18 @@ impl AppState {
         let d = self.density;
         let side = self.side_frame();
         if side > 0.0 && x < side {
+            if self.rail_on() {
+                // The upright bar has no words, so a hover names the tab it is over.
+                let tab = self.rail_tab_at(x, y)?;
+                let i = MainTab::ALL.iter().position(|t| *t == tab)?;
+                return Some(HoverSpot { rect: self.rail_tab_rect(i), tip: tab.label() });
+            }
             let (start, item) = self.sidebar_layout();
             let i = ((y - start) / item).floor();
             if y < start || i as usize >= MainTab::ALL.len() {
                 return None;
             }
-            let rect = if self.rail_on() {
-                // The glass rail's items sit inside its inset panel.
-                let p = self.sidebar_rect();
-                if !p.contains(x, y) {
-                    return None;
-                }
-                Rect::new(p.x + 6.0 * d, start + i * item, p.w - 12.0 * d, item - 4.0 * d)
-            } else if self.modern() {
+            let rect = if self.modern() {
                 // Modern's rows sit inside the inset panel; its margin is not a button.
                 if !self.sidebar_rect().contains(x, y) {
                     return None;
@@ -637,9 +636,8 @@ impl AppState {
                             let p = self.sidebar_rect();
                             Rect::new(p.x + 12.0 * d, start + i as f32 * item, p.w - 24.0 * d, 44.0 * d)
                         } else if self.rail_glass() {
-                            // The glass rail's items sit inside its inset panel.
-                            let p = self.rail_panel_rect();
-                            Rect::new(p.x + 6.0 * d, start + i as f32 * item, p.w - 12.0 * d, item - 4.0 * d)
+                            // The upright bar's tabs.
+                            self.rail_tab_rect(i)
                         } else {
                             Rect::new(4.0 * d, start + i as f32 * item, rail - 8.0 * d, item)
                         };
