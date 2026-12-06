@@ -22,6 +22,12 @@ impl AppState {
         if let Some((b, _)) = self.addon_dialog_rects() {
             return Some(b);
         }
+        // The chapter and episode list over the reader or the player.
+        if self.jump_open {
+            if let Some(l) = self.jump_layout() {
+                return Some(l.panel);
+            }
+        }
         match self.screen {
             Screen::Player => {
                 return self.player.as_ref().is_some_and(|p| p.drawer_open && !p.pip).then(|| self.player_drawer_rect());

@@ -450,3 +450,18 @@ fn the_players_back_closes_the_list_first() {
     assert!(!st.jump_open && st.screen == Screen::Player, "the player stays open");
     assert!(!st.jump_key(ReaderKey::Down), "keys are the player's again");
 }
+
+#[test]
+fn the_list_panel_is_a_modal_shape_so_nothing_under_it_reacts() {
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st, _m) = reader_of(look, 30, 10);
+        assert!(!st.modal_open());
+        open_list(&mut st, &db);
+        let panel = st.jump_layout().unwrap().panel;
+        assert_eq!(st.modal_rect(), Some(panel), "{look:?}: the open list is the modal shape");
+        assert!(st.on_modal(panel.x + 5.0, panel.y + 5.0));
+        assert!(!st.on_modal(2.0, 2.0));
+        st.close_jump_list();
+        assert!(!st.modal_open());
+    }
+}
