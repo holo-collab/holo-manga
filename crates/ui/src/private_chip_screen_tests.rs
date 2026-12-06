@@ -221,6 +221,22 @@ fn the_private_chip_matches_its_neighbours_on_a_phone_and_a_computer_window() {
             let chosen = settle(&gl, &mut r, &mut pages, &mut st, size);
             save(&format!("chip-chosen-{tag}"), &chosen);
             assert!(chosen != locked, "{tag}");
+            if look == Look::Modern {
+                // The chosen chip's padlock and word show against its fill, in both Frosted settings.
+                let hit = st.cat_tab_hits[n - 1];
+                let (d, sx, w) = (st.density, if desk_window { st.frame_shift() } else { 0.0 }, size.0 as usize);
+                let fill = pixel(&chosen, w, hit.x + sx + 7.0 * d, hit.y + hit.h * 0.5);
+                let mut ink = 0;
+                for y in (hit.y + 0.3 * hit.h) as usize..(hit.y + 0.7 * hit.h) as usize {
+                    for x in (hit.x + sx + 12.0 * d) as usize..(hit.x + sx + hit.w - 12.0 * d) as usize {
+                        let c = pixel(&chosen, w, x as f32, y as f32);
+                        if (0..3).map(|k| (c[k] as i32 - fill[k] as i32).abs()).sum::<i32>() > 120 {
+                            ink += 1;
+                        }
+                    }
+                }
+                assert!(ink > 40, "{tag}: the chosen Private chip has its lock and word in a colour that shows ({ink} pixels)");
+            }
         }
     }
 }

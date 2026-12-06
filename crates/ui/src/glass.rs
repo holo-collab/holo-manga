@@ -552,8 +552,9 @@ pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 }
 
 /// The colour of a chip's words: what `draw_row_chip` writes them in.
-fn chip_ink(pal: &Palette, chosen: bool, glass: bool) -> Rgba {
-    if !glass {
+fn chip_ink(pal: &Palette, chosen: bool) -> Rgba {
+    // Modern's chip is the same piece with Frosted glass on or off; only Classic's is flat.
+    if !pal.round {
         return Rgba::hex(if chosen { pal.accent } else { pal.sub });
     }
     if !chosen {
@@ -578,7 +579,7 @@ pub(crate) fn lock_chip_room(chip_w: f32, d: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_row_chip_lock(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, glass: bool, open: bool) {
     draw_row_chip(gl, r, batch, pal, d, rect, "", chosen, glass);
-    let col = chip_ink(pal, chosen, glass);
+    let col = chip_ink(pal, chosen);
     let (icon, gap, pad) = (16.0 * d, 6.0 * d, gp::CHIP_PAD_DP * d);
     draw_line_icon(batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, rect.x + pad + icon * 0.5, rect.y + rect.h * 0.5, icon, col);
     let em = pal.px(Role::Chip, d);
