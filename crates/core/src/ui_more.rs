@@ -5,6 +5,9 @@ use std::borrow::Cow;
 use super::glass_parts::{RowEnd, RowLead};
 use ui_parts::{desc_lines, row_height_dp};
 
+/// The name of the translation queue page: its row on More and its own title.
+pub const TRANSLATIONS_TITLE: &str = "Translation queue";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoreRow {
     DownloadedOnly,
@@ -430,7 +433,7 @@ impl AppState {
             Addons => ("Add-ons", self.addons_summary().into()),
             Translations => {
                 let running = self.translating.len();
-                ("Translation queue", if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
+                (TRANSLATIONS_TITLE, if running > 0 { format!("{running} running").into() } else { "Nothing waiting".into() })
             }
             Settings => ("Settings", if modern { "" } else { "Appearance, Library, Reader, Player, Browse" }.into()),
             About => ("About", if modern { "" } else { "Version 0.6.1" }.into()),

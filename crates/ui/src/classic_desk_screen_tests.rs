@@ -458,3 +458,34 @@ fn classics_cards_and_covers_are_square_and_sit_where_modern_puts_them() {
         }
     }
 }
+
+/// Frosted glass is a Modern setting: on a computer in Classic every page and pop-up is drawn the
+/// same with it on or off, so Classic's Appearance does not offer it.
+#[test]
+fn frosted_glass_changes_nothing_in_classic_on_a_computer() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        let mut draws: Vec<Vec<(String, Vec<u8>)>> = Vec::new();
+        for frosted in [true, false] {
+            let mut all = Vec::new();
+            let mut sets = pages_for(&gl, &mut r, &mut pages, Look::Classic, dark, 1280.0, 800.0);
+            sets.extend(popup_states(&gl, &mut r, &mut pages, Look::Classic, dark, 1280.0, 800.0));
+            for (name, mut st) in sets {
+                st.settings.frosted_glass = frosted;
+                all.push((name.to_string(), settle(&gl, &mut r, &mut pages, &mut st)));
+            }
+            draws.push(all);
+        }
+        for ((n, on), (_, off)) in draws[0].iter().zip(&draws[1]) {
+            let bbox = || {
+                let w = 2560usize;
+                let d: Vec<usize> = (0..on.len() / 4).filter(|&i| on[i * 4..i * 4 + 4] != off[i * 4..i * 4 + 4]).collect();
+                (d.len(), d.iter().map(|i| i % w).min(), d.iter().map(|i| i % w).max(), d.iter().map(|i| i / w).min(), d.iter().map(|i| i / w).max())
+            };
+            assert!(on == off, "dark {dark}: {n} is drawn differently with Frosted glass on and off in Classic on a computer {:?}", bbox());
+        }
+    }
+}

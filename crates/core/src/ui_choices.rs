@@ -133,6 +133,12 @@ impl AppState {
         !self.desktop || self.more_two_col()
     }
 
+    /// Frosted glass is Modern's setting: in Classic on a computer nothing is drawn differently
+    /// with it on or off, so Appearance does not offer it there (the rows below move up).
+    pub fn frosted_row_shown(&self) -> bool {
+        !self.classic_desk()
+    }
+
     fn frosted_row_h(&self) -> f32 {
         glass_parts::row_min_dp(if self.frosted_row_two() { 2 } else { 1 })
     }
@@ -140,7 +146,7 @@ impl AppState {
     /// Where the Reduce motion row starts (dp from the top of the page): a card of its own
     /// under Frosted glass, as tall as it.
     fn reduce_row_y(&self) -> f32 {
-        FROSTED_Y + self.frosted_row_h() + 12.0
+        FROSTED_Y + if self.frosted_row_shown() { self.frosted_row_h() + 12.0 } else { 0.0 }
     }
 
     /// What Reduce motion says it does, and that the device decides until the switch is used.
@@ -267,6 +273,9 @@ impl AppState {
     /// The Frosted glass row (Modern only).
     pub fn frosted_row_rect(&self) -> Rect {
         let d = self.density;
+        if !self.frosted_row_shown() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
         if self.modern() {
             return self.card_row_rect(Rect::new(0.0, self.appearance_top() + FROSTED_Y * d, self.width, self.frosted_row_h() * d));
         }

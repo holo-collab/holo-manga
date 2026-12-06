@@ -40,6 +40,10 @@ pub(crate) fn bar_glass(st: &AppState) -> Fill {
 /// glass colour over the page, or solid in the glass colour when glass is off. (Nothing
 /// passes under a header any more: it is plain page and only its controls are glass.)
 pub(crate) fn control_glass(st: &AppState) -> Fill {
+    // Classic on a computer is plain colour whatever Frosted glass says.
+    if st.classic_desk() {
+        return Fill::Solid;
+    }
     match (st.settings.frosted_glass, st.settings.look) {
         (true, Look::Modern) => Fill::Frost,
         (true, _) => Fill::Tint,
@@ -250,7 +254,7 @@ fn draw_app_frame(
         }
         Screen::Translations => {
             draw_translations(gl, r, batch, st);
-            draw_sub_header(gl, r, batch, st, "Translations", &[]);
+            draw_sub_header(gl, r, batch, st, manga_core::ui::TRANSLATIONS_TITLE, &[]);
             draw_more_col_list(gl, r, batch, st);
         }
         Screen::Downloads => {

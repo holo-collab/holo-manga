@@ -102,10 +102,11 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
     crate::parts::draw_segmented(gl, r, batch, pal, d, &opts, &[modes[0].0, modes[1].0, modes[2].0], active);
     // Frosted glass and Reduce motion: a card of their own each; on a phone the words use two
     // lines.
-    let rows: [(Rect, &str, &str, bool); 2] = [
-        (st.frosted_row_rect(), "Frosted glass", st.glass_text(), st.settings.frosted_glass),
-        (st.reduce_row_rect(), "Reduce motion", st.reduce_motion_text(), st.reduced_motion()),
-    ];
+    let mut rows: Vec<(Rect, &str, &str, bool)> = Vec::with_capacity(2);
+    if st.frosted_row_shown() {
+        rows.push((st.frosted_row_rect(), "Frosted glass", st.glass_text(), st.settings.frosted_glass));
+    }
+    rows.push((st.reduce_row_rect(), "Reduce motion", st.reduce_motion_text(), st.reduced_motion()));
     for (f, name, words, on) in rows {
         card(batch, pal, d, f);
         let fg = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
@@ -404,7 +405,8 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
         // Frosted glass and Reduce motion draw as every other row does: the note wraps to the
         // lines the row was made for.
         let toggles = st.appearance_toggle_rows();
-        for (k, (rect, (title, sub, kind))) in [&b.frosted, &b.reduce].into_iter().zip(toggles.iter()).enumerate() {
+        let boxes: Vec<&Option<Rect>> = if st.frosted_row_shown() { vec![&b.frosted, &b.reduce] } else { vec![&b.reduce] };
+        for (k, (rect, (title, sub, kind))) in boxes.into_iter().zip(toggles.iter()).enumerate() {
             let Some(f) = rect else { continue };
             let f = at(f);
             if f.y + f.h < hb || f.y > bottom {
@@ -412,7 +414,7 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             }
             let frame_inset = gp::SIDE_DP * d;
             crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false, false);
-            if k == 1 {
+            if k + 1 == toggles.len() {
                 rule(batch, pal, d, f, f.y + f.h);
             }
         }

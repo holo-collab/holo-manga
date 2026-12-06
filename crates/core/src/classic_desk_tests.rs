@@ -42,7 +42,12 @@ fn layout(st: &AppState) -> String {
     let _ = write!(out, " | history {:?}", st.history_cells());
     let _ = write!(out, " | sources {:?}", st.source_cells());
     let _ = write!(out, " | more list {:?}", st.more_list_rows());
-    let _ = write!(out, " | looks {:?} {:?}", st.look_card_rects(), (st.theme_option_rects(), st.frosted_row_rect(), st.reduce_row_rect()));
+    // Classic's Appearance has no Frosted glass row (it changes nothing there), so that row is
+    // skipped and Reduce motion is compared where it would sit with the row taken out.
+    let skipped = if st.frosted_row_shown() { st.frosted_row_rect().h + 12.0 * st.density } else { 0.0 };
+    let mut reduce = st.reduce_row_rect();
+    reduce.y -= skipped;
+    let _ = write!(out, " | looks {:?} {:?}", st.look_card_rects(), (st.theme_option_rects(), reduce));
     let _ = write!(out, " | title {:?} {:?}", st.title_two_pane(), st.desk_title());
     out
 }

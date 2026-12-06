@@ -512,11 +512,13 @@ impl AppState {
 
     /// The Frosted glass and Reduce motion rows of the wide Appearance card (Modern), as rows
     /// the same wrap layout reads: the name, the note and a switch.
-    pub fn appearance_toggle_rows(&self) -> [(String, String, SetRowKind); 2] {
-        [
-            ("Frosted glass".to_string(), self.glass_text().to_string(), SetRowKind::Toggle(self.settings.frosted_glass)),
-            ("Reduce motion".to_string(), self.reduce_motion_text().to_string(), SetRowKind::Toggle(self.reduced_motion())),
-        ]
+    pub fn appearance_toggle_rows(&self) -> Vec<(String, String, SetRowKind)> {
+        let mut rows = Vec::with_capacity(2);
+        if self.frosted_row_shown() {
+            rows.push(("Frosted glass".to_string(), self.glass_text().to_string(), SetRowKind::Toggle(self.settings.frosted_glass)));
+        }
+        rows.push(("Reduce motion".to_string(), self.reduce_motion_text().to_string(), SetRowKind::Toggle(self.reduced_motion())));
+        rows
     }
 
     /// The wide page's layout, worked out again only when something it depends on changes.
@@ -595,8 +597,11 @@ impl AppState {
                     let track_y = ty + (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
                     theme = Some((name, gp::segmented(card.x + 16.0 * d, track_y, col_w - 32.0 * d, 3, d).taps));
                     let fy = track_y + (gp::SEG_H_DP + 12.0) * d;
-                    frosted = Some(Rect::new(card.x, fy + toggles[0].0, col_w, toggles[0].1));
-                    reduce = Some(Rect::new(card.x, fy + toggles[1].0, col_w, toggles[1].1));
+                    let mut at = toggles.iter();
+                    if self.frosted_row_shown() {
+                        frosted = at.next().map(|t| Rect::new(card.x, fy + t.0, col_w, t.1));
+                    }
+                    reduce = at.next().map(|t| Rect::new(card.x, fy + t.0, col_w, t.1));
                 } else {
                     let w = ((col_w - 48.0 * d) * 0.5).min(200.0 * d);
                     let (ly, lh) = (card.y + 12.0 * d, 176.0 * d - 24.0 * d);
