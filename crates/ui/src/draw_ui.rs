@@ -5173,7 +5173,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
             r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(pal.accent), pal.weight(Role::Heading));
             let tx = cx + 74.0 * d + sh;
-            let tw = cw - 172.0 * d - 2.0 * sh;
+            let tw = cw - 164.0 * d - 2.0 * sh;
             r.text(gl, batch, &ext.name, tx, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), tw - if ext.nsfw != 0 { 36.0 * d } else { 0.0 }, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if ext.nsfw != 0 {
                 let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), tw - 36.0 * d, pal.weight(Role::RowTitle));
@@ -5192,7 +5192,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             } else {
                 "Install"
             };
-            let b = Rect::new(cx + cw - 86.0 * d - sh, y + (row_h - 36.0 * d) * 0.5, 72.0 * d, 36.0 * d);
+            let b = Rect::new(cx + cw - 82.0 * d - sh, y + (row_h - 36.0 * d) * 0.5, 68.0 * d, 36.0 * d);
             draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Quiet, false);
         }
     }
