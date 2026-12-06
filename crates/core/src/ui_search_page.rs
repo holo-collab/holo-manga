@@ -115,6 +115,40 @@ impl AppState {
         Some(Rect::new(x0, super::glass_parts::header_cy(self.top_ins, d) - 22.0 * d, (x1 - x0).max(1.0), 44.0 * d))
     }
 
+    /// Modern with Frosted glass on, on a page whose search is the inline one: the one glass
+    /// field that runs from Back to the cross (Back's chevron sits in its left end, the cross in
+    /// its right, the typing box between them).
+    pub fn inline_field_rect(&self) -> Option<Rect> {
+        if !(self.modern() && self.settings.frosted_glass) || self.search_field_rect().is_some() {
+            return None;
+        }
+        let d = self.density;
+        let (cx, side) = (self.content_left(), super::glass_parts::SIDE_DP * d);
+        let cy = super::glass_parts::header_cy(self.top_ins, d);
+        Some(Rect::new(cx + side, cy - 22.0 * d, (self.content_width() - 2.0 * side).max(1.0), 44.0 * d))
+    }
+
+    /// How far the inline search's field has grown out of the search button, 0..1 (1 when it
+    /// is simply there: Classic, Frosted glass off, the Search page's own field).
+    pub fn search_morph(&self) -> f32 {
+        if self.inline_field_rect().is_none() {
+            return if self.search_active { 1.0 } else { 0.0 };
+        }
+        self.motion.search.x.clamp(0.0, 1.05)
+    }
+
+    /// The inline search's header is drawn whole (not still growing out of, or shrinking into,
+    /// its button).
+    pub fn search_whole(&self) -> bool {
+        self.search_active && self.search_morph() >= 0.999
+    }
+
+    /// The glass field is between the button and its open size: the ordinary header is drawn
+    /// and the field is laid over it.
+    pub fn search_morphing(&self) -> bool {
+        self.inline_field_rect().is_some() && !self.search_whole() && (self.search_active || self.motion.search.x > 0.002)
+    }
+
     /// The cross at the field's right end.
     pub fn search_clear_rect(&self) -> Option<Rect> {
         let f = self.search_field_rect()?;

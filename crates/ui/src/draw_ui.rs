@@ -318,6 +318,10 @@ fn draw_app_frame(
         Screen::Reader | Screen::Player => {}
     }
 
+    if st.search_morphing() {
+        draw_inline_field(batch, st, st.search_morph());
+    }
+
     let over_from = batch.len();
     if st.lib_sheet_open {
         draw_lib_sheet(gl, r, batch, st);
@@ -923,6 +927,30 @@ fn draw_holo_checkbox(batch: &mut Batch, pal: &Palette, x: f32, y: f32, d: f32, 
     }
 }
 
+/// Modern with Frosted glass on: the inline search's one glass field from Back to the cross,
+/// `m` of the way open (1 is whole). It grows out of the search button it was opened from
+/// (`motion::menu_shape`: place, size and corner move together, the glass forming in the first
+/// part, the chevron and cross arriving last); the page colour covers the old header as it
+/// grows. Reduced motion: the whole field fades in place.
+fn draw_inline_field(batch: &mut Batch, st: &AppState, m: f32) {
+    batch.mark_controls();
+    let (pal, d) = (palette(st), st.density);
+    let Some(f) = st.inline_field_rect() else { return };
+    let from = st.search_from.unwrap_or(f);
+    let sh = manga_core::motion::menu_shape(m, st.motion.reduced, [from.x, from.y, from.w, from.h], from.h * 0.5, [f.x, f.y, f.w, f.h], f.h * 0.5);
+    let cover = if m >= 0.999 { 1.0 } else { manga_core::motion::sstep(0.0, 0.6, m) };
+    let band = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
+    batch.rect(band, Rgba::hex(bar_fill(st, pal)).with_alpha(cover), 0.0);
+    let live = manga_draw::glass::Live { materialise: sh.materialise, thickness: sh.thickness, ..Default::default() };
+    glass::glass_surface_live(batch, pal, d, Rect::new(sh.x, sh.y, sh.w, sh.h), sh.radius, control_glass(st), bg(st), false, live);
+    if sh.words > 0.01 {
+        let ink = glass::glass_ink(pal, false).with_alpha(sh.words);
+        let cy = f.y + f.h * 0.5;
+        glass::draw_back_chevron(batch, f.x + 22.0 * d, cy, d, ink);
+        glass::draw_cross(batch, f.x + f.w - 22.0 * d, cy, d, ink);
+    }
+}
+
 fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     batch.mark_controls();
     let pal = palette(st);
@@ -933,6 +961,10 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let cw = st.content_width();
     batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
     let cy = gp::header_cy(st.top_ins, d);
+    if st.inline_field_rect().is_some() {
+        draw_inline_field(batch, st, 1.0);
+        return;
+    }
     if pal.round {
         // Back and Clear are round glass buttons at the margins; the field's underline runs
         // between them where the system's text box sits.
@@ -972,7 +1004,7 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
 
 fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, tab: MainTab) {
     let pal = palette(st);
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
         return;
     }
@@ -1605,7 +1637,7 @@ fn draw_sub_header_with_search(
     show_search: bool,
 ) {
     let pal = palette(st);
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
         return;
     }
@@ -1667,7 +1699,7 @@ fn draw_search_header_with_lang(
 ) {
     batch.mark_controls();
     let pal = palette(st);
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
         return;
     }
@@ -2994,7 +3026,7 @@ fn draw_private_library(
     }
 
     // Top bar header (drawn last so it covers scrolling cards cleanly)
-    if st.search_active {
+    if st.search_whole() {
         draw_inline_search_header(gl, r, batch, st);
     } else {
         if pal.round {

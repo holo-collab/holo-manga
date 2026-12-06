@@ -651,3 +651,88 @@ fn no_light_on_the_lines_of_a_sheet_that_is_still_rising() {
     run_to_rest(&mut st);
     assert!(st.hover_light_allowed(line));
 }
+
+// ---- inline search: a glass field that grows out of the search button ----
+
+/// The Library's search button (the header capsule's first control).
+fn search_button(st: &AppState) -> Rect {
+    st.header_rects().boxes[0]
+}
+
+fn open_search_by_tap(st: &mut AppState, db: &MangaDb) {
+    let b = search_button(st);
+    tap_rect(st, db, b);
+    assert!(st.search_active, "the tap opened the search");
+}
+
+#[test]
+fn the_search_field_is_one_glass_capsule_from_back_to_the_cross_with_the_typing_box_inside_it() {
+    let (_db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    let f = st.inline_field_rect().expect("a glass field in Modern with Frosted glass on");
+    let d = 3.0;
+    assert_eq!((f.x, f.x + f.w), (st.content_left() + 16.0 * d, st.content_left() + st.content_width() - 16.0 * d));
+    assert_eq!(f.h, 44.0 * d);
+    st.open_inline_search(String::new(), "Search...");
+    let Some(AppCmd::ShowInlineSearch { left_px, right_px, .. }) = st.cmds.iter().rev().find(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).cloned() else { panic!("no box") };
+    assert!(left_px as f32 >= f.x + 22.0 * d && (st.width - right_px as f32) <= f.x + f.w - 22.0 * d, "the box sits inside the field's rounded ends");
+    st.settings.frosted_glass = false;
+    assert!(st.inline_field_rect().is_none(), "Frosted glass off keeps the old Back, cross and underline");
+}
+
+#[test]
+fn a_tap_on_the_search_button_grows_the_field_out_of_it_and_back_shrinks_it_into_it() {
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    let btn = search_button(&st);
+    assert_eq!(st.search_morph(), 0.0);
+    open_search_by_tap(&mut st, &db);
+    assert_eq!(st.search_from, Some(btn), "it grows from the button's own place");
+    st.advance_motion_ms(16.0);
+    assert!(st.search_morph() < 0.5, "it starts at the button, not as a finished header: {}", st.search_morph());
+    st.advance_motion_ms(120.0);
+    let mid = st.search_morph();
+    assert!(mid > 0.05 && mid < 0.95, "on its way: {mid}");
+    assert!(st.needs_scroll_frame(), "the host keeps drawing while it grows");
+    st.advance_motion_ms(1500.0);
+    assert!((st.search_morph() - 1.0).abs() < 0.001);
+    // Back: the field shrinks into the button.
+    let cl = st.content_left();
+    tap(&mut st, &db, cl + 30.0, 100.0);
+    assert!(!st.search_active, "Back closed it");
+    st.advance_motion_ms(120.0);
+    let mid = st.search_morph();
+    assert!(mid > 0.05 && mid < 0.95, "shrinking, not gone at once: {mid}");
+    st.advance_motion_ms(1500.0);
+    assert_eq!(st.search_morph(), 0.0);
+    assert!(!st.needs_scroll_frame(), "nothing runs at rest");
+}
+
+#[test]
+fn leaving_the_page_with_the_search_open_or_arriving_with_one_applied_has_no_growth() {
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    open_search_by_tap(&mut st, &db);
+    st.advance_motion_ms(1500.0);
+    st.switch_main_tab(MainTab::Updates, &db);
+    st.advance_motion_ms(16.0);
+    assert!(!st.search_active);
+    assert_eq!(st.search_morph(), 0.0, "no shrinking field over another page's header");
+    st.library_query = "x".into();
+    st.switch_main_tab(MainTab::Library, &db);
+    st.advance_motion_ms(16.0);
+    assert!(st.search_active, "arrives with its search applied");
+    assert_eq!(st.search_morph(), 1.0, "already whole");
+}
+
+#[test]
+fn classic_and_frosted_glass_off_have_no_search_motion() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (db, mut st) = base(look);
+        st.settings.frosted_glass = frosted;
+        st.open_inline_search(String::new(), "Search...");
+        st.advance_motion_ms(16.0);
+        assert_eq!(st.search_morph(), 1.0, "{look:?}: the header is simply there");
+        let _ = &db;
+    }
+}

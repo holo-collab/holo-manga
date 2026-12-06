@@ -47,6 +47,10 @@ fn a_press_on_glass_lights_it_and_a_release_settles_back_to_rest() {
 #[test]
 fn a_bar_grows_one_percent() {
     let (db, mut st) = state(true);
+    // (300, 2200) is on the tab bar. With Frosted glass on the tab bar no longer grows (its mark
+    // lifts as a lens instead, see the tests below), so this keeps the 1% growth for a bar
+    // with the glass off.
+    st.settings.frosted_glass = false;
     st.on_touch(0, 300.0, 2200.0, 1000, &db);
     st.press_over = Some(true);
     for _ in 0..60 {

@@ -148,6 +148,11 @@ impl AppState {
         MainTab::ALL.iter().position(|x| *x == t).map(|i| i as f32)
     }
 
+    /// The inline search's glass field is open (1) or closed (0).
+    fn search_goal(&self) -> f32 {
+        if self.search_active && self.inline_field_rect().is_some() { 1.0 } else { 0.0 }
+    }
+
     fn mini_goal(&self) -> f32 {
         if self.bar_is_mini() { 1.0 } else { 0.0 }
     }
@@ -158,7 +163,7 @@ impl AppState {
         self.motion.reduced = self.reduced_motion();
         if !self.modern() {
             let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.pop, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
+            for s in [&mut m.menu, &mut m.pop, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.search] {
                 s.x = s.to;
                 s.v = 0.0;
             }
@@ -174,6 +179,10 @@ impl AppState {
         let goal = self.menu_goal();
         if goal != self.motion.menu.to {
             self.motion.menu.go(goal);
+        }
+        let sg = self.search_goal();
+        if sg != self.motion.search.to {
+            self.motion.search.go(sg);
         }
         let (og, tg) = (self.overlay_goal(), self.toast_goal());
         if og != self.motion.sheet.to {
@@ -222,6 +231,7 @@ impl AppState {
             || self.overlay_goal() != self.motion.sheet.to
             || self.toast_goal() != self.motion.toast.to
             || self.mini_goal() != self.motion.mini.to
+            || self.search_goal() != self.motion.search.to
             || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }
 
