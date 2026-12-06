@@ -170,6 +170,10 @@ fn an_alert_has_a_left_aligned_title_and_message_and_two_capsules_side_by_side()
         };
         let title_left = ink_row(b.y + 22.0 * d, b.y + 44.0 * d).expect("the title is drawn");
         assert!(title_left < b.x + 30.0 * d, "dark={dark}: the title starts at the left padding, at {} of a box from {}", title_left, b.x);
+        // The action is the kit's filled capsule in red; Cancel beside it is plain glass.
+        let (go, stay) = (px_at(&px, clear.x + clear.h, clear.y + clear.h * 0.25), px_at(&px, cancel.x + cancel.h, cancel.y + cancel.h * 0.25));
+        assert!(near(go, pal.red, 24), "dark={dark}: the action is filled red: {go:?}");
+        assert!(!near(stay, pal.red, 60), "dark={dark}: Cancel is not: {stay:?}");
     }
 }
 

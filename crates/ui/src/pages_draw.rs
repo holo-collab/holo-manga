@@ -368,7 +368,10 @@ pub(crate) fn draw_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
         r.text(gl, batch, line, b.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Body));
     }
     glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", manga_core::ui::ui_parts::ButtonKind::Quiet, false);
-    glass::draw_button(gl, r, batch, pal, d, go, go_label, manga_core::ui::ui_parts::ButtonKind::Quiet, true);
+    // The kit's alert: the action is the filled capsule (red here, both actions remove
+    // something), Cancel the plain one beside it. Classic keeps its two grey buttons.
+    let kind = if pal.round { manga_core::ui::ui_parts::ButtonKind::Primary } else { manga_core::ui::ui_parts::ButtonKind::Quiet };
+    glass::draw_button(gl, r, batch, pal, d, go, go_label, kind, true);
 }
 
 /// The box that asks before History clears.
