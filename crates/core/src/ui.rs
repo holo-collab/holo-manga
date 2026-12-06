@@ -2631,12 +2631,12 @@ impl AppState {
         self.search_text = initial.clone();
         let (top_px, height_px, left_px, right_px) = match (self.search_field_rect(), self.search_clear_rect()) {
             // The Search page's pill: the box sits between its magnifier and its cross.
-            (Some(f), Some(c)) => ((f.y).round() as i32, f.h.round() as i32, (f.x + 46.0 * d).round() as i32, (self.width - c.x).round() as i32),
+            (Some(f), Some(c)) => ((f.y).round() as i32, f.h.round() as i32, (f.x + 46.0 * d + self.frame_shift()).round() as i32, (self.width - c.x).round() as i32),
             _ => (
                 (self.top_ins + 4.0 * d).round() as i32,
                 (46.0 * d).round() as i32,
                 // Modern: between Back's round button and the cross (each 44 dp, 16 from the edge).
-                (self.content_left() + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
+                (self.content_left() + self.frame_shift() + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
                 (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
             ),
         };
@@ -3414,7 +3414,38 @@ impl AppState {
 
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
+        if !self.desktop && self.modern() {
+            // Modern on a phone or tablet: the rail is the computer's frame (`side_frame`), on
+            // every page that shows the tab bar on a folded phone.
+            return self.rail_on();
+        }
         matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide() && !self.narrow_desk() && !self.unfolded_glass()
+    }
+
+    /// Modern on a phone or tablet whose screen is wide enough (580 dp and over) for the side
+    /// rail instead of the floating bar: 900 dp and over, a screen too low for the bar, or the
+    /// tall Fold with `unfolded_rail` on. Measured on the whole screen, not the page beside the rail.
+    pub fn phone_rail_layout(&self) -> bool {
+        let w = self.window_w() / self.density.max(1.0);
+        self.modern() && !self.desktop && w >= 580.0 && (w >= 900.0 || self.too_low_for_bar() || self.unfolded_rail)
+    }
+
+    /// The rail is beside this page: the layout has it (`phone_rail_layout`), the host has told
+    /// the window's width, and the page keeps the bar on a folded phone (the reader, the player
+    /// and the first-start pages keep the whole screen and show neither).
+    pub fn rail_on(&self) -> bool {
+        !self.desktop && self.window_width > 0.0 && self.phone_rail_layout() && self.bar_screen()
+    }
+
+    /// The pages that show the tab bar on a folded phone (and so the rail at the unfolded
+    /// shape): the five tabs, a source's pages, the search page, the private library, Settings
+    /// and everything in it, Downloads, Add-ons and a title's page. The reader, the player, the
+    /// first-start pages and the pages that hide the bar on a phone show neither.
+    pub fn bar_screen(&self) -> bool {
+        matches!(
+            self.screen,
+            Screen::Main(_) | Screen::SourceBrowse | Screen::GlobalSearch | Screen::PrivateLibrary | Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::MangaDetail
+        )
     }
 
     /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide, on a screen tall enough
@@ -3422,7 +3453,7 @@ impl AppState {
     /// as a computer's window of that width has, instead of the side rail. Classic, tablets of
     /// 900 dp and over and short screens always keep the rail.
     pub fn unfolded_glass(&self) -> bool {
-        self.modern() && !self.desktop && self.width / self.density.max(1.0) < 900.0 && !self.too_low_for_bar() && !self.unfolded_rail
+        self.modern() && !self.desktop && self.window_w() / self.density.max(1.0) < 900.0 && !self.too_low_for_bar() && !self.unfolded_rail
     }
 
     /// Lower than `RAIL_ALWAYS_BELOW_DP` a screen is too low for the floating bar.
@@ -3437,7 +3468,7 @@ impl AppState {
     }
 
     pub fn nav_rail_width(&self) -> f32 {
-        if !self.use_nav_rail() || self.framed_main() {
+        if !self.use_nav_rail() || self.framed_main() || self.rail_on() {
             0.0
         } else if self.wide_sidebar() {
             232.0 * self.density
@@ -3627,7 +3658,11 @@ impl AppState {
     /// Updates, History, Browse and More tabs are laid out the same way (the sidebar beside
     /// a page of their own); the Library keeps the sidebar inside its own layout.
     pub fn side_frame(&self) -> f32 {
-        if !self.desktop || self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
+        if !self.desktop {
+            // A phone or tablet with the glass rail: the same frame, the rail's strip.
+            return if self.rail_on() { RAIL_GLASS_W_DP * self.density } else { 0.0 };
+        }
+        if self.window_width <= 0.0 || matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
             return 0.0;
         }
         // Classic's Library keeps the sidebar inside its own layout; Modern's is framed like
@@ -3646,7 +3681,7 @@ impl AppState {
     /// Modern's computer pages leave the same 16 dp at the right of the window as they do at
     /// the left of the page, so with the page's own margin the window edge is 32 away.
     pub fn desk_right_gap(&self) -> f32 {
-        if self.modern() && self.side_frame() > 0.0 { ui_parts::MARGIN_DP * self.density } else { 0.0 }
+        if self.desktop && self.modern() && self.side_frame() > 0.0 { ui_parts::MARGIN_DP * self.density } else { 0.0 }
     }
 
     /// Modern in a computer's window, on a page that keeps the window's chrome (not the reader,
@@ -3747,7 +3782,7 @@ impl AppState {
             }
         }
         if self.window_width > 0.0 {
-            self.width = if self.side_frame() > 0.0 && self.column_screen() { self.desk_page_width() } else { (self.frame_room() - 2.0 * self.col_inset()).max(1.0) };
+            self.width = if self.desktop && self.side_frame() > 0.0 && self.column_screen() { self.desk_page_width() } else { (self.frame_room() - 2.0 * self.col_inset()).max(1.0) };
             if self.desktop {
                 // A value the host set is never lost: the page uses the larger of it and the
                 // Modern desktop's own top pad.
@@ -3770,6 +3805,13 @@ impl AppState {
 
     /// Where the labelled sidebar's tabs start and how tall each is.
     pub fn sidebar_layout(&self) -> (f32, f32) {
+        if self.rail_on() {
+            // The glass rail: the group of five in the middle of the panel's height, at most 64
+            // dp each (fewer when the panel is short).
+            let (d, p) = (self.density, self.rail_panel_rect());
+            let item_h = (64.0 * d).min((p.h - 16.0 * d) / MainTab::ALL.len() as f32);
+            return (p.y + (p.h - item_h * MainTab::ALL.len() as f32) * 0.5, item_h);
+        }
         if self.modern() {
             // Inside the inset panel: below the app mark, rows 44 high with 4 between.
             return (ui_parts::DESK_ROWS_TOP_DP * self.density, 48.0 * self.density);
@@ -3805,6 +3847,9 @@ impl AppState {
     /// The desktop sidebar's panel: Modern sets it 12 dp in from the window's edges with
     /// rounded corners; Classic fills the strip at the left.
     pub fn sidebar_rect(&self) -> Rect {
+        if self.rail_on() {
+            return self.rail_panel_rect();
+        }
         let d = self.density;
         let w = self.nav_rail_width().max(self.side_frame());
         if self.modern() {
@@ -3824,12 +3869,8 @@ impl AppState {
         if self.wide_sidebar() {
             return self.sidebar_layout();
         }
-        if self.rail_glass() {
-            // Inside the glass panel, the group of five in the middle of its height, at most 64 dp
-            // each (fewer when the panel is short).
-            let p = self.rail_panel_rect();
-            let item_h = (64.0 * d).min((p.h - 16.0 * d) / MainTab::ALL.len() as f32);
-            return (p.y + (p.h - item_h * MainTab::ALL.len() as f32) * 0.5, item_h);
+        if self.rail_on() {
+            return self.sidebar_layout();
         }
         let item_h = 72.0 * d;
         let total_h = item_h * MainTab::ALL.len() as f32;
@@ -3868,7 +3909,7 @@ impl AppState {
 
     /// True on the pages that borrow the bar (not a main tab).
     pub fn subpage_bar(&self) -> bool {
-        !matches!(self.screen, Screen::Main(_)) && self.bar_tab().is_some()
+        !matches!(self.screen, Screen::Main(_)) && self.bar_tab().is_some() && !self.use_nav_rail()
     }
 
     /// Where a page's rows must end: above the bar on the pages that show one.
@@ -3893,7 +3934,7 @@ impl AppState {
             self.full_bar_rect().y
         } else if self.use_nav_rail() {
             // Picking covers beside the glass rail: the tray takes the bar's place at the foot of the page.
-            if self.rail_glass() && self.library_tray_drawn() { self.full_bar_rect().y } else { self.height - self.bot_ins }
+            if self.rail_glass() && (self.library_tray_drawn() || self.title_tray_on()) { self.full_bar_rect().y } else { self.height - self.bot_ins }
         } else {
             self.height - self.bot_ins - self.tab_bar_height()
         }

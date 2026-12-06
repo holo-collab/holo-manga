@@ -405,7 +405,11 @@ fn draw_app_frame(
         let shift = st.frame_shift();
         batch.shift_x(0, shift);
         fill_gutters(batch, st, side, shift - side);
-        draw_sidebar(gl, r, batch, st, st.home_tab(), side);
+        if st.desktop {
+            draw_sidebar(gl, r, batch, st, st.home_tab(), side);
+        } else {
+            draw_glass_rail(gl, r, batch, st, st.bar_tab().unwrap_or_else(|| st.home_tab()));
+        }
     }
     draw_hover(gl, r, batch, st);
     // Phone: a light over whatever the finger is on.
@@ -2028,7 +2032,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
 fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     let pal = palette(st);
     let d = st.density;
-    let rail_w = st.nav_rail_width();
+    let rail_w = st.side_frame().max(st.nav_rail_width());
     let panel = st.rail_panel_rect();
     // The strip round the panel is the page's own colour (a page beside the rail is shifted
     // right and this strip would otherwise show what is behind it).

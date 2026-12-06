@@ -18,6 +18,7 @@ fn fold(look: Look, n: usize) -> (MangaDb, AppState) {
     let mut st = AppState::new(D);
     st.width = 690.0 * D;
     st.height = 830.0 * D;
+    st.set_window_width(690.0 * D);
     st.top_ins = 24.0 * D;
     st.bot_ins = 16.0 * D;
     st.clock_ms = 1_796_328_000_000;
@@ -28,6 +29,9 @@ fn fold(look: Look, n: usize) -> (MangaDb, AppState) {
     st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
     st.screen = Screen::Main(MainTab::Library);
     st.cmds.clear();
+    // The host tells the window's width on every resize and the frame fits on every frame.
+    st.set_window_width(690.0 * D);
+    st.fit_frame();
     (db, st)
 }
 
@@ -37,10 +41,14 @@ fn the_tall_fold_gets_the_glass_rail_by_default_and_the_floating_bar_when_the_ch
     assert!(UNFOLDED_RAIL, "B, the rail, is the default");
     assert!(st.use_nav_rail() && st.rail_glass() && st.glass_page() && !st.floating_bar() && !st.unfolded_glass());
     assert!(st.library_flow(), "the Library flows in the room beside the rail");
-    assert!(st.nav_rail_width() > 0.0 && st.content_left() == st.nav_rail_width());
+    // The rail is the computer's frame: the page is laid out in what it leaves and drawn
+    // shifted, so the page's own left is 0.
+    assert!(st.side_frame() > 0.0 && st.frame_shift() == st.side_frame() && st.content_left() == 0.0);
+    assert!((st.width + st.side_frame() - st.window_w()).abs() < 1.0, "the page is the window less the rail");
     st.unfolded_rail = false;
+    st.set_window_width(690.0 * D);
     assert!(!st.use_nav_rail() && st.unfolded_glass() && st.floating_bar() && st.glass_page());
-    assert_eq!(st.content_left(), 0.0);
+    assert_eq!((st.side_frame(), st.content_left(), st.width), (0.0, 0.0, 690.0 * D));
 }
 
 #[test]
@@ -49,7 +57,7 @@ fn a_short_screen_always_keeps_the_rail_and_classic_and_tablets_keep_it_too() {
         let (_db, mut st) = fold(Look::Modern, 4);
         st.unfolded_rail = pref;
         // Sideways: 830 x 400 dp is a short screen.
-        st.width = 830.0 * D;
+        st.set_window_width(830.0 * D);
         st.height = 400.0 * D;
         assert!(st.too_low_for_bar() && st.use_nav_rail(), "rail preferred {pref}: a short screen keeps the rail");
         // Just tall enough for the bar.
@@ -57,9 +65,9 @@ fn a_short_screen_always_keeps_the_rail_and_classic_and_tablets_keep_it_too() {
         assert_eq!(st.use_nav_rail(), pref, "rail preferred {pref}: 500 dp is tall enough for the bar");
         // A tablet and Classic keep the rail.
         st.height = 830.0 * D;
-        st.width = 1000.0 * D;
+        st.set_window_width(1000.0 * D);
         assert!(st.use_nav_rail());
-        st.width = 690.0 * D;
+        st.set_window_width(690.0 * D);
         st.settings.look = Look::Classic;
         assert!(st.use_nav_rail() && !st.rail_glass());
     }
@@ -68,15 +76,17 @@ fn a_short_screen_always_keeps_the_rail_and_classic_and_tablets_keep_it_too() {
 /// Every lit rectangle (press and hover) for a point on the page lies inside the room beside the
 /// rail, so no light bar starts over the rail.
 fn lit_rects_stay_beside_the_rail(st: &AppState, what: &str) {
-    let left = st.content_left();
+    let (left, shift) = (st.content_left(), st.frame_shift());
     let mut seen = 0;
     let mut y = st.header_bottom();
     while y < st.height - st.bot_ins {
         let mut x = left + 4.0;
         while x < st.width {
-            for r in [st.press_target(x, y), st.hover_spot_at(x, y).map(|s| s.rect)].into_iter().flatten() {
+            // The point is in the page's own positions; both lights are in the window's.
+            for r in [st.press_target(x, y), st.hover_spot_at(x + shift, y).map(|s| s.rect)].into_iter().flatten() {
+                let r = Rect::new(r.x - shift, r.y, r.w, r.h);
                 seen += 1;
-                assert!(r.x >= left - 1.0 && r.x + r.w <= st.width + 1.0, "{what}: the light for ({x:.0},{y:.0}) is {r:?} but the page is {left:.0}..{:.0}", st.width);
+                assert!(r.x >= left - 1.0 && r.x + r.w <= st.width + 1.0, "{what}: the light for ({x:.0},{y:.0}) is {r:?} but the page is {left:.0}..{:.0}; spots here: {:?}", st.width, st.hover_spots_at_probe(Some((x, y))).iter().filter(|s| s.rect.contains(x, y)).map(|s| s.rect).collect::<Vec<_>>());
             }
             x += 30.0;
         }
@@ -120,7 +130,6 @@ fn the_fold_library_keeps_its_switch_whole_and_its_card_and_covers_in_order_with
         let (_db, st) = library_with_card(cats);
         let f = st.library_flow_layout().expect("the Library flows beside the rail");
         let left = st.content_left();
-        assert!(left > 0.0);
         // The Manga | Anime control has a row of its own, as wide as the column: its words are
         // never squeezed into the title row.
         assert!(st.media_switch_below());
@@ -159,7 +168,7 @@ fn the_glass_rails_items_are_inside_its_panel_centred_in_its_height_and_a_tap_on
     // test said "at the top", which was wrong).
     let group_mid = start + item_h * 2.5;
     assert!((group_mid - (p.y + p.h * 0.5)).abs() < 1.0, "the five items are centred in the panel: group middle {group_mid}, panel middle {}", p.y + p.h * 0.5);
-    assert!(p.x > 0.0 && p.x + p.w < st.content_left(), "the panel is inset from the strip's edges");
+    assert!(p.x > 0.0 && p.x + p.w < st.side_frame(), "the panel is inset from the strip's edges");
     for (i, tab) in MainTab::ALL.iter().enumerate() {
         let (x, y) = (p.x + p.w * 0.5, start + item_h * (i as f32 + 0.5) - 2.0 * D);
         st.on_touch(0, x, y, 1000, &db);
@@ -181,8 +190,9 @@ fn picking_covers_beside_the_rail_puts_the_tray_in_the_pages_room_and_its_button
     st.select_all_titles();
     assert!(st.selecting_titles() && st.library_tray_drawn(), "picking is on");
     let left = st.content_left();
+    let shift = st.frame_shift();
     let bar = st.full_bar_rect();
-    assert!(bar.x >= left && bar.x + bar.w <= st.width, "the tray is beside the rail, not under it: {bar:?} (page from {left})");
+    assert!(bar.x >= left && bar.x + bar.w <= st.width, "the tray is in the page's room: {bar:?} (page from {left}), drawn {shift} to the right");
     assert!(bar.y + bar.h <= st.height - st.bot_ins + 1.0);
     assert_eq!(st.bottom_bar_top(), bar.y, "the covers' scroll range ends at the tray");
     for (i, r) in st.tray_item_rects().iter().enumerate() {
@@ -190,12 +200,122 @@ fn picking_covers_beside_the_rail_puts_the_tray_in_the_pages_room_and_its_button
     }
     // Only the Category button, as the owner asked: its list hangs from that button.
     let cat = st.tray_item_rects()[0];
-    st.on_touch(0, cat.x + cat.w * 0.5, cat.y + cat.h * 0.5, 1000, &db);
-    st.on_touch(2, cat.x + cat.w * 0.5, cat.y + cat.h * 0.5, 1030, &db);
+    st.on_touch(0, cat.x + shift + cat.w * 0.5, cat.y + cat.h * 0.5, 1000, &db);
+    st.on_touch(2, cat.x + shift + cat.w * 0.5, cat.y + cat.h * 0.5, 1030, &db);
     assert!(st.cover_menu.is_some() && st.cover_menu.as_ref().unwrap().from == cat, "the list opened from the tray's Category button");
     // Leaving picking gives the whole page back.
     st.cover_menu = None;
     st.clear_title_selection();
     assert!(!st.library_tray_drawn());
     assert_eq!(st.bottom_bar_top(), st.height - st.bot_ins);
+}
+
+/// Every kind of screen.
+fn every_screen() -> Vec<Screen> {
+    let mut v = vec![
+        Screen::PrivateLibrary,
+        Screen::SourceBrowse,
+        Screen::GlobalSearch,
+        Screen::MangaDetail,
+        Screen::Reader,
+        Screen::Extensions,
+        Screen::Categories,
+        Screen::MigrateSource,
+        Screen::MigrateSearch,
+        Screen::MigrateList,
+        Screen::Settings,
+        Screen::SettingsSub(SettingsSection::Appearance),
+        Screen::SettingsSub(SettingsSection::Player),
+        Screen::Player,
+        Screen::UpdateErrors,
+        Screen::SourceFilters,
+        Screen::Languages,
+        Screen::BulkMigrate,
+        Screen::Downloads,
+        Screen::Addons,
+        Screen::Translations,
+        Screen::TranslationLog,
+        Screen::TranslateModels,
+        Screen::TranslateLanguages,
+    ];
+    v.extend(MainTab::ALL.iter().map(|t| Screen::Main(*t)));
+    v
+}
+
+#[test]
+fn at_the_fold_every_page_that_shows_the_bar_on_a_folded_phone_shows_the_rail_instead_and_the_others_show_neither() {
+    for screen in every_screen() {
+        // The folded phone (390 dp): which pages show the bar there.
+        let (_db, mut phone) = fold(Look::Modern, 4);
+        phone.set_window_width(390.0 * D);
+        phone.fit_frame();
+        phone.screen = screen.clone();
+        let phone_bar = phone.floating_bar() || phone.subpage_bar();
+        assert_eq!(phone.side_frame(), 0.0, "{screen:?}: no rail on a folded phone");
+        // The Fold open (691 x 829): the same pages show the rail, in the same place, and never the bar too.
+        let (_db, mut st) = fold(Look::Modern, 4);
+        st.set_window_width(691.0 * D);
+        st.height = 829.0 * D;
+        st.screen = screen.clone();
+        st.fit_frame();
+        let rail = st.side_frame() > 0.0;
+        let bar = st.floating_bar() || st.subpage_bar();
+        assert_eq!(rail, phone_bar, "{screen:?}: the rail where the folded phone has the bar");
+        assert!(!(rail && bar), "{screen:?}: never both");
+        assert!(!bar, "{screen:?}: no bar at the open shape");
+        if rail {
+            assert!((st.width + st.side_frame() - 691.0 * D).abs() < 1.0, "{screen:?}: the page is what the rail leaves");
+            assert!(st.content_left() == 0.0 && st.frame_shift() == st.side_frame());
+            assert_eq!(st.page_bottom(), st.height - st.bot_ins, "{screen:?}: the page runs to the foot, nothing reserved for a bar");
+        } else {
+            assert_eq!(st.width, 691.0 * D, "{screen:?}: the whole screen");
+        }
+    }
+}
+
+#[test]
+fn back_and_tab_changes_keep_the_rails_place_and_the_chosen_item_follows_the_page() {
+    let (db, mut st) = fold(Look::Modern, 4);
+    let (panel, layout) = (st.rail_panel_rect(), st.sidebar_layout());
+    st.switch_main_tab(MainTab::More, &db);
+    st.push_screen(Screen::Settings);
+    st.push_screen(Screen::SettingsSub(SettingsSection::Appearance));
+    st.fit_frame();
+    assert_eq!((st.rail_panel_rect(), st.sidebar_layout()), (panel, layout), "the rail is where it was, three pages deep");
+    assert_eq!(st.bar_tab(), Some(MainTab::More), "More stays the chosen item");
+    st.handle_back(&db);
+    st.handle_back(&db);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Main(MainTab::More));
+    assert_eq!((st.rail_panel_rect(), st.sidebar_layout()), (panel, layout));
+    // A tap on the rail's Browse item from a deep page goes to Browse.
+    st.push_screen(Screen::Settings);
+    st.fit_frame();
+    let (x, y) = (panel.x + panel.w * 0.5, layout.0 + layout.1 * 3.5 - 2.0 * D);
+    st.on_touch(0, x, y, 1000, &db);
+    st.on_touch(2, x, y, 1030, &db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Browse), "the rail works from a page opened from a tab");
+    assert!(st.side_frame() > 0.0);
+}
+
+#[test]
+fn classic_narrow_widths_and_computers_have_no_glass_rail_frame() {
+    // Classic keeps its old rail on the main tabs only, with no frame.
+    let (_db, mut st) = fold(Look::Classic, 4);
+    assert!(st.use_nav_rail() && !st.rail_on() && st.side_frame() == 0.0);
+    st.screen = Screen::Settings;
+    assert!(!st.use_nav_rail() && st.side_frame() == 0.0);
+    // Under 580 dp, Modern has the bar.
+    let (_db, mut st) = fold(Look::Modern, 4);
+    st.set_window_width(579.0 * D);
+    st.fit_frame();
+    assert!(st.side_frame() == 0.0 && st.floating_bar() && st.width == 579.0 * D);
+    // A computer is unchanged: its window width gives the 232 panel only from 900 dp.
+    let (_db, mut st) = fold(Look::Modern, 4);
+    st.desktop = true;
+    st.density = 1.0;
+    st.set_window_width(1400.0);
+    st.fit_frame();
+    assert_eq!(st.side_frame(), 264.0, "the computer's own frame, as before");
+    assert!(!st.rail_on() && !st.rail_glass());
 }

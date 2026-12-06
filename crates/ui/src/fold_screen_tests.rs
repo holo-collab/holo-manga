@@ -48,6 +48,9 @@ fn fold(dark: bool, look: Look, titles: usize, cats: usize) -> (MangaDb, AppStat
     st.categories = (1..=cats as i64).map(|i| Category { id: i, name: format!("Category {i}"), sort_order: i as i32 }).collect();
     st.screen = Screen::Main(MainTab::Library);
     st.cmds.clear();
+    // The host tells the whole screen's width; the page beside the rail is laid out in what it leaves.
+    st.set_window_width(W as f32);
+    st.fit_frame();
     (db, st)
 }
 
@@ -80,7 +83,8 @@ fn the_fold_pages_draw_and_no_glass_lies_over_the_rail_except_the_rail() {
         for tab in MainTab::ALL {
             st.switch_main_tab(tab, &db);
             let b = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-{tab:?}"));
-            let left = st.content_left();
+            // Drawn beside the rail: the batch is in window positions.
+            let left = st.side_frame();
             assert!(left > 0.0);
             // The rail's panel is the one glass piece that may lie in the strip at the left.
             let strays: Vec<[f32; 4]> = b.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[0] < left - 2.0 && i.rect[2] < left * 1.5 && i.rect[0] + i.rect[2] > left + 2.0).map(|i| i.rect).collect();

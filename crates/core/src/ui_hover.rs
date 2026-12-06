@@ -32,7 +32,14 @@ impl AppState {
             if y < start || i as usize >= MainTab::ALL.len() {
                 return None;
             }
-            let rect = if self.modern() {
+            let rect = if self.rail_on() {
+                // The glass rail's items sit inside its inset panel.
+                let p = self.sidebar_rect();
+                if !p.contains(x, y) {
+                    return None;
+                }
+                Rect::new(p.x + 6.0 * d, start + i * item, p.w - 12.0 * d, item - 4.0 * d)
+            } else if self.modern() {
                 // Modern's rows sit inside the inset panel; its margin is not a button.
                 if !self.sidebar_rect().contains(x, y) {
                     return None;

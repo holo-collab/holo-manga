@@ -271,7 +271,8 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
     let mut wide = phone(Look::Modern);
     // The old 600 dp case again: the unfolded phone keeps its rail (`UNFOLDED_RAIL`), so there
     // is no floating bar to clear.
-    wide.width = 1800.0;
+    wide.set_window_width(1800.0);
+    wide.fit_frame();
     wide.screen = Screen::Main(MainTab::Library);
     assert_eq!(wide.bottom_bar_top(), wide.height - wide.bot_ins);
 }

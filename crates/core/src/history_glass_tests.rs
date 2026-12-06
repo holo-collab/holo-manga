@@ -59,7 +59,8 @@ fn rows_are_never_wider_than_820_on_a_tablet_or_a_wide_window() {
     let d = st.density;
     assert_eq!(st.history_row_w(), st.content_width(), "a phone: the page");
     // An unfolded phone or a tablet: wider than 820 dp, with the rail beside it.
-    st.width = 1400.0 * d;
+    st.set_window_width(1400.0 * d);
+    st.fit_frame();
     assert!(st.use_nav_rail());
     assert_eq!(st.history_row_w(), 820.0 * d, "the cap is back");
     // A tap past the capped rows is not on a row.
