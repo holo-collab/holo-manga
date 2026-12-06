@@ -3349,7 +3349,9 @@ fn shifted(r: Rect, dy: f32) -> Rect {
 /// caller's (they start at `g.text_x` and are `g.text_w` wide). Taps use the same grid.
 pub(crate) fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::RowGrid, icon: Option<LineIcon>, switch: Option<bool>) {
     if let (Some(l), Some(icon)) = (g.lead, icon) {
-        glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, Rgba::hex(pal.text));
+        // Classic's rows keep their old colours: accent icons, grey for a switch that is off.
+        let ink = if !pal.square { pal.text } else if switch == Some(false) { pal.sub } else { pal.accent };
+        glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, Rgba::hex(ink));
     }
     let Some(e) = g.end else { return };
     match switch {
