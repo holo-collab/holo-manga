@@ -31,11 +31,11 @@ pub fn is_torrentio_source(id: i64) -> bool {
     TORRENTIO_RANGE.contains(&id)
 }
 
-/// The sources the add-on brings once it is here (anime only for now).
+/// The sources the add-on brings once it is here: anime, films and series, in that order.
 pub fn torrentio_sources() -> Vec<crate::model::SourceInfo> {
-    vec![crate::model::SourceInfo {
-        id: TORRENTIO_ANIME,
-        name: "Torrentio".into(),
+    let one = |id: i64, name: &str| crate::model::SourceInfo {
+        id,
+        name: name.into(),
         lang: "all".into(),
         pkg_name: "torrentio".into(),
         supports_latest: true,
@@ -44,7 +44,8 @@ pub fn torrentio_sources() -> Vec<crate::model::SourceInfo> {
         base_url: "torrentio.strem.fun".into(),
         kind: 1,
         configurable: false,
-    }]
+    };
+    vec![one(TORRENTIO_ANIME, "Anime"), one(TORRENTIO_FILMS, "Films"), one(TORRENTIO_SERIES, "Series")]
 }
 
 impl Addon {

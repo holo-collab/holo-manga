@@ -1468,6 +1468,27 @@ mod tests {
     }
 
     #[test]
+    fn the_films_and_series_sources_go_to_the_addon_too() {
+        let (host, rx, dir) = with_addon("tio-films");
+        for (id, title, episode) in [(manga_core::addons::TORRENTIO_FILMS, "tt1254207", "movie/tt1254207"), (manga_core::addons::TORRENTIO_SERIES, "tt0903747", "series/tt0903747:1:1")] {
+            host.handle(AppCmd::FetchSourceFeed { source_id: id, feed: BrowseFeed::Search, query: "big".into(), page: 1, filters: String::new() });
+            let Msg::Feed { err, .. } = next_not_sources(&rx) else { panic!("not a feed") };
+            assert_eq!(err, None);
+            host.handle(AppCmd::FetchMangaDetails { source_id: id, manga_url: title.into() });
+            assert!(matches!(next_not_sources(&rx), Msg::Details { err: None, .. }));
+            host.handle(AppCmd::FetchChapters { source_id: id, manga_url: title.into(), background: false });
+            assert!(matches!(next_not_sources(&rx), Msg::Chapters { err: None, .. }));
+            host.handle(AppCmd::FetchVideos { source_id: id, episode_url: episode.into() });
+            let Msg::Videos { json, err } = next_not_sources(&rx) else { panic!("not videos") };
+            assert!(err.is_empty() && json.contains("tio|"), "{err} {json}");
+            let seen = asked(&dir);
+            assert!(seen.contains(&format!("source={id}")), "{seen}");
+        }
+        assert!(!host.engine_running(), "the extension helper (Java) was never needed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_reserved_source_cover_is_fetched_directly() {
         let (host, rx, dir) = with_addon("tio-cover");
         host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });

@@ -389,3 +389,36 @@ fn the_list_opens_on_a_whole_row_with_the_playing_version_in_view() {
         assert!(r.y >= l.list.y - 0.5 && r.y + r.h <= l.list.y + l.list.h + 0.5, "the playing one is whole in view");
     }
 }
+
+fn film() -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.width = 780.0;
+    st.height = 1688.0;
+    st.settings.setup_done = true;
+    st.torrentio_ready = true;
+    let m = db.upsert_manga(&MangaItem { source_id: crate::addons::TORRENTIO_FILMS, url: "tt1254207".into(), title: "Big Buck Bunny".into(), kind: 1, ..Default::default() }).unwrap();
+    db.sync_chapters(m.id, &[ChapterItem { url: "movie/tt1254207".into(), name: "Big Buck Bunny".into(), chapter_number: 1.0, ..Default::default() }], 1).unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    assert_eq!(chs.len(), 1, "a film is a title with one episode");
+    st.open_reader(m, chs, 0);
+    (db, st)
+}
+
+#[test]
+fn a_film_opens_with_one_episode_and_the_version_list() {
+    let (_db, mut st) = film();
+    // Play asked the add-on for the film's versions (by its source and its one episode).
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { source_id, episode_url } if *source_id == crate::addons::TORRENTIO_FILMS && episode_url == "movie/tt1254207")), "{:?}", st.cmds);
+    st.cmds.clear();
+    st.on_videos_loaded(&tio_json(), "");
+    assert!(resolves(&st).is_empty(), "nothing starts before a pick");
+    assert!(st.jump_open && st.versions_open());
+    assert_eq!(st.version_rows().len(), 3);
+    st.pick_version(0);
+    assert_eq!(resolves(&st), vec![format!("tio|{H1}|15")]);
+    st.on_video_resolved(&resolved(&format!("tio|{H1}|15")), "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { .. })));
+    // The film's address is never kept for later, like every add-on address.
+    assert!(!st.player.as_ref().unwrap().episodes.is_empty());
+}

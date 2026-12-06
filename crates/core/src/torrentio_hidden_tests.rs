@@ -189,3 +189,46 @@ fn the_reserved_ids_and_token() {
     assert!(!is_torrentio_source(7_339_999_999) && !is_torrentio_source(7_340_000_100) && !is_torrentio_source(0));
     assert_eq!(TORRENTIO_TOKEN, "tio|");
 }
+
+fn heading_rows(st: &AppState) -> Vec<Vec<i64>> {
+    let rows = st.source_rows();
+    let Some(at) = rows.iter().position(|(_, _, r)| matches!(r, SourceRow::Header(t) if t == "Torrentio")) else { return Vec::new() };
+    rows[at + 1..].iter().map_while(|(_, _, r)| if let SourceRow::Site(ids) = r { Some(ids.clone()) } else { None }).collect()
+}
+
+#[test]
+fn films_and_series_join_anime_under_the_heading() {
+    for look in [Look::Modern, Look::Classic] {
+        let (_, mut st) = device(look);
+        st.on_torrentio_present(true);
+        assert_eq!(heading_rows(&st), vec![vec![TORRENTIO_ANIME], vec![TORRENTIO_FILMS], vec![TORRENTIO_SERIES]], "{look:?}");
+        let names: Vec<String> = torrentio_sources().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Anime", "Films", "Series"]);
+        let headers = st.source_rows().iter().filter(|(_, _, r)| matches!(r, SourceRow::Header(t) if t == "Torrentio")).count();
+        assert_eq!(headers, 1, "one heading for all three");
+        // All three are asked by global search and pass a language filter.
+        st.settings.source_langs = vec!["fr".into()];
+        for id in [TORRENTIO_ANIME, TORRENTIO_FILMS, TORRENTIO_SERIES] {
+            assert!(st.filtered_sources().iter().any(|s| s.id == id), "{id}");
+            assert!(st.all_searchable_sources().iter().any(|s| s.id == id), "{id}");
+        }
+        assert!(torrentio_sources().iter().all(|s| s.kind == 1 && is_torrentio_source(s.id)));
+        // Deleting the add-on takes all three away again.
+        st.on_torrentio_present(false);
+        assert!(st.sources.iter().all(|s| !is_torrentio_source(s.id)), "{look:?}");
+        assert!(heading_rows(&st).is_empty());
+    }
+}
+
+#[test]
+fn without_the_addon_films_and_series_are_not_listed_either() {
+    for look in [Look::Modern, Look::Classic] {
+        let (_, mut st) = device(look);
+        let mut list = st.sources.clone();
+        list.extend(torrentio_sources());
+        st.on_sources_loaded(list);
+        let labels = every_label(&mut st);
+        assert!(!labels.iter().any(|l| l == "Films" || l == "Series"), "{look:?}: {labels:?}");
+        assert!(st.all_searchable_sources().iter().all(|s| !is_torrentio_source(s.id)));
+    }
+}
