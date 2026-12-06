@@ -45,3 +45,5 @@ mod settings_screen_tests;
 mod addons_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod pop_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod overlay_order_tests;

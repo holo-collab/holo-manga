@@ -57,6 +57,19 @@ pub(crate) fn glass_over(pal: &Palette, under: u32) -> u32 {
 /// The page pass's name for the desktop's current video picture.
 pub const VIDEO_FRAME: &str = "video";
 
+/// Everything drawn from here on opens over the page: it is painted over the page's glass
+/// thumbs and knobs, which are painted after the page at the place its controls begin. The one
+/// place this is said for every overlay (dialogs, menus, lists, panels, messages).
+pub(crate) fn begin_overlays(batch: &mut Batch) {
+    batch.controls_no_later_than(batch.len());
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Where the overlays began in the last frame `draw_app` made (tests only).
+    pub(crate) static OVER_FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn draw_app(
     gl: &manga_platform::Gl,
     r: &mut Renderer,
@@ -320,6 +333,9 @@ fn draw_app_frame(
     }
 
     let over_from = batch.len();
+    #[cfg(test)]
+    OVER_FROM.with(|c| c.set(over_from));
+    begin_overlays(batch);
     if st.lib_sheet_open && !st.pop_glass() {
         draw_lib_sheet(gl, r, batch, st);
     }
