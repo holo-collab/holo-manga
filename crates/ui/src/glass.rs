@@ -584,7 +584,7 @@ fn chip_mark() -> ChipMark {
 /// genre tags on a title's page stay flat labels.)
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, frosted: bool) {
-    if pal.round {
+    if pal.round && !pal.square {
         draw_glass_chip(gl, r, batch, pal, d, rect, label, chosen, chip_mark(), if frosted { Fill::Frost } else { Fill::Solid });
     } else {
         draw_chip(gl, r, batch, pal, d, rect, label, chosen);
@@ -594,7 +594,7 @@ pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 /// The colour of a chip's words: what `draw_row_chip` writes them in.
 fn chip_ink(pal: &Palette, chosen: bool) -> Rgba {
     // Modern's chip is the same piece with Frosted glass on or off; only Classic's is flat.
-    if !pal.round {
+    if !pal.round || pal.square {
         return Rgba::hex(if chosen { pal.accent } else { pal.sub });
     }
     if !chosen {

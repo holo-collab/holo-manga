@@ -267,10 +267,12 @@ mod measured_tests {
         let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
         let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
         for look in [Look::Modern, Look::Classic] {
+            let one_line = true;
             let st = phone(look);
             let pal = crate::palette::palette(&st);
             // Classic needs its descriptions measured; Modern's one-line rows need nothing.
-            assert_eq!(st.more_measured(), look == Look::Modern, "{look:?}: measured before any drawing");
+            // Classic has Modern's one-line rows now: nothing to measure before drawing.
+            assert!(st.more_measured(), "{look:?}: measured before any drawing");
             measure_all(&mut r, &st, pal);
             assert!(st.more_measured() && st.hub_measured());
             let d = st.density;
@@ -282,13 +284,13 @@ mod measured_tests {
                 // Modern: always one line (cut with an ellipsis), the row 60 high. Classic: one
                 // line only if the whole text really fits; else two, and the second line is
                 // what is left after the first, which fits or is the last line.
-                if look == Look::Modern {
+                if one_line {
                     // (A row with no grey line, like Settings and About, has none and is 52 high.)
                     assert_eq!(info.lines, if info.desc.is_empty() { 0 } else { 1 }, "{}", info.title);
                 } else {
                     assert_eq!(info.lines == 1, full <= w, "{look:?} {}: {} px of {w}", info.title, full);
                 }
-                let want = if look == Look::Modern { manga_core::ui::glass_parts::row_min_dp(info.lines) * d } else { 58.0 * d + (info.lines as f32 - 1.0) * 17.0 * d };
+                let want = if one_line { manga_core::ui::glass_parts::row_min_dp(info.lines) * d } else { 58.0 * d + (info.lines as f32 - 1.0) * 17.0 * d };
                 assert_eq!(info.h, want, "{look:?} {}", info.title);
                 if info.lines == 2 {
                     let first = r.measure(info.desc[..info.split].trim_end(), em, w * 4.0, weight);
@@ -306,8 +308,8 @@ mod measured_tests {
             for (i, sec) in SettingsSection::HUB.iter().enumerate() {
                 let w = st.hub_desc_width_px();
                 let full = r.measure(sec.subtitle_in(st.settings.look, false), st.desc_em_px(), w * 4.0, pal.weight(Role::RowDesc));
-                assert_eq!(hub.lines[i].0 == 1, look == Look::Modern || full <= w, "{look:?} hub {}", sec.title());
-                let want = if look == Look::Modern { manga_core::ui::glass_parts::row_min_dp(hub.lines[i].0) * d } else { 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d };
+                assert_eq!(hub.lines[i].0 == 1, one_line || full <= w, "{look:?} hub {}", sec.title());
+                let want = if one_line { manga_core::ui::glass_parts::row_min_dp(hub.lines[i].0) * d } else { 68.0 * d + (hub.lines[i].0 as f32 - 1.0) * 17.0 * d };
                 assert_eq!(hub.tops[i + 1] - hub.tops[i], want);
             }
             // A tap in the last pixel row of the tallest More row still lands in it.

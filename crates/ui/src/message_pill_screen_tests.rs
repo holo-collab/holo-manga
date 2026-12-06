@@ -82,7 +82,7 @@ fn is_classic_blue(i: &manga_draw::batch::Instance) -> bool {
 }
 
 #[test]
-fn the_first_open_hint_zones_use_modern_shapes_and_colours_not_classic_blue_and_squares() {
+fn the_first_open_hint_zones_use_modern_shapes_and_colours_not_classic_blue_and_squares_and_classic_draws_them_square() {
     let Some(modern) = hint_instances(Look::Modern) else { return eprintln!("no graphics card: skipped") };
     let blue: Vec<_> = modern.iter().filter(|i| is_classic_blue(i) && (i.rect[2] > 40.0 || i.rect[3] > 40.0)).map(|i| (i.rect, i.params)).collect();
     assert!(blue.is_empty(), "{blue:?} no Classic blue lines or outlines in Modern");
@@ -90,5 +90,10 @@ fn the_first_open_hint_zones_use_modern_shapes_and_colours_not_classic_blue_and_
     let pills = modern.iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.rect[3] < 400.0 && i.rect[3] > 20.0 && i.color[3] > 0.5 && i.params[0] > 0.0).count();
     assert!(pills >= 4, "the three zone names and the line below are rounded pills: {pills}");
     let classic = hint_instances(Look::Classic).unwrap();
-    assert!(classic.iter().any(|i| is_classic_blue(i) && (i.rect[2] > 40.0 || i.rect[3] > 40.0)), "Classic keeps its blue as before");
+    // Classic draws the same zones on the same layout as flat squares: no glass, no rounded piece.
+    assert!(!classic.iter().any(|i| i.params[3] == KIND_GLASS), "the hint is not glass in Classic either");
+    let zones = |v: &[manga_draw::batch::Instance]| v.iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.rect[3] < 400.0 && i.rect[3] > 20.0 && i.color[3] > 0.5).count();
+    assert!(zones(&classic) >= 4, "Classic draws the three zone names and the line below");
+    let rounded: Vec<_> = classic.iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.rect[3] > 20.0 && i.rect[2] > 40.0 && i.params[0] > 0.01).map(|i| i.rect).collect();
+    assert!(rounded.is_empty(), "Classic's zones are square: {rounded:?}");
 }

@@ -201,7 +201,9 @@ fn the_empty_pages_are_drawn_by_one_part() {
                 let (got, want) = (at(&px, b.x + b.h, b.y + b.h * 0.5), hex3(pal.main));
                 assert!(got.iter().zip(want).all(|(x, y)| (*x as i32 - y as i32).abs() <= 24), "{key} {name}: the kit's accent capsule, the page's main action: {got:?} for {want:?}");
             } else {
-                assert!(!near(at(&px, b.x + 8.0, b.y + b.h * 0.5), hex3(pal.main)), "{key} {name}: grey, not the main colour");
+                // Classic has the same page: the same main action, in a flat square.
+                let (got, want) = (at(&px, b.x + 8.0, b.y + b.h * 0.5), hex3(pal.main));
+                assert!(got.iter().zip(want).all(|(x, y)| (*x as i32 - y as i32).abs() <= 24), "{key} {name}: the page's main action in Classic's accent: {got:?} for {want:?}");
             }
             save(&format!("empty-{key}-{name}"), &px);
         }

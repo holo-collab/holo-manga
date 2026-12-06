@@ -47,7 +47,7 @@ fn settle(st: &mut AppState) {
 }
 
 #[test]
-fn the_list_is_glass_over_an_undimmed_page_in_modern_and_a_dimmed_panel_in_classic() {
+fn the_list_hangs_over_an_undimmed_page_in_both_looks_glass_in_modern_and_flat_in_classic() {
     let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
@@ -73,7 +73,8 @@ fn the_list_is_glass_over_an_undimmed_page_in_modern_and_a_dimmed_panel_in_class
         // (The header strip: its title and Back button are not black.)
         let strip = |px: &[u8]| px[..(size.0 * (size.1 / 10) * 4) as usize].iter().map(|v| *v as u64).sum::<u64>();
         let dimmed = strip(&closed) != strip(&open);
-        if look == Look::Modern {
+        {
+            // Classic's list hangs over an undimmed page too (flat and square, no glass).
             assert!(!dimmed, "{name}: the page is not dimmed black behind the list (Frosted glass on or off)");
             let v = st.pop_view().expect("glass list");
             let mut changed = 0;
@@ -83,8 +84,6 @@ fn the_list_is_glass_over_an_undimmed_page_in_modern_and_a_dimmed_panel_in_class
                 }
             }
             assert!(changed > 300, "{name}: glass and words are drawn where the list is ({changed})");
-        } else {
-            assert!(dimmed, "{name}: the plain list keeps its dim");
         }
     }
 }
