@@ -63,6 +63,10 @@ enum Msg {
     SurfaceReady(usize),
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
+    /// The screen's fastest refresh rate at its current size, from the activity.
+    DisplayRate(f32),
+    /// The display's frame time (nanoseconds) for the refresh Choreographer just announced.
+    Vsync(i64),
     SystemLook { dark: bool, lang: String },
     ReduceMotion(bool),
     Touch { kind: i32, x: f32, y: f32 },
@@ -407,6 +411,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut page_pass: Option<PagePass> = None;
     let mut batch = Batch::new();
     let mut dirty = false;
+    // Covers that arrived and wait for their turn into the graphics store.
+    let mut pending_covers: std::collections::VecDeque<(String, u32, u32, Vec<u8>)> = std::collections::VecDeque::new();
     // Player: the OES texture Android's player draws into, and its latest transform.
     let mut video_pass: Option<VideoPass> = None;
     // Subtitles: the parsed document for the player's current text (by generation),
@@ -432,24 +438,60 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut smooth_failed = false;
     // The refresh rate last asked of the screen for smooth motion (-1: not yet).
     let mut asked_hz = -1f32;
+    // What lists and pages ask the screen for: its fastest rate (0 until the activity says).
+    let mut ui_hz = 0f32;
     let mut smooth_frame = false;
     let clock = std::time::Instant::now();
     // Smooth motion summary for the log: new, repeat, cut, total ms, pictures drawn, since.
     let mut smooth_stats = (0u32, 0u32, 0u32, 0f32, 0u32, 0f64);
 
+    // The display's latest frame time not yet used, whether one was asked for, and whether the
+    // refresh signal is arriving at all.
+    let mut vsync_ns: Option<i64> = None;
+    let mut vsync_requested = false;
+    let mut vsync_ok = true;
     loop {
         let msgs: Vec<Msg> = {
             let (lock, cvar) = &*queue;
             let mut q = lock.lock().unwrap();
             // A finger resting on a chapter row is checked again soon: it may become a hold.
             let animating = state.spinner_drawn || state.pending_center_tap.is_some() || state.player_wants_tick() || state.long_press_pending();
-            while q.is_empty() && !dirty && !animating && !state.needs_scroll_frame() && state.active_toast().is_none() {
-                q = cvar.wait(q).unwrap();
+            // Glides and springs are stepped once per screen refresh, by the display's own frame
+            // time (Choreographer, asked for here); without one the loop runs free as before.
+            let moving = state.needs_scroll_frame();
+            WANT_VSYNC.store(moving, std::sync::atomic::Ordering::Relaxed);
+            if moving && !vsync_requested {
+                if let Some(a) = activity.as_ref() {
+                    vsync_requested = request_vsync(a);
+                }
             }
-            if q.is_empty() && !dirty && !state.needs_scroll_frame() {
-                let wait = if animating { 33 } else { 120 };
-                let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
-                q = q2;
+            if moving && vsync_ok && vsync_ns.is_none() {
+                // Hold the frame for the refresh signal: whatever arrives meanwhile (a cover, a
+                // touch) is handled together with it, so every frame is one refresh and nothing
+                // draws a second picture inside the same refresh.
+                let deadline = std::time::Instant::now() + Duration::from_millis(50);
+                loop {
+                    if q.iter().any(|m| matches!(m, Msg::Vsync(_))) {
+                        break;
+                    }
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() {
+                        // No refresh signal came: step by the clock until one does.
+                        vsync_ok = false;
+                        vsync_requested = false;
+                        break;
+                    }
+                    q = cvar.wait_timeout(q, left).unwrap().0;
+                }
+            } else {
+                while q.is_empty() && !dirty && !animating && !moving && state.active_toast().is_none() {
+                    q = cvar.wait(q).unwrap();
+                }
+                if q.is_empty() && !dirty && !moving {
+                    let wait = if animating { 33 } else { 120 };
+                    let (q2, _) = cvar.wait_timeout(q, Duration::from_millis(wait)).unwrap();
+                    q = q2;
+                }
             }
             if animating {
                 dirty = true;
@@ -634,6 +676,17 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         g.suspend();
                     }
                 }
+                Msg::Vsync(ns) => {
+                    vsync_ns = Some(ns);
+                    vsync_requested = false;
+                    vsync_ok = true;
+                }
+                Msg::DisplayRate(hz) => {
+                    // The next frame votes for it (a changed screen needs its vote again).
+                    ui_hz = hz;
+                    asked_hz = -1.0;
+                    dirty = true;
+                }
                 Msg::Insets { top, bottom } => {
                     state.top_ins = top;
                     state.bot_ins = bottom;
@@ -755,18 +808,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::CoverLoaded { cover_key, w, h, rgba } => {
-                    // Either way it is no longer in flight. A cover with nowhere to
-                    // go now (no surface, atlas busy) or pushed out of the atlas later
-                    // is asked for again when next drawn; the host reads it from disk.
-                    let ok = w > 0 && h > 0;
-                    match (ok, gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
-                        (true, Some(g), Some(rend)) => {
-                            // Scale cover into a square 192x192 slot for the GPU cover atlas
-                            let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, 192);
-                            manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, 192, 192, &sq, false);
-                        }
-                        _ => state.on_cover_result(&cover_key, ok),
-                    }
+                    // The picture was already made square on the cover pool's thread; it waits
+                    // here and goes to the graphics store a few at a time (see below), so a burst
+                    // of covers never lands in one frame.
+                    pending_covers.push_back((cover_key, w, h, rgba));
                     dirty = true;
                 }
                 Msg::RepoMetaLoaded { url, json } => {
@@ -1008,9 +1053,30 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
         flush_cmds(&mut state, activity.as_ref());
 
+        // Covers go into the graphics store within a small budget per frame (the rest next frame).
+        if !pending_covers.is_empty() {
+            manga_core::budget::drain_within(&mut pending_covers, COVER_BUDGET, |(cover_key, w, h, rgba)| {
+                let ok = w > 0 && h > 0;
+                match (ok, gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
+                    (true, Some(g), Some(rend)) => {
+                        manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, w, h, &rgba, false);
+                    }
+                    _ => state.on_cover_result(&cover_key, ok),
+                }
+            });
+            if !pending_covers.is_empty() {
+                dirty = true;
+            }
+        }
         if state.needs_scroll_frame() {
-            state.step_scroll();
-            dirty = true;
+            if let Some(ns) = vsync_ns.take() {
+                state.step_frame(ns);
+                WANT_VSYNC.store(state.needs_scroll_frame(), std::sync::atomic::Ordering::Relaxed);
+                dirty = true;
+            } else if !vsync_ok {
+                state.step_scroll_locked(clock.elapsed().as_nanos() as i64);
+                dirty = true;
+            }
         }
 
         if dirty {
@@ -1028,9 +1094,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 state.fit_frame();
                 state.height = h.max(1) as f32;
-                if state.screen != Screen::Player && asked_hz > 0.0 {
-                    asked_hz = 0.0;
-                    g.set_frame_rate(0.0);
+                if state.screen != Screen::Player && asked_hz != ui_hz {
+                    // Everything but a video asks for the screen's top rate, so an adaptive screen
+                    // never slows down during a glide. (Needs a frame only when one is drawn.)
+                    asked_hz = ui_hz;
+                    g.set_frame_rate_with(ui_hz, 0);
                 }
                 if state.screen == Screen::Player {
                     if video_frame_pending {
@@ -1242,6 +1310,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     }
 }
 
+/// How long one frame may spend putting arrived covers into the graphics store.
+const COVER_BUDGET: Duration = Duration::from_micros(1500);
+
 fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
     state.sync_prompt();
     state.note_bars();
@@ -1400,6 +1471,19 @@ fn handle_local_cmd(cmd: &AppCmd, state: &AppState) -> bool {
         }
         _ => false,
     }
+}
+
+/// True while the drawing thread wants a frame time for every refresh (something glides).
+static WANT_VSYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks the activity for the next refresh's frame time (it answers with `Msg::Vsync`).
+fn request_vsync(activity: &Global<JObject<'static>>) -> bool {
+    let Some(vm) = JVM.get() else { return false };
+    vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        env.call_method(activity.as_obj(), jni_str!("onRequestVsync"), jni_sig!("()V"), &[])?;
+        Ok(())
+    })
+    .is_ok()
 }
 
 fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
@@ -2045,6 +2129,19 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInsets(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVsync(_env: EnvUnowned<'_>, _cls: JClass<'_>, frame_time_ns: jlong) -> jboolean {
+    send(Msg::Vsync(frame_time_ns));
+    // Whether the drawing thread wants the next refresh's time too (the chain goes on).
+    WANT_VSYNC.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDisplayRate(_env: EnvUnowned<'_>, _cls: JClass<'_>, hz: jfloat) {
+    log::info!("display: fastest mode at this size runs {hz} Hz");
+    send(Msg::DisplayRate(hz.max(0.0)));
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSetSystemLook(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
@@ -2231,12 +2328,10 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCoverLoaded(
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let key = jstr(env, &cover_key);
         let bytes = env.convert_byte_array(&rgba)?;
-        send(Msg::CoverLoaded {
-            cover_key: key,
-            w: w.max(0) as u32,
-            h: h.max(0) as u32,
-            rgba: bytes,
-        });
+        let (w, h) = (w.max(0) as u32, h.max(0) as u32);
+        // Made square here, on the cover pool's thread, not on the drawing thread.
+        let (w, h, bytes) = if w > 0 && h > 0 { (192, 192, manga_draw::shape::fit_cover_square(&bytes, w, h, 192)) } else { (0, 0, Vec::new()) };
+        send(Msg::CoverLoaded { cover_key: key, w, h, rgba: bytes });
         Ok(())
     });
 }

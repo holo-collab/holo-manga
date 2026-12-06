@@ -28,6 +28,9 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
+import android.hardware.display.DisplayManager
+import android.util.Log
+import android.view.Choreographer
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -396,6 +399,67 @@ class MainActivity : Activity() {
         pipClosedByUser = false
         // "Remove animations" (or the animation scale set to off) can change while the app is away.
         sendReduceMotion()
+        askForTopRefreshRate()
+        (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.registerDisplayListener(displayListener, main)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(displayListener)
+    }
+
+    // Folding or unfolding the phone changes the screen and its list of modes.
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) {}
+        override fun onDisplayRemoved(displayId: Int) {}
+        override fun onDisplayChanged(displayId: Int) = askForTopRefreshRate()
+    }
+
+    /**
+     * Asks the system to run the screen at its fastest refresh rate (at the size it has now)
+     * while the app is in front, so an adaptive screen does not slow down in the middle or at the
+     * end of a glide. Nothing is drawn when nothing moves, so the faster mode costs nothing
+     * at rest. The picture's own vote for the rate goes to the drawing side.
+     */
+    private var vsyncPosted = false
+
+    /**
+     * The drawing thread asks for the next refresh's frame time while something glides; the answer is
+     * the display's own time for that frame, which steps every glide and spring evenly. One request
+     * at a time, and nothing is asked for at rest.
+     */
+    fun onRequestVsync() {
+        main.post { postVsync() }
+    }
+
+    private fun postVsync() {
+        if (vsyncPosted) return
+        vsyncPosted = true
+        Choreographer.getInstance().postFrameCallback { ns ->
+            vsyncPosted = false
+            // The next refresh is asked for at once (before the picture is drawn), so no refresh
+            // is missed; the chain ends when the drawing side has nothing moving.
+            if (nativeVsync(ns)) postVsync()
+        }
+    }
+
+    private fun askForTopRefreshRate() {
+        try {
+            @Suppress("DEPRECATION")
+            val d = windowManager.defaultDisplay ?: return
+            val cur = d.mode
+            val all = d.supportedModes.map { ScreenMode(it.modeId, it.physicalWidth, it.physicalHeight, it.refreshRate) }
+            val now = ScreenMode(cur.modeId, cur.physicalWidth, cur.physicalHeight, cur.refreshRate)
+            val best = DisplayModes.fastest(now, all)
+            val lp = window.attributes
+            if (lp.preferredDisplayModeId != best.id) {
+                lp.preferredDisplayModeId = best.id
+                window.attributes = lp
+            }
+            nativeDisplayRate(best.hz)
+        } catch (e: Exception) {
+            Log.w("HoloManga", "refresh rate request failed", e)
+        }
     }
 
     override fun onStop() {
@@ -1917,6 +1981,8 @@ class MainActivity : Activity() {
     private external fun nativeSetSystemLook(dark: Boolean, lang: String)
     private external fun nativeSetReduceMotion(on: Boolean)
     private external fun nativeInsets(top: Int, bottom: Int)
+    private external fun nativeDisplayRate(hz: Float)
+    private external fun nativeVsync(frameTimeNanos: Long): Boolean
     private external fun nativeTouch(kind: Int, x: Float, y: Float)
     private external fun nativeTouchUp(x: Float, y: Float, vx: Float, vy: Float)
     private external fun nativePinch(phase: Int, scale: Float, focusX: Float, focusY: Float)

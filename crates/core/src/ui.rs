@@ -1255,6 +1255,8 @@ pub struct AppState {
     pub left_gesture: bool,
     pub touch: TouchTracker,
     pub last_frame: Instant,
+    /// Where each glide's time step comes from (see `frame_clock`).
+    pub frame_clock: crate::frame_clock::FrameClock,
     /// Modern's springs (press, menu, page, tab mark, ...); Classic never moves them.
     pub motion: crate::motion::Motion,
     /// Set by the drawing: the pointer is on a small piece of glass (Some(true) for a bar).
@@ -1688,6 +1690,7 @@ impl AppState {
             left_gesture: false,
             touch: TouchTracker::default(),
             last_frame: Instant::now(),
+            frame_clock: crate::frame_clock::FrameClock::default(),
             motion: crate::motion::Motion::default(),
             press_over: None,
             search_from: None,
@@ -6256,6 +6259,27 @@ impl AppState {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.033);
         self.last_frame = now;
+        self.step_scroll_by(dt);
+    }
+
+    /// One step for a frame the display stamped `frame_ns` (Android's vsync time): the time step is
+    /// the difference between consecutive frame times, not the wall clock at this moment.
+    pub fn step_frame(&mut self, frame_ns: i64) {
+        let dt = self.frame_clock.dt_from_frame_time(frame_ns);
+        self.last_frame = Instant::now();
+        self.step_scroll_by(dt);
+    }
+
+    /// One step where only the wall clock (`now_ns`) is known: whole refresh periods, phase-locked.
+    pub fn step_scroll_locked(&mut self, now_ns: i64) {
+        let dt = self.frame_clock.dt_from_wall(now_ns);
+        self.last_frame = Instant::now();
+        self.step_scroll_by(dt);
+    }
+
+    /// One step of every glide and spring for `dt` seconds (the host passes the time since the
+    /// last frame; tests pass a fixed one).
+    pub fn step_scroll_by(&mut self, dt: f32) {
         self.aim_press();
         self.aim_motion();
         self.motion.step(dt);
@@ -9248,6 +9272,9 @@ mod tab_memory_tests;
 #[cfg(test)]
 #[path = "glide_tests.rs"]
 mod glide_tests;
+#[cfg(test)]
+#[path = "fling_frames_tests.rs"]
+mod fling_frames_tests;
 #[cfg(test)]
 #[path = "other_side_tests.rs"]
 mod other_side_tests;

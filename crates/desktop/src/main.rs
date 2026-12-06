@@ -758,6 +758,12 @@ struct App {
     script_skew_ms: u64,
     /// When the system's Reduce motion was last looked at.
     reduce_checked: Instant,
+    /// A glide was stepped since the last picture was drawn (one step per picture, however many events come between).
+    stepped: bool,
+    /// When the monitor's rate was last read for the glide's time step.
+    rate_read: Option<Instant>,
+    /// The start of the clock the glide's time step is phase-locked on.
+    clock0: Instant,
     /// Save the next frame here.
     shot: Option<PathBuf>,
     /// For answers from threads the window starts (file choosers).
@@ -2111,7 +2117,10 @@ impl ApplicationHandler<Msg> for App {
                 self.set_density();
                 self.dirty = true;
             }
-            WindowEvent::RedrawRequested => self.draw(),
+            WindowEvent::RedrawRequested => {
+                self.draw();
+                self.stepped = false;
+            }
             WindowEvent::CursorMoved { position, .. } => self.pointer_moved(position.x as f32, position.y as f32),
             WindowEvent::CursorLeft { .. } => {
                 self.cursor_in = false;
@@ -2259,8 +2268,17 @@ impl ApplicationHandler<Msg> for App {
             self.state.tick_taps(now);
             self.dirty = true;
         }
-        if self.state.needs_scroll_frame() {
-            self.state.step_scroll();
+        if self.state.needs_scroll_frame() && !self.stepped {
+            // The time step is whole refresh periods of the monitor, phase-locked, not the jittery
+            // wall time between two runs of this step (a window gets no vsync time from winit).
+            if self.rate_read.is_none_or(|t| t.elapsed() > Duration::from_secs(2)) {
+                self.rate_read = Some(Instant::now());
+                if let Some(mhz) = self.gfx.as_ref().and_then(|g| g.window.current_monitor()).and_then(|m| m.refresh_rate_millihertz()) {
+                    self.state.frame_clock.set_period(1000.0 / mhz as f32);
+                }
+            }
+            self.state.step_scroll_locked(self.clock0.elapsed().as_nanos() as i64);
+            self.stepped = true;
             self.dirty = true;
         }
         // The automatic library check, when its interval has passed.
@@ -2524,6 +2542,9 @@ fn main() {
         next_step_ms: 0,
         script_skew_ms: 0,
         reduce_checked: Instant::now(),
+        stepped: false,
+        rate_read: None,
+        clock0: Instant::now(),
         shot: None,
         send: window_send,
         clipboard: None,
