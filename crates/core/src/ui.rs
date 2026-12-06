@@ -1173,6 +1173,11 @@ pub struct AppState {
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub fling_vel: f32,
+    /// The wide title page's left pane: the title it is scrolled for and by how much, its glide, and
+    /// whether the finger now down began on it.
+    pub title_left: (i64, f32),
+    pub title_left_fling: f32,
+    pub left_gesture: bool,
     pub touch: TouchTracker,
     pub last_frame: Instant,
     /// Modern's springs (press, menu, page, tab mark, ...); Classic never moves them.
@@ -1590,6 +1595,9 @@ impl AppState {
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
+            title_left: (0, 0.0),
+            title_left_fling: 0.0,
+            left_gesture: false,
             touch: TouchTracker::default(),
             last_frame: Instant::now(),
             motion: crate::motion::Motion::default(),
@@ -5936,7 +5944,7 @@ impl AppState {
                 return true;
             }
         }
-        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
+        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.title_left_fling.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
     }
 
     /// Where the press light should be heading: lit while the pointer is held on a small piece of
@@ -5985,6 +5993,16 @@ impl AppState {
                 r.strip_vel = 0.0;
             }
             return;
+        }
+        if self.title_left_fling.abs() > 14.0 && !self.touch.active {
+            self.scroll_title_left(self.title_left_fling * dt);
+            self.title_left_fling = glide_step(self.title_left_fling, dt, self.density);
+            let (now, max) = (self.title_left_scroll(), self.title_left_max());
+            if now <= 0.0 || now >= max {
+                self.title_left_fling = 0.0;
+            }
+        } else if !self.touch.active {
+            self.title_left_fling = 0.0;
         }
         if self.fling_vel.abs() > 14.0 && !self.touch.active {
             self.scroll_y = (self.scroll_y - self.fling_vel * dt).clamp(0.0, self.max_scroll.max(0.0));
@@ -6191,6 +6209,12 @@ impl AppState {
                     self.fling_vel
                 };
                 self.fling_vel = 0.0;
+                // A finger on the wide title page's left pane scrolls that pane, and stops its glide.
+                self.left_gesture = self.in_title_left_pane(x);
+                if self.left_gesture {
+                    self.touch.prev_fling_vel = self.title_left_fling;
+                }
+                self.title_left_fling = 0.0;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_vel = 0.0;
                     r.page_drag_x = 0.0;
@@ -6274,8 +6298,10 @@ impl AppState {
                 } else if self.touch.moved {
                     if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
                         // Pull to refresh: dragging down at the top of a manga page.
-                        let can_pull = self.screen == Screen::MangaDetail && !self.detail_loading;
-                        if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
+                        let can_pull = self.screen == Screen::MangaDetail && !self.detail_loading && !self.left_gesture;
+                        if self.left_gesture {
+                            self.scroll_title_left(dy);
+                        } else if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
                             self.pull_dist = (self.pull_dist + dy * 0.5).max(0.0);
                         } else if self.library_pull_move(dy) {
                             // Pulling the Library or Updates down at its top: the page follows.
@@ -6374,6 +6400,9 @@ impl AppState {
                         }
                     } else if self.search_row_sideways == Some(true) || strip_slid {
                         self.fling_vel = 0.0;
+                    } else if std::mem::take(&mut self.left_gesture) {
+                        self.fling_vel = 0.0;
+                        self.title_left_fling = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
                     } else {
                         self.fling_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
                     }
@@ -8846,6 +8875,9 @@ mod desk_room_tests;
 #[cfg(test)]
 #[path = "title_cols_tests.rs"]
 mod title_cols_tests;
+#[cfg(test)]
+#[path = "title_wide_tests.rs"]
+mod title_wide_tests;
 #[path = "glass_parts.rs"]
 pub mod glass_parts;
 #[cfg(test)]

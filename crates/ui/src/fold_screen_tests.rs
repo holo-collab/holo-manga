@@ -285,3 +285,59 @@ fn above_and_below_the_rails_panel_is_only_the_page() {
         }
     }
 }
+
+/// The title page in two panes at the Fold's shape: the strip between the panes stays the page's
+/// own colour in every row (nothing from one pane runs into the other), the chapter card is drawn
+/// in the right pane and the cover placeholder in the left. `FOLD_SHOTS` saves the pictures.
+#[test]
+fn the_fold_title_page_draws_in_two_panes_with_nothing_across_the_gap() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = fold(dark, Look::Modern, 12, 0);
+        let m = st.library[0].clone();
+        st.open_manga_detail(m, &db);
+        if let Some(m) = st.detail_manga.as_mut() {
+            m.description = "A quiet town hides a long story. ".repeat(12);
+            m.genre = "Action, Drama, Fantasy, Romance, Slice of Life, Mystery".into();
+            m.author = "An Author".into();
+        }
+        st.detail_loading = false;
+        st.toast_msg.clear();
+        let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("w1-{tag}-title"));
+        let img = gl.capture((W, H));
+        let px = |x: u32, y: u32| -> [u8; 3] { let i = ((y * W + x) * 4) as usize; [img[i], img[i + 1], img[i + 2]] };
+        let f = st.title_flow();
+        let shift = st.frame_shift();
+        let gap_x = (shift + f.card.x - 8.0 * D) as u32;
+        let page = px(gap_x, H - 6);
+        for y in ((st.header_bottom() as u32 + 4)..(H - 40)).step_by(7) {
+            assert_eq!(px(gap_x, y), page, "{tag}: the gap between the panes is the page at y {y}");
+        }
+        // The chapter card is a different colour from the page, in the right pane.
+        let card = px((shift + f.card.x + 6.0 * D) as u32, (f.card.y + f.row_h * 0.5) as u32);
+        assert_ne!(card, page, "{tag}: the card is drawn");
+        // The two panes both have content: the cover's place is not the page colour.
+        let cover = px((shift + f.cover.x + f.cover.w * 0.5) as u32, (f.cover.y + f.cover.h * 0.5) as u32);
+        assert_ne!(cover, page, "{tag}: the cover's place is drawn");
+    }
+}
+
+/// Two extremes at the Fold's shape, for a look and for no stray drawing: a very long name and
+/// a thousand chapters.
+#[test]
+fn the_fold_title_page_extremes_draw() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (db, mut st) = fold(false, Look::Modern, 12, 0);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    if let Some(m) = st.detail_manga.as_mut() {
+        m.title = "A very long title that keeps on going for many many words so that it needs a lot of lines to fit in the left pane of the page".into();
+        m.description = String::new();
+        m.genre = String::new();
+    }
+    let _ = shot(&gl, &mut r, &mut pages, &mut st, "w1-light-title-longname");
+    st.detail_chapters = (1..=1000).rev().map(|n| ChapterItem { id: n, url: format!("/x/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+    st.scroll_y = 20_000.0;
+    let _ = shot(&gl, &mut r, &mut pages, &mut st, "w1-light-title-thousand");
+    assert!(st.scroll_y > 1000.0 && st.scroll_y <= st.max_scroll, "the right pane scrolled to {} of {}", st.scroll_y, st.max_scroll);
+}
