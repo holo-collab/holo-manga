@@ -622,6 +622,19 @@ fn a_computer_click_outside_the_panel_closes_it_and_opens_nothing_under_the_poin
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
 }
 
+#[test]
+fn a_click_on_the_sidebars_empty_part_closes_the_panel_and_picks_no_tab() {
+    let (db, mut st) = desk_library(Look::Modern, true);
+    assert!(st.lib_sheet_open);
+    let (start, item) = st.sidebar_layout();
+    // Below the last tab, still inside the sidebar.
+    let y = start + item * (MainTab::ALL.len() as f32 + 1.0);
+    let y = y.min(st.height - 4.0);
+    tap(&mut st, &db, 20.0, y);
+    assert!(!st.lib_sheet_open, "outside the panel: it closes");
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+}
+
 // ---- Esc and Back, the wheel and the keys ----
 
 #[test]

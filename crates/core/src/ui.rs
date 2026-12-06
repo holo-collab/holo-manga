@@ -6532,6 +6532,9 @@ impl AppState {
                     if let Some(tab) = tab {
                         self.switch_main_tab(tab, db);
                         self.fit_frame();
+                    } else if self.lib_sheet_open {
+                        // A touch outside the panel only closes it, the sidebar's blank part too.
+                        self.lib_sheet_open = false;
                     }
                 }
                 return;
