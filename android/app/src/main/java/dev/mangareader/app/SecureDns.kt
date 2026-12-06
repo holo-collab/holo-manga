@@ -1,0 +1,166 @@
+package dev.mangareader.app
+
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.ConcurrentHashMap
+
+/** When the app asks a secure lookup service for a site's address. */
+enum class SecureDnsMode(val id: Int) {
+    OFF(0),
+    FALLBACK(1),
+    ALWAYS(2),
+    ;
+
+    companion object {
+        fun of(id: Int): SecureDnsMode = entries.firstOrNull { it.id == id } ?: FALLBACK
+    }
+}
+
+/** The lookup services on offer. They are reached by their fixed address, so reaching them needs no name lookup. */
+enum class SecureDnsProvider(val id: Int, val url: String) {
+    CLOUDFLARE(0, "https://1.1.1.1/dns-query"),
+    GOOGLE(1, "https://8.8.8.8/dns-query"),
+    QUAD9(2, "https://9.9.9.9/dns-query"),
+    ;
+
+    companion object {
+        fun of(id: Int): SecureDnsProvider = entries.firstOrNull { it.id == id } ?: CLOUDFLARE
+    }
+}
+
+/**
+ * Looks a name up with the phone's own lookup first. When that fails (or never, or always
+ * not, as the setting says) it asks a secure lookup service instead. Good answers are kept
+ * for [ttlMs], and one name is only ever looked up by one caller at a time, so 200 titles on
+ * one site cost one lookup. The connection itself still uses the real host name, so the
+ * certificate check is untouched: this only supplies addresses.
+ */
+class FallbackDns(
+    private val mode: () -> SecureDnsMode,
+    private val system: Dns,
+    private val secure: () -> Dns,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val pause: (Long) -> Unit = { Thread.sleep(it) },
+    private val ttlMs: Long = 10 * 60_000L,
+    private val retryPauseMs: Long = 600L,
+    private val onSecureUsed: (String) -> Unit = {},
+) : Dns {
+    private class Entry(val addrs: List<InetAddress>, val at: Long, val mode: SecureDnsMode)
+
+    private val cache = ConcurrentHashMap<String, Entry>()
+    private val locks = ConcurrentHashMap<String, Any>()
+
+    fun clear() = cache.clear()
+
+    override fun lookup(hostname: String): List<InetAddress> {
+        val m = mode()
+        cache[hostname]?.let { if (it.mode == m && now() - it.at < ttlMs) return it.addrs }
+        synchronized(locks.computeIfAbsent(hostname) { Any() }) {
+            // Another caller may have answered while this one waited.
+            cache[hostname]?.let { if (it.mode == m && now() - it.at < ttlMs) return it.addrs }
+            val found = resolve(hostname, m)
+            cache[hostname] = Entry(found, now(), m)
+            return found
+        }
+    }
+
+    private fun resolve(host: String, m: SecureDnsMode): List<InetAddress> {
+        var firstError: UnknownHostException? = null
+        // One more try after a short pause: a lookup that fails once often works a moment later.
+        for (round in 0..1) {
+            if (round == 1) pause(retryPauseMs)
+            try {
+                return when (m) {
+                    SecureDnsMode.ALWAYS -> viaSecure(host)
+                    SecureDnsMode.OFF -> system.lookup(host)
+                    SecureDnsMode.FALLBACK -> try {
+                        system.lookup(host)
+                    } catch (e: UnknownHostException) {
+                        firstError = firstError ?: e
+                        viaSecure(host)
+                    }
+                }
+            } catch (e: UnknownHostException) {
+                firstError = firstError ?: e
+            }
+        }
+        throw firstError ?: UnknownHostException("Unable to resolve host \"$host\"")
+    }
+
+    private fun viaSecure(host: String): List<InetAddress> {
+        val list = try {
+            secure().lookup(host)
+        } catch (e: UnknownHostException) {
+            throw e
+        } catch (e: Exception) {
+            throw UnknownHostException("Unable to resolve host \"$host\": the secure lookup failed (${e.message})")
+        }
+        if (list.isEmpty()) throw UnknownHostException("Unable to resolve host \"$host\": no address")
+        onSecureUsed(host)
+        return list
+    }
+}
+
+/** The app-wide lookup: the setting, the provider, and the debug switch. */
+object SecureDns {
+    @Volatile var mode: SecureDnsMode = SecureDnsMode.FALLBACK
+    @Volatile var provider: SecureDnsProvider = SecureDnsProvider.CLOUDFLARE
+    @Volatile private var debugFile: java.io.File? = null
+
+    /** Names the secure service answered for, newest last (a debug aid; capped). */
+    val secureAnswers = java.util.Collections.synchronizedList(ArrayList<String>())
+
+    fun init(ctx: android.content.Context) {
+        if (debugFile == null) {
+            debugFile = ctx.getExternalFilesDir(null)?.let { java.io.File(it, "debug_fail_dns") }
+            val p = ctx.getSharedPreferences("secure_dns", android.content.Context.MODE_PRIVATE)
+            mode = SecureDnsMode.of(p.getInt("mode", SecureDnsMode.FALLBACK.id))
+            provider = SecureDnsProvider.of(p.getInt("provider", 0))
+            prefs = p
+        }
+    }
+
+    @Volatile private var prefs: android.content.SharedPreferences? = null
+
+    fun set(newMode: SecureDnsMode, newProvider: SecureDnsProvider) {
+        mode = newMode
+        provider = newProvider
+        dns.clear()
+        prefs?.edit()?.putInt("mode", newMode.id)?.putInt("provider", newProvider.id)?.apply()
+    }
+
+    private val secureClients = ConcurrentHashMap<SecureDnsProvider, Dns>()
+
+    private fun secureFor(p: SecureDnsProvider): Dns = secureClients.computeIfAbsent(p) {
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        okhttp3.dnsoverhttps.DnsOverHttps.Builder()
+            .client(client)
+            .url(it.url.toHttpUrl())
+            .includeIPv6(true)
+            .build()
+    }
+
+    /** Debug only: a file in the app's own folder lists names whose system lookup must fail ("*" = all). */
+    private val systemLookup = Dns { host ->
+        val f = debugFile
+        if (f != null && f.exists()) {
+            val names = runCatching { f.readLines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
+            if ("*" in names || host in names) {
+                throw UnknownHostException("Unable to resolve host \"$host\": No address associated with hostname")
+            }
+        }
+        Dns.SYSTEM.lookup(host)
+    }
+
+    val dns = FallbackDns(
+        mode = { mode },
+        system = systemLookup,
+        secure = { secureFor(provider) },
+        onSecureUsed = { h -> secureAnswers.add(h); while (secureAnswers.size > 50) secureAnswers.removeAt(0) },
+    )
+}

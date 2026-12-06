@@ -48,6 +48,7 @@ class ExtensionHost(private val context: Context) {
         @Volatile var current: ExtensionHost? = null
         private const val TAG = "HoloMangaExt"
         const val UPDATES_PER_SOURCE = 1
+        const val UPDATES_OVERALL = 6
         private const val EXTENSION_FEATURE = "tachiyomi.extension"
         private const val META_CLASS = "tachiyomi.extension.class"
         private const val META_NSFW = "tachiyomi.extension.nsfw"
@@ -388,21 +389,44 @@ class ExtensionHost(private val context: Context) {
             }
         }
 
-    private fun fetchEpisodes(sourceId: Long, la: LoadedAnime, url: String): Pair<String, String> =
-        withSourceUpdatePermit(sourceId) {
+    private fun fetchEpisodes(sourceId: Long, la: LoadedAnime, url: String, ticket: Long, background: Boolean): Pair<String, String> =
+        guarded(sourceId, ticket, background, "fetchEpisodes", "[]") {
             synchronized(mangaLock(sourceId, url)) {
-                try {
-                    val req = SAnime.create().apply { this.url = url; title = "" }
-                    val list = kotlinx.coroutines.runBlocking { la.source.getEpisodeList(req) }
-                    val arr = JSONArray()
-                    for (e in list) arr.put(episodeToJson(e))
-                    Pair(arr.toString(), "")
-                } catch (t: Throwable) {
-                    Log.e(TAG, "fetchEpisodes($sourceId) failed", t)
-                    Pair("[]", friendlyError(t))
-                }
+                val req = SAnime.create().apply { this.url = url; title = "" }
+                val list = kotlinx.coroutines.runBlocking { la.source.getEpisodeList(req) }
+                val arr = JSONArray()
+                for (e in list) arr.put(episodeToJson(e))
+                arr.toString()
             }
         }
+
+    /**
+     * One title's check, under the update rules ([UpdateGuard]): one request at a time per site,
+     * a few sites at once, a retry when the connection fails, and a pause for a site that keeps failing.
+     */
+    private fun guarded(sourceId: Long, ticket: Long, background: Boolean, what: String, empty: String, task: () -> String): Pair<String, String> =
+        try {
+            Pair(guard.run(sourceId, ticket, useBreaker = background, task = task), "")
+        } catch (t: Throwable) {
+            if (t !is UpdateStoppedException) Log.e(TAG, "$what($sourceId) failed", t)
+            Pair(empty, friendlyError(t))
+        }
+
+    /** The next title queued for a check; [stopUpdates] drops the ones queued before it. */
+    fun updateTicket(): Long = guard.ticket()
+
+    fun stopUpdates() = guard.stop()
+
+    private val guard = UpdateGuard(
+        perSite = UPDATES_PER_SOURCE,
+        overall = UPDATES_OVERALL,
+        online = {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val caps = cm?.activeNetwork?.let { cm.getNetworkCapabilities(it) }
+            // Only "no network at all" counts: a network that merely fails the phone's own internet check may still work.
+            caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+        },
+    )
 
     /** Videos handed out by [fetchVideos], by token, so a later resolve uses the same objects. */
     private val videoCache = ConcurrentHashMap<String, Video>()
@@ -556,28 +580,23 @@ class ExtensionHost(private val context: Context) {
         }
     }
 
-    fun fetchChapters(sourceId: Long, mangaUrl: String): Pair<String, String> {
-        animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl) }
+    fun fetchChapters(sourceId: Long, mangaUrl: String, ticket: Long = Long.MAX_VALUE, background: Boolean = false): Pair<String, String> {
+        animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl, ticket, background) }
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
-        return withSourceUpdatePermit(sourceId) {
+        return guarded(sourceId, ticket, background, "fetchChapters", "[]") {
             synchronized(mangaLock(sourceId, mangaUrl)) {
-                try {
-                    val req = SManga.create().apply {
-                        url = mangaUrl
-                        title = ""
-                    }
-                    val list = kotlinx.coroutines.runBlocking {
-                        loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
-                    }
-                    val arr = JSONArray()
-                    for (ch in list) {
-                        arr.put(chapterToJson(ch))
-                    }
-                    Pair(arr.toString(), "")
-                } catch (t: Throwable) {
-                    Log.e(TAG, "fetchChapters($sourceId) failed", t)
-                    Pair("[]", friendlyError(t))
+                val req = SManga.create().apply {
+                    url = mangaUrl
+                    title = ""
                 }
+                val list = kotlinx.coroutines.runBlocking {
+                    loaded.source.getMangaUpdate(req, emptyList(), fetchDetails = false, fetchChapters = true).chapters
+                }
+                val arr = JSONArray()
+                for (ch in list) {
+                    arr.put(chapterToJson(ch))
+                }
+                arr.toString()
             }
         }
     }

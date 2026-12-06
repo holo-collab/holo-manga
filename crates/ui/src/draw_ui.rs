@@ -4,7 +4,7 @@
 use manga_core::model::{Look, ThemeMode, LibraryDisplay, LibrarySort, MangaItem, MediaKind, ReaderMode};
 use manga_core::ui::{DoneMark, SetupPage, ListStatus, SETUP_EVERY, SETUP_FOLDER_NOTE, SETUP_LISTS_INFO, LANG_CHIP_RIGHT, ExtRow, EXT_CHIPS, CardButton, UpdButton, SourceButton, SourceRow, MoreRow, ErrButton, DlButton, DlRow, DlState, HistoryRow, TitleButton, TitleMenu, FilterRow, SourceFilter, clock_hms, run_status_line, TL_RUN_ROW_H, ModelRow, TL_MODEL_ROW_H, 
     AppState, BrowseFeed, BrowseSubTab, LibSheetTab, MainTab, Screen,
-    SettingsSection, UpdateErrorRow, UpdatesRow,
+    SettingsSection, UpdatesRow,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -5581,30 +5581,172 @@ fn draw_translation_log(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     st.max_scroll = (content_h - view_h).max(0.0);
 }
 
+/// Wraps `text` to `max_w` without ever cutting it: a word longer than the line is broken by letter.
+pub(crate) fn wrap_all(r: &mut Renderer, text: &str, em_px: f32, max_w: f32, weight: Weight) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for para in text.split('\n') {
+        let mut cur = String::new();
+        for word in para.split_whitespace() {
+            let cand = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if r.measure(&cand, em_px, max_w * 4.0, weight) <= max_w {
+                cur = cand;
+                continue;
+            }
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            // A long word: take letters while they fit.
+            let mut piece = String::new();
+            for ch in word.chars() {
+                let mut t = piece.clone();
+                t.push(ch);
+                if r.measure(&t, em_px, max_w * 4.0, weight) > max_w && !piece.is_empty() {
+                    out.push(std::mem::take(&mut piece));
+                }
+                piece.push(ch);
+            }
+            cur = piece;
+        }
+        out.push(cur);
+    }
+    while out.len() > 1 && out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+/// Measures every text the page's layout depends on once, so the tap boxes match what is drawn.
+fn measure_update_errors(r: &mut Renderer, st: &AppState, pal: &Palette) {
+    use manga_core::ui::{UE_EM_ITEM, UE_EM_RAW, UE_EM_SMALL, UE_EM_TITLE};
+    let d = st.density;
+    let g = st.ue_geom();
+    let groups = st.update_error_groups();
+    let mut need = |r: &mut Renderer, text: &str, em: f32, w: f32, weight: Weight| {
+        if !st.ue_measured(text, em, w) {
+            let n = wrap_all(r, text, em, w, weight).len();
+            st.set_ue_lines(text, em, w, n);
+        }
+    };
+    for grp in &groups {
+        need(r, grp.cause.title(), UE_EM_TITLE * d, g.head_text_w, pal.weight(Role::RowTitle));
+        need(r, &grp.site_line(), UE_EM_SMALL * d, g.head_text_w, pal.weight(Role::RowDesc));
+    }
+    // Opening changes the heights of the cards below; measure the open one's parts too.
+    for card in st.update_error_cards().iter().filter(|c| c.open) {
+        let grp = &groups[card.gi];
+        need(r, grp.cause.hint(), UE_EM_SMALL * d, g.body_text_w, pal.weight(Role::RowDesc));
+        need(r, &grp.raw, UE_EM_RAW * d, g.body_text_w, pal.weight(Role::RowDesc));
+        let shown = if st.ue_all { grp.items.len() } else { grp.items.len().min(manga_core::ui::UE_TITLES_SHOWN) };
+        for e in grp.items.iter().take(shown) {
+            need(r, &e.title, UE_EM_ITEM * d, g.body_text_w - 24.0 * d, pal.weight(Role::RowTitle));
+        }
+    }
+}
+
 fn draw_update_errors(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use manga_core::ui::{UeKind, UE_EM_ITEM, UE_EM_RAW, UE_EM_SMALL, UE_EM_TITLE};
     let pal = palette(st);
     let d = st.density;
     let hb = st.header_bottom();
-    let rows = st.update_error_rows();
-    let content_h = rows.last().map_or(0.0, |(y, h, _)| y + h);
-    st.max_scroll = (content_h + 16.0 * d - (st.height - st.bot_ins - hb)).max(0.0);
-    for (ry, rh, row) in rows {
-        let y = hb + ry - st.scroll_y;
-        if y + rh < hb || y > st.height {
+    let view_h = (st.height - st.bot_ins - hb).max(1.0);
+    if st.update_errors.is_empty() {
+        st.max_scroll = 0.0;
+        let msg = "No update errors";
+        let sub = "Everything was checked in the last update";
+        let mw = r.measure(msg, pal.px(Role::Heading, d), st.width, pal.weight(Role::Heading));
+        let sw = r.measure(sub, pal.px(Role::RowDesc, d), st.width - 36.0 * d, pal.weight(Role::RowDesc));
+        r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.40, pal.px(Role::Heading, d), st.width, Rgba::hex(pal.text), pal.weight(Role::Heading));
+        r.text(gl, batch, sub, (st.width - sw) * 0.5, hb + view_h * 0.40 + 26.0 * d, pal.px(Role::RowDesc, d), st.width - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        return;
+    }
+    measure_update_errors(r, st, pal);
+    let g = st.ue_geom();
+    let groups = st.update_error_groups();
+    let cards = st.update_error_cards();
+    st.max_scroll = (st.update_error_content_h() - view_h).max(0.0);
+    let accent = Rgba::hex(if pal.round { pal.main } else { pal.accent });
+    let grey = row_mark_colour(pal);
+    let (tw, bw) = (g.head_text_w, g.body_text_w);
+    for card in &cards {
+        let top = hb + card.y - st.scroll_y;
+        if top + card.h < hb || top > st.height {
             continue;
         }
-        match row {
-            UpdateErrorRow::Reason(reason, n) => {
-                batch.rect(Rect::new(0.0, y, st.width, rh - d), Rgba::hex(pal.bar), 0.0);
-                let count = format!("{n}");
-                let cw = r.measure(&count, pal.px(Role::Chip, d), 60.0 * d, pal.weight(Role::Chip));
-                r.text(gl, batch, &reason, 16.0 * d, y + 29.0 * d, pal.px(Role::Chip, d), st.width - cw - 48.0 * d, Rgba::hex(pal.red), pal.weight(Role::Chip));
-                r.text(gl, batch, &count, st.width - cw - 16.0 * d, y + 29.0 * d, pal.px(Role::Chip, d), 60.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Chip));
-            }
-            UpdateErrorRow::Item(e) => {
-                batch.rect(Rect::new(0.0, y, st.width, rh - d), Rgba::hex(bg(st)), 0.0);
-                r.text(gl, batch, &e.title, 16.0 * d, y + 25.0 * d, pal.px(Role::RowTitle, d), st.width - 52.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-                r.text(gl, batch, &e.source, 16.0 * d, y + 45.0 * d, pal.px(Role::RowDesc, d), st.width - 52.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        let grp = &groups[card.gi];
+        batch.rect(Rect::new(g.x, top, g.w, card.h), Rgba::hex(pal.card), pal.r_card * d);
+        // The header: the cause in plain words, the site and the count, an arrow.
+        let (wt, wd) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
+        let mut ly = top + g.pad;
+        for line in wrap_all(r, grp.cause.title(), UE_EM_TITLE * d, tw, wt) {
+            r.text(gl, batch, &line, g.x + g.pad, ly + UE_EM_TITLE * d * 0.82, UE_EM_TITLE * d, tw * 1.2, Rgba::hex(pal.text), wt);
+            ly += 21.0 * d;
+        }
+        ly += 3.0 * d;
+        for line in wrap_all(r, &grp.site_line(), UE_EM_SMALL * d, tw, wd) {
+            r.text(gl, batch, &line, g.x + g.pad, ly + UE_EM_SMALL * d * 0.82, UE_EM_SMALL * d, tw * 1.2, Rgba::hex(pal.sub), wd);
+            ly += 17.0 * d;
+        }
+        let (ax, ay) = (g.x + g.w - g.pad - 6.0 * d, top + card.head_h * 0.5);
+        if card.open {
+            batch.stroke(ax - 5.0 * d, ay + 2.5 * d, ax, ay - 2.5 * d, 1.8 * d, grey);
+            batch.stroke(ax, ay - 2.5 * d, ax + 5.0 * d, ay + 2.5 * d, 1.8 * d, grey);
+        } else {
+            batch.stroke(ax - 5.0 * d, ay - 2.5 * d, ax, ay + 2.5 * d, 1.8 * d, grey);
+            batch.stroke(ax, ay + 2.5 * d, ax + 5.0 * d, ay - 2.5 * d, 1.8 * d, grey);
+        }
+        for part in &card.parts {
+            let py = hb + part.y - st.scroll_y;
+            let divider = |batch: &mut Batch| batch.rect(Rect::new(g.x + g.pad, py - d * 0.5, g.w - 2.0 * g.pad, d), Rgba::hex(pal.row_div), 0.0);
+            match part.kind {
+                UeKind::Hint => {
+                    divider(batch);
+                    let mut y = py + 8.0 * d;
+                    for line in wrap_all(r, grp.cause.hint(), UE_EM_SMALL * d, bw, wd) {
+                        r.text(gl, batch, &line, g.x + g.pad, y + UE_EM_SMALL * d * 0.82, UE_EM_SMALL * d, bw * 1.2, Rgba::hex(pal.sub), wd);
+                        y += 17.0 * d;
+                    }
+                }
+                UeKind::Details => {
+                    divider(batch);
+                    let em = UE_EM_ITEM * d;
+                    r.text(gl, batch, "Technical details", g.x + g.pad, py + part.h * 0.5 + em * 0.35, em, bw, accent, wt);
+                    let (cx, cy) = (g.x + g.w - g.pad - 6.0 * d, py + part.h * 0.5);
+                    let dir = if st.ue_details { -1.0 } else { 1.0 };
+                    batch.stroke(cx - 5.0 * d, cy - 2.5 * d * dir, cx, cy + 2.5 * d * dir, 1.8 * d, grey);
+                    batch.stroke(cx, cy + 2.5 * d * dir, cx + 5.0 * d, cy - 2.5 * d * dir, 1.8 * d, grey);
+                }
+                UeKind::Raw => {
+                    let mut y = py + 2.0 * d;
+                    for line in wrap_all(r, &grp.raw, UE_EM_RAW * d, bw, wd) {
+                        r.text(gl, batch, &line, g.x + g.pad, y + UE_EM_RAW * d * 0.85, UE_EM_RAW * d, bw * 1.2, Rgba::hex(pal.sub), wd);
+                        y += 16.0 * d;
+                    }
+                }
+                UeKind::Actions => {
+                    let (retry, copy) = st.ue_buttons(part);
+                    let at = |b: Rect| Rect::new(b.x, b.y + hb - st.scroll_y, b.w, b.h);
+                    crate::parts::draw_button(gl, r, batch, pal, d, at(retry), "Try again", ButtonKind::Primary, false);
+                    if let Some(c) = copy {
+                        crate::parts::draw_button(gl, r, batch, pal, d, at(c), "Copy details", if pal.round { ButtonKind::Quiet } else { ButtonKind::Tinted }, false);
+                    }
+                }
+                UeKind::Title(i) => {
+                    divider(batch);
+                    let Some(e) = grp.items.get(i) else { continue };
+                    let em = UE_EM_ITEM * d;
+                    let mut y = py + 12.0 * d;
+                    for line in wrap_all(r, &e.title, em, bw - 24.0 * d, wt) {
+                        r.text(gl, batch, &line, g.x + g.pad, y + em * 0.82, em, bw, Rgba::hex(pal.text), wt);
+                        y += 19.0 * d;
+                    }
+                    draw_chevron_small(batch, g.x + g.w - g.pad - 4.0 * d, py + part.h * 0.5, d, grey);
+                }
+                UeKind::ShowAll => {
+                    divider(batch);
+                    let label = if st.ue_all { "Show fewer".to_string() } else { format!("Show all {}", grp.items.len()) };
+                    let em = UE_EM_ITEM * d;
+                    r.text(gl, batch, &label, g.x + g.pad, py + part.h * 0.5 + em * 0.35, em, bw, accent, wt);
+                }
             }
         }
     }

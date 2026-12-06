@@ -642,6 +642,10 @@ pub struct AppSettings {
     pub auto_update_wifi_only: bool,
     /// Phone: the automatic check waits until the phone is charging.
     pub auto_update_charging: bool,
+    /// Secure address lookup: 0 off, 1 when the normal lookup fails (default), 2 always.
+    pub secure_dns_mode: u8,
+    /// Which lookup service: 0 Cloudflare, 1 Google, 2 Quad9.
+    pub secure_dns_provider: u8,
     /// When the last automatic check started, in seconds since 1970.
     pub last_auto_update: i64,
     /// When a check of the whole library last finished, in milliseconds since 1970, for each
@@ -770,6 +774,8 @@ impl Default for AppSettings {
             auto_update_hours: 0,
             auto_update_wifi_only: true,
             auto_update_charging: false,
+            secure_dns_mode: 1,
+            secure_dns_provider: 0,
             last_auto_update: 0,
             last_checked_manga: 0,
             last_checked_anime: 0,

@@ -15,6 +15,10 @@ const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
 
 class NetworkHelper(private val context: Context) {
+    init {
+        dev.mangareader.app.SecureDns.init(context)
+    }
+
     val cookieJar = AndroidCookieJar()
 
     fun defaultUserAgentProvider(): String = DEFAULT_USER_AGENT
@@ -22,6 +26,7 @@ class NetworkHelper(private val context: Context) {
     val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(cookieJar)
+            .dns(dev.mangareader.app.SecureDns.dns)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(2, TimeUnit.MINUTES)

@@ -481,15 +481,23 @@ pub enum AppCmd {
         charging: bool,
     },
     /// The automatic check is over on both sides (or had nothing to do).
-    AutoUpdateFinished,
+    /// `retry`: the run could not start for lack of a network; ask the system to try again later.
+    AutoUpdateFinished { retry: bool },
     /// The library update finished: replace the progress notification with a summary.
     LibraryUpdateDone {
         new_chapters: usize,
         updated_manga: usize,
         failed: usize,
-        titles: Vec<String>,
+        /// Each title that got new items, with how many.
+        titles: Vec<(String, usize)>,
         anime: bool,
+        /// Nothing could be checked because the phone had no network.
+        no_connection: bool,
     },
+    /// The secure address lookup setting (mode 0 off, 1 when the normal one fails, 2 always; provider 0 to 2).
+    SetSecureDns { mode: u8, provider: u8 },
+    /// The check was stopped: titles still waiting to be fetched are dropped.
+    StopLibraryFetch,
     SetKeepScreenOn(bool),
     InstallNpuRuntime,
     /// Keep the translation service's key in the app's private files.
@@ -675,7 +683,7 @@ pub struct LibrarySync {
     pub failed: usize,
     pub new_chapters: usize,
     /// Titles of manga that got new chapters, in the order they came in.
-    pub updated_titles: Vec<String>,
+    pub updated_titles: Vec<(String, usize)>,
     /// `(source_id, manga_url)` still waiting for an answer.
     pub pending: HashSet<(i64, String)>,
     /// Title of the manga that answered last, for the notification.
@@ -684,6 +692,12 @@ pub struct LibrarySync {
     pub anime: bool,
     /// Titles that failed, and why.
     pub errors: Vec<UpdateError>,
+    /// Titles that were checked without a problem.
+    pub ok: usize,
+    /// Titles not tried for lack of any network (never listed as that title's error).
+    pub no_conn: usize,
+    /// Errors of other titles kept when only one cause is checked again.
+    pub kept_errors: Vec<UpdateError>,
 }
 
 /// A line in the Updates list: a day heading or an update (index into `updates`).
@@ -1068,6 +1082,12 @@ pub struct AppState {
     pub lib_sync: Option<LibrarySync>,
     /// Titles the last finished library update could not check, and why.
     pub update_errors: Vec<UpdateError>,
+    /// The update errors page: the opened cause, its technical details, and its full title list.
+    pub ue_open: Option<String>,
+    pub ue_details: bool,
+    pub ue_all: bool,
+    /// The finished run could not start for lack of a network: the host should retry later.
+    pub auto_update_retry: bool,
     /// Set while drawing when something animated (a spinner) is on screen.
     pub spinner_drawn: bool,
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
@@ -1556,6 +1576,10 @@ impl AppState {
             tz_offset_ms: 0,
             lib_sync: None,
             update_errors: Vec::new(),
+            ue_open: None,
+            ue_details: false,
+            ue_all: false,
+            auto_update_retry: false,
             spinner_drawn: false,
             pending_center_tap: None,
             pull_dist: 0.0,
@@ -3088,6 +3112,13 @@ impl AppState {
             by_source.entry(m.source_id).or_default().push(m.url);
         }
         self.lib_sync_skipped = skipped;
+        self.update_errors.clear();
+        self.ue_open = None;
+        self.start_sync(by_source, anime)
+    }
+
+    /// Queues these titles (by source, their addresses) for a check, one request per title.
+    pub(crate) fn start_sync(&mut self, by_source: HashMap<i64, Vec<String>>, anime: bool) -> usize {
         let mut queues: Vec<(i64, std::collections::VecDeque<String>)> = by_source
             .into_iter()
             .map(|(sid, urls)| (sid, urls.into()))
@@ -3110,7 +3141,6 @@ impl AppState {
         }
         if count > 0 {
             self.lib_sync = Some(LibrarySync { total: count, pending, anime, ..Default::default() });
-            self.update_errors.clear();
             self.cmds.push(AppCmd::LibraryUpdateProgress { done: 0, total: count, title: String::new(), anime });
         }
         count
@@ -3136,11 +3166,13 @@ impl AppState {
     /// The check is over (all answered, or stopped): keep what it found, refresh the lists and
     /// tell the host so its notification ends.
     pub(crate) fn finish_library_sync(&mut self, done: LibrarySync, db: &MangaDb) {
-        self.update_errors = done.errors.clone();
+        let no_connection = done.ok == 0 && done.failed == 0 && done.no_conn > 0;
+        self.update_errors = done.kept_errors.iter().chain(done.errors.iter()).cloned().collect();
+        self.auto_update_retry |= done.no_conn > 0;
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
         // The side that was checked remembers when, for the note on Updates.
         // Only a check that got to the end counts: a stopped one leaves the earlier time.
-        if done.pending.is_empty() {
+        if done.pending.is_empty() && !no_connection {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
             if done.anime {
                 self.settings.last_checked_anime = now;
@@ -3160,6 +3192,7 @@ impl AppState {
             failed: done.failed,
             titles: done.updated_titles,
             anime: done.anime,
+            no_connection,
         });
     }
 
@@ -3181,15 +3214,22 @@ impl AppState {
         sync.done += 1;
         match result {
             Ok(n) => {
+                sync.ok += 1;
                 sync.new_chapters += n;
                 if n > 0 && !title.is_empty() {
-                    sync.updated_titles.push(title.clone());
+                    sync.updated_titles.push((title.clone(), n));
                 }
             }
             Err(reason) => {
-                sync.failed += 1;
                 let reason = if reason.trim().is_empty() { "Unknown error".to_string() } else { reason.trim().to_string() };
-                sync.errors.push(UpdateError { manga_id, title: title.clone(), source: label, reason });
+                if ErrorCause::classify(&reason) == ErrorCause::NoConnection {
+                    // Not this title's fault: said once for the whole run.
+                    sync.no_conn += 1;
+                } else {
+                    sync.failed += 1;
+                    let anime = sync.anime;
+                    sync.errors.push(UpdateError { manga_id, source_id, title: title.clone(), source: label, reason, anime });
+                }
             }
         }
         sync.last_title = title;
@@ -7433,7 +7473,7 @@ impl AppState {
             Screen::Extensions => {
                 self.handle_repos_tap(x, y, db);
             }
-            Screen::UpdateErrors => self.handle_update_errors_tap(y, db),
+            Screen::UpdateErrors => self.handle_update_errors_tap(x, y, db),
             Screen::SourceFilters => self.handle_filters_tap(x, y),
             Screen::Languages => self.handle_languages_tap(x, y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
@@ -7753,6 +7793,16 @@ impl AppState {
                 self.settings.auto_update_charging = !self.settings.auto_update_charging;
                 let _ = db.save_settings(&self.settings);
                 self.announce_auto_update();
+            }
+            10 if !self.desktop => {
+                self.settings.secure_dns_mode = (self.settings.secure_dns_mode + 1) % 3;
+                let _ = db.save_settings(&self.settings);
+                self.announce_secure_dns();
+            }
+            11 if !self.desktop => {
+                self.settings.secure_dns_provider = (self.settings.secure_dns_provider + 1) % 3;
+                let _ = db.save_settings(&self.settings);
+                self.announce_secure_dns();
             }
             _ => {}
         },

@@ -32,7 +32,10 @@ impl AppState {
     /// step queued; `AutoUpdateFinished` follows once nothing is left.
     pub fn start_auto_update(&mut self, now_s: i64, db: &MangaDb) -> usize {
         if self.lib_sync.is_some() || self.auto_update.is_some() {
-            self.cmds.push(AppCmd::AutoUpdateFinished);
+            {
+                let retry = std::mem::take(&mut self.auto_update_retry);
+                self.cmds.push(AppCmd::AutoUpdateFinished { retry });
+            }
             return 0;
         }
         self.settings.last_auto_update = now_s;
@@ -52,7 +55,10 @@ impl AppState {
         let n = self.queue_sync_of(anime, true);
         if n == 0 {
             self.auto_update = None;
-            self.cmds.push(AppCmd::AutoUpdateFinished);
+            {
+                let retry = std::mem::take(&mut self.auto_update_retry);
+                self.cmds.push(AppCmd::AutoUpdateFinished { retry });
+            }
         }
         n
     }
@@ -66,7 +72,10 @@ impl AppState {
             }
             Some(false) => {
                 self.auto_update = None;
-                self.cmds.push(AppCmd::AutoUpdateFinished);
+                {
+                let retry = std::mem::take(&mut self.auto_update_retry);
+                self.cmds.push(AppCmd::AutoUpdateFinished { retry });
+            }
             }
             None => {}
         }
@@ -80,7 +89,12 @@ impl AppState {
     }
 
     /// Tells the phone the current schedule (at start, and after each change).
+    pub fn announce_secure_dns(&mut self) {
+        self.cmds.push(AppCmd::SetSecureDns { mode: self.settings.secure_dns_mode, provider: self.settings.secure_dns_provider });
+    }
+
     pub fn announce_auto_update(&mut self) {
+        self.announce_secure_dns();
         let s = &self.settings;
         self.cmds.push(AppCmd::ScheduleAutoUpdate {
             hours: s.auto_update_hours,
@@ -107,8 +121,10 @@ impl AppCmd {
             AppCmd::FetchChapters { .. }
                 | AppCmd::LibraryUpdateProgress { .. }
                 | AppCmd::LibraryUpdateDone { .. }
-                | AppCmd::AutoUpdateFinished
+                | AppCmd::AutoUpdateFinished { .. }
                 | AppCmd::ScheduleAutoUpdate { .. }
+                | AppCmd::SetSecureDns { .. }
+                | AppCmd::StopLibraryFetch
         )
     }
 }

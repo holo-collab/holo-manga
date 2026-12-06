@@ -36,8 +36,9 @@ class BackgroundHost(private val ctx: Context) {
     }
 
     fun onFetchChapters(sourceId: Long, mangaUrl: String, background: Boolean) {
+        val ticket = ext.updateTicket()
         lane(sourceId).execute {
-            val (json, err) = ext.fetchChapters(sourceId, mangaUrl)
+            val (json, err) = ext.fetchChapters(sourceId, mangaUrl, ticket, background)
             nativeChaptersLoaded(sourceId, mangaUrl, json, err)
         }
     }
@@ -46,11 +47,15 @@ class BackgroundHost(private val ctx: Context) {
         main.post { notifier.progress(done, total, title, anime) }
     }
 
-    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
-        main.post { notifier.done(newChapters, updatedManga, failed, titles, anime) }
+    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean) {
+        main.post { notifier.done(newChapters, updatedManga, failed, titles, anime, noConnection) }
     }
 
-    fun onAutoUpdateFinished() = AutoUpdate.finished()
+    fun onAutoUpdateFinished(retry: Boolean) = AutoUpdate.finished(retry)
+
+    fun onSetSecureDns(mode: Int, provider: Int) = SecureDns.set(SecureDnsMode.of(mode), SecureDnsProvider.of(provider))
+
+    fun onStopLibraryFetch() = ext.stopUpdates()
 
     fun onScheduleAutoUpdate(hours: Int, wifiOnly: Boolean, charging: Boolean) =
         AutoUpdate.schedule(ctx, hours, wifiOnly, charging)

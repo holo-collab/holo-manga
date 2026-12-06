@@ -80,23 +80,20 @@ class LibraryUpdateNotifier(private val activity: Context) {
         post(ID_PROGRESS, n)
     }
 
-    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
+    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean = false) {
         nm.cancel(ID_PROGRESS)
-        if (newChapters == 0 && failed == 0) return
-        val head = summaryTitle(newChapters, updatedManga, anime)
-        val names = titles.split('\n').filter { it.isNotBlank() }
-        var text = names.take(5).joinToString(", ") + if (names.size > 5) " and ${names.size - 5} more" else ""
-        if (failed > 0) {
-            val f = failedLine(failed, anime)
-            text = if (text.isEmpty()) f else "$text\n$f"
-        }
-        val n = builder(CH_DONE)
-            .setContentTitle(head)
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
+        val text = doneText(newChapters, updatedManga, failed, parseTitles(titles), anime, noConnection) ?: return
+        val b = builder(CH_DONE)
+            .setContentTitle(text.title)
+            .setContentText(text.collapsed)
+            .setStyle(
+                Notification.InboxStyle().also { st ->
+                    st.setBigContentTitle(text.title)
+                    text.lines.forEach { st.addLine(it) }
+                },
+            )
             .setAutoCancel(true)
-            .build()
-        post(doneId(anime), n)
+        post(doneId(anime), b.build())
     }
 
     private fun post(id: Int, n: Notification) {
@@ -122,8 +119,55 @@ class LibraryUpdateNotifier(private val activity: Context) {
             }
         }
 
-        fun failedLine(failed: Int, anime: Boolean): String =
-            "$failed ${if (anime) "anime" else "manga"} couldn't be checked · see why in Updates"
+        fun failedLine(failed: Int): String = "$failed couldn't be checked"
+
+        /** One title that got new items, and how many. */
+        data class Updated(val title: String, val items: Int)
+
+        /** What the engine sends: one title per line, "count TAB title". */
+        fun parseTitles(raw: String): List<Updated> = raw.split('\n').filter { it.isNotBlank() }.map { line ->
+            val tab = line.indexOf('\t')
+            val n = if (tab > 0) line.substring(0, tab).toIntOrNull() else null
+            if (n != null) Updated(line.substring(tab + 1), n) else Updated(line, 0)
+        }
+
+        /** "Title · 2 new" (the count is left out when it is not known). */
+        fun titleLine(u: Updated): String = if (u.items > 0) "${u.title} · ${u.items} new" else u.title
+
+        const val MAX_LINES = 6
+
+        data class DoneText(val title: String, val collapsed: String, val lines: List<String>)
+
+        /** The finished-update notification as text, or null when there is nothing to say. */
+        fun doneText(
+            newItems: Int,
+            updatedTitles: Int,
+            failed: Int,
+            titles: List<Updated>,
+            anime: Boolean,
+            noConnection: Boolean,
+        ): DoneText? {
+            if (noConnection) {
+                val line = "No connection. Will try again later."
+                return DoneText("Couldn't check for updates", line, listOf(line))
+            }
+            if (newItems == 0 && failed == 0) return null
+            val head = summaryTitle(newItems, updatedTitles, anime)
+            val lines = ArrayList<String>()
+            if (titles.size <= MAX_LINES) {
+                titles.forEach { lines.add(titleLine(it)) }
+            } else {
+                titles.take(MAX_LINES).forEach { lines.add(titleLine(it)) }
+                lines.add("+${titles.size - MAX_LINES} more")
+            }
+            if (failed > 0) lines.add(failedLine(failed))
+            val collapsed = when {
+                titles.isEmpty() -> failedLine(failed)
+                titles.size == 1 -> titleLine(titles[0])
+                else -> "${titles[0].title} +${titles.size - 1} more"
+            }
+            return DoneText(head, collapsed, lines)
+        }
 
         private const val CH_PROGRESS = "library_update_progress"
         private const val CH_DONE = "library_update_done"

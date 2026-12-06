@@ -2467,6 +2467,10 @@ fn main() {
     state.addons.pack_parts = addons::pack_parts();
     state.load_from_db(&db);
     state.show_setup_if_needed();
+    // Test aid, only when asked for: the update errors page with sample causes (nothing saved).
+    if std::env::var_os("HOLO_DEBUG_ERRORS").is_some() {
+        state.debug_sample_errors(&db);
+    }
     state.cmds.push(AppCmd::ReloadExtensions);
     if !state.library.is_empty() {
         for repo in state.repos.clone() {
