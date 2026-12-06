@@ -348,3 +348,73 @@ fn a_new_day_starts_the_same_distance_under_the_cards_whether_or_not_the_last_li
     let head = cells.iter().find(|c| matches!(&c.row, HistoryRow::Header(l) if l == "Yesterday")).unwrap();
     assert!((head.y - (last_today.y + last_today.h) - full).abs() < 0.5, "the same space under the last card of the day");
 }
+
+// ---- Translations: columns on the wide touch layout, and plain words for a failure ----
+
+fn runs(n: usize) -> Vec<crate::model::TranslateRun> {
+    (0..n)
+        .map(|i| crate::model::TranslateRun { id: 100 + i as i64, chapter_id: i as i64 + 1, manga_title: format!("Title {i}"), chapter_name: "Chapter 1".into(), status: "done".into(), lettered: 12, created_ms: NOW, ..Default::default() })
+        .collect()
+}
+
+#[test]
+fn translations_are_in_columns_on_the_wide_touch_layout_and_one_list_elsewhere() {
+    // The opened Fold: two columns of cards, left to right then down, inside the page's room.
+    let (_db, mut st) = app(691.0, Look::Modern, false, MainTab::More);
+    st.screen = Screen::Translations;
+    st.fit_frame();
+    st.translate_runs = runs(5);
+    assert!(st.wide_touch());
+    let r: Vec<Rect> = (0..5).map(|i| st.tl_run_rect(i)).collect();
+    assert_eq!(r[0].y, r[1].y, "the first two share a row");
+    assert!(r[1].x >= r[0].x + r[0].w + GAP_DP * D - 0.5, "a gap between the columns");
+    assert_eq!((r[2].x, r[2].w), (r[0].x, r[0].w), "the third starts the next row under the first");
+    assert!(r[2].y >= r[0].y + r[0].h, "below it");
+    assert!((r[0].x - 16.0 * D).abs() < 0.5 && (r[1].x + r[1].w - (st.width - 16.0 * D)).abs() < 0.5, "the page's margins");
+    assert_eq!(r[0].h, TL_RUN_ROW_H * D, "a row keeps its height");
+    // A folded phone, Classic and a computer keep the one full-width list.
+    for (win, look, desk) in [(390.0, Look::Modern, false), (691.0, Look::Classic, false), (1200.0, Look::Modern, true)] {
+        let (_db, mut st) = app(win, look, desk, MainTab::More);
+        st.screen = Screen::Translations;
+        st.fit_frame();
+        st.translate_runs = runs(5);
+        let (a, b) = (st.tl_run_rect(0), st.tl_run_rect(1));
+        assert_eq!((a.x, a.w), (0.0, st.width), "{win} {look:?}: full width");
+        assert_eq!(b.y, a.y + TL_RUN_ROW_H * D, "{win} {look:?}: one under the other");
+    }
+}
+
+#[test]
+fn a_tap_on_a_translation_card_opens_that_one_in_either_column_and_the_gap_opens_none() {
+    let (db, mut st) = app(691.0, Look::Modern, false, MainTab::More);
+    st.screen = Screen::Translations;
+    st.fit_frame();
+    st.translate_runs = runs(5);
+    let shift = st.frame_shift();
+    let (a, b) = (st.tl_run_rect(0), st.tl_run_rect(1));
+    // The gap between the columns: nothing opens.
+    let (gx, gy) = ((a.x + a.w + b.x) * 0.5 + shift, a.y + a.h * 0.5);
+    st.on_touch(0, gx, gy, 1000, &db);
+    st.on_touch(2, gx, gy, 1030, &db);
+    assert_eq!(st.screen, Screen::Translations, "the gap opens nothing");
+    // Which card a point lies on.
+    assert_eq!(st.tl_run_at(b.x + b.w * 0.5, b.y + b.h * 0.5), Some(1));
+    let c = st.tl_run_rect(3);
+    assert_eq!(st.tl_run_at(c.x + c.w * 0.5, c.y + c.h * 0.5), Some(3));
+    assert_eq!(st.tl_run_at(c.x + c.w * 0.5, st.tl_run_rect(4).y + 500.0 * D), None, "under the last card");
+}
+
+#[test]
+fn a_failed_translation_says_why_in_plain_words_without_the_services_raw_answer() {
+    let fail = |e: &str| run_status_line(&crate::model::TranslateRun { status: "failed".into(), error: e.into(), ..Default::default() }, None);
+    let raw = r#"the service refused the key: codex HTTP 401: {  "error": {    "message": "Encountered invalidated oauth token for user, failing request"  } }"#;
+    assert_eq!(fail(raw), "Failed · the service refused the key");
+    assert_eq!(fail("the service did not answer in time"), "Failed · the service did not answer in time");
+    assert_eq!(fail("connection timed out after 30s to 10.0.0.2:443"), "Failed · couldn't reach the service");
+    assert_eq!(fail("HTTP 429: {\"error\":\"rate limit\"}"), "Failed · the service is busy");
+    assert_eq!(fail("the model refused: {\"detail\": \"x\"}"), "Failed · the model refused");
+    assert_eq!(fail(""), "Failed");
+    for line in [fail(raw), fail("HTTP 500: {\"a\":1}")] {
+        assert!(!line.contains('{') && !line.contains("HTTP"), "raw text shown: {line}");
+    }
+}

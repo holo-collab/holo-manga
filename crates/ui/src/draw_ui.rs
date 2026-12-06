@@ -5068,6 +5068,17 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     }
 }
 
+/// A pick list's spacing in Modern (the model and language lists): the words sit 16 dp inside
+/// the card, as on Settings, and the chosen row's tint keeps 6 dp clear of the card's edges
+/// and of the rows beside it.
+const PICK_TEXT_DP: f32 = CARD_INSET + 16.0;
+
+/// The tint behind a pick list's chosen row at `y`.
+fn draw_pick_chosen(batch: &mut Batch, pal: &Palette, d: f32, width: f32, y: f32, row_h: f32) {
+    let x = (CARD_INSET + 6.0) * d;
+    batch.rect(Rect::new(x, y + 6.0 * d, width - 2.0 * x, row_h - 12.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), (pal.r_card - 6.0).max(8.0) * d);
+}
+
 fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
@@ -5076,9 +5087,10 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let rows = st.translate_model_rows();
     let row_h = TL_MODEL_ROW_H * d;
     st.max_scroll = (rows.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
-    let sh = if pal.round { INSET_SHIFT * d } else { 0.0 };
-    let w = st.width - 32.0 * d - 2.0 * sh;
     let modern = pal.round;
+    let tx = if modern { PICK_TEXT_DP * d } else { 16.0 * d };
+    let w = st.width - 2.0 * tx;
+    let chosen = rows.iter().position(|r| matches!(r, ModelRow::Model { current: true, .. }));
     if modern {
         draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, rows.len(), row_h);
     }
@@ -5088,8 +5100,9 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             continue;
         }
         if modern {
-            if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 10.0, y);
+            // No line against the chosen row's tint.
+            if i > 0 && chosen != Some(i) && chosen != Some(i - 1) {
+                draw_row_divider(batch, pal, d, 0.0, st.width, 16.0, y);
             }
         } else {
             batch.rect(Rect::new(0.0, y + row_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
@@ -5097,21 +5110,21 @@ fn draw_model_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let mid = y + row_h * 0.5 + 5.0 * d;
         match row {
             ModelRow::Typed => {
-                r.text(gl, batch, "Type a model name", 16.0 * d + sh, mid, pal.px(Role::Button, d), w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+                r.text(gl, batch, "Type a model name", tx, mid, pal.px(Role::Button, d), w, Rgba::hex(pal.accent), pal.weight(Role::Button));
             }
             ModelRow::Note(text) => {
-                draw_wrapped_text(gl, r, batch, text, 16.0 * d + sh, y + 22.0 * d, pal.px(Role::RowDesc, d), 16.0 * d, w, 2, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+                draw_wrapped_text(gl, r, batch, text, tx, y + 22.0 * d, pal.px(Role::RowDesc, d), 16.0 * d, w, 2, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
             }
             ModelRow::Model { name, current } => {
                 if *current {
                     if modern {
-                        batch.rect(Rect::new(10.0 * d + sh, y + 3.0 * d, st.width - 20.0 * d - 2.0 * sh, row_h - 7.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 14.0 * d);
+                        draw_pick_chosen(batch, pal, d, st.width, y, row_h);
                     } else {
                         batch.rect(Rect::new(0.0, y, 4.0 * d, row_h - d), Rgba::hex(pal.accent), 0.0);
                     }
                 }
                 let col = if *current { pal.accent } else { pal.text };
-                r.text(gl, batch, name, 16.0 * d + sh, mid, pal.px(Role::RowTitle, d), w, Rgba::hex(col), pal.weight(if *current { Role::RowTitle } else { Role::Body }));
+                r.text(gl, batch, name, tx, mid, pal.px(Role::RowTitle, d), w, Rgba::hex(col), pal.weight(if *current { Role::RowTitle } else { Role::Body }));
             }
         }
     }
@@ -5125,9 +5138,10 @@ fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let rows = st.translate_language_rows();
     let row_h = TL_MODEL_ROW_H * d;
     st.max_scroll = (rows.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
-    let sh = if pal.round { INSET_SHIFT * d } else { 0.0 };
-    let w = st.width - 32.0 * d - 2.0 * sh;
     let modern = pal.round;
+    let tx = if modern { PICK_TEXT_DP * d } else { 16.0 * d };
+    let w = st.width - 2.0 * tx;
+    let chosen = rows.iter().position(|(_, c)| *c);
     if modern {
         draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, rows.len(), row_h);
     }
@@ -5137,11 +5151,12 @@ fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             continue;
         }
         if modern {
-            if i > 0 {
-                draw_row_divider(batch, pal, d, 0.0, st.width, 10.0, y);
+            // No line against the chosen row's tint.
+            if i > 0 && chosen != Some(i) && chosen != Some(i - 1) {
+                draw_row_divider(batch, pal, d, 0.0, st.width, 16.0, y);
             }
             if *current {
-                batch.rect(Rect::new(10.0 * d + sh, y + 3.0 * d, st.width - 20.0 * d - 2.0 * sh, row_h - 7.0 * d), Rgba::hex(pal.accent).with_alpha(0.14), 14.0 * d);
+                draw_pick_chosen(batch, pal, d, st.width, y, row_h);
             }
         } else {
             batch.rect(Rect::new(0.0, y + row_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
@@ -5151,7 +5166,7 @@ fn draw_language_picker(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         }
         let col = if *current { pal.accent } else { pal.text };
         let mid = y + row_h * 0.5 + 5.0 * d;
-        r.text(gl, batch, name, 16.0 * d + sh, mid, pal.px(Role::RowTitle, d), w, Rgba::hex(col), pal.weight(if *current { Role::RowTitle } else { Role::Body }));
+        r.text(gl, batch, name, tx, mid, pal.px(Role::RowTitle, d), w, Rgba::hex(col), pal.weight(if *current { Role::RowTitle } else { Role::Body }));
     }
 }
 
@@ -5361,32 +5376,41 @@ fn draw_translations(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         return;
     }
     let row_h = TL_RUN_ROW_H * d;
-    st.max_scroll = (st.translate_runs.len() as f32 * row_h + 16.0 * d - view_h).max(0.0);
+    st.max_scroll = st.tl_runs_max_scroll();
+    st.scroll_y = st.scroll_y.clamp(0.0, st.max_scroll);
     let modern = pal.round;
-    if modern {
+    // The wide touch layout: each run is its own card, in columns.
+    let cards = st.tl_run_cols().is_some();
+    if modern && !cards {
         draw_list_card(batch, pal, d, st.width, hb - st.scroll_y, st.translate_runs.len(), row_h);
     }
     for (i, run) in st.translate_runs.iter().enumerate() {
-        let y = hb + i as f32 * row_h - st.scroll_y;
+        let row = st.tl_run_rect(i);
+        let y = row.y;
         if y + row_h < hb || y > st.height {
             continue;
         }
-        if modern {
+        if cards {
+            batch.rect(row, Rgba::hex(pal.card), pal.r_card * d);
+        } else if modern {
             if i > 0 {
                 draw_row_divider(batch, pal, d, 0.0, st.width, 10.0, y);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
         }
-        let sh = if modern { INSET_SHIFT * d } else { 0.0 };
-        let w = st.width - 70.0 * d - 2.0 * sh;
-        r.text(gl, batch, &run.manga_title, 16.0 * d + sh, y + 24.0 * d, pal.px(Role::RowTitle, d), w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-        r.text(gl, batch, &run.chapter_name, 16.0 * d + sh, y + 43.0 * d, pal.px(Role::RowDesc, d), w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        let line = run_status_line(run, st.translating.get(&run.chapter_id).copied());
-        r.text(gl, batch, &line, 16.0 * d + sh, y + 63.0 * d, pal.px(Role::Chip, d), w, Rgba::hex(tl_status_colour(pal, &run.status)), pal.weight(Role::Chip));
+        // The words start 16 dp into the row (a card's own edge, or the list card's inset).
+        let sh = if cards { 0.0 } else if modern { INSET_SHIFT * d } else { 0.0 };
+        let (x0, x1) = (row.x + 16.0 * d + sh, row.x + row.w - if cards { 16.0 * d } else { 32.0 * d + sh });
         let when = clock_hms(run.created_ms, st.tz_offset_ms);
         let ww = r.measure(&when[..5], pal.px(Role::Meta, d), 60.0 * d, pal.weight(Role::Meta));
-        r.text(gl, batch, &when[..5], st.width - ww - 32.0 * d - sh, y + 24.0 * d, pal.px(Role::Meta, d), 60.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        // The name stops short of the time; the two lines under it may run the row's width.
+        let w = (x1 - x0).max(8.0);
+        r.text(gl, batch, &run.manga_title, x0, y + 24.0 * d, pal.px(Role::RowTitle, d), (w - ww - 12.0 * d).max(8.0), Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, &run.chapter_name, x0, y + 43.0 * d, pal.px(Role::RowDesc, d), w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        let line = run_status_line(run, st.translating.get(&run.chapter_id).copied());
+        r.text(gl, batch, &line, x0, y + 63.0 * d, pal.px(Role::Chip, d), w, Rgba::hex(tl_status_colour(pal, &run.status)), pal.weight(Role::Chip));
+        r.text(gl, batch, &when[..5], x1 - ww, y + 24.0 * d, pal.px(Role::Meta, d), 60.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
     }
 }
 

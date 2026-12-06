@@ -5,9 +5,12 @@
 
 use super::*;
 use crate::model::TranslateRun;
+use super::glass_parts as gp;
 
 /// Height of one run on the Translations page.
 pub const TL_RUN_ROW_H: f32 = 76.0;
+/// The gap between rows of cards when the page is in columns.
+const TL_CARD_GAP_DP: f32 = 12.0;
 /// How many runs the page shows.
 const RUNS_SHOWN: usize = 100;
 
@@ -39,8 +42,39 @@ pub fn run_status_line(run: &TranslateRun, progress: Option<(usize, usize)>) -> 
         },
         "done" => format!("Done · {} speech boxes", run.lettered),
         "cancelled" => "Cancelled".into(),
-        _ => format!("Failed · {}", run.error),
+        _ => match run_failure_words(&run.error) {
+            why if why.is_empty() => "Failed".into(),
+            why => format!("Failed · {why}"),
+        },
     }
+}
+
+/// Why a translation failed, in plain words for its row: never the service's raw answer (the
+/// log page keeps that, for whoever wants to read it).
+pub fn run_failure_words(error: &str) -> String {
+    let e = error.trim();
+    let low = e.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    if has(&["refused the key", "401", "403", "unauthor", "oauth", "invalid key", "api key"]) {
+        return "the service refused the key".into();
+    }
+    if has(&["429", "rate limit", "too many requests", "overloaded"]) {
+        return "the service is busy".into();
+    }
+    if has(&["timed out", "timeout", "connect", "resolve", "unreachable", "network", "dns"]) && !low.starts_with("the service did not answer") {
+        return "couldn't reach the service".into();
+    }
+    // Our own sentence, without whatever the service sent after it.
+    let cut = e.find('{').unwrap_or(e.len());
+    let own = e[..cut].trim().trim_end_matches(':').trim();
+    let own = match own.find("HTTP ") {
+        Some(at) => own[..at].trim().trim_end_matches(':').trim(),
+        None => own,
+    };
+    if own.is_empty() && !e.is_empty() {
+        return "the service answered with an error".into();
+    }
+    own.to_string()
 }
 
 impl AppState {
@@ -136,14 +170,49 @@ impl AppState {
         self.refresh_translate_runs(db);
     }
 
-    /// The run on the Translations page whose row is at `y`.
-    pub(super) fn handle_translations_tap(&mut self, y: f32, db: &MangaDb) {
-        let rel = y - self.header_bottom() + self.scroll_y;
-        if rel < 0.0 {
-            return;
+    /// The Translations page's columns on the wide touch layout (cards side by side, as on
+    /// Updates and History): `(columns, card width)`. None where it is one full-width list.
+    pub fn tl_run_cols(&self) -> Option<(usize, f32)> {
+        self.wide_touch().then(|| ui_flow::touch_columns(self.width - 2.0 * gp::SIDE_DP * self.density, self.density))
+    }
+
+    /// Where run `i` sits on the Translations page: one full-width list, or cards in columns
+    /// that fill left to right, then down.
+    pub fn tl_run_rect(&self, i: usize) -> Rect {
+        let d = self.density;
+        let row_h = TL_RUN_ROW_H * d;
+        let top = self.header_bottom() - self.scroll_y;
+        match self.tl_run_cols() {
+            Some((cols, w)) => {
+                let gap = ui_flow::TOUCH_GAP_DP * d;
+                Rect::new(gp::SIDE_DP * d + (i % cols) as f32 * (w + gap), top + (i / cols) as f32 * (row_h + TL_CARD_GAP_DP * d), w, row_h)
+            }
+            None => Rect::new(0.0, top + i as f32 * row_h, self.width, row_h),
         }
-        let i = (rel / (TL_RUN_ROW_H * self.density)) as usize;
-        if let Some(id) = self.translate_runs.get(i).map(|r| r.id) {
+    }
+
+    /// The run under a point of the page, if any.
+    pub fn tl_run_at(&self, x: f32, y: f32) -> Option<usize> {
+        if y < self.header_bottom() {
+            return None;
+        }
+        (0..self.translate_runs.len()).find(|&i| self.tl_run_rect(i).contains(x, y))
+    }
+
+    /// How far the Translations page scrolls.
+    pub fn tl_runs_max_scroll(&self) -> f32 {
+        let n = self.translate_runs.len();
+        if n == 0 {
+            return 0.0;
+        }
+        let last = self.tl_run_rect(n - 1);
+        let view = (self.height - self.bot_ins - self.header_bottom()).max(1.0);
+        (last.y + last.h + self.scroll_y - self.header_bottom() + 16.0 * self.density - view).max(0.0)
+    }
+
+    /// A tap on the Translations page opens the run under it.
+    pub(super) fn handle_translations_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if let Some(id) = self.tl_run_at(x, y).and_then(|i| self.translate_runs.get(i)).map(|r| r.id) {
             self.open_translate_log(id, db);
         }
     }

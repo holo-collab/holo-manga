@@ -158,6 +158,82 @@ fn no_hairline_between_the_settings_list_and_the_open_section() {
     assert!(worst <= 3, "a line runs down the seam: {worst} steps off the page colour");
 }
 
+#[test]
+fn translations_are_drawn_as_cards_in_two_columns() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        let (_db, mut st) = fold(dark);
+        st.screen = Screen::Translations;
+        st.fit_frame();
+        st.translate_runs = (0..5)
+            .map(|i| manga_core::model::TranslateRun {
+                id: 100 + i,
+                chapter_id: i + 1,
+                manga_title: format!("A title with a fairly long name number {i}"),
+                chapter_name: "Chapter 35".into(),
+                status: if i == 2 { "failed".into() } else { "done".into() },
+                error: "the service refused the key: codex HTTP 401: { \"error\": 1 }".into(),
+                lettered: 56,
+                created_ms: 1_796_328_000_000,
+                ..Default::default()
+            })
+            .collect();
+        let px = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-translations"));
+        let shift = st.frame_shift();
+        let (a, b, c) = (st.tl_run_rect(0), st.tl_run_rect(1), st.tl_run_rect(2));
+        // The page colour: in the gap between the two columns.
+        let bg = px_at(&px, (a.x + a.w + b.x) * 0.5 + shift, a.y + a.h * 0.5);
+        // Each card is its own filled shape: its right end (clear of the words) is not the page.
+        for (name, card) in [("first", a), ("second", b), ("third", c)] {
+            let p = px_at(&px, card.x + shift + card.w - 10.0 * D, card.y + card.h - 8.0 * D);
+            assert_ne!(p, bg, "{tag}: the {name} card is filled");
+            let n = inked(&px, card.x + shift + 12.0 * D, card.y + 6.0 * D, card.x + shift + card.w * 0.5, card.y + card.h - 6.0 * D, p);
+            assert!(n > 150, "{tag}: the {name} card shows its words ({n} marks)");
+        }
+        // Between the rows of cards the page shows through.
+        let between = px_at(&px, a.x + shift + a.w * 0.5, (a.y + a.h + c.y) * 0.5);
+        assert_eq!(between, bg, "{tag}: a gap between the rows of cards");
+        // Nothing is written across the gap between the columns.
+        assert_eq!(inked(&px, a.x + a.w + shift + 2.0, a.y, b.x + shift - 2.0, c.y + c.h, bg), 0, "{tag}: the gap between columns is clear");
+    }
+}
+
+#[test]
+fn a_pick_list_keeps_even_spacing_round_its_words_and_its_chosen_row() {
+    // "Translate into": the owner found the spacing messy. The words sit 16 dp inside the card
+    // (as on Settings), and the chosen row's tint keeps clear of the card's edges.
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(false, "light"), (true, "dark")] {
+        let (_db, mut st) = fold(dark);
+        st.screen = Screen::TranslateLanguages;
+        st.fit_frame();
+        let rows = st.translate_language_rows();
+        let chosen = rows.iter().position(|(_, c)| *c).expect("one language is chosen");
+        assert_eq!(chosen, 0, "English first, and chosen by default");
+        let px = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-languages"));
+        let shift = st.frame_shift();
+        let (hb, row_h) = (st.header_bottom(), manga_core::ui::TL_MODEL_ROW_H * D);
+        let (card_x, card_r) = (16.0 * D + shift, st.width - 16.0 * D + shift);
+        // The plain card: the second row, close to the card's left edge.
+        let card = px_at(&px, card_x + 5.0 * D, hb + row_h * 1.5);
+        // The chosen row's tint stops short of the card's sides and top.
+        assert_eq!(px_at(&px, card_x + 4.5 * D, hb + row_h * 0.5), card, "{tag}: the tint keeps 6 dp from the card's left edge");
+        assert_eq!(px_at(&px, card_r - 4.5 * D, hb + row_h * 0.5), card, "{tag}: and from its right edge");
+        assert_eq!(px_at(&px, card_x + 60.0 * D, hb + 4.5 * D), card, "{tag}: and from its top");
+        assert_ne!(px_at(&px, card_x + 60.0 * D, hb + row_h * 0.25), card, "{tag}: the chosen row is tinted");
+        // The words of a plain row start 16 dp inside the card.
+        let (y0, y1) = (hb + row_h * 1.2, hb + row_h * 1.8);
+        let first_ink = (0..(100.0 * D) as u32)
+            .find(|dx| (y0 as u32..y1 as u32).any(|y| {
+                let p = px_at(&px, card_x + *dx as f32, y as f32);
+                (0..3).any(|k| (p[k] as i32 - card[k] as i32).abs() > 60)
+            }))
+            .expect("the row's words");
+        let dp = first_ink as f32 / D;
+        assert!((15.0..=18.5).contains(&dp), "{tag}: the words start {dp} dp inside the card, not 16");
+    }
+}
+
 const NOW: i64 = 1_796_328_000_000;
 const DAY: i64 = 86_400_000;
 

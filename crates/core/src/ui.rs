@@ -7358,7 +7358,7 @@ impl AppState {
             Screen::SourceFilters => self.handle_filters_tap(x, y),
             Screen::Languages => self.handle_languages_tap(x, y, db),
             Screen::BulkMigrate => self.handle_bulk_tap(x, y, db),
-            Screen::Translations => self.handle_translations_tap(y, db),
+            Screen::Translations => self.handle_translations_tap(x, y, db),
             Screen::Downloads => self.downloads_tap(x, y, db),
             Screen::Addons => self.addons_tap(x, y),
             Screen::TranslationLog => self.handle_translate_log_tap(x, y, db),
