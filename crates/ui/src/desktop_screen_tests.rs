@@ -378,8 +378,8 @@ fn a_menu_over_the_title_page_leaves_the_page_and_the_side_panel_where_they_were
             }
             let pad = 130.0;
             let covered = |x: f32, y: f32| hole.iter().any(|h| x >= h.x + shift - pad && x < h.x + h.w + shift + pad && y >= h.y - pad && y < h.y + h.h + pad);
-            // Only the download sheet dims the page behind it; the menus float over it.
-            let (sr, sa) = (0.0f32, if st.dl_sheet().is_some() { 0.5f32 } else { 0.0 });
+            // Only the plain bottom sheet dims the page behind it; the menus and the glass Download list float over it.
+            let (sr, sa) = (0.0f32, if st.dl_sheet().is_some() && !st.pop_glass() { 0.5f32 } else { 0.0 });
             let (mut bad, mut seen) = (0, 0);
             for y in 0..size.1 {
                 for x in 0..size.0 {
