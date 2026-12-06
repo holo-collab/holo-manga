@@ -160,7 +160,12 @@ fn classic_has_the_same_more_page_and_right_column_pages_as_modern() {
                 assert!(c.more_two_col(), "{sec:?} at {w}");
                 assert_eq!(m.screen, c.screen, "{sec:?} at {w}");
                 same(&format!("{sec:?} at {w}"), &layout(&m), &layout(&c));
-                let rows = |s: &AppState| (0..s.settings_rows(sec).len()).map(|i| s.settings_row_rect(sec, i)).collect::<Vec<_>>();
+                // Classic's Appearance has no Frosted glass row (it changes nothing there), so its rows
+                // sit that row's height higher: compare them with the row taken out of Modern's.
+                let rows = |s: &AppState| {
+                    let up = if sec == SettingsSection::Appearance && s.frosted_row_shown() { s.frosted_row_rect().h + 12.0 * s.density } else { 0.0 };
+                    (0..s.settings_rows(sec).len()).map(|i| s.settings_row_rect(sec, i)).map(|mut r| { r.y -= up; r }).collect::<Vec<_>>()
+                };
                 assert_eq!(rows(&m), rows(&c), "{sec:?} at {w}: every row of the section is in the same place");
             }
         }
