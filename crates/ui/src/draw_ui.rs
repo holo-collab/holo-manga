@@ -169,7 +169,10 @@ fn draw_app_frame(
             }
             draw_navigation(gl, r, batch, st, tab);
             if matches!(tab, MainTab::Library | MainTab::Updates) {
+                let from = batch.len();
                 crate::library_draw::draw_pill(gl, r, batch, st);
+                let to = batch.len();
+                crate::overlay_motion::finish_library_pill(batch, st, from, to);
             }
         }
         Screen::PrivateLibrary => {

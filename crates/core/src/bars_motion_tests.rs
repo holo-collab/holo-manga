@@ -156,3 +156,33 @@ fn the_corner_page_count_takes_over_from_the_bars_by_degrees_in_modern_only() {
     assert_eq!(st.corner_count_form(), 0.0);
 }
 
+
+#[test]
+fn the_checking_pill_forms_and_leaves_over_a_spring_in_modern_and_cuts_in_classic() {
+    let mut st = state(Look::Modern);
+    st.screen = Screen::Main(MainTab::Library);
+    st.advance_motion_ms(0.0);
+    assert_eq!(st.library_pill_form(), 0.0);
+    st.lib_sync = Some(LibrarySync { total: 10, ..Default::default() });
+    assert!(st.needs_scroll_frame(), "a frame is due to start it");
+    st.advance_motion_ms(0.0);
+    st.advance_motion_ms(40.0);
+    let early = st.library_pill_form();
+    assert!(early > 0.0 && early < 0.9, "on its way: {early}");
+    for _ in 0..80 {
+        st.advance_motion_ms(16.0);
+    }
+    assert_eq!(st.library_pill_form(), 1.0);
+    assert!(!st.needs_scroll_frame(), "nothing runs at rest");
+    // It ends: the pill dissolves over a few frames instead of vanishing.
+    st.lib_sync = None;
+    st.advance_motion_ms(0.0);
+    st.advance_motion_ms(40.0);
+    let leaving = st.library_pill_form();
+    assert!(leaving > 0.0 && leaving < 1.0, "leaving: {leaving}");
+    // Classic: cut.
+    let mut st = state(Look::Classic);
+    st.screen = Screen::Main(MainTab::Library);
+    st.lib_sync = Some(LibrarySync { total: 10, ..Default::default() });
+    assert_eq!(st.library_pill_form(), 1.0);
+}

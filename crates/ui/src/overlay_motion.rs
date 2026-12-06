@@ -25,6 +25,7 @@ struct Layer {
 thread_local! {
     static OVERLAY: RefCell<Layer> = RefCell::new(Layer::default());
     static PILL: RefCell<Layer> = RefCell::new(Layer::default());
+    static LIBRARY_PILL: RefCell<Layer> = RefCell::new(Layer::default());
 }
 
 /// How far a form-in-place thing starts from its full size.
@@ -183,6 +184,15 @@ fn run(layer: &'static std::thread::LocalKey<RefCell<Layer>>, batch: &mut Batch,
             batch.insert_at(from, l.last.iter().map(|i| at_form_with(*i, form, style, reduced, b, w, h, stagger)));
         }
     });
+}
+
+/// The "Checking N of M" pill (drawn `from..to`; empty when it is not up): it forms in place and
+/// leaves the same way.
+pub(crate) fn finish_library_pill(batch: &mut Batch, st: &AppState, from: usize, to: usize) {
+    if !palette(st).round {
+        return;
+    }
+    run(&LIBRARY_PILL, batch, st, from, to, st.library_pill_form(), true);
 }
 
 /// Called once a frame with the places the sheets and dialogs were drawn (`from..to`; empty when
@@ -413,5 +423,37 @@ mod tests {
         let mut empty = Batch::new();
         finish(&mut empty, &st, (0, 0), (0, 0));
         assert_eq!(empty.len(), 0);
+    }
+
+    #[test]
+    fn the_checking_pill_forms_in_place_and_is_put_back_while_it_leaves() {
+        let mut st = state();
+        st.screen = manga_core::ui::Screen::Main(manga_core::ui::MainTab::Library);
+        st.lib_sync = Some(manga_core::ui::LibrarySync { total: 10, ..Default::default() });
+        st.advance_motion_ms(0.0);
+        st.advance_motion_ms(40.0);
+        let form = st.library_pill_form();
+        assert!(form > 0.0 && form < 0.9, "on its way: {form}");
+        let pill = Rect::new(200.0, 2100.0, 680.0, 120.0);
+        let mut b = Batch::new();
+        b.rect(pill, Rgba::hex(0xffffff), 60.0);
+        finish_library_pill(&mut b, &st, 0, 1);
+        let i = b.instances()[0];
+        assert!(i.rect[2] < 680.0 && i.color[3] < 1.0, "smaller and fainter while it forms: {:?}", i);
+        // It ends: nothing is drawn, and the last picture is put back, fading out.
+        for _ in 0..80 {
+            st.advance_motion_ms(16.0);
+        }
+        let mut b = Batch::new();
+        b.rect(pill, Rgba::hex(0xffffff), 60.0);
+        finish_library_pill(&mut b, &st, 0, 1);
+        assert_eq!(b.instances()[0].rect, [200.0, 2100.0, 680.0, 120.0], "settled: drawn as it is");
+        st.lib_sync = None;
+        st.advance_motion_ms(0.0);
+        st.advance_motion_ms(40.0);
+        let mut b = Batch::new();
+        finish_library_pill(&mut b, &st, 0, 0);
+        assert_eq!(b.len(), 1, "the pill is put back while it leaves");
+        assert!(b.instances()[0].color[3] > 0.0 && b.instances()[0].color[3] < 1.0);
     }
 }
