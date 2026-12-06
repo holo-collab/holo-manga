@@ -296,10 +296,11 @@ impl AppState {
     pub fn ue_buttons(&self, part: &UePart) -> (Rect, Option<Rect>) {
         let d = self.density;
         let g = self.ue_geom();
-        let (bw, bh) = (140.0 * d, 40.0 * d);
+        // Two buttons side by side fit inside the card's padding on a narrow phone.
+        let (bw, bh) = ((140.0 * d).min((g.body_text_w - 12.0 * d) * 0.5), 40.0 * d);
         let top = part.y + (part.h - bh) * 0.5;
         let retry = Rect::new(g.x + g.pad, top, bw, bh);
-        let copy = self.ue_details.then(|| Rect::new(g.x + g.pad + bw + 12.0 * d, top, 150.0 * d, bh));
+        let copy = self.ue_details.then(|| Rect::new(g.x + g.pad + bw + 12.0 * d, top, bw, bh));
         (retry, copy)
     }
 

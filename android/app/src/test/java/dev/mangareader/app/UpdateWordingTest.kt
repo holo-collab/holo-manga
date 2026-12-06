@@ -48,6 +48,9 @@ class UpdateNotificationTextTest {
     @Test fun failedNoteIsTheLastShortLine() {
         val t = n.doneText(1, 1, 189, listOf(u("A", 1)), false, false)!!
         assertEquals("189 couldn't be checked", t.lines.last()); assertEquals("A · 1 new", t.collapsed)
+        // With many titles the failure note still has its own line, inside seven in all.
+        val many = n.doneText(9, 9, 3, (1..9).map { u("T$it", 1) }, false, false)!!
+        assertEquals(7, many.lines.size); assertEquals("+4 more", many.lines[5]); assertEquals("3 couldn't be checked", many.lines[6])
     }
 
     @Test fun noConnectionSaidOnceAndNothingListedAsFailed() {

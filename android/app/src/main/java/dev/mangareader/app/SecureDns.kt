@@ -161,6 +161,6 @@ object SecureDns {
         mode = { mode },
         system = systemLookup,
         secure = { secureFor(provider) },
-        onSecureUsed = { h -> secureAnswers.add(h); while (secureAnswers.size > 50) secureAnswers.removeAt(0) },
+        onSecureUsed = { h -> android.util.Log.i("HoloDns", "secure lookup answered for $h via ${provider.name}"); secureAnswers.add(h); while (secureAnswers.size > 50) secureAnswers.removeAt(0) },
     )
 }

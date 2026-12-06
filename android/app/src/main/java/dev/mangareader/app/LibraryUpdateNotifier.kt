@@ -154,11 +154,13 @@ class LibraryUpdateNotifier(private val activity: Context) {
             if (newItems == 0 && failed == 0) return null
             val head = summaryTitle(newItems, updatedTitles, anime)
             val lines = ArrayList<String>()
-            if (titles.size <= MAX_LINES) {
+            // The system shows about seven lines in all, so the failure note keeps its own line.
+            val room = if (failed > 0) MAX_LINES - 1 else MAX_LINES
+            if (titles.size <= room) {
                 titles.forEach { lines.add(titleLine(it)) }
             } else {
-                titles.take(MAX_LINES).forEach { lines.add(titleLine(it)) }
-                lines.add("+${titles.size - MAX_LINES} more")
+                titles.take(room).forEach { lines.add(titleLine(it)) }
+                lines.add("+${titles.size - room} more")
             }
             if (failed > 0) lines.add(failedLine(failed))
             val collapsed = when {
