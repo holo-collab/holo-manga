@@ -248,3 +248,37 @@ fn the_left_pane_shows_as_much_of_the_description_as_fits_instead_of_two_lines()
     assert!(!phone.title_two_pane());
     assert_eq!(phone.title_desc_folded_lines(), TITLE_DESC_FOLDED_LINES);
 }
+
+#[test]
+fn unfolding_on_a_title_page_keeps_the_chapter_list_inside_its_range() {
+    // Folded, the cover and buttons sit above the list, so its end is further down than in
+    // two panes. Unfolding at the end must not leave the list scrolled past its last row.
+    let (_db, mut st) = fold(60);
+    st.width = 390.0 * D;
+    st.set_window_width(390.0 * D);
+    assert!(!st.title_two_pane());
+    st.scroll_y = st.title_max_scroll();
+    let folded_end = st.scroll_y;
+    st.width = (599.0 + RAIL_GLASS_W_DP) * D;
+    st.set_window_width((599.0 + RAIL_GLASS_W_DP) * D);
+    assert!(st.title_two_pane());
+    assert!(st.title_max_scroll() < folded_end, "the two-pane list ends sooner");
+    assert!(st.scroll_y <= st.title_max_scroll(), "scrolled {} past the end {}", st.scroll_y, st.title_max_scroll());
+}
+
+#[test]
+fn the_folded_descriptions_wrapped_lines_are_kept_per_line_count() {
+    // The wrapped text is kept under a key; when the number of folded lines changes (a shorter
+    // screen, buttons that stack differently) the old lines must not be drawn into the new room.
+    let long = "A story about a quiet town and the people in it. ".repeat(40);
+    let (_db, mut st) = page(599.0, 30, "A Title", &long, "Comedy, Drama");
+    let (lines, key) = (st.title_desc_folded_lines(), st.title_text_key(1, 600.0, 35.0));
+    st.height = 700.0 * D;
+    assert_ne!(st.title_desc_folded_lines(), lines, "a shorter screen folds to fewer lines");
+    assert_ne!(st.title_text_key(1, 600.0, 35.0), key, "so its wrapped lines are kept apart");
+    // The whole text's key does not depend on the fold.
+    st.height = 829.0 * D;
+    let whole = st.title_text_key(2, 600.0, 35.0);
+    st.height = 700.0 * D;
+    assert_eq!(st.title_text_key(2, 600.0, 35.0), whole);
+}

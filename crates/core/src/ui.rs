@@ -3671,8 +3671,15 @@ impl AppState {
     pub fn set_window_width(&mut self, w: f32) {
         self.cover_room_changed();
         let was_narrow = self.narrow_desk();
+        let was_two_pane = self.title_two_pane();
         self.window_width = w;
         self.fit_frame();
+        if self.title_two_pane() != was_two_pane {
+            // Folded or unfolded on a title page: the chapter list's end moved (the cover and
+            // buttons are above it folded, beside it unfolded), so it is held inside its range.
+            self.scroll_y = self.scroll_y.min(self.title_max_scroll());
+            self.fling_vel = 0.0;
+        }
         if self.narrow_desk() != was_narrow {
             // The page changed layout under the reader: it keeps its place, held inside the
             // old range until the next frame measures the new one and clamps it exactly.

@@ -470,7 +470,13 @@ impl AppState {
         (tag, w_px.to_bits(), em_px.to_bits()).hash(&mut h);
         match tag {
             0 => self.detail_manga.as_ref().map(|m| m.title.as_str()).hash(&mut h),
-            1 | 2 => self.detail_manga.as_ref().map(|m| m.description.trim()).hash(&mut h),
+            1 | 2 => {
+                self.detail_manga.as_ref().map(|m| m.description.trim()).hash(&mut h);
+                if tag == 1 {
+                    // The folded lines: how many there are is part of what was wrapped.
+                    self.title_desc_folded_lines().hash(&mut h);
+                }
+            }
             _ => self.title_rows_view().main.hash(&mut h),
         }
         h.finish()
