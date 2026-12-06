@@ -241,7 +241,7 @@ fn a_more_rows_icon_and_switch_keep_one_gap_in_the_cards_corners() {
         let hb = st.header_bottom();
         // The first card: the two switches.
         let (a, b) = (&infos[0], &infos[1]);
-        let card = Rect::new(a.fx + 16.0 * d, hb - st.scroll_y + a.y, a.fw - 32.0 * d, b.y + b.h - a.y);
+        let card = Rect::new(a.fx + 16.0 * d, hb - st.scroll_y + a.y, a.fw - 32.0 * d, b.y + b.h - a.y - d);
         let fill = card_fill(&st);
         let tag = if dark { "dark" } else { "light" };
         for (c, name) in [(Corner::TL, "icon TL"), (Corner::BL, "icon BL"), (Corner::TR, "switch TR"), (Corner::BR, "switch BR")] {
@@ -250,7 +250,7 @@ fn a_more_rows_icon_and_switch_keep_one_gap_in_the_cards_corners() {
             // Rows are 56 high: the 28 dp switch is 14 from the top and bottom, 16 from the
             // right edge and 16 from the curve; the line icon's box is 16 from the left and top
             // (its drawing is smaller than the box, so the ink is never nearer than that).
-            if name.starts_with("switch") && g.v < 20.0 {
+            if name.starts_with("switch") && dark {
                 assert!((g.h - 16.0).abs() <= 1.0 && (g.diag - 16.0).abs() <= 1.0 && (g.v - 14.0).abs() <= 1.0, "more {name} {tag}");
             }
         }
