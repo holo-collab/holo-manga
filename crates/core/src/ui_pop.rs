@@ -86,7 +86,34 @@ pub struct LibWords {
     pub badge: &'static str,
 }
 
+/// The words of the Migrate question.
+#[derive(Clone, Copy, Debug)]
+pub struct MigrateWords {
+    pub title: &'static str,
+    pub progress: &'static str,
+    pub categories: &'static str,
+    pub remove: &'static str,
+}
+
 impl AppState {
+    /// The Migrate question's words: an anime is watched, never read; the glass look's lines
+    /// are short enough for the room before the switch.
+    pub fn migrate_words(&self) -> MigrateWords {
+        let anime = self.migrate_confirm.as_ref().is_some_and(|m| m.old_manga.kind == 1);
+        let glass = self.pop_glass();
+        MigrateWords {
+            title: if anime { "Migrate anime?" } else { "Migrate manga?" },
+            progress: match (anime, glass) {
+                (true, true) => "Keep my watching progress",
+                (true, false) => "Transfer watched episode progress",
+                (false, true) => "Keep my reading progress",
+                (false, false) => "Transfer read chapter progress",
+            },
+            categories: "Keep categories",
+            remove: if glass { "Remove the old entry" } else { "Remove old entry from Library" },
+        }
+    }
+
     /// The Library sheet's words for the half (manga or anime) that shows.
     pub fn lib_words(&self) -> LibWords {
         if self.settings.media_kind == MediaKind::Anime {
@@ -146,7 +173,7 @@ impl AppState {
             let h = 310.0 * d + self.bot_ins;
             return Rect::new(0.0, self.height - h, self.width, h);
         }
-        let w = (420.0 * d).min(self.width - 2.0 * gp::DIALOG_SIDE_DP * d);
+        let w = (420.0 * d).min(self.width - 2.0 * gp::SIDE_DP * d);
         let h = 310.0 * d;
         Rect::new((self.width - w) * 0.5, (self.height * 0.5 - h * 0.5).max(self.top_ins + 8.0 * d), w, h)
     }

@@ -8478,7 +8478,7 @@ mod media_bars_tests;
 mod ui_motion;
 #[path = "ui_pop.rs"]
 mod ui_pop;
-pub use ui_pop::{LibPanel, LibWords, PanelKind, PopCover, PopLine, PopView};
+pub use ui_pop::{LibPanel, LibWords, MigrateWords, PanelKind, PopCover, PopLine, PopView};
 #[cfg(test)]
 #[path = "pop_menu_tests.rs"]
 mod pop_menu_tests;

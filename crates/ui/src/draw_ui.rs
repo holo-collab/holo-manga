@@ -3437,6 +3437,7 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let Some(mc) = st.migrate_confirm.as_ref() else { return };
     let d = st.density;
     let panel = st.migrate_panel();
+    let words = st.migrate_words();
     let (px, pw) = (panel.x, panel.w);
     if !grown {
         batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.65), 0.0);
@@ -3445,14 +3446,14 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     let top = panel.y;
 
     let (hy, body_top, row_h, btn_y, btn_h) = st.migrate_confirm_layout();
-    r.text(gl, batch, "Migrate manga?", px + 20.0 * d, top + 30.0 * d + hy, pal.px(Role::Heading, d), pw - 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Heading));
+    r.text(gl, batch, words.title, px + 20.0 * d, top + 30.0 * d + hy, pal.px(Role::Heading, d), pw - 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Heading));
     let sub = format!("To {}  ·  {}", mc.new_source_name, mc.new_manga.title);
     r.text(gl, batch, &sub, px + 20.0 * d, top + 52.0 * d + hy, pal.px(Role::RowDesc, d), pw - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
 
     let opts = [
-        ("Transfer read chapter progress", mc.migrate_chapters),
-        ("Keep categories", mc.migrate_categories),
-        ("Remove old entry from Library", mc.delete_old),
+        (words.progress, mc.migrate_chapters),
+        (words.categories, mc.migrate_categories),
+        (words.remove, mc.delete_old),
     ];
     for (i, (lbl, on)) in opts.iter().enumerate() {
         let y = body_top + i as f32 * row_h;

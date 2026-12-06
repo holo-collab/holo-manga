@@ -237,3 +237,23 @@ fn the_library_sheet_speaks_of_watching_and_episodes_on_the_anime_half() {
         assert!(!w.to_lowercase().contains("read") && !w.to_lowercase().contains("chapter"), "{w}");
     }
 }
+
+#[test]
+fn the_migrate_question_speaks_of_watching_for_an_anime_and_keeps_its_lines_short_in_glass() {
+    let (_db, mut st) = asking(Rect::new(600.0, 1500.0, 300.0, 440.0));
+    st.migrate_confirm.as_mut().unwrap().old_manga.kind = 1;
+    let a = st.migrate_words();
+    assert_eq!(a.title, "Migrate anime?");
+    assert!(!a.progress.to_lowercase().contains("read") && !a.progress.to_lowercase().contains("chapter"), "{}", a.progress);
+    st.migrate_confirm.as_mut().unwrap().old_manga.kind = 0;
+    let m = st.migrate_words();
+    assert_eq!(m.title, "Migrate manga?");
+    for w in [m.progress, m.categories, m.remove, a.progress, a.categories, a.remove] {
+        assert!(w.chars().count() <= 26, "short enough for the switch row: {w}");
+    }
+    // The plain looks keep their words (an anime's still say watched).
+    let (_db, mut st) = asking(Rect::default());
+    st.settings.frosted_glass = false;
+    assert_eq!(st.migrate_words().progress, "Transfer read chapter progress");
+    assert_eq!(st.migrate_words().remove, "Remove old entry from Library");
+}
