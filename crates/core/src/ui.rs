@@ -1338,6 +1338,10 @@ pub struct AppState {
     pub cat_drag_start: Option<f32>,
     /// Who owns the gesture that began on the strip (true: the strip), once it has moved.
     pub cat_gesture: Option<bool>,
+    /// A touch began where a sideways swipe switches Manga | Anime, and who owns it once it has
+    /// moved (true: the swipe; false: the page's scroll). See `ui_media_swipe.rs`.
+    pub media_swipe_start: bool,
+    pub media_swipe: Option<bool>,
     /// Where the category tabs were drawn last frame (All, Default, then each category;
     /// a tab scrolled out of view is an empty rect). Empty until drawn: then the
     /// equal-width [AppState::category_strip] is used.
@@ -1696,6 +1700,8 @@ impl AppState {
             cat_revealed: None,
             cat_drag_start: None,
             cat_gesture: None,
+            media_swipe_start: false,
+            media_swipe: None,
             cat_tab_hits: Vec::new(),
             cat_strip_overflow: false,
             cat_label_widths: (0, Vec::new()),
@@ -2185,7 +2191,7 @@ impl AppState {
             PendingPrivateAction::OpenPrivateLibrary => {
                 self.reload_private_library(db);
                 self.private_count = self.private_library.len();
-                self.push_screen(Screen::PrivateLibrary);
+                self.open_in_more_col(|st| st.push_screen(Screen::PrivateLibrary));
             }
             PendingPrivateAction::ToggleMangaPrivate(manga_id) => {
                 if self.detail_manga.as_ref().is_some_and(|m| m.id == manga_id) {
@@ -4235,14 +4241,7 @@ impl AppState {
         };
         if let Screen::SettingsSub(sec) = next {
             if self.more_two_col() && Self::in_more_list(sec) && matches!(self.screen, Screen::SettingsSub(_)) {
-                if self.screen == Screen::SettingsSub(SettingsSection::AiService) && matches!(self.back_stack.last(), Some((Screen::SettingsSub(_), _))) {
-                    self.back_stack.pop();
-                }
-                self.screen = next;
-                self.settings_pane = sec;
-                self.scroll_y = 0.0;
-                self.fling_vel = 0.0;
-                self.close_inline_search();
+                self.more_show_in_col(next);
                 return;
             }
         }
@@ -6345,6 +6344,8 @@ impl AppState {
                 self.touch.long_fired = false;
                 self.cat_drag_start = self.cat_strip_hit(x, y).then_some(self.cat_scroll);
                 self.cat_gesture = None;
+                self.media_swipe = None;
+                self.media_swipe_start = self.media_swipe_allowed(x, y);
                 self.search_row_sideways = None;
                 self.search_row_drag = self.search_row_at(y).map(|id| (id, self.search_row_offset(id)));
                 self.touch.vel_x = 0.0;
@@ -6438,6 +6439,8 @@ impl AppState {
                     if zoomed_pan {
                         self.clamp_reader_pan();
                     }
+                } else if self.touch.moved && self.media_swipe_move(x, y) {
+                    // A sideways swipe on the Library: the page stays put under the finger.
                 } else if self.touch.moved && self.drag_cat_strip(x, y) {
                     // The chips follow the finger; the page stays put.
                 } else if self.touch.moved && self.drag_search_row(x, y) {
@@ -6495,6 +6498,9 @@ impl AppState {
                     return;
                 }
                 if self.pinching {
+                    return;
+                }
+                if self.media_swipe_finish(x, y, db) {
                     return;
                 }
                 if self.pull_dist > 0.0 {
@@ -9009,6 +9015,9 @@ pub use ui_top::{top_fade_at, TopFade, GAP_TIGHTEN_DP, SHORT_SCREEN_DP, SWITCH_T
 #[cfg(test)]
 #[path = "top_scroll_tests.rs"]
 mod top_scroll_tests;
+#[cfg(test)]
+#[path = "library_swipe_tests.rs"]
+mod library_swipe_tests;
 #[path = "ui_library.rs"]
 mod ui_library;
 pub use ui_library::{
@@ -9071,6 +9080,8 @@ mod ui_settings_wide;
 mod ui_settings_pane;
 #[path = "ui_more_two.rs"]
 mod ui_more_two;
+#[path = "ui_media_swipe.rs"]
+mod ui_media_swipe;
 pub use ui_more_two::{MoreItem, MoreListRow, MORE_COLUMN_MAX_DP, MORE_PANE_W_DP};
 #[cfg(test)]
 #[path = "more_two_col_tests.rs"]

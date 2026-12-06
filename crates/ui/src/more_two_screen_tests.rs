@@ -39,7 +39,7 @@ fn page(dark: bool, w_dp: f32, h_dp: f32, d: f32, sec: SettingsSection) -> (Mang
     st.settings.frosted_glass = true;
     st.settings.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
     st.sources = vec![SourceInfo { id: 5, name: "Source".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
-    st.categories = vec![manga_core::model::Category { id: 1, name: "Reading".into(), ..Default::default() }];
+    st.categories = ["Reading", "Plan to read", "Finished", "Favourites"].iter().enumerate().map(|(i, n)| manga_core::model::Category { id: i as i64 + 1, name: (*n).into(), ..Default::default() }).collect();
     st.set_window_width(w_dp * d);
     st.screen = Screen::Main(MainTab::Library);
     st.fit_frame();
@@ -186,5 +186,46 @@ fn the_narrowest_window_with_two_columns_still_draws_both() {
         assert!(st.more_two_col());
         let px = shot(&gl, &mut r, &mut pages, &mut st, tag);
         assert_eq!(px.len(), (st.window_w() as usize) * (st.height as usize) * 4);
+    }
+}
+
+/// The five pages of the list, opened in the right column with the list beside them.
+fn page_in_col(dark: bool, w_dp: f32, h_dp: f32, row: MoreRow) -> (MangaDb, AppState) {
+    let (db, mut st) = page(dark, w_dp, h_dp, 1.0, SettingsSection::Appearance);
+    st.private_unlocked = true;
+    let rc = st.more_list_rows().into_iter().find(|r| r.item == MoreItem::Page(row)).unwrap().rect;
+    let (x, y) = (rc.x + rc.w * 0.5 + st.frame_shift(), rc.y + rc.h * 0.5);
+    st.on_touch(0, x, y, 1000, &db);
+    st.on_touch(2, x, y, 1040, &db);
+    st.fit_frame();
+    (db, st)
+}
+
+#[test]
+fn each_page_of_the_list_opens_in_the_right_column_with_its_row_marked() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0)] {
+        for dark in [true, false] {
+            for (row, name) in [(MoreRow::PrivateLibrary, "private"), (MoreRow::Categories, "categories"), (MoreRow::Downloads, "downloads"), (MoreRow::Addons, "addons"), (MoreRow::Translations, "translations")] {
+                let (_db, mut st) = page_in_col(dark, w, h, row);
+                assert!(st.more_two_col(), "{name}");
+                let tag = format!("page-{w}-{}-{name}", if dark { "dark" } else { "light" });
+                let px = shot(&gl, &mut r, &mut pages, &mut st, &tag);
+                let (wp, d, sh) = (st.window_w() as u32, st.density, st.frame_shift());
+                let page_bg = at(&px, wp, sh - 4.0 * d, st.header_bottom() + 2.0 * d);
+                for rowr in st.more_list_rows() {
+                    let rc = rowr.rect;
+                    if rc.y + rc.h > st.page_bottom() || rc.y < st.header_bottom() {
+                        continue;
+                    }
+                    let p = at(&px, wp, rc.x + sh + rc.w - 12.0 * d, rc.y + rc.h * 0.5);
+                    if rowr.item == MoreItem::Page(row) {
+                        assert_ne!(p, page_bg, "{tag}: the chosen row is marked");
+                    } else if matches!(rowr.item, MoreItem::Section(_) | MoreItem::Page(_)) {
+                        assert_eq!(p, page_bg, "{tag}: {:?} is not marked", rowr.item);
+                    }
+                }
+            }
+        }
     }
 }

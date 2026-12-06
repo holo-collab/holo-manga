@@ -155,27 +155,141 @@ fn the_switches_toggle_from_the_list() {
     assert_eq!(st.back_stack.len(), 1);
 }
 
+const PAGES: [(MoreRow, Screen); 4] = [(MoreRow::Categories, Screen::Categories), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Addons, Screen::Addons), (MoreRow::Translations, Screen::Translations)];
+
+fn unlock(st: &mut AppState) {
+    st.private_unlocked = true;
+}
+
 #[test]
-fn a_page_row_opens_its_page_and_back_returns_with_the_section_and_the_list_where_they_were() {
-    for (w, h, d) in [(1280.0, 800.0, 1.0), (1280.0, 560.0, 1.0)] {
-        for (row, want) in [(MoreRow::Categories, Screen::Categories), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Addons, Screen::Addons), (MoreRow::Translations, Screen::Translations)] {
+fn a_page_row_opens_its_page_in_the_right_column_with_the_list_kept_and_the_row_marked() {
+    for (w, h, d) in [(1280.0, 800.0, 1.0), (1280.0, 560.0, 1.0), (1920.0, 1080.0, 1.0)] {
+        let mut all: Vec<(MoreRow, Screen)> = PAGES.to_vec();
+        all.push((MoreRow::PrivateLibrary, Screen::PrivateLibrary));
+        for (row, want) in all {
             let (db, mut st) = more(w, h, d);
+            unlock(&mut st);
             let (x, y) = centre(row_of(&st, MoreItem::Section(SettingsSection::Player)));
             tap(&mut st, &db, x, y);
-            assert_eq!(st.settings_pane, SettingsSection::Player);
             st.settings_list_scroll = 30.0f32.min(st.settings_list_max_scroll());
             let scroll = st.settings_list_scroll;
             let (x, y) = centre(row_of(&st, MoreItem::Page(row)));
             tap(&mut st, &db, x, y);
             assert_eq!(st.screen, want, "{row:?} opens its own page");
-            assert!(!st.more_two_col(), "the opened page has the whole window beside the panel");
-            assert_eq!(st.home_tab(), MainTab::More, "More stays lit");
-            st.handle_back(&db);
-            st.fit_frame();
-            assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Player), "{row:?}: back to the same section");
-            assert_eq!(st.settings_pane, SettingsSection::Player);
-            assert!(st.more_two_col());
+            assert!(st.more_two_col(), "{row:?}: the list stays beside it");
+            assert_eq!(st.back_stack.len(), 1, "{row:?}: nothing is pushed, the tab is all that is under it");
+            assert_eq!(st.more_chosen(), MoreItem::Page(row), "{row:?} is the chosen row");
+            assert_eq!(st.home_tab(), MainTab::More);
+            assert_eq!(st.pane_left(), MORE_PANE_W_DP * d);
+            assert_eq!(st.frame_shift(), st.side_frame() + st.pane_left());
             assert_eq!(st.settings_list_scroll, scroll, "{row:?}: the list is where it was");
+            assert!(st.more_list_spots().len() == st.more_list_rows().len() - 1, "the chosen row is not lit by the pointer");
+            // The header is a column's: its name over it, no Back.
+            assert_eq!(st.back_rect(), None, "{row:?}: no Back in the column");
+            assert_eq!(st.header_spec().unwrap().0, glass_parts::HeaderKind::Tab);
+            // Another row replaces it in place; a section takes the column back.
+            let (x, y) = centre(row_of(&st, MoreItem::Section(SettingsSection::Reader)));
+            tap(&mut st, &db, x, y);
+            assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Reader), "{row:?}: a section replaces it");
+            assert_eq!(st.more_chosen(), MoreItem::Section(SettingsSection::Reader));
+            assert_eq!(st.back_stack.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn a_page_row_from_another_page_row_replaces_it_and_back_leaves_like_a_section() {
+    let (db, mut st) = more(1280.0, 800.0, 1.0);
+    for (row, want) in PAGES {
+        let (x, y) = centre(row_of(&st, MoreItem::Page(row)));
+        tap(&mut st, &db, x, y);
+        assert_eq!(st.screen, want);
+        assert_eq!(st.back_stack.len(), 1, "{row:?}");
+    }
+    // Back, as on a section, leaves the page for the Library.
+    st.handle_back(&db);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+    assert!(!st.more_two_col());
+    // The More tab again: the last section, as before.
+    st.switch_main_tab(MainTab::More, &db);
+    st.fit_frame();
+    assert!(st.more_two_col());
+}
+
+#[test]
+fn a_locked_private_library_asks_first_and_then_shows_in_the_right_column() {
+    let (db, mut st) = more(1280.0, 800.0, 1.0);
+    let (x, y) = centre(row_of(&st, MoreItem::Page(MoreRow::PrivateLibrary)));
+    tap(&mut st, &db, x, y);
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Appearance), "locked: it asks, the page stays");
+    unlock(&mut st);
+    st.execute_pending_private_action(&db);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::PrivateLibrary);
+    assert!(st.more_two_col());
+    assert_eq!(st.back_stack.len(), 1);
+    assert_eq!(st.more_chosen(), MoreItem::Page(MoreRow::PrivateLibrary));
+    // Locking it takes the page away as before.
+    st.lock_private_library(&db);
+    st.fit_frame();
+    assert_ne!(st.screen, Screen::PrivateLibrary);
+}
+
+#[test]
+fn what_opens_from_a_page_in_the_column_is_a_whole_page_and_back_returns_to_the_column() {
+    let (db, mut st) = more(1280.0, 800.0, 1.0);
+    let (x, y) = centre(row_of(&st, MoreItem::Page(MoreRow::Translations)));
+    tap(&mut st, &db, x, y);
+    st.push_screen(Screen::TranslationLog);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::TranslationLog);
+    assert!(!st.more_two_col(), "a page opened from the column is the whole page");
+    assert_eq!(st.back_stack.len(), 2);
+    st.handle_back(&db);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Translations);
+    assert!(st.more_two_col(), "and Back returns to it in the column");
+    // A title from the library list likewise.
+    let (x, y) = centre(row_of(&st, MoreItem::Page(MoreRow::Downloads)));
+    tap(&mut st, &db, x, y);
+    st.push_screen(Screen::MangaDetail);
+    st.fit_frame();
+    assert!(!st.more_two_col());
+    st.handle_back(&db);
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Downloads);
+    assert!(st.more_two_col());
+}
+
+#[test]
+fn a_page_opened_from_elsewhere_stays_the_whole_page() {
+    // Downloads opened from the Library tab (not from the list): no list beside it.
+    let (db, mut st) = app(1280.0, 800.0, 1.0, Look::Modern, true);
+    st.open_downloads();
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Downloads);
+    assert!(!st.more_two_col());
+    assert_eq!(st.pane_left(), 0.0);
+    st.handle_back(&db);
+    assert_eq!(st.screen, Screen::Main(MainTab::Library));
+}
+
+#[test]
+fn the_pages_stay_whole_pages_on_a_narrow_window_and_in_classic() {
+    for (w, look) in [(800.0, Look::Modern), (1280.0, Look::Classic), (983.0, Look::Modern)] {
+        let (db, mut st) = app(w, 800.0, 1.0, look, true);
+        st.switch_main_tab(MainTab::More, &db);
+        st.fit_frame();
+        for (row, want) in PAGES {
+            st.switch_main_tab(MainTab::More, &db);
+            st.more_row_act(row, &db);
+            st.fit_frame();
+            assert_eq!(st.screen, want, "{w} {look:?} {row:?}");
+            assert!(!st.more_two_col(), "{w} {look:?}");
+            assert_eq!(st.pane_left(), 0.0);
+            assert_eq!(st.back_stack.last().map(|b| b.0.clone()), Some(Screen::Main(MainTab::More)), "Back goes to the More page");
+            assert!(st.back_rect().is_some(), "{w} {look:?}: Back button kept");
         }
     }
 }

@@ -81,7 +81,77 @@ impl AppState {
     /// The two-column page is showing: the layout has it, and the screen is the More tab, the
     /// Settings page or one of its sections (the AI service form included).
     pub fn more_two_col(&self) -> bool {
-        self.more_two_layout() && matches!(self.screen, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_))
+        self.more_two_layout() && (matches!(self.screen, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_)) || self.more_page_in_col())
+    }
+
+    /// The page a row of the list opens in the right column (the five pages of the list that
+    /// are not Settings sections), or `None` for any other screen.
+    pub(crate) fn more_page_row(screen: &Screen) -> Option<MoreRow> {
+        match screen {
+            Screen::PrivateLibrary => Some(MoreRow::PrivateLibrary),
+            Screen::Categories => Some(MoreRow::Categories),
+            Screen::Downloads => Some(MoreRow::Downloads),
+            Screen::Addons => Some(MoreRow::Addons),
+            Screen::Translations => Some(MoreRow::Translations),
+            _ => None,
+        }
+    }
+
+    /// One of the list's own pages is the screen, opened from the list (the More tab is all that
+    /// is under it): it sits in the right column. Opened from anywhere else (a title's menu, a
+    /// link in a message) it is the whole page, as before.
+    fn more_page_in_col(&self) -> bool {
+        Self::more_page_row(&self.screen).is_some() && matches!(self.back_stack.as_slice(), [(Screen::Main(MainTab::More), _)])
+    }
+
+    /// The screen is what the right column shows for a row of the list (a section or one of
+    /// the pages), on the two-column page.
+    pub(crate) fn more_screen_in_col(&self) -> bool {
+        self.more_two_col() && (matches!(self.screen, Screen::SettingsSub(s) if Self::in_more_list(s)) || self.more_page_in_col())
+    }
+
+    /// The list's row that is chosen: the page on the right, else the last section.
+    pub fn more_chosen(&self) -> MoreItem {
+        match Self::more_page_row(&self.screen) {
+            Some(row) if self.more_two_col() => MoreItem::Page(row),
+            _ => MoreItem::Section(self.settings_pane),
+        }
+    }
+
+    /// Runs `open` (which pushes one of the list's pages), and when the list's right column is
+    /// what is showing, makes the page take the column's place rather than stack on it: only
+    /// the More tab stays under it, so the list stays and Back is a section's Back. Opened
+    /// from anywhere else it is pushed as always.
+    pub(crate) fn open_in_more_col(&mut self, open: impl FnOnce(&mut Self)) {
+        let in_col = self.more_screen_in_col() || (self.more_two_col() && self.screen == Screen::SettingsSub(SettingsSection::AiService));
+        open(self);
+        if in_col && Self::more_page_row(&self.screen).is_some() && matches!(self.back_stack.first(), Some((Screen::Main(MainTab::More), _))) {
+            self.back_stack.truncate(1);
+            self.refresh_secure_screen();
+        }
+    }
+
+    /// Puts `next` (a section or one of the pages) in the right column in place of what is
+    /// there, with the list staying: no page is pushed, the AI service form's step is dropped.
+    pub(crate) fn more_show_in_col(&mut self, next: Screen) {
+        if self.screen == Screen::SettingsSub(SettingsSection::AiService) && matches!(self.back_stack.last(), Some((Screen::SettingsSub(_), _))) {
+            self.back_stack.pop();
+        }
+        if self.screen == next {
+            return;
+        }
+        self.screen = next.clone();
+        if let Screen::SettingsSub(sec) = next {
+            self.settings_pane = sec;
+        }
+        self.scroll_y = 0.0;
+        self.fling_vel = 0.0;
+        self.close_inline_search();
+        self.lib_sheet_open = false;
+        self.clear_private_armed = false;
+        self.clear_armed = None;
+        self.refresh_secure_screen();
+        self.sync_inline_search();
     }
 
     /// A section the list shows on the right (the AI service form is a page of Translation).
@@ -91,7 +161,10 @@ impl AppState {
 
     /// The page's own column: the room the list leaves, up to the cap.
     pub(crate) fn more_column_width(&self, frame_room: f32) -> f32 {
-        ui_flow::page_width((frame_room - self.pane_left()).max(1.0), self.density, true, MORE_COLUMN_MAX_DP)
+        // Downloads and Categories flow their cards into columns as the room allows (two from
+        // 800 dp); every other page is one column of cards.
+        let cap = if matches!(self.screen, Screen::Downloads | Screen::Categories) { ui_flow::PAGE_MAX_DP } else { MORE_COLUMN_MAX_DP };
+        ui_flow::page_width((frame_room - self.pane_left()).max(1.0), self.density, true, cap)
     }
 
     /// The tab or the Settings page, on a window with the two columns, becomes the section last
@@ -120,7 +193,7 @@ impl AppState {
 
     /// The page itself is on the screen with nothing under it but the tab: Back leaves it.
     pub(crate) fn more_page_is_root(&self) -> bool {
-        self.more_two_col() && matches!(self.screen, Screen::SettingsSub(s) if Self::in_more_list(s)) && matches!(self.back_stack.as_slice(), [(Screen::Main(MainTab::More), _)])
+        self.more_screen_in_col() && matches!(self.back_stack.as_slice(), [(Screen::Main(MainTab::More), _)])
     }
 
     /// The list's name, over it.
@@ -239,27 +312,14 @@ impl AppState {
         let Some(row) = self.more_list_rows().into_iter().find(|r| r.rect.contains(x, y)) else { return };
         match row.item {
             MoreItem::Switch(r) | MoreItem::Page(r) => self.more_row_act(r, db),
-            MoreItem::Section(sec) => {
-                // The AI service form is a step on top of Translation: leaving it by a click on
-                // the list takes its step away too.
-                if self.screen == Screen::SettingsSub(SettingsSection::AiService) && matches!(self.back_stack.last(), Some((Screen::SettingsSub(_), _))) {
-                    self.back_stack.pop();
-                }
-                if self.screen != Screen::SettingsSub(sec) {
-                    self.screen = Screen::SettingsSub(sec);
-                    self.scroll_y = 0.0;
-                    self.fling_vel = 0.0;
-                    self.close_inline_search();
-                }
-                self.settings_pane = sec;
-            }
+            MoreItem::Section(sec) => self.more_show_in_col(Screen::SettingsSub(sec)),
         }
     }
 
     /// The list's rows that can be clicked, in page positions, for the pointer's light: the
     /// chosen section is not one.
     pub(crate) fn more_list_spots(&self) -> Vec<Rect> {
-        self.more_list_rows().into_iter().filter(|r| r.item != MoreItem::Section(self.settings_pane)).map(|r| r.rect).collect()
+        self.more_list_rows().into_iter().filter(|r| r.item != self.more_chosen()).map(|r| r.rect).collect()
     }
 
     /// The glass row that opens or flips what a row of More stands for: the one place both the
@@ -279,18 +339,18 @@ impl AppState {
                 if self.private_unlocked {
                     self.reload_private_library(db);
                     self.private_count = self.private_library.len();
-                    self.push_screen(Screen::PrivateLibrary);
+                    self.open_in_more_col(|st| st.push_screen(Screen::PrivateLibrary));
                 } else {
                     self.request_private_unlock(PendingPrivateAction::OpenPrivateLibrary);
                 }
             }
             MoreRow::Categories => {
                 self.categories = db.list_categories().unwrap_or_default();
-                self.push_screen(Screen::Categories);
+                self.open_in_more_col(|st| st.push_screen(Screen::Categories));
             }
-            MoreRow::Downloads => self.open_downloads(),
-            MoreRow::Addons => self.open_addons(),
-            MoreRow::Translations => self.open_translations(db),
+            MoreRow::Downloads => self.open_in_more_col(|st| st.open_downloads()),
+            MoreRow::Addons => self.open_in_more_col(|st| st.open_addons()),
+            MoreRow::Translations => self.open_in_more_col(|st| st.open_translations(db)),
             MoreRow::Settings => self.push_screen(Screen::Settings),
             MoreRow::About => self.push_screen(Screen::SettingsSub(SettingsSection::About)),
         }
