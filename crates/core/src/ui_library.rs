@@ -650,7 +650,9 @@ impl AppState {
 
     /// The whole bar's place (its scroll range never changes with the shrinking).
     pub fn full_bar_rect(&self) -> Rect {
-        let bar = glass_parts::tab_bar(self.width, self.height, self.bot_ins, self.density);
+        // Beside a side rail the bar (or the picking tray) is the page's width, not the screen's.
+        let mut bar = glass_parts::tab_bar(self.content_width(), self.height, self.bot_ins, self.density);
+        bar.x += self.content_left();
         if self.desktop {
             // A computer's selection tray is a bar in the middle of the page, not edge to edge.
             let w = bar.w.min(560.0 * self.density);

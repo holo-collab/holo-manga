@@ -3840,7 +3840,8 @@ impl AppState {
         if self.floating_bar() {
             self.full_bar_rect().y
         } else if self.use_nav_rail() {
-            self.height - self.bot_ins
+            // Picking covers beside the glass rail: the tray takes the bar's place at the foot of the page.
+            if self.rail_glass() && self.library_tray_drawn() { self.full_bar_rect().y } else { self.height - self.bot_ins }
         } else {
             self.height - self.bot_ins - self.tab_bar_height()
         }

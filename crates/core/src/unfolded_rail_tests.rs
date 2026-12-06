@@ -171,3 +171,28 @@ fn the_glass_rails_items_are_inside_its_panel_in_order_from_the_top_and_a_tap_on
     st.on_touch(2, 3.0, start + 3.0 * item_h, 2030, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
 }
+
+#[test]
+fn picking_covers_beside_the_rail_puts_the_tray_in_the_pages_room_and_its_buttons_work() {
+    let (db, mut st) = fold(Look::Modern, 12);
+    st.select_all_titles();
+    assert!(st.selecting_titles() && st.library_tray_drawn(), "picking is on");
+    let left = st.content_left();
+    let bar = st.full_bar_rect();
+    assert!(bar.x >= left && bar.x + bar.w <= st.width, "the tray is beside the rail, not under it: {bar:?} (page from {left})");
+    assert!(bar.y + bar.h <= st.height - st.bot_ins + 1.0);
+    assert_eq!(st.bottom_bar_top(), bar.y, "the covers' scroll range ends at the tray");
+    for (i, r) in st.tray_item_rects().iter().enumerate() {
+        assert!(r.x >= left && r.x + r.w <= st.width, "tray item {i} is on the page");
+    }
+    // Only the Category button, as the owner asked: its list hangs from that button.
+    let cat = st.tray_item_rects()[0];
+    st.on_touch(0, cat.x + cat.w * 0.5, cat.y + cat.h * 0.5, 1000, &db);
+    st.on_touch(2, cat.x + cat.w * 0.5, cat.y + cat.h * 0.5, 1030, &db);
+    assert!(st.cover_menu.is_some() && st.cover_menu.as_ref().unwrap().from == cat, "the list opened from the tray's Category button");
+    // Leaving picking gives the whole page back.
+    st.cover_menu = None;
+    st.clear_title_selection();
+    assert!(!st.library_tray_drawn());
+    assert_eq!(st.bottom_bar_top(), st.height - st.bot_ins);
+}

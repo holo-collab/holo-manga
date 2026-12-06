@@ -1877,6 +1877,11 @@ fn draw_navigation(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         draw_sidebar(gl, r, batch, st, active, st.nav_rail_width());
     } else if st.use_nav_rail() {
         draw_nav_rail(gl, r, batch, st, active);
+        // Picking covers: the tray, in the page's room beside the rail.
+        if st.rail_glass() && st.library_tray_drawn() {
+            batch.mark_controls();
+            crate::library_draw::draw_tray(gl, r, batch, st);
+        }
     } else {
         draw_bottom_tabs(gl, r, batch, st, active);
     }
