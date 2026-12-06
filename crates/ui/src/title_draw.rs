@@ -273,7 +273,9 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             let _ = write!(buf, "Stopped at {} of {}", crate::draw_ui::fmt_ms(ch.position_ms), crate::draw_ui::fmt_ms(ch.duration_ms));
         }
         let name_ink = if ch.read { sub } else { ink };
-        r.text(gl, batch, &ch.name, g.text_x, g.row.y + t_off * d, tem, g.text_w, name_ink, tw);
+        // Alone, the name sits in the middle of the row (the end mark is centred on the same line).
+        let name_y = if buf.is_empty() { label_baseline(g.row.y, g.row.h, tem) } else { g.row.y + t_off * d };
+        r.text(gl, batch, &ch.name, g.text_x, name_y, tem, g.text_w, name_ink, tw);
         r.text(gl, batch, &buf, g.text_x, g.row.y + d_off * d, dem, g.text_w, sub, dw);
         if let Some(t) = g.translate {
             let text = st.chapter_translate_text(ch);
