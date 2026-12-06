@@ -330,6 +330,9 @@ fn draw_app_frame(
                 draw_settings_sub(gl, r, batch, st, sec);
             }
             draw_sub_header(gl, r, batch, st, sec.title(), &[]);
+            if st.settings_two_pane() {
+                crate::settings_draw::draw_settings_list(gl, r, batch, st);
+            }
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Reader | Screen::Player => {}
@@ -443,7 +446,8 @@ fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
     // The strip left of the column (past the sidebar) and the one right of it, which also holds
     // Modern's 16 dp right margin.
     let right = side + inset + st.width;
-    for (x, w) in [(side, inset), (right, ww - right)] {
+    // Settings' list of sections lies in the strip left of the page: not covered.
+    for (x, w) in [(side, inset - st.pane_left()), (right, ww - right)] {
         if w <= 0.5 {
             continue;
         }
@@ -1637,11 +1641,13 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         st.set_header_words_w(w);
     }
     let h = st.header_rects();
-    let back = h.lead.unwrap_or_default();
-    // The Back button forms in place as a page opens from a main page (and dissolves going back).
-    let form = st.back_form();
-    glass::draw_capsule_formed(batch, pal, d, back, fill, under, form);
-    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false).with_alpha(form));
+    // A page with its Back button elsewhere (Settings' two panes) has none here.
+    if let Some(back) = h.lead {
+        // The Back button forms in place as a page opens from a main page (and dissolves going back).
+        let form = st.back_form();
+        glass::draw_capsule_formed(batch, pal, d, back, fill, under, form);
+        glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false).with_alpha(form));
+    }
     if let (Some(t), Some((_, gp::Trailing::Icons(_)))) = (h.trailing, st.header_spec()) {
         glass::draw_capsule(batch, pal, d, t, fill, under);
     }

@@ -224,7 +224,7 @@ impl AppState {
                 let (cols, col_w) = self.deep_columns();
                 if cols > 1 {
                     // Side by side: the jobs flow into equal columns, row by row.
-                    let gap = ui_flow::GAP_DP * d;
+                    let gap = self.cols_gap();
                     let inset = ui_parts::card_inset_dp(modern) * d;
                     let n = jobs.len();
                     for (k, i) in jobs.into_iter().enumerate() {

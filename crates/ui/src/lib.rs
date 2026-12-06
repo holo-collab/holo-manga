@@ -58,3 +58,5 @@ mod pick_screen_tests;
 mod tab_mark_contrast_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod fold_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod wide_screen_tests;

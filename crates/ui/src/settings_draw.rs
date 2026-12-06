@@ -416,3 +416,63 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
         }
     }
 }
+
+/// The icon of a section of the Settings page's list.
+fn section_line_icon(sec: manga_core::ui::SettingsSection) -> LineIcon {
+    use manga_core::ui::SettingsSection as S;
+    match sec {
+        S::Appearance => LineIcon::Palette,
+        S::Library => LineIcon::Book,
+        S::Reader => LineIcon::Reader,
+        S::Player => LineIcon::Player,
+        S::Browse => LineIcon::Compass,
+        S::DataStorage => LineIcon::Data,
+        S::Translation | S::AiService => LineIcon::Translate,
+        S::About => LineIcon::Info,
+    }
+}
+
+/// The wide touch layout's list of sections, left of the open section's page (at negative page
+/// positions, which the page shift moves beside the rail): the Back button and "Settings" over
+/// the rows, the open section marked the way the rail marks its chosen item. The rows scroll
+/// under the header on a short screen.
+pub(crate) fn draw_settings_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let pal = palette(st);
+    let d = st.density;
+    let max = st.settings_list_max_scroll();
+    st.settings_list_scroll = st.settings_list_scroll.clamp(0.0, max);
+    let under = bg(st);
+    let rows = st.settings_list_rows();
+    let (hb, bottom) = (st.header_bottom(), st.page_bottom());
+    let open = match st.screen {
+        manga_core::ui::Screen::SettingsSub(s) => Some(s),
+        _ => None,
+    };
+    // The strip is the page's colour (the window behind it is not).
+    let x0 = -manga_core::ui::SETTINGS_PANE_W_DP * d;
+    batch.rect(Rect::new(x0, 0.0, -x0, st.height), Rgba::hex(under), 0.0);
+    let (em, ink) = (pal.px(Role::RowTitle, d), Rgba::hex(pal.text));
+    for (sec, rc) in manga_core::ui::SettingsSection::HUB.iter().zip(rows.iter()) {
+        if rc.y + rc.h < hb || rc.y > bottom {
+            continue;
+        }
+        let chosen = open == Some(*sec);
+        if chosen {
+            batch.rect(*rc, glass::on_fill(pal), pal.r_card * d);
+        }
+        let col = if chosen { Rgba::hex(pal.accent) } else { ink };
+        glass::draw_line_icon(batch, section_line_icon(*sec), rc.x + 16.0 * d + 12.0 * d, rc.y + rc.h * 0.5, 24.0 * d, col);
+        let tx = rc.x + 16.0 * d + 24.0 * d + 12.0 * d;
+        r.text(gl, batch, sec.title(), tx, label_baseline(rc.y, rc.h, em), em, (rc.x + rc.w - 8.0 * d - tx).max(8.0), col, pal.weight(Role::RowTitle));
+    }
+    // The header covers rows scrolled under it.
+    let h = st.settings_list_header();
+    batch.mark_controls();
+    batch.rect(Rect::new(x0, 0.0, -x0, hb), Rgba::hex(under), 0.0);
+    let back = h.lead.unwrap_or_default();
+    let fill = crate::draw_ui::control_glass(st);
+    glass::draw_capsule(batch, pal, d, back, fill, under);
+    glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false));
+    let em = crate::draw_ui::sub_title_px(r, st, pal, "Settings", h.title_room);
+    glass::draw_header_title(gl, r, batch, pal, d, &h, "Settings", Role::SubTitle, em, Rgba::hex(pal.text));
+}

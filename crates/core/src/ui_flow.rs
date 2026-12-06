@@ -158,3 +158,18 @@ mod tests {
         assert_eq!(newspaper(&[], 3, 0.0), Vec::<usize>::new());
     }
 }
+
+/// The gap between columns of the wide touch layout (dp).
+pub const TOUCH_GAP_DP: f32 = 16.0;
+/// A row of the wide touch layout is never wider than this when a third column would fit (dp).
+pub const TOUCH_ROW_MAX_DP: f32 = 480.0;
+
+/// The wide touch layout's columns across `inner` of room: two, or three when two columns
+/// would make a row wider than 480 dp. `(columns, column width)`; one rule for every list.
+pub fn touch_columns(inner: f32, d: f32) -> (usize, f32) {
+    let gap = TOUCH_GAP_DP * d;
+    let inner = inner.max(1.0);
+    let two = (inner - gap) / 2.0;
+    let cols = if two > TOUCH_ROW_MAX_DP * d { 3 } else { 2 };
+    (cols, (inner - gap * (cols as f32 - 1.0)) / cols as f32)
+}

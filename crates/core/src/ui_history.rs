@@ -57,16 +57,100 @@ const ROW_MAX_DP: f32 = 820.0;
 /// and before the header), with the day labels made once.
 pub struct HistoryView {
     pub rows: Vec<(f32, f32, HistoryRow)>,
+    /// Each row's `(left, width)` across the page, in step with `rows`.
+    pub frames: Vec<(f32, f32)>,
+    pub columns: usize,
+}
+
+/// One line of the History list with its place across the page (screen positions).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistCell {
+    pub y: f32,
+    pub h: f32,
+    pub row: HistoryRow,
+    pub x: f32,
+    pub w: f32,
 }
 
 impl AppState {
+    /// How many columns History's cards flow into and how wide each is (the room less the
+    /// glass page's margins). One column unless the wide touch layout has room.
+    pub fn history_columns(&self) -> (usize, f32) {
+        let (_, inner) = self.history_inner();
+        if self.wide_touch() && self.screen == Screen::Main(MainTab::History) {
+            return ui_flow::touch_columns(inner, self.density);
+        }
+        (1, inner)
+    }
+
+    /// The list with each line's place across the page.
+    pub fn history_cells(&self) -> Vec<HistCell> {
+        let d = self.density;
+        let glass = self.glass_page();
+        let (cols, col_w) = self.history_columns();
+        let (hdr_h, row_h) = if glass { (gp::LABEL_H_DP * d, GLASS_ROW_H * d) } else { (36.0 * d, 72.0 * d) };
+        let now = self.clock_ms as i64;
+        // One column: the row's frame as it always was; columns: the room's.
+        let (x0, inner_w) = if cols > 1 { self.history_inner() } else { (self.content_left() + gp::SIDE_DP * d, (self.history_row_w() - 2.0 * gp::SIDE_DP * d).max(1.0)) };
+        let gap = self.cols_gap();
+        // The glass page's first label is 16 under the switch, which ends 6 above the header's bottom.
+        let mut y = self.page_top() - self.scroll_y + if glass { 10.0 * d } else { 0.0 };
+        let mut out = Vec::with_capacity(self.history.len() + 8);
+        let mut last = String::new();
+        let mut in_card = false;
+        let mut in_line = 0usize;
+        for (i, h) in self.history.iter().enumerate() {
+            if !self.history_matches(h) {
+                continue;
+            }
+            let label = day_label(h.last_read_ms, now, self.tz_offset_ms);
+            if label != last {
+                if cols > 1 && !out.is_empty() {
+                    // The day above ends: its unfinished line ends here, or its last full line's gap goes.
+                    if in_line > 0 {
+                        y += row_h;
+                        in_line = 0;
+                    } else {
+                        y -= gap;
+                    }
+                }
+                if glass && !out.is_empty() {
+                    y += gp::LABEL_TOP_DP * d;
+                }
+                out.push(HistCell { y, h: hdr_h, row: HistoryRow::Header(label.clone()), x: x0, w: inner_w });
+                y += hdr_h;
+                if glass {
+                    y += gp::LABEL_BOTTOM_DP * d;
+                }
+                last = label;
+                in_card = false;
+            }
+            if cols > 1 {
+                // Left to right, then down; every card is its own, a gap apart.
+                out.push(HistCell { y, h: row_h, row: HistoryRow::Item(i), x: x0 + ui_flow::col_x(in_line, col_w, gap), w: col_w });
+                in_line += 1;
+                if in_line == cols {
+                    y += row_h + gap;
+                    in_line = 0;
+                }
+                continue;
+            }
+            // Rows of one card touch; the rule above all but the first is one dp.
+            let h = if glass && in_card { row_h + d } else { row_h };
+            out.push(HistCell { y, h, row: HistoryRow::Item(i), x: x0, w: inner_w });
+            y += h;
+            in_card = true;
+        }
+        out
+    }
+
     /// The view for drawing, built again only when the entries, the day, the density or the
     /// look change. Scrolling does not touch it: add `page_top() - scroll_y` to each y.
     pub fn history_view(&mut self) -> std::sync::Arc<HistoryView> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.clock_ms as i64).div_euclid(60_000).hash(&mut h);
-        (self.tz_offset_ms, self.density.to_bits(), self.glass_page()).hash(&mut h);
+        (self.tz_offset_ms, self.density.to_bits(), self.glass_page(), self.width.to_bits(), self.history_columns().0).hash(&mut h);
         self.history_query.hash(&mut h);
         self.history.len().hash(&mut h);
         for e in &self.history {
@@ -79,8 +163,10 @@ impl AppState {
             }
         }
         let shift = self.page_top() - self.scroll_y;
-        let rows = self.history_layout().into_iter().map(|(y, hh, r)| (y - shift, hh, r)).collect();
-        let v = std::sync::Arc::new(HistoryView { rows });
+        let cells = self.history_cells();
+        let frames = cells.iter().map(|c| (c.x, c.w)).collect();
+        let rows = cells.into_iter().map(|c| (c.y - shift, c.h, c.row)).collect();
+        let v = std::sync::Arc::new(HistoryView { rows, frames, columns: self.history_columns().0 });
         self.history_view_cache = Some((key, v.clone()));
         self.history_view_builds += 1;
         v
@@ -93,6 +179,9 @@ impl AppState {
             // With the side column the list is its share of the page; the glass page's cards
             // stand in 16 dp from each side of the row.
             return list + if self.glass_page() { 2.0 * gp::SIDE_DP * self.density } else { 0.0 };
+        }
+        if self.history_columns().0 > 1 {
+            return self.content_width();
         }
         self.content_width().min(ROW_MAX_DP * self.density)
     }
@@ -119,39 +208,7 @@ impl AppState {
 
     /// The list as drawn, in screen positions: `(y, height, row)`.
     pub fn history_layout(&self) -> Vec<(f32, f32, HistoryRow)> {
-        let d = self.density;
-        let glass = self.glass_page();
-        let (hdr_h, row_h) = if glass { (gp::LABEL_H_DP * d, GLASS_ROW_H * d) } else { (36.0 * d, 72.0 * d) };
-        let now = self.clock_ms as i64;
-        // The glass page's first label is 16 under the switch, which ends 6 above the header's bottom.
-        let mut y = self.page_top() - self.scroll_y + if glass { 10.0 * d } else { 0.0 };
-        let mut out = Vec::with_capacity(self.history.len() + 8);
-        let mut last = String::new();
-        let mut in_card = false;
-        for (i, h) in self.history.iter().enumerate() {
-            if !self.history_matches(h) {
-                continue;
-            }
-            let label = day_label(h.last_read_ms, now, self.tz_offset_ms);
-            if label != last {
-                if glass && !out.is_empty() {
-                    y += gp::LABEL_TOP_DP * d;
-                }
-                out.push((y, hdr_h, HistoryRow::Header(label.clone())));
-                y += hdr_h;
-                if glass {
-                    y += gp::LABEL_BOTTOM_DP * d;
-                }
-                last = label;
-                in_card = false;
-            }
-            // Rows of one card touch; the rule above all but the first is one dp.
-            let h = if glass && in_card { row_h + d } else { row_h };
-            out.push((y, h, HistoryRow::Item(i)));
-            y += h;
-            in_card = true;
-        }
-        out
+        self.history_cells().into_iter().map(|c| (c.y, c.h, c.row)).collect()
     }
 
     /// Sets the history from the database, and with it the few titles the side column offers.
@@ -278,6 +335,10 @@ impl AppState {
 
     /// The day cards on the glass page: one rounded rectangle round each run of rows.
     pub fn history_cards(&self) -> Vec<Rect> {
+        if self.history_columns().0 > 1 {
+            // Wide: one card for each entry.
+            return self.history_cells().into_iter().filter(|c| matches!(c.row, HistoryRow::Item(_))).map(|c| Rect::new(c.x, c.y, c.w, c.h)).collect();
+        }
         let d = self.density;
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.history_row_w() - 2.0 * gp::SIDE_DP * d).max(1.0));
         let mut cards: Vec<Rect> = Vec::new();
@@ -300,14 +361,20 @@ impl AppState {
         if !self.glass_page() {
             return None;
         }
-        let (y, h, _) = self.history_layout().into_iter().find(|(_, _, r)| *r == HistoryRow::Item(i))?;
-        Some(self.history_parts_at(y, h))
+        let c = self.history_cells().into_iter().find(|c| c.row == HistoryRow::Item(i))?;
+        Some(self.history_parts_in(c.x, c.w, c.y, c.h))
     }
 
     /// The parts of the glass row at screen position `y`, `h` high (83 with the rule above).
     pub fn history_parts_at(&self, y: f32, h: f32) -> UpdRowParts {
         let d = self.density;
         let (x, w) = (self.content_left() + gp::SIDE_DP * d, (self.history_row_w() - 2.0 * gp::SIDE_DP * d).max(1.0));
+        self.history_parts_in(x, w, y, h)
+    }
+
+    /// The same for the card `w` wide with its left edge at `x`.
+    pub fn history_parts_in(&self, x: f32, w: f32, y: f32, h: f32) -> UpdRowParts {
+        let d = self.density;
         let row = Rect::new(x, y + (h - GLASS_ROW_H * d), w, GLASS_ROW_H * d);
         let g = gp::row_grid(row, gp::RowLead::Slot, gp::RowEnd::Glyph, d);
         let lead = g.lead.unwrap_or_default();
@@ -366,8 +433,10 @@ impl AppState {
                 return;
             }
         }
-        let Some(i) = self.history_layout().into_iter().find_map(|(ry, h, r)| match r {
-            HistoryRow::Item(i) if y >= ry && y < ry + h => Some(i),
+        // One column: the whole row answers, margins included, as it always did.
+        let one = self.history_columns().0 < 2;
+        let Some(i) = self.history_cells().into_iter().find_map(|c| match c.row {
+            HistoryRow::Item(i) if y >= c.y && y < c.y + c.h && (one || (x >= c.x && x < c.x + c.w)) => Some(i),
             _ => None,
         }) else {
             return;

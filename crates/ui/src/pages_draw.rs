@@ -231,8 +231,17 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let bottom = st.content_bottom();
     let rw = st.history_row_w();
     let (card_x, card_w) = (left + gp::SIDE_DP * d, (rw - 2.0 * gp::SIDE_DP * d).max(1.0));
+    // Columns: each entry is its own card, with no rules.
+    let wide = view.columns > 1;
     let mut open: Option<(f32, f32)> = None;
-    for (ry, h, row) in layout.iter() {
+    for (n, (ry, h, row)) in layout.iter().enumerate().filter(|_| wide) {
+        let y = base + ry;
+        if matches!(row, HistoryRow::Item(_)) && y + h >= cull && y <= bottom {
+            let (fx, fw) = view.frames[n];
+            draw_card(batch, pal, d, Rect::new(fx, y, fw, *h));
+        }
+    }
+    for (ry, h, row) in layout.iter().filter(|_| !wide) {
         let y = &(base + ry);
         if matches!(row, HistoryRow::Item(_)) {
             open = Some((open.map_or(*y, |(a, _)| a), y + h));
@@ -250,7 +259,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
     let mut first_in_day = true;
     let col = Rgba::hex(pal.sub);
-    for (ry, h, row) in layout.iter() {
+    for (n, (ry, h, row)) in layout.iter().enumerate() {
         let y = &(base + ry);
         let on_screen = y + h >= cull && *y <= bottom;
         match row {
@@ -266,8 +275,9 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 if !on_screen {
                     continue;
                 }
-                let parts = st.history_parts_at(*y, *h);
-                if !was_first {
+                let (fx, fw) = view.frames[n];
+                let parts = if wide { st.history_parts_in(fx, fw, *y, *h) } else { st.history_parts_at(*y, *h) };
+                if !was_first && !wide {
                     draw_rule(batch, pal, d, card_x, card_w, *y);
                 }
                 let e = &st.history[*i];
