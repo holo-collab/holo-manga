@@ -5,13 +5,17 @@ import org.junit.Test
 
 class PlayerGesturesTest {
     @Test
-    fun bottomStripAcrossTheWidthCappedAt200dp() {
-        // Folded Fold in landscape: 2520 x 1080 px at 2.625 px per dp -> 200 dp = 525 px.
-        assertArrayEquals(intArrayOf(0, 555, 2520, 1080), PlayerGestures.backExclusion(2520, 1080, 2.625f))
+    fun theSystemsOwnWidthsAreKept() {
+        assertArrayEquals(intArrayOf(63, 63), PlayerGestures.edgeStrips(63, 63, 1080))
     }
 
     @Test
-    fun shortScreenReservesAllOfIt() {
-        assertArrayEquals(intArrayOf(0, 0, 800, 400), PlayerGestures.backExclusion(800, 400, 3f))
+    fun noGestureNavigationMeansNoStrip() {
+        assertArrayEquals(intArrayOf(0, 0), PlayerGestures.edgeStrips(0, 0, 1080))
+    }
+
+    @Test
+    fun anOddReadingNeverEatsMoreThanAThirdOfTheScreen() {
+        assertArrayEquals(intArrayOf(0, 360), PlayerGestures.edgeStrips(-5, 900, 1080))
     }
 }

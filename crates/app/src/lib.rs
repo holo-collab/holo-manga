@@ -70,6 +70,7 @@ enum Msg {
     SystemLook { dark: bool, lang: String },
     ReduceMotion(bool),
     Touch { kind: i32, x: f32, y: f32 },
+    GestureInsets { left: f32, right: f32 },
     TouchUp { x: f32, y: f32, vx: f32, vy: f32 },
     Pinch { phase: i32, scale: f32, fx: f32, fy: f32 },
     Back,
@@ -691,6 +692,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.top_ins = top;
                     state.bot_ins = bottom;
                     dirty = true;
+                }
+                Msg::GestureInsets { left, right } => {
+                    state.set_gesture_insets(left, right);
                 }
                 Msg::SystemLook { dark, lang } => {
                     state.on_system_look(dark, &lang);
@@ -2126,6 +2130,16 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInsets(
     bottom: jint,
 ) {
     send(Msg::Insets { top: top.max(0) as f32, bottom: bottom.max(0) as f32 });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeGestureInsets(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    left: jint,
+    right: jint,
+) {
+    send(Msg::GestureInsets { left: left.max(0) as f32, right: right.max(0) as f32 });
 }
 
 #[unsafe(no_mangle)]

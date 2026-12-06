@@ -190,11 +190,22 @@ class MainActivity : Activity() {
                             or android.view.WindowInsets.Type.displayCutout()
                     )
                     nativeInsets(i.top, i.bottom)
+                    // How wide the system's own gesture strip (Back) is at each side edge: the
+                    // app leaves a drag that starts inside it to the system.
+                    val g = insets.getInsets(android.view.WindowInsets.Type.systemGestures())
+                    val e = PlayerGestures.edgeStrips(g.left, g.right, resources.displayMetrics.widthPixels)
+                    nativeGestureInsets(e[0], e[1])
                     // The keyboard's height (0 when it is down): the question box stays above it.
                     nativeKeyboard(insets.getInsets(android.view.WindowInsets.Type.ime()).bottom)
                 } else {
                     @Suppress("DEPRECATION")
                     nativeInsets(insets.stableInsetTop, insets.stableInsetBottom)
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        @Suppress("DEPRECATION")
+                        val g = insets.systemGestureInsets
+                        val e = PlayerGestures.edgeStrips(g.left, g.right, resources.displayMetrics.widthPixels)
+                        nativeGestureInsets(e[0], e[1])
+                    }
                 }
                 v.onApplyWindowInsets(insets)
             }
@@ -204,6 +215,16 @@ class MainActivity : Activity() {
         val surfaceView = object : SurfaceView(this) {
             override fun onTouchEvent(ev: MotionEvent): Boolean {
                 scaleDetector.onTouchEvent(ev)
+                // The system took the touch away (its Back swipe from a side edge, Home or
+                // app-switch from the bottom): whatever the finger or fingers started ends with
+                // nothing done. Before the multi-finger check, so two fingers cancel too.
+                if (ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    wasMultiTouch = false
+                    nativeTouch(3, ev.x, ev.y)
+                    return true
+                }
                 if (ev.pointerCount > 1) {
                     wasMultiTouch = true
                 }
@@ -252,12 +273,6 @@ class MainActivity : Activity() {
                             velocityTracker = null
                         }
                         nativeTouchUp(ev.x, ev.y, vx, vy)
-                        return true
-                    }
-                    MotionEvent.ACTION_CANCEL -> {
-                        velocityTracker?.recycle()
-                        velocityTracker = null
-                        nativeTouch(3, ev.x, ev.y)
                         return true
                     }
                 }
@@ -541,31 +556,9 @@ class MainActivity : Activity() {
             }
             setHeldSidewaysWatch(on)
             setSystemBarsHidden(on)
-            setPlayerBackExclusion(on)
             if (Build.VERSION.SDK_INT >= 31) {
                 try { setPictureInPictureParams(pipParams()) } catch (_: Exception) {}
             }
-        }
-    }
-
-    private val backExclusionUpdater = View.OnLayoutChangeListener { v, l, t, r, b, _, _, _, _ ->
-        if (Build.VERSION.SDK_INT >= 29) {
-            val e = PlayerGestures.backExclusion(r - l, b - t, resources.displayMetrics.density)
-            v.systemGestureExclusionRects = listOf(android.graphics.Rect(e[0], e[1], e[2], e[3]))
-        }
-    }
-
-    /** While the player is open, a drag that starts at the screen edge near the seek bar seeks instead of going Back. */
-    private fun setPlayerBackExclusion(on: Boolean) {
-        if (Build.VERSION.SDK_INT < 29) return
-        val v = window.decorView
-        v.removeOnLayoutChangeListener(backExclusionUpdater)
-        if (on) {
-            v.addOnLayoutChangeListener(backExclusionUpdater)
-            val e = PlayerGestures.backExclusion(v.width, v.height, resources.displayMetrics.density)
-            v.systemGestureExclusionRects = listOf(android.graphics.Rect(e[0], e[1], e[2], e[3]))
-        } else {
-            v.systemGestureExclusionRects = emptyList()
         }
     }
 
@@ -1981,6 +1974,7 @@ class MainActivity : Activity() {
     private external fun nativeSetSystemLook(dark: Boolean, lang: String)
     private external fun nativeSetReduceMotion(on: Boolean)
     private external fun nativeInsets(top: Int, bottom: Int)
+    private external fun nativeGestureInsets(left: Int, right: Int)
     private external fun nativeDisplayRate(hz: Float)
     private external fun nativeVsync(frameTimeNanos: Long): Boolean
     private external fun nativeTouch(kind: Int, x: Float, y: Float)
