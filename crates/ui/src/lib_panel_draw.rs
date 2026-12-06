@@ -43,10 +43,11 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         }
     };
     let room = p.panel.w - 2.0 * pad - 30.0 * d;
+    let words = st.lib_words();
     match st.lib_sheet_tab {
         LibSheetTab::Filter => {
             let f = &st.library_filter;
-            let items = [("Unread", Some(f.unread_only)), ("Started", Some(f.started_only)), ("Completed", Some(f.completed_only)), ("Reset filters", None)];
+            let items = [(words.unread, Some(f.unread_only)), ("Started", Some(f.started_only)), ("Completed", Some(f.completed_only)), ("Reset filters", None)];
             for (i, (text, on)) in items.iter().enumerate() {
                 let row = p.rows[i];
                 if i > 0 {
@@ -68,7 +69,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
                     rule(batch, row);
                 }
                 let on = st.settings.library_sort == *s;
-                label(r, batch, row, s.label(), if on { accent } else { ink }, room);
+                label(r, batch, row, words.sort[i], if on { accent } else { ink }, room);
                 if on {
                     // Which way: the line's end says it.
                     arrow(batch, row.x + row.w - pad - 9.0 * d, row.y + row.h * 0.5, 9.0 * d, st.settings.library_sort_asc, 2.0 * d, accent);
@@ -85,7 +86,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             label(r, batch, p.rows[1], "Grid columns", ink, room - 90.0 * d);
             let vw = r.measure(&cols, pal.px(Role::RowValue, d), 120.0 * d, pal.weight(Role::RowValue));
             r.text(gl, batch, &cols, p.rows[1].x + p.rows[1].w - pad - vw, label_baseline_of(p.rows[1].y, p.rows[1].h, pal.px(Role::RowValue, d)), pal.px(Role::RowValue, d), vw + 2.0, accent, pal.weight(Role::RowValue));
-            for (i, (text, on)) in [(2, ("Show unread count badge", st.settings.show_unread_badges)), (3, ("Show category tabs", st.settings.show_category_tabs))] {
+            for (i, (text, on)) in [(2, (words.badge, st.settings.show_unread_badges)), (3, ("Show category tabs", st.settings.show_category_tabs))] {
                 let row = p.rows[i];
                 rule(batch, row);
                 label(r, batch, row, text, ink, room - gp::SWITCH_W_DP * d);

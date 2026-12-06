@@ -221,3 +221,19 @@ fn classic_and_frosted_glass_off_keep_the_migrate_sheet_along_the_bottom() {
         assert!(st.overlay_open());
     }
 }
+
+// ---- an anime never says Read ----
+
+#[test]
+fn the_library_sheet_speaks_of_watching_and_episodes_on_the_anime_half() {
+    let (_db, mut st) = library(true, Look::Modern, true);
+    st.settings.media_kind = MediaKind::Manga;
+    let m = st.lib_words();
+    assert_eq!((m.unread, m.sort[1], m.sort[2], m.sort[3], m.sort[4], m.badge), ("Unread", "Last read", "Unread count", "Total chapters", "Latest chapter", "Show unread count badge"));
+    st.settings.media_kind = MediaKind::Anime;
+    let a = st.lib_words();
+    assert_eq!((a.unread, a.sort[1], a.sort[2], a.sort[3], a.sort[4], a.badge), ("Unwatched", "Last watched", "Unwatched count", "Total episodes", "Latest episode", "Show unwatched count badge"));
+    for w in std::iter::once(a.unread).chain(a.sort).chain([a.badge]) {
+        assert!(!w.to_lowercase().contains("read") && !w.to_lowercase().contains("chapter"), "{w}");
+    }
+}

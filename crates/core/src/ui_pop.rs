@@ -76,7 +76,34 @@ pub struct PopView {
     pub sub: u64,
 }
 
+/// The words of the Library sheet that change with the half of the Library: an anime is
+/// watched and has episodes, never read.
+#[derive(Clone, Copy, Debug)]
+pub struct LibWords {
+    pub unread: &'static str,
+    /// In the order of `LibrarySort::ALL`.
+    pub sort: [&'static str; 6],
+    pub badge: &'static str,
+}
+
 impl AppState {
+    /// The Library sheet's words for the half (manga or anime) that shows.
+    pub fn lib_words(&self) -> LibWords {
+        if self.settings.media_kind == MediaKind::Anime {
+            LibWords {
+                unread: "Unwatched",
+                sort: ["Alphabetically", "Last watched", "Unwatched count", "Total episodes", "Latest episode", "Date added"],
+                badge: "Show unwatched count badge",
+            }
+        } else {
+            LibWords {
+                unread: "Unread",
+                sort: ["Alphabetically", "Last read", "Unread count", "Total chapters", "Latest chapter", "Date added"],
+                badge: "Show unread count badge",
+            }
+        }
+    }
+
     /// The panel that is open, when it is a glass one.
     pub(crate) fn panel_kind(&self) -> Option<PanelKind> {
         if !self.pop_glass() {

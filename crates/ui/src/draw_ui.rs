@@ -3357,10 +3357,11 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 
     let body_top = top + st.lib_sheet_offsets().1;
     let row_h = 48.0 * d;
+    let words = st.lib_words();
     match st.lib_sheet_tab {
         LibSheetTab::Filter => {
             let filters = [
-                ("Unread", st.library_filter.unread_only),
+                (words.unread, st.library_filter.unread_only),
                 ("Started", st.library_filter.started_only),
                 ("Completed", st.library_filter.completed_only),
             ];
@@ -3381,7 +3382,7 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
                     r.text(gl, batch, arrow, 20.0 * d, y + 30.0 * d, pal.px(Role::Button, d), 24.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Button));
                 }
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
-                r.text(gl, batch, s.label(), 52.0 * d, y + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 72.0 * d, col, pal.weight(Role::RowTitle));
+                r.text(gl, batch, words.sort[i], 52.0 * d, y + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 72.0 * d, col, pal.weight(Role::RowTitle));
             }
         }
         LibSheetTab::Display => {
@@ -3410,7 +3411,7 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
             // Row 2: Unread badges
             let y2 = body_top + row_h * 2.0;
             draw_holo_checkbox(batch, pal, 20.0 * d, y2 + 14.0 * d, d, st.settings.show_unread_badges);
-            r.text(gl, batch, "Show unread count badge", 54.0 * d, y2 + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 74.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            r.text(gl, batch, words.badge, 54.0 * d, y2 + 30.0 * d, pal.px(Role::RowTitle, d), st.width - 74.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             // Row 3: Category tabs
             let y3 = body_top + row_h * 3.0;
             draw_holo_checkbox(batch, pal, 20.0 * d, y3 + 14.0 * d, d, st.settings.show_category_tabs);
