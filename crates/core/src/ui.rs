@@ -2018,9 +2018,10 @@ impl AppState {
     }
 
     pub fn should_secure_screen(&self) -> bool {
-        // The Library under its Private chip shows the private covers; the settings page of the
-        // private library (Screen::PrivateLibrary) shows none, so screenshots are allowed there.
-        (self.screen == Screen::Main(MainTab::Library) && self.private_view())
+        // The Library under its Private chip shows the private covers; the private library's
+        // settings page stays blocked as it always was.
+        self.screen == Screen::PrivateLibrary
+            || (self.screen == Screen::Main(MainTab::Library) && self.private_view())
             || (self.screen == Screen::MangaDetail
                 && self.detail_manga.as_ref().is_some_and(|m| m.is_private))
             || (self.screen == Screen::Reader
@@ -2032,6 +2033,7 @@ impl AppState {
     /// Why the screen is (or is not) kept out of screenshots, for the log.
     pub fn secure_reason(&self) -> &'static str {
         match self.screen {
+            Screen::PrivateLibrary => "the private library is open",
             Screen::Main(MainTab::Library) if self.private_view() => "the private library is open",
             Screen::MangaDetail if self.should_secure_screen() => "a private title is open",
             Screen::Reader if self.should_secure_screen() => "a private title is being read",
