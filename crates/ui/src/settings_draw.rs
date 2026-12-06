@@ -355,6 +355,9 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             let rows = st.settings_rows(sec);
             crate::parts::measure_notes(r, st, pal, &rows, 0.0, frame_w);
         }
+        if pal.round {
+            crate::parts::measure_notes(r, st, pal, &st.appearance_toggle_rows(), 0.0, frame_w);
+        }
     }
     let lay = st.settings_wide_layout();
     st.max_scroll = (lay.total_h + 16.0 * d - (st.page_bottom() - hb)).max(0.0);
@@ -387,27 +390,20 @@ pub(crate) fn draw_settings_wide(gl: &manga_platform::Gl, r: &mut Renderer, batc
             let active = modes.iter().position(|(_, m)| st.settings.theme_mode == *m).unwrap_or(0);
             crate::parts::draw_segmented(gl, r, batch, pal, d, &o, &[modes[0].0, modes[1].0, modes[2].0], active);
         }
-        if let Some(f) = &b.frosted {
+        // Frosted glass and Reduce motion draw as every other row does: the note wraps to the
+        // lines the row was made for.
+        let toggles = st.appearance_toggle_rows();
+        for (k, (rect, (title, sub, kind))) in [&b.frosted, &b.reduce].into_iter().zip(toggles.iter()).enumerate() {
+            let Some(f) = rect else { continue };
             let f = at(f);
-            let grid = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
-            let (tb, db) = gp::row_baselines_dp(f.h / d, 1);
-            r.text(gl, batch, "Frosted glass", grid.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), grid.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            r.text(gl, batch, crate::draw_ui::frosted_hint_modern(st.desktop), grid.text_x, f.y + db * d, pal.px(Role::RowDesc, d), grid.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-            if let Some(e) = grid.end {
-                glass::draw_switch(batch, pal, d, e, st.settings.frosted_glass);
+            if f.y + f.h < hb || f.y > bottom {
+                continue;
             }
-            rule(batch, pal, d, f, f.y + f.h);
-        }
-        if let Some(f) = &b.reduce {
-            let f = at(f);
-            let grid = gp::row_grid(f, gp::RowLead::None, gp::RowEnd::Switch, d);
-            let (tb, db) = gp::row_baselines_dp(f.h / d, 1);
-            r.text(gl, batch, "Reduce motion", grid.text_x, f.y + tb * d, pal.px(Role::RowTitle, d), grid.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            r.text(gl, batch, st.reduce_motion_text(), grid.text_x, f.y + db * d, pal.px(Role::RowDesc, d), grid.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-            if let Some(e) = grid.end {
-                glass::draw_switch(batch, pal, d, e, st.reduced_motion());
+            let frame_inset = gp::SIDE_DP * d;
+            crate::draw_ui::draw_settings_row(gl, r, batch, st, pal, d, (f.x - frame_inset, f.w + 2.0 * frame_inset), f.y, f.h, k, title, sub, kind, false);
+            if k == 1 {
+                rule(batch, pal, d, f, f.y + f.h);
             }
-            rule(batch, pal, d, f, f.y + f.h);
         }
         let rows = st.settings_rows(b.sec);
         let frame_inset = if modern { gp::SIDE_DP * d } else { 0.0 };

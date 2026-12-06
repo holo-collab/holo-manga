@@ -497,6 +497,15 @@ impl AppState {
         }
     }
 
+    /// The Frosted glass and Reduce motion rows of the wide Appearance card (Modern), as rows
+    /// the same wrap layout reads: the name, the note and a switch.
+    pub fn appearance_toggle_rows(&self) -> [(String, String, SetRowKind); 2] {
+        [
+            ("Frosted glass".to_string(), self.glass_text().to_string(), SetRowKind::Toggle(self.settings.frosted_glass)),
+            ("Reduce motion".to_string(), self.reduce_motion_text().to_string(), SetRowKind::Toggle(self.reduced_motion())),
+        ]
+    }
+
     /// The wide page's layout, worked out again only when something it depends on changes.
     pub fn settings_wide_layout(&self) -> std::rc::Rc<SettingsWide> {
         use std::hash::{Hash, Hasher};
@@ -530,18 +539,22 @@ impl AppState {
         let above = if modern { (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d } else { label_h };
         let between = if modern { gp::LABEL_TOP_DP * d } else { 12.0 * d };
         let top = if modern { gp::PAGE_TOP_DP * d } else { 0.0 };
+        // Modern's Frosted glass and Reduce motion rows: as tall as their notes need, laid out
+        // with the same wrap layout as every other row.
+        let frame_w = col_w + if modern { 2.0 * gp::SIDE_DP * d } else { 0.0 };
+        let toggles = self.settings_row_layout(&self.appearance_toggle_rows(), 0.0, frame_w);
+        let toggles_h = toggles.last().map_or(0.0, |&(t, h, _)| t + h);
         // The head of Appearance: the look cards and, in Modern, Theme and Frosted glass.
         let head_h = |sec: SettingsSection| -> f32 {
             if sec != SettingsSection::Appearance {
                 0.0
             } else if modern {
-                (16.0 + gp::LOOK_CARD_H_DP + 16.0 + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP + gp::SEG_H_DP + 12.0 + 2.0 * MODERN_ROW_DP) * d
+                (16.0 + gp::LOOK_CARD_H_DP + 16.0 + gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP + gp::SEG_H_DP + 12.0) * d + toggles_h
             } else {
                 176.0 * d
             }
         };
         // Each section's rows, as tall as their notes need in this column's width.
-        let frame_w = col_w + if modern { 2.0 * gp::SIDE_DP * d } else { 0.0 };
         let layouts: Vec<Vec<(f32, f32, usize)>> = WIDE_SECTIONS.iter().map(|s| self.settings_row_layout(&self.settings_rows(*s), 0.0, frame_w)).collect();
         let _ = row_h;
         let card_hs: Vec<f32> = WIDE_SECTIONS.iter().zip(&layouts).map(|(s, l)| head_h(*s) + l.last().map_or(0.0, |&(t, h, _)| t + h)).collect();
@@ -569,8 +582,8 @@ impl AppState {
                     let track_y = ty + (gp::LABEL_H_DP + gp::LABEL_BOTTOM_DP) * d;
                     theme = Some((name, gp::segmented(card.x + 16.0 * d, track_y, col_w - 32.0 * d, 3, d).taps));
                     let fy = track_y + (gp::SEG_H_DP + 12.0) * d;
-                    frosted = Some(Rect::new(card.x, fy, col_w, MODERN_ROW_DP * d));
-                    reduce = Some(Rect::new(card.x, fy + MODERN_ROW_DP * d, col_w, MODERN_ROW_DP * d));
+                    frosted = Some(Rect::new(card.x, fy + toggles[0].0, col_w, toggles[0].1));
+                    reduce = Some(Rect::new(card.x, fy + toggles[1].0, col_w, toggles[1].1));
                 } else {
                     let w = ((col_w - 48.0 * d) * 0.5).min(200.0 * d);
                     let (ly, lh) = (card.y + 12.0 * d, 176.0 * d - 24.0 * d);
