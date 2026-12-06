@@ -36,7 +36,15 @@ fn glass_thumbs_and_knobs_are_painted_under_every_kind_of_overlay() {
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
     // Library with its Manga | Anime thumb, then the filter panel over it.
-    let (_db, mut st) = crate::library_screen_tests::state(6, true, Look::Modern);
+    let (db, mut st) = crate::library_screen_tests::state(6, true, Look::Modern);
+    let _ = frame(&gl, &mut r, &mut pages, &mut st);
+    // The thumb is a flat capsule at rest and turns to the lens while it is touched: hold a finger on it.
+    let sw = st.media_switch_rect();
+    st.on_touch(0, sw.x + sw.w * 0.5, sw.y + sw.h * 0.5, 1_000, &db);
+    for _ in 0..30 {
+        st.advance_motion_ms(16.0);
+        let _ = frame(&gl, &mut r, &mut pages, &mut st);
+    }
     let b = frame(&gl, &mut r, &mut pages, &mut st);
     check("the Library alone", &b, true);
     st.lib_sheet_open = true;

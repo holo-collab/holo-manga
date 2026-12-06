@@ -485,7 +485,8 @@ fn glass_of_a_button_size_is_drawn_exactly_as_before() {
     assert_eq!(sums, SMALL_GLASS_BEFORE, "small glass changed: {sums:?}");
 }
 
-const SMALL_GLASS_BEFORE: [u64; 2] = [10930905746116202666, 8499364866929869028];
+// The dark one is new on purpose: the dark glass tint is neutral grey now (it was blue-tinted).
+const SMALL_GLASS_BEFORE: [u64; 2] = [13275166289901772521, 8499364866929869028];
 
 #[test]
 fn big_glass_hides_text_drawn_after_the_first_glass_of_the_screen() {

@@ -179,7 +179,7 @@ fn tab_mark(pal: &Palette, fade: f32, moving: bool, page: u64) -> Batch {
 /// Modern with Frosted glass off.
 #[test]
 fn without_the_lens_the_tab_mark_is_the_flat_pill_it_always_was() {
-    const PINS: [(&str, u64); 3] = [("light", 8658361277778600204), ("dark", 5145756112345900067), ("classic", 1120763481121129152)];
+    const PINS: [(&str, u64); 3] = [("light", 5996270198968346385), ("dark", 5145756112345900067), ("classic", 1120763481121129152)];
     set_lens(false);
     set_touch(None);
     for (k, (name, pin)) in PINS.into_iter().enumerate() {
@@ -195,28 +195,40 @@ fn without_the_lens_the_tab_mark_is_the_flat_pill_it_always_was() {
 }
 
 #[test]
-fn the_tab_mark_is_the_same_glass_lens_as_the_segmented_thumb_and_not_a_flat_pill() {
+fn the_tab_mark_is_a_flat_neutral_capsule_at_rest_and_the_same_glass_lens_as_the_segmented_thumb_while_it_travels() {
     set_lens(true);
     set_touch(None);
     for (k, pal) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
-        let b = tab_mark(pal, 1.0, false, 5100 + k as u64);
+        // At rest (Apple's picture): a flat neutral capsule exactly the mark, no glass, no accent tint.
+        let rest = tab_mark(pal, 1.0, false, 5100 + k as u64);
+        assert_eq!(glass_pieces(&rest), 0, "no glass at rest");
+        let cap = crate::glass::chosen_capsule(pal);
+        let flat = rest.instances().iter().find(|i| (i.rect[2] - MARK.w).abs() < 0.5 && (i.rect[3] - MARK.h).abs() < 0.5).expect("the capsule");
+        assert!((flat.color[0] - cap.0[0]).abs() < 0.01 && (flat.color[2] - cap.0[2]).abs() < 0.01, "the neutral capsule: {:?}", flat.color);
+        // Travelling: it lifts into the same lens as the segmented thumb.
+        let mut b = rest;
+        for _ in 0..30 {
+            step_knobs(1.0 / 60.0, false);
+            b = tab_mark(pal, 1.0, true, 5100 + k as u64);
+        }
         assert_eq!(glass_pieces(&b), 1, "one lens");
         let g = b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap();
         assert!(g.extra[2] < 0.5 && g.params[2] > 0.5, "real glass, marked as a lens");
         let body = crate::glass::lens_body_on_glass(pal);
         assert!((g.color[3] - body.0[3]).abs() < 0.001, "the tint a lens on a bar's glass takes: {} against {}", g.color[3], body.0[3]);
-        assert!((g.rect[2] - MARK.w).abs() < 0.5 && (g.rect[3] - MARK.h).abs() < 0.5, "at rest it is exactly the mark: {:?}", g.rect);
         assert!((g.params[1] - 1.0).abs() < 0.001, "over the bar's own frost it shows the same blurred page the bar shows, not a sharp page: {}", g.params[1]);
-        let of = crate::glass::on_fill(pal);
-        let flat = b.instances().iter().filter(|i| i.params[3] != KIND_GLASS && (0..3).all(|c| (i.color[c] - of.0[c]).abs() < 0.01) && i.color[3] > 0.05).count();
-        assert_eq!(flat, 0, "no flat blue pill under or over it");
+        for _ in 0..90 {
+            step_knobs(1.0 / 60.0, false);
+            tab_mark(pal, 1.0, false, 5100 + k as u64);
+        }
     }
 }
 
 #[test]
 fn the_tab_mark_lifts_while_pressed_and_while_it_travels_and_settles_after() {
     set_lens(true);
-    let width = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| i.rect[2]).unwrap();
+    // The mark's width: the lens while it is lifted, else the flat capsule at rest.
+    let width = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| i.rect[2]).unwrap_or(MARK.w);
     set_touch(None);
     let rest = width(&tab_mark(&MODERN_LIGHT, 1.0, false, 5200));
     let mut lifted = 0.0;
@@ -244,8 +256,13 @@ fn the_tab_mark_lifts_while_pressed_and_while_it_travels_and_settles_after() {
 fn a_half_faded_tab_mark_takes_its_glass_with_it() {
     set_lens(true);
     set_touch(None);
-    let a = tab_mark(&MODERN_DARK, 0.5, false, 5300);
-    let b = tab_mark(&MODERN_DARK, 1.0, false, 5301);
+    // On its way between tabs (at rest the mark is a flat capsule).
+    let (mut a, mut b) = (Batch::new(), Batch::new());
+    for _ in 0..30 {
+        step_knobs(1.0 / 60.0, false);
+        a = tab_mark(&MODERN_DARK, 0.5, true, 5300);
+        b = tab_mark(&MODERN_DARK, 1.0, true, 5300);
+    }
     let c = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().color[3];
     assert!((c(&a) - c(&b) * 0.5).abs() < 0.01);
     assert_eq!(tab_mark(&MODERN_DARK, 0.0, false, 5302).instances().len(), 0);

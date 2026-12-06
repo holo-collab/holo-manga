@@ -337,7 +337,7 @@ pub(crate) fn lens_body_on_glass(pal: &Palette) -> Rgba {
 /// (the kit's `#38383A`), a shade off the white bar in light. Never tinted with the accent: the
 /// icon and word carry the accent, the capsule only lifts them.
 pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
-    Rgba::hex(if is_dark(pal) { 0x38383A } else { 0xE3E3E8 })
+    Rgba::hex(if is_dark(pal) { 0x38383A } else { 0xE9E9EE })
 }
 
 /// The tab bar's chosen mark. Modern with Frosted glass on: the same small lens as the
@@ -347,8 +347,17 @@ pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
 /// was. The icons and words are laid over it afterwards, crisp.
 pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, fade: f32, moving: bool) {
     if pal.round && manga_core::motion::lens_on() {
+        if fade <= 0.002 {
+            return;
+        }
         let lift = manga_core::motion::lift_with(mark_zone(mark), None, moving);
-        draw_tab_mark_lifted(batch, pal, d, mark, fade, lift);
+        // At rest the kit's capsule: flat, neutral and solid (so the chosen word keeps its contrast
+        // over any page). While a finger is on the bar and while the mark travels it turns to the
+        // glass lens, the flat capsule giving way as the lens lifts.
+        batch.rect(mark, chosen_capsule(pal).with_alpha(fade * (1.0 - lift)), mark.h * 0.5);
+        if lift > 0.003 {
+            draw_tab_mark_lifted(batch, pal, d, mark, fade, lift);
+        }
         return;
     }
     let fill = if pal.round { chosen_capsule(pal).with_alpha(fade) } else { on_fill(pal).with_alpha(on_fill(pal).0[3] * fade) };

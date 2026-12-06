@@ -68,8 +68,11 @@ fn the_list_is_glass_over_an_undimmed_page_in_modern_and_a_dimmed_panel_in_class
         let (open, _) = shot(&gl, &mut r, &mut pages, &mut st);
         save(&format!("{name}-open"), &open);
         // A spot on the page, far from the list.
-        let (x, y) = (6.0, size.1 as f32 * 0.5);
-        let dimmed = at(&closed, size, x, y) != at(&open, size, x, y);
+        // The page itself is pure black in dark, which a dim cannot be seen on, so look at the strip
+        // along the top, far from the list.
+        // (The header strip: its title and Back button are not black.)
+        let strip = |px: &[u8]| px[..(size.0 * (size.1 / 10) * 4) as usize].iter().map(|v| *v as u64).sum::<u64>();
+        let dimmed = strip(&closed) != strip(&open);
         if look == Look::Modern && frosted {
             assert!(!dimmed, "{name}: the page is not dimmed black behind the glass list");
             let v = st.pop_view().expect("glass list");
@@ -129,7 +132,8 @@ fn the_held_cover_lifts_and_its_glass_menu_grows_out_of_it_in_five_moments() {
             st.advance_motion_ms(ms);
             let (px, _) = shot(&gl, &mut r, &mut pages, &mut st);
             save(&format!("cover-{name}-open-{k}"), &px);
-            dim.push(at(&px, size, 4.0, size.1 as f32 * 0.5));
+            // The whole picture's brightness: the page's margin is pure black in dark, which a dim cannot show on.
+            dim.push([(px.iter().map(|v| *v as u64).sum::<u64>() / 1000) as u8; 3]);
         }
         assert!(dim[4][0] < dim[0][0] || dim[4][0] > dim[0][0], "the dim comes in over the page: {dim:?}");
         st.handle_back(&db2);
@@ -237,8 +241,16 @@ fn the_lens_pictures_thumb_and_switches_at_rest_and_held() {
             // Where things are now (the page may still be settling): the last drawing's own boxes.
             st.advance_motion_ms(300.0);
             let (_, batch) = draw(&gl, &mut r, &mut pages, &mut st);
-            let lens = batch.instances().iter().find(|i| i.params[3] == KIND_GLASS && i.params[2] > 0.5).expect("the Theme thumb is a lens").rect;
-            let sw: Vec<[f32; 4]> = batch.instances().iter().filter(|i| (i.rect[2] - 102.0).abs() < 0.5 && (i.rect[3] - 48.0).abs() < 0.5).map(|i| i.rect).collect();
+            // The Theme thumb: the glass lens while it is touched or travelling, else Apple's lighter flat capsule.
+            let thumb_h = (manga_core::ui::glass_parts::SEG_H_DP - 2.0 * manga_core::ui::glass_parts::SEG_PAD_DP) * 2.0;
+            let lens = batch
+                .instances()
+                .iter()
+                .find(|i| i.params[3] == KIND_GLASS && i.params[2] > 0.5)
+                .or_else(|| batch.instances().iter().find(|i| i.params[3] == 0.0 && i.params[0] > 0.0 && (i.rect[3] - thumb_h).abs() < 0.6 && i.color[3] > 0.3 && i.rect[2] > i.rect[3]))
+                .expect("the Theme thumb")
+                .rect;
+            let sw: Vec<[f32; 4]> = batch.instances().iter().filter(|i| (i.rect[2] - 128.0).abs() < 0.5 && (i.rect[3] - 56.0).abs() < 0.5).map(|i| i.rect).collect();
             assert!(sw.len() >= 2, "two switches on the page: {sw:?}");
             let pick = if which == 0 { lens } else { sw[which - 1] };
             let (x, y) = (pick[0] + pick[2] * 0.5, pick[1] + pick[3] * 0.5);

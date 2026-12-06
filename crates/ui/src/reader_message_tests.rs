@@ -81,8 +81,9 @@ fn the_reader_message_is_in_the_looks_own_red_not_classics() {
                 break;
             }
         }
-        // Classic's message is 0xFF4444 (255, 68, 68); count its solid pixels.
-        let n = px.chunks(4).filter(|p| p[0] >= 250 && (60..=76).contains(&p[1]) && (60..=76).contains(&p[2])).count();
+        // Classic's message is 0xFF4444 (255, 68, 68); count its solid pixels. (Modern's red is Apple's
+        // 0xFF4245, a hair different: 66 in green and blue.)
+        let n = px.chunks(4).filter(|p| p[0] >= 250 && (67..=69).contains(&p[1]) && (67..=69).contains(&p[2])).count();
         assert_eq!(n > 20, classic_red, "{look:?}: {n} pixels of Classic's red");
     }
 }

@@ -46,13 +46,13 @@ fn the_field_grows_from_the_search_button_is_whole_when_open_and_shrinks_back() 
     let mid = frame(&gl, &mut r, &mut pages, &mut st);
     let g = glass_near(&mid, band.0, band.1, field.h);
     let _ = g;
-    let widths: Vec<f32> = mid.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[1] < band.1).map(|i| i.rect[2]).collect();
+    let widths: Vec<f32> = mid.instances().iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[1] == 0.0 && i.params[0] > 0.0 && i.rect[1] < band.1 && i.rect[3] > field.h * 0.5).map(|i| i.rect[2]).collect();
     assert!(widths.iter().any(|w| *w > btn.w * 1.5 && *w < field.w * 0.98), "a field on its way between button and field: {widths:?} (button {}, field {})", btn.w, field.w);
-    // Open: exactly the field, one glass piece across the header, and no separate Back circle.
+    // Open: exactly the field, one plain capsule across the header, and no separate Back circle.
     st.advance_motion_ms(1500.0);
     let open = frame(&gl, &mut r, &mut pages, &mut st);
-    let head: Vec<[f32; 4]> = open.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[1] < band.1).map(|i| i.rect).collect();
-    assert_eq!(head.len(), 1, "one glass field in the header: {head:?}");
+    let head: Vec<[f32; 4]> = open.instances().iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[1] == 0.0 && i.params[0] > 0.0 && i.rect[1] < band.1 && i.rect[3] > field.h * 0.5).map(|i| i.rect).collect();
+    assert_eq!(head.len(), 1, "one plain field capsule in the header (Apple's search field is not glass): {head:?}");
     assert!((head[0][0] - field.x).abs() < 1.0 && (head[0][2] - field.w).abs() < 1.0 && (head[0][3] - field.h).abs() < 1.0, "it is the field: {:?} against {field:?}", head[0]);
     // Back: it shrinks into the button, then the ordinary header is all there is.
     let cl = st.content_left();
@@ -61,7 +61,7 @@ fn the_field_grows_from_the_search_button_is_whole_when_open_and_shrinks_back() 
     assert!(!st.search_active);
     st.advance_motion_ms(110.0);
     let shr = frame(&gl, &mut r, &mut pages, &mut st);
-    let widths: Vec<f32> = shr.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[1] < band.1).map(|i| i.rect[2]).collect();
+    let widths: Vec<f32> = shr.instances().iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[1] == 0.0 && i.params[0] > 0.0 && i.rect[1] < band.1 && i.rect[3] > field.h * 0.5).map(|i| i.rect[2]).collect();
     assert!(widths.iter().any(|w| *w > btn.w * 1.5 && *w < field.w * 0.98), "shrinking, not gone: {widths:?}");
     st.advance_motion_ms(1500.0);
     let home = frame(&gl, &mut r, &mut pages, &mut st);

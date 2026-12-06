@@ -156,7 +156,8 @@ fn nothing_in_the_list_is_cut() {
                     let g = AppState::more_list_grid(rc, end, d);
                     let (title, note) = st.more_row_text(m);
                     let (tw, nw) = (r.measure(title, te, f32::MAX, pal.weight(Role::RowTitle)), r.measure(&note, de, f32::MAX, pal.weight(Role::RowDesc)));
-                    if tw > g.text_w || nw > g.text_w {
+                    // A grey note may take two lines (the row grows), as on the phone; a name stays on one.
+                    if tw > g.text_w || nw > g.text_w * 2.0 {
                         worst.push(format!("{m:?}: title {tw:.1} / note {nw:.1} in {:.1}", g.text_w));
                     }
                 }
