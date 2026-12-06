@@ -2673,10 +2673,16 @@ fn draw_main_content(
                         for (b, kind) in st.updates_buttons(i) {
                             let (fill, fg) = match kind {
                                 UpdButton::Read => (Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
+                                UpdButton::Download if pal.round => (Rgba::hex(pal.main), Rgba::hex(pal.text)),
                                 UpdButton::Download => (Rgba::hex(pal.accent).with_alpha(0.16), Rgba::hex(pal.accent)),
                             };
                             let lbl = st.updates_button_label(i, kind);
-                            batch.rect(b, fill, pill(pal, b.h));
+                            if pal.round {
+                                // Glass capsules with the light rim: Read is the main action (filled), Download is plain glass.
+                                glass::draw_button_body(batch, pal, d, b, (kind == UpdButton::Read).then_some(pal.main));
+                            } else {
+                                batch.rect(b, fill, pill(pal, b.h));
+                            }
                             let lw = r.measure(&lbl, pal.px(Role::Button, d), b.w - 12.0 * d, pal.weight(Role::Button));
                             r.text(gl, batch, &lbl, b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w - 12.0 * d, fg, pal.weight(Role::Button));
                         }
@@ -3787,14 +3793,15 @@ fn draw_source_browse(
     let (popular, latest, filter) = st.browse_bar_parts();
     for (tab, feed, label) in [(popular, BrowseFeed::Popular, "Popular"), (latest, BrowseFeed::Latest, "Latest")] {
         let act = st.browse_feed == feed;
+        let mut pill_ink = None;
         if pal.round {
-            // Modern: each tab a pill, the open one filled.
+            // Modern: each tab a small glass pill, the open one filled with the accent.
             let chip = Rect::new(tab.x + 4.0 * d, tab.y + 5.0 * d, tab.w - 8.0 * d, tab.h - 10.0 * d);
-            batch.rect(chip, if act { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, chip.h * 0.5);
+            pill_ink = Some(glass::draw_choice_pill(batch, pal, d, chip, act));
         } else if act {
             batch.rect(Rect::new(tab.x + 8.0 * d, tab.y + tab.h - 3.0 * d, tab.w - 16.0 * d, 3.0 * d), Rgba::hex(pal.accent), 0.0);
         }
-        let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
+        let col = pill_ink.unwrap_or(if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) });
         let lw = r.measure(label, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, pal.weight(Role::TabLabel));
         r.text(gl, batch, label, tab.x + (tab.w - lw).max(6.0 * d) * 0.5, tab.y + 27.0 * d, pal.px(Role::TabLabel, d), tab.w - 12.0 * d, col, pal.weight(Role::TabLabel));
     }
@@ -4803,10 +4810,11 @@ fn draw_extensions_body(
                 for (ci, chip) in EXT_CHIPS.iter().enumerate() {
                     let chip_x = cx + 16.0 * d + ci as f32 * chip_w;
                     let active = st.ext_lang_filter == *chip;
+                    let mut pill_ink = None;
                     if pal.round {
                         // Modern: a pill each, the chosen one filled.
                         let c = Rect::new(chip_x + 2.0 * d, y + 2.0 * d, chip_w - 4.0 * d, 32.0 * d);
-                        batch.rect(c, if active { glass::on_fill(pal) } else { glass::ctl_fill(pal) }, c.h * 0.5);
+                        pill_ink = Some(glass::draw_choice_pill(batch, pal, d, c, active));
                     } else {
                         let bg = if active { Rgba::hex(pal.accent).with_alpha(0.24) } else { Rgba::hex(pal.card) };
                         batch.rect(Rect::new(chip_x + 2.0 * d, y, chip_w - 4.0 * d, 36.0 * d), bg, 0.0);
@@ -4816,7 +4824,7 @@ fn draw_extensions_body(
                     }
                     let lbl = st.ext_chip_label(chip);
                     let lbl_w = r.measure(&lbl, pal.px(Role::Chip, d), chip_w - 6.0 * d, pal.weight(Role::Chip));
-                    let col = if active { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
+                    let col = pill_ink.unwrap_or(if active { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) });
                     r.text(gl, batch, &lbl, chip_x + (chip_w - lbl_w).max(2.0 * d) * 0.5, y + 22.5 * d, pal.px(Role::Chip, d), chip_w - 6.0 * d, col, pal.weight(Role::Chip));
                 }
             }
@@ -4863,7 +4871,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &format!("Updates ready ({n})"), bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &format!("{}{more}", names.join(", ")), bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h));
+                if pal.round { glass::draw_button_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
                 let lw = r.measure("Update all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
                 r.text(gl, batch, "Update all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
             }
@@ -4881,7 +4889,7 @@ fn draw_extensions_body(
                 r.text(gl, batch, &title, bx + 14.0 * d, y + 23.0 * d, pal.px(Role::RowTitle, d), bw - 132.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
                 r.text(gl, batch, &sub, bx + 14.0 * d, y + 43.0 * d, pal.px(Role::RowDesc, d), bw - 132.0 * d, Rgba::hex(pal.orange), pal.weight(Role::RowDesc));
                 let b = st.ext_banner_button(y);
-                batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h));
+                if pal.round { glass::draw_button_body(batch, pal, d, b, Some(pal.main)) } else { batch.rect(b, Rgba::hex(pal.main), pill(pal, b.h)) }
                 let lw = r.measure("Install all", pal.px(Role::Chip, d), b.w - 6.0 * d, pal.weight(Role::Chip));
                 r.text(gl, batch, "Install all", b.x + (b.w - lw) * 0.5, b.y + 20.0 * d, pal.px(Role::Chip, d), b.w - 6.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Chip));
             }

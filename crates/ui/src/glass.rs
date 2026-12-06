@@ -610,16 +610,30 @@ fn button_fill() -> Fill {
     if manga_core::motion::lens_on() { Fill::Frost } else { Fill::Solid }
 }
 
+/// The body of a Modern button whose words and icon the caller draws itself: a glass capsule with
+/// the light rim, filled with `fill` (the accent, or red) when it is the main action.
+pub(crate) fn draw_button_body(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Option<u32>) {
+    draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
+    if let Some(fill) = fill {
+        draw_prominent_fill(batch, pal, d, rect, fill);
+    }
+}
+
+/// The body of a pill in a row of choices (the Browse tabs, the extension languages): the same
+/// small glass button as the category chips, the chosen one filled with the accent. Returns the
+/// colour of its words.
+pub(crate) fn draw_choice_pill(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, chosen: bool) -> Rgba {
+    draw_button_body(batch, pal, d, rect, chosen.then_some(pal.main));
+    Rgba::hex(if chosen { pal.on_main } else { pal.text })
+}
+
 /// A button, Modern: a glass capsule with the light rim; the main action is filled with the
 /// accent (see [button_look]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, kind: manga_core::ui::ui_parts::ButtonKind, danger: bool) {
     use manga_core::ui::ui_parts::ButtonKind;
     let look = button_look(pal, kind, danger);
-    draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
-    if let Some(fill) = look.fill {
-        draw_prominent_fill(batch, pal, d, rect, fill);
-    }
+    draw_button_body(batch, pal, d, rect, look.fill);
     let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
     let em = pal.px(role, d);
     let room = (rect.w - 8.0 * d).max(8.0);

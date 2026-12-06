@@ -66,9 +66,9 @@ fn draw_cover(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Pale
 
 /// A button with an icon and its words centred together.
 #[allow(clippy::too_many_arguments)]
-fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, label: &str, fill: Rgba, ink: Rgba, icon: impl FnOnce(&mut Batch, f32, f32)) {
+fn draw_icon_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, label: &str, ink: Rgba, icon: impl FnOnce(&mut Batch, f32, f32)) {
     let d = st.density;
-    batch.rect(rect, fill, rect.h * 0.5);
+    glass::draw_button_body(batch, pal, d, rect, None);
     let (em, weight) = (pal.px(Role::Button, d), pal.weight(Role::Button));
     let room = (rect.w - 2.0 * 14.0 * d - 28.0 * d).max(8.0);
     let tw = st.cached_text_w(label, em, || r.measure(label, em, room, weight)).min(room);
@@ -126,7 +126,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
 
     // Continue (the page's one main action), or "You're up to date".
     if let (Some(main), Some((start, end))) = (f.main, view.main.as_ref()) {
-        batch.rect(main, Rgba::hex(pal.main), main.h * 0.5);
+        glass::draw_button_body(batch, pal, d, main, Some(pal.main));
         let (em, weight) = (pal.px(Role::PrimaryButton, d), pal.weight(Role::PrimaryButton));
         let room = (main.w - 2.0 * 20.0 * d - 26.0 * d).max(8.0);
         let key = st.title_text_key(3, room, em);
@@ -147,14 +147,15 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     }
 
     // In library (tinted when on) and Download.
+    // Both are plain glass buttons (the kit has no flat tinted one): "In library" names a state, not
+    // the page's main action, so it is not filled either; its tick is the only difference.
     let on = st.title_library_on();
-    let (fill, text) = if on { (glass::on_fill(pal), Rgba::hex(pal.accent)) } else { (glass::ctl_fill(pal), ink) };
     if on {
-        draw_icon_button(gl, r, batch, st, pal, f.library, "In library", fill, text, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, text));
+        draw_icon_button(gl, r, batch, st, pal, f.library, "In library", ink, |b, cx, cy| glass::draw_check(b, cx, cy, 20.0 * d, 2.0 * d, ink));
     } else {
-        draw_icon_button(gl, r, batch, st, pal, f.library, "Add to library", fill, text, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, text));
+        draw_icon_button(gl, r, batch, st, pal, f.library, "Add to library", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Plus, cx, cy, 20.0 * d, ink));
     }
-    draw_icon_button(gl, r, batch, st, pal, f.download, "Download", glass::ctl_fill(pal), ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
+    draw_icon_button(gl, r, batch, st, pal, f.download, "Download", ink, |b, cx, cy| glass::draw_line_icon(b, LineIcon::Down, cx, cy, 20.0 * d, ink));
 
     // The description: two lines folded, all of it open.
     if let Some(dr) = f.desc {

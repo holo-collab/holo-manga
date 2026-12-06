@@ -310,8 +310,12 @@ fn the_fold_title_page_draws_in_two_panes_with_nothing_across_the_gap() {
         let shift = st.frame_shift();
         let gap_x = (shift + f.card.x - 8.0 * D) as u32;
         let page = px(gap_x, H - 6);
-        for y in ((st.header_bottom() as u32 + 4)..(H - 40)).step_by(7) {
-            assert_eq!(px(gap_x, y), page, "{tag}: the gap between the panes is the page at y {y}");
+        // (The floating bar's soft shadow reaches a little above it: stop short of that.)
+        let limit = if st.floating_bar() { ((st.nav_bar_rect().y - 30.0 * D) as u32).min(H - 40) } else { H - 40 };
+        for y in ((st.header_bottom() as u32 + 4)..limit).step_by(7) {
+            // (The faint shadow of the glass buttons beside the gap may lift or lower a channel by a few steps.)
+            let (a, b) = (px(gap_x, y), page);
+            assert!((0..3).all(|c| a[c].abs_diff(b[c]) <= 6), "{tag}: the gap between the panes is the page at y {y}: {a:?} against {b:?}");
         }
         // The chapter card is a different colour from the page, in the right pane.
         let card = px((shift + f.card.x + 6.0 * D) as u32, (f.card.y + f.row_h * 0.5) as u32);
