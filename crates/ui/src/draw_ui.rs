@@ -2043,7 +2043,9 @@ fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let panel = st.rail_panel_rect();
     // The strip round the panel is the page's own colour (a page beside the rail is shifted
     // right and this strip would otherwise show what is behind it).
-    batch.rect(Rect::new(0.0, 0.0, rail_w, st.height), Rgba::hex(bg(st)), 0.0);
+    // It runs to the next whole pixel: the page starts at a fraction of one on most screens and
+    // the two edges would leave a hairline of the screen's clear colour between them.
+    batch.rect(Rect::new(0.0, 0.0, rail_w.ceil(), st.height), Rgba::hex(bg(st)), 0.0);
     let c = Rgba::hex(pal.card).0;
     if glass_on(st) {
         glass::shadow(batch, pal, d, panel, 20.0 * d, true);

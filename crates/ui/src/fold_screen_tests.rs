@@ -18,17 +18,22 @@ const W: u32 = 1725;
 const H: u32 = 2075;
 
 fn fold(dark: bool, look: Look, titles: usize, cats: usize) -> (MangaDb, AppState) {
+    fold_at(dark, look, titles, cats, D, W as f32, H as f32)
+}
+
+/// The same at any density and size (the Xperia at the Fold's shape is 1.5625 and 1080 x 1296).
+fn fold_at(dark: bool, look: Look, titles: usize, cats: usize, d: f32, w: f32, h: f32) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     for i in 0..titles {
         let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("A long title number {i} that wraps"), in_library: true, unread_count: (i % 4) as i32, ..Default::default() }).unwrap();
         let chs: Vec<ChapterItem> = (1..=8).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Chapter {c}"), chapter_number: c as f32, ..Default::default() }).collect();
         db.sync_chapters(m.id, &chs, 100).unwrap();
     }
-    let mut st = AppState::new(D);
-    st.width = W as f32;
-    st.height = H as f32;
-    st.top_ins = 24.0 * D;
-    st.bot_ins = 16.0 * D;
+    let mut st = AppState::new(d);
+    st.width = w;
+    st.height = h;
+    st.top_ins = 24.0 * d;
+    st.bot_ins = 16.0 * d;
     st.clock_ms = 1_796_328_000_000;
     st.load_from_db(&db);
     if titles > 0 {
@@ -49,7 +54,7 @@ fn fold(dark: bool, look: Look, titles: usize, cats: usize) -> (MangaDb, AppStat
     st.screen = Screen::Main(MainTab::Library);
     st.cmds.clear();
     // The host tells the whole screen's width; the page beside the rail is laid out in what it leaves.
-    st.set_window_width(W as f32);
+    st.set_window_width(w);
     st.fit_frame();
     (db, st)
 }
@@ -186,4 +191,32 @@ fn the_rail_stays_still_while_the_page_beside_it_moves() {
         }
     }
     assert!(moving_frames > 5, "the pages really were moving: {moving_frames}");
+}
+
+/// The phone's own shape (1080 x 1296 at 1.5625): the rail is 143.75 px wide, which is not a
+/// whole pixel. Nothing may be darker than both the rail's strip and the page at that edge (a
+/// hairline of the screen's clear colour showed there), and no divider is drawn.
+#[test]
+fn no_hairline_runs_down_the_rails_edge_on_the_phones_own_shape() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (dd, w, h) = (1.5625_f32, 1080u32, 1296u32);
+    for (dark, tag) in [(false, "light"), (true, "dark")] {
+        let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, dd, w as f32, h as f32);
+        st.switch_main_tab(MainTab::More, &db);
+        let mut b = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let img = gl.capture((w, h));
+        let px = |x: u32, y: u32| -> i32 { let i = ((y * w + x) * 4) as usize; img[i] as i32 + img[i + 1] as i32 + img[i + 2] as i32 };
+        let edge = st.side_frame();
+        assert!(edge.fract() > 0.1, "the test needs a rail edge inside a pixel: {edge}");
+        let x = edge.floor() as u32;
+        // Rows far from the panel and its shadow: the top strip under the status bar, and the foot.
+        for y in [4, h - 4, h / 2 + 300] {
+            let (a, here, c) = (px(x - 3, y), px(x, y), px(x + 3, y));
+            assert!(here + 6 >= a.min(c), "{tag} y {y}: the edge pixel {here} is darker than both sides ({a} and {c})");
+        }
+    }
 }
