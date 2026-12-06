@@ -7,6 +7,7 @@
 use manga_core::model::Look;
 use manga_core::ui::{AppState, MainTab, Screen, SettingsSection};
 use manga_draw::batch::Batch;
+use manga_draw::Rect;
 use manga_platform::gpu::Gl;
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::{Renderer, RendererConfig};
@@ -385,5 +386,75 @@ fn classics_category_tabs_are_underlined_words_in_the_chips_row() {
         let (m, c) = (&by_look[0], &by_look[1]);
         assert!(c.1.is_some(), "{wname}: Classic's chosen tab has its accent line");
         assert_eq!(m.2, c.2, "{wname}: the tab row is the same rectangle in both looks");
+    }
+}
+
+/// The four corners of `r` (window pixels) are drawn, and the pixel just outside its left edge is
+/// the page: the card is square, and it is where the layout puts it.
+fn square_card_at(px: &[u8], ww: usize, r: Rect, d: f32, bg: [u8; 3]) -> Result<(), String> {
+    let at = |x: f32, y: f32| {
+        let i = (y.max(0.0) as usize * ww + x.max(0.0) as usize) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    let k = 1.0;
+    for (name, x, y) in [("top left", r.x + k, r.y + k), ("top right", r.x + r.w - k - 1.0, r.y + k), ("bottom left", r.x + k, r.y + r.h - k - 1.0), ("bottom right", r.x + r.w - k - 1.0, r.y + r.h - k - 1.0)] {
+        if at(x, y) == bg {
+            return Err(format!("the {name} corner of {r:?} shows the page: it is rounded or not there"));
+        }
+    }
+    if at(r.x - 2.0 * d, r.y + r.h * 0.5) != bg {
+        return Err(format!("left of {r:?} is not the page"));
+    }
+    Ok(())
+}
+
+#[test]
+fn classics_cards_and_covers_are_square_and_sit_where_modern_puts_them() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+        let mut firsts: std::collections::HashMap<&str, Vec<Rect>> = Default::default();
+        for look in [Look::Modern, Look::Classic] {
+            for (name, mut st) in pages_for(&gl, &mut r, &mut pages, look, true, w, h) {
+                if !["library", "updates", "history", "browse"].contains(&name) {
+                    continue;
+                }
+                let px = shot(&gl, &mut r, &mut pages, &mut st);
+                let (ww, d) = (st.window_w() as usize, st.density);
+                let bg = crate::draw_ui::bg(&st);
+                let bg = [(bg >> 16) as u8, (bg >> 8) as u8, bg as u8];
+                let rect = if name == "library" {
+                    let c = st.grid_card_rect(0, st.library_grid_top(), false);
+                    Rect::new(c.x + st.frame_shift(), c.y, c.w, c.h)
+                } else {
+                    // The first card under the header: what the pointer finds as one spot.
+                    let hb = st.header_bottom();
+                    let x = st.frame_shift() + 120.0 * d;
+                    let mut y = hb + 6.0 * d;
+                    loop {
+                        assert!(y < st.height, "{name}: no card found");
+                        if let Some(s) = st.hover_spot_at(x, y) {
+                            if s.rect.w >= 200.0 * d && s.rect.h >= 40.0 * d && s.rect.y >= hb {
+                                break s.rect;
+                            }
+                        }
+                        y += 4.0 * d;
+                    }
+                };
+                firsts.entry(name).or_default().push(rect);
+                let res = square_card_at(&px, ww, rect, d, bg);
+                if look == Look::Classic {
+                    // Settings rows sit in a card that starts a little way in; its corner row is the first row's.
+                    assert!(res.is_ok() || name == "set-library", "Classic {name} at {wname}: {res:?}");
+                } else if name != "set-library" {
+                    assert!(res.is_err(), "Modern {name} at {wname} has rounded corners (so the check can tell)");
+                }
+            }
+        }
+        for (name, v) in &firsts {
+            assert_eq!(v[0], v[1], "{name} at {wname}: the first card is the same rectangle in both looks");
+        }
     }
 }
