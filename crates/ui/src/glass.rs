@@ -37,6 +37,13 @@ pub(crate) fn glass_ink(pal: &Palette, chosen: bool) -> Rgba {
     Rgba::hex(if chosen { pal.accent } else { pal.glass_ink })
 }
 
+/// The icons and words of the tab bars (the phone's bottom bar and the opened Fold's rail): the
+/// accent for the chosen tab, else the page's own text colour, which is white on dark glass and
+/// black on light glass, as in Apple's tab bars (the softer glass ink is for other controls).
+pub(crate) fn tab_ink(pal: &Palette, chosen: bool) -> Rgba {
+    Rgba::hex(if chosen { pal.accent } else { pal.text })
+}
+
 /// A control's own fill (chip, segmented track, grey button).
 pub(crate) fn ctl_fill(pal: &Palette) -> Rgba {
     Rgba::hex(pal.ctl).with_alpha(pal.ctl_alpha)
@@ -320,15 +327,43 @@ pub(crate) fn lens_body_on_glass(pal: &Palette) -> Rgba {
 /// was. The icons and words are laid over it afterwards, crisp.
 pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, fade: f32, moving: bool) {
     if pal.round && manga_core::motion::lens_on() {
-        let bar = (mark.x - mark.w * 0.5, mark.y - mark.h * 0.5, mark.w * 2.0, mark.h * 2.0);
-        let lift = manga_core::motion::lift_with(bar, None, moving);
-        // It sits on the bar's own glass: it takes the whole blur, so it shows the page as the bar does.
-        let grow = LENS_GROW * lift;
-        let r = Rect::new(mark.x - mark.w * grow * 0.5, mark.y - mark.h * grow * 0.5, mark.w * (1.0 + grow), mark.h * (1.0 + grow));
-        draw_lens_rect_blur(batch, pal, d, r, lens_body_on_glass(pal), lift, 0.0, fade, 1.0);
+        let lift = manga_core::motion::lift_with(mark_zone(mark), None, moving);
+        draw_tab_mark_lifted(batch, pal, d, mark, fade, lift);
         return;
     }
     batch.rect(mark, on_fill(pal).with_alpha(on_fill(pal).0[3] * fade), mark.h * 0.5);
+}
+
+/// The area whose touch lifts a tab mark (the mark and what is round it).
+fn mark_zone(mark: Rect) -> (f32, f32, f32, f32) {
+    (mark.x - mark.w * 0.5, mark.y - mark.h * 0.5, mark.w * 2.0, mark.h * 2.0)
+}
+
+/// The mark's glass lens, lifted `lift` (0 at rest, 1 held or travelling).
+fn draw_tab_mark_lifted(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, fade: f32, lift: f32) {
+    // It sits on the bar's own glass: it takes the whole blur, so it shows the page as the bar does.
+    let grow = LENS_GROW * lift;
+    let r = Rect::new(mark.x - mark.w * grow * 0.5, mark.y - mark.h * grow * 0.5, mark.w * (1.0 + grow), mark.h * (1.0 + grow));
+    draw_lens_rect_blur(batch, pal, d, r, lens_body_on_glass(pal), lift, 0.0, fade, 1.0);
+}
+
+/// How much darker the upright tab bar's chosen capsule is than the bar at rest (black laid over
+/// it): Apple's drawing has it a clear shade darker in dark and a faint one darker in light.
+pub(crate) fn rail_mark_shade(pal: &Palette) -> f32 {
+    if is_dark(pal) { 0.6 } else { 0.07 }
+}
+
+/// The chosen tab's capsule in the upright tab bar. At rest it is a flat capsule a shade darker
+/// than the bar, as in Apple's drawing. While a finger is on the bar and while the capsule
+/// travels between tabs it becomes the glass lens (the same one as the tab bar's mark and the
+/// segmented control's thumb), the lens taking over from the flat capsule as it lifts. Without
+/// the lens (Frosted glass off, Reduce motion) it stays the flat capsule.
+pub(crate) fn draw_rail_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, moving: bool) {
+    let lift = if pal.round && manga_core::motion::lens_on() { manga_core::motion::lift_with(mark_zone(mark), None, moving) } else { 0.0 };
+    batch.rect(mark, Rgba::hex(0x000000).with_alpha(rail_mark_shade(pal) * (1.0 - lift)), mark.w * 0.5);
+    if lift > 0.003 {
+        draw_tab_mark_lifted(batch, pal, d, mark, lift, lift);
+    }
 }
 
 // ---- Segmented control ----

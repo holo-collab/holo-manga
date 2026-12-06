@@ -176,7 +176,8 @@ impl AppState {
 
     /// The tab the bar's mark is on, as a place (0 for the first tab).
     fn tab_goal(&self) -> Option<f32> {
-        let t = self.bar_tab()?;
+        // The rail's mark is on the tab the page was opened from, on every page beside the rail.
+        let t = self.bar_tab().or_else(|| self.rail_on().then(|| self.home_tab()))?;
         MainTab::ALL.iter().position(|x| *x == t).map(|i| i as f32)
     }
 
@@ -250,7 +251,7 @@ impl AppState {
         // The mark slides only while the bar is on screen; coming back to a screen with the bar,
         // it is already on its tab.
         if let Some(g) = self.tab_goal() {
-            if self.floating_bar() && self.bar_seen {
+            if (self.floating_bar() || self.rail_on()) && self.bar_seen {
                 if g != self.motion.tab_x.to {
                     self.motion.tab_x.go(g);
                 }
@@ -292,7 +293,7 @@ impl AppState {
             || self.search_goal() != self.motion.search.to
             || self.search_wait.is_some()
             || (if self.tray_on() { 1.0 } else { 0.0 }) != self.motion.pick.to
-            || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
+            || ((self.floating_bar() || self.rail_on()) && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }
 
     /// Testing: moves everything on by exactly `ms` milliseconds, however long the frames

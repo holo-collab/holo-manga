@@ -557,7 +557,15 @@ pub const UNFOLDED_RAIL: bool = true;
 /// is over 690, so 500 sits well between the two.
 pub const RAIL_ALWAYS_BELOW_DP: f32 = 500.0;
 /// The glass rail's strip: a 68 dp panel with 12 dp round it.
-pub const RAIL_GLASS_W_DP: f32 = 92.0;
+/// The strip of screen the rail takes: the bar and 10 dp of the page's colour each side.
+pub const RAIL_GLASS_W_DP: f32 = 68.0;
+/// Apple's upright tab bar: 48 wide, 50 for each tab, 5 of padding at both ends.
+pub const RAIL_BAR_W_DP: f32 = 48.0;
+pub const RAIL_TAB_H_DP: f32 = 50.0;
+pub const RAIL_BAR_PAD_DP: f32 = 5.0;
+/// The chosen tab's own capsule: 45 wide, its tab's height and 8 more.
+pub const RAIL_MARK_W_DP: f32 = 45.0;
+pub const RAIL_MARK_EXTRA_H_DP: f32 = 8.0;
 pub const PROMPT_ADD_REPO: i32 = 1;
 pub const PROMPT_ADD_CATEGORY: i32 = 2;
 pub const PROMPT_TRANSLATE_ADDRESS: i32 = 3;
@@ -3498,23 +3506,53 @@ impl AppState {
         }
     }
 
-    /// Modern's rail on an unfolded phone: an inset glass panel 12 dp in from the strip's left,
-    /// only as tall as its five items (the floating bar's padding above the first and below the
-    /// last, so it reads as that bar turned upright), in the middle of the screen's height. When
-    /// the five do not fit, it takes the height there is, 8 dp from the safe edges.
+    /// Modern's rail on an unfolded phone: Apple's upright tab bar, one capsule 48 dp wide, 10 dp
+    /// in from the strip's edges, only as tall as its five tabs (50 dp each, 5 dp of padding
+    /// at both ends), in the middle of the screen's height. When the five do not fit, it takes
+    /// the height there is, 8 dp from the safe edges, and the tabs shrink to fit.
     pub fn rail_panel_rect(&self) -> Rect {
         let d = self.density;
         let top = self.top_ins + 8.0 * d;
         let avail = (self.height - self.bot_ins - 8.0 * d - top).max(1.0);
-        let h = (self.rail_item_h() * MainTab::ALL.len() as f32 - 4.0 * d + 2.0 * glass_parts::BAR_PAD_DP * d).min(avail);
-        Rect::new(12.0 * d, top + (avail - h) * 0.5, (RAIL_GLASS_W_DP - 24.0) * d, h.max(1.0))
+        let h = (self.rail_item_h() * MainTab::ALL.len() as f32 + 2.0 * RAIL_BAR_PAD_DP * d).min(avail);
+        Rect::new((RAIL_GLASS_W_DP - RAIL_BAR_W_DP) * 0.5 * d, top + (avail - h) * 0.5, RAIL_BAR_W_DP * d, h.max(1.0))
     }
 
-    /// One item of the glass rail: 64 dp, less when the panel is short.
+    /// Tab `i`'s slot in the rail: as wide as the bar, 50 dp tall.
+    pub fn rail_tab_rect(&self, i: usize) -> Rect {
+        let p = self.rail_panel_rect();
+        let h = self.rail_item_h();
+        Rect::new(p.x, p.y + RAIL_BAR_PAD_DP * self.density + i as f32 * h, p.w, h)
+    }
+
+    /// The chosen tab's own capsule when the mark is at `place` (a tab number, between tabs
+    /// while it travels): 45 dp wide, 8 dp taller than its tab, centred on it.
+    pub fn rail_mark_rect(&self, place: f32) -> Rect {
+        let d = self.density;
+        let p = self.rail_panel_rect();
+        let h = self.rail_item_h();
+        let (w, mh) = (RAIL_MARK_W_DP * d, h + RAIL_MARK_EXTRA_H_DP * d);
+        let cy = p.y + RAIL_BAR_PAD_DP * d + (place + 0.5) * h;
+        Rect::new(p.x + (p.w - w) * 0.5, cy - mh * 0.5, w, mh)
+    }
+
+    /// The tab under a point of the rail's bar: the padding above the first and below the last
+    /// belongs to them. Nothing outside the bar.
+    pub fn rail_tab_at(&self, x: f32, y: f32) -> Option<MainTab> {
+        let p = self.rail_panel_rect();
+        if !p.contains(x, y) {
+            return None;
+        }
+        let first = self.rail_tab_rect(0).y;
+        let i = (((y - first) / self.rail_item_h()).floor().max(0.0) as usize).min(MainTab::ALL.len() - 1);
+        MainTab::ALL.get(i).copied()
+    }
+
+    /// One tab of the rail: 50 dp, less when the screen is short.
     fn rail_item_h(&self) -> f32 {
         let d = self.density;
         let avail = (self.height - self.bot_ins - 8.0 * d - (self.top_ins + 8.0 * d)).max(1.0);
-        (64.0 * d).min((avail - 2.0 * glass_parts::BAR_PAD_DP * d + 4.0 * d) / MainTab::ALL.len() as f32)
+        (RAIL_TAB_H_DP * d).min((avail - 2.0 * RAIL_BAR_PAD_DP * d) / MainTab::ALL.len() as f32)
     }
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
@@ -3870,10 +3908,9 @@ impl AppState {
     /// Where the labelled sidebar's tabs start and how tall each is.
     pub fn sidebar_layout(&self) -> (f32, f32) {
         if self.rail_on() {
-            // The glass rail: the five items from the panel's top padding down, at most 64 dp
-            // each (fewer when the panel is short).
-            let p = self.rail_panel_rect();
-            return (p.y + glass_parts::BAR_PAD_DP * self.density, self.rail_item_h());
+            // The upright bar: the five tabs from the bar's top padding down, 50 dp each (fewer
+            // when the screen is short).
+            return (self.rail_tab_rect(0).y, self.rail_item_h());
         }
         if self.modern() {
             // Inside the inset panel: below the app mark, rows 44 high with 4 between.
@@ -6251,10 +6288,13 @@ impl AppState {
                 if kind == 2 {
                     self.side_press = false;
                     let (start, item) = self.sidebar_layout();
+                    // The opened phone's rail has its own tab places.
+                    let rail_tab = self.rail_on().then(|| self.rail_tab_at(x, y)).flatten();
                     // Modern's rows are capsules inset in the column: the margin round them is not a tab.
                     let row = if y >= start { ((y - start) / item) as usize } else { usize::MAX };
                     let on_panel = !self.modern() || (row < MainTab::ALL.len() && self.side_row(row).contains(x, y));
-                    if on_panel && y >= start && let Some(&tab) = MainTab::ALL.get(row) {
+                    let tab = if self.rail_on() { rail_tab } else if on_panel && y >= start { MainTab::ALL.get(row).copied() } else { None };
+                    if let Some(tab) = tab {
                         self.switch_main_tab(tab, db);
                         self.fit_frame();
                     }
@@ -8918,6 +8958,9 @@ mod motion_ui_tests;
 #[cfg(test)]
 #[path = "unfolded_rail_tests.rs"]
 mod unfolded_rail_tests;
+#[cfg(test)]
+#[path = "rail_bar_tests.rs"]
+mod rail_bar_tests;
 pub use ui_motion::{page_key, MenuView, PageGo};
 #[path = "ui_title_search.rs"]
 mod ui_title_search;

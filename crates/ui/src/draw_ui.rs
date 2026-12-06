@@ -102,7 +102,7 @@ pub fn draw_app(
     draw_app_frame(gl, r, page_pass, batch, st);
     crate::grow::idle(st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
-    st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && st.floating_bar();
+    st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && (st.floating_bar() || st.rail_on());
     st.press_over = if modern { r.pressed_glass() } else { None };
 }
 
@@ -1948,6 +1948,14 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
     }
 }
 
+/// A tab's icon as the glass tab bars draw it: a filled shape (our own drawings, in the manner of
+/// Apple's tab bars), `size_dp` across, centred on (`cx`, `cy`). The clock's hands and the
+/// compass's needle are cut out of the fill, so the bar's glass shows through them. The labelled
+/// side panel keeps `draw_tab_icon`'s outlines.
+pub(crate) fn draw_tab_icon_filled(batch: &mut Batch, t: MainTab, cx: f32, cy: f32, d: f32, size_dp: f32, col: Rgba) {
+    crate::filled_icons::draw(batch, t, cx, cy, size_dp * d, col);
+}
+
 /// The floating bar on the pages under Browse and More (the glass phone): the page colour washed
 /// up behind it, the page frosted into it, then the bar itself with the page's tab lit.
 pub(crate) fn draw_subpage_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, _screen: (i32, i32)) {
@@ -2063,47 +2071,54 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     r.text(gl, batch, &note, panel.x + if modern { 28.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
 }
 
-/// Modern's rail on an unfolded phone: an inset panel like the computer's side panel (glass with
-/// Frosted glass on, a flat card without), the chosen item tinted with its icon and word in the
-/// accent, no accent bar and no divider.
+/// Modern's rail on an unfolded phone: Apple's upright tab bar. One capsule (glass with Frosted
+/// glass on, the plain card without), filled icons and no words, the chosen tab's icon in the
+/// accent colour inside a capsule of its own that travels down the bar from tab to tab.
 fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    let _ = (gl, r);
     let pal = palette(st);
     let d = st.density;
     let rail_w = st.side_frame().max(st.nav_rail_width());
     let panel = st.rail_panel_rect();
-    // The strip round the panel is the page's own colour (a page beside the rail is shifted
+    // The strip round the bar is the page's own colour (a page beside the rail is shifted
     // right and this strip would otherwise show what is behind it).
     // It runs to the next whole pixel: the page starts at a fraction of one on most screens and
     // the two edges would leave a hairline of the screen's clear colour between them.
     batch.rect(Rect::new(0.0, 0.0, rail_w.ceil(), st.height), Rgba::hex(bg(st)), 0.0);
-    let c = Rgba::hex(pal.card).0;
+    let radius = panel.w * 0.5;
     if glass_on(st) {
         // Sized by its narrow side, and on a pale page fainter again: a straight edge as long as the
         // screen shows a shadow far more than a small control's rounded one does.
         let strength = if glass::is_dark(pal) { 1.0 } else { 0.4 };
-        glass::shadow_sized(batch, pal, d, panel, 20.0 * d, strength, panel.w.min(panel.h) / d);
-        batch.glass_flat(panel, 20.0 * d, [c[0], c[1], c[2], 0.94], glass::is_dark(pal), d, glass::live());
+        glass::shadow_sized(batch, pal, d, panel, radius, strength, panel.w / d);
+        batch.glass(panel, radius, manga_draw::glass::tint(glass::is_dark(pal)), glass::is_dark(pal), d, glass::live());
     } else {
-        batch.rect(panel, Rgba::hex(pal.card), 20.0 * d);
+        batch.rect(panel, Rgba::hex(pal.card), radius);
     }
-    let (start_y, item_h) = st.nav_rail_layout();
-    let em = pal.px(Role::NavLabel, d);
+    // The chosen tab's own capsule: a shade darker than the bar (a clear one in dark, a faint one
+    // in light, as in Apple's drawing), stretched a little while it travels.
+    let place = st.tab_mark_place();
+    let item_h = st.rail_tab_rect(0).h;
+    let mut mark = st.rail_mark_rect(place);
+    let stretch = st.tab_mark_stretch_dp(item_h / d) * d;
+    mark.y -= stretch * 0.5;
+    mark.h += stretch;
+    glass::draw_rail_mark(batch, pal, d, mark, st.tab_mark_travelling());
     for (i, t) in MainTab::ALL.iter().enumerate() {
-        let y0 = start_y + i as f32 * item_h;
-        let on = *t == active;
-        let cell = Rect::new(panel.x + 6.0 * d, y0, panel.w - 12.0 * d, item_h - 4.0 * d);
-        if on {
-            batch.rect(cell, glass::on_fill(pal), 16.0 * d);
-        }
-        let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
-        let cx = cell.x + cell.w * 0.5;
-        draw_tab_icon(batch, *t, cx, cell.y + 9.0 * d, d, col, true);
-        let room = cell.w - 2.0 * d;
-        let label = t.label();
-        let tw = r.measure(label, em, room, pal.weight(Role::NavLabel));
-        r.text(gl, batch, label, cx - tw * 0.5, label_baseline(cell.y + 34.0 * d, 16.0 * d, em), em, room, col, pal.weight(Role::NavLabel));
+        let tab = st.rail_tab_rect(i);
+        let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
+        let (ink, chosen) = (glass::tab_ink(pal, false), glass::tab_ink(pal, true));
+        let mix = |a: f32, b: f32| a + (b - a) * near;
+        let col = if *t == active && near > 0.999 { chosen } else { Rgba([mix(ink.0[0], chosen.0[0]), mix(ink.0[1], chosen.0[1]), mix(ink.0[2], chosen.0[2]), 1.0]) };
+        draw_tab_icon_filled(batch, *t, tab.x + tab.w * 0.5, tab.y + tab.h * 0.5, d, RAIL_ICON_DP, col);
     }
 }
+
+/// How wide the phone's bottom bar draws its filled icons.
+pub(crate) const BAR_ICON_FILLED_DP: f32 = 26.0;
+
+/// How wide the rail's filled icons are drawn: a round one is about 23 dp across, like Apple's.
+const RAIL_ICON_DP: f32 = 27.0;
 
 fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
     if st.rail_glass() {
@@ -2210,7 +2225,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let item = gp::bar_item(bar, i, n, d);
         let is_active = *t == active;
         let near = (1.0 - (sel - i as f32).abs()).clamp(0.0, 1.0);
-        let (ink, chosen) = (glass::glass_ink(pal, false), glass::glass_ink(pal, true));
+        let (ink, chosen) = (glass::tab_ink(pal, false), glass::tab_ink(pal, true));
         let mix = |a: f32, b: f32| a + (b - a) * near;
         let col = Rgba([mix(ink.0[0], chosen.0[0]), mix(ink.0[1], chosen.0[1]), mix(ink.0[2], chosen.0[2]), 1.0]);
         let alpha = if is_active { 1.0 } else { parts.others };
@@ -2220,7 +2235,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let m = mn.clamp(0.0, 1.0);
         let (cx, cy) = if is_active { (manga_core::motion::lerp(fx, tx, m), manga_core::motion::lerp(fy, ty, m)) } else { (fx, fy) };
         if alpha > 0.003 {
-            draw_tab_icon(batch, *t, cx, cy, d, col.with_alpha(alpha), true);
+            draw_tab_icon_filled(batch, *t, cx, cy + 8.0 * d, d, BAR_ICON_FILLED_DP, col.with_alpha(alpha));
         }
         if parts.labels > 0.003 {
             let room = (item.w - 4.0 * d).max(8.0);
