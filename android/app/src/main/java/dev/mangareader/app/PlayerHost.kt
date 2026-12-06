@@ -16,6 +16,7 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 
 /**
@@ -108,7 +109,11 @@ class PlayerHost(
         currentUrl = url
         av1Tried = false
         onState(false, true, resumeMs, 0, videoW, videoH)
-        val p = ExoPlayer.Builder(context).build()
+        // ON, not PREFER: the phone's own sound decoder goes first (hardware where it has one);
+        // the bundled FFmpeg decoder only takes formats the phone cannot play (ac3, eac3, dts, truehd).
+        val renderers = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val p = ExoPlayer.Builder(context, renderers).build()
         player = p
         p.setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
