@@ -258,11 +258,11 @@ pub(crate) fn draw_dots(batch: &mut Batch, cx: f32, cy: f32, size: f32, col: Rgb
 pub(crate) fn draw_lock(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     let k = 20.0 * d / 24.0;
     let w = 1.9 * k;
-    batch.outline(Rect::new(cx - 6.0 * k, cy - 1.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
+    batch.outline_raw(Rect::new(cx - 6.0 * k, cy - 1.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
     // The shackle: two posts and a half circle over them.
     batch.rect(Rect::new(cx - 3.5 * k - w * 0.5, cy - 4.0 * k, w, 3.2 * k), col, w * 0.5);
     batch.rect(Rect::new(cx + 3.5 * k - w * 0.5, cy - 4.0 * k, w, 3.2 * k), col, w * 0.5);
-    batch.outline(Rect::new(cx - 3.5 * k, cy - 7.5 * k, 7.0 * k, 7.0 * k), col, 3.5 * k, w);
+    batch.outline_raw(Rect::new(cx - 3.5 * k, cy - 7.5 * k, 7.0 * k, 7.0 * k), col, 3.5 * k, w);
 }
 
 /// A check mark, `M5 12.5l4.5 4.5L19 7`, in a square `size` wide.
@@ -1082,12 +1082,12 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
     };
     match icon {
         LineIcon::Book => {
-            batch.outline(Rect::new(ox + 5.0 * k, oy + 3.0 * k, 14.0 * k, 16.0 * k), col, 2.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 5.0 * k, oy + 3.0 * k, 14.0 * k, 16.0 * k), col, 2.0 * k, w);
             line(batch, &[(9.0, 7.0), (15.0, 7.0)]);
             line(batch, &[(5.0, 19.0), (7.0, 21.5), (19.0, 21.5)]);
         }
         LineIcon::Select => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(8.0, 12.5), (11.0, 15.5), (16.0, 9.0)]);
         }
         LineIcon::Eye | LineIcon::EyeOff => {
@@ -1107,7 +1107,7 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             let lower: Vec<(f32, f32)> = upper.iter().rev().map(|&(x, y)| (x, 24.0 - y)).collect();
             line(batch, &upper);
             line(batch, &lower);
-            batch.outline(Rect::new(ox + 9.5 * k, oy + 9.5 * k, 5.0 * k, 5.0 * k), col, 2.5 * k, w);
+            batch.outline_raw(Rect::new(ox + 9.5 * k, oy + 9.5 * k, 5.0 * k, 5.0 * k), col, 2.5 * k, w);
             if icon == LineIcon::EyeOff {
                 line(batch, &[(3.0, 3.0), (21.0, 21.0)]);
             }
@@ -1127,7 +1127,7 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(6.0, 7.0), (7.0, 20.0), (17.0, 20.0), (18.0, 7.0)]);
         }
         LineIcon::PhoneDown => {
-            batch.outline(Rect::new(ox + 7.0 * k, oy + 3.0 * k, 10.0 * k, 18.0 * k), col, 1.5 * k, w);
+            batch.outline_raw(Rect::new(ox + 7.0 * k, oy + 3.0 * k, 10.0 * k, 18.0 * k), col, 1.5 * k, w);
             line(batch, &[(12.0, 7.5), (12.0, 13.5)]);
             line(batch, &[(9.5, 11.0), (12.0, 13.5), (14.5, 11.0)]);
         }
@@ -1137,11 +1137,11 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(10.0, 17.0), (14.0, 17.0)]);
         }
         LineIcon::Clock => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(12.0, 7.5), (12.0, 12.0), (15.0, 14.0)]);
         }
         LineIcon::Globe => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(3.0, 12.0), (21.0, 12.0)]);
             let mer: Vec<(f32, f32)> = arc_pts(12.0, 12.0, 1.0, 0.0, 2.0 * PI, 28).into_iter().map(|(x, y)| (12.0 + (x - 12.0) * 3.7, 12.0 + (y - 12.0) * 9.0)).collect();
             line(batch, &mer);
@@ -1193,7 +1193,7 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(4.5, 4.0), (4.5, 8.0), (8.5, 8.0)]);
         }
         LineIcon::Alert => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(12.0, 7.5), (12.0, 13.0)]);
             batch.circle(ox + 12.0 * k, oy + 16.5 * k, 1.1 * k, col);
         }
@@ -1215,17 +1215,17 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(5.0, 12.0), (19.0, 12.0)]);
         }
         LineIcon::Search => {
-            batch.outline(Rect::new(ox + 4.0 * k, oy + 4.0 * k, 14.0 * k, 14.0 * k), col, 7.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 4.0 * k, oy + 4.0 * k, 14.0 * k, 14.0 * k), col, 7.0 * k, w);
             line(batch, &[(16.4, 16.4), (20.0, 20.0)]);
         }
         LineIcon::PlayOutline => line(batch, &[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0), (8.0, 5.0)]),
         LineIcon::Copy => {
-            batch.outline(Rect::new(ox + 9.0 * k, oy + 9.0 * k, 11.0 * k, 11.0 * k), col, 2.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 9.0 * k, oy + 9.0 * k, 11.0 * k, 11.0 * k), col, 2.0 * k, w);
             line(batch, &[(5.0, 15.0), (5.0, 5.0), (15.0, 5.0)]);
         }
         LineIcon::Lock => {
             // M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3
-            batch.outline(Rect::new(ox + 6.0 * k, oy + 11.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
+            batch.outline_raw(Rect::new(ox + 6.0 * k, oy + 11.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
             let mut pts = vec![(8.5, 11.0), (8.5, 8.0)];
             pts.extend(arc_pts(12.0, 8.0, 3.5, PI, 2.0 * PI, 12));
             pts.push((15.5, 11.0));
@@ -1233,20 +1233,20 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
         }
         LineIcon::LockOpen => {
             // The Lock's body; the shackle's right end up in the air.
-            batch.outline(Rect::new(ox + 6.0 * k, oy + 11.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
+            batch.outline_raw(Rect::new(ox + 6.0 * k, oy + 11.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
             let mut pts = vec![(8.5, 11.0), (8.5, 8.0)];
             pts.extend(arc_pts(12.0, 8.0, 3.5, PI, 1.85 * PI, 10));
             line(batch, &pts);
         }
         LineIcon::Gear => {
             // A ring with eight short rays.
-            batch.outline(Rect::new(ox + 9.0 * k, oy + 9.0 * k, 6.0 * k, 6.0 * k), col, 3.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 9.0 * k, oy + 9.0 * k, 6.0 * k, 6.0 * k), col, 3.0 * k, w);
             for (a, b) in [((12.0, 2.5), (12.0, 5.5)), ((12.0, 18.5), (12.0, 21.5)), ((2.5, 12.0), (5.5, 12.0)), ((18.5, 12.0), (21.5, 12.0)), ((5.3, 5.3), (7.4, 7.4)), ((16.6, 16.6), (18.7, 18.7)), ((5.3, 18.7), (7.4, 16.6)), ((16.6, 7.4), (18.7, 5.3))] {
                 line(batch, &[a, b]);
             }
         }
         LineIcon::Info => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(12.0, 11.0), (12.0, 17.0)]);
             batch.circle(ox + 12.0 * k, oy + 7.5 * k, 1.1 * k, col);
         }
@@ -1262,8 +1262,8 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             }
         }
         LineIcon::Data => {
-            batch.outline(Rect::new(ox + 4.0 * k, oy + 5.0 * k, 16.0 * k, 6.0 * k), col, 1.5 * k, w);
-            batch.outline(Rect::new(ox + 4.0 * k, oy + 13.0 * k, 16.0 * k, 6.0 * k), col, 1.5 * k, w);
+            batch.outline_raw(Rect::new(ox + 4.0 * k, oy + 5.0 * k, 16.0 * k, 6.0 * k), col, 1.5 * k, w);
+            batch.outline_raw(Rect::new(ox + 4.0 * k, oy + 13.0 * k, 16.0 * k, 6.0 * k), col, 1.5 * k, w);
             batch.circle(ox + 8.0 * k, oy + 8.0 * k, 1.0 * k, col);
             batch.circle(ox + 8.0 * k, oy + 16.0 * k, 1.0 * k, col);
         }
@@ -1287,7 +1287,7 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &right);
         }
         LineIcon::Player => {
-            batch.outline(Rect::new(ox + 4.0 * k, oy + 5.0 * k, 16.0 * k, 14.0 * k), col, 1.5 * k, w);
+            batch.outline_raw(Rect::new(ox + 4.0 * k, oy + 5.0 * k, 16.0 * k, 14.0 * k), col, 1.5 * k, w);
             line(batch, &[(10.0, 9.0), (15.0, 12.0), (10.0, 15.0), (10.0, 9.0)]);
         }
         LineIcon::Sliders => {
@@ -1314,13 +1314,13 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             line(batch, &[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0), (8.0, 5.0)]);
         }
         LineIcon::List => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 5.0 * k, 18.0 * k, 14.0 * k), col, 0.0, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 5.0 * k, 18.0 * k, 14.0 * k), col, 0.0, w);
             line(batch, &[(6.0, 12.0), (11.0, 12.0)]);
             line(batch, &[(13.0, 12.0), (18.0, 12.0)]);
             line(batch, &[(6.0, 15.5), (18.0, 15.5)]);
         }
         LineIcon::Compass => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5), (15.5, 8.5)]);
         }
         LineIcon::Arc => {

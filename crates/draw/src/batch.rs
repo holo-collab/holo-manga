@@ -243,6 +243,12 @@ impl Batch {
         self.push(r, color.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
     }
 
+    /// An outline whose rounding square mode leaves alone: the rings and rounded boxes inside
+    /// Classic's icons are drawn as they always were.
+    pub fn outline_raw(&mut self, r: Rect, color: Rgba, radius: f32, width: f32) {
+        self.push(r, color.premul(), [0.0; 4], [radius, width, 0.0, KIND_SHAPE], [0.0; 4]);
+    }
+
     pub fn outline(&mut self, r: Rect, color: Rgba, radius: f32, width: f32) {
         self.push(r, color.premul(), [0.0; 4], [sq(radius), width, 0.0, KIND_SHAPE], [0.0; 4]);
     }

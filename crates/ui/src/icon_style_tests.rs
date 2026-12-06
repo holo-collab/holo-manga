@@ -279,3 +279,15 @@ fn icon_sheet() {
         std::fs::write(format!("{prefix}-{name}.pgm"), out).unwrap();
     }
 }
+
+/// Classic on a Modern layout draws in square mode, but its clock and compass are still circles.
+#[test]
+fn classics_clock_and_compass_stay_round_in_square_mode() {
+    manga_draw::batch::set_square(true);
+    for t in [MainTab::History, MainTab::Browse] {
+        let b = tab_icon_pinned(t);
+        let ring = b.instances().iter().any(|i| i.params[0] > 5.0 && (i.rect[2] - i.rect[3]).abs() < 0.5 && i.params[1] > 0.0);
+        assert!(ring, "{t:?}: the ring is square in square mode");
+    }
+    manga_draw::batch::set_square(false);
+}

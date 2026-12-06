@@ -2051,7 +2051,7 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
         MainTab::Updates if modern => crate::round_icons::bell_tab(&mut crate::round_icons::Pen { batch, ox, oy, k, w, col }),
         MainTab::Library => {
             // The book: its page block and the foot of its cover.
-            batch.outline(Rect::new(ox + 4.0 * k, oy + 3.0 * k, 15.0 * k, 16.0 * k), col, 2.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 4.0 * k, oy + 3.0 * k, 15.0 * k, 16.0 * k), col, 2.0 * k, w);
             line(batch, &[(4.0, 19.5), (5.0, 21.3), (6.6, 19.2)]);
             line(batch, &[(8.0, 7.0), (15.0, 7.0)]);
         }
@@ -2062,11 +2062,11 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
             arc(batch, (12.0, 19.1, 1.9), 180.0, 0.0);
         }
         MainTab::History => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(12.0, 7.0), (12.0, 12.0), (15.0, 14.0)]);
         }
         MainTab::Browse => {
-            batch.outline(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
+            batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(15.5, 8.5), (13.5, 13.5), (8.5, 15.5), (10.5, 10.5), (15.5, 8.5)]);
         }
         // Three filled dots. Modern's are the glass icons' (radius 1.8); Classic keeps its 1.7.
