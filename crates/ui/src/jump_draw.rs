@@ -78,16 +78,17 @@ fn draw_jump_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 }
 
 /// Hides what a row drew where it lies outside the list (the rows scroll under the header and
-/// the panel's foot). The words and marks of a row show together, only while all of them are
-/// inside (so no line is left without its name); the highlight and the divider show while most
-/// of them are.
+/// the panel's foot). A piece shows while most of it is inside; the grey line under a name shows
+/// only while the name does, so no line is left at the top without its name (at the foot the name
+/// may stand without its line). The highlight and the divider show while most of them are inside.
 fn clip_to(batch: &mut Batch, from: usize, area: Rect, row: Rect, slack: f32) {
-    let words_in = row.y + slack >= area.y - 0.5 && row.y + row.h - slack <= area.y + area.h + 0.5;
+    let name_in = row.y + slack >= area.y - 0.5 && row.y + row.h * 0.5 <= area.y + area.h + 0.5;
     batch.map_range(from, batch.len(), |mut i| {
         let (y0, y1) = (i.rect[1], i.rect[1] + i.rect[3]);
         let inside = (y1.min(area.y + area.h) - y0.max(area.y)).max(0.0);
         let band = i.rect[3] >= row.h * 0.8;
-        let hidden = if band { inside < i.rect[3] * 0.6 } else { !words_in };
+        let lower = (y0 + y1) * 0.5 > row.y + row.h * 0.5 && !band && i.rect[3] > 1.5;
+        let hidden = inside < i.rect[3] * 0.6 || (lower && !name_in);
         if i.rect[3] > 0.0 && hidden {
             i.color = [0.0; 4];
         }
