@@ -3455,21 +3455,16 @@ impl AppState {
     }
 
     /// The rail is beside this page: the layout has it (`phone_rail_layout`), the host has told
-    /// the window's width, and the page keeps the bar on a folded phone (the reader, the player
-    /// and the first-start pages keep the whole screen and show neither).
+    /// the window's width, and the page is not one that takes the whole screen.
     pub fn rail_on(&self) -> bool {
-        !self.desktop && self.window_width > 0.0 && self.phone_rail_layout() && self.bar_screen()
+        !self.desktop && self.window_width > 0.0 && self.phone_rail_layout() && self.rail_screen()
     }
 
-    /// The pages that show the tab bar on a folded phone (and so the rail at the unfolded
-    /// shape): the five tabs, a source's pages, the search page, the private library, Settings
-    /// and everything in it, Downloads, Add-ons and a title's page. The reader, the player, the
-    /// first-start pages and the pages that hide the bar on a phone show neither.
-    pub fn bar_screen(&self) -> bool {
-        matches!(
-            self.screen,
-            Screen::Main(_) | Screen::SourceBrowse | Screen::GlobalSearch | Screen::PrivateLibrary | Screen::Settings | Screen::SettingsSub(_) | Screen::Downloads | Screen::Addons | Screen::MangaDetail
-        )
+    /// Every page keeps the rail beside it, as a computer keeps its side panel, so the pages
+    /// look alike (Categories and Translations beside the rail like Downloads). Only the
+    /// reader, the player and the first-start pages take the whole screen.
+    pub fn rail_screen(&self) -> bool {
+        !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
     }
 
     /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide, on a screen tall enough

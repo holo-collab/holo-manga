@@ -247,7 +247,7 @@ fn every_screen() -> Vec<Screen> {
 }
 
 #[test]
-fn at_the_fold_every_page_that_shows_the_bar_on_a_folded_phone_shows_the_rail_instead_and_the_others_show_neither() {
+fn at_the_fold_every_page_shows_the_rail_except_the_reader_and_the_player() {
     for screen in every_screen() {
         // The folded phone (390 dp): which pages show the bar there.
         let (_db, mut phone) = fold(Look::Modern, 4);
@@ -264,7 +264,12 @@ fn at_the_fold_every_page_that_shows_the_bar_on_a_folded_phone_shows_the_rail_in
         st.fit_frame();
         let rail = st.side_frame() > 0.0;
         let bar = st.floating_bar() || st.subpage_bar();
-        assert_eq!(rail, phone_bar, "{screen:?}: the rail where the folded phone has the bar");
+        // The owner: "categories and translation pages not uniform vs downloads page, it hiding
+        // the rail". So every page keeps the rail, as a computer keeps its side panel; only the
+        // reader and the player take the whole screen.
+        let whole_screen = matches!(screen, Screen::Reader | Screen::Player);
+        assert_eq!(rail, !whole_screen, "{screen:?}: the rail on every page but the reader and the player");
+        assert!(!phone_bar || rail, "{screen:?}: a page with the bar on a folded phone has the rail");
         assert!(!(rail && bar), "{screen:?}: never both");
         assert!(!bar, "{screen:?}: no bar at the open shape");
         if rail {
