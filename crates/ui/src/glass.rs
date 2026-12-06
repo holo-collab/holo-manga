@@ -73,8 +73,15 @@ pub(crate) fn shadow_a(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, rad
     if !pal.round || (pal.shadow_small <= 0.0 && pal.shadow_big <= 0.0) || strength <= 0.002 {
         return;
     }
-    let (dy, soft, a) = manga_draw::glass::shadow(rect.h / d);
+    let (dy, soft, a) = manga_draw::glass::shadow(rect.h / d, is_dark(pal));
     batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a * strength), radius, soft * d);
+}
+
+/// The shadow under a held cover: `(down in dp, softness in dp, strength)`. Fainter and closer
+/// on the light page, by the same shares as the shadow under glass.
+pub(crate) fn lifted_shadow(dark: bool) -> (f32, f32, f32) {
+    use manga_draw::glass::{SHADOW_LIGHT_DOWN, SHADOW_LIGHT_STRENGTH};
+    if dark { (18.0, 20.0, 0.45) } else { (18.0 * SHADOW_LIGHT_DOWN, 20.0, 0.45 * SHADOW_LIGHT_STRENGTH) }
 }
 
 /// Whether the palette is a dark one (picks the glass tint and the light edge).
@@ -228,6 +235,46 @@ pub(crate) fn text_capsule_words(r: &mut Renderer, pal: &Palette, d: f32, label:
     r.measure(label, pal.px(Role::Button, d), 240.0 * d, pal.weight(Role::Button))
 }
 
+// ---- The lens: the one small piece of glass of a control ----
+
+/// How big the lens grows at full lift, and how much the glass thickens.
+const LENS_GROW: f32 = 0.07;
+const LENS_THICK: f32 = 0.3;
+/// The lens's thickness at rest: thinner than a menu's glass, so it bends at its rim and keeps
+/// the middle clear.
+const LENS_BASE: f32 = 0.85;
+
+/// The one small glass piece of a control, used by the segmented control's thumb and by the
+/// switch knob while it is held or on its way: real glass (it bends and shows what is under it,
+/// the control's own track and words), with the shared glass table's rim light and shadow.
+/// `body` is its tint (colour and strength). `lift` 0..1 grows it a little and thickens it (the
+/// bend and rim read stronger), `clear` 0..1 makes the body more see-through (a switch knob is
+/// clear glass), `fade` 0..1 takes the whole piece away by the shader's own materialise (bend,
+/// tint and rim together), so no flat ghost is left. It is drawn as a lens: the renderer paints
+/// it after the whole page and before the header, so it sees all of the page and the header's
+/// own fade still sees the page it needs (see `Batch::defer`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_lens(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, body: Rgba, lift: f32, clear: f32, fade: f32) {
+    let grow = LENS_GROW * lift;
+    let r = Rect::new(rect.x - rect.w * grow * 0.5, rect.y - rect.h * grow * 0.5, rect.w * (1.0 + grow), rect.h * (1.0 + grow));
+    draw_lens_rect(batch, pal, d, r, body, lift, clear, fade);
+}
+
+/// The lens exactly at `r`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_lens_rect(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, body: Rgba, lift: f32, clear: f32, fade: f32) {
+    if fade <= 0.002 {
+        return;
+    }
+    let from = batch.len();
+    let radius = r.h * 0.5;
+    shadow_a(batch, pal, d, r, radius, fade * (1.0 + 0.5 * lift));
+    let dark = is_dark(pal);
+    let live = manga_draw::glass::Live { materialise: fade, thickness: LENS_BASE + LENS_THICK * lift, press: 0.6 * lift, touch: (r.w * 0.5, r.h * 0.5) };
+    batch.glass_lens(r, radius, [body.0[0], body.0[1], body.0[2], body.0[3] * fade * (1.0 - 0.7 * clear)], dark, d, live);
+    batch.defer(from);
+}
+
 // ---- Segmented control ----
 
 /// A segmented control on a plain track: the chosen part has a raised thumb. Words are 15
@@ -252,10 +299,20 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let place = if pal.round { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
     let t0 = seg.thumbs[0];
     let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
-    // The thumb has a small shadow of its own (the mockup's lift2).
-    let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
-    batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * fade), thumb.h * 0.5, blur * d);
-    batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), thumb.h * 0.5);
+    let mut lens_lift = -1.0f32;
+    if pal.round && manga_core::motion::lens_on() {
+        // Frosted glass on: the thumb is glass. It lifts a little while the pointer is on the
+        // control and while it travels to the other part.
+        let lift = manga_core::motion::lift_at((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)));
+        // White glass on the light page; on the dark page a lighter veil, so the white words stay readable.
+        draw_lens(batch, pal, d, thumb, Rgba::hex(pal.thumb).with_alpha(if pal.thumb_alpha < 1.0 { 0.16 } else { 0.40 }), lift, 0.0, fade);
+        lens_lift = lift;
+    } else {
+        // The thumb has a small shadow of its own (the mockup's lift2).
+        let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
+        batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * fade), thumb.h * 0.5, blur * d);
+        batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), thumb.h * 0.5);
+    }
     for (i, label) in labels.iter().enumerate().take(seg.n) {
         let t = seg.thumbs[i];
         // The words take the chosen colour as the thumb arrives under them.
@@ -265,7 +322,21 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
         let room = (t.w - 8.0 * d).max(8.0);
         let tw = r.measure(label, em, room, pal.weight(Role::TabLabel));
         let col = tone(Rgba([mix(0), mix(1), mix(2), mix(3)]));
-        r.text(gl, batch, label, t.x + (t.w - tw) * 0.5, label_baseline(t.y, t.h, em), em, room, col, pal.weight(Role::TabLabel));
+        let at = (t.x + (t.w - tw) * 0.5, label_baseline(t.y, t.h, em));
+        if lens_lift < 0.0 {
+            r.text(gl, batch, label, at.0, at.1, em, room, col, pal.weight(Role::TabLabel));
+            continue;
+        }
+        // Under the glass lens the chosen word is the page's own (the glass bends it while the
+        // thumb is lifted); at rest the same word is laid crisp over the glass, so the two trade
+        // places with the lift and the word is never drawn twice at full strength.
+        let crisp = near * (1.0 - lens_lift.clamp(0.0, 1.0));
+        r.text(gl, batch, label, at.0, at.1, em, room, Rgba([col.0[0], col.0[1], col.0[2], col.0[3] * (1.0 - crisp)]), pal.weight(Role::TabLabel));
+        if crisp > 0.004 {
+            let from = batch.len();
+            r.text(gl, batch, label, at.0, at.1, em, room, Rgba([col.0[0], col.0[1], col.0[2], col.0[3] * crisp]), pal.weight(Role::TabLabel));
+            batch.defer(from);
+        }
     }
 }
 
@@ -329,15 +400,48 @@ pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: R
 pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
     // Modern's knob slides from one end to the other with the tab mark's spring, the track
     // changing colour on the way (it is already at rest the first time the switch is seen).
-    let t = if pal.round { manga_core::motion::knob_at(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else if on { 1.0 } else { 0.0 };
+    let (t, _) = if pal.round { manga_core::motion::knob_state(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else { (if on { 1.0 } else { 0.0 }, false) };
     let (on_c, off_c) = (Rgba::hex(pal.switch_on), Rgba::hex(pal.off).with_alpha(pal.off_alpha));
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
-    batch.rect(sw, Rgba([mix(0), mix(1), mix(2), mix(3)]), sw.h * 0.5);
+    let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
+    if pal.round && manga_core::motion::lens_on() {
+        draw_glass_switch(batch, pal, d, sw, t, track_c);
+        return;
+    }
+    batch.rect(sw, track_c, sw.h * 0.5);
     let (ox, ky, kr) = gp::switch_knob(sw, false, d);
     let (nx, _, _) = gp::switch_knob(sw, true, d);
     let kx = ox + (nx - ox) * t;
     batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25), kr, 4.0 * d);
     batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
+}
+
+/// The present-day switch (Modern with Frosted glass on): a wide track with a white capsule
+/// knob, wider than tall, inside the same 51 by 31 box the row has always given a switch. While
+/// the finger is on it and while the knob travels after a tap, the knob becomes a clear glass
+/// lens, bigger than the track (it stands out of the track's height), the track's colour
+/// showing through and bending at its rim; then it settles back to the white capsule. The
+/// white capsule and the lens share one outline all the way, so there is only ever one edge.
+fn draw_glass_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32, track_c: Rgba) {
+    let th = gp::GLASS_SWITCH_TRACK_H_DP * d;
+    let cy = sw.y + sw.h * 0.5;
+    batch.rect(Rect::new(sw.x, cy - th * 0.5, sw.w, th), track_c, th * 0.5);
+    let (kw, kh) = (gp::GLASS_SWITCH_KNOB_W_DP * d, gp::GLASS_SWITCH_KNOB_H_DP * d);
+    let pad = gp::GLASS_SWITCH_PAD_DP * d;
+    let (x_off, x_on) = (sw.x + pad + kw * 0.5, sw.x + sw.w - pad - kw * 0.5);
+    let kx = x_off + (x_on - x_off) * t;
+    let m = 6.0 * d;
+    let lift = manga_core::motion::lift_at((sw.x - m, sw.y - m, sw.w + 2.0 * m, sw.h + 2.0 * m), Some((sw.x, sw.y)));
+    // The knob's rectangle grows into the lens's: wider, and taller than the track.
+    let (lw, lh) = (kw + (gp::GLASS_LENS_W_DP * d - kw) * lift, kh + (gp::GLASS_LENS_H_DP * d - kh) * lift);
+    let r = Rect::new(kx - lw * 0.5, cy - lh * 0.5, lw, lh);
+    let white = 1.0 - manga_core::motion::sstep(0.1, 0.6, lift);
+    if white > 0.002 {
+        batch.glow(Rect::new(r.x, r.y + 2.0 * d, r.w, r.h), Rgba::hex(0x000000).with_alpha(0.25 * white), r.h * 0.5, 4.0 * d);
+        batch.rect(r, Rgba::hex(0xFFFFFF).with_alpha(white), r.h * 0.5);
+    }
+    let glass = manga_core::motion::sstep(0.0, 0.5, lift);
+    draw_lens_rect(batch, pal, d, r, Rgba::hex(0xFFFFFF).with_alpha(0.10), lift, 0.8, glass);
 }
 
 /// A tick: 24 round. Selected is the main fill with a white check; empty is a ring.

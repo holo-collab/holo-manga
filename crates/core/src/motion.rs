@@ -89,6 +89,8 @@ impl Spring {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Motion {
     pub menu: Spring,
+    /// The glass list from a control (a Settings row's value, a held cover): the menu's spring.
+    pub pop: Spring,
     pub page: Spring,
     /// A sheet or dialog opening (1) or closing (0), and the message pill.
     pub sheet: Spring,
@@ -114,6 +116,7 @@ impl Default for Motion {
     fn default() -> Motion {
         Motion {
             menu: Spring::new(0.0, preset::MENU),
+            pop: Spring::new(0.0, preset::MENU),
             page: Spring::new(0.0, preset::PAGE),
             sheet: Spring::new(0.0, preset::SHEET),
             toast: Spring::new(0.0, preset::TOAST),
@@ -142,7 +145,7 @@ pub(crate) fn slowmo_factor(debug: bool, value: Option<&str>) -> f32 {
 
 impl Motion {
     fn all(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.menu, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
+        [&mut self.menu, &mut self.pop, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
     }
 
     /// Steps every spring by `dt` real seconds. Returns whether anything is still moving.
@@ -179,7 +182,7 @@ impl Motion {
 
     /// True while any spring has not settled: the hosts keep drawing frames while this is so.
     pub fn moving(&self) -> bool {
-        [&self.menu, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
+        [&self.menu, &self.pop, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
     }
 }
 
@@ -301,9 +304,25 @@ struct Knob {
     spring: Spring,
 }
 
+/// A control's glass lift: it follows the pointer being held on the control and the control's
+/// knob or thumb being on its way. The spring itself decides, as it is stepped, when the knob
+/// has settled, so a control left alone goes back to plain even if nothing else is drawn.
+struct Lift {
+    key: u64,
+    spring: Spring,
+    held: bool,
+    follow: Option<u64>,
+}
+
 thread_local! {
     static FRAME: std::cell::Cell<Frame> = const { std::cell::Cell::new(Frame { reduced: false, page: 0, scroll: 0.0 }) };
     static KNOBS: std::cell::RefCell<Vec<Knob>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// How far each switch and segmented control is lifted into glass (0 plain, 1 glass).
+    static LIFTS: std::cell::RefCell<Vec<Lift>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// Where the finger or mouse button is down (the page's own positions), if it is.
+    static DOWN: std::cell::Cell<Option<(f32, f32)>> = const { std::cell::Cell::new(None) };
+    /// Modern with Frosted glass on: switches and segmented controls may take on glass.
+    static LENS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 const MAX_KNOBS: usize = 48;
@@ -317,16 +336,83 @@ pub fn set_frame(reduced: bool, page: u64, scroll: f32) {
 /// control is found by where it sits on the page; the first time it is seen it is already at
 /// its target, and when the target changes it slides there with the tab mark's spring.
 pub fn knob_at(x: f32, y: f32, target: f32) -> f32 {
+    knob_state(x, y, target).0
+}
+
+fn knob_key(page: u64, x: f32, y: f32, scroll: f32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (page, x.round() as i32, (y + scroll).round() as i32).hash(&mut h);
+    h.finish()
+}
+
+fn knob_moving_now(key: u64) -> bool {
+    KNOBS.with(|k| k.borrow().iter().any(|n| n.key == key && n.spring.is_moving()))
+}
+
+/// Where the pointer is held down this frame, if it is (set by the drawing each frame).
+pub fn set_touch(down: Option<(f32, f32)>) {
+    DOWN.with(|d| d.set(down));
+}
+
+/// Whether switches and segmented controls may lift into glass (Modern, Frosted glass on).
+pub fn set_lens(on: bool) {
+    LENS.with(|l| l.set(on));
+}
+
+pub fn lens_on() -> bool {
+    LENS.with(|l| l.get())
+}
+
+/// How far the control in `r` (x, y, w, h) is lifted into glass, 0 to 1: up while the pointer
+/// is held on it and while the knob or thumb at `follow` (its position, as given to `knob_at`)
+/// is on its way, back down after, with the mouse light's quick spring. Always 0 without the
+/// lens or with Reduce motion, and nothing is kept for a control that is at rest.
+pub fn lift_at(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>) -> f32 {
     let f = FRAME.with(|f| f.get());
-    if f.reduced {
-        return target;
+    if f.reduced || !lens_on() {
+        return 0.0;
     }
+    let held = DOWN.with(|d| d.get()).is_some_and(|(px, py)| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3);
+    let follow = follow.map(|(x, y)| knob_key(f.page, x, y, f.scroll));
+    let target = if held || follow.is_some_and(knob_moving_now) { 1.0 } else { 0.0 };
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (f.page, x.round() as i32, (y + f.scroll).round() as i32).hash(&mut h);
+        (f.page, 0x6c69_6674u32, r.0.round() as i32, (r.1 + f.scroll).round() as i32).hash(&mut h);
         h.finish()
     };
+    LIFTS.with(|k| {
+        let mut k = k.borrow_mut();
+        let i = match k.iter().position(|n| n.key == key) {
+            Some(i) => i,
+            None if target == 0.0 => return 0.0,
+            None => {
+                if k.len() >= MAX_KNOBS {
+                    let at = k.iter().position(|n| !n.spring.is_moving()).unwrap_or(0);
+                    k.remove(at);
+                }
+                k.push(Lift { key, spring: Spring::new(0.0, preset::HOVER), held, follow });
+                k.len() - 1
+            }
+        };
+        let n = &mut k[i];
+        n.held = held;
+        n.follow = follow;
+        if n.spring.to != target {
+            n.spring.go(target);
+        }
+        n.spring.x.clamp(0.0, 1.0)
+    })
+}
+
+/// `knob_at`, and whether the knob is still on its way.
+pub fn knob_state(x: f32, y: f32, target: f32) -> (f32, bool) {
+    let f = FRAME.with(|f| f.get());
+    if f.reduced {
+        return (target, false);
+    }
+    let key = knob_key(f.page, x, y, f.scroll);
     KNOBS.with(|k| {
         let mut k = k.borrow_mut();
         let i = match k.iter().position(|n| n.key == key) {
@@ -344,25 +430,38 @@ pub fn knob_at(x: f32, y: f32, target: f32) -> f32 {
         if n.spring.to != target {
             n.spring.go(target);
         }
-        n.spring.x
+        (n.spring.x, n.spring.is_moving())
     })
 }
 
-/// Steps every knob by `dt`. True while any is still moving.
+/// Steps every knob, then every lift (which looks at whether its knob has settled), by `dt`.
+/// True while any is still moving.
 pub fn step_knobs(dt: f32, reduced: bool) -> bool {
+    let mut any = false;
     KNOBS.with(|k| {
-        let mut any = false;
         for n in k.borrow_mut().iter_mut() {
             if n.spring.is_moving() {
                 any |= n.spring.step(dt, reduced);
             }
         }
-        any
-    })
+    });
+    let settled: Vec<(u64, bool)> = LIFTS.with(|k| k.borrow().iter().map(|n| (n.key, n.held || n.follow.is_some_and(knob_moving_now))).collect());
+    LIFTS.with(|k| {
+        for (n, (_, keep)) in k.borrow_mut().iter_mut().zip(settled) {
+            let target = if keep { 1.0 } else { 0.0 };
+            if n.spring.to != target {
+                n.spring.go(target);
+            }
+            if n.spring.is_moving() {
+                any |= n.spring.step(dt, reduced);
+            }
+        }
+    });
+    any
 }
 
 pub fn knobs_moving() -> bool {
-    KNOBS.with(|k| k.borrow().iter().any(|n| n.spring.is_moving()))
+    KNOBS.with(|k| k.borrow().iter().any(|n| n.spring.is_moving())) || LIFTS.with(|k| k.borrow().iter().any(|n| n.spring.is_moving()))
 }
 
 #[cfg(test)]
@@ -615,6 +714,95 @@ mod tests {
         knob_at(5.0, 5.0, 0.0);
         assert_eq!(knob_at(5.0, 5.0, 1.0), 1.0);
         assert!(!knobs_moving());
+    }
+
+    // ---- the glass moment of switches and segmented controls ----
+
+    fn settle(frames: usize) {
+        for _ in 0..frames {
+            step_knobs(1.0 / 60.0, false);
+        }
+    }
+
+    const CTL: (f32, f32, f32, f32) = (100.0, 100.0, 150.0, 40.0);
+
+    #[test]
+    fn a_control_at_rest_is_not_lifted_and_keeps_nothing_moving() {
+        set_frame(false, 21, 0.0);
+        set_lens(true);
+        set_touch(None);
+        assert_eq!(lift_at(CTL, None), 0.0);
+        assert!(!knobs_moving());
+    }
+
+    #[test]
+    fn a_held_control_lifts_into_glass_and_settles_back_after_release() {
+        set_frame(false, 22, 0.0);
+        set_lens(true);
+        set_touch(Some((120.0, 110.0)));
+        assert_eq!(lift_at(CTL, None), 0.0, "it has only just gone down");
+        assert!(knobs_moving());
+        let mut peak = 0.0f32;
+        for _ in 0..20 {
+            step_knobs(1.0 / 60.0, false);
+            peak = peak.max(lift_at(CTL, None));
+        }
+        assert!(peak > 0.95, "fully lifted within a third of a second: {peak}");
+        set_touch(None);
+        lift_at(CTL, None);
+        settle(40);
+        assert_eq!(lift_at(CTL, None), 0.0, "back to plain");
+        assert!(!knobs_moving(), "and nothing asks for frames");
+    }
+
+    #[test]
+    fn a_pointer_elsewhere_does_not_lift_it() {
+        set_frame(false, 23, 0.0);
+        set_lens(true);
+        set_touch(Some((500.0, 500.0)));
+        assert_eq!(lift_at(CTL, None), 0.0);
+        settle(10);
+        assert_eq!(lift_at(CTL, None), 0.0);
+        assert!(!knobs_moving());
+        set_touch(None);
+    }
+
+    #[test]
+    fn a_control_stays_lifted_while_its_knob_is_on_the_way_and_drops_when_it_settles_with_no_further_drawing() {
+        set_frame(false, 24, 0.0);
+        set_lens(true);
+        set_touch(Some((120.0, 110.0)));
+        knob_at(10.0, 20.0, 0.0);
+        lift_at(CTL, Some((10.0, 20.0)));
+        settle(3);
+        // The tap lets go and flips the switch: the knob heads for the other end.
+        set_touch(None);
+        knob_at(10.0, 20.0, 1.0);
+        lift_at(CTL, Some((10.0, 20.0)));
+        settle(10);
+        assert!(lift_at(CTL, Some((10.0, 20.0))) > 0.9, "still glass on the way");
+        // Nobody draws any more: the stepping alone brings it back to plain, then stops.
+        let mut frames = 0;
+        while knobs_moving() && frames < 600 {
+            step_knobs(1.0 / 60.0, false);
+            frames += 1;
+        }
+        assert!(frames < 600, "it comes to rest");
+        assert_eq!(lift_at(CTL, Some((10.0, 20.0))), 0.0, "plain again once it has settled");
+    }
+
+    #[test]
+    fn reduce_motion_and_a_plain_look_never_lift() {
+        set_touch(Some((120.0, 110.0)));
+        set_frame(true, 25, 0.0);
+        set_lens(true);
+        assert_eq!(lift_at(CTL, Some((1.0, 1.0))), 0.0);
+        set_frame(false, 26, 0.0);
+        set_lens(false);
+        assert_eq!(lift_at(CTL, Some((1.0, 1.0))), 0.0);
+        assert!(!knobs_moving());
+        set_touch(None);
+        set_lens(true);
     }
 
     #[test]

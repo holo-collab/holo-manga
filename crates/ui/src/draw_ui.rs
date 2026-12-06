@@ -78,6 +78,10 @@ pub fn draw_app(
     };
     // Switches and the marks of segmented controls find their own springs by where they sit.
     manga_core::motion::set_frame(st.motion.reduced, manga_core::ui::page_key(&st.screen), st.scroll_y);
+    // Where the pointer is held (the page's own positions) and whether switches and segmented
+    // controls may take on glass: Modern with Frosted glass on only.
+    manga_core::motion::set_touch(if st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
+    manga_core::motion::set_lens(glass_on(st));
     // A new page may have just been opened: its slide starts with this frame.
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
@@ -322,10 +326,10 @@ fn draw_app_frame(
         draw_migrate_confirm_sheet(gl, r, batch, st);
     }
 
-    if st.choice_menu.is_some() {
+    if st.choice_menu.is_some() && !st.pop_glass() {
         draw_choice_list(gl, r, batch, st);
     }
-    if st.cover_menu.is_some() {
+    if st.cover_menu.is_some() && !st.pop_glass() {
         crate::library_draw::draw_cover_menu(gl, r, batch, st);
     }
     if st.history_dialog.is_some() {
@@ -341,6 +345,10 @@ fn draw_app_frame(
         if st.dl_sheet().is_some() {
             over_to = batch.len();
         }
+    }
+    // A glass list from a control moves on its own (it is not part of the rising sheets).
+    if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) {
+        crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);

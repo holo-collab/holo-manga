@@ -1170,6 +1170,8 @@ pub struct AppState {
     pub system_reduced: bool,
     /// The title menu that is shrinking back into its button after a tap closed it.
     pub menu_ghost: Option<MenuView>,
+    /// The glass list from a control (a Settings row's) as it was, shrinking back after it closed.
+    pub pop_ghost: Option<PopView>,
     /// The tab bar was on screen last frame (so the tab mark slides rather than jumps).
     pub bar_seen: bool,
     /// The page drawn last frame (see `page_change_seen`), and how the page change now under
@@ -1565,6 +1567,7 @@ impl AppState {
             press_over: None,
             system_reduced: false,
             menu_ghost: None,
+            pop_ghost: None,
             bar_seen: false,
             page_seen: None,
             page_back_hint: false,
@@ -5704,6 +5707,7 @@ impl AppState {
         self.aim_motion();
         self.motion.step(dt);
         self.drop_settled_ghost();
+        self.drop_settled_pop();
         self.step_pull_spring(dt);
         if let Some(r) = self.reader.as_mut() {
             if !self.touch.active && r.page_drag_x.abs() > 0.8 {
@@ -8459,6 +8463,12 @@ pub use ui_media_bars::*;
 mod media_bars_tests;
 #[path = "ui_motion.rs"]
 mod ui_motion;
+#[path = "ui_pop.rs"]
+mod ui_pop;
+pub use ui_pop::{PopCover, PopLine, PopView};
+#[cfg(test)]
+#[path = "pop_menu_tests.rs"]
+mod pop_menu_tests;
 #[cfg(test)]
 #[path = "motion_ui_tests.rs"]
 mod motion_ui_tests;

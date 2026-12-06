@@ -64,6 +64,9 @@ fn the_outside_is_untouched_except_the_shadow() {
             crate::glass::shadow(b, if dark { &crate::palette::MODERN_DARK } else { &crate::palette::MODERN_LIGHT }, 1.0, CAP, 32.0, false);
             glass(b, dark, 0.49, Live::default());
         });
+        // This page is nearly black, where the light theme's faint shadow darkens a bar by
+        // only two or three steps of 255: count those too.
+        let seen = if dark { 0.01 } else { 0.003 };
         let (mut far, mut changed_far, mut shadow_darker) = (0, 0, 0);
         for y in 0..H {
             for x in 0..W {
@@ -75,7 +78,7 @@ fn the_outside_is_untouched_except_the_shadow() {
                     if px(&plain, x, y) != px(&shown, x, y) {
                         changed_far += 1;
                     }
-                } else if dist > 2.0 && dy > 0.0 && cy > CAP.h && lum(px(&shown, x, y)) < lum(px(&plain, x, y)) - 0.01 {
+                } else if dist > 2.0 && dy > 0.0 && cy > CAP.h && lum(px(&shown, x, y)) < lum(px(&plain, x, y)) - seen {
                     shadow_darker += 1;
                 }
             }

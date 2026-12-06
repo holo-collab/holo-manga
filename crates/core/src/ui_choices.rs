@@ -460,6 +460,9 @@ impl AppState {
     /// The open list's lines: where each is, its words, and whether it is the one set now.
     pub fn choice_rows(&self) -> Vec<(Rect, String, bool)> {
         let Some((c, row)) = self.choice_menu else { return Vec::new() };
+        if self.pop_glass() {
+            return self.choice_glass().map(|v| v.lines.into_iter().map(|l| (l.rect, l.label, l.on)).collect()).unwrap_or_default();
+        }
         let d = self.density;
         let (labels, cur) = self.choice_options(c);
         let w = (240.0 * d).min(self.content_width() - 16.0 * d);
@@ -499,6 +502,9 @@ impl AppState {
 
     /// The open list's box.
     pub fn choice_rect(&self) -> Option<Rect> {
+        if self.pop_glass() {
+            return self.choice_glass().map(|v| v.rect);
+        }
         let rows = self.choice_rows();
         let (first, last) = (rows.first()?.0, rows.last()?.0);
         let d = self.density;

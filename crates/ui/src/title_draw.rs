@@ -605,58 +605,166 @@ fn menu_icon(act: TitleAct) -> Option<LineIcon> {
     })
 }
 
-/// The glass menu of the header's More (and of the filter): icon, words, a rule before
-/// the red line, a tick at the end of a line that is on.
-fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, _screen: (i32, i32)) {
+/// How much of a line the growing glass `m` has come under, 0 to 1: a line shows once the glass
+/// has grown under it (never words hanging below the glass), and nothing hangs out of its
+/// sides either.
+pub(crate) fn line_covered(m: Rect, rect: Rect) -> f32 {
+    let covered = ((m.y + m.h - (rect.y + rect.h * 0.55)) / (rect.h * 0.45)).clamp(0.0, 1.0);
+    covered * ((m.x + m.w - (rect.x + rect.w * 0.9)) / (rect.w * 0.1)).clamp(0.0, 1.0) * ((rect.x + rect.w * 0.1 - m.x) / (rect.w * 0.1)).clamp(0.0, 1.0)
+}
+
+/// One line of the shared glass menu, whoever opened it.
+pub(crate) struct GlassLine {
+    pub rect: Rect,
+    pub label: String,
+    pub icon: Option<LineIcon>,
+    pub lock: bool,
+    pub danger: bool,
+    /// A line that only says what the others are about (grey).
+    pub heading: bool,
+    /// Some(on): a tick at the end when on.
+    pub tick: Option<bool>,
+    pub rule_before: bool,
+    /// A thin rule on the line's top edge (lines that touch, with no gap for one).
+    pub rule_tight: bool,
+    /// Greyed, with what it needs written under it.
+    pub note: Option<String>,
+}
+
+/// The one glass menu: the shape that grows out of its source (place, size and corner move
+/// together, thicker as it grows, words arriving late), and its lines in ink. The title page's
+/// More and Filter, a Settings row's list and a held cover's menu all draw through here.
+/// `from` is the finished menu's box (where the lines are); `shape` is where the glass is now.
+pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, from: Rect, shape: &manga_core::motion::MenuShape, lines: &[GlassLine]) {
     let pal = palette(st);
     let d = st.density;
-    let Some(view) = st.title_menu_view() else { return };
-    // Modern's menu grows out of its button (and shrinks back into it): one glass shape whose
-    // place, size and corner move together, thicker as it grows, its words arriving late.
-    let shape = st.title_menu_shape(&view);
-    // Not yet formed (or just gone): the button is all there is; a half-formed pale bubble over
-    // it would only hide its dots.
+    // Not yet formed (or just gone): the source is all there is; a half-formed pale bubble over
+    // it would only hide it.
     if shape.materialise < manga_core::motion::MENU_DRAWN_FROM {
         return;
     }
     let m = Rect::new(shape.x, shape.y, shape.w, shape.h);
-    let fill = frost_over_page(st);
     let live = manga_draw::glass::Live { materialise: shape.materialise, thickness: shape.thickness, ..Default::default() };
-    glass::draw_menu_frame_live(batch, pal, d, m, shape.radius, fill, bg(st), live);
+    glass::draw_menu_frame_live(batch, pal, d, m, shape.radius, frost_over_page(st), bg(st), live);
     if shape.words <= 0.01 {
         return;
     }
     // The lines keep their places in the finished menu, carried along with its top left corner.
-    let (dx, dy) = (shape.x - view.rect.x, shape.y - view.rect.y);
-    let em = pal.px(Role::RowTitle, d);
-    for (rect, item) in &view.rows {
-        let rect = Rect::new(rect.x + dx, rect.y + dy, rect.w, rect.h);
-        // A line shows once the glass has grown under it (never words hanging below the glass).
-        let covered = ((m.y + m.h - (rect.y + rect.h * 0.55)) / (rect.h * 0.45)).clamp(0.0, 1.0);
-        // ... and nothing hangs out of its sides either.
-        let covered = covered * ((m.x + m.w - (rect.x + rect.w * 0.9)) / (rect.w * 0.1)).clamp(0.0, 1.0) * ((rect.x + rect.w * 0.1 - m.x) / (rect.w * 0.1)).clamp(0.0, 1.0);
-        let a = shape.words * covered;
+    let (dx, dy) = (shape.x - from.x, shape.y - from.y);
+    let (em, mem) = (pal.px(Role::RowTitle, d), pal.px(Role::Meta, d));
+    for line in lines {
+        let rect = Rect::new(line.rect.x + dx, line.rect.y + dy, line.rect.w, line.rect.h);
+        let a = shape.words * line_covered(m, rect);
         if a <= 0.004 {
             continue;
         }
-        if item.rule_before {
+        if line.rule_before {
             glass::draw_menu_rule(batch, pal, d, m, rect.y - gp::MENU_RULE_DP * d, a);
         }
-        let heading = item.act == TitleAct::Header;
-        let ink = if item.danger { Rgba::hex(pal.red) } else if heading { glass::glass_ink(pal, false) } else { Rgba::hex(pal.text) };
+        if line.rule_tight {
+            glass::draw_menu_rule(batch, pal, d, m, rect.y - 4.0 * d, a * 0.6);
+        }
+        if let Some(note) = &line.note {
+            let item_h = gp::MENU_ITEM_H_DP * d;
+            let grey = Rgba::hex(pal.sub);
+            r.text(gl, batch, &line.label, rect.x + 16.0 * d, label_baseline(rect.y, item_h, em), em, rect.w - 32.0 * d, grey.with_alpha(grey.0[3] * 0.7 * a), pal.weight(Role::RowTitle));
+            let wrapped = crate::draw_ui::wrap_lines(r, note, mem, rect.w - 32.0 * d, 2, pal.weight(Role::Meta));
+            for (k, l) in wrapped.iter().enumerate() {
+                r.text(gl, batch, l, rect.x + 16.0 * d, rect.y + item_h - 2.0 * d + (k as f32 + 0.8) * 14.0 * d, mem, rect.w - 32.0 * d, grey.with_alpha(grey.0[3] * a), pal.weight(Role::Meta));
+            }
+            continue;
+        }
+        let ink = if line.danger { Rgba::hex(pal.red) } else if line.heading { glass::glass_ink(pal, false) } else { Rgba::hex(pal.text) };
         let col = ink.with_alpha(ink.0[3] * a);
         let mut x = rect.x + 16.0 * d;
-        if let Some(icon) = menu_icon(item.act) {
+        if let Some(icon) = line.icon {
             glass::draw_line_icon(batch, icon, x + 10.0 * d, rect.y + rect.h * 0.5, 20.0 * d, col);
             x += 32.0 * d;
-        } else if item.act == TitleAct::TogglePrivate {
+        } else if line.lock {
             glass::draw_lock(batch, x + 10.0 * d, rect.y + rect.h * 0.5, d, col);
             x += 32.0 * d;
         }
-        let room = (rect.x + rect.w - 16.0 * d - x - if item.tick.is_some() { 26.0 * d } else { 0.0 }).max(8.0);
-        r.text(gl, batch, &item.label, x, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::RowTitle));
-        if item.tick == Some(true) {
+        let room = (rect.x + rect.w - 16.0 * d - x - if line.tick.is_some() { 26.0 * d } else { 0.0 }).max(8.0);
+        r.text(gl, batch, &line.label, x, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::RowTitle));
+        if line.tick == Some(true) {
             glass::draw_check(batch, rect.x + rect.w - 16.0 * d - 9.0 * d, rect.y + rect.h * 0.5, 18.0 * d, 2.0 * d, Rgba::hex(pal.accent).with_alpha(a));
         }
     }
+}
+
+/// A glass list from a control (a Settings row's value): its lines for the shared menu, a rule
+/// between each.
+pub(crate) fn draw_pop_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    let Some(view) = st.pop_view() else { return };
+    let shape = st.pop_shape(&view);
+    let pal = palette(st);
+    // The dim comes in and goes out with the spring (the page itself is not blurred or washed).
+    if view.dim {
+        let from = batch.len();
+        glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
+        let a = st.motion.pop.x.clamp(0.0, 1.0);
+        batch.map_range(from, batch.len(), |mut i| {
+            for c in &mut i.color {
+                *c *= a;
+            }
+            i
+        });
+    }
+    // The held cover lifts from its place in the grid to the preview place with the menu's spring.
+    if let (Some(c), Some(now)) = (view.cover.as_ref(), st.pop_cover_now(&view)) {
+        let p = st.motion.pop.x.clamp(0.0, 1.0);
+        let from = batch.len();
+        crate::library_draw::draw_lifted_cover(gl, r, batch, st, &c.item, now, c.name, p, shape.words);
+        if st.motion.reduced {
+            let a = p;
+            batch.map_range(from, batch.len(), |mut i| {
+                for ch in &mut i.color {
+                    *ch *= a;
+                }
+                i
+            });
+        }
+    }
+    let lines: Vec<GlassLine> = view
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| GlassLine {
+            rect: l.rect,
+            label: l.label.clone(),
+            icon: l.act.and_then(crate::library_draw::menu_icon),
+            lock: false,
+            danger: l.danger,
+            heading: false,
+            tick: if view.tight_rules || l.on { Some(l.on) } else { None },
+            rule_before: l.rule_before,
+            rule_tight: view.tight_rules && i > 0,
+            note: l.note.clone(),
+        })
+        .collect();
+    draw_glass_lines(gl, r, batch, st, view.rect, &shape, &lines);
+}
+
+/// The glass menu of the header's More (and of the filter): icon, words, a rule before
+/// the red line, a tick at the end of a line that is on.
+fn draw_glass_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, _screen: (i32, i32)) {
+    let Some(view) = st.title_menu_view() else { return };
+    let shape = st.title_menu_shape(&view);
+    let lines: Vec<GlassLine> = view
+        .rows
+        .iter()
+        .map(|(rect, item)| GlassLine {
+            rect: *rect,
+            label: item.label.clone(),
+            icon: menu_icon(item.act),
+            lock: item.act == TitleAct::TogglePrivate,
+            danger: item.danger,
+            heading: item.act == TitleAct::Header,
+            tick: item.tick,
+            rule_before: item.rule_before,
+            rule_tight: false,
+            note: None,
+        })
+        .collect();
+    draw_glass_lines(gl, r, batch, st, view.rect, &shape, &lines);
 }
