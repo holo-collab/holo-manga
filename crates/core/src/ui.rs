@@ -2643,14 +2643,17 @@ impl AppState {
         let growing = self.begin_search_motion(focus);
         self.search_active = true;
         self.search_text = initial.clone();
+        // A phone's box is placed on the screen, so it needs the rail's shift; a computer's
+        // window adds its side panel itself.
+        let shift = if self.desktop { 0.0 } else { self.frame_shift() };
         let (top_px, height_px, left_px, right_px) = match (self.search_field_rect(), self.search_clear_rect()) {
             // The Search page's pill: the box sits between its magnifier and its cross.
-            (Some(f), Some(c)) => ((f.y).round() as i32, f.h.round() as i32, (f.x + 46.0 * d + self.frame_shift()).round() as i32, (self.width - c.x).round() as i32),
+            (Some(f), Some(c)) => ((f.y).round() as i32, f.h.round() as i32, (f.x + 46.0 * d + shift).round() as i32, (self.width - c.x).round() as i32),
             _ => (
                 (self.top_ins + 4.0 * d).round() as i32,
                 (46.0 * d).round() as i32,
                 // Modern: between Back's round button and the cross (each 44 dp, 16 from the edge).
-                (self.content_left() + self.frame_shift() + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
+                (self.content_left() + shift + if self.modern() { 72.0 } else { 48.0 } * d).round() as i32,
                 (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
             ),
         };
@@ -5646,11 +5649,13 @@ impl AppState {
         if r.loading_pages || !r.pages.is_empty() {
             return None;
         }
-        let err = r.error.as_ref()?;
+        // No pages and no reason given (a download whose folder is gone, a site that answers
+        // with nothing) is a failure too: the reader never sits on a blank screen.
+        let err = r.error.as_deref().unwrap_or("");
         let installed = self.has_installed_source(r.manga.source_id);
         Some(ChapterFailure {
             title: "Couldn't load this chapter",
-            detail: if installed { chapter_failure_words(err) } else { err.clone() },
+            detail: if installed || err.is_empty() { chapter_failure_words(err) } else { err.to_string() },
             retry: installed,
         })
     }
@@ -7381,6 +7386,15 @@ impl AppState {
         (shift, body, row, body + row * 3.0 + 16.0 * d, if self.modern() { 44.0 * d } else { 48.0 * d })
     }
 
+    /// The Migrate question's two buttons, Cancel then Migrate, where they are drawn.
+    pub fn migrate_confirm_buttons(&self) -> (Rect, Rect) {
+        let d = self.density;
+        let panel = self.migrate_panel();
+        let (_, _, _, top, h) = self.migrate_confirm_layout();
+        let bw = (panel.w - 44.0 * d) * 0.5;
+        (Rect::new(panel.x + 16.0 * d, top, bw, h), Rect::new(panel.x + 28.0 * d + bw, top, bw, h))
+    }
+
     fn handle_lib_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         if self.pop_glass() {
             self.lib_panel_tap(x, y, db);
@@ -7481,9 +7495,12 @@ impl AppState {
             return;
         }
         if y >= btn_top && y <= btn_top + btn_h {
-            if x < panel.x + panel.w * 0.45 {
+            // Each button answers on its own face; the gap between them does nothing.
+            let (cancel, go) = self.migrate_confirm_buttons();
+            let on = |b: Rect| x >= b.x && x <= b.x + b.w;
+            if on(cancel) {
                 self.migrate_confirm = None;
-            } else if let Some(mc) = self.migrate_confirm.as_mut() {
+            } else if let Some(mc) = self.migrate_confirm.as_mut().filter(|_| on(go)) {
                 if !mc.migrating {
                     mc.migrating = true;
                     let sid = mc.new_manga.source_id;
@@ -9141,7 +9158,7 @@ pub fn chapter_failure_words(error: &str) -> String {
         return format!("Couldn't {rest}");
     }
     if e.is_empty() {
-        return "The site gave no pages for it.".into();
+        return "No pages came back for it.".into();
     }
     format!("The site answered: {e}")
 }

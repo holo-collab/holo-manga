@@ -139,3 +139,21 @@ fn retry_on_a_failed_chapter_asks_the_site_for_it_again() {
     assert!(r.error.is_none());
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageList { source_id: 9, chapter_url } if chapter_url == "/c")));
 }
+
+#[test]
+fn a_chapter_that_comes_back_with_no_pages_and_no_reason_still_says_so() {
+    // A downloaded chapter whose folder is gone, or a site that answers with nothing: the
+    // reader must not sit on a blank screen.
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_of(0, ReaderMode::Rtl, &db);
+    st.sources = vec![SourceInfo { id: 9, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.on_page_list_loaded(9, "/c", Vec::new(), None, 2, &db);
+    let f = st.reader_chapter_failure().expect("an empty chapter is a failure too");
+    assert_eq!(f.title, "Couldn't load this chapter");
+    assert_eq!(f.detail, "No pages came back for it.");
+    assert!(f.retry);
+    // Still loading: nothing to say yet.
+    let mut loading = reader_of(0, ReaderMode::Rtl, &db);
+    loading.reader.as_mut().unwrap().loading_pages = true;
+    assert!(loading.reader_chapter_failure().is_none());
+}

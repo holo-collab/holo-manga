@@ -278,3 +278,34 @@ fn the_settings_sort_list_and_badge_rows_say_watching_on_the_anime_half() {
         assert!(!bad(&name) && !bad(&note), "an Appearance row says read or chapter for an anime: {name} / {note}");
     }
 }
+
+#[test]
+fn the_migrate_questions_buttons_answer_only_where_they_are_drawn() {
+    // Cancel's whole face cancels, right up to its edge; the gap between the two does nothing.
+    for (look, frosted) in [(Look::Modern, true), (Look::Modern, false), (Look::Classic, false)] {
+        let (db, mut st) = library(true, look, frosted);
+        st.screen = Screen::Main(MainTab::Library);
+        let ask = |st: &mut AppState| {
+            st.migrate_confirm = Some(MigrateConfirmState { from: Rect::new(600.0, 1500.0, 300.0, 440.0), ..Default::default() });
+            for _ in 0..40 {
+                st.advance_motion_ms(50.0);
+            }
+            st.cmds.clear();
+        };
+        ask(&mut st);
+        let (cancel, go) = st.migrate_confirm_buttons();
+        assert!(cancel.x + cancel.w < go.x && cancel.w > 0.0 && go.w > 0.0, "{look:?}: two buttons side by side");
+        let y = cancel.y + cancel.h * 0.5;
+        // Cancel's right edge, just inside.
+        tap(&mut st, &db, Rect::new(cancel.x + cancel.w - 2.5, y - 0.5, 1.0, 1.0));
+        assert!(st.migrate_confirm.is_none(), "{look:?} frosted {frosted}: Cancel's right edge cancels");
+        assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })), "{look:?}: and starts nothing");
+        // The gap between the buttons: nothing happens.
+        ask(&mut st);
+        tap(&mut st, &db, Rect::new((cancel.x + cancel.w + go.x) * 0.5 - 0.5, y - 0.5, 1.0, 1.0));
+        assert!(st.migrate_confirm.as_ref().is_some_and(|m| !m.migrating), "{look:?}: the gap does nothing");
+        // Migrate's own face starts it.
+        tap(&mut st, &db, Rect::new(go.x + go.w * 0.5 - 0.5, y - 0.5, 1.0, 1.0));
+        assert!(st.migrate_confirm.as_ref().is_some_and(|m| m.migrating), "{look:?}: Migrate starts it");
+    }
+}

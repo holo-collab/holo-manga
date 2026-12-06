@@ -495,3 +495,15 @@ fn an_opened_pages_name_is_whole_at_the_top_and_gone_once_content_is_under_it() 
     st.scroll_y = 40.0;
     assert_eq!(1.0 - st.edge_amount(), 0.0);
 }
+
+#[test]
+fn the_computers_search_box_is_placed_in_page_terms_since_the_window_adds_the_side_panel_itself() {
+    // The computer's window adds the side panel's width to the box's place. Sending it here
+    // too would put the typing box a whole panel to the right of the drawn field.
+    let mut st = desk(1200.0, 800.0, Screen::Main(MainTab::Library));
+    assert!(st.frame_shift() > 0.0, "a side panel is showing");
+    st.open_inline_search(String::new(), "Search...");
+    let Some(AppCmd::ShowInlineSearch { left_px, .. }) = st.cmds.iter().rev().find(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).cloned() else { panic!("no box") };
+    let field = st.search_field_rect().map(|f| f.x).unwrap_or(st.content_left());
+    assert!((left_px as f32) < field + 100.0, "the box starts {left_px} px into a page whose field starts at {field}: shifted by the panel twice");
+}
