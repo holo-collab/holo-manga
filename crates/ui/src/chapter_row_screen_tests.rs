@@ -39,7 +39,7 @@ fn a_one_line_chapter_row_has_its_text_in_the_middle_and_a_two_line_row_is_uncha
     let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
-    for (look, dark, desk) in [(Look::Modern, false, false), (Look::Modern, true, false), (Look::Modern, false, true), (Look::Classic, true, true)] {
+    for (look, dark, desk) in [(Look::Modern, false, false), (Look::Modern, true, false), (Look::Modern, false, true), (Look::Classic, true, true), (Look::Classic, true, false), (Look::Classic, false, false)] {
         let (_db, mut st) = title_state(dark, look);
         if desk {
             st.desktop = true;
