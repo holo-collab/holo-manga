@@ -6529,6 +6529,7 @@ fn draw_reader_screen(
     } else if st.reader_sheet_open {
         draw_reader_sheet(gl, r, batch, st, false);
     }
+    crate::jump_draw::draw_jump_panel(gl, r, batch, st);
 
     draw_hover(gl, r, batch, st);
     // A message forms and leaves here as it does on the other pages.
@@ -6928,6 +6929,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     } else if drawer {
         draw_player_drawer(gl, r, batch, st);
     }
+    crate::jump_draw::draw_jump_panel(gl, r, batch, st);
 }
 
 /// The player's settings as the glass panel that grows out of the button that opened it (Modern

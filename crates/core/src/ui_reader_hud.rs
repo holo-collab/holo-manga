@@ -14,7 +14,7 @@ impl AppState {
         if !self.desktop || self.screen != Screen::Reader {
             return false;
         }
-        let open_over = self.reader_sheet_open || self.reader.as_ref().is_some_and(|r| r.hint);
+        let open_over = self.reader_sheet_open || self.jump_open || self.reader.as_ref().is_some_and(|r| r.hint);
         let x = x - self.frame_shift();
         let on_bar = self.reader_bar_zone(x, y);
         let Some(r) = self.reader.as_mut() else { return false };
@@ -34,7 +34,7 @@ impl AppState {
     /// When the bars shown by the mouse are due to hide, if they are waiting to.
     pub fn reader_hud_wake(&self) -> Option<u64> {
         let r = self.reader.as_ref().filter(|r| r.hud_visible)?;
-        if self.screen != Screen::Reader || self.reader_sheet_open {
+        if self.screen != Screen::Reader || self.reader_sheet_open || self.jump_open {
             return None;
         }
         r.hud_until

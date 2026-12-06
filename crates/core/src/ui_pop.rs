@@ -41,6 +41,8 @@ pub enum PanelKind {
     Migrate,
     ReaderSettings,
     PlayerSettings,
+    /// The chapter (or episode) list of the reader (or player).
+    Jump,
 }
 
 /// The Library sheet as a glass panel: where its parts are for the tab that is showing.
@@ -151,6 +153,9 @@ impl AppState {
         }
         if self.migrate_confirm.is_some() {
             return Some(PanelKind::Migrate);
+        }
+        if self.jump_open && matches!(self.screen, Screen::Reader | Screen::Player) {
+            return Some(PanelKind::Jump);
         }
         if self.reader_sheet_open && self.screen == Screen::Reader {
             return Some(PanelKind::ReaderSettings);
@@ -277,6 +282,10 @@ impl AppState {
             PanelKind::Migrate => {
                 let from = self.migrate_confirm.as_ref()?.from;
                 (from, self.migrate_panel(), Vec::new(), true, 0)
+            }
+            PanelKind::Jump => {
+                let l = self.jump_layout()?;
+                (l.anchor, l.panel, Vec::new(), false, 0)
             }
             PanelKind::ReaderSettings => {
                 (self.reader_settings_button(), self.reader_sheet_rect(), self.reader_sheet_rows().into_iter().map(|(r, _)| r).collect(), false, 0)

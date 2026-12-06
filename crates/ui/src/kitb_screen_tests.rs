@@ -274,7 +274,7 @@ fn the_readers_top_bar_is_a_round_back_button_and_one_capsule_for_the_name_and_i
         save(&format!("reader-{}", if light { "light" } else { "dark" }), &px);
         let d = st.density;
         let (back, cap) = (st.reader_top_back(), st.reader_top_capsule());
-        assert_eq!((back.w, back.h), (44.0 * d, 44.0 * d), "a round 44 Back");
+        assert_eq!((back.w, back.h), (56.0 * d, 56.0 * d), "a round Back as high as the capsule");
         assert!(cap.x >= back.x + back.w + 8.0 * d - 0.5, "the capsule is a separate piece beside it");
         // Both pieces are drawn: ink (the chevron) in Back and the title's words in the capsule.
         let mid = |r: manga_draw::Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);

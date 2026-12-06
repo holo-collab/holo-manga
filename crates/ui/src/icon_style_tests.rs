@@ -293,3 +293,20 @@ fn classics_clock_and_compass_stay_round_in_square_mode() {
     }
     manga_draw::batch::set_square(false);
 }
+
+#[test]
+fn the_chapter_list_icon_has_round_bullets_in_modern_and_square_ones_in_classic() {
+    let (classic, modern) = (line_icon(LineIcon::Chapters, false), line_icon(LineIcon::Chapters, true));
+    assert_ne!(hash(&classic), hash(&modern), "Modern draws its own");
+    // The corner of the first bullet's box: Classic's square has it, Modern's round dot does not.
+    assert!(at(&classic, 3.4, 5.0) && !at(&modern, 3.4, 5.0));
+    // Both are solid at the bullet's middle.
+    assert!(at(&classic, 4.9, 6.5) && at(&modern, 4.8, 6.5));
+    for b in [&classic, &modern] {
+        for y in [6.5, 12.0, 17.5] {
+            assert!(at(b, 15.0, y), "a line for each bullet at {y}");
+        }
+        let (x0, y0, x1, y1) = extent(b);
+        assert!(x0 >= 2.0 && x1 <= 22.0 && y0 >= 3.0 && y1 <= 21.0, "inside the 24 grid: {:?}", (x0, y0, x1, y1));
+    }
+}

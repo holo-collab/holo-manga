@@ -7,6 +7,9 @@ pub mod text_dialog;
 mod page_slide;
 mod round_icons;
 mod sheet_bar;
+mod jump_draw;
+#[cfg(all(test, feature = "wgpu"))]
+mod jump_screen_tests;
 mod overlay_motion;
 pub(crate) mod grow;
 pub(crate) mod lib_panel_draw;

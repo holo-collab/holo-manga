@@ -158,6 +158,10 @@ impl AppState {
     }
 
     fn player_spots(&self, out: &mut Vec<HoverSpot>) {
+        if self.jump_open {
+            self.jump_spots(out);
+            return;
+        }
         if self.player.as_ref().is_some_and(|p| p.drawer_open) {
             self.player_panel_spots(out);
             return;
@@ -220,13 +224,18 @@ impl AppState {
     }
 
     fn reader_spots(&self, out: &mut Vec<HoverSpot>) {
-        if self.reader_sheet_open {
+        if self.jump_open {
+            self.jump_spots(out);
+        } else if self.reader_sheet_open {
             out.extend(self.reader_sheet_rows().into_iter().map(|(rect, _)| HoverSpot { rect, tip: "" }));
         } else if self.reader.as_ref().is_some_and(|r| r.hud_visible) {
             out.push(HoverSpot { rect: self.reader_back_button(), tip: "Back (Esc)" });
             out.push(HoverSpot { rect: self.reader_chapter_button(true), tip: if self.reader_bar_rtl() { "Next chapter" } else { "Previous chapter" } });
             out.push(HoverSpot { rect: self.reader_chapter_button(false), tip: if self.reader_bar_rtl() { "Previous chapter" } else { "Next chapter" } });
             out.push(HoverSpot { rect: self.reader_settings_button(), tip: "Reader settings" });
+            if self.reader_has_list() {
+                out.push(HoverSpot { rect: self.reader_list_button(), tip: if self.reader.as_ref().is_some_and(|r| r.manga.kind == 1) { "Episodes" } else { "Chapters" } });
+            }
             if let Some(sw) = self.reader_translate_switch() {
                 out.push(HoverSpot { rect: sw, tip: "Show the translated or the original pages" });
             }

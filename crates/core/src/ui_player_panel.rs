@@ -23,6 +23,8 @@ pub enum PanelAct {
     NeedsAddon(crate::addons::Addon),
     PrevEpisode,
     NextEpisode,
+    /// Modern settings list on a narrow phone: turn the screen (the bar has no room for it).
+    Rotate,
 }
 
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -93,6 +95,9 @@ impl AppState {
                 }
                 if p.has_next_episode() {
                     out.push(("Next episode".to_string(), false, Some(PanelAct::NextEpisode)));
+                }
+                if self.player_shows_rotate() && !self.player_rotate_on_bar() {
+                    out.push(("Rotate screen".to_string(), false, Some(PanelAct::Rotate)));
                 }
                 if self.player_shows_lock() {
                     out.push(("Lock the screen".to_string(), false, Some(PanelAct::Lock)));
@@ -301,6 +306,7 @@ impl AppState {
                     p.lock_hint_until = now + 2_000;
                 }
             }
+            Some(PanelAct::Rotate) => self.player_rotate(now),
             Some(PanelAct::PrevEpisode) => self.player_prev_episode(db),
             Some(PanelAct::NextEpisode) => self.player_next_episode(db),
             Some(PanelAct::Open(_)) => {}

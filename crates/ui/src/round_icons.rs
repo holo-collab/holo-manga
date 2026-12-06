@@ -242,6 +242,12 @@ pub(crate) fn draw(pen: &mut Pen, icon: LineIcon) -> bool {
             pen.line(&[(13.4, 11.6), (17.0, 11.6)]);
             pen.line(&[(7.0, 14.8), (17.0, 14.8)]);
         }
+        LineIcon::Chapters => {
+            for y in [6.5, 12.0, 17.5] {
+                pen.dot(4.8, y, 1.55);
+                pen.line(&[(9.5, y), (20.0, y)]);
+            }
+        }
         LineIcon::Rotate => {
             let (arc, head) = rotate_arrow();
             pen.ring(5.4, 10.4, 11.6, 20.6, 1.9);

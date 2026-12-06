@@ -28,10 +28,16 @@ impl AppState {
         !self.desktop
     }
 
+    /// The rotate button sits on the bar except on a narrow phone, where the bar's four buttons
+    /// would leave the title no room: there it is a row of the settings list ("Rotate screen").
+    pub fn player_rotate_on_bar(&self) -> bool {
+        self.player_shows_rotate() && !self.player_narrow_bar()
+    }
+
     /// The rotate button: the first of the small buttons, left of subtitles (Classic's old row:
     /// left of the Picture button).
     pub fn player_rotate_rect(&self) -> Rect {
-        if !self.player_shows_rotate() {
+        if !self.player_rotate_on_bar() {
             return Rect::new(0.0, 0.0, 0.0, 0.0);
         }
         let d = self.density;
@@ -333,6 +339,7 @@ impl AppState {
     }
 
     pub fn player_tick(&mut self, now: u64) {
+        let jump = self.jump_open;
         let Some(p) = self.player.as_mut() else { return };
         if p.note.as_ref().is_some_and(|(_, until)| now >= *until) {
             p.note = None;
@@ -343,7 +350,7 @@ impl AppState {
         {
             p.hud = None;
         }
-        if p.osd_visible && p.playing && !p.drawer_open && p.down.is_none() && now >= p.osd_until {
+        if p.osd_visible && p.playing && !p.drawer_open && !jump && p.down.is_none() && now >= p.osd_until {
             p.osd_visible = false;
         }
         if let Some((_, _, at)) = p.down
@@ -521,6 +528,7 @@ impl AppState {
         let (modern, settings) = (self.modern(), self.player_settings_rect());
         let fullscreen = self.player_fullscreen_rect();
         let rotate = self.player_rotate_rect();
+        let list_b = self.player_list_rect();
         if self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open) && error_card.contains(x, y) {
             if let Some(p) = self.player.as_mut() {
                 p.error = None;
@@ -617,6 +625,10 @@ impl AppState {
                 p.locked = true;
                 p.osd_visible = false;
                 p.lock_hint_until = now + 2_000;
+                return;
+            }
+            if list_b.w > 0.0 && list_b.contains(x, y) {
+                self.open_jump_list();
                 return;
             }
             let panel = if subs_shown && subs.contains(x, y) {

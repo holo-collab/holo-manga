@@ -199,7 +199,7 @@ fn upright_fits(look: Look) {
     assert!(total + st.player_time_w() <= bb.x + bb.w, "the total time stays in the bar");
     // The title keeps some room between Back and the icons.
     let (tx, room) = st.player_title_room();
-    assert!(room >= 60.0 * d && tx + room <= st.player_rotate_rect().x, "title room {} dp", room / d);
+    assert!(room >= 60.0 * d && tx + room <= st.player_list_rect().x, "title room {} dp", room / d);
     // The panels open inside the screen too.
     let dr = st.player_drawer_rect();
     inside_screen(&st, "drawer", dr);

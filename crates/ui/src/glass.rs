@@ -1031,6 +1031,9 @@ pub(crate) enum LineIcon {
     Play,
     /// A captions box.
     List,
+    /// Three bullets with a line each (the chapter and episode list): round dots in Modern, small
+    /// squares in Classic.
+    Chapters,
     /// Four corners pointing out (go full screen) and in (leave it).
     Expand,
     Shrink,
@@ -1320,6 +1323,13 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
         }
         LineIcon::Play => {
             line(batch, &[(8.0, 5.0), (19.0, 12.0), (8.0, 19.0), (8.0, 5.0)]);
+        }
+        LineIcon::Chapters => {
+            // Classic: a small square for each bullet, then its line.
+            for y in [6.5, 12.0, 17.5] {
+                batch.outline_raw(Rect::new(ox + 3.2 * k, oy + (y - 1.7) * k, 3.4 * k, 3.4 * k), col, 0.0, w);
+                line(batch, &[(9.5, y), (20.5, y)]);
+            }
         }
         LineIcon::List => {
             batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 5.0 * k, 18.0 * k, 14.0 * k), col, 0.0, w);
