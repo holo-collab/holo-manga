@@ -94,7 +94,7 @@ pub fn download(
     download_files(dir, &files_for(langs), fetch, progress, stop)
 }
 
-fn download_files(
+pub(crate) fn download_files(
     dir: &Path,
     files: &[PackFile],
     fetch: &dyn Fn(&str) -> Result<Box<dyn Read>, String>,
