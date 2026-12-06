@@ -15,7 +15,7 @@ use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
 use manga_platform::render::Renderer;
 
-use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_filtered_empty_state, draw_media_switch, draw_manga_grid, draw_tab_icon, glass_on};
+use crate::draw_ui::{bar_glass, bg, control_glass, draw_category_strip, draw_filtered_empty_state, draw_media_switch, draw_manga_grid, draw_tab_icon_filled, glass_on};
 use crate::glass::{self, Fill, LineIcon};
 use crate::palette::{palette, Palette, Role};
 use crate::parts::{draw_book_mark, wrap_two};
@@ -399,7 +399,7 @@ pub(crate) fn draw_mini_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
     let bar = st.nav_bar_rect();
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let col = glass::glass_ink(pal, true);
-    draw_tab_icon(batch, active, bar.x + 14.0 * d + 11.0 * d, bar.y + bar.h * 0.5 - 8.0 * d, d, col, true);
+    draw_tab_icon_filled(batch, active, bar.x + 14.0 * d + 11.0 * d, bar.y + bar.h * 0.5, d, crate::draw_ui::BAR_ICON_FILLED_DP, col);
     let em = pal.px(Role::SectionLabel, d);
     r.text(gl, batch, active.label(), bar.x + (14.0 + 22.0 + 8.0) * d, label_baseline(bar.y, bar.h, em), em, bar.w, col, pal.weight(Role::SectionLabel));
 }
