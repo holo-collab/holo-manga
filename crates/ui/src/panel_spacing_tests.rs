@@ -12,6 +12,7 @@
 //! value, pass or fail). A failure that is known and listed in `KNOWN` is reported, not hidden.
 
 use manga_core::model::Look;
+use manga_core::ui::glass_parts as gp;
 use manga_core::ui::modal_samples::{modal_sample, SampleSetup};
 use manga_core::ui::{AppState, ModalKind};
 use manga_draw::batch::{Batch, Instance, KIND_GLYPH, KIND_SHAPE};
@@ -24,6 +25,10 @@ use crate::draw_ui::draw_app;
 
 const SIZES: [(&str, f32, f32, f32, bool); 4] =
     [("phone", 780.0, 1688.0, 2.0, false), ("landscape", 1688.0, 780.0, 2.0, false), ("unfolded", 1080.0, 1296.0, 1.5625, false), ("desktop", 1280.0, 733.0, 1.0, true)];
+
+/// The ink of a short line of words (no tails below the line, like "Off"), in dp: the least a
+/// one-line row (or a heading) can fill; two such neighbours are a row less this apart.
+const ONE_LINE_INK_DP: f32 = 10.0;
 
 /// Failures that are known, measured and left for the lead to decide: (panel, measure).
 /// Nothing is known to fail now.
@@ -171,7 +176,16 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                         continue;
                     }
                     if pi == 0 {
-                        let left = g.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min) - panel.x;
+                        let mut left = g.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min) - panel.x;
+                        if is_list(kind) {
+                            // A list's words start where the layout puts them (the text's advance box):
+                            // a letter that overhangs its box ("J" of "Japanese", 1.3 dp) is not a
+                            // different edge. The heading and the rows are both read this way.
+                            let l = st.jump_layout().unwrap();
+                            let row = Rect::new(l.list.x, l.list.y, l.list.w, l.row_h);
+                            let rows_x = gp::list_row_grid(row, false, false, d).text_x;
+                            left = if l.bar.is_none() { rows_x.min(l.head.x) } else { rows_x } - panel.x;
+                        }
                         let right = panel.x + panel.w - g.iter().map(|i| i.rect[0] + i.rect[2]).fold(f32::MIN, f32::max);
                         let top = g.iter().map(|i| i.rect[1]).fold(f32::MAX, f32::min) - panel.y;
                         let bottom = panel.y + panel.h - g.iter().map(|i| i.rect[1] + i.rect[3]).fold(f32::MIN, f32::max);
@@ -188,13 +202,37 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                         let l = st.jump_layout().unwrap();
                         let (list, row_h) = (l.list, l.row_h);
                         let band = longest_blank(&g, list, d);
-                        let allowed = row_h / d * 0.5;
+                        // Between the words of two rows with a grey line there is half a row; a one-line
+                        // row (or a heading) has no second line, so its neighbours' words are a row
+                        // less one line of ink apart: nothing is padded to hide that.
+                        let one_line = st.jump_rows().is_some_and(|j| j.rows.iter().any(|r| r.sub.is_empty()));
+                        let allowed = if one_line { row_h / d - ONE_LINE_INK_DP } else { row_h / d * 0.5 };
                         t.put(kind, look, size.0, &format!("blank band in the list{tag}"), format!("{band:.1} dp (rule {allowed:.0} or less)"), band <= allowed);
                         if pi == 0 {
-                            let heading = g.iter().filter(|i| i.rect[1] + i.rect[3] <= list.y + 0.5).map(|i| i.rect[0]).fold(f32::MAX, f32::min);
-                            let rows = g.iter().filter(|i| i.rect[1] >= list.y - 0.5).map(|i| i.rect[0]).fold(f32::MAX, f32::min);
+                            // Both edges are the layout's (advance boxes), not the first stray ink.
+                            let heading = if l.bar.is_none() { l.head.x } else { f32::MAX };
+                            let rows = gp::list_row_grid(Rect::new(l.list.x, l.list.y, l.list.w, row_h), false, false, d).text_x;
                             if l.bar.is_none() {
                                 t.put(kind, look, size.0, "heading and row words share a left edge", format!("{:.1} dp apart", (heading - rows).abs() / d), (heading - rows).abs() / d <= 1.5);
+                            }
+                            // A section heading row: its words start on the rows' left edge (to the
+                            // advance box, 2 dp for stray ink), stand centred in the row, and no
+                            // divider is drawn in it or touches it.
+                            let heads: Vec<usize> = st.jump_rows().map(|j| j.rows.iter().enumerate().filter(|(_, r)| r.heading).map(|(i, _)| i).collect()).unwrap_or_default();
+                            for hi in heads {
+                                let Some(row) = st.jump_row_rect(hi).filter(|r| r.y >= list.y - 0.5 && r.y + r.h <= list.y + list.h + 0.5) else { continue };
+                                let words: Vec<&&Instance> = g.iter().filter(|i| i.rect[1] >= row.y && i.rect[1] + i.rect[3] <= row.y + row.h).collect();
+                                if words.is_empty() {
+                                    t.put(kind, look, size.0, "heading row words", "none drawn".into(), false);
+                                    continue;
+                                }
+                                let x0 = words.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min);
+                                let (top, foot) = (words.iter().map(|i| i.rect[1]).fold(f32::MAX, f32::min), words.iter().map(|i| i.rect[1] + i.rect[3]).fold(f32::MIN, f32::max));
+                                t.put(kind, look, size.0, "heading row words on the rows' left edge", format!("{:.1} dp off", (x0 - rows).abs() / d), (x0 - rows).abs() / d <= 2.0);
+                                let off = ((top + foot) * 0.5 - (row.y + row.h * 0.5)).abs() / d;
+                                t.put(kind, look, size.0, "heading row words centred in the row", format!("{off:.1} dp off centre"), off <= 3.0);
+                                let div = new.iter().any(|i| i.params[3] == KIND_SHAPE && seen(i) && i.rect[3] <= 2.0 * d && i.rect[2] > 100.0 * d && i.rect[1] >= row.y - 1.5 * d && i.rect[1] <= row.y + row.h + 1.5 * d);
+                                t.put(kind, look, size.0, "no divider in or beside a heading row", if div { "one is drawn".into() } else { "none".into() }, !div);
                             }
                             // Dividers: thin flat bars in the list.
                             let divs: Vec<&Instance> = new.iter().filter(|i| i.params[3] == KIND_SHAPE && seen(i) && i.rect[3] <= 2.0 * d && i.rect[2] > 100.0 * d && inside(i, list)).collect();

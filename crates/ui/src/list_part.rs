@@ -21,6 +21,8 @@ pub(crate) struct ListLine<'a> {
     pub current: bool,
     pub read: bool,
     pub downloaded: bool,
+    /// A section heading: its words only, in the section label's size, no divider or tick.
+    pub heading: bool,
 }
 
 /// What the list draws, and where it is scrolled to.
@@ -67,6 +69,14 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         let row = Rect::new(f.list.x, f.list.y + i as f32 * spec.row_h - spec.scroll, f.list.w, spec.row_h);
         let item = (spec.line)(i);
         let g = gp::list_row_grid(row, item.current, item.downloaded, d);
+        if item.heading {
+            // Section heading: no divider above or below it, words on the rows' own left edge.
+            let (hem, hw) = (pal.px(Role::SectionLabel, d), pal.weight(Role::SectionLabel));
+            let from = batch.len();
+            r.text(gl, batch, item.name, g.text_x, label_baseline(row.y, row.h, hem), hem, g.text_w, soft, hw);
+            batch.clip_y(from, top, foot);
+            continue;
+        }
         if item.current {
             // The bar is cut by pixels too: a flat edge where the list cuts it, round elsewhere.
             let (y0, y1) = (g.hl.y.max(top), (g.hl.y + g.hl.h).min(foot));
@@ -78,7 +88,7 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
         }
         let from = batch.len();
         // The kit hides a separator next to a selection; the first row has none above it.
-        let beside = item.current || (i > 0 && (spec.line)(i - 1).current);
+        let beside = item.current || (i > 0 && ((spec.line)(i - 1).current || (spec.line)(i - 1).heading));
         if i > 0 && !beside {
             batch.rect(g.divider, Rgba::hex(pal.row_div), 0.0);
         }

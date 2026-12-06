@@ -37,7 +37,8 @@ fn a_video_without_tracks_lists_exactly_what_it_did_before() {
     // The fetched English file, then Off first: the same lines in the same order.
     assert_eq!(names(&st), vec!["Off".to_string(), "English".to_string()]);
     let words: Vec<String> = st.subtitle_rows().into_iter().map(|r| r.detail).collect();
-    assert_eq!(words, vec!["No subtitles".to_string(), "Subtitle file".to_string()]);
+    // One kind of source only: nothing to tell apart, so the grey lines are not there.
+    assert!(words.iter().all(|w| w.is_empty()), "{words:?}");
     // The player still says there is nothing in the file.
     st.on_file_tracks(Vec::new(), None, None);
     assert_eq!(names(&st), vec!["Off".to_string(), "English".to_string()]);
@@ -88,8 +89,9 @@ fn sound_tracks_show_only_when_there_are_two_or_more() {
     st.on_file_tracks(mkv(), Some(1), Some(1));
     assert_eq!(names(&st), vec!["Off", "English", "English", "Japanese", "English"]);
     let rows = st.subtitle_rows();
-    assert_eq!(rows[3].detail, "Spoken language");
-    assert_eq!(rows[4].detail, "Spoken language");
+    // The list's heading says "Spoken language"; the rows do not repeat it.
+    assert_eq!(rows[3].detail, "");
+    assert_eq!(rows[4].detail, "");
     // The playing one is marked among the sound tracks.
     let cur: Vec<bool> = rows.iter().map(|r| r.current).collect();
     assert_eq!(cur, vec![false, false, true, true, false]);
@@ -138,10 +140,8 @@ fn the_list_picks_through_a_tap_and_closes() {
     st.on_file_tracks(mkv(), None, Some(1));
     st.cmds.clear();
     st.open_subtitles_list();
-    let r = st.jump_row_rect(3).unwrap();
-    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
-    st.on_touch(0, x, y, 1_000, &db);
-    st.on_touch(2, x, y, 1_050, &db);
+    // Rows: Subtitles (heading), Off, English, English, Spoken language (heading), Japanese, English.
+    tap_row(&mut st, &db, 5, 1_000);
     assert!(!st.jump_open, "the list closes");
     assert_eq!(sent(&st), vec![(TrackKind::Audio, Some(1))]);
 }
@@ -321,4 +321,71 @@ fn a_new_player_never_reuses_a_subtitle_number_the_drawing_may_still_hold() {
     st.on_cue_text(Some("Line".into()));
     later.push(st.player.as_ref().unwrap().sub_gen);
     assert!(later.iter().all(|g| !seen.contains(g)), "{later:?} met {seen:?}");
+}
+
+/// A tap in the middle of row `row`, with the list scrolled so that row is in view.
+fn tap_row(st: &mut AppState, db: &MangaDb, row: usize, at: u64) {
+    let l = st.jump_layout().unwrap();
+    st.jump_scroll = (row as f32 * l.row_h).min(st.jump_max_scroll());
+    let r = st.jump_row_rect(row).unwrap();
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    assert!(y > l.list.y && y < l.list.y + l.list.h, "row {row} is in view");
+    st.on_touch(0, x, y, at, db);
+    st.on_touch(2, x, y, at + 50, db);
+}
+
+fn open_rows(st: &AppState) -> Vec<(String, bool, bool, String)> {
+    st.jump_rows().unwrap().rows.iter().map(|r| (r.name.clone(), r.heading, r.current, r.sub.clone())).collect()
+}
+
+#[test]
+fn subtitles_and_spoken_languages_are_two_sections_with_their_own_headings() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), Some(1), Some(1));
+    st.open_subtitles_list();
+    let rows = open_rows(&st);
+    let heads: Vec<(usize, &str)> = rows.iter().enumerate().filter(|(_, r)| r.1).map(|(i, r)| (i, r.0.as_str())).collect();
+    assert_eq!(heads, vec![(0, "Subtitles"), (4, "Spoken language")], "{rows:?}");
+    // The ticks: one subtitle row and one spoken-language row, each under its own heading.
+    let ticked: Vec<usize> = rows.iter().enumerate().filter(|(_, r)| r.2).map(|(i, _)| i).collect();
+    assert_eq!(ticked, vec![3, 5], "{rows:?}");
+    assert_eq!(st.jump_rows().unwrap().current, Some(3));
+    // A heading has no grey line, and the sound rows do not repeat the heading's words.
+    assert!(rows.iter().filter(|r| r.1).all(|r| r.3.is_empty()));
+    assert!(rows[5..].iter().all(|r| r.3.is_empty()), "{rows:?}");
+    // The count line still counts subtitles and languages, not headings.
+    assert_eq!(st.jump_rows().unwrap().count, "2 subtitles · 2 languages");
+}
+
+#[test]
+fn a_heading_is_not_a_choice() {
+    let (db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.open_subtitles_list();
+    st.cmds.clear();
+    for row in [0, 4] {
+        tap_row(&mut st, &db, row, 2_000);
+        assert!(st.jump_open, "a tap on a heading leaves the list open");
+        assert!(st.cmds.is_empty(), "{:?}", st.cmds);
+    }
+    st.jump_pick(0, 2_100, &db);
+    st.jump_pick(4, 2_100, &db);
+    assert!(st.jump_open && sent(&st).is_empty());
+}
+
+#[test]
+fn a_list_with_no_spoken_languages_has_no_headings_and_names_where_a_subtitle_comes_from() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "Signs")], None, None);
+    st.open_subtitles_list();
+    let rows = open_rows(&st);
+    assert!(rows.iter().all(|r| !r.1), "{rows:?}");
+    // The source's file and the file's own track are both English: the grey line tells them apart.
+    assert_eq!(rows.iter().map(|r| r.3.as_str()).collect::<Vec<_>>(), vec!["", "Subtitle file", "In the video · Signs"]);
+    // Only the file's own track: its title alone, nothing to tell apart.
+    let (_db2, mut st) = fresh();
+    st.player.as_mut().unwrap().servers.clear();
+    st.player.as_mut().unwrap().current = None;
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "Signs")], None, None);
+    assert_eq!(st.subtitle_rows().iter().map(|r| r.detail.as_str()).collect::<Vec<_>>(), vec!["", "Signs"]);
 }

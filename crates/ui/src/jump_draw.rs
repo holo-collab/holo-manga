@@ -30,7 +30,7 @@ fn draw_jump_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let rows = &list.rows;
     let line = |i: usize| {
         let c = &rows[i];
-        ListLine { name: &c.name, sub: &c.sub, current: c.current, read: c.read, downloaded: c.downloaded }
+        ListLine { name: &c.name, sub: &c.sub, current: c.current, read: c.read, downloaded: c.downloaded, heading: c.heading }
     };
     let spec = ListSpec { title: list.title, count: &list.count, frame: gp::ListFrame { panel: l.panel, bar: l.bar, head: l.head, list: l.list }, row_h: l.row_h, scroll: st.jump_scroll, rows: rows.len(), line: &line };
     draw_list(gl, r, batch, st, pal, ink, soft, &spec);

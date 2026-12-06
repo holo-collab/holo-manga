@@ -28,6 +28,8 @@ pub struct JumpRow {
     pub read: bool,
     pub current: bool,
     pub downloaded: bool,
+    /// A section heading ("Subtitles", "Spoken language"): not a choice, no tick, no divider.
+    pub heading: bool,
 }
 
 /// What the panel lists: built when it opens, kept while it is open.
@@ -134,6 +136,7 @@ impl AppState {
                 read: c.read,
                 current: i == cur,
                 downloaded: !c.downloaded_path.is_empty(),
+                heading: false,
             })
             .collect();
         if asc {
@@ -388,6 +391,9 @@ impl AppState {
     /// and that chapter (or episode) opens in place. Picking the open one only closes.
     pub fn jump_pick(&mut self, pos: usize, now_ms: u64, db: &MangaDb) {
         let Some(row) = self.jump_rows().and_then(|l| l.rows.get(pos)).cloned() else { return };
+        if row.heading {
+            return;
+        }
         let (versions, subs) = (self.versions_open(), self.subtitles_open());
         self.close_jump_list();
         if versions {

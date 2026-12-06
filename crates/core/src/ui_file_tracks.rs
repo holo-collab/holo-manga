@@ -30,8 +30,7 @@ enum SubAct {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubtitleRow {
     pub name: String,
-    /// The grey line under the name: what kind of line it is. Every row has one, as the shared
-    /// list part draws two-line rows.
+    /// The grey line under the name; empty when the name says it all.
     pub detail: String,
     pub current: bool,
 }
@@ -82,23 +81,31 @@ impl AppState {
         })
     }
 
-    /// The lines of the list, each with what picking it does.
+    /// The lines of the list, each with what picking it does. A grey second line is there only
+    /// when it tells something: where a subtitle comes from while the list holds both the
+    /// source's files and the file's own tracks, and a track's own title.
     fn subtitle_acts(&self) -> Vec<(SubAct, SubtitleRow)> {
         let Some(p) = self.player.as_ref() else { return Vec::new() };
         let mut out = Vec::new();
         let fetched_on = p.sub_track.is_some();
-        out.push((SubAct::Off, SubtitleRow { name: "Off".into(), detail: "No subtitles".into(), current: !fetched_on && p.file_sub.is_none() }));
-        if let Some(v) = p.current_video() {
-            for (i, t) in v.subtitles.iter().enumerate() {
-                let name = if t.lang.is_empty() { format!("Track {}", i + 1) } else { t.lang.clone() };
-                out.push((SubAct::Fetched(i), SubtitleRow { name, detail: "Subtitle file".into(), current: p.sub_track == Some(i) }));
-            }
+        let fetched: &[crate::player::Track] = p.current_video().map_or(&[], |v| v.subtitles.as_slice());
+        let own = p.file_tracks.iter().filter(|t| t.kind == TrackKind::Sub).count();
+        let both = !fetched.is_empty() && own > 0;
+        out.push((SubAct::Off, SubtitleRow { name: "Off".into(), detail: String::new(), current: !fetched_on && p.file_sub.is_none() }));
+        for (i, t) in fetched.iter().enumerate() {
+            let name = if t.lang.is_empty() { format!("Track {}", i + 1) } else { t.lang.clone() };
+            let detail = if both { "Subtitle file".to_string() } else { String::new() };
+            out.push((SubAct::Fetched(i), SubtitleRow { name, detail, current: p.sub_track == Some(i) }));
         }
         let mut nth = 0;
         for (i, t) in p.file_tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Sub) {
             nth += 1;
             let name = language_name(&t.lang).unwrap_or_else(|| format!("Track {nth}"));
-            let detail = if t.label.is_empty() { "In the video".to_string() } else { format!("In the video · {}", t.label) };
+            let detail = match (both, t.label.is_empty()) {
+                (true, true) => "In the video".to_string(),
+                (true, false) => format!("In the video · {}", t.label),
+                (false, _) => t.label.clone(),
+            };
             out.push((SubAct::FileSub(i), SubtitleRow { name, detail, current: !fetched_on && p.file_sub == Some(t.id) }));
         }
         let sounds = p.file_tracks.iter().filter(|t| t.kind == TrackKind::Audio).count();
@@ -107,8 +114,7 @@ impl AppState {
             for (i, t) in p.file_tracks.iter().enumerate().filter(|(_, t)| t.kind == TrackKind::Audio) {
                 nth += 1;
                 let name = language_name(&t.lang).unwrap_or_else(|| format!("Sound {nth}"));
-                let detail = if t.label.is_empty() { "Spoken language".to_string() } else { format!("Spoken language · {}", t.label) };
-                out.push((SubAct::FileSound(i), SubtitleRow { name, detail, current: p.file_audio == Some(t.id) }));
+                out.push((SubAct::FileSound(i), SubtitleRow { name, detail: t.label.clone(), current: p.file_audio == Some(t.id) }));
             }
         }
         out
@@ -127,12 +133,23 @@ impl AppState {
             acts.iter().filter(|(a, _)| matches!(a, SubAct::Fetched(_) | SubAct::FileSub(_))).count(),
             acts.iter().filter(|(a, _)| matches!(a, SubAct::FileSound(_))).count(),
         );
-        let current = acts.iter().position(|(_, r)| r.current);
-        let rows = acts
-            .into_iter()
-            .enumerate()
-            .map(|(i, (_, r))| JumpRow { idx: i, name: r.name, sub: r.detail, read: false, current: r.current, downloaded: false })
-            .collect();
+        // Two sections (subtitles, spoken languages) get a heading each; a list of subtitles
+        // alone is already titled by the panel. A heading is a row that is not a choice.
+        let two = sounds > 0;
+        let heading = |name: &str| JumpRow { idx: 0, name: name.into(), sub: String::new(), read: false, current: false, downloaded: false, heading: true };
+        let mut rows = Vec::new();
+        if two {
+            rows.push(heading("Subtitles"));
+        }
+        let mut sound_started = false;
+        for (i, (act, r)) in acts.into_iter().enumerate() {
+            if two && !sound_started && matches!(act, SubAct::FileSound(_)) {
+                sound_started = true;
+                rows.push(heading("Spoken language"));
+            }
+            rows.push(JumpRow { idx: i, name: r.name, sub: r.detail, read: false, current: r.current, downloaded: false, heading: false });
+        }
+        let current = rows.iter().position(|r| r.current);
         let mut count = match subs {
             0 => "No subtitles".to_string(),
             1 => "1 subtitle".to_string(),

@@ -166,8 +166,8 @@ pub fn file_tracks_player(s: SampleSetup) -> (MangaDb, AppState) {
     let t = |id, kind, lang: &str, label: &str| FileTrack { id, kind, lang: lang.into(), label: label.into() };
     p.file_tracks = vec![
         t(1, TrackKind::Sub, "eng", ""),
-        t(2, TrackKind::Sub, "kor", "Signs and songs"),
-        t(1, TrackKind::Audio, "kor", ""),
+        t(2, TrackKind::Sub, "jpn", "Signs and songs"),
+        t(1, TrackKind::Audio, "jpn", ""),
         t(2, TrackKind::Audio, "eng", "Dub"),
     ];
     p.file_sub = Some(1);

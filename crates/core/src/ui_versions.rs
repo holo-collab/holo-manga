@@ -104,7 +104,7 @@ impl AppState {
         let rows = rows
             .into_iter()
             .enumerate()
-            .map(|(i, r)| JumpRow { idx: i, name: r.title, sub: r.detail, read: false, current: r.current, downloaded: false })
+            .map(|(i, r)| JumpRow { idx: i, name: r.title, sub: r.detail, read: false, current: r.current, downloaded: false, heading: false })
             .collect();
         let count = format!("{n} version{}", if n == 1 { "" } else { "s" });
         self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true, subs: false });
