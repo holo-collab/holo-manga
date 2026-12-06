@@ -931,6 +931,21 @@ class MainActivity : Activity() {
         }
     }
 
+    private val torrentCalls = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "torrentio-calls").apply { isDaemon = true } }
+
+    /** The loading line's numbers from the running add-on (never starts it). */
+    fun onPollTorrentStats(hash: String) {
+        torrentCalls.execute {
+            val v = TorrentioRoute.of(this).stats(hash) ?: return@execute
+            nativeTorrentStats(v[0], v[1], v[2], v[3], v[4] == 1L)
+        }
+    }
+
+    /** The player closed: a running add-on pauses what it was fetching. */
+    fun onCloseTorrent() {
+        torrentCalls.execute { TorrentioRoute.of(this).closeTorrent() }
+    }
+
     /** Relay that fetches video over HTTP/2 with the extension's headers (no disk cache, no call limit). */
     private val streamProxy by lazy {
         val base = extHost.httpClient()
@@ -1106,6 +1121,7 @@ class MainActivity : Activity() {
 
     private external fun nativeVideosLoaded(json: String, error: String)
     private external fun nativeVideoResolved(json: String, error: String)
+    private external fun nativeTorrentStats(downBps: Long, sharers: Long, haveBytes: Long, waitedMs: Long, blocked: Boolean)
     private external fun nativePlaybackState(playing: Boolean, buffering: Boolean, posMs: Long, durMs: Long, w: Int, h: Int)
     private external fun nativePlaybackError(msg: String)
     private external fun nativePlaybackCompleted()

@@ -33,6 +33,7 @@ use holo_video_gl::video_pass::VideoPass;
 enum Msg {
     VideosLoaded { json: String, error: String },
     VideoResolved { json: String, error: String },
+    TorrentStats { down_bps: u64, sharers: u32, have_bytes: u64, waited_ms: u64, blocked: bool },
     PlaybackState { playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32 },
     PlaybackError(String),
     PlaybackCompleted,
@@ -598,6 +599,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::VideoResolved { json, error } => {
                     state.on_video_resolved(&json, &error);
+                    dirty = true;
+                }
+                Msg::TorrentStats { down_bps, sharers, have_bytes, waited_ms, blocked } => {
+                    state.on_torrent_stats(manga_core::player::TorrentStats { down_bps, sharers, have_bytes, waited_ms, blocked });
                     dirty = true;
                 }
                 Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h } => {
@@ -1520,6 +1525,13 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::ResolveVideo { token } => {
                 let jt = env.new_string(&token)?;
                 env.call_method(obj, jni_str!("onResolveVideo"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jt)])?;
+            }
+            AppCmd::PollTorrentStats { hash } => {
+                let jh = env.new_string(&hash)?;
+                env.call_method(obj, jni_str!("onPollTorrentStats"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jh)])?;
+            }
+            AppCmd::CloseTorrent => {
+                env.call_method(obj, jni_str!("onCloseTorrent"), jni_sig!("()V"), &[])?;
             }
             AppCmd::PlayVideo { url, headers, resume_ms, title } => {
                 let map: serde_json::Map<String, serde_json::Value> =
@@ -2871,6 +2883,25 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoResolved
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::VideoResolved { json: jstr(env, &json), error: jstr(env, &error) });
         Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTorrentStats(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    down_bps: jlong,
+    sharers: jlong,
+    have_bytes: jlong,
+    waited_ms: jlong,
+    blocked: jboolean,
+) {
+    send(Msg::TorrentStats {
+        down_bps: down_bps.max(0) as u64,
+        sharers: sharers.clamp(0, u32::MAX as i64) as u32,
+        have_bytes: have_bytes.max(0) as u64,
+        waited_ms: waited_ms.max(0) as u64,
+        blocked,
     });
 }
 

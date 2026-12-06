@@ -97,4 +97,32 @@ class TorrentioRoute(
         if (metered() && c.mobileData() == false) return@with "{}" to OFF_ON_MOBILE
         c.post("resolve", JSONObject().put("token", token).toString(), TorrentioClient.RESOLVE_MS).shape("{}") { it }
     }
+
+    /**
+     * The add-on's numbers for the version that loads, for the loading line: down speed (bytes a
+     * second), sharers, bytes of the file on disk, milliseconds waited, and 1 when mobile data
+     * keeps it paused. Null when the add-on is not running (this never starts it) or did not answer.
+     */
+    fun stats(hash: String): LongArray? {
+        val b = peek() ?: return null
+        val text = TorrentioClient(b).stats(hash).getOrNull() ?: return null
+        return try {
+            val o = JSONObject(text)
+            longArrayOf(
+                o.optLong("down_bps"),
+                o.optLong("sharers"),
+                o.optLong("have_bytes"),
+                o.optLong("waited_ms"),
+                if (o.optString("state") == "blocked") 1L else 0L,
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** The player closed: a running add-on pauses what it was fetching (never starts it). */
+    fun closeTorrent() {
+        val b = peek() ?: return
+        TorrentioClient(b).close()
+    }
 }

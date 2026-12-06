@@ -61,6 +61,9 @@ class TorrentioClient(private val base: String) {
     /** Tells the add-on whether the connection is metered (mobile data). */
     fun network(metered: Boolean): Result<String> = post("network", JSONObject().put("metered", metered).toString())
 
+    /** What the add-on says about a version being loaded (its `stats`). */
+    fun stats(hash: String): Result<String> = get("stats", listOf("hash" to hash))
+
     /** The player closed: the add-on pauses its torrents. */
     fun close(): Result<String> = post("close", "{}")
 

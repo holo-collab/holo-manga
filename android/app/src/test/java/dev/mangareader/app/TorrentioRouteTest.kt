@@ -54,6 +54,7 @@ class TorrentioRouteTest {
             path.startsWith("/$secret/resolve") -> if (body.contains("bad")) 504 to """{"error":"Nobody is sharing this version right now. Pick another one."}""" else 200 to """{"token":"tio|a|1","url":"http://127.0.0.1:1/$secret/stream/a/1/x.mkv"}"""
             path.startsWith("/$secret/network") -> 200 to """{"metered":true,"blocked":true}"""
             path.startsWith("/$secret/close") -> 200 to "{}"
+            path.startsWith("/$secret/stats") -> if (path.contains("hash=bbbbbbbb")) 200 to """{"state":"blocked","down_bps":0,"sharers":0,"have_bytes":0,"waited_ms":0,"error":"You are on mobile data."}""" else 200 to """{"state":"loading","down_bps":2048,"up_bps":10,"sharers":3,"have_bytes":4096,"file_bytes":99999,"waited_ms":1500,"since_last_byte_ms":40,"error":""}""" 
             else -> 404 to ""
         }
         val bytes = out.toByteArray()
@@ -195,5 +196,31 @@ class TorrentioRouteTest {
     @Test
     fun the_player_waits_two_minutes_for_a_part_that_has_not_arrived() {
         assertEquals(120_000, TorrentioRoute.READ_LIMIT_MS)
+    }
+
+    @Test
+    fun the_numbers_of_the_version_that_loads_come_as_five_values() {
+        val got = route().stats("a".repeat(40))
+        assertEquals(listOf(2048L, 3L, 4096L, 1500L, 0L), got?.toList())
+        assertTrue(seen.any { it == "GET /$secret/stats?hash=${"a".repeat(40)}" })
+        assertEquals(1L, route().stats("b".repeat(40))?.get(4))
+    }
+
+    @Test
+    fun asking_for_the_numbers_never_starts_the_add_on() {
+        var started = 0
+        val r = TorrentioRoute({ started++; base }, { false }, peek = { null })
+        assertEquals(null, r.stats("a".repeat(40)))
+        assertEquals(0, started)
+        assertFalse(seen.any { it.contains("/stats") })
+    }
+
+    @Test
+    fun closing_through_the_route_tells_a_running_add_on_and_only_that() {
+        route().closeTorrent()
+        assertTrue(seen.contains("POST /$secret/close"))
+        seen.clear()
+        TorrentioRoute({ base }, { false }, peek = { null }).closeTorrent()
+        assertTrue(seen.isEmpty())
     }
 }
