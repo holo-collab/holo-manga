@@ -1013,3 +1013,37 @@ fn classic_and_frosted_glass_off_keep_the_download_sheet_at_the_bottom() {
         assert!(st.overlay_open());
     }
 }
+
+// ---- Round 2, E8: the category list opened from a title page ----
+
+#[test]
+fn the_category_list_from_a_title_page_grows_out_of_the_more_button_with_no_lifted_cover() {
+    let (_db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.categories = vec![manga_core_category(11, "Reading"), manga_core_category(12, "On hold")];
+    let hr = st.header_rects();
+    let more = hr.trailing.unwrap_or(hr.boxes[hr.n_boxes.saturating_sub(1)]);
+    st.add_detail_to_category();
+    let v = st.pop_view().expect("the category list is the shared glass menu");
+    assert!(v.cover.is_none(), "the title's cover is already on the page: nothing lifts");
+    assert_eq!(v.source, more, "the list grows out of the More button that offered it");
+    assert!(!v.dim, "the page behind is not dimmed");
+    assert!(v.rect.y >= more.y, "the list hangs from the button: {:?} against {:?}", v.rect, more);
+    assert!(v.rect.x >= 0.0 && v.rect.x + v.rect.w <= st.width, "inside the screen");
+    assert!(v.lines.iter().any(|l| l.label == "Default") && v.lines.iter().any(|l| l.label == "Reading"));
+}
+
+#[test]
+fn the_hold_menu_of_a_library_cover_still_lifts_the_cover() {
+    let (_db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = true;
+    let from = st.title_flow().cover;
+    let m = st.detail_manga.clone().unwrap();
+    st.open_cover_menu(m, from);
+    let v = st.pop_view().expect("glass menu");
+    assert!(v.cover.is_some(), "the held cover's menu keeps its lifted cover");
+}
+
+fn manga_core_category(id: i64, name: &str) -> crate::model::Category {
+    crate::model::Category { id, name: name.into(), sort_order: id as i32 }
+}

@@ -1292,7 +1292,9 @@ impl AppState {
     /// The category list for this title (the glass phone's "Add to category").
     pub(crate) fn add_detail_to_category(&mut self) {
         let Some(m) = self.detail_manga.clone() else { return };
-        let from = self.title_flow().cover;
+        // The list grows out of the More button, which offered it.
+        let hr = self.header_rects();
+        let from = hr.trailing.unwrap_or(hr.boxes[hr.n_boxes.saturating_sub(1)]);
         self.open_category_list_for(m, from);
     }
 }

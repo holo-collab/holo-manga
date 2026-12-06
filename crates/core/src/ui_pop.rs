@@ -377,6 +377,8 @@ impl AppState {
         let l = &menu.layout;
         let d = self.density;
         let (cover, source) = match &menu.target {
+            // From a title's own page: the list grows out of the control that offered it.
+            MenuFor::Title(_) if menu.on_page => (None, menu.from),
             MenuFor::Title(m) => {
                 let c = l.cover;
                 let src = match l.menu_beside {
@@ -404,7 +406,7 @@ impl AppState {
             (1u8, menu.from.x.to_bits(), menu.from.y.to_bits(), menu.categories, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
-        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: true, panel: None, sub: 0 })
+        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: !menu.on_page, panel: None, sub: 0 })
     }
 
     /// The lifted cover as it is now: from its grid place to the preview place with the menu's

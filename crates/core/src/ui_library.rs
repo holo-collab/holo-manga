@@ -194,6 +194,9 @@ pub struct CoverMenu {
     /// Where the held cover was, for the lifted copy.
     pub from: Rect,
     pub categories: bool,
+    /// Opened from a title's own page (its cover is already on screen): the glass list grows out
+    /// of the control that offered it (`from`), nothing lifts and the page is not dimmed.
+    pub on_page: bool,
     pub entries: Vec<CoverMenuItem>,
     pub layout: CoverMenuLayout,
 }
@@ -859,7 +862,7 @@ impl AppState {
             return;
         }
         match act {
-            TrayAct::Category => self.open_category_list(MenuFor::Picked, Rect::default()),
+            TrayAct::Category => self.open_category_list(MenuFor::Picked, Rect::default(), false),
             TrayAct::MarkRead => {
                 self.mark_titles_read(&picked, db);
             }
@@ -966,19 +969,20 @@ impl AppState {
         self.open_cover_menu(m, from);
     }
 
-    fn open_cover_menu(&mut self, m: MangaItem, from: Rect) {
-        let mut menu = CoverMenu { target: MenuFor::Title(m), from, categories: false, entries: Vec::new(), layout: CoverMenuLayout::default() };
+    pub(crate) fn open_cover_menu(&mut self, m: MangaItem, from: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Title(m), from, categories: false, on_page: false, entries: Vec::new(), layout: CoverMenuLayout::default() };
         self.fill_menu(&mut menu);
         self.cover_menu = Some(menu);
     }
 
     /// The category list for one title, opened from its page.
+    /// `from` is the control that offered it (the title page's More button).
     pub(crate) fn open_category_list_for(&mut self, m: MangaItem, from: Rect) {
-        self.open_category_list(MenuFor::Title(m), from);
+        self.open_category_list(MenuFor::Title(m), from, self.pop_glass());
     }
 
-    fn open_category_list(&mut self, target: MenuFor, from: Rect) {
-        let mut menu = CoverMenu { target, from, categories: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+    fn open_category_list(&mut self, target: MenuFor, from: Rect, on_page: bool) {
+        let mut menu = CoverMenu { target, from, categories: true, on_page, entries: Vec::new(), layout: CoverMenuLayout::default() };
         self.fill_menu(&mut menu);
         self.cover_menu = Some(menu);
     }
@@ -1015,6 +1019,13 @@ impl AppState {
         let (top_min, bottom_max) = (self.top_ins + 16.0 * d, self.height - self.bot_ins - 16.0 * d);
         let mut layout = CoverMenuLayout::default();
         match &menu.target {
+            MenuFor::Title(_) if menu.on_page => {
+                // From a title's page: the list hangs from the control that offered it.
+                let side = gp::SIDE_DP * d;
+                let x_lo = (self.content_left() + 8.0 * d).max(side);
+                layout.menu = self.place_menu(menu.from, menu.from.x + menu.from.w - w, x_lo, w, h);
+                layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
+            }
             MenuFor::Title(_) if self.pop_glass() => {
                 // The glass menu: the cover lifts to 150 wide with its name under it, the menu
                 // below, or above when there is no room below; everything inside the side
