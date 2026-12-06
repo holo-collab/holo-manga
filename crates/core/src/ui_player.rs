@@ -151,7 +151,7 @@ impl AppState {
         if self.modern() {
             !self.player_narrow_bar()
         } else {
-            self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty())
+            self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty()) || self.player_file_has_choices()
         }
     }
 
@@ -672,9 +672,11 @@ impl AppState {
                 self.open_jump_list();
                 return;
             }
-            let panel = if subs_shown && subs.contains(x, y) {
-                Some(PlayerPanel::Subtitles)
-            } else if modern && settings.contains(x, y) {
+            if subs_shown && subs.contains(x, y) {
+                self.open_subtitles_list();
+                return;
+            }
+            let panel = if modern && settings.contains(x, y) {
                 Some(PlayerPanel::Menu)
             } else if quality.contains(x, y) {
                 Some(PlayerPanel::Quality)

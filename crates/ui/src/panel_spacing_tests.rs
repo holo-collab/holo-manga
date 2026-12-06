@@ -31,7 +31,7 @@ const KNOWN: &[(ModalKind, &str)] = &[];
 
 /// The chapter and episode list, and the version list: one panel with other rows.
 fn is_list(kind: ModalKind) -> bool {
-    matches!(kind, ModalKind::Jump | ModalKind::Versions)
+    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles)
 }
 
 fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
@@ -245,7 +245,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
 /// The same state with the panel closed (the page as it is behind).
 fn close_it(st: &mut AppState, kind: ModalKind) {
     match kind {
-        ModalKind::Jump | ModalKind::Versions => st.close_jump_list(),
+        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles => st.close_jump_list(),
         ModalKind::PlayerPanel => {
             if let Some(p) = st.player.as_mut() {
                 p.drawer_open = false;
@@ -273,7 +273,7 @@ fn the_thirty_second_message_keeps_its_place_and_gaps() {
             let d = size.3;
             let (_db, mut st) = manga_core::ui::modal_samples::versions_player(setup(look, size));
             st.pick_version(0);
-            st.on_torrent_stats(TorrentStats { down_bps: 0, sharers: 2, have_bytes: 0, waited_ms: 31_000, blocked: false });
+            st.on_torrent_stats(TorrentStats { down_bps: 0, sharers: 2, have_bytes: 0, waited_ms: 31_000, blocked: false, ..Default::default() });
             assert!(st.player_torrent_message());
             let all = draw_rest(&gl, &mut r, &mut pages, &mut st);
             let (card, btn) = (st.player_torrent_card(), st.player_torrent_button());

@@ -28,10 +28,12 @@ pub enum ModalKind {
     Migrate,
     /// The Torrentio add-on's version list (the episode list's panel with other rows).
     Versions,
+    /// The subtitle button's list: subtitles and spoken languages (the episode list's panel).
+    Subtitles,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 12] = [
+    pub const ALL: [ModalKind; 13] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::Jump,
@@ -44,6 +46,7 @@ impl ModalKind {
         ModalKind::LibraryPanel,
         ModalKind::Migrate,
         ModalKind::Versions,
+        ModalKind::Subtitles,
     ];
 }
 
@@ -67,7 +70,7 @@ impl AppState {
         // The chapter and episode list over the reader or the player.
         if self.jump_open {
             if let Some(l) = self.jump_layout() {
-                return Some((if self.versions_open() { ModalKind::Versions } else { ModalKind::Jump }, l.panel));
+                return Some((if self.versions_open() { ModalKind::Versions } else if self.subtitles_open() { ModalKind::Subtitles } else { ModalKind::Jump }, l.panel));
             }
         }
         match self.screen {

@@ -531,16 +531,20 @@ fn subs_button_opens_a_list_with_off_first() {
     tap(&mut st, &db, 1100.0, 1300.0, 10_000); // controls on
     let r = st.player_subs_rect();
     tap_rect(&mut st, &db, r, 11_000);
-    assert!(st.player_drawer_open());
-    assert_eq!(panel_labels(&st), ["Subtitles", "Off", "French", "English *"]);
+    // The shared list part's panel (the episode list's own), with Off first.
+    assert!(st.jump_open && !st.player_drawer_open());
+    let rows: Vec<(String, bool)> = st.subtitle_rows().into_iter().map(|r| (r.name, r.current)).collect();
+    assert_eq!(rows, [("Off".to_string(), false), ("French".to_string(), false), ("English".to_string(), true)]);
     st.cmds.clear();
-    tap_panel(&mut st, &db, "French", 12_000);
-    assert!(!st.player_drawer_open(), "picking closes the list");
+    let fr = st.jump_row_rect(1).unwrap();
+    tap_rect(&mut st, &db, fr, 12_000);
+    assert!(!st.jump_open, "picking closes the list");
     assert_eq!(st.player.as_ref().unwrap().sub_track, Some(0));
     assert_eq!(sub_cmd(&st).as_deref(), Some("https://v/fr.vtt"));
     assert!(st.player_osd_visible(), "the controls stay up after picking");
     tap_rect(&mut st, &db, r, 15_000);
-    tap_panel(&mut st, &db, "Off", 16_000);
+    let off = st.jump_row_rect(0).unwrap();
+    tap_rect(&mut st, &db, off, 16_000);
     let p = st.player.as_ref().unwrap();
     assert_eq!(p.sub_track, None);
     assert!(p.sub_text.is_none());

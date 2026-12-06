@@ -42,6 +42,8 @@ pub struct JumpList {
     pub current: Option<usize>,
     /// The Torrentio add-on's versions, not chapters or episodes.
     pub versions: bool,
+    /// The player's subtitles and spoken languages.
+    pub subs: bool,
 }
 
 /// Where the parts of the open panel are.
@@ -141,7 +143,7 @@ impl AppState {
         let unit = if anime { "episode" } else { "chapter" };
         let count = format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
         let current = rows.iter().position(|r| r.current);
-        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current, versions: false })
+        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current, versions: false, subs: false })
     }
 
     /// The list now open, if one is.
@@ -154,6 +156,9 @@ impl AppState {
         // The version list grows out of the settings button, where "Quality" lives.
         if self.versions_open() {
             return self.player_settings_rect();
+        }
+        if self.subtitles_open() {
+            return if self.player_shows_subs_button() { self.player_subs_rect() } else { self.player_settings_rect() };
         }
         match self.screen {
             Screen::Player => self.player_list_rect(),
@@ -383,10 +388,14 @@ impl AppState {
     /// and that chapter (or episode) opens in place. Picking the open one only closes.
     pub fn jump_pick(&mut self, pos: usize, now_ms: u64, db: &MangaDb) {
         let Some(row) = self.jump_rows().and_then(|l| l.rows.get(pos)).cloned() else { return };
-        let versions = self.versions_open();
+        let (versions, subs) = (self.versions_open(), self.subtitles_open());
         self.close_jump_list();
         if versions {
             self.pick_version(row.idx);
+            return;
+        }
+        if subs {
+            self.pick_subtitle_row(row.idx);
             return;
         }
         if row.current {

@@ -94,7 +94,7 @@ fn the_button_has_a_light_and_a_tip_on_the_same_rectangle() {
 fn fingerprint(st: &AppState) -> String {
     let Some(p) = st.player.as_ref() else { return format!("closed {:?}", st.screen) };
     format!(
-        "{:?}|{}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}",
+        "{:?}|{}|{}|{:?}|{}|{}|{}|{:?}|{:?}|{}|{}|{}",
         st.screen,
         st.cmds.len(),
         p.drawer_open,
@@ -106,6 +106,7 @@ fn fingerprint(st: &AppState) -> String {
         p.current,
         p.episode_idx,
         st.settings.player_upscaler.len() + st.settings.player_smooth as usize,
+        st.jump_open,
     )
 }
 
@@ -121,14 +122,13 @@ fn panel_scene(look: Look, panel: Option<PlayerPanel>) -> (MangaDb, AppState) {
     (db, st)
 }
 
-const PANELS: [Option<PlayerPanel>; 8] = [
+const PANELS: [Option<PlayerPanel>; 7] = [
     None,
     Some(PlayerPanel::Menu),
     Some(PlayerPanel::Look),
     Some(PlayerPanel::Upscaler),
     Some(PlayerPanel::Smooth),
     Some(PlayerPanel::Speed),
-    Some(PlayerPanel::Subtitles),
     Some(PlayerPanel::Quality),
 ];
 
@@ -154,7 +154,7 @@ fn a_click_at_the_middle_of_every_player_spot_does_something() {
 #[test]
 fn the_open_panels_lines_each_have_a_light_inside_the_panel() {
     for (name, look) in LOOKS {
-        for panel in [PlayerPanel::Menu, PlayerPanel::Look, PlayerPanel::Upscaler, PlayerPanel::Smooth, PlayerPanel::Speed, PlayerPanel::Subtitles] {
+        for panel in [PlayerPanel::Menu, PlayerPanel::Look, PlayerPanel::Upscaler, PlayerPanel::Smooth, PlayerPanel::Speed] {
             let (_db, st) = panel_scene(look, Some(panel));
             let dr = st.player_drawer_rect();
             let spots = st.hover_spots();

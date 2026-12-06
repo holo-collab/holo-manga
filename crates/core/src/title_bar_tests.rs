@@ -134,7 +134,7 @@ fn an_upright_phone_keeps_rotate_on_the_bar_and_moves_subtitles_into_the_setting
     assert!(room >= 60.0 * 3.0, "the name has {} dp", room / 3.0);
     st.player.as_mut().unwrap().panel = crate::player::PlayerPanel::Menu;
     let items = st.player_panel_items();
-    assert!(items.iter().any(|(l, _, a)| l == "Subtitles" && *a == Some(PanelAct::Open(crate::player::PlayerPanel::Subtitles))));
+    assert!(items.iter().any(|(l, _, a)| l == "Subtitles" && *a == Some(PanelAct::OpenSubtitles)));
     assert!(!items.iter().any(|(l, _, _)| l == "Rotate screen"), "rotate is not in the list");
     // Tapping the rotate button on the bar turns the screen.
     let upright_before = st.player.as_ref().unwrap().upright_lock;
@@ -152,7 +152,7 @@ fn an_upright_phone_keeps_rotate_on_the_bar_and_moves_subtitles_into_the_setting
     let r = st.player_drawer_row_rect(i);
     st.on_touch(0, r.x + r.w * 0.5, r.y + r.h * 0.5, 3000, &db);
     st.on_touch(2, r.x + r.w * 0.5, r.y + r.h * 0.5, 3030, &db);
-    assert_eq!(st.player.as_ref().unwrap().panel, crate::player::PlayerPanel::Subtitles);
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Subtitles), "the row opens the subtitle list");
     // A wide screen: both on the bar, no Subtitles row.
     let (_db, mut wide) = player(Look::Modern);
     sized(&mut wide, 2340.0, 1080.0, 3.0);

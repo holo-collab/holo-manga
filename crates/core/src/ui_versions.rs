@@ -107,7 +107,7 @@ impl AppState {
             .map(|(i, r)| JumpRow { idx: i, name: r.title, sub: r.detail, read: false, current: r.current, downloaded: false })
             .collect();
         let count = format!("{n} version{}", if n == 1 { "" } else { "s" });
-        self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true });
+        self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true, subs: false });
     }
 
     /// The list was put away (a tap outside, the X, Back). With no version ever chosen there is
@@ -160,7 +160,8 @@ impl AppState {
     }
 
     fn quiet(s: Option<&TorrentStats>) -> bool {
-        s.is_some_and(|s| !s.blocked && s.have_bytes == 0 && s.waited_ms >= TORRENT_QUIET_MS)
+        // At the start: nothing of the file for 30 seconds. In the middle: no byte for 30 seconds.
+        s.is_some_and(|s| !s.blocked && ((s.have_bytes == 0 && s.waited_ms >= TORRENT_QUIET_MS) || s.since_last_byte_ms >= TORRENT_QUIET_MS))
     }
 
     /// The loading line, while a version loads or buffers and the add-on has said something.

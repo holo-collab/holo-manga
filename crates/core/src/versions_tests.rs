@@ -528,3 +528,77 @@ fn the_loading_line_has_one_fixed_gap_under_the_skip_row_and_clear_of_the_bottom
         assert!(!st.player_skip_hidden() && !st.player_torrent_replaces());
     }
 }
+
+// ---- a video that dries up in the middle of playing ----
+
+/// A version that played: the video is going, then it stalls (buffering).
+fn playing_then_stalled() -> (MangaDb, AppState) {
+    let (db, mut st) = loading();
+    st.on_video_resolved(&resolved(&format!("tio|{H1}|15")), "");
+    st.on_playback_state(true, false, 60_000, 1_400_000, 1920, 1080, &db);
+    st.on_playback_state(true, true, 60_000, 1_400_000, 1920, 1080, &db);
+    (db, st)
+}
+
+fn dry(since_last_byte_ms: u64) -> TorrentStats {
+    TorrentStats { down_bps: 0, sharers: 2, have_bytes: 90_000_000, waited_ms: 200_000, since_last_byte_ms, ..Default::default() }
+}
+
+#[test]
+fn a_video_that_dries_up_in_the_middle_offers_another_version() {
+    let (db, mut st) = playing_then_stalled();
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PollTorrentStats { .. })) || st.player.as_ref().unwrap().buffering);
+    st.on_torrent_stats(dry(29_999));
+    assert!(!st.player_torrent_message(), "29 seconds is not yet");
+    st.on_torrent_stats(dry(30_000));
+    assert!(st.player_torrent_message(), "buffering with no byte for 30 seconds shows the card");
+    let b = st.player_torrent_button();
+    assert!(b.w > 0.0);
+    st.player.as_mut().unwrap().osd_visible = true;
+    st.player.as_mut().unwrap().osd_until = u64::MAX;
+    st.cmds.clear();
+    tap(&mut st, &db, b);
+    assert!(st.jump_open, "Pick another version opens the list");
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Versions));
+    // The new pick carries on from where the video was.
+    st.pick_version(1);
+    assert_eq!(st.player.as_ref().unwrap().resume_ms, 60_000);
+}
+
+#[test]
+fn the_middle_card_goes_as_soon_as_bytes_arrive() {
+    let (_db, mut st) = playing_then_stalled();
+    st.on_torrent_stats(dry(45_000));
+    assert!(st.player_torrent_message());
+    st.needs_redraw = false;
+    st.on_torrent_stats(TorrentStats { down_bps: 800_000, have_bytes: 91_000_000, since_last_byte_ms: 300, ..dry(0) });
+    assert!(!st.player_torrent_message());
+    assert!(st.needs_redraw, "the card is taken off the screen");
+}
+
+#[test]
+fn a_dry_spell_that_ended_does_not_come_back_with_the_next_stall() {
+    let (db, mut st) = playing_then_stalled();
+    st.on_torrent_stats(dry(45_000));
+    assert!(st.player_torrent_message());
+    // Playing again, then a short stall: the old numbers are not shown while the new ones wait.
+    st.on_playback_state(true, false, 61_000, 1_400_000, 1920, 1080, &db);
+    st.on_playback_state(true, true, 70_000, 1_400_000, 1920, 1080, &db);
+    assert!(!st.player_torrent_message(), "stale numbers are dropped");
+    assert!(st.player_torrent_line().is_none());
+}
+
+#[test]
+fn a_paused_video_never_shows_the_card() {
+    let (db, mut st) = playing_then_stalled();
+    st.on_playback_state(false, false, 60_000, 1_400_000, 1920, 1080, &db);
+    st.on_torrent_stats(dry(120_000));
+    assert!(!st.player_torrent_message(), "not buffering: nothing is waited for");
+}
+
+#[test]
+fn a_mid_play_dry_spell_on_mobile_data_is_not_called_nothing_arrived() {
+    let (_db, mut st) = playing_then_stalled();
+    st.on_torrent_stats(TorrentStats { blocked: true, ..dry(60_000) });
+    assert!(!st.player_torrent_message());
+}

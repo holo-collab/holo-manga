@@ -1409,6 +1409,13 @@ impl App {
                     self.video_ctl(holo_rtx_player::engine::Ctl::Volume(frac));
                 }
                 #[cfg(video)]
+                AppCmd::SetFileTrack { kind, id } => {
+                    use holo_rtx_player::engine::{Ctl, TrackKind as Kind};
+                    // A fetched subtitle taken off the picture goes first, so it cannot undo this.
+                    self.sync_subtitles();
+                    self.video_ctl(Ctl::Track(if kind == manga_core::player::TrackKind::Sub { Kind::Sub } else { Kind::Audio }, id));
+                }
+                #[cfg(video)]
                 AppCmd::FetchSubtitle { url, headers } => video::fetch_subtitle(url, headers, self.send.clone()),
                 AppCmd::ToggleFullscreen => self.toggle_fullscreen(),
                 AppCmd::Haptic => {}
@@ -1638,6 +1645,14 @@ impl App {
                     Note::Ended => st.on_playback_completed(db),
                     Note::Failed(e) => st.on_playback_error(&e),
                     Note::Said(t) => log::info!("video: {t}"),
+                    Note::Tracks(list) => {
+                        use holo_rtx_player::engine::TrackKind as Kind;
+                        let kind = |k| if k == Kind::Sub { manga_core::player::TrackKind::Sub } else { manga_core::player::TrackKind::Audio };
+                        let selected = |want| list.iter().find(|t| t.kind == want && t.selected).map(|t| t.id);
+                        let (sub, audio) = (selected(Kind::Sub), selected(Kind::Audio));
+                        let tracks = list.iter().map(|t| manga_core::player::FileTrack { id: t.id, kind: kind(t.kind), lang: t.lang.clone(), label: t.title.clone() }).collect();
+                        st.on_file_tracks(tracks, sub, audio);
+                    }
                     Note::Lowered(t) => {
                         log::info!("video: told the person: {t}");
                         st.on_player_note(&t);
