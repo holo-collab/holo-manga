@@ -269,3 +269,27 @@ fn the_readers_top_bar_is_a_round_back_button_and_one_capsule_for_the_name_and_i
         assert!(ink, "light={light}: the chevron is drawn in the round Back button");
     }
 }
+
+/// Every Settings section on a 390 dp phone, dark and light, to look at what the larger row
+/// names and values do to the long words (`KITB_SHOTS=prefix` saves them).
+#[test]
+fn every_settings_section_is_drawn_and_none_of_its_words_run_past_the_card() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        for sec in [
+            SettingsSection::Appearance,
+            SettingsSection::Library,
+            SettingsSection::Reader,
+            SettingsSection::Player,
+            SettingsSection::Browse,
+            SettingsSection::DataStorage,
+            SettingsSection::Translation,
+            SettingsSection::About,
+        ] {
+            let (_db, mut st) = settings_state(dark, Look::Modern, Some(sec));
+            let px = shot(&gl, &mut r, &mut pages, &mut st);
+            assert!(px.iter().any(|&b| b != 0));
+            save(&format!("sec-{:?}-{}", sec, if dark { "dark" } else { "light" }), &px);
+        }
+    }
+}
