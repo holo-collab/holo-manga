@@ -96,8 +96,12 @@ fn reader_with_n(look: Look, light: bool, glass: bool, size: (&str, f32, f32, f3
     for i in 0..22 {
         r.page_sizes.insert(i, (pw, ph));
     }
-    let key = r.page_key(2);
-    pages.upload_rgba(gl, key, pw, ph, &px);
+    // The pages on show are in (two side by side on the unfolded phone), so no loading
+    // indicator is spinning behind the list: it would ask for frames.
+    let keys: Vec<String> = (2..4).map(|i| r.page_key(i)).collect();
+    for key in keys {
+        pages.upload_rgba(gl, key, pw, ph, &px);
+    }
     st
 }
 
@@ -181,7 +185,7 @@ fn the_chapter_list_of_the_reader_in_each_look_size_and_theme() {
             let l = st.jump_layout().expect("open");
             assert!(differ(&before, &px, st.width as u32, l.panel) > 0.15, "{name}: the panel is drawn over the page");
             // At rest nothing moves and nothing is asked for: no frames wanted, the same picture again.
-            assert!(!st.needs_scroll_frame() && !r.wants_redraw(), "{name}: at rest");
+            assert!(!st.needs_scroll_frame() && !r.wants_redraw(), "{name}: at rest (scroll frame {}, redraw {})", st.needs_scroll_frame(), r.wants_redraw());
             let (again, _) = rest(&gl, &mut r, &mut pages, &mut st, false);
             assert!(px == again, "{name}: a second frame at rest is the same picture");
             if look == Look::Classic {
