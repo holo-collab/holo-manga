@@ -37,9 +37,11 @@ fn draw_card(batch: &mut Batch, pal: &Palette, d: f32, card: Rect) {
     batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
 }
 
-/// The rule above the second and later rows of a card: 1 dp, the whole width.
-fn draw_rule(batch: &mut Batch, pal: &Palette, d: f32, card_x: f32, card_w: f32, y: f32) {
-    batch.rect(Rect::new(card_x, y, card_w, d), Rgba::hex(pal.row_div), 0.0);
+/// The rule above the second and later rows of a card: 1 dp, from the row's words to 16 dp
+/// short of the card's right edge (Apple's grouped list).
+fn draw_rule(batch: &mut Batch, pal: &Palette, d: f32, card_x: f32, card_w: f32, text_x: f32, y: f32) {
+    let right = card_x + card_w - gp::ROW_PAD_X_DP * d;
+    batch.rect(Rect::new(text_x, y, (right - text_x).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
 }
 
 /// A row's name and grey line, centred as a block in the 82 high row. A greyed name is a
@@ -151,7 +153,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let grouped = g.len() > 1;
                 let parts = st.updates_parts_in(cell.x, cell.w, *ry, *rh, grouped);
                 if !was_first && !wide {
-                    draw_rule(batch, pal, d, card_x, card_w, y);
+                    draw_rule(batch, pal, d, card_x, card_w, parts.text_x, y);
                 }
                 let u = &st.updates[*i];
                 key.clear();
@@ -278,7 +280,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 let (fx, fw) = view.frames[n];
                 let parts = if wide { st.history_parts_in(fx, fw, *y, *h) } else { st.history_parts_at(*y, *h) };
                 if !was_first && !wide {
-                    draw_rule(batch, pal, d, card_x, card_w, *y);
+                    draw_rule(batch, pal, d, card_x, card_w, parts.text_x, *y);
                 }
                 let e = &st.history[*i];
                 key.clear();

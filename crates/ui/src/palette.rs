@@ -149,9 +149,11 @@ pub enum Role {
     Meta,
     /// A title's big name at the top of its page (Modern 22; Classic keeps Heading's look).
     BigName,
+    /// The small grey note under a card (Modern 15, as Apple's footer; Classic keeps Meta's look).
+    Footer,
 }
 
-pub const ROLE_COUNT: usize = 21;
+pub const ROLE_COUNT: usize = 22;
 
 /// One role's size (in dp, multiply by the density) and weight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -183,20 +185,20 @@ impl TypeScale {
     }
 }
 
-/// Modern, from the glass mockup: six sizes (26 page title, 22 big name, 17 opened-page
-/// title and dialog line, 15 names and buttons, 13 grey lines, chips and labels, 11 bar
-/// words and badges); bold only for page titles and badges, medium for the rest of the
-/// names, regular for the grey lines. (22 is the title page's name, drawn by that page.)
+/// Modern, from Apple's kit: six sizes (34 large page title, 22 big name, 17 row names, values,
+/// headings and opened-page titles, 15 buttons and footers, 13 grey lines and chips, 11 bar
+/// words and badges); bold for titles, headings and badges (the kit's semibold), regular for
+/// row names and values, medium for buttons. (22 is the title page's name, drawn by that page.)
 pub const MODERN_TYPE: TypeScale = TypeScale {
     styles: [
-        ts(26.0, Weight::Bold),    // PageTitle: a tab page's title
-        ts(17.0, Weight::Medium),  // SubTitle: an opened page's title (the boards' 600 is drawn medium)
-        ts(17.0, Weight::Medium),  // Heading: a dialog's or empty page's line
+        ts(34.0, Weight::Bold),    // PageTitle: a tab page's large title (Apple's 34 bold)
+        ts(17.0, Weight::Bold),    // SubTitle: an opened page's title (Apple's 17 semibold; we have bold)
+        ts(17.0, Weight::Bold),    // Heading: a dialog's or empty page's line
         ts(17.0, Weight::Medium),  // Wordmark
-        ts(13.0, Weight::Medium),  // SectionLabel: the label over a card
-        ts(15.0, Weight::Medium),  // RowTitle
+        ts(17.0, Weight::Bold),    // SectionLabel: the heading over a card (Apple's 17 semibold, grey)
+        ts(17.0, Weight::Regular), // RowTitle: Apple's 17 regular
         ts(13.0, Weight::Regular), // RowDesc
-        ts(13.0, Weight::Medium),  // RowValue
+        ts(17.0, Weight::Regular), // RowValue: the grey value at a row's end, as large as its name
         ts(15.0, Weight::Regular), // Body
         ts(13.0, Weight::Medium),  // CoverTitle
         ts(13.0, Weight::Medium),  // CoverTitleWide
@@ -210,6 +212,7 @@ pub const MODERN_TYPE: TypeScale = TypeScale {
         ts(11.0, Weight::Bold),    // Badge
         ts(13.0, Weight::Regular), // Meta
         ts(22.0, Weight::Bold),    // BigName: a title's name on its page
+        ts(15.0, Weight::Regular), // Footer: the grey note under a card
     ],
 };
 
@@ -237,6 +240,7 @@ pub const CLASSIC_TYPE: TypeScale = TypeScale {
         ts(11.0, Weight::Bold),    // Badge
         ts(11.0, Weight::Regular), // Meta
         ts(17.0, Weight::Bold),    // BigName
+        ts(11.0, Weight::Regular), // Footer
     ],
 };
 
@@ -361,7 +365,7 @@ pub const MODERN_DARK: Palette = Palette {
     track: 0xFFFFFF,
     track_alpha: 0.12,
     r_cover: 12.0,
-    r_card: 20.0,
+    r_card: 26.0,
     r_button: 27.0,
     r_sheet: 32.0,
     round: true,
@@ -425,7 +429,7 @@ pub const MODERN_LIGHT: Palette = Palette {
     track: 0x000000,
     track_alpha: 0.12,
     r_cover: 12.0,
-    r_card: 20.0,
+    r_card: 26.0,
     r_button: 27.0,
     r_sheet: 32.0,
     round: true,
@@ -552,7 +556,7 @@ mod tests {
     const B: Weight = Weight::Bold;
 
     fn all_roles() -> [Role; ROLE_COUNT] {
-        [PageTitle, SubTitle, Heading, Wordmark, SectionLabel, RowTitle, RowDesc, RowValue, Body, CoverTitle, CoverTitleWide, Chip, Button, PrimaryButton, TabLabel, NavLabel, SideItem, SideItemOn, Badge, Meta, BigName]
+        [PageTitle, SubTitle, Heading, Wordmark, SectionLabel, RowTitle, RowDesc, RowValue, Body, CoverTitle, CoverTitleWide, Chip, Button, PrimaryButton, TabLabel, NavLabel, SideItem, SideItemOn, Badge, Meta, BigName, Footer]
     }
 
     #[test]
@@ -582,11 +586,11 @@ mod tests {
         // buttons, 13 grey lines and chips, 11 bar words and badges.
         for (name, p) in [("dark", &MODERN_DARK), ("light", &MODERN_LIGHT)] {
             let want = [
-                (PageTitle, 26.0, B), (SubTitle, 17.0, M), (Heading, 17.0, M), (Wordmark, 17.0, M),
-                (SectionLabel, 13.0, M), (RowTitle, 15.0, M), (RowDesc, 13.0, R), (RowValue, 13.0, M),
+                (PageTitle, 34.0, B), (SubTitle, 17.0, B), (Heading, 17.0, B), (Wordmark, 17.0, M),
+                (SectionLabel, 17.0, B), (RowTitle, 17.0, R), (RowDesc, 13.0, R), (RowValue, 17.0, R),
                 (Body, 15.0, R), (CoverTitle, 13.0, M), (CoverTitleWide, 13.0, M), (Chip, 13.0, M),
                 (Button, 15.0, M), (PrimaryButton, 15.0, M), (TabLabel, 15.0, M), (NavLabel, 11.0, M),
-                (SideItem, 15.0, M), (SideItemOn, 15.0, M), (Badge, 11.0, B), (Meta, 13.0, R), (BigName, 22.0, B),
+                (SideItem, 15.0, M), (SideItemOn, 15.0, M), (Badge, 11.0, B), (Meta, 13.0, R), (BigName, 22.0, B), (Footer, 15.0, R),
             ];
             let mut sizes: Vec<f32> = Vec::new();
             for (role, size, weight) in want {
@@ -596,15 +600,15 @@ mod tests {
                 }
             }
             sizes.sort_by(|a, b| b.total_cmp(a));
-            assert_eq!(sizes, [26.0, 22.0, 17.0, 15.0, 13.0, 11.0], "{name}: only the six sizes");
+            assert_eq!(sizes, [34.0, 22.0, 17.0, 15.0, 13.0, 11.0], "{name}: only the six sizes");
         }
     }
 
     #[test]
-    fn modern_is_bold_only_for_titles_and_badges() {
+    fn modern_is_bold_only_for_titles_headings_and_badges() {
         for role in all_roles() {
             let bold = MODERN_DARK.ty.weight(role) == B;
-            assert_eq!(bold, matches!(role, PageTitle | BigName | Badge), "{role:?}");
+            assert_eq!(bold, matches!(role, PageTitle | SubTitle | Heading | SectionLabel | BigName | Badge), "{role:?}");
         }
     }
 
@@ -615,7 +619,7 @@ mod tests {
             (SectionLabel, 12.0, M), (RowTitle, 15.0, M), (RowDesc, 12.0, R), (RowValue, 13.0, M),
             (Body, 15.0, R), (CoverTitle, 12.0, M), (CoverTitleWide, 13.0, M), (Chip, 12.0, M),
             (Button, 13.0, M), (PrimaryButton, 16.0, M), (TabLabel, 13.0, B), (NavLabel, 11.0, B),
-            (SideItem, 15.0, R), (SideItemOn, 15.0, B), (Badge, 11.0, B), (Meta, 11.0, R), (BigName, 17.0, B),
+            (SideItem, 15.0, R), (SideItemOn, 15.0, B), (Badge, 11.0, B), (Meta, 11.0, R), (BigName, 17.0, B), (Footer, 11.0, R),
         ];
         for (role, size, weight) in want {
             assert_eq!(CLASSIC.ty.get(role), TextStyle { size, weight }, "classic {role:?}");
@@ -625,8 +629,8 @@ mod tests {
     #[test]
     fn the_palette_hands_out_the_scale_of_its_look() {
         assert_eq!(CLASSIC.px(PageTitle, 2.0), 36.0);
-        assert_eq!(MODERN_LIGHT.px(PageTitle, 2.0), 52.0);
-        assert_eq!(MODERN_DARK.weight(RowTitle), M);
+        assert_eq!(MODERN_LIGHT.px(PageTitle, 2.0), 68.0);
+        assert_eq!(MODERN_DARK.weight(RowTitle), R);
         assert!(std::ptr::eq(MODERN_DARK.ty, MODERN_LIGHT.ty));
     }
 
@@ -700,8 +704,8 @@ mod tests {
         assert_eq!((l.ring, l.bg, l.card, l.text, l.sub), (0x7C8594, 0xF2F4F7, 0xFFFFFF, 0x11151C, 0x4F5866));
         assert_eq!((d.bg, d.card, d.text, d.sub), (0x0E1116, 0x171B22, 0xEEF2F7, 0xA3ACB9));
         // Bars and cards: 32 / 20, covers 12, sheets 32.
-        assert_eq!([d.r_cover, d.r_card, d.r_sheet], [12.0, 20.0, 32.0]);
-        assert_eq!([l.r_cover, l.r_card, l.r_sheet], [12.0, 20.0, 32.0]);
+        assert_eq!([d.r_cover, d.r_card, d.r_sheet], [12.0, 26.0, 32.0]);
+        assert_eq!([l.r_cover, l.r_card, l.r_sheet], [12.0, 26.0, 32.0]);
         // The header and bars are the page itself.
         assert_eq!([d.bar, l.bar], [d.bg, l.bg]);
         // Classic's glass colours are inert (square, solid, no shadow).

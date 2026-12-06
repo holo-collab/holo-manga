@@ -71,7 +71,7 @@ fn save(name: &str, px: &[u8]) {
 
 /// The board's More: 386 manga and 2 anime, Incognito on, a locked private library, four
 /// categories, two downloading, nothing waiting to translate.
-fn more_state(dark: bool, look: Look) -> (MangaDb, AppState) {
+pub(crate) fn more_state(dark: bool, look: Look) -> (MangaDb, AppState) {
     let (db, mut st) = base(dark, look);
     st.library = vec![MangaItem::default(); 386];
     st.other_side_count = 2;
@@ -93,7 +93,7 @@ fn job(title: &str, n: i32, state: DlState) -> DownloadJob {
     }
 }
 
-fn settings_state(dark: bool, look: Look, sec: Option<SettingsSection>) -> (MangaDb, AppState) {
+pub(crate) fn settings_state(dark: bool, look: Look, sec: Option<SettingsSection>) -> (MangaDb, AppState) {
     let (db, mut st) = base(dark, look);
     st.screen = Screen::Main(MainTab::More);
     st.push_screen(match sec {

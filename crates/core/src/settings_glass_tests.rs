@@ -266,15 +266,15 @@ fn appearance_stands_where_the_board_has_it() {
     let (_db, st) = appearance(Look::Modern, false);
     let (d, hb) = (st.density, st.header_bottom());
     let [classic, modern] = st.look_card_rects();
-    assert_eq!(classic.y, hb + 37.0 * d, "label Look, then the cards");
+    assert_eq!(classic.y, hb + 41.0 * d, "label Look, then the cards");
     assert_eq!(classic.h, 172.0 * d);
     assert_eq!((classic.x, modern.x - classic.x - classic.w), (16.0 * d, 12.0 * d));
     assert_eq!(modern.x + modern.w, W - 16.0 * d);
     let seg = st.theme_option_rects();
-    assert_eq!(seg[0].y, hb + (37.0 + 172.0 + 24.0 + 26.0) * d, "label Theme 24 under the cards, then the track");
+    assert_eq!(seg[0].y, hb + (41.0 + 172.0 + 24.0 + 26.0 + 4.0) * d, "label Theme 24 under the cards, then the track");
     assert_eq!(seg[0].h, 36.0 * d);
     let f = st.frosted_row_rect();
-    assert_eq!(f.y, hb + (37.0 + 172.0 + 24.0 + 26.0 + 36.0 + 12.0) * d);
+    assert_eq!(f.y, hb + (41.0 + 172.0 + 24.0 + 26.0 + 4.0 + 36.0 + 12.0) * d);
 }
 
 #[test]

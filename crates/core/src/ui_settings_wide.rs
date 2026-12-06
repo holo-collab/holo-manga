@@ -92,7 +92,7 @@ impl AppState {
     /// word), with its text size and its widest room, both in dp.
     pub fn settings_end_word<'a>(&self, kind: &'a SetRowKind) -> Option<(&'a str, f32, f32)> {
         match kind {
-            SetRowKind::Value(v) => Some((v.as_str(), 13.0, 132.0)),
+            SetRowKind::Value(v) => Some((v.as_str(), if self.modern() { 17.0 } else { 13.0 }, 132.0)),
             SetRowKind::Action(a) if !a.is_empty() => Some((*a, if self.modern() { 15.0 } else { 13.0 }, 84.0)),
             _ => None,
         }
@@ -109,7 +109,7 @@ impl AppState {
                 SetRowKind::Action(a) if !a.is_empty() => (gp::RowEnd::Button(self.end_est_px(a, 15.0, 84.0) + 32.0 * d), 0.0),
                 SetRowKind::Info => (gp::RowEnd::None, 0.0),
                 SetRowKind::Action(_) => (gp::RowEnd::Glyph, 0.0),
-                SetRowKind::Value(v) => (gp::RowEnd::Glyph, self.end_est_px(v, 13.0, 132.0)),
+                SetRowKind::Value(v) => (gp::RowEnd::Glyph, self.end_est_px(v, 17.0, 132.0)),
             };
             let g = gp::row_grid(card, gp::RowLead::None, end, d);
             return if value_w > 0.0 { (g.text_w - value_w - 14.0 * d).max(8.0) } else { g.text_w };

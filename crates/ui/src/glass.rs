@@ -650,8 +650,8 @@ pub(crate) fn draw_note(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     if let (Some(draw), Some(rect)) = (icon, n.icon) {
         draw(batch, rect, col);
     }
-    let em = pal.px(Role::Meta, d);
-    r.text(gl, batch, text, n.text_x, label_baseline(top, n.h, em), em, n.text_w, col, pal.weight(Role::Meta));
+    let em = pal.px(Role::Footer, d);
+    r.text(gl, batch, text, n.text_x, label_baseline(top, n.h, em), em, n.text_w, col, pal.weight(Role::Footer));
 }
 
 // ---- Tab bar and tray ----

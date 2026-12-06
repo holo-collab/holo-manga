@@ -37,7 +37,7 @@ fn dp(px: f32) -> f32 {
 fn a_row_grows_by_a_line_for_each_extra_note_line_in_both_looks() {
     let sec = SettingsSection::Translation;
     // Modern: 60, then 71 and 89 with two and three lines. Classic: 68, 85, 102.
-    for (look, one, two, three) in [(Look::Modern, 60.0, 71.0, 89.0), (Look::Classic, 68.0, 85.0, 102.0)] {
+    for (look, one, two, three) in [(Look::Modern, 60.0, 73.0, 91.0), (Look::Classic, 68.0, 85.0, 102.0)] {
         let (_db, st) = phone(look, sec);
         let h = |st: &AppState, i: usize| dp(st.settings_sub_layout(sec)[i].1);
         // Pages sent at once (row 7) has a long note: measured as one line, it is the old height.
@@ -66,7 +66,7 @@ fn the_row_rects_follow_the_taller_row() {
         let (_db, st) = phone(look, sec);
         wrap(&st, sec, 7, 2);
         let (a, b) = (st.settings_row_rect(sec, 7), st.settings_row_rect(sec, 8));
-        assert_eq!(dp(a.h), if look == Look::Modern { 71.0 } else { 85.0 });
+        assert_eq!(dp(a.h), if look == Look::Modern { 73.0 } else { 85.0 });
         assert!((b.y - (a.y + a.h)).abs() < 0.01, "rows touch, none overlaps or leaves a gap ({look:?})");
     }
 }
@@ -94,6 +94,8 @@ fn rows_below_a_tall_row_are_hit_where_they_are_drawn() {
     let sec = SettingsSection::Translation;
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = phone(look, sec);
+        // Names are 17 dp now, so the rows are taller: a taller phone keeps row 8 above the bar.
+        st.height = 844.0 * D;
         wrap(&st, sec, 6, 3);
         wrap(&st, sec, 7, 2);
         let before = st.settings.translate_pictures;
@@ -177,7 +179,7 @@ fn wrap_name(st: &AppState, sec: SettingsSection, idx: usize, lines: usize) {
 fn a_two_line_name_makes_its_row_taller_in_both_looks() {
     let sec = SettingsSection::Translation;
     // A name line adds 18 dp in Modern (the name's line) and 20 in Classic.
-    for (look, add) in [(Look::Modern, 11.0), (Look::Classic, 20.0)] {
+    for (look, add) in [(Look::Modern, 15.0), (Look::Classic, 20.0)] {
         let (_db, st) = phone(look, sec);
         // "Translate into" (row 5): one-line note, one-line name, then a two-line name.
         wrap(&st, sec, 5, 1);

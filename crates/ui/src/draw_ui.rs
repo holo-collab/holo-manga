@@ -653,6 +653,41 @@ pub(crate) fn draw_chevron_small(batch: &mut Batch, cx: f32, cy: f32, d: f32, co
     batch.stroke(cx + 2.2 * d, cy, cx - 1.8 * d, cy + 4.2 * d, 1.6 * d, col);
 }
 
+/// The grey of the end marks of a row (`>` and the pop-up arrows): Apple's `#5A5A5E` on a dark
+/// page and `#C4C4C6` on a light one.
+pub(crate) fn row_mark_colour(pal: &Palette) -> Rgba {
+    Rgba::hex(if glass::is_dark(pal) { 0x5A5A5E } else { 0xC4C4C6 })
+}
+
+/// The mark at the end of a row that opens a page, as Apple draws it: a thin `>` 6.5 wide and
+/// 11.5 tall in grey, its tip 16 dp from the card's edge. `end` is the row grid's end box
+/// (its right side is 4 dp inside the card).
+pub(crate) fn draw_row_chevron(batch: &mut Batch, pal: &Palette, d: f32, end: Rect) {
+    let tip = end.x + end.w - 12.0 * d;
+    let cy = end.y + end.h * 0.5;
+    let col = row_mark_colour(pal);
+    batch.stroke(tip - 6.5 * d + 0.9 * d, cy - 5.75 * d + 0.9 * d, tip - 0.9 * d, cy, 1.8 * d, col);
+    batch.stroke(tip - 0.9 * d, cy, tip - 6.5 * d + 0.9 * d, cy + 5.75 * d - 0.9 * d, 1.8 * d, col);
+}
+
+/// The mark at the end of a row that opens a pick list: a small chevron up over one down
+/// (9 wide, 14 tall), grey, its right side 16 dp from the card's edge.
+pub(crate) fn draw_row_updown(batch: &mut Batch, pal: &Palette, d: f32, end: Rect) {
+    let right = end.x + end.w - 12.0 * d;
+    let (cx, cy) = (right - 4.5 * d, end.y + end.h * 0.5);
+    let col = row_mark_colour(pal);
+    for s in [-1.0f32, 1.0] {
+        let (tip_y, base_y) = (cy + s * 6.2 * d, cy + s * 2.0 * d);
+        batch.stroke(cx - 3.6 * d, base_y, cx, tip_y, 1.8 * d, col);
+        batch.stroke(cx, tip_y, cx + 3.6 * d, base_y, 1.8 * d, col);
+    }
+}
+
+/// The x where a row's grey value ends: 8 dp before the mark that follows it.
+pub(crate) fn row_value_right(end: Rect, d: f32, updown: bool) -> f32 {
+    end.x + end.w - 12.0 * d - (if updown { 9.0 } else { 6.5 } + 8.0) * d
+}
+
 pub(crate) fn draw_filter_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.rect(Rect::new(cx - 8.5 * d, cy - 5.5 * d, 17.0 * d, 2.0 * d), col, 0.8 * d);
     batch.rect(Rect::new(cx - 5.5 * d, cy - 0.5 * d, 11.0 * d, 2.0 * d), col, 0.8 * d);
@@ -2980,7 +3015,8 @@ fn draw_main_content(
                 let y = page_top + ry;
                 if modern && !new_group && ry > top + 0.5 {
                     let card = Rect::new(cx + PAGE_INSET * d, y, cw - 2.0 * PAGE_INSET * d, rh);
-                    crate::settings_draw::rule(batch, pal, d, card, y);
+                    // From the row's words (after its icon), not from the card's edge.
+                    crate::settings_draw::rule_from(batch, pal, d, card, y, st.more_row_grid(info).text_x);
                 }
                 let (title, sub, lines, split) = (info.title, info.desc.as_str(), info.lines, info.split);
                 let toggle = match row {
@@ -3273,6 +3309,7 @@ pub(crate) fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::R
     let Some(e) = g.end else { return };
     match switch {
         Some(on) => glass::draw_switch(batch, pal, d, e, on),
+        None if pal.round => draw_row_chevron(batch, pal, d, e),
         None => draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
     }
 }
@@ -5589,7 +5626,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         if modern {
             if i > 0 {
                 let card = Rect::new(PAGE_INSET * d, y, st.width - 2.0 * PAGE_INSET * d, row_h);
-                crate::settings_draw::rule(batch, pal, d, card, y);
+                crate::settings_draw::rule_from(batch, pal, d, card, y, st.hub_row_grid(i).text_x);
             }
         } else {
             batch.rect(Rect::new(0.0, y, st.width, row_h - d), Rgba::hex(bg(st)), 0.0);
@@ -5672,7 +5709,7 @@ fn draw_settings_sub(
     for (i, (title, sub, kind)) in rows.iter().enumerate() {
         let (top, row_h, _) = layout[i];
         let y = hb + head + top - st.scroll_y;
-        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, st.settings_row_blocked(sec, i).is_some());
+        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, st.settings_row_blocked(sec, i).is_some(), st.setting_choice_at(sec, i).is_some());
     }
 }
 
@@ -5716,6 +5753,7 @@ pub(crate) fn draw_settings_row(
     sub: &str,
     kind: &manga_core::ui::SetRowKind,
     blocked: bool,
+    pick: bool,
 ) {
     use manga_core::ui::SetRowKind as RowKind;
     let modern = pal.round;
@@ -5747,7 +5785,7 @@ pub(crate) fn draw_settings_row(
         let (nn, nl) = (names.len().max(1) as f32, lines.len() as f32);
         let block = nn * gp::ROW_NAME_LINE_DP + if nl > 0.0 { 1.0 + nl * gp::ROW_DESC_LINE_DP } else { 0.0 };
         let off = (row_h / d - block) * 0.5;
-        let tb = off + gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0;
+        let tb = off + gp::ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0;
         let db = off + nn * gp::ROW_NAME_LINE_DP + 1.0 + gp::ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0;
         for (k, &(a, b)) in names.iter().enumerate() {
             r.text(gl, batch, title[a..b].trim_end(), g.text_x, y + (tb + k as f32 * gp::ROW_NAME_LINE_DP) * d, pal.px(Role::RowTitle, d), name_room, tcol, pal.weight(Role::RowTitle));
@@ -5760,11 +5798,16 @@ pub(crate) fn draw_settings_row(
             match kind {
                 RowKind::Toggle(on) => glass::draw_switch(batch, pal, d, e, *on),
                 RowKind::Value(v) => {
-                    draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub));
-                    r.text(gl, batch, v, e.x + 10.0 * d - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.accent), pal.weight(Role::RowValue));
+                    // A pick list ends in the pop-up arrows, a page in `>`; the value is grey.
+                    if pick {
+                        draw_row_updown(batch, pal, d, e);
+                    } else {
+                        draw_row_chevron(batch, pal, d, e);
+                    }
+                    r.text(gl, batch, v, row_value_right(e, d, pick) - value_w, y + row_h * 0.5 + 0.36 * pal.px(Role::RowValue, d), pal.px(Role::RowValue, d), 132.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowValue));
                 }
                 RowKind::Action(a) if !a.is_empty() => crate::parts::draw_button(gl, r, batch, pal, d, e, a, ButtonKind::Tinted, false),
-                RowKind::Action(_) => draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
+                RowKind::Action(_) => draw_row_chevron(batch, pal, d, e),
                 RowKind::Info => {}
             }
         }

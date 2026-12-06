@@ -122,7 +122,7 @@ fn the_page_starts_with_a_label_10_under_the_header_and_one_card_a_day() {
         (y, h, HistoryRow::Header(l)) => {
             assert_eq!(l, "Today");
             assert_eq!(*y, hb + 10.0 * d, "16 under the switch, which ends 6 above the header's bottom");
-            assert_eq!(*h, 18.0 * d);
+            assert_eq!(*h, 22.0 * d);
         }
         other => panic!("{other:?}"),
     }

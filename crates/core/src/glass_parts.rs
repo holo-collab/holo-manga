@@ -268,7 +268,7 @@ pub const GLASS_LENS_W_DP: f32 = 46.0;
 pub const GLASS_LENS_H_DP: f32 = 34.0;
 
 /// The name's line box and the gap under it, in a row with grey lines.
-pub const ROW_NAME_LINE_DP: f32 = 18.0;
+pub const ROW_NAME_LINE_DP: f32 = 20.0;
 
 /// A row's height: `desc_lines` grey lines under the name. A name alone is 52, a name with
 /// one grey line 60 (their content is shorter than that), and more lines make the row as
@@ -286,7 +286,7 @@ pub fn row_min_dp(desc_lines: usize) -> f32 {
 pub fn row_baselines_dp(h: f32, desc_lines: usize) -> (f32, f32) {
     let block = ROW_NAME_LINE_DP + if desc_lines > 0 { 1.0 + desc_lines as f32 * ROW_DESC_LINE_DP } else { 0.0 };
     let off = (h - block) * 0.5;
-    (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 15.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
+    (off + ROW_NAME_LINE_DP * 0.5 + 0.36 * 17.0, off + ROW_NAME_LINE_DP + 1.0 + ROW_DESC_LINE_DP * 0.5 + 0.36 * 13.0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,17 +369,17 @@ pub const TICK_DP: f32 = 24.0;
 
 // ---- Labels and notes ----
 
-/// A section label: 13 dp semi-bold, 24 above, 8 below, its words on the card's text line
+/// A section label: 17 dp semi-bold, 24 above, 8 below, its words on the card's text line
 /// (16 dp margin plus 16 dp card padding = 32).
 pub const LABEL_TOP_DP: f32 = 24.0;
 pub const LABEL_BOTTOM_DP: f32 = 8.0;
-pub const LABEL_H_DP: f32 = 18.0;
+pub const LABEL_H_DP: f32 = 22.0;
 pub const LABEL_X_DP: f32 = 32.0;
-/// A note line sits 12 above and is 13 dp grey text, with an optional 14 dp icon.
+/// A note line sits 12 above and is 15 dp grey text, with an optional 14 dp icon.
 pub const NOTE_TOP_DP: f32 = 12.0;
 pub const NOTE_ICON_DP: f32 = 14.0;
 
-/// The whole block a label takes: 24 + 18 + 8.
+/// The whole block a label takes: 24 + 22 + 8.
 pub fn label_block_dp() -> f32 {
     LABEL_TOP_DP + LABEL_H_DP + LABEL_BOTTOM_DP
 }
@@ -395,7 +395,7 @@ pub struct NoteLine {
     pub h: f32,
 }
 
-pub const NOTE_H_DP: f32 = 18.0;
+pub const NOTE_H_DP: f32 = 20.0;
 
 pub fn note_line(left: f32, top: f32, width: f32, with_icon: bool, d: f32) -> NoteLine {
     let x = left + LABEL_X_DP * d;
@@ -754,14 +754,14 @@ mod tests {
 
     #[test]
     fn rows_are_52_for_a_name_and_60_for_a_name_with_a_grey_line() {
-        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [52.0, 60.0, 71.0, 89.0]);
+        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [52.0, 60.0, 73.0, 91.0]);
         // The text block is centred: the same place for a name and one line, and a name and two.
         let (t1, d1) = row_baselines_dp(60.0, 1);
-        assert!((t1 - 25.9).abs() < 0.1 && (d1 - 44.2).abs() < 0.1, "{t1} {d1}");
-        let (t2, d2) = row_baselines_dp(71.0, 2);
-        assert!((t2 - 22.4).abs() < 0.1 && (d2 - 40.7).abs() < 0.1, "{t2} {d2}");
+        assert!((t1 - 26.6).abs() < 0.1 && (d1 - 45.2).abs() < 0.1, "{t1} {d1}");
+        let (t2, d2) = row_baselines_dp(73.0, 2);
+        assert!((t2 - 24.1).abs() < 0.1 && (d2 - 42.7).abs() < 0.1, "{t2} {d2}");
         let (t0, _) = row_baselines_dp(52.0, 0);
-        assert!((t0 - 31.4).abs() < 0.1, "a name alone sits in the middle (26 plus half a cap): {t0}");
+        assert!((t0 - 32.1).abs() < 0.1, "a name alone sits in the middle (26 plus half a cap): {t0}");
     }
 
     #[test]
@@ -772,7 +772,7 @@ mod tests {
             assert!(near(i.x, 32.0 * d) && near(i.w, 14.0 * d) && near(i.h, 14.0 * d));
             assert!(near(n.text_x, 52.0 * d), "32 + 14 + 6");
             assert!(near(n.text_x + n.text_w, 328.0 * d), "the words stop at the right label line");
-            assert!(near(i.y + i.h * 0.5, 200.0 * d + 9.0 * d), "the icon is centred on the 18 high line");
+            assert!(near(i.y + i.h * 0.5, 200.0 * d + 10.0 * d), "the icon is centred on the 20 high line");
             let plain = note_line(16.0 * d, 0.0, 328.0 * d, false, d);
             assert!(plain.icon.is_none() && near(plain.text_x, 48.0 * d));
         }
@@ -784,7 +784,7 @@ mod tests {
     #[test]
     fn a_label_sits_24_below_what_is_above_and_8_above_what_it_names_at_x_32() {
         assert_eq!((LABEL_TOP_DP, LABEL_BOTTOM_DP, LABEL_X_DP), (24.0, 8.0, 32.0));
-        assert_eq!(label_block_dp(), 50.0);
+        assert_eq!(label_block_dp(), 54.0);
     }
 
     #[test]
