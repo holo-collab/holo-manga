@@ -56,3 +56,76 @@ fn the_phones_own_layout_at_360_and_411_is_unchanged() {
         assert_eq!((g.pad, g.gap_x), (16.0, 12.0));
     }
 }
+
+// ---- The wide touch layout: covers keep a folded phone's width and the row fills ----
+
+fn fold_lib(room_dp: f32, cols: u32) -> AppState {
+    let mut st = AppState::new(2.5);
+    st.settings.look = Look::Modern;
+    st.settings.setup_done = true;
+    st.settings.library_columns = cols;
+    st.height = 830.0 * 2.5;
+    st.screen = Screen::Main(MainTab::Library);
+    st.set_window_width((room_dp + RAIL_GLASS_W_DP) * 2.5);
+    st.width = room_dp * 2.5;
+    st.fit_frame();
+    st
+}
+
+#[test]
+fn the_opened_fold_shows_five_covers_across_each_about_a_folded_phones_cover() {
+    let st = fold_lib(599.0, 3);
+    assert!(st.wide_touch());
+    let g = st.grid_metrics(false);
+    assert_eq!(st.grid_cols(), 5, "5 across on the Fold");
+    let w = g.card_w / 2.5;
+    assert!((100.0..=115.0).contains(&w), "a cover is {w} dp wide");
+    let last = st.grid_card_rect(4, 0.0, false);
+    assert!((st.content_width() - (last.x + last.w) - g.pad).abs() < 0.5, "the row is filled to the margin");
+}
+
+#[test]
+fn a_tablet_shows_more_covers_by_the_same_rule_and_the_setting_scales_it() {
+    let (fold, tablet) = (fold_lib(599.0, 3), fold_lib(908.0, 3));
+    assert!(tablet.grid_cols() > fold.grid_cols(), "{} against {}", tablet.grid_cols(), fold.grid_cols());
+    let w = tablet.grid_metrics(false).card_w / 2.5;
+    assert!((100.0..=130.0).contains(&w), "a tablet cover is {w} dp wide");
+    // The Display setting still wins: bigger covers with 2 per row, smaller with 4.
+    let (two, four) = (fold_lib(599.0, 2), fold_lib(599.0, 4));
+    assert!(two.grid_cols() < fold.grid_cols() && fold.grid_cols() < four.grid_cols(), "{} {} {}", two.grid_cols(), fold.grid_cols(), four.grid_cols());
+}
+
+#[test]
+fn a_folded_phone_and_a_computer_and_classic_keep_the_columns_they_had() {
+    let mut st = AppState::new(2.5);
+    st.settings.look = Look::Modern;
+    st.width = 390.0 * 2.5;
+    st.screen = Screen::Main(MainTab::Library);
+    assert!(!st.wide_touch());
+    assert_eq!(st.grid_cols(), 3);
+    // 600 dp and over without the rail keeps its old rule (the setting plus two).
+    st.width = 700.0 * 2.5;
+    assert_eq!(st.grid_cols(), 5);
+    let mut st = fold_lib(599.0, 3);
+    st.settings.look = Look::Classic;
+    assert!(!st.wide_touch());
+    assert_eq!(st.grid_cols(), 3, "Classic keeps the setting (under 600 dp of room)");
+}
+
+#[test]
+fn search_results_rows_show_more_covers_across_not_bigger_ones() {
+    let mut st = fold_lib(599.0, 3);
+    st.screen = Screen::GlobalSearch;
+    st.fit_frame();
+    assert!(st.wide_touch() && st.glass_page());
+    let w = st.search_card_w() / 2.5;
+    assert!((100.0..=115.0).contains(&w), "a result cover is {w} dp wide");
+    let per_row = ((st.width - 32.0 * 2.5 + 10.0 * 2.5) / (st.search_card_w() + 10.0 * 2.5)).round();
+    assert_eq!(per_row, 5.0);
+    // A folded phone keeps three across.
+    let mut ph = AppState::new(2.5);
+    ph.settings.look = Look::Modern;
+    ph.width = 390.0 * 2.5;
+    ph.screen = Screen::GlobalSearch;
+    assert!((ph.search_card_w() - (390.0 * 2.5 - 32.0 * 2.5 - 20.0 * 2.5) / 3.0).abs() < 0.01);
+}

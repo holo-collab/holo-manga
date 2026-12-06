@@ -4042,7 +4042,22 @@ impl AppState {
         Some((a, pair.then_some(a + 1), n))
     }
 
+    /// The wide touch layout's cover rule: a cover is never narrower than a folded phone's
+    /// (the Display setting's columns across 390 dp, 16 dp margins and 12 dp gaps), less a
+    /// twelfth so the opened Fold fits five. Columns fill the row and the covers grow to fill it.
+    /// `(columns, cover width)` for a row of `inner` pixels with `gap` between covers.
+    pub fn wide_cover_row(&self, inner: f32, gap: f32) -> (usize, f32) {
+        let d = self.density;
+        let n = self.settings.library_columns.clamp(2, 5) as f32;
+        let min_w = ((390.0 - 32.0 - 12.0 * (n - 1.0)) / n) * 0.93 * d;
+        let cols = (((inner + gap) / (min_w + gap)).floor() as usize).max(1);
+        (cols, ((inner - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0))
+    }
+
     pub fn grid_cols(&self) -> usize {
+        if self.wide_touch() {
+            return self.wide_cover_row(self.content_width() - 2.0 * ui_parts::MARGIN_DP * self.density, 12.0 * self.density).0;
+        }
         if self.desktop {
             let (pad, _, gap, _) = self.desktop_grid_spacing();
             return ui_parts::desktop_grid(self.content_width(), self.density, pad, gap).0;
