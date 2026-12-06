@@ -5867,6 +5867,14 @@ fn draw_reader_screen(
             crate::media_draw::draw_reader_hud(gl, r, batch, st);
             let to = batch.len();
             crate::overlay_motion::fade_range(batch, from, to, form);
+            // The small page count in the corner takes over as the bars leave and gives way as
+            // they form.
+            if !reader.pages.is_empty() && !reader.hint && form < 0.997 {
+                let from = batch.len();
+                crate::media_draw::draw_reader_corner_count(gl, r, batch, st);
+                let to = batch.len();
+                crate::overlay_motion::fade_range(batch, from, to, st.corner_count_form());
+            }
         } else if reader.hud_visible {
             let top_h = st.top_ins + 54.0 * d;
             batch.rect(Rect::new(0.0, 0.0, w, top_h), Rgba::hex(0x141414), 0.0);

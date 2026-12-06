@@ -134,3 +134,25 @@ fn off_the_reader_and_the_player_the_bars_are_simply_not_there() {
     st.advance_motion_ms(0.0);
     assert_eq!(st.bars_form(), 0.0, "no slow fade-out on a page that has no bars");
 }
+
+#[test]
+fn the_corner_page_count_takes_over_from_the_bars_by_degrees_in_modern_only() {
+    let mut st = reader(Look::Modern);
+    assert_eq!(st.corner_count_form(), 1.0, "bars hidden: the count is whole");
+    show_reader(&mut st, true);
+    st.advance_motion_ms(0.0);
+    st.advance_motion_ms(40.0);
+    let (bars, count) = (st.bars_form(), st.corner_count_form());
+    assert!(bars > 0.0 && bars < 1.0, "bars on their way: {bars}");
+    assert!((bars + count - 1.0).abs() < 1e-5, "the count fades exactly as the bars form: {bars} + {count}");
+    for _ in 0..80 {
+        st.advance_motion_ms(16.0);
+    }
+    assert_eq!(st.corner_count_form(), 0.0, "bars whole: no count");
+    // Classic cuts: the count is whole or gone, as it always was.
+    let mut st = reader(Look::Classic);
+    assert_eq!(st.corner_count_form(), 1.0);
+    show_reader(&mut st, true);
+    assert_eq!(st.corner_count_form(), 0.0);
+}
+

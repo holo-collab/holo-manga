@@ -140,6 +140,12 @@ impl AppState {
         self.motion.bars.x.clamp(0.0, 1.0)
     }
 
+    /// How formed the reader's small page count in the corner is: it takes over from the bars as
+    /// they leave and gives way as they form, so the two never swap in one frame.
+    pub fn corner_count_form(&self) -> f32 {
+        1.0 - self.bars_form()
+    }
+
     /// 1 while the bars of the page on screen are meant to show.
     fn bars_goal(&self) -> f32 {
         let on = match self.screen {
