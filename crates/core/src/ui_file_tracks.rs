@@ -262,6 +262,28 @@ impl AppState {
         }
     }
 
+    /// The phone's player says it as JSON: `{"sub":id|null,"audio":id|null,"tracks":[{"id","kind"
+    /// ("sub"|"audio"),"lang","label"}]}`. Anything else is read as a file with no tracks.
+    pub fn on_file_tracks_json(&mut self, json: &str) {
+        let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+        let tracks = v["tracks"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|t| {
+                        let kind = match t["kind"].as_str()? {
+                            "sub" => TrackKind::Sub,
+                            "audio" => TrackKind::Audio,
+                            _ => return None,
+                        };
+                        Some(FileTrack { id: t["id"].as_i64()?, kind, lang: t["lang"].as_str().unwrap_or("").to_string(), label: t["label"].as_str().unwrap_or("").to_string() })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.on_file_tracks(tracks, v["sub"].as_i64(), v["audio"].as_i64());
+    }
+
     /// The phone's player hands over the cue on screen (None when there is none). It is drawn by
     /// the same code that draws a fetched subtitle: its text is made into a one-cue subtitle that
     /// lasts until the next call.

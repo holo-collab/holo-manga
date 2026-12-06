@@ -158,6 +158,8 @@ class MainActivity : Activity() {
             onCompleted = { nativePlaybackCompleted() },
             onFrame = { nativeVideoFrame() },
             onFrameRate = { nativeVideoFrameRate(it) },
+            onFileTracks = { nativeFileTracks(it) },
+            onCue = { nativeCueText(it) },
         )
         ExtensionHost.current = extHost
         val pipFilter = android.content.IntentFilter(PIP_ACTION)
@@ -996,6 +998,8 @@ class MainActivity : Activity() {
     fun onResumePlayer() { playerHost.resume() }
     fun onSeekPlayer(ms: Long) { playerHost.seekTo(ms) }
     fun onSetPlayerSpeed(speed: Float) { playerHost.setSpeed(speed) }
+    /** Show (or, with -1, hide) one of the file's subtitle tracks, or play one of its sound tracks (kind 0 = subtitle, 1 = sound). */
+    fun onSetFileTrack(kind: Int, id: Long) { playerHost.setFileTrack(kind, id) }
 
     /** Tells the app whether the phone asks for no animations (its animation scale is off). */
     private fun sendReduceMotion() {
@@ -1112,6 +1116,8 @@ class MainActivity : Activity() {
     private external fun nativeVideoFrame()
     private external fun nativeHosterLoaded(token: String, json: String, error: String)
     private external fun nativeSubtitleLoaded(url: String, text: String, error: String)
+    private external fun nativeFileTracks(json: String)
+    private external fun nativeCueText(text: String)
     private external fun nativePipMode(on: Boolean)
     private external fun nativePipAction(action: Int)
     private external fun nativeClosePlayer()

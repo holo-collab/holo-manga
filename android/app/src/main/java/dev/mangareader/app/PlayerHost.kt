@@ -14,6 +14,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
@@ -38,6 +40,10 @@ class PlayerHost(
     private val onFrame: () -> Unit,
     /** The video's own frame rate once known, or 0. */
     private val onFrameRate: (Float) -> Unit = {},
+    /** The subtitle and sound tracks inside the file, as JSON ([FileTracks.json]); sent when they change. */
+    private val onFileTracks: (String) -> Unit = {},
+    /** The text of the subtitle cue on screen, "" when there is none. The app draws it itself. */
+    private val onCue: (String) -> Unit = {},
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val frameThread = HandlerThread("holo-video-frames").apply { start() }
@@ -154,6 +160,11 @@ class PlayerHost(
                     (0 until g.length).map { g.getTrackFormat(it).sampleMimeType.orEmpty() to g.isTrackSupported(it) }
                 }
                 if (player === p && needsAv1Fallback(video)) switchToAv1(p)
+                if (player === p) onFileTracks(FileTracks.json(rawTracks(tracks)))
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                if (player === p) onCue(FileTracks.cueText(cueGroup.cues.map { if (it.bitmap == null) it.text else null }))
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -228,6 +239,44 @@ class PlayerHost(
                     onError("AV1 decoder failed to start — try another server")
                 }
             }
+        }
+    }
+
+    /** The file's subtitle and sound tracks as the app's rules read them. */
+    private fun rawTracks(tracks: Tracks): List<FileTracks.Raw> =
+        tracks.groups.withIndex().filter { it.value.type == C.TRACK_TYPE_TEXT || it.value.type == C.TRACK_TYPE_AUDIO }.flatMap { (gi, g) ->
+            (0 until g.length).map { ti ->
+                val f = g.getTrackFormat(ti)
+                FileTracks.Raw(
+                    kind = if (g.type == C.TRACK_TYPE_TEXT) FileTracks.SUB else FileTracks.AUDIO,
+                    id = FileTracks.id(gi, ti),
+                    lang = f.language.orEmpty().takeIf { it != C.LANGUAGE_UNDETERMINED } ?: "",
+                    label = f.label.orEmpty(),
+                    selected = g.isTrackSelected(ti),
+                    mime = f.sampleMimeType.orEmpty(),
+                    supported = g.isTrackSupported(ti),
+                )
+            }
+        }
+
+    /** Show one of the file's subtitle tracks (or none, id -1), or play one of its sound tracks. */
+    fun setFileTrack(kind: Int, id: Long) {
+        main.post {
+            val p = player ?: return@post
+            val type = if (FileTracks.kindOf(kind) == FileTracks.SUB) C.TRACK_TYPE_TEXT else C.TRACK_TYPE_AUDIO
+            val params = p.trackSelectionParameters.buildUpon()
+            val want = FileTracks.idOrNull(id)
+            val group = want?.let { p.currentTracks.groups.getOrNull(FileTracks.groupOf(it)) }?.takeIf { it.type == type }
+            if (want == null || group == null) {
+                if (type == C.TRACK_TYPE_TEXT) {
+                    params.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    onCue("")
+                }
+            } else {
+                params.setTrackTypeDisabled(type, false)
+                params.setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, listOf(FileTracks.trackOf(want))))
+            }
+            p.trackSelectionParameters = params.build()
         }
     }
 

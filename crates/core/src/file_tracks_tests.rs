@@ -269,3 +269,27 @@ fn a_cue_with_markup_shows_as_plain_words() {
     let text = st.player.as_ref().unwrap().sub_text.clone().unwrap();
     assert!(text.contains("Line one") && text.contains("Line two"));
 }
+
+#[test]
+fn the_phones_track_list_is_read_as_the_player_wrote_it() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks_json(
+        r#"{"sub":null,"audio":1,"tracks":[{"id":1,"kind":"audio","lang":"ja","label":""},{"id":2,"kind":"audio","lang":"en","label":"Dub \"x\""},{"id":100,"kind":"sub","lang":"en","label":"Full"}]}"#,
+    );
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(
+        p.file_tracks,
+        vec![track(1, TrackKind::Audio, "ja", ""), track(2, TrackKind::Audio, "en", "Dub \"x\""), track(100, TrackKind::Sub, "en", "Full")]
+    );
+    assert_eq!((p.file_sub, p.file_audio), (None, Some(1)));
+    assert_eq!(names(&st), vec!["Off", "English", "English", "Japanese", "English"]);
+    // A selected subtitle is the one shown.
+    st.on_file_tracks_json(r#"{"sub":100,"audio":2,"tracks":[{"id":2,"kind":"audio","lang":"en","label":""},{"id":100,"kind":"sub","lang":"en","label":""}]}"#);
+    let p = st.player.as_ref().unwrap();
+    assert_eq!((p.file_sub, p.file_audio), (Some(100), Some(2)));
+    // Nonsense is no tracks, and does not stop the player.
+    st.on_file_tracks_json("not json");
+    assert!(st.player.as_ref().unwrap().file_tracks.is_empty());
+    st.on_file_tracks_json(r#"{"tracks":[{"id":"x"}]}"#);
+    assert!(st.player.as_ref().unwrap().file_tracks.is_empty());
+}
