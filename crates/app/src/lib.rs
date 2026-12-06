@@ -61,6 +61,8 @@ enum Msg {
     SurfaceReady(usize),
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
+    /// The screen's fastest refresh rate at its current size, from the activity.
+    DisplayRate(f32),
     SystemLook { dark: bool, lang: String },
     ReduceMotion(bool),
     Touch { kind: i32, x: f32, y: f32 },
@@ -430,6 +432,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut smooth_failed = false;
     // The refresh rate last asked of the screen for smooth motion (-1: not yet).
     let mut asked_hz = -1f32;
+    // What lists and pages ask the screen for: its fastest rate (0 until the activity says).
+    let mut ui_hz = 0f32;
     let mut smooth_frame = false;
     let clock = std::time::Instant::now();
     // Smooth motion summary for the log: new, repeat, cut, total ms, pictures drawn, since.
@@ -623,6 +627,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     if let Some(g) = gfx.as_mut() {
                         g.suspend();
                     }
+                }
+                Msg::DisplayRate(hz) => {
+                    // The next frame votes for it (a changed screen needs its vote again).
+                    ui_hz = hz;
+                    asked_hz = -1.0;
+                    dirty = true;
                 }
                 Msg::Insets { top, bottom } => {
                     state.top_ins = top;
@@ -1011,9 +1021,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 state.fit_frame();
                 state.height = h.max(1) as f32;
-                if state.screen != Screen::Player && asked_hz > 0.0 {
-                    asked_hz = 0.0;
-                    g.set_frame_rate(0.0);
+                if state.screen != Screen::Player && asked_hz != ui_hz {
+                    // Everything but a video asks for the screen's top rate, so an adaptive screen
+                    // never slows down during a glide. (Needs a frame only when one is drawn.)
+                    asked_hz = ui_hz;
+                    g.set_frame_rate_with(ui_hz, 0);
                 }
                 if state.screen == Screen::Player {
                     if video_frame_pending {
@@ -2014,6 +2026,12 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInsets(
     bottom: jint,
 ) {
     send(Msg::Insets { top: top.max(0) as f32, bottom: bottom.max(0) as f32 });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDisplayRate(_env: EnvUnowned<'_>, _cls: JClass<'_>, hz: jfloat) {
+    log::info!("display: fastest mode at this size runs {hz} Hz");
+    send(Msg::DisplayRate(hz.max(0.0)));
 }
 
 #[unsafe(no_mangle)]

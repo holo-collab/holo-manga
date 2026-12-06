@@ -6165,6 +6165,12 @@ impl AppState {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32().clamp(0.001, 0.033);
         self.last_frame = now;
+        self.step_scroll_by(dt);
+    }
+
+    /// One step of every glide and spring for `dt` seconds (the host passes the time since the
+    /// last frame; tests pass a fixed one).
+    pub fn step_scroll_by(&mut self, dt: f32) {
         self.aim_press();
         self.aim_motion();
         self.motion.step(dt);
@@ -9136,6 +9142,9 @@ mod tab_memory_tests;
 #[cfg(test)]
 #[path = "glide_tests.rs"]
 mod glide_tests;
+#[cfg(test)]
+#[path = "fling_frames_tests.rs"]
+mod fling_frames_tests;
 #[cfg(test)]
 #[path = "other_side_tests.rs"]
 mod other_side_tests;

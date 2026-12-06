@@ -85,6 +85,14 @@ impl GlSurface {
     /// Asks the screen to refresh `fps` times a second while this window shows
     /// video, or 0 to leave it to the system. Does nothing before Android 11.
     pub fn set_frame_rate(&self, fps: f32) -> bool {
+        // 1: the video has a fixed rate, so a whole multiple of it suits best.
+        self.set_frame_rate_with(fps, 1)
+    }
+
+    /// As `set_frame_rate` with Android's compatibility value: 0 is "the app's own pace, as close to
+    /// this as the screen goes" (what the pages and lists ask for: the top rate), 1 is a fixed
+    /// source (a video).
+    pub fn set_frame_rate_with(&self, fps: f32, compatibility: i8) -> bool {
         type SetFrameRate = unsafe extern "C" fn(*mut ANativeWindow, f32, i8) -> i32;
         static FUNC: std::sync::OnceLock<Option<SetFrameRate>> = std::sync::OnceLock::new();
         let f = *FUNC.get_or_init(|| unsafe {
@@ -96,8 +104,7 @@ impl GlSurface {
             (!sym.is_null()).then(|| std::mem::transmute::<*mut c_void, SetFrameRate>(sym))
         });
         match f {
-            // 1: the video has a fixed rate, so a whole multiple of it suits best.
-            Some(f) if !self.window.is_null() => unsafe { f(self.window, fps, 1) == 0 },
+            Some(f) if !self.window.is_null() => unsafe { f(self.window, fps, compatibility) == 0 },
             _ => false,
         }
     }
