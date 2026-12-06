@@ -149,11 +149,51 @@ impl AppState {
         }
     }
 
+    /// The add-on's `GET /stats` answer as it comes: the numbers go the way `on_torrent_stats`
+    /// takes them (both hosts pass the text on whole, so none of its fields is lost on the way),
+    /// and its state "error" ends the loading with the add-on's own sentence.
+    pub fn on_torrent_stats_json(&mut self, json: &str) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+        let n = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+        let state = v.get("state").and_then(|x| x.as_str()).unwrap_or("");
+        if state == "error" {
+            let said = v.get("error").and_then(|x| x.as_str()).filter(|e| !e.is_empty());
+            let loading = self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some() && p.error.is_none() && (p.loading || p.buffering));
+            if loading {
+                self.on_playback_error(said.unwrap_or("The add-on could not load this version."));
+            }
+            return;
+        }
+        self.on_torrent_stats(TorrentStats {
+            down_bps: n("down_bps"),
+            sharers: n("sharers") as u32,
+            have_bytes: n("have_bytes"),
+            waited_ms: n("waited_ms"),
+            blocked: state == "blocked",
+            since_last_byte_ms: n("since_last_byte_ms"),
+        });
+    }
+
+    /// The "can't play" card's words: what went wrong, and what a tap on the card does. A version
+    /// of the add-on gives "Pick another version" (trying the same one again helps nobody).
+    pub fn player_error_words(&self) -> (String, String) {
+        let said = self.player.as_ref().and_then(|p| p.error.clone()).unwrap_or_default();
+        let act = if self.player_error_picks_version() { "Pick another version" } else { "Tap to try again" };
+        (said, act.to_string())
+    }
+
+    /// The error belongs to a version of the add-on: the card offers the list instead of a retry.
+    pub fn player_error_picks_version(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.error.is_some() && (p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token))))
+    }
+
     fn line_words(s: &TorrentStats) -> String {
         if s.blocked {
             "Paused on mobile data".to_string()
         } else if s.sharers == 0 && s.down_bps == 0 {
-            "Looking for sharers".to_string()
+            // Only while there is truly nothing to read: some of the file on disk (a replay, or
+            // a seek into what is there) is not "looking".
+            if s.have_bytes == 0 { "Looking for sharers".to_string() } else { String::new() }
         } else {
             format!("{} · {} sharer{}", speed_words(s.down_bps), s.sharers, if s.sharers == 1 { "" } else { "s" })
         }

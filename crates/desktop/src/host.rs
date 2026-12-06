@@ -42,9 +42,11 @@ pub enum Msg {
     Hoster { token: String, json: String, err: String },
     /// A source's settings entries (see settings_panel).
     Settings { source: i64, json: String, err: String },
-    Resolved { json: String, err: String },
+    /// The answer to `ResolveVideo { token }`; the hosts hand it to `on_video_resolved_for`.
+    Resolved { token: String, json: String, err: String },
     /// The add-on's numbers for the version that loads (the loading line).
-    TorrentStats(manga_core::player::TorrentStats),
+    /// The add-on's `GET /stats` answer as text; the hosts give it to `on_torrent_stats_json`.
+    TorrentStats(String),
     /// A video's address ready to play, and the hold that keeps its relay up.
     PlayAt { url: String, title: String, resume_ms: i64, hold: Option<Hold> },
     PlayFailed(String),
@@ -988,21 +990,16 @@ impl Host {
                     Ok(v) => (v.to_string(), String::new()),
                     Err(e) => (String::new(), e),
                 };
-                s.send(Msg::Resolved { json, err });
+                s.send(Msg::Resolved { token, json, err });
             }),
             // The loading line's numbers: only asked of an add-on that is already running, on a
             // place of their own so a long resolve never holds them back.
             AppCmd::PollTorrentStats { hash } => self.tio_calls.run(move || {
                 let Some(t) = s.tio_running() else { return };
+                // The add-on's answer goes on whole: the core reads every field (state "error",
+                // `since_last_byte_ms`, ...), so none can be lost on the way.
                 if let Ok(v) = t.stats(&hash) {
-                    s.send(Msg::TorrentStats(manga_core::player::TorrentStats {
-                        down_bps: v["down_bps"].as_u64().unwrap_or(0),
-                        sharers: v["sharers"].as_u64().unwrap_or(0) as u32,
-                        have_bytes: v["have_bytes"].as_u64().unwrap_or(0),
-                        waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
-                        since_last_byte_ms: v["since_last_byte_ms"].as_u64().unwrap_or(0),
-                        blocked: v["state"] == "blocked",
-                    }));
+                    s.send(Msg::TorrentStats(v.to_string()));
                 }
             }),
             // The player closed: a running add-on pauses what it was fetching and stops sharing.
@@ -1418,12 +1415,15 @@ mod tests {
     fn a_tio_token_resolves_through_the_addon() {
         let (host, rx, dir) = with_addon("tio-resolve");
         host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
-        let Msg::Resolved { json, err } = next_not_sources(&rx) else { panic!("not resolved") };
+        let Msg::Resolved { token, json, err } = next_not_sources(&rx) else { panic!("not resolved") };
+        // The answer names the pick it belongs to, so a stale one can be dropped.
+        assert_eq!(token, format!("tio|{}|3", "a".repeat(40)));
         assert_eq!(err, "");
         let v: Value = serde_json::from_str(&json).unwrap();
         assert!(v["url"].as_str().unwrap().contains("/stream/"), "{json}");
         host.handle(AppCmd::ResolveVideo { token: "tio|bad|1".into() });
-        let Msg::Resolved { err, .. } = next_not_sources(&rx) else { panic!("not resolved") };
+        let Msg::Resolved { token, err, .. } = next_not_sources(&rx) else { panic!("not resolved") };
+        assert_eq!(token, "tio|bad|1");
         assert_eq!(err, "Nobody is sharing this version right now. Pick another one.");
         // The version list has nothing lazy to open.
         host.handle(AppCmd::LoadHoster { token: "tio|series/kitsu:1:1".into() });
@@ -1453,7 +1453,6 @@ mod tests {
 
     #[test]
     fn asking_for_the_numbers_gives_the_players_loading_line_its_words() {
-        use manga_core::player::TorrentStats;
         let (host, rx, dir) = with_addon("tio-stats");
         // Nothing running, nothing asked: the poll never wakes the add-on.
         host.handle(AppCmd::PollTorrentStats { hash: "a".repeat(40) });
@@ -1463,10 +1462,13 @@ mod tests {
         assert!(matches!(next_not_sources(&rx), Msg::Resolved { .. }));
         host.handle(AppCmd::PollTorrentStats { hash: "a".repeat(40) });
         let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
-        assert_eq!(got, TorrentStats { down_bps: 2048, sharers: 3, have_bytes: 4096, waited_ms: 1500, blocked: false, since_last_byte_ms: 40 });
+        // Whole, as the add-on said it: the dry-spell number and the state are in it.
+        let v: Value = serde_json::from_str(&got).unwrap();
+        assert_eq!((v["down_bps"].as_u64(), v["sharers"].as_u64(), v["have_bytes"].as_u64(), v["waited_ms"].as_u64()), (Some(2048), Some(3), Some(4096), Some(1500)));
+        assert_eq!((v["since_last_byte_ms"].as_u64(), v["state"].as_str()), (Some(40), Some("loading")));
         host.handle(AppCmd::PollTorrentStats { hash: "b".repeat(40) });
         let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
-        assert!(got.blocked, "a metered connection with mobile data off says blocked");
+        assert!(got.contains(r#""state":"blocked""#), "a metered connection with mobile data off says blocked: {got}");
         assert!(asked(&dir).contains(&format!("stats?hash={}", "a".repeat(40))));
         let _ = std::fs::remove_dir_all(&dir);
     }

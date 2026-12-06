@@ -118,6 +118,24 @@ pub fn parse_track_list(json: &str) -> Vec<TrackInfo> {
         .collect()
 }
 
+/// What the person is told when the file has a picture this computer's player cannot decode.
+pub const CANT_SHOW: &str = "This computer's video player can't show this video's format.";
+
+/// The file has a video track, mpv dropped it (no decoder could open it: its `selected` is false
+/// although the sound plays) and the window would stay black. Gives the track's format name.
+/// Cover pictures and subtitles the app added are not video; a file with no video track, or one
+/// whose video plays, gives None. From mpv's `track-list` as JSON text.
+pub fn dropped_video(json: &str) -> Option<String> {
+    let Ok(serde_json::Value::Array(all)) = serde_json::from_str::<serde_json::Value>(json) else { return None };
+    let flag = |t: &serde_json::Value, k: &str| t.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+    let video: Vec<&serde_json::Value> =
+        all.iter().filter(|t| t.get("type").and_then(|v| v.as_str()) == Some("video") && !flag(t, "image") && !flag(t, "albumart") && !flag(t, "external")).collect();
+    if video.is_empty() || video.iter().any(|t| flag(t, "selected")) {
+        return None;
+    }
+    Some(video[0].get("codec").and_then(|v| v.as_str()).unwrap_or("unknown").to_string())
+}
+
 /// Requests from the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ctl {
@@ -1144,6 +1162,11 @@ impl Player<'_> {
                     ("estimated-vf-fps", Value::Double(f)) if self.fps <= 0.0 => self.fps = f,
                     ("speed", Value::Double(s)) => self.speed = s,
                     ("track-list", Value::Str(json)) => {
+                        if let Some(codec) = dropped_video(&json) {
+                            (self.note)(Note::Said(format!("the player library could not open the {codec} picture; the window would stay black")));
+                            (self.note)(Note::Failed(CANT_SHOW.to_string()));
+                            return Ok(true);
+                        }
                         let tracks = parse_track_list(&json);
                         if tracks != self.tracks {
                             (self.note)(Note::Said(format!("tracks in the file: {tracks:?}")));
@@ -1651,6 +1674,24 @@ mod tests {
         assert_eq!(unplayable_formats(FEDORA), vec!["h264", "hevc"], "OpenH264 can't play what streams use");
         assert!(unplayable_formats(FULL).is_empty());
         assert!(unplayable_formats("").is_empty(), "no list: don't guess");
+    }
+
+    /// mpv's real track list for a file whose H.264 picture the Fedora library cannot open
+    /// (recorded on the test machine): the video track is there and not selected, sound plays.
+    const DROPPED: &str = r#"[{"id":1,"type":"video","src-id":1,"image":false,"albumart":false,"default":false,"external":false,"selected":false,"ff-index":0,"codec":"h264","demux-w":1280,"demux-h":720},{"id":1,"type":"audio","src-id":2,"lang":"jpn","image":false,"albumart":false,"default":true,"external":false,"selected":true,"decoder":"aac","codec":"aac"},{"id":1,"type":"sub","src-id":4,"lang":"eng","image":false,"albumart":false,"external":false,"selected":false,"codec":"ass"}]"#;
+
+    #[test]
+    fn a_picture_the_library_cannot_open_is_told_not_left_black() {
+        use super::dropped_video;
+        assert_eq!(dropped_video(DROPPED).as_deref(), Some("h264"));
+        // The same file with its picture playing is left alone.
+        assert_eq!(dropped_video(&DROPPED.replacen("\"selected\":false", "\"selected\":true", 1)), None);
+        // Sound only, a cover picture, a subtitle the app added, nothing yet, nonsense: no video lost.
+        assert_eq!(dropped_video(r#"[{"id":1,"type":"audio","selected":true}]"#), None);
+        assert_eq!(dropped_video(r#"[{"id":1,"type":"video","image":true,"albumart":true,"selected":false,"codec":"mjpeg"}]"#), None);
+        assert_eq!(dropped_video("[]"), None);
+        assert_eq!(dropped_video("not a list"), None);
+        assert_eq!(super::CANT_SHOW, "This computer's video player can't show this video's format.");
     }
 
     #[test]

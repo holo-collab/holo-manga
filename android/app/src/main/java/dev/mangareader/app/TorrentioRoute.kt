@@ -62,6 +62,7 @@ class TorrentioRoute(
 
     private inline fun <T> with(empty: T, block: (TorrentioClient) -> Pair<T, String>): Pair<T, String> {
         val base = start() ?: return empty to whyNot()
+        if (wanted != null && sentTo != base) sendWanted(base)
         return block(TorrentioClient(base))
     }
 
@@ -109,25 +110,35 @@ class TorrentioRoute(
     }
 
     /**
-     * The add-on's numbers for the version that loads, for the loading line: down speed (bytes a
-     * second), sharers, bytes of the file on disk, milliseconds waited, and 1 when mobile data
-     * keeps it paused. Null when the add-on is not running (this never starts it) or did not answer.
+     * The add-on's own answer about the version that loads (its `stats`, as text, whole: the app
+     * reads the numbers, the state and the dry-spell time from it). Null when the add-on is not
+     * running (this never starts it) or did not answer.
      */
-    fun stats(hash: String): LongArray? {
+    fun stats(hash: String): String? {
         val b = peek() ?: return null
-        val text = TorrentioClient(b).stats(hash).getOrNull() ?: return null
-        return try {
-            val o = JSONObject(text)
-            longArrayOf(
-                o.optLong("down_bps"),
-                o.optLong("sharers"),
-                o.optLong("have_bytes"),
-                o.optLong("waited_ms"),
-                if (o.optString("state") == "blocked") 1L else 0L,
-            )
-        } catch (_: Exception) {
-            null
-        }
+        return TorrentioClient(b).stats(hash).getOrNull()
+    }
+
+    @Volatile private var wanted: String? = null
+    @Volatile private var sentTo: String? = null
+
+    /**
+     * The settings the app keeps (the four names of the add-on's `settings`): sent now if the add-on
+     * runs, and again by the first call after each start (a start has a new address). Never starts it.
+     */
+    fun settings(json: String) {
+        wanted = json
+        val b = peek() ?: return
+        sendWanted(b)
+    }
+
+    /** Sends the kept settings, then the connection's word, so a change of the mobile-data setting is judged at once. */
+    private fun sendWanted(base: String) {
+        sentTo = base
+        val json = wanted ?: return
+        val c = TorrentioClient(base)
+        c.setSettings(json)
+        c.network(metered())
     }
 
     /** The player closed: a running add-on pauses what it was fetching (never starts it). */

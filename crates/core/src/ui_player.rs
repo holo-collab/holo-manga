@@ -566,6 +566,13 @@ impl AppState {
         let rotate = self.player_rotate_rect();
         let list_b = self.player_list_rect();
         if self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open) && error_card.contains(x, y) {
+            if self.player_error_picks_version() {
+                if let Some(p) = self.player.as_mut() {
+                    p.error = None;
+                }
+                self.open_versions_list();
+                return;
+            }
             if let Some(p) = self.player.as_mut() {
                 p.error = None;
                 p.loading = true;

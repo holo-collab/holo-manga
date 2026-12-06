@@ -32,8 +32,9 @@ use holo_video_gl::video_pass::VideoPass;
 
 enum Msg {
     VideosLoaded { json: String, error: String },
-    VideoResolved { json: String, error: String },
-    TorrentStats { down_bps: u64, sharers: u32, have_bytes: u64, waited_ms: u64, blocked: bool },
+    VideoResolved { token: String, json: String, error: String },
+    /// The add-on's `GET /stats` answer, whole, as text.
+    TorrentStats(String),
     PlaybackState { playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: i32, h: i32 },
     PlaybackError(String),
     PlaybackCompleted,
@@ -601,12 +602,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.on_videos_loaded(&json, &error);
                     dirty = true;
                 }
-                Msg::VideoResolved { json, error } => {
-                    state.on_video_resolved(&json, &error);
+                Msg::VideoResolved { token, json, error } => {
+                    state.on_video_resolved_for(&token, &json, &error);
                     dirty = true;
                 }
-                Msg::TorrentStats { down_bps, sharers, have_bytes, waited_ms, blocked } => {
-                    state.on_torrent_stats(manga_core::player::TorrentStats { down_bps, sharers, have_bytes, waited_ms, blocked });
+                Msg::TorrentStats(text) => {
+                    state.on_torrent_stats_json(&text);
                     dirty = true;
                 }
                 Msg::PlaybackState { playing, buffering, pos_ms, dur_ms, w, h } => {
@@ -1856,6 +1857,13 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::GetTorrentio => {
                 env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("()V"), &[])?;
             }
+            // The add-on's settings, with the same four names the add-on takes; the phone sends them
+            // to a running add-on and again after each start.
+            AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
+                let json = serde_json::json!({"store_limit_bytes": store_limit_bytes, "up_limit_bps": up_limit_bps, "mobile_data": mobile_data, "torrentio_base": torrentio_base}).to_string();
+                let jj = env.new_string(&json)?;
+                env.call_method(obj, jni_str!("onTorrentioSettings"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jj)])?;
+            }
             AppCmd::InstallNpuRuntime => {
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
             }
@@ -2893,31 +2901,21 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideosLoaded(
 pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeVideoResolved(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
+    token: JString<'_>,
     json: JString<'_>,
     error: JString<'_>,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::VideoResolved { json: jstr(env, &json), error: jstr(env, &error) });
+        send(Msg::VideoResolved { token: jstr(env, &token), json: jstr(env, &json), error: jstr(env, &error) });
         Ok(())
     });
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTorrentStats(
-    _env: EnvUnowned<'_>,
-    _cls: JClass<'_>,
-    down_bps: jlong,
-    sharers: jlong,
-    have_bytes: jlong,
-    waited_ms: jlong,
-    blocked: jboolean,
-) {
-    send(Msg::TorrentStats {
-        down_bps: down_bps.max(0) as u64,
-        sharers: sharers.clamp(0, u32::MAX as i64) as u32,
-        have_bytes: have_bytes.max(0) as u64,
-        waited_ms: waited_ms.max(0) as u64,
-        blocked,
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeTorrentStats(mut env: EnvUnowned<'_>, _cls: JClass<'_>, json: JString<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::TorrentStats(jstr(env, &json)));
+        Ok(())
     });
 }
 

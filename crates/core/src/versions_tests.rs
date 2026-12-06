@@ -635,3 +635,87 @@ fn a_mid_play_dry_spell_on_mobile_data_is_not_called_nothing_arrived() {
     st.on_torrent_stats(TorrentStats { blocked: true, ..dry(60_000) });
     assert!(!st.player_torrent_message());
 }
+
+// ---- Joined fixes: what the player says when it cannot show a picture, "looking" only while there
+// is nothing to read, the add-on's own error, and the numbers passed on whole ----
+
+const CANT_SHOW: &str = "This computer's video player can't show this video's format.";
+
+fn played() -> (MangaDb, AppState) {
+    let (db, mut st) = loading();
+    st.on_video_resolved_for(&format!("tio|{H1}|15"), &resolved(&format!("tio|{H1}|15")), "");
+    st.cmds.clear();
+    (db, st)
+}
+
+#[test]
+fn a_video_the_player_cannot_show_says_so_and_an_addon_pick_offers_another_version() {
+    let (db, mut st) = played();
+    st.on_playback_error(CANT_SHOW);
+    assert_eq!(st.player_error_words(), (CANT_SHOW.to_string(), "Pick another version".to_string()));
+    // A tap on the card opens the version list and takes the message away; nothing is asked again.
+    let card = st.player_error_rect();
+    tap(&mut st, &db, card);
+    assert!(st.player.as_ref().unwrap().error.is_none());
+    assert!(st.jump_open && st.versions_open());
+    assert!(resolves(&st).is_empty() && !st.cmds.iter().any(|c| matches!(c, AppCmd::FetchVideos { .. })), "{:?}", st.cmds);
+    // Another pick starts again.
+    st.pick_version(1);
+    assert_eq!(resolves(&st), vec![format!("tio|{H2}|-1")]);
+}
+
+#[test]
+fn another_source_keeps_the_usual_way_back_from_the_same_message() {
+    let (_db, mut st) = state(9, false);
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    st.on_video_resolved(&resolved("9|0|0"), "");
+    st.on_playback_error(CANT_SHOW);
+    assert_eq!(st.player_error_words(), (CANT_SHOW.to_string(), "Tap to try again".to_string()));
+}
+
+#[test]
+fn looking_for_sharers_shows_only_while_the_addon_has_nothing_to_read() {
+    let (_db, mut st) = loading();
+    // Nothing of the file, nobody connected: looking.
+    st.on_torrent_stats(stats(0, 0, 0, 3_000));
+    assert_eq!(st.player_torrent_line().as_deref(), Some("Looking for sharers"));
+    // The file is already on disk (a replay, or right after a seek into what is there): no line says "looking".
+    st.on_torrent_stats(stats(0, 0, 218_000_000, 100));
+    assert_eq!(st.player_torrent_line(), None);
+    // Some of it and sharers coming: the numbers, as before.
+    st.on_torrent_stats(stats(900_000, 3, 218_000_000, 500));
+    assert_eq!(st.player_torrent_line().as_deref(), Some("900 KB/s · 3 sharers"));
+}
+
+#[test]
+fn the_addons_error_ends_the_loading_with_its_own_words_and_offers_another_version() {
+    let (db, mut st) = loading();
+    let sentence = "Nobody is sharing this version right now. Pick another one.";
+    st.on_torrent_stats_json(&format!(r#"{{"state":"error","down_bps":0,"sharers":0,"have_bytes":0,"waited_ms":5000,"since_last_byte_ms":0,"error":"{sentence}"}}"#));
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.error.as_deref(), Some(sentence));
+    assert!(!p.loading && !p.buffering);
+    assert_eq!(st.player_error_words().1, "Pick another version");
+    // It stops asking.
+    st.cmds.clear();
+    st.player_tick(10_000_000);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PollTorrentStats { .. })));
+    let card = st.player_error_rect();
+    tap(&mut st, &db, card);
+    assert!(st.versions_open());
+}
+
+#[test]
+fn the_dry_spell_number_and_the_state_pass_through_from_the_addons_answer() {
+    let (_db, mut st) = played();
+    st.on_playback_state(true, true, 60_000, 600_000, 1280, 720, &MangaDb::open_in_memory().unwrap());
+    st.on_torrent_stats_json(r#"{"state":"ready","down_bps":0,"up_bps":0,"sharers":2,"have_bytes":90000000,"file_bytes":300000000,"waited_ms":200000,"since_last_byte_ms":31000,"error":""}"#);
+    assert_eq!(st.player.as_ref().unwrap().torrent.unwrap().since_last_byte_ms, 31_000);
+    assert!(st.player_torrent_message(), "no byte for 31 seconds while the player waits is the mid-play card");
+    // Mobile data says so too.
+    st.on_torrent_stats_json(r#"{"state":"blocked","down_bps":0,"sharers":0,"have_bytes":0,"waited_ms":0,"since_last_byte_ms":0,"error":"You are on mobile data."}"#);
+    assert_eq!(st.player_torrent_line().as_deref(), Some("Paused on mobile data"));
+    // Words that are not an answer change nothing.
+    st.on_torrent_stats_json("not json");
+    assert_eq!(st.player_torrent_line().as_deref(), Some("Paused on mobile data"));
+}

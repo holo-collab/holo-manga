@@ -6975,7 +6975,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(c, card, if modern { 24.0 * d } else { 0.0 });
         r.text(gl, batch, "Can't play this video", bx + 16.0 * d, by + 30.0 * d, 15.0 * d, bw - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
         r.text(gl, batch, &err, bx + 16.0 * d, by + 56.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0xFF4444), Weight::Regular);
-        r.text(gl, batch, &says(st, "Tap to try again"), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
+        r.text(gl, batch, &says(st, &st.player_error_words().1), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
     }
 
     if st.pop_glass() {

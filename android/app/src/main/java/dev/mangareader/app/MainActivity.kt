@@ -929,7 +929,7 @@ class MainActivity : Activity() {
             val (json, err) = withDeadline("Getting the video address", Pair("{}", NO_ANSWER), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
                 extHost.resolveVideo(token)
             }
-            nativeVideoResolved(json, err)
+            nativeVideoResolved(token, json, err)
         }
     }
 
@@ -938,9 +938,14 @@ class MainActivity : Activity() {
     /** The loading line's numbers from the running add-on (never starts it). */
     fun onPollTorrentStats(hash: String) {
         torrentCalls.execute {
-            val v = TorrentioRoute.of(this).stats(hash) ?: return@execute
-            nativeTorrentStats(v[0], v[1], v[2], v[3], v[4] == 1L)
+            val text = TorrentioRoute.of(this).stats(hash) ?: return@execute
+            nativeTorrentStats(text)
         }
+    }
+
+    /** The add-on's settings the app keeps: sent to it if it runs, and again after each start. */
+    fun onTorrentioSettings(json: String) {
+        torrentCalls.execute { TorrentioRoute.of(this).settings(json) }
     }
 
     /** The player closed: a running add-on pauses what it was fetching. */
@@ -1124,8 +1129,8 @@ class MainActivity : Activity() {
     fun updateVideoTexture(out: FloatArray): Boolean = playerHost.updateTexture(out)
 
     private external fun nativeVideosLoaded(json: String, error: String)
-    private external fun nativeVideoResolved(json: String, error: String)
-    private external fun nativeTorrentStats(downBps: Long, sharers: Long, haveBytes: Long, waitedMs: Long, blocked: Boolean)
+    private external fun nativeVideoResolved(token: String, json: String, error: String)
+    private external fun nativeTorrentStats(json: String)
     private external fun nativePlaybackState(playing: Boolean, buffering: Boolean, posMs: Long, durMs: Long, w: Int, h: Int)
     private external fun nativePlaybackError(msg: String)
     private external fun nativePlaybackCompleted()

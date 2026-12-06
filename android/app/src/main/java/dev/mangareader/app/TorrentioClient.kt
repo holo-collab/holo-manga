@@ -72,6 +72,9 @@ class TorrentioClient(private val base: String) {
         try { JSONObject(it).optBoolean("mobile_data", false) } catch (_: Exception) { null }
     }
 
+    /** Sends the settings the app keeps (the four names of the add-on's `settings`). */
+    fun setSettings(json: String): Result<String> = post("settings", json)
+
     /** Allows or forbids mobile data for the add-on (the Add-ons page's setting). */
     fun setMobileData(allowed: Boolean): Result<String> =
         post("settings", JSONObject().put("mobile_data", allowed).toString())

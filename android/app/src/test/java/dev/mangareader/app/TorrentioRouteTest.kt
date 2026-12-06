@@ -1,6 +1,7 @@
 package dev.mangareader.app
 
 import java.util.concurrent.CopyOnWriteArrayList
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -199,11 +200,13 @@ class TorrentioRouteTest {
     }
 
     @Test
-    fun the_numbers_of_the_version_that_loads_come_as_five_values() {
-        val got = route().stats("a".repeat(40))
-        assertEquals(listOf(2048L, 3L, 4096L, 1500L, 0L), got?.toList())
+    fun the_numbers_of_the_version_that_loads_go_to_the_app_whole() {
+        // The add-on's own answer, every field in it (the app's core reads state "error" and the dry-spell number).
+        val got = JSONObject(route().stats("a".repeat(40)) ?: "")
+        assertEquals(listOf(2048L, 3L, 4096L, 1500L, 40L), listOf("down_bps", "sharers", "have_bytes", "waited_ms", "since_last_byte_ms").map { got.getLong(it) })
+        assertEquals("loading", got.getString("state"))
         assertTrue(seen.any { it == "GET /$secret/stats?hash=${"a".repeat(40)}" })
-        assertEquals(1L, route().stats("b".repeat(40))?.get(4))
+        assertEquals("blocked", JSONObject(route().stats("b".repeat(40)) ?: "").getString("state"))
     }
 
     @Test
@@ -213,6 +216,41 @@ class TorrentioRouteTest {
         assertEquals(null, r.stats("a".repeat(40)))
         assertEquals(0, started)
         assertFalse(seen.any { it.contains("/stats") })
+    }
+
+    @Test
+    fun the_settings_the_app_keeps_reach_the_add_on_and_again_after_every_start() {
+        val wanted = """{"store_limit_bytes":5000000000,"up_limit_bps":250000,"mobile_data":true,"torrentio_base":"https://torrentio.strem.fun"}"""
+        var running: String? = null
+        var starts = 0
+        val r = TorrentioRoute({ starts++; running = running ?: base; running }, { true }, peek = { running })
+        // Not running yet: kept, nothing sent, nothing started.
+        r.settings(wanted)
+        assertEquals(0, starts)
+        assertTrue(seen.toString(), seen.none { it.contains("/settings") })
+        // The first call that starts it sends them, then the connection's word (mobile data setting and metered meet there).
+        r.chapters(7_340_000_001L, "x")
+        assertEquals(1, starts)
+        assertTrue("$seen $bodies", seen.contains("POST /$secret/settings") && bodies.contains(wanted))
+        assertTrue(seen.toString(), seen.contains("POST /$secret/network"))
+        // A change while it runs goes at once.
+        seen.clear(); bodies.clear()
+        val changed = wanted.replace("250000", "0")
+        r.settings(changed)
+        assertTrue("$seen $bodies", seen.contains("POST /$secret/settings") && bodies.contains(changed))
+        assertTrue(seen.toString(), seen.contains("POST /$secret/network"))
+        // Stopped and started again (a new port): the same settings go again, on that start.
+        seen.clear(); bodies.clear()
+        running = null
+        val second = "http://localhost:${server.localPort}/$secret"
+        val r2 = TorrentioRoute({ running = running ?: second; running }, { false }, peek = { running })
+        r2.settings(changed)
+        r2.chapters(7_340_000_001L, "x")
+        assertTrue("$seen $bodies", seen.contains("POST /$secret/settings") && bodies.contains(changed))
+        // Asking again on the same start does not send them again.
+        seen.clear()
+        r2.chapters(7_340_000_001L, "x")
+        assertTrue(seen.toString(), seen.none { it.contains("/settings") })
     }
 
     @Test
