@@ -222,7 +222,9 @@ void main() {
     vec2 p = v_local - half_size;
     float kind = v_params.w;
     if (kind > 3.5) {                                   // real glass
-        o = glass(p, half_size);
+        // A pane that is still forming holds back v_params.y of its body; a lens (v_params.z) never does.
+        float body = (v_params.z > 0.5) ? 1.0 : 1.0 - clamp(v_params.y, 0.0, 1.0);
+        o = glass(p, half_size) * body;
         return;
     }
     if (kind > 2.5) {                                   // frosted glass

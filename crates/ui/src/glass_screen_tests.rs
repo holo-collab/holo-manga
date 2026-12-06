@@ -108,6 +108,33 @@ fn the_middle_is_a_soft_frost_not_the_stripes() {
 }
 
 #[test]
+fn a_pane_held_back_by_its_form_is_the_page_itself_and_grows_in_by_degrees() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    // How much a pane has formed (`overlay_motion` writes it into the instance's params[1]):
+    // none of it at 1.0 held back, all of it at 0.0. The pane's tint is the same all through.
+    let change = |r: &mut Renderer, held: f32| {
+        let live = Live { materialise: 1.0 - held, ..Live::default() };
+        let shown = render(&gl, r, |b| {
+            page(b, None);
+            let from = b.len();
+            glass(b, true, 0.49, live);
+            let to = b.len();
+            b.map_range(from, to, |mut i| {
+                i.params[1] = held;
+                i
+            });
+        });
+        let plain = render(&gl, r, |b| page(b, None));
+        let y = (CAP.y + CAP.h * 0.5) as u32;
+        (150..290).map(|x| (lum(px(&shown, x, y)) - lum(px(&plain, x, y))).abs()).fold(0.0, f32::max)
+    };
+    let (whole, half, gone) = (change(&mut r, 0.0), change(&mut r, 0.5), change(&mut r, 1.0));
+    assert!(whole > 0.03, "the formed pane shows ({whole})");
+    assert!(gone < 0.004, "a pane that has not begun to form still shows ({gone})");
+    assert!(half > gone + 0.005 && half < whole, "half way is in between: {gone} < {half} < {whole}");
+}
+
+#[test]
 fn the_page_bends_at_the_rim_and_not_in_the_middle() {
     let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
     // A thin white bar 5 px inside the left rim. Bent glass shows it at the very rim (the page

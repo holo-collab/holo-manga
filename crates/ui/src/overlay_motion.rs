@@ -81,10 +81,25 @@ fn at_form(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4],
             }
         }
     }
+    if is_real_glass(&i) {
+        // Real glass forms the way glass does: the shader eases in its bend, tint and light edge
+        // (`materialise`) and, for a pane, the blurred body itself (`params[1]`, how much of the
+        // body is held back), so the pane does not pop in whole on the first frame.
+        i.uv[1] *= a;
+        if i.params[2] < 0.5 {
+            i.params[1] = 1.0 - a;
+        }
+        return i;
+    }
     for c in &mut i.color {
         *c *= a;
     }
     i
+}
+
+/// Glass that bends and blurs the page behind it (not the flat twin, which fades by colour).
+fn is_real_glass(i: &Instance) -> bool {
+    i.params[3] == manga_draw::batch::KIND_GLASS && i.extra[2] < 0.5
 }
 
 fn run(layer: &'static std::thread::LocalKey<RefCell<Layer>>, batch: &mut Batch, st: &AppState, from: usize, to: usize, form: f32, force_form: bool) {
@@ -180,6 +195,52 @@ mod tests {
         assert!((start.rect[2] - 880.0 * FORM_FROM).abs() < 0.01);
         let centre = |r: [f32; 4]| (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5);
         assert_eq!(centre(start.rect), centre(it[1].rect), "grows about its middle");
+    }
+
+    /// A dialog's real glass (blurred and bent page behind it) and its flat twin.
+    fn glass_panel(flat: bool) -> Instance {
+        let mut b = Batch::new();
+        let r = Rect::new(100.0, 900.0, 880.0, 500.0);
+        let live = manga_draw::glass::Live::default();
+        if flat {
+            b.glass_flat(r, 40.0, [0.1, 0.1, 0.1, 0.6], true, 3.0, live);
+        } else {
+            b.glass(r, 40.0, [0.1, 0.1, 0.1, 0.4], true, 3.0, live);
+        }
+        b.instances()[0]
+    }
+
+    #[test]
+    fn real_glass_forms_by_its_own_materialise_and_its_body_fades_in_with_it() {
+        let g = glass_panel(false);
+        let bb = [100.0, 900.0, 980.0, 1400.0];
+        let half = at_form(g, 0.5, Style::Form, false, bb, 1080.0, 2400.0);
+        assert!((half.uv[1] - 0.5).abs() < 1e-6, "materialise follows the form: {:?}", half.uv);
+        assert!((half.params[1] - 0.5).abs() < 1e-6, "the blurred body is half there: {:?}", half.params);
+        assert_eq!(half.color, g.color, "the tint is the shader's to ease in, not a colour multiply");
+        let start = at_form(g, 0.0, Style::Form, false, bb, 1080.0, 2400.0);
+        assert_eq!((start.uv[1], start.params[1]), (0.0, 1.0), "nothing of the body at the first frame");
+        let whole = at_form(g, 1.0, Style::Form, false, bb, 1080.0, 2400.0);
+        assert_eq!((whole.uv[1], whole.params[1]), (g.uv[1], g.params[1]), "whole once formed");
+        let reduced = at_form(g, 0.5, Style::Form, true, bb, 1080.0, 2400.0);
+        assert_eq!((reduced.rect, reduced.uv[1]), (g.rect, 0.5), "reduced motion: no travel, the same ease");
+    }
+
+    #[test]
+    fn flat_glass_and_everything_else_still_fade_by_colour() {
+        let bb = [100.0, 900.0, 980.0, 1400.0];
+        let f = glass_panel(true);
+        let half = at_form(f, 0.5, Style::Form, false, bb, 1080.0, 2400.0);
+        assert_eq!(half.uv[1], f.uv[1]);
+        assert!((half.color[3] - f.color[3] * 0.5).abs() < 1e-6, "flat glass fades its colour");
+    }
+
+    #[test]
+    fn a_sheet_of_glass_keeps_its_body_while_it_rises() {
+        let g = glass_panel(false);
+        let bb = [100.0, 900.0, 980.0, 1400.0];
+        let half = at_form(g, 0.5, Style::Sheet, false, bb, 1080.0, 2400.0);
+        assert_eq!((half.uv[1], half.params[1], half.color), (g.uv[1], g.params[1], g.color));
     }
 
     #[test]
