@@ -56,6 +56,13 @@ object AutoUpdate {
     /** Android's schedule came due. */
     fun start(job: JobService, params: JobParameters) {
         running = job to params
+        if (!hasNetwork(job)) {
+            // Nothing to check with: try again later, with Android's back-off, instead of failing every title.
+            Log.i(TAG, "no network, retry later")
+            running = null
+            job.jobFinished(params, true)
+            return
+        }
         if (MainActivity.live) {
             // The app is open: its engine and extensions are ready.
             nativeAutoUpdateNow()
@@ -66,11 +73,18 @@ object AutoUpdate {
     }
 
     /** Both sides are checked: Android may let the phone sleep again. */
-    fun finished() {
+    fun finished(retry: Boolean = false) {
         val (job, params) = running ?: return
         running = null
-        Log.i(TAG, "finished")
-        job.jobFinished(params, false)
+        Log.i(TAG, "finished retry=$retry")
+        job.jobFinished(params, retry)
+    }
+
+    /** True when the phone has any network at all (a network that fails Google's own check may still work). */
+    private fun hasNetwork(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return true
+        val caps = cm.activeNetwork?.let { cm.getNetworkCapabilities(it) } ?: return false
+        return caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
     /** Android ended the job early (time up, Wi-Fi gone); it tries again later. */

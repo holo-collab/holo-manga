@@ -10,7 +10,7 @@ class UpdateWordingTest {
         assertEquals("1 new episode", LibraryUpdateNotifier.summaryTitle(1, 1, true))
         assertEquals("3 new episodes in 2 anime", LibraryUpdateNotifier.summaryTitle(3, 2, true))
         assertEquals("Checking for new episodes (1 of 4)", LibraryUpdateNotifier.progressTitle(1, 4, true))
-        assertEquals("2 anime couldn't be checked · see why in Updates", LibraryUpdateNotifier.failedLine(2, true))
+        assertEquals("2 couldn't be checked", LibraryUpdateNotifier.failedLine(2))
     }
 
     @Test
@@ -18,12 +18,52 @@ class UpdateWordingTest {
         assertEquals("5 new chapters in 3 manga", LibraryUpdateNotifier.summaryTitle(5, 3, false))
         assertEquals("1 new chapter", LibraryUpdateNotifier.summaryTitle(1, 1, false))
         assertEquals("Checking for new chapters (0 of 2)", LibraryUpdateNotifier.progressTitle(0, 2, false))
-        assertEquals("1 manga couldn't be checked · see why in Updates", LibraryUpdateNotifier.failedLine(1, false))
+        assertEquals("1 couldn't be checked", LibraryUpdateNotifier.failedLine(1))
     }
 
     @Test
     fun mangaAndAnimeSummariesSitSideBySide() {
         // An automatic check does both sides; the anime summary must not replace the manga one.
         org.junit.Assert.assertNotEquals(LibraryUpdateNotifier.doneId(false), LibraryUpdateNotifier.doneId(true))
+    }
+}
+
+class UpdateNotificationTextTest {
+    private val n = LibraryUpdateNotifier
+    private fun u(t: String, c: Int) = LibraryUpdateNotifier.Companion.Updated(t, c)
+
+    @Test fun oneLinePerTitleWithCounts() {
+        val t = n.doneText(5, 4, 0, listOf(u("My Neighbor Ms. Kurokawa", 2), u("Ponkotsu, Fuukiiin", 1)), false, false)!!
+        assertEquals("5 new chapters in 4 manga", t.title)
+        assertEquals(listOf("My Neighbor Ms. Kurokawa · 2 new", "Ponkotsu, Fuukiiin · 1 new"), t.lines)
+        assertEquals("My Neighbor Ms. Kurokawa +1 more", t.collapsed)
+    }
+
+    @Test fun atMostSixLinesThenMore() {
+        val titles = (1..9).map { u("T$it", 1) }
+        val t = n.doneText(9, 9, 0, titles, false, false)!!
+        assertEquals(7, t.lines.size); assertEquals("+3 more", t.lines.last())
+    }
+
+    @Test fun failedNoteIsTheLastShortLine() {
+        val t = n.doneText(1, 1, 189, listOf(u("A", 1)), false, false)!!
+        assertEquals("189 couldn't be checked", t.lines.last()); assertEquals("A · 1 new", t.collapsed)
+        // With many titles the failure note still has its own line, inside seven in all.
+        val many = n.doneText(9, 9, 3, (1..9).map { u("T$it", 1) }, false, false)!!
+        assertEquals(7, many.lines.size); assertEquals("+4 more", many.lines[5]); assertEquals("3 couldn't be checked", many.lines[6])
+    }
+
+    @Test fun noConnectionSaidOnceAndNothingListedAsFailed() {
+        val t = n.doneText(0, 0, 189, emptyList(), false, true)!!
+        assertEquals("Couldn't check for updates", t.title)
+        assertEquals(listOf("No connection. Will try again later."), t.lines)
+    }
+
+    @Test fun nothingToSayGivesNothing() {
+        assertEquals(null, n.doneText(0, 0, 0, emptyList(), false, false))
+    }
+
+    @Test fun parsesCountAndTitleWithCommas() {
+        assertEquals(listOf(u("Ponkotsu, Fuukiiin", 3)), n.parseTitles("3\tPonkotsu, Fuukiiin\n"))
     }
 }

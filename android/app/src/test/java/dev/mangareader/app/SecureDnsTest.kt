@@ -1,0 +1,117 @@
+package dev.mangareader.app
+
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertEquals as eq
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import java.net.InetAddress
+import java.net.UnknownHostException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+class SecureDnsTest {
+    private val addr = listOf(InetAddress.getByAddress("site.example", byteArrayOf(10, 0, 0, 1)))
+
+    private class Fake(val answer: List<InetAddress>?, val delayMs: Long = 0) : Dns {
+        val calls = AtomicInteger()
+        val names = java.util.Collections.synchronizedList(ArrayList<String>())
+        override fun lookup(hostname: String): List<InetAddress> {
+            calls.incrementAndGet()
+            names.add(hostname)
+            if (delayMs > 0) Thread.sleep(delayMs)
+            return answer ?: throw UnknownHostException("Unable to resolve host \"$hostname\": No address associated with hostname")
+        }
+    }
+
+    private fun dns(mode: SecureDnsMode, sys: Fake, sec: Fake, now: () -> Long = { 0L }, pauses: MutableList<Long> = ArrayList()) =
+        FallbackDns({ mode }, sys, { sec }, now, { pauses.add(it) })
+
+    @Test fun systemWorks_secureNeverAsked() {
+        val sys = Fake(addr); val sec = Fake(addr)
+        assertEquals(addr, dns(SecureDnsMode.FALLBACK, sys, sec).lookup("site.example"))
+        assertEquals(0, sec.calls.get())
+    }
+
+    @Test fun systemFails_secureUsed() {
+        val sys = Fake(null); val sec = Fake(addr)
+        assertEquals(addr, dns(SecureDnsMode.FALLBACK, sys, sec).lookup("site.example"))
+        assertEquals(1, sec.calls.get())
+    }
+
+    @Test fun bothFail_oneClearError_afterOneRetry() {
+        val sys = Fake(null); val sec = Fake(null); val pauses = ArrayList<Long>()
+        try {
+            dns(SecureDnsMode.FALLBACK, sys, sec, pauses = pauses).lookup("site.example")
+            fail("should throw")
+        } catch (e: UnknownHostException) {
+            assertTrue(e.message!!.contains("site.example"))
+        }
+        eq(2, sys.calls.get()); eq(2, sec.calls.get()); eq(1, pauses.size)
+    }
+
+    @Test fun retryRescuesASingleFailure() {
+        var n = 0
+        val flaky = Dns { h -> if (n++ == 0) throw UnknownHostException("x") else addr }
+        val d = FallbackDns({ SecureDnsMode.OFF }, flaky, { Fake(null) }, { 0L }, {})
+        assertEquals(addr, d.lookup("site.example"))
+    }
+
+    @Test fun off_neverCallsSecure() {
+        val sys = Fake(null); val sec = Fake(addr)
+        try { dns(SecureDnsMode.OFF, sys, sec).lookup("site.example"); fail() } catch (_: UnknownHostException) {}
+        eq(0, sec.calls.get())
+    }
+
+    @Test fun always_neverCallsSystem() {
+        val sys = Fake(addr); val sec = Fake(addr)
+        assertEquals(addr, dns(SecureDnsMode.ALWAYS, sys, sec).lookup("site.example"))
+        eq(0, sys.calls.get()); eq(1, sec.calls.get())
+    }
+
+    @Test fun cacheIsKeptUntilItsTimeLimit() {
+        var t = 0L
+        val sys = Fake(addr); val sec = Fake(addr)
+        val d = dns(SecureDnsMode.FALLBACK, sys, sec, { t })
+        d.lookup("site.example"); d.lookup("site.example")
+        eq(1, sys.calls.get())
+        t += 11 * 60_000L
+        d.lookup("site.example")
+        eq(2, sys.calls.get())
+    }
+
+    @Test fun changingTheSettingIgnoresOldAnswers() {
+        var m = SecureDnsMode.FALLBACK
+        val sys = Fake(addr); val sec = Fake(addr)
+        val d = FallbackDns({ m }, sys, { sec }, { 0L }, {})
+        d.lookup("site.example")
+        m = SecureDnsMode.ALWAYS
+        d.lookup("site.example")
+        eq(1, sec.calls.get())
+    }
+
+    @Test fun twoHundredTitlesOnOneSite_oneLookup() {
+        val sys = Fake(addr, delayMs = 30); val sec = Fake(addr)
+        val d = dns(SecureDnsMode.FALLBACK, sys, sec)
+        val pool = Executors.newFixedThreadPool(16)
+        val done = CountDownLatch(200)
+        repeat(200) { pool.execute { d.lookup("site.example"); done.countDown() } }
+        assertTrue(done.await(20, java.util.concurrent.TimeUnit.SECONDS))
+        pool.shutdownNow()
+        eq(1, sys.calls.get())
+    }
+
+    @Test fun hostnameStillVerified() {
+        // The lookup only supplies addresses (named for the host); the client keeps its normal checks.
+        val d = FallbackDns({ SecureDnsMode.FALLBACK }, Fake(null), { Fake(addr) }, { 0L }, {})
+        eq("site.example", d.lookup("site.example")[0].hostName)
+        val plain = OkHttpClient.Builder().build()
+        val ours = OkHttpClient.Builder().dns(d).build()
+        assertSame(plain.hostnameVerifier.javaClass, ours.hostnameVerifier.javaClass)
+        assertEquals(plain.certificatePinner, ours.certificatePinner)
+    }
+}

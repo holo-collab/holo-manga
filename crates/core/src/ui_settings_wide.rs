@@ -51,6 +51,23 @@ pub struct SettingsWide {
 }
 
 /// What the end of a settings row shows.
+/// The secure address lookup choices, as Settings shows them.
+pub fn secure_dns_mode_label(mode: u8) -> &'static str {
+    match mode {
+        0 => "Off",
+        2 => "Always",
+        _ => "On failure",
+    }
+}
+
+pub fn secure_dns_provider_label(provider: u8) -> &'static str {
+    match provider {
+        1 => "Google",
+        2 => "Quad9",
+        _ => "Cloudflare",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum SetRowKind {
     /// A value, and a chevron.
@@ -303,6 +320,16 @@ impl AppState {
                 ),
                 ("Automatic updates: Wi-Fi only", "Never uses mobile data".into(), SetRowKind::Toggle(self.settings.auto_update_wifi_only)),
                 ("Automatic updates: charging only", "Waits for the charger".into(), SetRowKind::Toggle(self.settings.auto_update_charging)),
+                (
+                    "Secure address lookup",
+                    match self.settings.secure_dns_mode {
+                        0 => "Never asks a secure lookup service".into(),
+                        2 => "Always asks a secure lookup service".into(),
+                        _ => "Asks one only when the normal lookup fails".into(),
+                    },
+                    SetRowKind::Value(secure_dns_mode_label(self.settings.secure_dns_mode).into()),
+                ),
+                ("Secure lookup service", "Who answers the secure lookup".into(), SetRowKind::Value(secure_dns_provider_label(self.settings.secure_dns_provider).into())),
                 ];
                 if self.desktop {
                     rows.truncate(8);

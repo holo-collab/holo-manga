@@ -33,7 +33,7 @@ fn queued(st: &AppState) -> Vec<String> {
 }
 
 fn finished(st: &AppState) -> bool {
-    st.cmds.iter().any(|c| matches!(c, AppCmd::AutoUpdateFinished))
+    st.cmds.iter().any(|c| matches!(c, AppCmd::AutoUpdateFinished { .. }))
 }
 
 #[test]
@@ -208,8 +208,8 @@ fn without_a_window_only_the_update_work_goes_out() {
     let keep = [
         AppCmd::FetchChapters { source_id: 5, manga_url: "/m".into(), background: true },
         AppCmd::LibraryUpdateProgress { done: 0, total: 1, title: String::new(), anime: false },
-        AppCmd::LibraryUpdateDone { new_chapters: 0, updated_manga: 0, failed: 0, titles: vec![], anime: false },
-        AppCmd::AutoUpdateFinished,
+        AppCmd::LibraryUpdateDone { new_chapters: 0, updated_manga: 0, failed: 0, titles: vec![], anime: false, no_connection: false },
+        AppCmd::AutoUpdateFinished { retry: false },
         AppCmd::ScheduleAutoUpdate { hours: 24, wifi_only: true, charging: false },
     ];
     assert!(keep.iter().all(|c| c.needed_in_background()));

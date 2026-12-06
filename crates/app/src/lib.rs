@@ -58,6 +58,8 @@ enum Msg {
     },
     /// Check the whole library now (Android's schedule came due).
     AutoUpdateNow,
+    /// Test aid: fill the update errors page with sample causes (nothing saved).
+    DebugSampleErrors,
     SurfaceReady(usize),
     SurfaceDestroyed,
     Insets { top: f32, bottom: f32 },
@@ -488,8 +490,16 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         // Android forgets nothing between starts, but a reinstall drops the job.
                         state.announce_auto_update();
                         state.announce_auto_backup();
+                    } else {
+                        state.announce_secure_dns();
                     }
                     dirty = true;
+                }
+                Msg::DebugSampleErrors => {
+                    if let Some(d) = db.as_ref() {
+                        state.debug_sample_errors(d);
+                        dirty = true;
+                    }
                 }
                 Msg::AutoUpdateNow => {
                     if let Some(d) = db.as_ref() {
@@ -1771,21 +1781,35 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::PickAutoBackupFolder => {
                 env.call_method(obj, jni_str!("onPickAutoBackupFolder"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::AutoUpdateFinished => {
-                env.call_method(obj, jni_str!("onAutoUpdateFinished"), jni_sig!("()V"), &[])?;
+            AppCmd::AutoUpdateFinished { retry } => {
+                env.call_method(obj, jni_str!("onAutoUpdateFinished"), jni_sig!("(Z)V"), &[JValue::Bool(retry)])?;
             }
-            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime } => {
-                let jt = env.new_string(titles.join("\n"))?;
+            AppCmd::SetSecureDns { mode, provider } => {
+                env.call_method(
+                    obj,
+                    jni_str!("onSetSecureDns"),
+                    jni_sig!("(II)V"),
+                    &[JValue::Int(mode as i32), JValue::Int(provider as i32)],
+                )?;
+            }
+            AppCmd::StopLibraryFetch => {
+                env.call_method(obj, jni_str!("onStopLibraryFetch"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection } => {
+                // One title per line, "count TAB title".
+                let lines: Vec<String> = titles.iter().map(|(t, n)| format!("{n}\t{}", t.replace(['\n', '\t'], " "))).collect();
+                let jt = env.new_string(lines.join("\n"))?;
                 env.call_method(
                     obj,
                     jni_str!("onLibraryUpdateDone"),
-                    jni_sig!("(IIILjava/lang/String;Z)V"),
+                    jni_sig!("(IIILjava/lang/String;ZZ)V"),
                     &[
                         JValue::Int(new_chapters as i32),
                         JValue::Int(updated_manga as i32),
                         JValue::Int(failed as i32),
                         JValue::Object(&jt),
                         JValue::Bool(anime),
+                        JValue::Bool(no_connection),
                     ],
                 )?;
             }
@@ -1976,6 +2000,12 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeChaptersLoa
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_mangareader_app_AutoUpdate_nativeAutoUpdateNow(_env: EnvUnowned<'_>, _this: JObject<'_>) {
     send(Msg::AutoUpdateNow);
+}
+
+/// Test aid, only reached by an adb command: sample causes on the update errors page.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeDebugSampleErrors(_env: EnvUnowned<'_>, _this: JObject<'_>) {
+    send(Msg::DebugSampleErrors);
 }
 
 #[unsafe(no_mangle)]

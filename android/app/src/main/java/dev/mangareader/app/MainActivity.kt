@@ -365,12 +365,30 @@ class MainActivity : Activity() {
         reportAddonDisk()
         onReloadExtensions()
         handleBackupIntent(intent)
+        intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
 
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         if (intent != null) handleBackupIntent(intent)
+        intent?.getStringExtra("holo_debug")?.let { DebugHooks.run(it, this) }
     }
+
+    /** Test aid (see [DebugHooks]): post a sample finished-update notification. */
+    fun debugSampleNotification() {
+        main.post {
+            libraryNotifier.done(
+                7, 5, 12,
+                "2\tMy Girlfriend Was Already Fully Trained, She's Likely Aiming for My Older Brother\n1\tMy Neighbor Ms. Kurokawa\n1\tPonkotsu Fuukiiin to Skaato take ga Futekisetsu na JK no Hanashi\n1\tBerserk\n1\tAstra Lost in Space\n1\tAll You Need Is Kill\n1\tBetrothed to a Fox Demon",
+                false,
+            )
+        }
+    }
+
+    /** Test aid (see [DebugHooks]): fill the Update errors page with sample causes (nothing is saved). */
+    fun debugSampleErrors() = nativeDebugSampleErrors()
+
+    private external fun nativeDebugSampleErrors()
 
     override fun onResume() {
         super.onResume()
@@ -650,8 +668,9 @@ class MainActivity : Activity() {
 
     fun onFetchChapters(sourceId: Long, mangaUrl: String, background: Boolean) {
         // A manga the user opened skips the update queue (the site cap still applies).
+        val ticket = extHost.updateTicket()
         (if (background) updateLane(sourceId) else updatePool).execute {
-            val (json, err) = extHost.fetchChapters(sourceId, mangaUrl)
+            val (json, err) = extHost.fetchChapters(sourceId, mangaUrl, ticket, background)
             nativeChaptersLoaded(sourceId, mangaUrl, json, err)
         }
     }
@@ -703,9 +722,13 @@ class MainActivity : Activity() {
         main.post { translateNotifier.gone(chapterId) }
     }
 
-    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean) {
-        main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles, anime) }
+    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean) {
+        main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles, anime, noConnection) }
     }
+
+    fun onSetSecureDns(mode: Int, provider: Int) = SecureDns.set(SecureDnsMode.of(mode), SecureDnsProvider.of(provider))
+
+    fun onStopLibraryFetch() = extHost.stopUpdates()
 
     fun onScheduleAutoBackup(hours: Int, folder: String, keep: Int) {
         AutoBackup.schedule(applicationContext, hours, folder, keep)
@@ -731,7 +754,7 @@ class MainActivity : Activity() {
         ioPool.execute { AutoUpdate.schedule(applicationContext, hours, wifiOnly, charging) }
     }
 
-    fun onAutoUpdateFinished() = AutoUpdate.finished()
+    fun onAutoUpdateFinished(retry: Boolean) = AutoUpdate.finished(retry)
 
     fun onFetchRepoIndex(repoUrl: String) {
         ioPool.execute {

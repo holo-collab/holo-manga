@@ -193,6 +193,7 @@ object TranslatePack {
     ): Pair<Boolean, String> {
         val dir = dir(ctx)
         val client = OkHttpClient.Builder()
+            .dns(SecureDns.dns)
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(120, TimeUnit.SECONDS)
             .build()

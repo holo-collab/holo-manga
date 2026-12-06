@@ -149,6 +149,7 @@ object NpuRuntime {
         }
         return try {
             val client = OkHttpClient.Builder()
+                .dns(SecureDns.dns)
                 .connectTimeout(20, TimeUnit.SECONDS)
                 .readTimeout(120, TimeUnit.SECONDS)
                 .build()

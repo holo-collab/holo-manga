@@ -657,6 +657,7 @@ impl AppState {
     /// Ends the check now, keeping what it found; answers that come later are ignored.
     pub fn stop_library_check(&mut self, db: &MangaDb) {
         let Some(done) = self.lib_sync.take() else { return };
+        self.cmds.push(AppCmd::StopLibraryFetch);
         let (n, total) = (done.done, done.total);
         self.finish_library_sync(done, db);
         self.toast(format!("Stopped after {n} of {total}"));
