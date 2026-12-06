@@ -41,6 +41,8 @@ pub struct Options {
     /// The app enlarges the frames itself (FSR and NIS): mpv hands them over at
     /// the video's own size.
     pub app_scales: bool,
+    /// What gives way when the card is out of time.
+    pub give_way: GiveWay,
     pub host: GlHost,
 }
 
@@ -62,6 +64,8 @@ pub enum Note {
     State { playing: bool, buffering: bool, pos_ms: i64, dur_ms: i64, w: u32, h: u32 },
     /// A new picture is waiting in `take_frame`.
     Frame,
+    /// The card couldn't keep up and something was lowered: the person is told, in these words.
+    Lowered(String),
     /// The video played to its end.
     Ended,
     /// It couldn't play, and why.
@@ -84,6 +88,8 @@ pub enum Ctl {
     Size(u32, u32),
     /// The picture settings changed while it plays.
     Look(LookCtl),
+    /// The person changed what gives way when the card is out of time.
+    GiveWay(GiveWay),
     Stop,
 }
 
@@ -225,6 +231,14 @@ pub fn frames_for(wanted: u32, fps: f64, refresh: Option<f64>) -> u32 {
     }
 }
 
+/// The area made no taller than `lines`, in the same shape.
+fn area_of_height((aw, ah): (u32, u32), lines: u32) -> (u32, u32) {
+    if ah <= lines || ah == 0 {
+        return (aw, ah);
+    }
+    (((aw as u64 * lines as u64) / ah as u64) as u32, lines)
+}
+
 /// When the card is out of time for a video frame's slot: how many pictures for each video
 /// frame it can do instead, worked out from what the `live` pictures just cost. `work` is the
 /// time they took to make (time spent waiting for their slots left out) and `period` the slot,
@@ -237,6 +251,121 @@ pub fn pictures_that_fit(live: u32, work: f64, period: f64) -> Option<u32> {
     }
     let each = work / live as f64;
     Some(((room / each).floor() as u32).clamp(2, live - 1))
+}
+
+/// What gives way when the graphics card is out of time (the person's choice in Settings).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GiveWay {
+    /// The upscaler keeps its size; smooth motion steps down to the pictures that fit.
+    #[default]
+    Sharpness,
+    /// The chosen smooth motion stays; the upscaler enlarges to a smaller size.
+    SmoothMotion,
+}
+
+/// How far the RTX upscaler enlarges: to the screen, to 1440 lines, or not at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpSize {
+    Screen,
+    P1440,
+    Video,
+}
+
+/// The sizes the upscaler could output, in pixels, for the video and screen at hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UpSizes {
+    pub screen: f64,
+    pub p1440: f64,
+    pub video: f64,
+}
+
+impl UpSizes {
+    fn pixels(&self, s: UpSize) -> f64 {
+        match s {
+            UpSize::Screen => self.screen,
+            UpSize::P1440 => self.p1440,
+            UpSize::Video => self.video,
+        }
+    }
+}
+
+/// What to do about a card that is out of time: how many pictures for each video frame, and
+/// how far to enlarge.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plan {
+    pub pictures: u32,
+    pub size: UpSize,
+}
+
+/// How much one picture costs at an output of `px` pixels, against the screen's size: from
+/// the measured cost of a picture on an RTX 4090 laptop with HDR at 4K (about 13 ms), 1440
+/// lines (about 6.6) and as the video is (about 3), with straight lines between them.
+fn relative_cost(px: f64) -> f64 {
+    const POINTS: [(f64, f64); 3] = [(1920.0 * 1080.0, 0.23), (2560.0 * 1440.0, 0.51), (3840.0 * 2160.0, 1.0)];
+    if px <= POINTS[0].0 {
+        return POINTS[0].1;
+    }
+    for w in POINTS.windows(2) {
+        if px <= w[1].0 {
+            return w[0].1 + (w[1].1 - w[0].1) * (px - w[0].0) / (w[1].0 - w[0].0);
+        }
+    }
+    px / POINTS[2].0
+}
+
+/// What to do when the card is out of time, by the person's choice. `size` is what the `live`
+/// pictures were just made at; `work` and `period` are as for [`pictures_that_fit`]. Keeping
+/// the sharpness lowers the pictures; keeping the smooth motion lowers the enlargement first
+/// (what each size costs is worked out from what this one just cost), and the pictures only
+/// when even no enlargement is too much. `None` when the card kept up or there is nothing
+/// left to lower. It never goes back up: that only happens when something real changes.
+pub fn plan_when_late(way: GiveWay, live: u32, size: UpSize, sizes: UpSizes, work: f64, period: f64) -> Option<Plan> {
+    let room = period * 0.95;
+    if work <= room {
+        return None;
+    }
+    if way == GiveWay::Sharpness {
+        return pictures_that_fit(live, work, period).map(|pictures| Plan { pictures, size });
+    }
+    let each = work / live as f64;
+    let now = relative_cost(sizes.pixels(size));
+    let smaller: &[UpSize] = match size {
+        UpSize::Screen => &[UpSize::P1440, UpSize::Video],
+        UpSize::P1440 => &[UpSize::Video],
+        UpSize::Video => &[],
+    };
+    let mut last = (size, sizes.pixels(size));
+    for &s in smaller {
+        let px = sizes.pixels(s);
+        if px >= last.1 {
+            continue; // the screen is no bigger than this size: nothing to gain
+        }
+        last = (s, px);
+        if each * relative_cost(px) / now * live as f64 <= room {
+            return Some(Plan { pictures: live, size: s });
+        }
+    }
+    // Even the smallest size is too much for this strength: fewer pictures, at that size.
+    let (s, px) = last;
+    let each = each * relative_cost(px) / now;
+    let fit = ((room / each).floor() as u32).clamp(2, live);
+    (s != size || fit < live).then_some(Plan { pictures: fit, size: s })
+}
+
+/// What the person is told, in everyday words, when the plan changed something.
+pub fn lowered_note(was: (u32, UpSize), plan: Plan) -> String {
+    let size = match plan.size {
+        UpSize::P1440 => Some("lowered to 1440p"),
+        UpSize::Video => Some("turned off"),
+        UpSize::Screen => None,
+    }
+    .filter(|_| plan.size != was.1);
+    let pictures = plan.pictures < was.0;
+    match (size, pictures) {
+        (Some(s), false) => format!("Upscaling {s} to keep {}x smooth motion.", plan.pictures),
+        (Some(s), true) => format!("Upscaling {s} and smooth motion lowered to {}x: the graphics card can't keep up.", plan.pictures),
+        (None, _) => format!("Smooth motion lowered to {}x: the graphics card can't keep up at this size.", plan.pictures),
+    }
 }
 
 const LIST_ACTIONS: [&str; 8] = ["append", "add", "pre", "set", "clr", "remove", "del", "toggle"];
@@ -634,6 +763,9 @@ struct Player<'a> {
     paused: bool,
     live_frames: u32,
     late_streak: u32,
+    /// How far the upscaler enlarges now (lowered when the card is out of time, and the
+    /// person keeps the smooth motion).
+    up_size: UpSize,
     state: State,
     told: State,
     told_at: Instant,
@@ -763,6 +895,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         paused: false,
         live_frames,
         late_streak: 0,
+        up_size: UpSize::Screen,
         state: State::default(),
         told: State::default(),
         told_at: Instant::now(),
@@ -815,9 +948,23 @@ impl Player<'_> {
             Ctl::Subtitle(None) => m.command(&["set", "sid", "no"]),
             Ctl::Size(w, h) => {
                 self.opts.size = (w.max(2), h.max(2));
+                // A different size is a real change: the card gets another try at the full set.
+                self.live_frames = self.opts.frames;
+                self.late_streak = 0;
+                self.up_size = UpSize::Screen;
                 self.fit()?;
                 // Redraw at the new size even while paused.
                 self.render()
+            }
+            Ctl::GiveWay(w) => {
+                if self.opts.give_way != w {
+                    self.opts.give_way = w;
+                    self.live_frames = self.opts.frames;
+                    self.late_streak = 0;
+                    self.up_size = UpSize::Screen;
+                    self.fit()?;
+                }
+                Ok(())
             }
             Ctl::Stop | Ctl::Look(_) => Ok(()),
         };
@@ -859,6 +1006,7 @@ impl Player<'_> {
         self.opts.app_scales = l.app_scales;
         self.live_frames = self.opts.frames;
         self.late_streak = 0;
+        self.up_size = UpSize::Screen;
         self.pace = screen_pace(&self.opts.set);
         self.last_swap = None;
         self.fit()?;
@@ -963,7 +1111,11 @@ impl Player<'_> {
                 }
             }
         }
-        let want_up = rtx_upscale_size(self.opts.vsr, (vw, vh), (aw, ah));
+        let want_up = match self.up_size {
+            UpSize::Screen => rtx_upscale_size(self.opts.vsr, (vw, vh), (aw, ah)),
+            UpSize::P1440 => rtx_upscale_size(self.opts.vsr, (vw, vh), area_of_height((aw, ah), 1440)),
+            UpSize::Video => None,
+        };
         if self.up.as_ref().map(|u| (u.w, u.h)) != want_up {
             if let Some(u) = self.up.take() {
                 r.cuda.free(u.input);
@@ -1066,6 +1218,14 @@ impl Player<'_> {
         self.mpv.swapped();
     }
 
+    /// What the upscaler could output for this video and screen, in pixels.
+    fn up_sizes(&self) -> UpSizes {
+        let (vw, vh) = self.video;
+        let area = self.opts.size;
+        let px = |a: (u32, u32)| rtx_upscale_size(true, (vw, vh), a).map_or((vw * vh) as f64, |(w, h)| w as f64 * h as f64);
+        UpSizes { screen: px(area), p1440: px(area_of_height(area, 1440)), video: (vw * vh) as f64 }
+    }
+
     /// Draws mpv's frame and hands it (enlarged, and with the frames between) to the app.
     fn render(&mut self) -> Result<(), String> {
         let start = Instant::now();
@@ -1124,6 +1284,7 @@ impl Player<'_> {
         r.cuda.unmap(&mut res)?;
         copied?;
         self.stats.borrow_mut().copy += t_copy.elapsed();
+        let mut late_plan = None;
         if let Some(f) = &self.frames {
             let period = if self.fps > 0.0 { 1.0 / (self.fps * self.speed.max(0.01)) } else { 0.0 };
             let mut made = 0;
@@ -1155,10 +1316,11 @@ impl Player<'_> {
                 let work = (begin.elapsed().saturating_sub(waited)).as_secs_f64() * 1000.0;
                 let slot = period * 1000.0;
                 self.late_streak = if work > slot * 0.95 { self.late_streak + 1 } else { 0 };
-                if self.late_streak >= 3 && let Some(fit) = pictures_that_fit(self.live_frames, work, slot) {
-                    self.live_frames = fit;
-                    self.late_streak = 0;
-                    (self.note)(Note::Said(format!("the card can't keep up: {} pictures for each video frame now", self.live_frames)));
+                if self.late_streak >= 3 {
+                    let sizes = self.up_sizes();
+                    if let Some(plan) = plan_when_late(self.opts.give_way, self.live_frames, self.up_size, sizes, work, slot) {
+                        late_plan = Some((plan, (self.live_frames, self.up_size)));
+                    }
                 }
             }
             if fresh {
@@ -1169,6 +1331,17 @@ impl Player<'_> {
             }
         } else {
             self.publish_mem(now, w, h)?;
+        }
+        if let Some((plan, was)) = late_plan {
+            self.live_frames = plan.pictures;
+            self.late_streak = 0;
+            if plan.size != was.1 {
+                self.up_size = plan.size;
+                self.fit()?;
+            }
+            let note = lowered_note(was, plan);
+            (self.note)(Note::Said(format!("the card can't keep up: {} pictures for each video frame, enlarging {:?}. {note}", plan.pictures, plan.size)));
+            (self.note)(Note::Lowered(note));
         }
         self.swap();
         Ok(())
@@ -1343,6 +1516,40 @@ mod tests {
         assert_eq!(pictures_that_fit(4, 52.0, 41.7), Some(3), "four at 13 ms each: three fit");
         assert_eq!(pictures_that_fit(5, 75.0, 41.7), Some(2), "five at 15 ms each: only two fit, not four");
         assert_eq!(pictures_that_fit(2, 60.0, 41.7), None, "two is the lowest: below that it is just the video");
+    }
+
+    #[test]
+    fn the_choice_of_what_gives_way_follows_the_persons_setting() {
+        use super::{plan_when_late, GiveWay, Plan, UpSize, UpSizes};
+        // A 1080p video on a 4K screen: 8.3 million pixels at full size, 3.7 million at 1440
+        // lines, 2.1 million as it is. Measured: about 13-14 ms a picture at 4K with HDR, 6.6 at 1440, 3 as is.
+        let sizes = UpSizes { screen: 3840.0 * 2160.0, p1440: 2560.0 * 1440.0, video: 1920.0 * 1080.0 };
+        let slot = 41.7;
+        // Keep sharpness: four pictures at 14 ms (56) don't fit; two do, at the same size.
+        assert_eq!(plan_when_late(GiveWay::Sharpness, 4, UpSize::Screen, sizes, 56.0, slot), Some(Plan { pictures: 2, size: UpSize::Screen }));
+        // Keep smooth motion: all four stay, the upscaler goes down to 1440 lines.
+        assert_eq!(plan_when_late(GiveWay::SmoothMotion, 4, UpSize::Screen, sizes, 56.0, slot), Some(Plan { pictures: 4, size: UpSize::P1440 }));
+        // The card keeps up: nothing changes, either way.
+        assert_eq!(plan_when_late(GiveWay::Sharpness, 2, UpSize::Screen, sizes, 27.0, slot), None);
+        assert_eq!(plan_when_late(GiveWay::SmoothMotion, 4, UpSize::P1440, sizes, 27.0, slot), None, "after stepping down, fast frames do not step it back up");
+        // A 60 a second video leaves 16.7 ms: sharpness can only go to two; smooth motion has to give up the enlargement altogether.
+        assert_eq!(plan_when_late(GiveWay::Sharpness, 4, UpSize::Screen, sizes, 56.0, 16.7), Some(Plan { pictures: 2, size: UpSize::Screen }));
+        assert_eq!(plan_when_late(GiveWay::SmoothMotion, 4, UpSize::Screen, sizes, 56.0, 16.7), Some(Plan { pictures: 4, size: UpSize::Video }));
+        // Even with no enlargement the strength does not fit: smooth motion steps down too.
+        assert_eq!(plan_when_late(GiveWay::SmoothMotion, 5, UpSize::Screen, sizes, 80.0, 16.7), Some(Plan { pictures: 4, size: UpSize::Video }));
+        // Already at the smallest size and two pictures: nothing left to give.
+        assert_eq!(plan_when_late(GiveWay::SmoothMotion, 2, UpSize::Video, sizes, 60.0, 16.7), None);
+    }
+
+    #[test]
+    fn the_note_names_what_really_changed() {
+        use super::{lowered_note, Plan, UpSize};
+        let note = |was: (u32, UpSize), pictures, size| lowered_note(was, Plan { pictures, size });
+        assert_eq!(note((4, UpSize::Screen), 2, UpSize::Screen), "Smooth motion lowered to 2x: the graphics card can't keep up at this size.");
+        assert_eq!(note((4, UpSize::Screen), 4, UpSize::P1440), "Upscaling lowered to 1440p to keep 4x smooth motion.");
+        assert_eq!(note((4, UpSize::Screen), 4, UpSize::Video), "Upscaling turned off to keep 4x smooth motion.");
+        assert_eq!(note((4, UpSize::Screen), 3, UpSize::Video), "Upscaling turned off and smooth motion lowered to 3x: the graphics card can't keep up.");
+        assert_eq!(note((4, UpSize::Screen), 3, UpSize::P1440), "Upscaling lowered to 1440p and smooth motion lowered to 3x: the graphics card can't keep up.");
     }
 
     #[test]

@@ -60,6 +60,7 @@ fn main() {
             mpv_lib: get("mpv-lib").map(Into::into),
             size: (w, h),
             app_scales: false,
+            give_way: holo_rtx_player::engine::GiveWay::default(),
             host: gl_host(),
         },
         move |n| {

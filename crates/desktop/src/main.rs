@@ -475,6 +475,15 @@ fn window_size(screen: Option<(f64, f64)>) -> (f64, f64) {
     }
 }
 
+/// The setting's choice of what gives way, as the player knows it.
+#[cfg(video)]
+fn engine_give_way(g: manga_core::model::GiveWay) -> holo_rtx_player::engine::GiveWay {
+    match g {
+        manga_core::model::GiveWay::Sharpness => holo_rtx_player::engine::GiveWay::Sharpness,
+        manga_core::model::GiveWay::SmoothMotion => holo_rtx_player::engine::GiveWay::SmoothMotion,
+    }
+}
+
 /// The window's size (in points) and whether it was maximised, kept in `window.txt` in
 /// the data folder when the app closes, for the next start.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -989,7 +998,7 @@ impl App {
         self.video_src = Some((url.clone(), title.clone()));
         self.video_look = Some(self.current_look());
         self.video_rtx = rtx.is_some();
-        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales };
+        let opts = Options { url, title, start_ms: resume_ms, set, lists, rtx, quality: 4, vsr, hdr, frames, mpv_lib: self.mpv_lib.clone(), size: (w, h), host, app_scales, give_way: engine_give_way(s.player_gives_way) };
         if let Some(g) = self.gfx.as_mut() {
             g.pages.set_video_upscaler(app_up);
         }
@@ -1064,6 +1073,7 @@ impl App {
     fn apply_look(&mut self) {
         use manga_core::model::{LookChange, look_change};
         let (Some(old), true) = (self.video_look.clone(), self.video.is_some()) else { return };
+        self.video_ctl(holo_rtx_player::engine::Ctl::GiveWay(engine_give_way(self.state.settings.player_gives_way)));
         let new = self.current_look();
         let ready = self.rtx_ready();
         let verdict = look_change(&old, &new, self.video_rtx, ready);
@@ -1615,6 +1625,10 @@ impl App {
                     Note::Ended => st.on_playback_completed(db),
                     Note::Failed(e) => st.on_playback_error(&e),
                     Note::Said(t) => log::info!("video: {t}"),
+                    Note::Lowered(t) => {
+                        log::info!("video: told the person: {t}");
+                        st.on_player_note(&t);
+                    }
                 }
             }
         }
