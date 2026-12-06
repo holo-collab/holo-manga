@@ -278,3 +278,32 @@ fn the_more_list_is_the_middle_column_in_the_pages_own_colour() {
         assert!(dist(p, side_capsule(pal, page)) <= 1, "{tag}: capsule {p:?} vs {:06x}", side_capsule(pal, page));
     }
 }
+
+/// Coming back to the Library from the More page leaves the category chips on the page's margin
+/// (the first chip starts where the title does).
+#[test]
+fn the_chips_start_on_the_margin_after_a_visit_to_the_more_page() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let (db, mut st) = window(MainTab::Library, dark, 1280.0, 733.0, 21);
+        let mut b = Batch::new();
+        for _ in 0..4 {
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let chips = |b: &Batch| b.instances().iter().filter(|i| i.params[3] == manga_draw::batch::KIND_GLASS && (i.rect[3] - 36.0).abs() < 0.6).map(|i| i.rect[0]).fold(f32::MAX, f32::min);
+        let first = chips(&b);
+        st.switch_main_tab(MainTab::More, &db);
+        st.fit_frame();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        st.switch_main_tab(MainTab::Library, &db);
+        st.fit_frame();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        assert_eq!(chips(&b), first, "dark={dark}: the first chip is where it was (scroll {})", st.cat_scroll);
+    }
+}
