@@ -39,6 +39,10 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 smithay-clipboard = "0.7.3"
 
+# Windows also gets OpenGL as the last graphics system to try (Vulkan, then DirectX 12, then this).
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["gles"] }
+
 # The Mac's window, to keep private titles out of screenshots.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

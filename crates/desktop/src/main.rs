@@ -231,6 +231,42 @@ fn hdr_stage_forced(debug: bool, switch_set: bool) -> bool {
     debug && switch_set
 }
 
+/// What the person is told when no graphics system could open the window.
+fn startup_failure_message(reason: &str, log: Option<&Path>) -> String {
+    let no_system = ["Failed to create surface", "can't draw into the window", "graphics chip", "no graphics system", "adapter"];
+    let why = if no_system.iter().any(|k| reason.contains(k)) {
+        "No graphics system on this computer could draw the window. Updating the graphics driver usually fixes this.".to_string()
+    } else {
+        reason.to_string()
+    };
+    let details = match log {
+        Some(p) => format!("The details are in {}.", p.display()),
+        None => "The details are in the program's log.".to_string(),
+    };
+    format!("Holo Manga couldn't open its window.\n\n{why}\n\n{details}")
+}
+
+/// Tells the person with a plain message box (Windows; other systems have the terminal).
+fn show_startup_failure(text: &str) {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(hwnd: isize, text: *const u16, caption: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        const MB_OK_ICONERROR: u32 = 0x10;
+        // SAFETY: two NUL-ended strings that outlive the call; no owner window.
+        unsafe {
+            MessageBoxW(0, wide(text).as_ptr(), wide("Holo Manga").as_ptr(), MB_OK_ICONERROR);
+        }
+    }
+    eprintln!("{text}");
+}
+
+/// The program's exit code when it could not open its window (not 0, which means all went well).
+const STARTUP_FAILED_CODE: i32 = 1;
+
 /// The graphics systems to try, in order, one at a time (`None` = whatever wgpu picks, or what
 /// `WGPU_BACKEND` names). On Windows, with nothing forced: Vulkan, then DX12, then OpenGL.
 fn graphics_tries(windows: bool, forced: bool) -> Vec<Option<wgpu::Backends>> {
@@ -505,6 +541,19 @@ mod graphics_start_tests {
     }
 
     #[test]
+    fn when_nothing_can_draw_the_window_the_person_is_told_in_everyday_words_and_the_exit_is_not_zero() {
+        let log = std::path::Path::new("C:\\Users\\a\\AppData\\Local\\Holo Manga\\log.txt");
+        let m = super::startup_failure_message("can't draw into the window: Failed to create surface for any enabled backend: {}", Some(log));
+        assert!(m.starts_with("Holo Manga couldn't open its window."), "{m}");
+        assert!(m.contains("No graphics system on this computer could draw the window"), "plain reason: {m}");
+        assert!(m.contains("log.txt"), "says where the details are: {m}");
+        assert!(!m.contains("{}") && !m.contains("backend:"), "no raw error text in the words: {m}");
+        let plain = super::startup_failure_message("the window wasn't made: os error 5", None);
+        assert!(plain.contains("the window wasn't made: os error 5"), "{plain}");
+        assert_ne!(super::STARTUP_FAILED_CODE, 0);
+    }
+
+    #[test]
     fn a_system_that_cannot_draw_into_the_window_hands_over_to_the_next_one_at_a_time() {
         let tries = graphics_tries(true, false);
         let mut seen = Vec::new();
@@ -676,6 +725,8 @@ struct App {
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
+    /// No graphics system could open the window: the program ends with a failure code.
+    failed_to_start: bool,
     /// The window's pictures were said again after the first frame (Windows).
     #[cfg(windows)]
     pictures_resent: bool,
@@ -1964,7 +2015,10 @@ impl ApplicationHandler<Msg> for App {
                 self.dirty = true;
             }
             Err(e) => {
-                eprintln!("Holo Manga couldn't open its window: {e}");
+                log::error!("Holo Manga couldn't open its window: {e}");
+                let log = cfg!(windows).then(|| data_dir().join("log.txt"));
+                show_startup_failure(&startup_failure_message(&e, log.as_deref()));
+                self.failed_to_start = true;
                 el.exit();
             }
         }
@@ -2416,6 +2470,7 @@ fn main() {
         state,
         db,
         gfx: None,
+        failed_to_start: false,
         #[cfg(windows)]
         pictures_resent: false,
         batch: Batch::new(),
@@ -2461,6 +2516,9 @@ fn main() {
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("Holo Manga stopped: {e}");
+    }
+    if app.failed_to_start {
+        std::process::exit(STARTUP_FAILED_CODE);
     }
 }
 
