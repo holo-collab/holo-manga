@@ -3825,11 +3825,11 @@ impl AppState {
             return self.sidebar_layout();
         }
         if self.rail_glass() {
-            // Inside the glass panel, from its top: five items that share what the panel has,
-            // at most 64 dp each.
+            // Inside the glass panel, the group of five in the middle of its height, at most 64 dp
+            // each (fewer when the panel is short).
             let p = self.rail_panel_rect();
             let item_h = (64.0 * d).min((p.h - 16.0 * d) / MainTab::ALL.len() as f32);
-            return (p.y + 8.0 * d, item_h);
+            return (p.y + (p.h - item_h * MainTab::ALL.len() as f32) * 0.5, item_h);
         }
         let item_h = 72.0 * d;
         let total_h = item_h * MainTab::ALL.len() as f32;

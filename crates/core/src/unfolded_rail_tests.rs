@@ -150,12 +150,15 @@ fn the_fold_library_keeps_its_switch_whole_and_its_card_and_covers_in_order_with
 }
 
 #[test]
-fn the_glass_rails_items_are_inside_its_panel_in_order_from_the_top_and_a_tap_on_one_opens_its_page() {
+fn the_glass_rails_items_are_inside_its_panel_centred_in_its_height_and_a_tap_on_one_opens_its_page() {
     let (db, mut st) = fold(Look::Modern, 4);
     let p = st.rail_panel_rect();
     let (start, item_h) = st.nav_rail_layout();
     assert!(start >= p.y && start + item_h * 5.0 <= p.y + p.h, "five items fit the panel");
-    assert!(start - p.y <= 16.0 * D, "the items start at the top of the panel, not half way down");
+    // The group of five sits in the middle of the panel's height (the owner's wish; my round-2
+    // test said "at the top", which was wrong).
+    let group_mid = start + item_h * 2.5;
+    assert!((group_mid - (p.y + p.h * 0.5)).abs() < 1.0, "the five items are centred in the panel: group middle {group_mid}, panel middle {}", p.y + p.h * 0.5);
     assert!(p.x > 0.0 && p.x + p.w < st.content_left(), "the panel is inset from the strip's edges");
     for (i, tab) in MainTab::ALL.iter().enumerate() {
         let (x, y) = (p.x + p.w * 0.5, start + item_h * (i as f32 + 0.5) - 2.0 * D);
