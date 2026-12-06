@@ -179,7 +179,7 @@ fn tab_mark(pal: &Palette, fade: f32, moving: bool, page: u64) -> Batch {
 /// Modern with Frosted glass off.
 #[test]
 fn without_the_lens_the_tab_mark_is_the_flat_pill_it_always_was() {
-    const PINS: [(&str, u64); 3] = [("light", 15397825829806581064), ("dark", 1588012556911083332), ("classic", 1120763481121129152)];
+    const PINS: [(&str, u64); 3] = [("light", 8658361277778600204), ("dark", 5145756112345900067), ("classic", 1120763481121129152)];
     set_lens(false);
     set_touch(None);
     for (k, (name, pin)) in PINS.into_iter().enumerate() {

@@ -129,3 +129,19 @@ fn the_modern_spinner_is_twelve_grey_spokes_and_classics_stays_its_blue_dots() {
     assert_eq!(b.instances().len(), 12);
     assert!(b.instances().iter().all(|i| i.params[0] > 0.0 && (i.rect[2] - i.rect[3]).abs() < 0.01), "Classic: round dots");
 }
+
+#[test]
+fn the_chosen_tab_sits_in_a_neutral_capsule_that_is_not_tinted_with_the_accent() {
+    use crate::glass::{chosen_capsule, lens_body_on_glass};
+    for (name, p, lighter_than_bar) in [("dark", &MODERN_DARK, true), ("light", &MODERN_LIGHT, false)] {
+        let c = chosen_capsule(p);
+        let (r, g, b) = (c.0[0], c.0[1], c.0[2]);
+        assert!((r - b).abs() < 0.04 && (g - b).abs() < 0.04, "{name}: a neutral grey, not blue-tinted: {c:?}");
+        let bar = (p.glass >> 16 & 0xFF) as f32 / 255.0;
+        assert_eq!(r > bar, lighter_than_bar, "{name}: Apple's capsule is lighter than the dark bar and a shade off the white one");
+        // The lens at rest on the bar takes the same body.
+        let l = lens_body_on_glass(p);
+        assert!((l.0[0] - r).abs() < 0.04 && (l.0[2] - b).abs() < 0.04, "{name}: the lens carries the same tone: {l:?}");
+        assert!(l.0[3] >= 0.8, "{name}: solid enough that the chosen words stay readable over any page");
+    }
+}

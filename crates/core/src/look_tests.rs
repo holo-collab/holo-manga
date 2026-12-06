@@ -220,9 +220,9 @@ fn a_tap_on_the_floating_bar_picks_the_tab_under_it() {
     let mut st = phone(Look::Modern);
     let bar = st.nav_bar_rect();
     let d = st.density;
-    assert!((bar.x - 16.0 * d).abs() < 0.5 && (bar.w - (st.width - 32.0 * d)).abs() < 0.5);
-    assert!((bar.h - 64.0 * d).abs() < 0.5);
-    // 22 dp above the bottom edge (the phone's gesture area is lower than that).
+    assert!((bar.x - 21.0 * d).abs() < 0.5 && (bar.w - (st.width - 42.0 * d)).abs() < 0.5);
+    assert!((bar.h - 62.0 * d).abs() < 0.5);
+    // 6 dp above the phone's gesture area, which is taller than the 21 dp Apple's bar floats at.
     assert!((bar.y + bar.h - (st.height - 22.0 * d)).abs() < 0.5);
     let tab_w = bar.w / MainTab::ALL.len() as f32;
     for (i, tab) in MainTab::ALL.iter().enumerate() {
@@ -263,7 +263,7 @@ fn the_last_row_scrolls_clear_of_the_floating_bar() {
     // The content runs to the bottom of the screen, but its scroll range ends at the pill.
     assert_eq!(m.content_bottom(), m.height);
     assert!(m.bottom_bar_top() <= bar.y);
-    assert!(m.height - m.bottom_bar_top() >= (64.0 + 22.0) * d);
+    assert!(m.height - m.bottom_bar_top() >= (62.0 + 21.0) * d);
     // Classic and the wide layouts are unchanged.
     let c = phone(Look::Classic);
     assert_eq!(c.bottom_bar_top(), c.height - c.bot_ins - 56.0 * d);

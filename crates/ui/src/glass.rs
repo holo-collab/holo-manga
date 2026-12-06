@@ -330,12 +330,14 @@ pub(crate) fn lens_body(pal: &Palette) -> Rgba {
 /// carries more of the bar's own tint than a lens on a plain track: dark glass colour on the dark
 /// theme (the pale blue word on a bright cover would otherwise be lost), white on the light one.
 pub(crate) fn lens_body_on_glass(pal: &Palette) -> Rgba {
-    if is_dark(pal) {
-        let t = manga_draw::glass::tint(true);
-        Rgba([t[0], t[1], t[2], 0.9])
-    } else {
-        Rgba::hex(0xFFFFFF).with_alpha(0.85)
-    }
+    chosen_capsule(pal).with_alpha(0.9)
+}
+
+/// The chosen tab's capsule in Apple's tab bar: a neutral grey a little lighter than the dark bar
+/// (the kit's `#38383A`), a shade off the white bar in light. Never tinted with the accent: the
+/// icon and word carry the accent, the capsule only lifts them.
+pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
+    Rgba::hex(if is_dark(pal) { 0x38383A } else { 0xE3E3E8 })
 }
 
 /// The tab bar's chosen mark. Modern with Frosted glass on: the same small lens as the
@@ -349,7 +351,8 @@ pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect
         draw_tab_mark_lifted(batch, pal, d, mark, fade, lift);
         return;
     }
-    batch.rect(mark, on_fill(pal).with_alpha(on_fill(pal).0[3] * fade), mark.h * 0.5);
+    let fill = if pal.round { chosen_capsule(pal).with_alpha(fade) } else { on_fill(pal).with_alpha(on_fill(pal).0[3] * fade) };
+    batch.rect(mark, fill, mark.h * 0.5);
 }
 
 /// The area whose touch lifts a tab mark (the mark and what is round it).
@@ -755,7 +758,7 @@ pub(crate) fn draw_bar_item(
     icon: impl FnOnce(&mut Batch, f32, f32, Rgba),
 ) {
     if chosen {
-        batch.rect(item, on_fill(pal), item.h * 0.5);
+        batch.rect(item, if pal.round { chosen_capsule(pal) } else { on_fill(pal) }, item.h * 0.5);
     }
     let col = if danger { Rgba::hex(pal.red) } else { glass_ink(pal, chosen) };
     let (icy, wtop) = gp::bar_item_content(item, d);

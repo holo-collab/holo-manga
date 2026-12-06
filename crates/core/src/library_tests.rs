@@ -298,7 +298,7 @@ fn the_tab_bar_shrinks_on_the_way_down_and_comes_back_on_a_small_scroll_up_or_a_
     let d = st.density;
     st.max_scroll = 8000.0;
     let full = st.nav_bar_rect();
-    assert_eq!(full.h, 64.0 * d);
+    assert_eq!(full.h, 62.0 * d);
     assert!(!st.bar_is_mini());
     // Scroll down by a finger moving up.
     let (x, y0) = (W * 0.5, st.height * 0.7);
@@ -306,7 +306,7 @@ fn the_tab_bar_shrinks_on_the_way_down_and_comes_back_on_a_small_scroll_up_or_a_
     assert!(st.library_scrolled());
     assert!(st.bar_is_mini(), "shrunk to the current tab");
     let mini = st.nav_bar_rect();
-    assert_eq!((mini.x, mini.h), (16.0 * d, 52.0 * d));
+    assert_eq!((mini.x, mini.h), (21.0 * d, 52.0 * d));
     assert!((mini.y + mini.h - (full.y + full.h)).abs() < 0.01, "the same bottom edge, 22 up");
     assert!(mini.w < full.w * 0.5);
     release(&mut st, &db, x, y0 - 400.0);

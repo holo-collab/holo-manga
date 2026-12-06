@@ -417,9 +417,9 @@ pub const BTN_MAIN_DP: f32 = 48.0;
 
 // ---- Tab bar and tray ----
 
-pub const BAR_SIDE_DP: f32 = 16.0;
-pub const BAR_BOTTOM_DP: f32 = 22.0;
-pub const BAR_H_DP: f32 = 64.0;
+pub const BAR_SIDE_DP: f32 = 21.0;
+pub const BAR_BOTTOM_DP: f32 = 21.0;
+pub const BAR_H_DP: f32 = 62.0;
 pub const BAR_PAD_DP: f32 = 5.0;
 pub const BAR_ITEM_H_DP: f32 = 52.0;
 pub const BAR_ICON_DP: f32 = 22.0;
@@ -786,11 +786,14 @@ mod tests {
     }
 
     #[test]
-    fn the_tab_bar_floats_16_from_the_sides_and_22_up_with_radius_room_for_32() {
+    fn the_tab_bar_floats_21_from_the_sides_and_21_up_and_is_62_high_as_in_apples_kit() {
         for d in DENSITIES {
             let bar = tab_bar(360.0 * d, 720.0 * d, 16.0 * d, d);
-            assert!(near(bar.x, 16.0 * d) && near(bar.w, 328.0 * d) && near(bar.h, 64.0 * d));
-            assert!(near(bar.y + bar.h, 720.0 * d - 22.0 * d), "22 above the bottom edge");
+            assert!(near(bar.x, 21.0 * d) && near(bar.w, 318.0 * d) && near(bar.h, 62.0 * d));
+            // 21 above the bottom edge, or 6 above the gesture area when that is taller (here 16 + 6).
+            assert!(near(bar.y + bar.h, 720.0 * d - 22.0 * d));
+            let low = tab_bar(360.0 * d, 720.0 * d, 8.0 * d, d);
+            assert!(near(low.y + low.h, 720.0 * d - 21.0 * d), "21 above the bottom edge");
             // A tall gesture area lifts it clear of it.
             let tall = tab_bar(360.0 * d, 720.0 * d, 40.0 * d, d);
             assert!(near(tall.y + tall.h, 720.0 * d - 46.0 * d));
@@ -809,7 +812,7 @@ mod tests {
                 for (c, it) in cols.iter().zip(&items) {
                     assert!(near(it.x, c.x) && near(it.w, c.w), "the item fills its column");
                     assert!(near(it.h, 52.0 * d), "52 high");
-                    assert!(near(it.y - bar.y, 6.0 * d), "6 above and below in the 64 bar");
+                    assert!(near(it.y - bar.y, 5.0 * d), "5 above and below in the 62 bar");
                 }
                 for p in items.windows(2) {
                     assert!(near(p[0].x + p[0].w, p[1].x), "columns touch: evenly spaced");
