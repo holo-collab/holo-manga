@@ -69,6 +69,7 @@ pub enum Choice {
     PlayerUpscaler,
     PlayerSmooth,
     PlayerSmoothMethod,
+    PlayerGivesWay,
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -344,6 +345,7 @@ impl AppState {
                 4 => Some(Choice::PlayerUpscaler),
                 5 => Some(Choice::PlayerSmooth),
                 i if Some(i) == self.player_method_row() => Some(Choice::PlayerSmoothMethod),
+                i if Some(i) == self.player_gives_way_row() => Some(Choice::PlayerGivesWay),
                 _ => None,
             },
             _ => None,
@@ -366,9 +368,14 @@ impl AppState {
         (self.desktop && self.rtx_frames && self.settings.player_smooth > 0).then_some(6)
     }
 
+    /// The row for what gives way when the graphics card runs out of time.
+    pub fn player_gives_way_row(&self) -> Option<usize> {
+        self.player_method_row().map(|r| r + 1)
+    }
+
     /// The player settings row of RTX HDR: after the method row when that shows.
     pub fn player_hdr_row(&self) -> usize {
-        6 + usize::from(self.player_method_row().is_some())
+        6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some())
     }
 
     /// The page upscalers this device has, by name.
@@ -438,6 +445,10 @@ impl AppState {
                 };
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
             }
+            Choice::PlayerGivesWay => (
+                vec!["Keep sharpness".to_string(), "Keep smooth motion".to_string()],
+                pos(Some(usize::from(s.player_gives_way == crate::model::GiveWay::SmoothMotion))),
+            ),
         }
     }
 
@@ -595,6 +606,9 @@ impl AppState {
                     return;
                 }
                 self.settings.player_smooth_method = m;
+            }
+            Choice::PlayerGivesWay => {
+                self.settings.player_gives_way = if i == 1 { crate::model::GiveWay::SmoothMotion } else { crate::model::GiveWay::Sharpness };
             }
         }
         let _ = db.save_settings(&self.settings);

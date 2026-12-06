@@ -1028,10 +1028,10 @@ fn choosing_a_method_is_kept_and_rtx_without_its_files_opens_add_ons() {
 }
 
 #[test]
-fn rtx_hdr_moves_down_a_row_when_the_method_row_is_there() {
+fn rtx_hdr_moves_down_two_rows_when_the_method_and_gives_way_rows_are_there() {
     let (db, mut st) = desktop_with_rtx(true);
     st.rtx_hdr = true;
-    st.player_settings_tap(7, &db);
+    st.player_settings_tap(8, &db);
     assert!(st.settings.player_rtx_hdr);
     st.settings.player_smooth = 0;
     st.player_settings_tap(6, &db);
@@ -1252,4 +1252,54 @@ fn what_the_player_must_do_for_a_change_of_look() {
     for (i, (old, new, engine, ready, want)) in table.into_iter().enumerate() {
         assert_eq!(look_change(&old, &new, engine, ready), want, "row {i}: {old:?} -> {new:?}");
     }
+}
+
+// ---- What gives way when the graphics card runs out of time ----
+
+fn way_labels(st: &AppState) -> Option<Vec<String>> {
+    let idx = st.player_gives_way_row()?;
+    let c = st.setting_choice_at(SettingsSection::Player, idx)?;
+    Some(st.choice_options(c).0)
+}
+
+#[test]
+fn what_gives_way_is_saved_and_old_settings_keep_the_sharpness() {
+    use crate::model::GiveWay;
+    let db = MangaDb::open_in_memory().unwrap();
+    assert_eq!(db.load_settings().player_gives_way, GiveWay::Sharpness, "nobody's playback changes until they choose");
+    let mut s = db.load_settings();
+    for g in [GiveWay::SmoothMotion, GiveWay::Sharpness] {
+        s.player_gives_way = g;
+        db.save_settings(&s).unwrap();
+        assert_eq!(db.load_settings().player_gives_way, g);
+    }
+    db.set_setting("player_gives_way", "nonsense").unwrap();
+    assert_eq!(db.load_settings().player_gives_way, GiveWay::Sharpness);
+}
+
+#[test]
+fn the_gives_way_row_sits_after_the_method_row_and_shows_where_it_can_matter() {
+    let (_db, mut st) = desktop_with_rtx(true);
+    assert_eq!(st.player_gives_way_row(), Some(7), "right after the method row");
+    assert_eq!(way_labels(&st).unwrap(), ["Keep sharpness", "Keep smooth motion"]);
+    assert_eq!(st.player_hdr_row(), 8, "the HDR row moves down one");
+    let rows = st.settings_rows(SettingsSection::Player);
+    let r = rows.iter().find(|r| r.0 == "When the card can't keep up").expect("the row is on the page");
+    assert_eq!(r.2, SetRowKind::Value("Keep sharpness".into()));
+    assert!(r.1.contains("graphics card"), "{}", r.1);
+    st.settings.player_smooth = 0;
+    assert_eq!(st.player_gives_way_row(), None, "same condition as the method row");
+    let (_db, st) = desktop_with_rtx(false);
+    assert_eq!(st.player_gives_way_row(), None, "no RTX card: nothing to give up");
+}
+
+#[test]
+fn picking_what_gives_way_is_saved() {
+    use crate::model::GiveWay;
+    let (db, mut st) = desktop_with_rtx(true);
+    st.apply_choice(Choice::PlayerGivesWay, 1, &db);
+    assert_eq!(st.settings.player_gives_way, GiveWay::SmoothMotion);
+    assert_eq!(db.load_settings().player_gives_way, GiveWay::SmoothMotion);
+    st.apply_choice(Choice::PlayerGivesWay, 0, &db);
+    assert_eq!(db.load_settings().player_gives_way, GiveWay::Sharpness);
 }

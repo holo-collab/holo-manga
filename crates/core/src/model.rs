@@ -59,6 +59,31 @@ impl ReaderMode {
     }
 }
 
+/// What gives way on a computer when the graphics card runs out of time for the video:
+/// the sharpness of the RTX upscaler, or the smooth motion.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GiveWay {
+    /// Keep the upscaler at full size; smooth motion steps down to what fits.
+    #[default]
+    Sharpness,
+    /// Keep the chosen smooth motion; the upscaler enlarges to a smaller size instead.
+    SmoothMotion,
+}
+
+impl GiveWay {
+    pub fn key(self) -> &'static str {
+        match self {
+            GiveWay::Sharpness => "sharpness",
+            GiveWay::SmoothMotion => "motion",
+        }
+    }
+
+    /// Anything unknown (or never saved) counts as keeping sharpness, what the app always did.
+    pub fn from_key(key: &str) -> Self {
+        if key == "motion" { GiveWay::SmoothMotion } else { GiveWay::Sharpness }
+    }
+}
+
 /// How smooth motion is made on a computer. The phone has only one way, so it has no choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SmoothMethod {
@@ -655,6 +680,8 @@ pub struct AppSettings {
     pub player_smooth: u32,
     /// Computer: how those pictures are made.
     pub player_smooth_method: SmoothMethod,
+    /// Computer: what gives way when the graphics card runs out of time.
+    pub player_gives_way: GiveWay,
     /// Desktop with an NVIDIA RTX card: turn video into HDR with RTX Video HDR.
     pub player_rtx_hdr: bool,
     /// Translation: the language to translate into ("English" or "Indonesian").
@@ -758,6 +785,7 @@ impl Default for AppSettings {
             player_upscaler: "off".into(),
             player_smooth: 0,
             player_smooth_method: SmoothMethod::Automatic,
+            player_gives_way: GiveWay::Sharpness,
             player_rtx_hdr: false,
             npu_upscale: false,
             npu_model_realesrgan: true,

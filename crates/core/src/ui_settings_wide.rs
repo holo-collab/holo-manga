@@ -400,6 +400,14 @@ impl AppState {
                         SetRowKind::Value(names.get(at).cloned().unwrap_or_default()),
                     ));
                 }
+                if self.player_gives_way_row().is_some() {
+                    let (names, at) = self.choice_options(Choice::PlayerGivesWay);
+                    rows.push((
+                        "When the card can't keep up",
+                        "What gives way when the graphics card runs out of time".into(),
+                        SetRowKind::Value(names.get(at).cloned().unwrap_or_default()),
+                    ));
+                }
                 if self.desktop && self.rtx_hdr {
                     rows.push(("NVIDIA RTX HDR", self.rtx_hdr_note(), SetRowKind::Toggle(self.settings.player_rtx_hdr)));
                 }
@@ -488,7 +496,7 @@ impl AppState {
             SettingsSection::Appearance => if self.desktop { 3 } else { 4 },
             SettingsSection::Library => if self.desktop { 8 } else { 10 },
             SettingsSection::Reader => 8,
-            SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.desktop && self.rtx_hdr),
+            SettingsSection::Player => 6 + usize::from(self.player_method_row().is_some()) + usize::from(self.player_gives_way_row().is_some()) + usize::from(self.desktop && self.rtx_hdr),
             SettingsSection::Browse => 4,
             SettingsSection::DataStorage => DataRow::ALL.len(),
             SettingsSection::Translation => TR_COUNT,
