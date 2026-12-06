@@ -745,14 +745,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     // go now (no surface, atlas busy) or pushed out of the atlas later
                     // is asked for again when next drawn; the host reads it from disk.
                     let ok = w > 0 && h > 0;
-                    if ok {
-                        if let (Some(g), Some(rend)) = (gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
+                    match (ok, gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
+                        (true, Some(g), Some(rend)) => {
                             // Scale cover into a square 192x192 slot for the GPU cover atlas
                             let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, 192);
-                            rend.icon(g.gl(), &cover_key, &sq, 192, 192);
+                            manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, 192, 192, &sq, false);
                         }
+                        _ => state.on_cover_result(&cover_key, ok),
                     }
-                    state.on_cover_result(&cover_key, ok);
                     dirty = true;
                 }
                 Msg::RepoMetaLoaded { url, json } => {

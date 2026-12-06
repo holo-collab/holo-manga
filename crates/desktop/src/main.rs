@@ -75,7 +75,7 @@ use winit::window::{Window, WindowId};
 
 /// The picture store: 40 cover slots to start (10 a row), growing to 100 when a big window
 /// shows more; older covers make way after that. Kept small to keep memory low.
-const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 3200, glyph_atlas: (2048, 1024) };
+const RENDERER: RendererConfig = RendererConfig { image_atlas: (3200, 1280), image_atlas_max_h: 8192, glyph_atlas: (2048, 1024) };
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
@@ -1445,10 +1445,10 @@ impl App {
             Msg::DownloadDone { chapter_id, dir, err } => st.on_chapter_download_done(chapter_id, dir, err, db),
             Msg::Cover { key, w, h, rgba } => {
                 let ok = w > 0 && h > 0;
-                if ok && let Some(g) = self.gfx.as_mut() {
-                    g.renderer.icon(&g.gl, &key, &rgba, w, h);
+                match self.gfx.as_mut() {
+                    Some(g) => manga_ui::covers::deliver_cover(&g.gl, &mut g.renderer, st, &key, w, h, &rgba, true),
+                    None => st.on_cover_result(&key, ok),
                 }
-                st.on_cover_result(&key, ok);
             }
             Msg::Repo(url, Ok(list)) => {
                 st.merge_repo_extensions(list);
@@ -2091,6 +2091,7 @@ impl ApplicationHandler<Msg> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.state.cover_room_changed();
                 self.key(&event.logical_key, event.text.as_deref());
             }
             _ => {}

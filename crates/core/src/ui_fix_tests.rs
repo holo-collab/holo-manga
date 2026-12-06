@@ -35,6 +35,33 @@ fn loaded_cover_can_be_requested_again_after_leaving_the_atlas() {
 }
 
 #[test]
+fn a_cover_with_no_room_in_the_store_is_not_asked_for_again_until_something_changes() {
+    let mut st = AppState::new(3.0);
+    st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
+    st.on_cover_unplaced("cov:1:/a");
+    st.cmds.clear();
+    for _ in 0..5 {
+        st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
+    }
+    assert!(st.cmds.is_empty(), "asked again with nowhere to put it");
+    st.cover_room_changed();
+    st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
+    assert_eq!(st.cmds.len(), 1, "asked again once there may be room");
+}
+
+#[test]
+fn touching_the_page_gives_covers_with_no_room_another_go() {
+    let db = crate::db::MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(3.0);
+    st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
+    st.on_cover_unplaced("cov:1:/a");
+    st.on_touch(1, 10.0, 10.0, 0, &db);
+    st.cmds.clear();
+    st.request_cover_if_needed(1, "cov:1:/a", "https://x/a.jpg");
+    assert_eq!(st.cmds.len(), 1);
+}
+
+#[test]
 fn failed_cover_waits_before_retrying() {
     let mut st = AppState::new(3.0);
     st.clock_ms = 1_000;

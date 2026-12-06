@@ -13,6 +13,9 @@ pub(crate) mod pages_draw;
 pub(crate) mod title_draw;
 pub(crate) mod settings_draw;
 pub(crate) mod addons_draw;
+pub mod covers;
+#[cfg(all(test, feature = "wgpu"))]
+mod cover_store_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod library_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]

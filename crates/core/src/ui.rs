@@ -1020,6 +1020,9 @@ pub struct AppState {
     pub requested_covers: HashSet<String>,
     /// Covers that failed: `key -> (failures, retry not before clock_ms)`.
     pub cover_failures: HashMap<String, (u32, u64)>,
+    /// Covers that arrived but had no place in the graphics store. Not asked for again until
+    /// `cover_room_changed` (the page was touched, or the store grew).
+    pub unplaced_covers: HashSet<String>,
     /// Wall clock in ms, set by the host before each batch of work.
     pub clock_ms: u64,
     /// Library manga the last update left out because of the skip settings.
@@ -1487,6 +1490,7 @@ impl AppState {
             video_links: HashMap::new(),
             requested_covers: HashSet::new(),
             cover_failures: HashMap::new(),
+            unplaced_covers: HashSet::new(),
             clock_ms: 0,
             lib_sync_skipped: 0,
             auto_update: None,
@@ -3454,6 +3458,7 @@ impl AppState {
 
     /// The desktop window was resized to `w` pixels across.
     pub fn set_window_width(&mut self, w: f32) {
+        self.cover_room_changed();
         let was_narrow = self.narrow_desk();
         self.window_width = w;
         self.fit_frame();
@@ -5515,7 +5520,7 @@ impl AppState {
     }
 
     pub fn request_cover_if_needed(&mut self, source_id: i64, cover_key: &str, url: &str) {
-        if url.is_empty() || self.requested_covers.contains(cover_key) {
+        if url.is_empty() || self.requested_covers.contains(cover_key) || self.unplaced_covers.contains(cover_key) {
             return;
         }
         if self.cover_failures.get(cover_key).is_some_and(|&(_, retry_at)| self.clock_ms < retry_at) {
@@ -5541,6 +5546,18 @@ impl AppState {
             let wait = (30_000u64 << (fails - 1).min(5)).min(600_000);
             self.cover_failures.insert(cover_key.to_string(), (fails, self.clock_ms + wait));
         }
+    }
+
+    /// A cover came back but the graphics store has no place for it: it is no longer in flight,
+    /// and the page does not ask again until there may be room.
+    pub fn on_cover_unplaced(&mut self, cover_key: &str) {
+        self.requested_covers.remove(cover_key);
+        self.unplaced_covers.insert(cover_key.to_string());
+    }
+
+    /// The page moved, or the store grew: covers that had no room may be asked for again.
+    pub fn cover_room_changed(&mut self) {
+        self.unplaced_covers.clear();
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
@@ -5839,6 +5856,8 @@ impl AppState {
     }
 
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        // The page may move now: covers that had no room get another go.
+        self.cover_room_changed();
         // A page beside the desktop's sidebar: presses on the sidebar pick a tab, and the
         // page gets its own positions, as it was drawn shifted right.
         self.fit_frame();

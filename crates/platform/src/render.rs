@@ -81,6 +81,9 @@ pub struct Renderer {
     icon_slots: Option<SlotPool>,
     /// Current height of the icon atlas (its width stays cfg.image_atlas.0).
     icon_h: u32,
+    /// Covers and icons asked about while drawing the frame now, and the frame before: (in the store, not in it).
+    icon_asked: (u32, u32),
+    icon_asked_last: (u32, u32),
     cfg: RendererConfig,
     glyphs: Atlas,
     glyph_keys: HashMap<(char, u32, Weight), Option<GlyphSlot>>,
@@ -152,13 +155,17 @@ pub fn press_patch(items: &[manga_draw::batch::Instance], rect: [f32; 4], press:
 }
 
 impl Renderer {
-    pub fn new(gl: &Gl, cfg: RendererConfig) -> Renderer {
+    pub fn new(gl: &Gl, mut cfg: RendererConfig) -> Renderer {
+        // The store never grows past what this graphics chip can hold in one picture.
+        cfg.image_atlas_max_h = cfg.image_atlas_max_h.min(gpu::max_texture_size(gl)).max(cfg.image_atlas.1);
         Renderer {
             pass: gpu::UiPass::new(gl),
             icons: Atlas::new(gl, Format::Rgba8, cfg.image_atlas),
             glyphs: Atlas::new(gl, Format::R8, cfg.glyph_atlas),
             icon_slots: None,
             icon_h: cfg.image_atlas.1,
+            icon_asked: (0, 0),
+            icon_asked_last: (0, 0),
             cfg,
             glyph_keys: HashMap::new(),
             // Regular is needed by every screen (and for line heights): load it now.
@@ -200,6 +207,7 @@ impl Renderer {
         self.captured = false;
         self.spent_glyphs = Duration::ZERO;
         self.spent_fonts = Duration::ZERO;
+        self.icon_asked_last = std::mem::take(&mut self.icon_asked);
         if let Some(slots) = self.icon_slots.as_mut() {
             slots.begin_frame();
         }
@@ -230,9 +238,16 @@ impl Renderer {
 
     /// Where an icon already in the atlas sits, without needing its pixels.
     pub fn icon_uv(&mut self, key: &str) -> Option<[f32; 4]> {
-        let slots = self.icon_slots.as_mut()?;
+        let Some(slots) = self.icon_slots.as_mut() else {
+            self.icon_asked.1 += 1;
+            return None;
+        };
         let size = slots.slot_size();
-        let at = slots.get(key)?;
+        let Some(at) = slots.get(key) else {
+            self.icon_asked.1 += 1;
+            return None;
+        };
+        self.icon_asked.0 += 1;
         Some(self.slot_uv(at, size))
     }
 
@@ -252,6 +267,28 @@ impl Renderer {
         if let Some(p) = self.icon_slots.as_mut() {
             p.grow(need);
         }
+    }
+
+    /// Covers and icons the frame now has asked for so far: (in the store, not in it).
+    pub fn icons_this_frame(&self) -> (u32, u32) {
+        self.icon_asked
+    }
+
+    /// The same for the frame before.
+    pub fn icons_last_frame(&self) -> (u32, u32) {
+        self.icon_asked_last
+    }
+
+    /// Grows the store to hold everything the last frame asked for, plus about a row more, as far
+    /// as the ceiling allows. True when it got bigger.
+    pub fn fit_icons(&mut self, gl: &Gl) -> bool {
+        let Some(slots) = self.icon_slots.as_ref() else { return false };
+        let px = slots.slot_size();
+        let before = self.icon_h;
+        let step = self.cfg.image_atlas.0 as usize / (px as usize + 1);
+        let asked = (self.icon_asked.0 + self.icon_asked.1).max(self.icon_asked_last.0 + self.icon_asked_last.1) as usize;
+        self.reserve_icons(gl, asked + step.max(1), px);
+        self.icon_h > before
     }
 
     /// How many icons the atlas holds now (0 before the first one).
