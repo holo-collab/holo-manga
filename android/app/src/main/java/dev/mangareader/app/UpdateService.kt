@@ -84,14 +84,13 @@ class UpdateService : Service() {
         fun holdsNotification(): Boolean = foregroundStarted
 
         fun start(ctx: Context) {
-            try {
+            val ok = UpdateRun.tryStart {
                 val i = Intent(ctx, UpdateService::class.java)
                 if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
-                running = true
-            } catch (t: Throwable) {
-                // Not allowed from where the app is now: the update goes on as before, just without the shield.
-                Log.w(TAG, "service not started: ${t.javaClass.simpleName}")
             }
+            running = ok
+            // Not allowed from where the app is now: the update goes on as before, inside its window or job.
+            Log.i(TAG, if (ok) "service start requested" else "service start refused, the update runs without it")
         }
 
         fun stop(ctx: Context) {

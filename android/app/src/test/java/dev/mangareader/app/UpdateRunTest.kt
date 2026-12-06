@@ -77,4 +77,17 @@ class UpdateRunTest {
         r.progress(0, 3)
         assertTrue(r.serviceShouldStay())
     }
+
+    @Test fun aRefusedServiceStartNeverCrashesTheRun() {
+        // Android 12+ refuses a foreground service from a background job: the update then runs inside its job as before.
+        val r = UpdateRun()
+        r.progress(0, 10)
+        assertFalse(UpdateRun.tryStart { throw IllegalStateException("ForegroundServiceStartNotAllowedException") })
+        assertTrue("the run itself carries on", r.active)
+        assertEquals(UpdateRun.Step.STOP_SERVICE, r.finished())
+    }
+
+    @Test fun anAcceptedServiceStartIsReported() {
+        assertTrue(UpdateRun.tryStart { })
+    }
 }

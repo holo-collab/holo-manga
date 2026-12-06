@@ -54,10 +54,10 @@ class BackgroundHost(private val ctx: Context) {
         }
     }
 
-    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean) {
+    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean, unreached: Int, total: Int) {
         main.post {
             if (UpdateService.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(ctx)
-            notifier.done(newChapters, updatedManga, failed, titles, anime, noConnection)
+            notifier.done(newChapters, updatedManga, failed, titles, anime, noConnection, unreached, total)
         }
     }
 

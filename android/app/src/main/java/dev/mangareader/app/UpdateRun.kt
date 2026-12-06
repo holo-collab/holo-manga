@@ -44,4 +44,18 @@ class UpdateRun {
 
     /** A service that starts after the update already ended has nothing to do. */
     fun serviceShouldStay(): Boolean = active
+
+    companion object {
+        /**
+         * Starts the foreground service the way the caller says; false when Android refuses (an app in
+         * the background may not start one since Android 12). A refusal is never an error: the update
+         * goes on inside whatever keeps the app running (the window, or the scheduled job).
+         */
+        fun tryStart(start: () -> Unit): Boolean = try {
+            start()
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
 }

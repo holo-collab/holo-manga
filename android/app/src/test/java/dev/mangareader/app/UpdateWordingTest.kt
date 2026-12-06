@@ -1,6 +1,7 @@
 package dev.mangareader.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UpdateWordingTest {
@@ -81,5 +82,18 @@ class UpdateNotificationTextTest {
 
     @Test fun parsesCountAndTitleWithCommas() {
         assertEquals(listOf(u("Ponkotsu, Fuukiiin", 3)), n.parseTitles("3\tPonkotsu, Fuukiiin\n"))
+    }
+
+    @Test fun aConnectionLostPartWayIsSaidPlainly() {
+        val t = n.doneText(3, 2, 0, listOf(u("A", 2), u("B", 1)), false, false, unreached = 190, total = 389)!!
+        assertEquals("Checked 199 of 389 · connection lost", t.title)
+        assertEquals("3 new chapters in 2 manga", t.lines.first())
+        assertTrue(t.lines.last().contains("continue"))
+    }
+
+    @Test fun aConnectionLostWithNothingNewStillHasASummary() {
+        val t = n.doneText(0, 0, 0, emptyList(), false, false, unreached = 5, total = 10)!!
+        assertEquals("Checked 5 of 10 · connection lost", t.title)
+        assertTrue(t.collapsed.contains("continue"))
     }
 }

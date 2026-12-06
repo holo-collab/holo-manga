@@ -106,10 +106,10 @@ class LibraryUpdateNotifier(private val activity: Context) {
         return b.build()
     }
 
-    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean = false) {
+    fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean = false, unreached: Int = 0, total: Int = 0) {
         last = null
         nm.cancel(ID_PROGRESS)
-        val text = doneText(newChapters, updatedManga, failed, parseTitles(titles), anime, noConnection) ?: return
+        val text = doneText(newChapters, updatedManga, failed, parseTitles(titles), anime, noConnection, unreached, total) ?: return
         val b = builder(CH_DONE)
             .setContentTitle(text.title)
             .setContentText(text.collapsed)
@@ -164,6 +164,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
         fun titleLine(u: Updated): String = if (u.items > 0) "${u.items} new · ${u.title}" else u.title
 
         const val MAX_LINES = 6
+        const val CONTINUE_LINE = "Open Updates to continue where it stopped"
 
         data class DoneText(val title: String, val collapsed: String, val lines: List<String>)
 
@@ -175,16 +176,23 @@ class LibraryUpdateNotifier(private val activity: Context) {
             titles: List<Updated>,
             anime: Boolean,
             noConnection: Boolean,
+            unreached: Int = 0,
+            total: Int = 0,
         ): DoneText? {
             if (noConnection) {
                 val line = "No connection. Will try again later."
                 return DoneText("Couldn't check for updates", line, listOf(line))
             }
-            if (newItems == 0 && failed == 0) return null
-            val head = summaryTitle(newItems, updatedTitles, anime)
+            if (newItems == 0 && failed == 0 && unreached == 0) return null
+            val head = if (unreached > 0) {
+                "Checked ${(total - unreached).coerceAtLeast(0)} of $total · connection lost"
+            } else {
+                summaryTitle(newItems, updatedTitles, anime)
+            }
             val lines = ArrayList<String>()
+            if (unreached > 0 && newItems > 0) lines.add(summaryTitle(newItems, updatedTitles, anime))
             // The system shows about seven lines in all, so the failure note keeps its own line.
-            val room = if (failed > 0) MAX_LINES - 1 else MAX_LINES
+            val room = MAX_LINES - (if (failed > 0) 1 else 0) - (if (unreached > 0) (if (newItems > 0) 2 else 1) else 0)
             if (titles.size <= room) {
                 titles.forEach { lines.add(titleLine(it)) }
             } else {
@@ -192,7 +200,9 @@ class LibraryUpdateNotifier(private val activity: Context) {
                 lines.add("+${titles.size - room} more")
             }
             if (failed > 0) lines.add(failedLine(failed))
+            if (unreached > 0) lines.add(CONTINUE_LINE)
             val collapsed = when {
+                unreached > 0 -> CONTINUE_LINE
                 titles.isEmpty() -> failedLine(failed)
                 titles.size == 1 -> titleLine(titles[0])
                 else -> "${titleLine(titles[0])} +${titles.size - 1} more"

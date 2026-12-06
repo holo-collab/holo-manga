@@ -299,3 +299,64 @@ fn stopping_a_check_tells_the_host_to_drop_the_queue() {
     st.stop_library_check(&db);
     assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::StopLibraryFetch)));
 }
+
+fn lost(n: usize) -> Vec<(usize, &'static str)> {
+    (0..n).map(|i| (i, "No connection to the internet")).collect()
+}
+
+#[test]
+fn losing_the_connection_part_way_is_not_a_finished_check() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library_with(&db, 4);
+    let fails: Vec<(usize, &str)> = lost(4).into_iter().filter(|f| f.0 >= 2).collect();
+    run_update(&mut st, &db, &fails, 4);
+    assert_eq!(st.settings.last_checked_manga, 0, "not stamped as checked");
+    let done = st.cmds.iter().find_map(|c| match c {
+        AppCmd::LibraryUpdateDone { unreached, total, no_connection, .. } => Some((*unreached, *total, *no_connection)),
+        _ => None,
+    });
+    assert_eq!(done, Some((2, 4, false)), "the summary knows 2 of 4 were not reached");
+    assert_eq!(st.unreached_count(), 2);
+    assert_eq!(st.update_errors_line(), "Checked 2 of 4 · connection lost");
+    let groups = st.update_error_groups();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].cause, ErrorCause::NoConnection);
+}
+
+#[test]
+fn continuing_fetches_only_the_titles_that_were_skipped() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library_with(&db, 4);
+    let fails: Vec<(usize, &str)> = lost(4).into_iter().filter(|f| f.0 >= 2).collect();
+    run_update(&mut st, &db, &fails, 4);
+    st.cmds.clear();
+    let key = st.update_error_groups()[0].key.clone();
+    assert_eq!(st.retry_update_error_group(&key, &db), 2);
+    let mut asked: Vec<String> = st.cmds.iter().filter_map(|c| match c {
+        AppCmd::FetchChapters { manga_url, .. } => Some(manga_url.clone()),
+        _ => None,
+    }).collect();
+    asked.sort();
+    assert_eq!(asked, vec!["/m/2", "/m/3"], "only the two that were not reached");
+    for u in ["/m/2", "/m/3"] {
+        st.on_chapters_loaded(5, u, vec![], None, 1, &db);
+    }
+    assert!(st.update_errors.is_empty());
+    assert!(st.settings.last_checked_manga > 0, "now the whole library has been checked");
+    assert_eq!(st.update_errors_line(), "0 failed to update");
+}
+
+#[test]
+fn a_continue_that_loses_the_connection_again_stays_unchecked() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = library_with(&db, 4);
+    let fails: Vec<(usize, &str)> = lost(4).into_iter().filter(|f| f.0 >= 2).collect();
+    run_update(&mut st, &db, &fails, 4);
+    let key = st.update_error_groups()[0].key.clone();
+    st.retry_update_error_group(&key, &db);
+    st.on_chapters_loaded(5, "/m/2", vec![], None, 1, &db);
+    st.on_chapters_loaded(5, "/m/3", vec![], Some("No connection to the internet".into()), 1, &db);
+    assert_eq!(st.settings.last_checked_manga, 0, "one title is still not reached");
+    assert_eq!(st.unreached_count(), 1);
+    assert_eq!(st.update_errors_line(), "Checked 3 of 4 · connection lost");
+}
