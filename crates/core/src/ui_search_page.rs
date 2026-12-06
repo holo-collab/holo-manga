@@ -149,6 +149,14 @@ impl AppState {
         self.inline_field_rect().is_some() && !self.search_whole() && (self.search_active || self.motion.search.x > 0.002)
     }
 
+    /// How far the page colour has covered the old header under the growing field, 0..1: the
+    /// old header's words and controls fade out by this much, in step with the growth (and
+    /// come back as it shrinks), so no two texts are ever on top of each other.
+    pub fn search_cover(&self) -> f32 {
+        let m = self.search_morph();
+        if m >= 0.999 { 1.0 } else { crate::motion::sstep(0.0, 0.6, m) }
+    }
+
     /// The cross at the field's right end.
     pub fn search_clear_rect(&self) -> Option<Rect> {
         let f = self.search_field_rect()?;

@@ -319,6 +319,21 @@ fn draw_app_frame(
     }
 
     if st.search_morphing() {
+        // The old header's words and controls leave as the field grows (and return as it
+        // shrinks), before the glass field samples the page under it.
+        let keep = 1.0 - st.search_cover();
+        let band = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
+        let from = batch.controls_from();
+        let n = batch.len();
+        batch.map_range(from, n, |mut i| {
+            let (cx, cy) = (i.rect[0] + i.rect[2] * 0.5, i.rect[1] + i.rect[3] * 0.5);
+            if cx >= band.x && cx <= band.x + band.w && cy >= 0.0 && cy <= band.y + band.h {
+                for c in &mut i.color {
+                    *c *= keep;
+                }
+            }
+            i
+        });
         draw_inline_field(batch, st, st.search_morph());
     }
 
@@ -939,7 +954,7 @@ fn draw_inline_field(batch: &mut Batch, st: &AppState, m: f32) {
     let Some(f) = st.inline_field_rect() else { return };
     let from = st.search_from.unwrap_or(f);
     let sh = manga_core::motion::menu_shape(m, st.motion.reduced, [from.x, from.y, from.w, from.h], from.h * 0.5, [f.x, f.y, f.w, f.h], f.h * 0.5);
-    let cover = if m >= 0.999 { 1.0 } else { manga_core::motion::sstep(0.0, 0.6, m) };
+    let cover = st.search_cover();
     let band = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
     batch.rect(band, Rgba::hex(bar_fill(st, pal)).with_alpha(cover), 0.0);
     let live = manga_draw::glass::Live { materialise: sh.materialise, thickness: sh.thickness, ..Default::default() };

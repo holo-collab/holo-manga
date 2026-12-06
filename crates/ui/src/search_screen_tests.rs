@@ -85,3 +85,59 @@ fn frosted_glass_off_and_classic_keep_back_the_cross_and_the_underline() {
         assert_eq!(wide, 0, "{look:?}/{frosted}: no glass field");
     }
 }
+
+/// The old header's words (the big title) must be taken away in step with the field's growth:
+/// at no moment is a header word drawn at more strength than what the field has not yet covered.
+#[test]
+fn the_old_title_fades_out_as_the_field_grows_and_back_in_as_it_shrinks_so_no_two_texts_overlap() {
+    use manga_draw::batch::KIND_GLYPH;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for reduced in [false, true] {
+        let (db, mut st) = base(true, Look::Modern);
+        st.settings.frosted_glass = true;
+        st.settings.reduce_motion = reduced;
+        st.motion.slow = 1.0;
+        let _ = frame(&gl, &mut r, &mut pages, &mut st);
+        st.advance_motion_ms(1000.0);
+        let hb = st.header_bottom();
+        // The strongest header word, at the strength the ordinary header draws it.
+        let title_strength = |b: &Batch| b.instances().iter().filter(|i| i.params[3] == KIND_GLYPH && i.rect[1] + i.rect[3] * 0.5 < hb).map(|i| i.color[3]).fold(0.0f32, f32::max);
+        let rest = title_strength(&frame(&gl, &mut r, &mut pages, &mut st));
+        assert!(rest > 0.5, "the ordinary header has its title: {rest}");
+        let btn = st.header_rects().boxes[0];
+        let (x, y) = (btn.x + btn.w * 0.5, btn.y + btn.h * 0.5);
+        st.on_touch(0, x, y, 1000, &db);
+        st.on_touch(2, x, y, 1030, &db);
+        let mut opening = vec![];
+        for _ in 0..14 {
+            st.advance_motion_ms(16.0);
+            let b = frame(&gl, &mut r, &mut pages, &mut st);
+            opening.push((st.search_morph(), title_strength(&b)));
+        }
+        for (m, t) in &opening {
+            let cover = if *m >= 0.999 { 1.0 } else { manga_core::motion::sstep(0.0, 0.6, *m) };
+            assert!(*t <= rest * (1.0 - cover) + 0.03, "reduced {reduced}: field at {m:.2} but the title is still drawn at {t:.2} (allowed {:.2})", rest * (1.0 - cover));
+        }
+        assert!(opening.iter().any(|(m, _)| *m > 0.1 && *m < 0.9), "frames between were looked at");
+        st.advance_motion_ms(1500.0);
+        let _ = frame(&gl, &mut r, &mut pages, &mut st);
+        let cl = st.content_left();
+        st.on_touch(0, cl + 30.0, 100.0, 3000, &db);
+        st.on_touch(2, cl + 30.0, 100.0, 3030, &db);
+        let mut closing = vec![];
+        for _ in 0..14 {
+            st.advance_motion_ms(16.0);
+            let b = frame(&gl, &mut r, &mut pages, &mut st);
+            closing.push((st.search_morph(), title_strength(&b)));
+        }
+        for (m, t) in &closing {
+            let cover = if *m >= 0.999 { 1.0 } else { manga_core::motion::sstep(0.0, 0.6, *m) };
+            assert!(*t <= rest * (1.0 - cover) + 0.03, "reduced {reduced}, closing: field at {m:.2} but the title is drawn at {t:.2}");
+        }
+        st.advance_motion_ms(1500.0);
+        assert!(title_strength(&frame(&gl, &mut r, &mut pages, &mut st)) > 0.5, "the title is back at rest");
+    }
+}
