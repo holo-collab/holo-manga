@@ -367,11 +367,17 @@ pub(crate) fn draw_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
         let top = b.y + (gp::DIALOG_PAD_DP + 22.0 + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
         r.text(gl, batch, line, b.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Body));
     }
-    glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", manga_core::ui::ui_parts::ButtonKind::Quiet, false);
-    // The kit's alert: the action is the filled capsule (red here, both actions remove
-    // something), Cancel the plain one beside it. Classic keeps its two grey buttons.
-    let kind = if pal.round { manga_core::ui::ui_parts::ButtonKind::Primary } else { manga_core::ui::ui_parts::ButtonKind::Quiet };
-    glass::draw_button(gl, r, batch, pal, d, go, go_label, kind, true);
+    use manga_core::ui::ui_parts::ButtonKind;
+    if pal.round {
+        // The kit's alert: Cancel is the flat grey Secondary, the action the filled capsule (red
+        // here, both actions remove something). Drawn flat: a lens inside the alert would show
+        // the page behind it.
+        glass::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
+        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, true));
+    } else {
+        glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
+        glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, true);
+    }
 }
 
 /// The box that asks before History clears.

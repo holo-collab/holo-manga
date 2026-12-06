@@ -641,6 +641,17 @@ pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(look.words), pal.weight(role));
 }
 
+/// The kit's Secondary button of an alert: a flat capsule in a neutral grey (no glass, no rim)
+/// with the normal words. It sits on the alert's own glass, where a glass button would show the
+/// page behind the alert.
+pub(crate) fn draw_secondary_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str) {
+    batch.rect(rect, Rgba::hex(if is_dark(pal) { 0x363639 } else { 0xE5E5EA }), rect.h * 0.5);
+    let em = pal.px(Role::Button, d);
+    let room = (rect.w - 8.0 * d).max(8.0);
+    let w = r.measure(label, em, room, pal.weight(Role::Button));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(pal.text), pal.weight(Role::Button));
+}
+
 /// The round main-action button (the play button of a row, the kit's accent-filled round
 /// button): glass, filled with the accent, the light rim, a white triangle.
 pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {

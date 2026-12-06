@@ -174,6 +174,15 @@ fn an_alert_has_a_left_aligned_title_and_message_and_two_capsules_side_by_side()
         let (go, stay) = (px_at(&px, clear.x + clear.h, clear.y + clear.h * 0.25), px_at(&px, cancel.x + cancel.h, cancel.y + cancel.h * 0.25));
         assert!(near(go, pal.red, 24), "dark={dark}: the action is filled red: {go:?}");
         assert!(!near(stay, pal.red, 60), "dark={dark}: Cancel is not: {stay:?}");
+        // Cancel is the kit's Secondary: one flat neutral grey from end to end, so nothing of the
+        // page behind the alert shows through it.
+        let grey = if dark { 0x363639 } else { 0xE5E5EA };
+        for fx in [0.2, 0.35, 0.65, 0.8] {
+            for fy in [0.2, 0.8] {
+                let p = px_at(&px, cancel.x + cancel.w * fx, cancel.y + cancel.h * fy);
+                assert!(near(p, grey, 4), "dark={dark}: Cancel is flat grey at {fx} {fy}: {p:?}");
+            }
+        }
     }
 }
 
