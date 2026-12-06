@@ -701,6 +701,20 @@ fn select_in_the_menu_starts_picking_with_that_cover_and_taps_pick_more() {
 }
 
 #[test]
+fn the_trays_category_list_grows_out_of_the_trays_category_button() {
+    let (db, mut st) = library(Look::Modern, 12);
+    start_selecting(&mut st, &db, 0);
+    let r1 = cover(&st, 1);
+    tap_rect(&mut st, &db, r1);
+    let rects = st.tray_item_rects();
+    tap_rect(&mut st, &db, rects[0]);
+    let menu = st.cover_menu.as_ref().expect("the category list opened");
+    assert_eq!(menu.from, rects[0], "it hangs from the button that opened it, not from the corner of the screen");
+    let v = st.cover_glass().expect("the shared glass list");
+    assert_eq!(v.source, rects[0]);
+}
+
+#[test]
 fn the_tray_replaces_the_tab_bar_with_four_actions_and_taps_land_on_what_is_drawn() {
     let (db, mut st) = library(Look::Modern, 12);
     let d = st.density;

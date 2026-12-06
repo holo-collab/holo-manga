@@ -859,7 +859,7 @@ impl AppState {
             return;
         }
         match act {
-            TrayAct::Category => self.open_category_list(MenuFor::Picked, Rect::default()),
+            TrayAct::Category => self.open_category_list(MenuFor::Picked, self.tray_item_rects()[0]),
             TrayAct::MarkRead => {
                 self.mark_titles_read(&picked, db);
             }
