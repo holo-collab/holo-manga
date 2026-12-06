@@ -124,7 +124,12 @@ enum Msg {
         url: String,
         json: String,
     },
-    PromptResult { kind: i32, text: String },
+    /// The phone's keyboard is this tall now (pixels, 0 when down).
+    Keyboard(f32),
+    /// The letters in the question box's typing line changed.
+    PromptText(String),
+    /// The keyboard's Done key.
+    PromptDone,
     InlineSearchChanged(String),
     InlineSearchSubmit(String),
     SourceFiltersLoaded {
@@ -153,11 +158,6 @@ enum Msg {
     PrivateCapabilities {
         can_bio: bool,
         has_bio: bool,
-    },
-    PrivatePasswordSubmit {
-        kind: i32,
-        p1: String,
-        p2: String,
     },
     PrivateBioResult {
         kind: i32,
@@ -779,9 +779,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     }
                     dirty = true;
                 }
-                Msg::PromptResult { kind, text } => {
+                Msg::Keyboard(h) => {
+                    state.set_keyboard_height(h);
+                    dirty = true;
+                }
+                Msg::PromptText(text) => state.on_prompt_text(text),
+                Msg::PromptDone => {
                     if let Some(d) = db.as_ref() {
-                        state.on_prompt_result(kind, text, d);
+                        state.prompt_confirm(d);
                         dirty = true;
                     }
                 }
@@ -827,13 +832,6 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     state.private_can_bio = can_bio;
                     state.private_has_bio = has_bio;
                     dirty = true;
-                }
-                Msg::PrivatePasswordSubmit { kind, p1, p2 } => {
-                    if let Some(d) = db.as_mut() {
-                        state.on_private_password_submit(kind, p1, p2, d);
-                        run_pending_private_backup_io(&mut state, d, activity.as_ref());
-                        dirty = true;
-                    }
                 }
                 Msg::PrivateBioResult { kind, key32, err } => {
                     if let Some(d) = db.as_mut() {
@@ -986,6 +984,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 state.toast_msg.clear();
                 dirty = true;
             }
+        }
+
+        // A password answered in the app's own box goes to the private library.
+        if let Some((kind, p1, p2)) = state.private_submit.take()
+            && let Some(d) = db.as_mut()
+        {
+            state.on_private_password_submit(kind, p1, p2, d);
+            run_pending_private_backup_io(&mut state, d, activity.as_ref());
+            dirty = true;
         }
 
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
@@ -1226,6 +1233,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
 }
 
 fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
+    state.sync_prompt();
     state.note_bars();
     state.note_search_ink();
     state.refresh_secure_screen();
@@ -1623,15 +1631,29 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                     &[JValue::Object(&ju), JValue::Object(&jp)],
                 )?;
             }
-            AppCmd::ShowTextPrompt { kind, title, hint, initial } => {
-                let jt = env.new_string(&title)?;
-                let jh = env.new_string(&hint)?;
+            // The phone asks these itself (AppState::sync_prompt), so none comes this far.
+            AppCmd::ShowTextPrompt { .. } | AppCmd::PromptPrivateSetup { .. } | AppCmd::PromptPrivateUnlock { .. } | AppCmd::PromptPrivateChangePwd { .. } => {}
+            AppCmd::ShowPromptInput { show, focus, reset, class, initial, hint, x, y, w, h, text, hint_ink } => {
                 let ji = env.new_string(&initial)?;
+                let jh = env.new_string(&hint)?;
                 env.call_method(
                     obj,
-                    jni_str!("onShowTextPrompt"),
-                    jni_sig!("(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
-                    &[JValue::Int(kind), JValue::Object(&jt), JValue::Object(&jh), JValue::Object(&ji)],
+                    jni_str!("onShowPromptInput"),
+                    jni_sig!("(ZZZILjava/lang/String;Ljava/lang/String;IIIIII)V"),
+                    &[
+                        JValue::Bool(show),
+                        JValue::Bool(focus),
+                        JValue::Bool(reset),
+                        JValue::Int(class),
+                        JValue::Object(&ji),
+                        JValue::Object(&jh),
+                        JValue::Int(x),
+                        JValue::Int(y),
+                        JValue::Int(w),
+                        JValue::Int(h),
+                        JValue::Int(text as i32),
+                        JValue::Int(hint_ink as i32),
+                    ],
                 )?;
             }
             AppCmd::ShowInlineSearch { show, focus, initial, hint, top_px, height_px, left_px, right_px } => {
@@ -1701,33 +1723,6 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::DeleteAddon(a) => {
                 let jc = env.new_string(a.code())?;
                 env.call_method(obj, jni_str!("onDeleteAddon"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jc)])?;
-            }
-            AppCmd::PromptPrivateSetup { error } => {
-                let je = env.new_string(&error)?;
-                env.call_method(
-                    obj,
-                    jni_str!("onPromptPrivateSetup"),
-                    jni_sig!("(Ljava/lang/String;)V"),
-                    &[JValue::Object(&je)],
-                )?;
-            }
-            AppCmd::PromptPrivateUnlock { has_bio, error } => {
-                let je = env.new_string(&error)?;
-                env.call_method(
-                    obj,
-                    jni_str!("onPromptPrivateUnlock"),
-                    jni_sig!("(ZLjava/lang/String;)V"),
-                    &[JValue::Bool(has_bio), JValue::Object(&je)],
-                )?;
-            }
-            AppCmd::PromptPrivateChangePwd { error } => {
-                let je = env.new_string(&error)?;
-                env.call_method(
-                    obj,
-                    jni_str!("onPromptPrivateChangePwd"),
-                    jni_sig!("(Ljava/lang/String;)V"),
-                    &[JValue::Object(&je)],
-                )?;
             }
             AppCmd::EnrollPrivateBiometric { master_key } => {
                 let jarr = env.byte_array_from_slice(&master_key)?;
@@ -2245,16 +2240,32 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeRepoIndexLoad
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePromptResult(
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeKeyboard(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    height: jint,
+) {
+    send(Msg::Keyboard(height.max(0) as f32));
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePromptText(
     mut env: EnvUnowned<'_>,
     _cls: JClass<'_>,
-    kind: jint,
     text: JString<'_>,
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::PromptResult { kind, text: jstr(env, &text) });
+        send(Msg::PromptText(jstr(env, &text)));
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePromptDone(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::PromptDone);
 }
 
 #[unsafe(no_mangle)]
@@ -2427,24 +2438,6 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePrivateCapabi
     has_bio: jboolean,
 ) {
     send(Msg::PrivateCapabilities { can_bio, has_bio });
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativePrivatePasswordSubmit(
-    mut env: EnvUnowned<'_>,
-    _cls: JClass<'_>,
-    kind: jint,
-    p1: JString<'_>,
-    p2: JString<'_>,
-) {
-    let _ = env.with_env(|env| -> jni::errors::Result<()> {
-        send(Msg::PrivatePasswordSubmit {
-            kind,
-            p1: jstr(env, &p1),
-            p2: jstr(env, &p2),
-        });
-        Ok(())
-    });
 }
 
 #[unsafe(no_mangle)]

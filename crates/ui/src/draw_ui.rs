@@ -433,6 +433,10 @@ fn draw_app_frame(
     if let Some(p) = st.pressed && grey_patch_wanted(batch, st) {
         batch.rect(p, Rgba::hex(pal.text).with_alpha(0.12), wash_r(pal, st.density, p));
     }
+    // The phone's own question box is over everything, the finger's light included.
+    if st.phone_prompt.is_some() && !st.desktop {
+        crate::text_dialog::draw_phone_prompt(gl, r, batch, st);
+    }
     r.draw(gl, batch, screen);
 }
 

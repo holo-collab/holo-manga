@@ -647,8 +647,13 @@ pub const TEXT_FIELD_PAD_DP: f32 = 16.0;
 /// 44 dp field, 18, then the two 48 dp buttons side by side, 14 in from the edges and 14 above
 /// the bottom (the alert's own places).
 pub fn text_dialog(width: f32, height: f32, message: bool, d: f32) -> TextDialog {
+    text_dialog_lines(width, height, message as usize, d)
+}
+
+/// The same with `lines` lines of message (a phone's narrow box wraps a long one to two).
+pub fn text_dialog_lines(width: f32, height: f32, lines: usize, d: f32) -> TextDialog {
     let btn = BTN_MAIN_DP;
-    let msg = if message { 6.0 + ALERT_LINE_DP } else { 0.0 };
+    let msg = if lines > 0 { 6.0 + lines as f32 * ALERT_LINE_DP } else { 0.0 };
     let h = (DIALOG_PAD_DP + 22.0 + msg + 14.0 + TEXT_FIELD_H_DP + 18.0 + btn + DIALOG_BTN_PAD_DP) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
     let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
@@ -657,6 +662,14 @@ pub fn text_dialog(width: f32, height: f32, message: bool, d: f32) -> TextDialog
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = panel.y + panel.h - pad - btn * d;
     TextDialog { panel, field, cancel: Rect::new(panel.x + pad, by, bw, btn * d), ok: Rect::new(panel.x + pad + bw + gap, by, bw, btn * d) }
+}
+
+impl TextDialog {
+    /// The same box moved down by `dy`.
+    pub fn moved(self, dy: f32) -> TextDialog {
+        let m = |r: Rect| Rect::new(r.x, r.y + dy, r.w, r.h);
+        TextDialog { panel: m(self.panel), field: m(self.field), cancel: m(self.cancel), ok: m(self.ok) }
+    }
 }
 
 // ---- Menu ----

@@ -121,6 +121,10 @@ class MainActivity : Activity() {
     private lateinit var playerHost: PlayerHost
     private lateinit var scaleDetector: ScaleGestureDetector
     private lateinit var inlineSearch: EditText
+    /** The typing line laid over the field of the app's own question box (password, name, address). */
+    private lateinit var promptInput: EditText
+    private var suppressPromptCallback = false
+    private var promptVisible = false
     private var suppressSearchCallback = false
     private var pendingBackupSaveUri: Uri? = null
     private var pendingBackupPrivate = false
@@ -183,6 +187,8 @@ class MainActivity : Activity() {
                             or android.view.WindowInsets.Type.displayCutout()
                     )
                     nativeInsets(i.top, i.bottom)
+                    // The keyboard's height (0 when it is down): the question box stays above it.
+                    nativeKeyboard(insets.getInsets(android.view.WindowInsets.Type.ime()).bottom)
                 } else {
                     @Suppress("DEPRECATION")
                     nativeInsets(insets.stableInsetTop, insets.stableInsetBottom)
@@ -304,6 +310,37 @@ class MainActivity : Activity() {
             }
         }
         root.addView(inlineSearch, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (46 * density).toInt()))
+
+        // The app draws its question box itself; this line sits exactly on its field so the
+        // phone's keyboard has something real to type into. It has no background of its own.
+        promptInput = EditText(this).apply {
+            visibility = View.GONE
+            setSingleLine(true)
+            textSize = 16f
+            background = null
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((16 * density).toInt(), 0, (16 * density).toInt(), 0)
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (!suppressPromptCallback) nativePromptText(s?.toString() ?: "")
+                }
+            })
+            setOnEditorActionListener { _, actionId, event ->
+                val enter = event != null && event.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
+                    event.action == android.view.KeyEvent.ACTION_DOWN
+                if (actionId == EditorInfo.IME_ACTION_DONE || enter) {
+                    nativePromptDone()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        root.addView(promptInput, FrameLayout.LayoutParams(0, 0))
         setContentView(root)
 
         if (Build.VERSION.SDK_INT >= 33) {
@@ -1025,99 +1062,6 @@ class MainActivity : Activity() {
         }
     }
 
-    fun onShowTextPrompt(kind: Int, title: String, hint: String, initial: String) {
-        main.post {
-            val d = resources.displayMetrics.density
-            val dlg = Dialog(this)
-            dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
-            dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#161616"))
-                    cornerRadius = 0f
-                    setStroke((1.5f * d).toInt().coerceAtLeast(1), Color.parseColor("#33B5E5"))
-                }
-                minimumWidth = (310 * d).toInt()
-            }
-            val tvTitle = TextView(this).apply {
-                text = title
-                setTextColor(Color.parseColor("#33B5E5"))
-                textSize = 17f
-                typeface = Typeface.DEFAULT_BOLD
-                setPadding((18 * d).toInt(), (14 * d).toInt(), (18 * d).toInt(), (12 * d).toInt())
-            }
-            box.addView(tvTitle)
-            box.addView(
-                View(this).apply { setBackgroundColor(Color.parseColor("#33B5E5")) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (2 * d).toInt())
-            )
-            val et = EditText(this).apply {
-                isSingleLine = true
-                this.hint = hint
-                setText(initial)
-                setHintTextColor(Color.parseColor("#808080"))
-                setTextColor(Color.parseColor("#F5F5F5"))
-                textSize = 15f
-                setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
-                background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#222222"))
-                    cornerRadius = 0f
-                    setStroke(d.toInt().coerceAtLeast(1), Color.parseColor("#3B3B3B"))
-                }
-            }
-            val body = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding((16 * d).toInt(), (14 * d).toInt(), (16 * d).toInt(), (14 * d).toInt())
-                addView(et)
-            }
-            box.addView(body)
-            box.addView(
-                View(this).apply { setBackgroundColor(Color.parseColor("#2A2A2A")) },
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, d.toInt().coerceAtLeast(1))
-            )
-            val btns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            val bCancel = TextView(this).apply {
-                text = "CANCEL"
-                setTextColor(Color.parseColor("#BDBDBD"))
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setOnClickListener { dlg.dismiss() }
-            }
-            val bOk = TextView(this).apply {
-                text = "OK"
-                setTextColor(Color.parseColor("#33B5E5"))
-                textSize = 14f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setOnClickListener {
-                    val value = et.text.toString().trim()
-                    dlg.dismiss()
-                    nativePromptResult(kind, value)
-                }
-            }
-            btns.addView(bCancel, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f))
-            btns.addView(
-                View(this).apply { setBackgroundColor(Color.parseColor("#2A2A2A")) },
-                LinearLayout.LayoutParams(d.toInt().coerceAtLeast(1), (46 * d).toInt())
-            )
-            btns.addView(bOk, LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f))
-            box.addView(btns)
-            dlg.setContentView(box)
-            dlg.show()
-        }
-    }
-
-    fun onFetchGlobalSearch(sourceId: Long, query: String) {
-        latestGlobalSearch = query
-        globalSearchPool.execute {
-            if (query != latestGlobalSearch) return@execute
-            searchOneSource(sourceId, query)
-        }
-    }
-
     /** A bulk migration's search, one manga at a time; a typed search never drops it. */
     fun onFetchMigrateMatch(sourceId: Long, query: String) {
         latestMigrateMatch = query
@@ -1242,6 +1186,88 @@ class MainActivity : Activity() {
             box.addView(btns)
             dlg.setContentView(box)
             dlg.show()
+        }
+    }
+
+    /**
+     * The app's question box moved, opened or closed: lay the typing line over its field
+     * (pixels). [cls] is the keyboard: 0 text, 1 web address, 2 text without suggestions,
+     * 3 hidden (no suggestions, no autocorrect, nothing kept for the keyboard's learning).
+     * [reset] empties the line to [initial] (a new question or step); otherwise the letters
+     * are left alone. [focus] raises the keyboard into it.
+     */
+    fun onShowPromptInput(
+        show: Boolean,
+        focus: Boolean,
+        reset: Boolean,
+        cls: Int,
+        initial: String,
+        hint: String,
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        textInk: Int,
+        hintInk: Int,
+    ) {
+        main.post {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
+            if (!show) {
+                promptVisible = false
+                imm?.hideSoftInputFromWindow(promptInput.windowToken, 0)
+                promptInput.clearFocus()
+                suppressPromptCallback = true
+                promptInput.setText("")
+                suppressPromptCallback = false
+                promptInput.visibility = View.GONE
+                return@post
+            }
+            val lp = promptInput.layoutParams as FrameLayout.LayoutParams
+            lp.width = w
+            lp.height = h
+            lp.leftMargin = x
+            lp.topMargin = y
+            promptInput.layoutParams = lp
+            val t = 0xFF000000.toInt() or textInk
+            promptInput.setTextColor(t)
+            promptInput.setHintTextColor(0xFF000000.toInt() or hintInk)
+            promptInput.highlightColor = 0x55000000 or (textInk and 0xFFFFFF)
+            if (Build.VERSION.SDK_INT >= 29) {
+                promptInput.textCursorDrawable?.setTint(t)
+            }
+            if (reset || !promptVisible) {
+                promptInput.hint = hint
+                // The type is set before the letters: changing it keeps what is typed, so it is
+                // emptied first and the question's own start put in.
+                val kind = when (cls) {
+                    1 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                    2 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                    3 -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+                }
+                promptInput.inputType = kind
+                // Hidden answers are not for the keyboard to learn from.
+                promptInput.imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
+                    (if (cls == 3) EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING else 0)
+                // setInputType on a single line resets the transformation method: set it again.
+                promptInput.setSingleLine(true)
+                promptInput.transformationMethod = if (cls == 3) {
+                    android.text.method.PasswordTransformationMethod.getInstance()
+                } else {
+                    null
+                }
+                suppressPromptCallback = true
+                promptInput.setText(initial)
+                promptInput.setSelection(initial.length)
+                suppressPromptCallback = false
+                imm?.restartInput(promptInput)
+            }
+            promptVisible = true
+            promptInput.visibility = View.VISIBLE
+            if (focus) {
+                promptInput.requestFocus()
+                imm?.showSoftInput(promptInput, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
     }
 
@@ -1705,24 +1731,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun makeHoloPwdField(hint: String): EditText {
-        val d = resources.displayMetrics.density
-        return EditText(this).apply {
-            this.hint = hint
-            setHintTextColor(Color.parseColor("#707070"))
-            setTextColor(Color.parseColor("#F5F5F5"))
-            textSize = 15.5f
-            isSingleLine = true
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#1D1D1D"))
-                cornerRadius = 0f
-                setStroke((1 * d).toInt().coerceAtLeast(1), Color.parseColor("#333333"))
-            }
-            setPadding((14 * d).toInt(), (11 * d).toInt(), (14 * d).toInt(), (11 * d).toInt())
-        }
-    }
-
     private fun showHoloDialog(
         titleText: String,
         bodyViews: List<View>,
@@ -1798,133 +1806,6 @@ class MainActivity : Activity() {
         return dlg
     }
 
-    fun onPromptPrivateSetup(errorMsg: String) {
-        main.post {
-            val sub = TextView(this).apply {
-                text = "Keep some titles behind a password (and your fingerprint). They stay out of your history."
-                setTextColor(Color.parseColor("#B0B0B0"))
-                textSize = 13f
-            }
-            val p1 = makeHoloPwdField("Password (min 4 chars)")
-            val p2 = makeHoloPwdField("Confirm password")
-            val err = TextView(this).apply {
-                text = errorMsg
-                setTextColor(Color.parseColor("#FF4444"))
-                textSize = 12f
-                visibility = if (errorMsg.isEmpty()) View.GONE else View.VISIBLE
-            }
-            val ref = arrayOfNulls<Dialog>(1)
-            ref[0] = showHoloDialog(
-                "Set Up Private Library",
-                listOf(sub, p1, p2, err),
-                listOf(
-                    Triple("CANCEL", Color.parseColor("#AAAAAA")) {
-                        ref[0]?.dismiss()
-                        nativePrivateBioResult(0, null, "")
-                    },
-                    Triple("CREATE LOCK", Color.parseColor("#33B5E5")) {
-                        val a = p1.text.toString()
-                        val b = p2.text.toString()
-                        if (a.length < 4) {
-                            err.text = "Password must be at least 4 characters"
-                            err.visibility = View.VISIBLE
-                        } else if (a != b) {
-                            err.text = "Passwords do not match"
-                            err.visibility = View.VISIBLE
-                        } else {
-                            ref[0]?.dismiss()
-                            ioPool.execute { nativePrivatePasswordSubmit(1, a, "") }
-                        }
-                    },
-                ),
-            )
-            ref[0]?.setOnCancelListener { nativePrivateBioResult(0, null, "") }
-        }
-    }
-
-    fun onPromptPrivateUnlock(hasBio: Boolean, errorMsg: String) {
-        main.post {
-            val sub = TextView(this).apply {
-                text = "Enter Private Library password"
-                setTextColor(Color.parseColor("#B0B0B0"))
-                textSize = 13f
-            }
-            val p1 = makeHoloPwdField("Password")
-            val err = TextView(this).apply {
-                text = errorMsg
-                setTextColor(Color.parseColor("#FF4444"))
-                textSize = 12f
-                visibility = if (errorMsg.isEmpty()) View.GONE else View.VISIBLE
-            }
-            val ref = arrayOfNulls<Dialog>(1)
-            val btns = mutableListOf(
-                Triple("CANCEL", Color.parseColor("#AAAAAA")) {
-                    ref[0]?.dismiss()
-                    nativePrivateBioResult(0, null, "")
-                },
-            )
-            if (hasBio && hasPrivateBiometric()) {
-                btns.add(
-                    Triple("FINGERPRINT", Color.parseColor("#99CC00")) {
-                        ref[0]?.dismiss()
-                        onUnlockPrivateBiometric()
-                    },
-                )
-            }
-            btns.add(
-                Triple("UNLOCK", Color.parseColor("#33B5E5")) {
-                    val a = p1.text.toString()
-                    if (a.isEmpty()) {
-                        err.text = "Enter password"
-                        err.visibility = View.VISIBLE
-                    } else {
-                        ref[0]?.dismiss()
-                        ioPool.execute { nativePrivatePasswordSubmit(2, a, "") }
-                    }
-                },
-            )
-            ref[0] = showHoloDialog("Unlock Private Library", listOf(sub, p1, err), btns)
-            ref[0]?.setOnCancelListener { nativePrivateBioResult(0, null, "") }
-        }
-    }
-
-    fun onPromptPrivateChangePwd(errorMsg: String) {
-        main.post {
-            val pOld = makeHoloPwdField("Current password")
-            val p1 = makeHoloPwdField("New password (min 4 chars)")
-            val p2 = makeHoloPwdField("Confirm new password")
-            val err = TextView(this).apply {
-                text = errorMsg
-                setTextColor(Color.parseColor("#FF4444"))
-                textSize = 12f
-                visibility = if (errorMsg.isEmpty()) View.GONE else View.VISIBLE
-            }
-            val ref = arrayOfNulls<Dialog>(1)
-            ref[0] = showHoloDialog(
-                "Change Private Password",
-                listOf(pOld, p1, p2, err),
-                listOf(
-                    Triple("CANCEL", Color.parseColor("#AAAAAA")) { ref[0]?.dismiss() },
-                    Triple("UPDATE", Color.parseColor("#33B5E5")) {
-                        val o = pOld.text.toString()
-                        val a = p1.text.toString()
-                        val b = p2.text.toString()
-                        if (a.length < 4) {
-                            err.text = "New password must be at least 4 characters"
-                            err.visibility = View.VISIBLE
-                        } else if (a != b) {
-                            err.text = "Passwords do not match"
-                            err.visibility = View.VISIBLE
-                        } else {
-                            ref[0]?.dismiss()
-                            ioPool.execute { nativePrivatePasswordSubmit(3, o, a) }
-                        }
-                    },
-                ),
-            )
-        }
-    }
-
     private fun showRestoreDestinationDialog(tmpPath: String) {
         val msg = TextView(this).apply {
             text = "Where should the titles in this backup go? The private library is hidden behind its lock."
@@ -1959,7 +1840,6 @@ class MainActivity : Activity() {
 
     private external fun nativeInit(activity: MainActivity, dataDir: String, density: Float, textScale: Float)
     private external fun nativePrivateCapabilities(canBio: Boolean, hasBio: Boolean)
-    private external fun nativePrivatePasswordSubmit(kind: Int, p1: String, p2: String)
     private external fun nativePrivateBioResult(kind: Int, key32: ByteArray?, err: String)
     private external fun nativeLockPrivateLibrary()
     private external fun nativeInitNpu(
@@ -1997,7 +1877,9 @@ class MainActivity : Activity() {
     private external fun nativePageFailed(pageKey: String, pageIndex: Int, error: String)
     private external fun nativeRepoIndexLoaded(repoUrl: String, json: String, error: String)
     private external fun nativeRepoMetaLoaded(repoUrl: String, json: String)
-    private external fun nativePromptResult(kind: Int, text: String)
+    private external fun nativePromptText(text: String)
+    private external fun nativePromptDone()
+    private external fun nativeKeyboard(height: Int)
     private external fun nativeInlineSearchChanged(text: String)
     private external fun nativeInlineSearchSubmit(text: String)
     private external fun nativeRestoreBackup(path: String, toPrivate: Boolean)

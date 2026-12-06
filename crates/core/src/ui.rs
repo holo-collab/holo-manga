@@ -437,6 +437,25 @@ pub enum AppCmd {
         hint: String,
         initial: String,
     },
+    /// Phone: the typing line the keyboard writes into, laid over the field of the app's own
+    /// question box (`show` false takes it away). `focus` raises the keyboard into it; `reset`
+    /// empties it to `initial` (a new question or step; otherwise its letters are left alone);
+    /// `class` is the keyboard (`InputClass`); the rectangle is in pixels; `text` and `hint_ink`
+    /// are 0xRRGGBB.
+    ShowPromptInput {
+        show: bool,
+        focus: bool,
+        reset: bool,
+        class: i32,
+        initial: String,
+        hint: String,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        text: u32,
+        hint_ink: u32,
+    },
     ShowInlineSearch {
         show: bool,
         /// Raise the keyboard into the box (false keeps the box, keyboard down).
@@ -616,6 +635,12 @@ pub use ui_more::TRANSLATIONS_TITLE;
 mod ui_backup;
 #[path = "ui_private.rs"]
 mod ui_private;
+#[path = "ui_prompt.rs"]
+mod ui_prompt;
+pub use ui_prompt::{InputClass, PhonePrompt};
+#[cfg(test)]
+#[path = "prompt_phone_tests.rs"]
+mod prompt_phone_tests;
 #[cfg(test)]
 #[path = "private_chip_tests.rs"]
 mod private_chip_tests;
@@ -944,6 +969,15 @@ pub struct AppState {
     pub bars_dark: Option<bool>,
     /// The typing box's ink last handed to the window.
     pub search_ink_sent: Option<(u32, u32)>,
+    /// Phone: the app's own question box (a password, a name, an address) while one is open.
+    pub phone_prompt: Option<PhonePrompt>,
+    /// How tall the phone's keyboard is now, in pixels (0 when it is down).
+    pub keyboard_h: f32,
+    /// A password answered in the box, waiting for the app to hand it to the private library:
+    /// (what, first, second).
+    pub private_submit: Option<(i32, String, String)>,
+    prompt_gen: u32,
+    prompt_sent: Option<ui_prompt::PromptSent>,
 
     // Inline top-bar live search (Mihon UX — no modal popups!)
     pub search_active: bool,
@@ -1480,6 +1514,11 @@ impl AppState {
             needs_redraw: false,
             bars_dark: None,
             search_ink_sent: None,
+            phone_prompt: None,
+            keyboard_h: 0.0,
+            private_submit: None,
+            prompt_gen: 0,
+            prompt_sent: None,
             search_active: false,
             search_pinned_only: false,
             search_text: String::new(),
@@ -1776,6 +1815,7 @@ impl AppState {
     pub fn forget_bars(&mut self) {
         self.bars_dark = None;
         self.search_ink_sent = None;
+        self.forget_prompt_input();
     }
 
     /// The typing box's text and hint colours in the drawn look: light on dark pages (Classic
@@ -2021,7 +2061,9 @@ impl AppState {
     pub fn should_secure_screen(&self) -> bool {
         // The Library under its Private chip shows the private covers; the private library's
         // settings page stays blocked as it always was.
-        self.screen == Screen::PrivateLibrary
+        // A password being typed is not for screenshots either.
+        self.phone_prompt.as_ref().is_some_and(|p| p.secret())
+            || self.screen == Screen::PrivateLibrary
             || (self.screen == Screen::Main(MainTab::Library) && self.private_view())
             || (self.screen == Screen::MangaDetail
                 && self.detail_manga.as_ref().is_some_and(|m| m.is_private))
@@ -6016,6 +6058,11 @@ impl AppState {
     }
 
     pub fn handle_back(&mut self, db: &MangaDb) {
+        // Back closes a question box first (the keyboard itself goes with the first Back).
+        if self.phone_prompt.is_some() {
+            self.prompt_cancel();
+            return;
+        }
         self.page_back_hint = true;
         if self.history_dialog.take().is_some() {
             return;
@@ -6332,6 +6379,11 @@ impl AppState {
     }
 
     pub fn on_touch(&mut self, kind: i32, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
+        // The app's question box keeps every touch to itself.
+        if self.phone_prompt.is_some() {
+            self.prompt_touch(kind, x, y, db);
+            return;
+        }
         // The page may move now: covers that had no room get another go.
         self.cover_room_changed();
         // A page beside the desktop's sidebar: presses on the sidebar pick a tab, and the
