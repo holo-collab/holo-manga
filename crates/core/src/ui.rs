@@ -515,6 +515,10 @@ pub enum AppCmd {
         anime: bool,
         /// Nothing could be checked because the phone had no network.
         no_connection: bool,
+        /// Titles the connection was lost for part-way (not checked, can be continued); 0 when all were reached.
+        unreached: usize,
+        /// How many titles this run was to check.
+        total: usize,
     },
     /// The secure address lookup setting (mode 0 off, 1 when the normal one fails, 2 always; provider 0 to 2).
     SetSecureDns { mode: u8, provider: u8 },
@@ -726,6 +730,10 @@ pub struct LibrarySync {
     pub no_conn: usize,
     /// Errors of other titles kept when only one cause is checked again.
     pub kept_errors: Vec<UpdateError>,
+    /// Titles the connection was lost for; listed as errors only when the run got part-way.
+    pub lost: Vec<UpdateError>,
+    /// A check of some earlier titles again (not the whole library).
+    pub retry: bool,
 }
 
 /// A line in the Updates list: a day heading or an update (index into `updates`).
@@ -1119,6 +1127,8 @@ pub struct AppState {
     pub lib_sync: Option<LibrarySync>,
     /// Titles the last finished library update could not check, and why.
     pub update_errors: Vec<UpdateError>,
+    /// How many titles the last whole update was to check (for "Checked 199 of 389").
+    pub update_run_total: usize,
     /// The update errors page: the opened cause, its technical details, and its full title list.
     pub ue_open: Option<String>,
     pub ue_details: bool,
@@ -1635,6 +1645,7 @@ impl AppState {
             tz_offset_ms: 0,
             lib_sync: None,
             update_errors: Vec::new(),
+            update_run_total: 0,
             ue_open: None,
             ue_details: false,
             ue_all: false,
@@ -3239,12 +3250,18 @@ impl AppState {
     /// tell the host so its notification ends.
     pub(crate) fn finish_library_sync(&mut self, done: LibrarySync, db: &MangaDb) {
         let no_connection = done.ok == 0 && done.failed == 0 && done.no_conn > 0;
-        self.update_errors = done.kept_errors.iter().chain(done.errors.iter()).cloned().collect();
+        // Part-way connection loss: those titles were NOT checked, and the run says so and can continue them.
+        let partial = done.no_conn > 0 && done.ok + done.failed > 0;
+        self.update_errors = done.kept_errors.iter().chain(done.errors.iter()).chain(done.lost.iter().filter(|_| partial)).cloned().collect();
+        if !done.retry {
+            self.update_run_total = done.total;
+        }
+        let unreached = self.unreached_count();
         self.auto_update_retry |= done.no_conn > 0;
         self.updates = db.list_updates(120, self.kind()).unwrap_or_default();
         // The side that was checked remembers when, for the note on Updates.
         // Only a check that got to the end counts: a stopped one leaves the earlier time.
-        if done.pending.is_empty() && !no_connection {
+        if done.pending.is_empty() && !no_connection && unreached == 0 {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
             if done.anime {
                 self.settings.last_checked_anime = now;
@@ -3265,6 +3282,8 @@ impl AppState {
             titles: done.updated_titles,
             anime: done.anime,
             no_connection,
+            unreached,
+            total: if unreached > 0 { self.update_run_total.max(unreached) } else { done.total },
         });
     }
 
@@ -3297,6 +3316,8 @@ impl AppState {
                 if ErrorCause::classify(&reason) == ErrorCause::NoConnection {
                     // Not this title's fault: said once for the whole run.
                     sync.no_conn += 1;
+                    let anime = sync.anime;
+                    sync.lost.push(UpdateError { manga_id, source_id, title: title.clone(), source: label, reason, anime });
                 } else {
                     sync.failed += 1;
                     let anime = sync.anime;

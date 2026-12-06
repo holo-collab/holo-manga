@@ -208,7 +208,7 @@ fn without_a_window_only_the_update_work_goes_out() {
     let keep = [
         AppCmd::FetchChapters { source_id: 5, manga_url: "/m".into(), background: true },
         AppCmd::LibraryUpdateProgress { done: 0, total: 1, title: String::new(), anime: false },
-        AppCmd::LibraryUpdateDone { new_chapters: 0, updated_manga: 0, failed: 0, titles: vec![], anime: false, no_connection: false },
+        AppCmd::LibraryUpdateDone { new_chapters: 0, updated_manga: 0, failed: 0, titles: vec![], anime: false, no_connection: false, unreached: 0, total: 0 },
         AppCmd::AutoUpdateFinished { retry: false },
         AppCmd::ScheduleAutoUpdate { hours: 24, wifi_only: true, charging: false },
     ];
@@ -233,4 +233,17 @@ fn the_titles_checked_longest_ago_go_first() {
     st.cmds.clear();
     st.start_auto_update(DAY, &db);
     assert_eq!(queued(&st), vec!["/b", "/c", "/m", "/a"], "never checked, then oldest first");
+}
+
+#[test]
+fn stopping_an_automatic_update_ends_the_whole_run() {
+    // The notification's Stop button ends the run: no anime side afterwards, and Android is told it is over.
+    let (db, mut st) = state();
+    assert_eq!(st.start_auto_update(1000, &db), 1);
+    st.cmds.clear();
+    st.stop_library_check(&db);
+    assert!(st.lib_sync.is_none());
+    assert!(finished(&st), "Android is told the run is over");
+    assert!(queued(&st).is_empty(), "the anime side is not started after a Stop");
+    assert!(st.auto_update.is_none());
 }

@@ -334,6 +334,21 @@ impl AppState {
         }
     }
 
+    /// The titles the connection was lost for (not checked, to be continued).
+    pub fn unreached_count(&self) -> usize {
+        self.update_errors.iter().filter(|e| ErrorCause::classify(&e.reason) == ErrorCause::NoConnection).count()
+    }
+
+    /// The strip's words: "3 failed to update", or how far a run got when the connection was lost.
+    pub fn update_errors_line(&self) -> String {
+        let lost = self.unreached_count();
+        if lost > 0 {
+            let total = self.update_run_total.max(lost);
+            return format!("Checked {} of {total} · connection lost", total - lost);
+        }
+        format!("{} failed to update", self.update_errors.len())
+    }
+
     /// The strip on Updates that leads here: shown when the last update had failures.
     pub fn shows_update_errors_strip(&self) -> bool {
         self.lib_sync.is_none() && !self.update_errors.is_empty()
@@ -375,6 +390,7 @@ impl AppState {
             self.update_errors = kept.clone();
             if let Some(s) = self.lib_sync.as_mut() {
                 s.kept_errors = kept;
+                s.retry = true;
             }
             self.ue_open = None;
         }

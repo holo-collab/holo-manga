@@ -140,7 +140,7 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             UpdatesRow::Errors => {
                 if on_screen {
                     line.clear();
-                    let _ = write!(line, "{} failed to update", st.update_errors.len());
+                    line.push_str(&st.update_errors_line());
                     let rect = Rect::new(left + 2.0 * gp::SIDE_DP * d, y, cw - 4.0 * gp::SIDE_DP * d, *rh);
                     draw_errors_note(gl, r, batch, pal, d, rect, &line, see_why, see_why_w);
                 }

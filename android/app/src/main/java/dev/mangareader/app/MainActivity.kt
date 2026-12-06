@@ -640,9 +640,11 @@ class MainActivity : Activity() {
         nativeSurfaceDestroyed()
         ioPool.shutdownNow()
         pagePool.shutdownNow()
-        updatePool.shutdownNow()
+        // A library update still running (its service keeps the app alive) needs its workers.
+        val keepUpdate = UpdateService.run.keepWorkersAfterWindowCloses()
+        if (!keepUpdate) updatePool.shutdownNow()
         try { unregisterReceiver(pipReceiver) } catch (_: Exception) {}
-        updateLanes.values.forEach { it.shutdownNow() }
+        if (!keepUpdate) updateLanes.values.forEach { it.shutdownNow() }
         searchPool.shutdownNow()
         globalSearchPool.shutdownNow()
         globalSearchWorkers.shutdownNow()
@@ -795,7 +797,13 @@ class MainActivity : Activity() {
     }
 
     fun onLibraryUpdateProgress(done: Int, total: Int, title: String, anime: Boolean) {
-        main.post { libraryNotifier.progress(done, total, title, anime) }
+        main.post {
+            libraryNotifier.progress(done, total, title, anime)
+            if (UpdateService.run.progress(done, total) == UpdateRun.Step.START_SERVICE) {
+                UpdateService.stopEngine = { nativeStopLibraryCheck() }
+                UpdateService.start(applicationContext)
+            }
+        }
     }
 
     fun onTranslateNotice(chapterId: Long, title: String, text: String, active: Boolean, done: Int, total: Int) {
@@ -806,8 +814,12 @@ class MainActivity : Activity() {
         main.post { translateNotifier.gone(chapterId) }
     }
 
-    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean) {
-        main.post { libraryNotifier.done(newChapters, updatedManga, failed, titles, anime, noConnection) }
+    fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean, unreached: Int, total: Int) {
+        main.post {
+            // The service goes first, so its notification is gone before the summary is posted.
+            if (UpdateService.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(applicationContext)
+            libraryNotifier.done(newChapters, updatedManga, failed, titles, anime, noConnection, unreached, total)
+        }
     }
 
     fun onSetSecureDns(mode: Int, provider: Int) = SecureDns.set(SecureDnsMode.of(mode), SecureDnsProvider.of(provider))
@@ -1981,6 +1993,7 @@ class MainActivity : Activity() {
     private external fun nativeTouchUp(x: Float, y: Float, vx: Float, vy: Float)
     private external fun nativePinch(phase: Int, scale: Float, focusX: Float, focusY: Float)
     private external fun nativeBack()
+    private external fun nativeStopLibraryCheck()
     private external fun nativeSourcesLoaded(json: String)
     private external fun nativeSourceFeedLoaded(sourceId: Long, page: Int, itemsJson: String, hasNext: Boolean, error: String)
     private external fun nativeSourceFiltersLoaded(sourceId: Long, json: String)

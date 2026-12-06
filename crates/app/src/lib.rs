@@ -74,6 +74,8 @@ enum Msg {
     TouchUp { x: f32, y: f32, vx: f32, vy: f32 },
     Pinch { phase: i32, scale: f32, fx: f32, fy: f32 },
     Back,
+    /// The notification's Stop button (or the service ending): end the library check, keep what it found.
+    StopLibraryCheck,
     SourcesLoaded(String),
     SourceFeedLoaded {
         source_id: i64,
@@ -719,6 +721,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::Pinch { phase, scale, fx, fy } => {
                     state.on_pinch(phase, scale, fx, fy);
                     dirty = true;
+                }
+                Msg::StopLibraryCheck => {
+                    if let Some(d) = db.as_ref() {
+                        state.stop_library_check(d);
+                        dirty = true;
+                    }
                 }
                 Msg::Back => {
                     if let Some(d) = db.as_ref() {
@@ -1886,14 +1894,14 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::StopLibraryFetch => {
                 env.call_method(obj, jni_str!("onStopLibraryFetch"), jni_sig!("()V"), &[])?;
             }
-            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection } => {
+            AppCmd::LibraryUpdateDone { new_chapters, updated_manga, failed, titles, anime, no_connection, unreached, total } => {
                 // One title per line, "count TAB title".
                 let lines: Vec<String> = titles.iter().map(|(t, n)| format!("{n}\t{}", t.replace(['\n', '\t'], " "))).collect();
                 let jt = env.new_string(lines.join("\n"))?;
                 env.call_method(
                     obj,
                     jni_str!("onLibraryUpdateDone"),
-                    jni_sig!("(IIILjava/lang/String;ZZ)V"),
+                    jni_sig!("(IIILjava/lang/String;ZZII)V"),
                     &[
                         JValue::Int(new_chapters as i32),
                         JValue::Int(updated_manga as i32),
@@ -1901,6 +1909,8 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
                         JValue::Object(&jt),
                         JValue::Bool(anime),
                         JValue::Bool(no_connection),
+                        JValue::Int(unreached as i32),
+                        JValue::Int(total as i32),
                     ],
                 )?;
             }
@@ -2064,6 +2074,22 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStartBackgr
         send(Msg::Init { data_dir: dir, density: 1.0, text_scale: 1.0, activity: global, background: true });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStopLibraryCheck(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::StopLibraryCheck);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeStopLibraryCheck(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::StopLibraryCheck);
 }
 
 #[unsafe(no_mangle)]
