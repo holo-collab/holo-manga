@@ -541,13 +541,29 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
 
 // --- Geometric Dark Holo Icons & Controls ---
 
-/// Holo loading spinner: twelve dots round a circle, the bright one moving.
+/// The loading spinner: twelve dots round a circle, the bright one moving (Classic); twelve thin
+/// grey spokes in Modern, as in Apple's kit.
 /// Marks the frame as animated so the host keeps drawing while it is shown.
 pub(crate) fn draw_spinner(batch: &mut Batch, pal: &Palette, animating: &mut bool, cx: f32, cy: f32, radius: f32) {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     *animating = true;
     let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
     let head = (t * 12.0 * 1.25) as usize % 12;
+    if pal.round {
+        // The kit's spinner: twelve thin grey spokes, the brightest at the head, fading behind it.
+        for i in 0..12usize {
+            let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            let age = (head + 12 - i) % 12;
+            let alpha = (1.0 - age as f32 / 12.0).max(0.18) * 0.9;
+            let (c, s) = (a.cos(), a.sin());
+            let (r0, r1) = (radius * 0.52, radius);
+            // Solid grey (the grey words' colour at this strength over the page), so the dots a
+            // spoke is drawn with do not show bumps where they overlap.
+            let col = crate::palette::over(pal.sub, alpha, pal.bg);
+            batch.stroke(cx + c * r0, cy + s * r0, cx + c * r1, cy + s * r1, (radius * 0.17).max(1.5), Rgba::hex(col));
+        }
+        return;
+    }
     let dot = (radius * 0.22).max(2.0);
     for i in 0..12usize {
         let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;

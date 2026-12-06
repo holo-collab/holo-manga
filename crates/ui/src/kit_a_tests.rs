@@ -100,3 +100,32 @@ fn the_slider_knob_is_apples_white_capsule_37_by_24_and_the_fill_is_the_accent()
         assert!(k[0] >= touch.x - 0.5 && k[0] + k[2] <= touch.x + touch.w + 0.5, "frac {frac}: {k:?}");
     }
 }
+
+#[test]
+fn the_modern_spinner_is_twelve_grey_spokes_and_classics_stays_its_blue_dots() {
+    use crate::draw_ui::draw_spinner;
+    use crate::palette::CLASSIC;
+    for (name, p) in [("dark", &MODERN_DARK), ("light", &MODERN_LIGHT)] {
+        let mut b = Batch::new();
+        let mut animating = false;
+        draw_spinner(&mut b, p, &mut animating, 100.0, 100.0, 30.0);
+        assert!(animating, "{name}: it asks for frames while it shows");
+        let inst = b.instances();
+        // Thin spokes, each a line of small solid dots: all grey, none at the middle, none past the radius.
+        let mut angles = std::collections::BTreeSet::new();
+        for i in inst {
+            let (r, g, bl) = (i.color[0], i.color[1], i.color[2]);
+            assert!((r - bl).abs() < 0.08 && (g - bl).abs() < 0.08 && i.color[3] > 0.99, "{name}: a solid grey spoke, got {:?}", i.color);
+            let (x, y) = (i.rect[0] + i.rect[2] * 0.5 - 100.0, i.rect[1] + i.rect[3] * 0.5 - 100.0);
+            let dist = (x * x + y * y).sqrt();
+            assert!(dist >= 30.0 * 0.5 && dist <= 30.0 + 0.1, "{name}: spokes run from half the radius to the radius, got {dist}");
+            assert!(i.rect[2] < 30.0 * 0.3, "{name}: thin");
+            angles.insert(((y.atan2(x) / std::f32::consts::TAU * 12.0).round() as i32).rem_euclid(12));
+        }
+        assert_eq!(angles.len(), 12, "{name}: twelve spokes");
+    }
+    let mut b = Batch::new();
+    draw_spinner(&mut b, &CLASSIC, &mut false, 100.0, 100.0, 30.0);
+    assert_eq!(b.instances().len(), 12);
+    assert!(b.instances().iter().all(|i| i.params[0] > 0.0 && (i.rect[2] - i.rect[3]).abs() < 0.01), "Classic: round dots");
+}
