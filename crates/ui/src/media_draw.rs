@@ -262,7 +262,7 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     bar_words(gl, r, batch, d, bb, ex, tw + 12.0 * d, &p.clock_text.0);
     bar_words(gl, r, batch, d, bb, tx2, tw + 12.0 * d, &p.clock_text.1);
     let frac = if p.duration_ms > 0 { (shown_ms as f32 / p.duration_ms as f32).clamp(0.0, 1.0) } else { 0.0 };
-    slider(batch, d, st.player_seekbar_rect(), frac, false, p.down.is_some() && p.moved);
+    slider(batch, d, st.player_seekbar_rect(), frac, false, p.down.is_some() && p.moved || st.player_seek_held());
     if let Some(b) = st.player_skip_intro_rect() {
         batch.rect(b, Rgba::hex(READER_MAIN), b.h * 0.5);
         let em = pal.px(Role::Button, d);

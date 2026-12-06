@@ -326,6 +326,22 @@ fn previous_episode_button_opens_earlier_episode() {
 }
 
 #[test]
+fn the_seek_slider_is_held_from_the_moment_a_finger_is_on_it_even_without_moving() {
+    let (db, mut st) = playing_state();
+    st.on_playback_state(true, false, 60_000, 1_440_000, 1920, 1080, &db);
+    tap(&mut st, &db, 1100.0, 1300.0, 10_000); // show the controls
+    let bar = st.player_seekbar_rect();
+    assert!(!st.player_seek_held(), "nothing held");
+    st.on_touch(0, bar.x + bar.w * 0.2, bar.y + bar.h * 0.5, 20_000, &db);
+    assert!(st.player_seek_held(), "a finger down on the slider holds it, moved or not");
+    st.on_touch(2, bar.x + bar.w * 0.2, bar.y + bar.h * 0.5, 20_900, &db);
+    assert!(!st.player_seek_held(), "let go");
+    // A finger down on the picture is not the slider.
+    st.on_touch(0, 1100.0, 600.0, 30_000, &db);
+    assert!(!st.player_seek_held());
+}
+
+#[test]
 fn episode_buttons_sit_clear_of_the_time_labels() {
     let (_db, st) = playing_state();
     let bar = st.player_seekbar_rect();
