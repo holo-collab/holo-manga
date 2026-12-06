@@ -2233,7 +2233,7 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         r.text(gl, batch, t.label(), 30.0 * d + 24.0 * d, y0 + item_h * 0.5 + 5.0 * d, pal.px(if on { Role::SideItemOn } else { Role::SideItem }, d), w - 70.0 * d, col, pal.weight(if on { Role::SideItemOn } else { Role::SideItem }));
     }
     // What's installed, along the bottom.
-    let extensions = st.sources.iter().map(|s| s.pkg_name.as_str()).filter(|p| !p.is_empty()).collect::<std::collections::HashSet<_>>().len();
+    let extensions = st.sources.iter().filter(|s| !manga_core::addons::is_torrentio_source(s.id)).map(|s| s.pkg_name.as_str()).filter(|p| !p.is_empty()).collect::<std::collections::HashSet<_>>().len();
     let foot = panel.y + panel.h - 56.0 * d;
     if !modern {
         batch.rect(Rect::new(0.0, foot, w - d, d), Rgba::hex(pal.div), 0.0);

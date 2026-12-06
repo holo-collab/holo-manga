@@ -23,8 +23,31 @@ object DebugHooks {
             "stressapp" -> stress(parts.getOrNull(1)?.toIntOrNull() ?: 50, parts.getOrNull(2) ?: "example.com", viaApp = true)
             "notify" -> host.debugSampleNotification()
             "errors" -> host.debugSampleErrors()
+            "tiovideos" -> tioVideos(parts.getOrNull(1) ?: "frieren", host)
             else -> Log.w(TAG, "unknown command $cmd")
         }
+    }
+
+    /**
+     * `tiovideos:title` walks the Torrentio add-on as far as the version list and no further: search,
+     * the first title, its first episode, `videos`. It never asks for a video address, so no torrent starts.
+     */
+    private fun tioVideos(query: String, host: MainActivity) {
+        Thread {
+            val route = TorrentioRoute.of(host)
+            val src = 7_340_000_001L
+            val (items, _, e1) = route.feed(src, 2, query, 1)
+            val first = org.json.JSONArray(items).optJSONObject(0)
+            if (first == null) { Log.i(TAG, "tiovideos: no title ($e1)"); return@Thread }
+            val eps = org.json.JSONArray(route.chapters(src, first.getString("url")).first)
+            val ep = eps.optJSONObject(eps.length() - 1)
+            if (ep == null) { Log.i(TAG, "tiovideos: no episodes"); return@Thread }
+            val (vids, e2) = route.videos(src, ep.getString("url"))
+            val servers = org.json.JSONArray(vids)
+            val list = servers.optJSONObject(0)?.optJSONArray("videos")
+            val titles = (0 until minOf(3, list?.length() ?: 0)).joinToString(" | ") { list!!.getJSONObject(it).optString("title") }
+            Log.i(TAG, "tiovideos: ${eps.length()} episodes; videos answered with ${list?.length() ?: 0} versions, first: $titles (error='$e2')")
+        }.start()
     }
 
     private fun stress(n: Int, name: String, viaApp: Boolean) {

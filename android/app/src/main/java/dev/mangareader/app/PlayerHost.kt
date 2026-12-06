@@ -16,7 +16,10 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 /**
  * The anime player's engine: Media3 ExoPlayer decoding in hardware into a
@@ -108,7 +111,16 @@ class PlayerHost(
         currentUrl = url
         av1Tried = false
         onState(false, true, resumeMs, 0, videoW, videoH)
-        val p = ExoPlayer.Builder(context).build()
+        val builder = ExoPlayer.Builder(context)
+        // The Torrentio add-on's own address (this phone): a part of the video that has not arrived yet is
+        // waited for, so the read limit is long (the default few seconds would call a slow swarm a failure).
+        if (TorrentioRoute.of(context).ownsUrl(url)) {
+            val http = DefaultHttpDataSource.Factory()
+                .setConnectTimeoutMs(10_000)
+                .setReadTimeoutMs(TorrentioRoute.READ_LIMIT_MS)
+            builder.setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http)))
+        }
+        val p = builder.build()
         player = p
         p.setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),

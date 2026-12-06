@@ -1,0 +1,558 @@
+//! The Torrentio add-on on a computer: its file is downloaded from the project's release (size and
+//! sum pinned below, checked again at every start), run as a small local program that the app
+//! talks to over plain http on this computer, and taken away when the person deletes it.
+//!
+//! Nothing here plays a torrent: the add-on is a separate program. The app only starts it, asks it
+//! for lists, and hands its stream address to the player.
+
+use crate::tl_pack::PackFile;
+use serde_json::Value;
+use std::io::{BufRead, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// Where the release files are (a folder on this computer is read too, see [fetcher]).
+pub const BASE: &str = "https://github.com/holo-collab/holo-manga-torrentio/releases/download/v0.1.0/";
+
+/// Test aid: another address or a local folder for the files, in place of [BASE]. The sum is still
+/// checked. With `HOLO_TORRENTIO_PIN=<size>:<sha256>` the size and sum come from there too (for a
+/// file built on this computer); without it the pinned release values below are used.
+pub const BASE_ENV: &str = "HOLO_TORRENTIO_BASE";
+pub const PIN_ENV: &str = "HOLO_TORRENTIO_PIN";
+
+/// What stands in for the release values until they exist.
+const TO_FILL: &str = "FILL-IN-AT-RELEASE";
+
+/// A release file as the app pins it.
+#[derive(Clone, Copy, Debug)]
+pub struct Pin {
+    /// Its name among the release files.
+    pub asset: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+// ====================================================================================
+// THE ONE PLACE FOR THE RELEASE VALUES. When the add-on's release is published, put each
+// platform's file name, size in bytes and sha256 here (`sha256sum`), and nothing else changes.
+// A release build (without debug assertions) does not compile while they are still
+// `TO_FILL`, unless it is built with HOLO_TORRENTIO_UNPUBLISHED=1 (then the app refuses the
+// download instead, with "not published yet").
+// ====================================================================================
+#[cfg(target_os = "linux")]
+const FILE: Pin = Pin { asset: "holo-torrentio-service-linux-x64", size: 0, sha256: TO_FILL };
+#[cfg(windows)]
+const FILE: Pin = Pin { asset: "holo-torrentio-service-windows-x64.exe", size: 0, sha256: TO_FILL };
+#[cfg(target_os = "macos")]
+const FILE: Pin = Pin { asset: "holo-torrentio-service-mac-arm64", size: 0, sha256: TO_FILL };
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+const FILE: Pin = Pin { asset: "none", size: 0, sha256: TO_FILL };
+
+const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const _: () = assert!(
+    cfg!(debug_assertions) || option_env!("HOLO_TORRENTIO_UNPUBLISHED").is_some() || !same(FILE.sha256, TO_FILL),
+    "torrentio.rs: the release size and sha256 of the add-on are not filled in (see FILE). Fill them in, or build with HOLO_TORRENTIO_UNPUBLISHED=1 for a build that cannot download it."
+);
+
+/// The pin the release values stand for, still empty.
+#[cfg(test)]
+pub fn unpublished() -> Pin {
+    FILE
+}
+
+pub fn is_placeholder(pin: &Pin) -> bool {
+    same(pin.sha256, TO_FILL)
+}
+
+/// What to check files against: the release values, or the test override's.
+pub fn pinned() -> Pin {
+    static OVERRIDE: std::sync::OnceLock<Option<Pin>> = std::sync::OnceLock::new();
+    let over = OVERRIDE.get_or_init(|| {
+        std::env::var_os(BASE_ENV)?;
+        let text = std::env::var(PIN_ENV).ok()?;
+        let (size, sum) = text.split_once(':')?;
+        Some(Pin { asset: FILE.asset, size: size.trim().parse().ok()?, sha256: Box::leak(sum.trim().to_lowercase().into_boxed_str()) })
+    });
+    over.unwrap_or(FILE)
+}
+
+/// The add-on's file name once it is on the disk.
+pub const EXE: &str = if cfg!(windows) { "holo-torrentio-service.exe" } else { "holo-torrentio-service" };
+
+/// How long the add-on has to say it is ready.
+const START_LIMIT: Duration = Duration::from_secs(10);
+/// How long a catalogue call may take, and a play request (which waits for sharers).
+const CALL_LIMIT: Duration = Duration::from_secs(20);
+const RESOLVE_LIMIT: Duration = Duration::from_secs(100);
+
+/// The add-on's own folder: its file, and its data in `data`.
+pub fn dir(data: &Path) -> PathBuf {
+    data.join("addons").join("torrentio")
+}
+
+fn exe(data: &Path) -> PathBuf {
+    dir(data).join(EXE)
+}
+
+/// True when the file is here with the right size and sum.
+pub fn present(data: &Path, pin: &Pin) -> bool {
+    !is_placeholder(pin) && crate::tl_pack::is_intact(&dir(data), &file_of(pin))
+}
+
+fn file_of(pin: &Pin) -> PackFile {
+    PackFile { name: EXE, size: pin.size, sha256: pin.sha256 }
+}
+
+#[cfg(unix)]
+fn make_runnable(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+}
+
+#[cfg(not(unix))]
+fn make_runnable(_: &Path) {}
+
+/// A reader of a release file: from the release address, or from a folder when `base` is one.
+pub fn fetcher(base: &str, asset: &'static str) -> impl Fn(&str) -> Result<Box<dyn Read>, String> + use<> {
+    let base = base.to_string();
+    move |_name: &str| {
+        if !base.starts_with("http://") && !base.starts_with("https://") {
+            let file = Path::new(&base).join(asset);
+            let f = std::fs::File::open(&file).map_err(|e| format!("couldn't open {}: {e}", file.display()))?;
+            return Ok(Box::new(f) as Box<dyn Read>);
+        }
+        let url = format!("{}{asset}", if base.ends_with('/') { base.clone() } else { format!("{base}/") });
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
+        let resp = agent.get(&url).call().map_err(|e| format!("couldn't reach the download: {e}"))?;
+        Ok(Box::new(resp.into_body().into_reader()) as Box<dyn Read>)
+    }
+}
+
+/// The address the files come from today.
+pub fn base() -> String {
+    std::env::var(BASE_ENV).ok().filter(|b| !b.is_empty()).unwrap_or_else(|| BASE.to_string())
+}
+
+/// Downloads the add-on's file into its folder, keeping it only when its size and sum match.
+/// `progress` hears real bytes; `stop` ends it (the half file is removed).
+pub fn download(
+    data: &Path,
+    pin: &Pin,
+    fetch: &dyn Fn(&str) -> Result<Box<dyn Read>, String>,
+    progress: &dyn Fn(u64, u64),
+    stop: &crate::addons::Stop,
+) -> Result<(), String> {
+    if is_placeholder(pin) {
+        return Err("The add-on is not published yet, so it can't be downloaded.".into());
+    }
+    let dir = dir(data);
+    crate::tl_pack::download_files(&dir, &[file_of(pin)], fetch, progress, stop)?;
+    make_runnable(&dir.join(EXE));
+    Ok(())
+}
+
+/// Stops the add-on if it is running, then takes its folder (with the videos it kept) off the disk.
+pub fn delete(data: &Path, running: Option<std::sync::Arc<Torrentio>>) -> Result<(), String> {
+    if let Some(t) = running {
+        t.stop();
+    }
+    let dir = dir(data);
+    let mut last = String::new();
+    // A program that has just ended may hold its file for a moment on Windows.
+    for _ in 0..20 {
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => last = e.to_string(),
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("Couldn't remove the add-on's folder: {last}"))
+}
+
+/// A running add-on: the program, the pipe that keeps it alive, and where to call it.
+pub struct Torrentio {
+    child: Mutex<Option<Child>>,
+    /// The add-on ends when this closes.
+    stdin: Mutex<Option<ChildStdin>>,
+    #[allow(dead_code)]
+    pid: u32,
+    port: u16,
+    secret: String,
+    agent: ureq::Agent,
+}
+
+// Stats, settings and close are for the version list and settings tasks that come next.
+#[allow(dead_code)]
+impl Torrentio {
+    pub fn start_with(data: &Path, pin: &Pin) -> Result<Torrentio, String> {
+        let program = exe(data);
+        if !program.exists() {
+            return Err("The add-on isn't downloaded.".into());
+        }
+        if is_placeholder(pin) || !crate::tl_pack::is_intact(&dir(data), &file_of(pin)) {
+            let _ = std::fs::remove_file(&program);
+            return Err("The add-on's file was damaged, so it was removed. Download it again from Add-ons.".into());
+        }
+        make_runnable(&program);
+        let own = dir(data).join("data");
+        let _ = std::fs::create_dir_all(&own);
+        let mut cmd = Command::new(&program);
+        cmd.arg("serve").arg("--data").arg(&own).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // no console window
+        }
+        let mut child = cmd.spawn().map_err(|e| format!("The add-on could not start: {e}"))?;
+        let (stdin, out) = (child.stdin.take(), child.stdout.take());
+        let (tx, rx) = mpsc::channel();
+        if let Some(out) = out {
+            std::thread::spawn(move || {
+                let mut r = std::io::BufReader::new(out);
+                let mut line = String::new();
+                let _ = r.read_line(&mut line);
+                let _ = tx.send(line);
+                // Nothing else is said on this pipe; reading it keeps it from ever filling.
+                let _ = std::io::copy(&mut r, &mut std::io::sink());
+            });
+        }
+        let line = rx.recv_timeout(START_LIMIT);
+        let fail = |child: &mut Child, why: String| -> Result<Torrentio, String> {
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(why)
+        };
+        let line = match line {
+            Ok(l) if !l.trim().is_empty() => l,
+            Ok(_) => return fail(&mut child, "The add-on stopped while starting.".into()),
+            Err(_) => return fail(&mut child, format!("The add-on did not say it was ready within {} seconds.", START_LIMIT.as_secs())),
+        };
+        let v: Value = match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => return fail(&mut child, "The add-on started with an answer the app can't read.".into()),
+        };
+        if let Some(e) = v["error"].as_str() {
+            return fail(&mut child, e.to_string());
+        }
+        let (Some(port), Some(secret)) = (v["port"].as_u64().and_then(|p| u16::try_from(p).ok()), v["secret"].as_str().filter(|s| !s.is_empty())) else {
+            return fail(&mut child, "The add-on started without saying where to reach it.".into());
+        };
+        // Only this computer, never a proxy that happens to be set for the rest of the programs.
+        let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).proxy(None).timeout_global(Some(CALL_LIMIT)).build().into();
+        Ok(Torrentio { pid: child.id(), child: Mutex::new(Some(child)), stdin: Mutex::new(stdin), port, secret: secret.to_string(), agent })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+
+    #[cfg(test)]
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// False once the program has ended (or was stopped).
+    pub fn alive(&self) -> bool {
+        self.child.lock().unwrap().as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)))
+    }
+
+    fn base(&self) -> String {
+        format!("http://127.0.0.1:{}/{}/", self.port, self.secret)
+    }
+
+    /// True when `url` is one of this add-on's own addresses (its streams).
+    pub fn owns_url(&self, url: &str) -> bool {
+        url.starts_with(&self.base())
+    }
+
+    fn answer(&self, mut resp: ureq::http::Response<ureq::Body>) -> Result<Value, String> {
+        let status = resp.status().as_u16();
+        let text = resp.body_mut().read_to_string().map_err(|e| format!("The add-on's answer couldn't be read: {e}"))?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        if status >= 400 {
+            return Err(v["error"].as_str().map(String::from).unwrap_or_else(|| format!("The add-on answered with an error ({status}).")));
+        }
+        Ok(v)
+    }
+
+    fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Value, String> {
+        let mut req = self.agent.get(format!("{}{path}", self.base()));
+        for (k, v) in query {
+            req = req.query(*k, *v);
+        }
+        self.answer(req.call().map_err(|e| format!("The add-on didn't answer: {e}"))?)
+    }
+
+    fn post(&self, path: &str, body: &Value, limit: Duration) -> Result<Value, String> {
+        let req = self.agent.post(format!("{}{path}", self.base())).config().timeout_global(Some(limit)).build().header("Content-Type", "application/json");
+        self.answer(req.send(body.to_string()).map_err(|e| format!("The add-on didn't answer: {e}"))?)
+    }
+
+    /// `kind` is popular, latest or search.
+    pub fn feed(&self, source: i64, kind: &str, page: u32, query: &str) -> Result<Value, String> {
+        let (src, page) = (source.to_string(), page.max(1).to_string());
+        let mut q = vec![("source", src.as_str()), ("kind", kind), ("page", page.as_str())];
+        if !query.is_empty() {
+            q.push(("query", query));
+        }
+        self.get("feed", &q)
+    }
+
+    pub fn details(&self, source: i64, url: &str) -> Result<Value, String> {
+        self.get("details", &[("source", &source.to_string()), ("url", url)])
+    }
+
+    pub fn episodes(&self, source: i64, url: &str) -> Result<Value, String> {
+        self.get("episodes", &[("source", &source.to_string()), ("url", url)])
+    }
+
+    pub fn videos(&self, source: i64, episode_url: &str) -> Result<Value, String> {
+        self.get("videos", &[("source", &source.to_string()), ("url", episode_url)])
+    }
+
+    /// Starts a version downloading and gives back its address (waits for sharers, up to 100 s).
+    pub fn resolve(&self, token: &str) -> Result<Value, String> {
+        self.post("resolve", &serde_json::json!({"token": token}), RESOLVE_LIMIT)
+    }
+
+    pub fn stats(&self, hash: &str) -> Result<Value, String> {
+        self.get("stats", &[("hash", hash)])
+    }
+
+    pub fn settings(&self) -> Result<Value, String> {
+        self.get("settings", &[])
+    }
+
+    pub fn set_settings(&self, change: &Value) -> Result<Value, String> {
+        self.post("settings", change, CALL_LIMIT)
+    }
+
+    /// The player closed: the add-on pauses what it is downloading.
+    pub fn close(&self) -> Result<Value, String> {
+        self.post("close", &serde_json::json!({}), CALL_LIMIT)
+    }
+
+    /// Asks it to end, closes its input, and waits a few seconds, then ends it for certain.
+    pub fn stop(&self) {
+        if self.alive() {
+            let _ = self.post("stop", &serde_json::json!({}), Duration::from_secs(3));
+        }
+        self.shutdown();
+    }
+
+    fn shutdown(&self) {
+        drop(self.stdin.lock().unwrap().take());
+        let Some(mut child) = self.child.lock().unwrap().take() else { return };
+        let give_up = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < give_up {
+            if !matches!(child.try_wait(), Ok(None)) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        log::warn!("the Torrentio add-on did not end in time; ending it");
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+}
+
+impl Drop for Torrentio {
+    /// Closing its input is what ends it, even when the app itself is closed in a hurry.
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Test aid: puts the fake add-on (a script) where the real file would sit, and says what to pin.
+#[cfg(test)]
+pub fn install_fake(data: &Path) -> Pin {
+    use sha2::Digest;
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/fake_torrentio.py")).unwrap();
+    let dir = dir(data);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(EXE), &bytes).unwrap();
+    make_runnable(&dir.join(EXE));
+    let sum: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    Pin { asset: "fake", size: bytes.len() as u64, sha256: Box::leak(sum.into_boxed_str()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn data(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("holo-tio-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn gone(pid: u32) -> bool {
+        let give_up = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < give_up {
+            if unsafe { libc::kill(pid as i32, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    }
+
+    #[test]
+    fn a_file_with_the_wrong_sum_is_refused_and_removed() {
+        let d = data("sum");
+        let pin = install_fake(&d);
+        // Something else sits in its place: it is refused at start, and taken away.
+        std::fs::write(dir(&d).join(EXE), b"#!/bin/sh\necho hello\n").unwrap();
+        let err = Torrentio::start_with(&d, &pin).err().expect("must not start");
+        assert!(err.contains("damaged"), "{err}");
+        assert!(!dir(&d).join(EXE).exists(), "the bad file is gone");
+        assert!(!present(&d, &pin));
+        // A download that arrives with the wrong bytes is refused too, and leaves nothing.
+        let fetch = |_: &str| Ok(Box::new(std::io::Cursor::new(vec![7u8; pin.size as usize])) as Box<dyn Read>);
+        let r = download(&d, &pin, &fetch, &|_, _| {}, &crate::addons::Stop::default());
+        assert!(r.is_err());
+        assert!(!dir(&d).join(EXE).exists() && !dir(&d).join(format!("{EXE}.part")).exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_right_file_downloads_with_real_progress_and_runs() {
+        let d = data("get");
+        let src = data("get-src");
+        let pin = install_fake(&src);
+        std::fs::rename(dir(&src).join(EXE), src.join("fake")).unwrap();
+        let fetch = fetcher(src.to_str().unwrap(), pin.asset);
+        let seen = std::sync::Mutex::new(Vec::new());
+        download(&d, &pin, &fetch, &|done, total| seen.lock().unwrap().push((done, total)), &crate::addons::Stop::default()).unwrap();
+        assert_eq!(seen.lock().unwrap().last(), Some(&(pin.size, pin.size)));
+        assert!(present(&d, &pin));
+        let t = Torrentio::start_with(&d, &pin).expect("it starts: the file was made runnable");
+        t.stop();
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&src);
+    }
+
+    #[test]
+    fn start_reads_the_port_and_secret() {
+        let d = data("start");
+        let pin = install_fake(&d);
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        assert!(t.port() > 0);
+        assert_eq!(t.secret().len(), 32);
+        assert!(t.owns_url(&format!("http://127.0.0.1:{}/{}/stream/a/0/x.mkv", t.port(), t.secret())));
+        assert!(!t.owns_url(&format!("http://127.0.0.1:{}/other/stream", t.port())));
+        assert!(!t.owns_url("https://example.com/video.mp4"));
+        assert!(!t.owns_url(&format!("http://127.0.0.1:{}/{}x/stream", t.port(), t.secret())));
+        // It could not start: the sentence it gave comes back.
+        t.stop();
+        std::fs::create_dir_all(data_of(&d)).unwrap();
+        std::fs::write(data_of(&d).join("fail"), b"").unwrap();
+        let err = Torrentio::start_with(&d, &pin).err().expect("refused");
+        assert_eq!(err, "The add-on could not start: no room");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_request_carries_the_secret() {
+        let d = data("secret");
+        let pin = install_fake(&d);
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        let feed = t.feed(7340000001, "search", 2, "sou sou").unwrap();
+        assert_eq!(feed["items"][0]["title"], "Frieren");
+        assert!(feed["asked"].as_str().unwrap().contains("query=sou%20sou"), "{feed}");
+        assert_eq!(t.details(7340000001, "kitsu:1").unwrap()["status"], 2);
+        assert_eq!(t.episodes(7340000001, "kitsu:1").unwrap().as_array().unwrap().len(), 2);
+        assert_eq!(t.videos(7340000001, "series/kitsu:1:1").unwrap()[0]["videos"][0]["resolution"], 1080);
+        let r = t.resolve("tio|abc|1").unwrap();
+        assert!(t.owns_url(r["url"].as_str().unwrap()));
+        // An error under the secret comes back as its own sentence.
+        assert_eq!(t.resolve("tio|bad|1").err().unwrap(), "Nobody is sharing this version right now. Pick another one.");
+        assert_eq!(t.stats("a".repeat(40).as_str()).unwrap()["state"], "ready");
+        assert!(t.settings().is_ok());
+        assert!(t.close().is_ok());
+        let log = std::fs::read_to_string(data_of(&d).join("requests.log")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(lines.len() >= 8);
+        for l in &lines {
+            assert!(l.split(' ').nth(1).unwrap().starts_with(&format!("/{}/", t.secret())), "{l}");
+        }
+        t.stop();
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn stop_ends_the_program_and_drop_closes_its_input() {
+        let d = data("stop");
+        let pin = install_fake(&d);
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        let pid = t.pid();
+        assert!(t.alive());
+        t.stop();
+        assert!(gone(pid), "stop ended it");
+        assert!(!t.alive());
+        t.stop(); // twice is fine
+        // Dropping the handle closes the add-on's input, and that ends it.
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        let pid = t.pid();
+        drop(t);
+        assert!(gone(pid), "drop ended it");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn delete_stops_it_and_removes_the_folder() {
+        let d = data("delete");
+        let pin = install_fake(&d);
+        let t = Torrentio::start_with(&d, &pin).unwrap();
+        let pid = t.pid();
+        assert!(dir(&d).exists());
+        delete(&d, Some(std::sync::Arc::new(t))).unwrap();
+        assert!(gone(pid));
+        assert!(!dir(&d).exists(), "the folder is gone");
+        delete(&d, None).unwrap(); // nothing there is fine too
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_release_values_are_not_filled_in_yet_and_nothing_downloads_unchecked() {
+        let d = data("placeholder");
+        let pin = unpublished();
+        assert!(is_placeholder(&pin));
+        let fetch = |_: &str| -> Result<Box<dyn Read>, String> { panic!("must not fetch") };
+        let err = download(&d, &pin, &fetch, &|_, _| {}, &crate::addons::Stop::default()).err().unwrap();
+        assert!(err.contains("not published"), "{err}");
+    }
+
+    fn data_of(data: &Path) -> PathBuf {
+        dir(data).join("data")
+    }
+}

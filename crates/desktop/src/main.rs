@@ -13,6 +13,7 @@ mod hdr_window;
 mod icon;
 mod mac_icon;
 mod tl_pack;
+mod torrentio;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
@@ -1591,6 +1592,11 @@ impl App {
                     }
                     Deleted(a) => st.on_addon_deleted(a),
                     Disk(a, bytes) => st.on_addon_disk(a, bytes),
+                    Here(a) => {
+                        if a == Addon::Torrentio {
+                            st.on_torrentio_present(true);
+                        }
+                    }
                 }
                 self.dirty = true;
             }

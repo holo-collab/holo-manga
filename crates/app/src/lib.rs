@@ -3,6 +3,7 @@
 #![cfg(target_os = "android")]
 
 use manga_ui::draw_ui;
+mod torrentio;
 mod translate;
 mod upscale;
 
@@ -955,6 +956,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             3 => state.on_addon_done(addon),
                             4 => state.on_addon_deleted(addon),
                             5 => state.on_addon_disk(addon, a.max(0) as u64),
+                            // Found on the phone at start: its sources join Browse, no "ready" message.
+                            6 if addon == Addon::Torrentio => state.on_torrentio_present(true),
                             _ => {}
                         }
                     }
@@ -1821,6 +1824,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::DeleteTranslatePack => {
                 env.call_method(obj, jni_str!("onDeleteTranslatePack"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::GetTorrentio => {
+                env.call_method(obj, jni_str!("onDownloadTorrentio"), jni_sig!("()V"), &[])?;
             }
             AppCmd::InstallNpuRuntime => {
                 env.call_method(obj, jni_str!("onInstallNpuRuntime"), jni_sig!("()V"), &[])?;
@@ -2738,6 +2744,44 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeAddonNews(
         send(Msg::AddonNews { kind, addon: jstr(env, &addon), a, b, text: jstr(env, &text) });
         Ok(())
     });
+}
+
+/// Starts the Torrentio add-on from its downloaded file. Gives back its start line, or
+/// `{"error":".."}`. The Java VM and the app's context are offered to it; it works without them.
+/// The file's sum was checked by the Kotlin side just before.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeStart<'local>(
+    mut env: EnvUnowned<'local>,
+    _cls: JClass<'local>,
+    so_path: JString<'local>,
+    config: JString<'local>,
+    context: JObject<'local>,
+) -> JObject<'local> {
+    static CONTEXT: Mutex<Option<Global<JObject<'static>>>> = Mutex::new(None);
+    let outcome = env.with_env(|env| -> jni::errors::Result<JObject<'local>> {
+        let path = jstr(env, &so_path);
+        let cfg = jstr(env, &config);
+        let (vm, ctx) = if context.is_null() {
+            (std::ptr::null_mut(), std::ptr::null_mut())
+        } else {
+            let vm = env.get_java_vm()?;
+            let global = env.new_global_ref(&context)?;
+            let raw = global.as_raw() as *mut std::ffi::c_void;
+            // Kept for as long as the add-on may use it.
+            *CONTEXT.lock().unwrap_or_else(|e| e.into_inner()) = Some(global);
+            (vm.get_raw() as *mut std::ffi::c_void, raw)
+        };
+        let line = std::panic::catch_unwind(|| torrentio::start(&path, &cfg, vm, ctx))
+            .unwrap_or_else(|_| torrentio::error_line("The add-on failed while starting"));
+        Ok(env.new_string(line)?.into())
+    });
+    outcome.resolve::<jni::errors::LogErrorAndDefault>()
+}
+
+/// Stops the add-on (safe when it is not running).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_TorrentioAddon_nativeStop(_env: EnvUnowned<'_>, _cls: JClass<'_>) {
+    let _ = std::panic::catch_unwind(torrentio::stop);
 }
 
 /// The translation pack's files and sizes, listed by the Kotlin side that downloads them.
