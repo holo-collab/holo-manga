@@ -3,6 +3,10 @@ name = "manga-core"
 edition.workspace = true
 version.workspace = true
 
+[features]
+# A state with each sheet, panel and menu open, for the measuring picture test.
+samples = []
+
 [dependencies]
 manga-draw = { path = "../draw" }
 holo-translate = { path = "../translate" }

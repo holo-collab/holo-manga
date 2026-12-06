@@ -9312,6 +9312,10 @@ pub use ui_chapter_card::{CardButton, ChapterCard};
 mod ui_pressed;
 #[path = "ui_modal.rs"]
 mod ui_modal;
+pub use ui_modal::ModalKind;
+#[cfg(feature = "samples")]
+#[path = "modal_samples.rs"]
+pub mod modal_samples;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]

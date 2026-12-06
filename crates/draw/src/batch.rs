@@ -158,6 +158,41 @@ impl Batch {
         }
     }
 
+    /// Cuts what was drawn from `from` on at the lines `y0` (top) and `y1` (bottom), by pixels:
+    /// a glyph is cut together with its picture in the atlas, a flat rectangle (a divider) is
+    /// cut to size, and a small round shape (a tick disc, a dot of an icon) shows while more
+    /// than half of it is inside. What lies wholly outside is hidden. Rounded bars (a highlight)
+    /// are not cut here: their owner draws them already cut (`rect_tb`).
+    pub fn clip_y(&mut self, from: usize, y0: f32, y1: f32) {
+        let from = from.min(self.items.len());
+        for i in &mut self.items[from..] {
+            let (top, h) = (i.rect[1], i.rect[3]);
+            if h <= 0.0 {
+                continue;
+            }
+            let (a, b) = (top.max(y0), (top + h).min(y1));
+            if b - a <= 0.0 {
+                i.color = [0.0; 4];
+                continue;
+            }
+            if (b - a - h).abs() < 0.001 {
+                continue;
+            }
+            let flat = i.params[3] == KIND_GLYPH || (i.params[3] == KIND_SHAPE && i.params[0] <= 0.5 * i.rect[2].min(h) * 0.2);
+            if flat {
+                if i.params[3] == KIND_GLYPH {
+                    let (v0, v1) = (i.uv[1], i.uv[3]);
+                    i.uv[1] = v0 + (v1 - v0) * (a - top) / h;
+                    i.uv[3] = v0 + (v1 - v0) * (b - top) / h;
+                }
+                i.rect[1] = a;
+                i.rect[3] = b - a;
+            } else if b - a < h * 0.5 {
+                i.color = [0.0; 4];
+            }
+        }
+    }
+
     /// Puts `items` in at `at`, as if they had been drawn there (a closing overlay's last
     /// picture).
     pub fn insert_at(&mut self, at: usize, items: impl Iterator<Item = Instance>) {
@@ -374,6 +409,24 @@ impl Batch {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_y_cuts_glyphs_with_their_picture_and_flat_bars_to_size_and_hides_what_is_outside() {
+        let mut b = Batch::new();
+        b.glyph(Rect::new(0.0, 10.0, 8.0, 20.0), [0.0, 0.0, 1.0, 1.0], Rgba::hex(0xffffff));
+        b.rect(Rect::new(0.0, 0.0, 50.0, 1.0), Rgba::hex(0xffffff), 0.0);
+        b.rect(Rect::new(0.0, 100.0, 50.0, 10.0), Rgba::hex(0xffffff), 0.0);
+        b.circle(5.0, 28.0, 4.0, Rgba::hex(0xffffff));
+        b.clip_y(0, 20.0, 90.0);
+        let i = b.instances();
+        assert_eq!(i[0].rect, [0.0, 20.0, 8.0, 10.0]);
+        assert_eq!((i[0].uv[1], i[0].uv[3]), (0.5, 1.0));
+        assert_eq!(i[1].color, [0.0; 4], "a bar outside is hidden");
+        assert_eq!(i[2].color, [0.0; 4]);
+        assert_ne!(i[3].color, [0.0; 4], "a disc more than half inside stays");
+    }
+
     #[test]
     fn a_page_drawn_beside_the_sidebar_moves_right_and_nothing_else_does() {
         let mut b = Batch::new();

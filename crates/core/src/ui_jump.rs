@@ -11,13 +11,6 @@ use super::*;
 use std::sync::Arc;
 use super::glass_parts as gp;
 
-/// The width of the hung panel.
-pub const JUMP_W_DP: f32 = 360.0;
-/// The hung panel's header: its title (left) and the count (right) on one line.
-pub const JUMP_HEAD_DP: f32 = 52.0;
-/// The room under the last row of the hung panel, and of the sheet.
-pub const JUMP_FOOT_DP: f32 = 8.0;
-pub const JUMP_SHEET_FOOT_DP: f32 = 12.0;
 /// A sheet is at most this much of the screen's height.
 pub const JUMP_SHEET_MAX: f32 = 0.62;
 /// The longest the list may have the keyboard's arrow step (one row).
@@ -192,37 +185,44 @@ impl AppState {
         self.jump_touch = None;
     }
 
-    /// The panel's places, or None when it is not open.
+    /// The bar's shape the hung panel hangs under (the top capsule, as the Library's panel
+    /// hangs under its button).
+    fn jump_capsule(&self) -> Rect {
+        match self.screen {
+            Screen::Player => self.player_top_capsule(),
+            _ => self.reader_top_capsule(),
+        }
+    }
+
+    /// The panel's places, or None when it is not open. The frame (heading, list, foot) is the
+    /// shared list frame (`gp::list_frame`); this only decides where the panel stands.
     pub fn jump_layout(&self) -> Option<JumpLayout> {
         let list = self.jump_rows()?;
         let d = self.density;
-        let row_h = gp::ROW_MIN_TWO_DP * d;
+        let row_h = gp::LIST_ROW_DP * d;
         let body = list.rows.len() as f32 * row_h;
         let anchor = self.jump_anchor();
         let hung = self.desktop || self.is_unfolded_wide();
-        if hung {
+        let (panel, sheet) = if hung {
             let side = gp::SIDE_DP * d;
-            let w = (JUMP_W_DP * d).min(self.width - 2.0 * side);
-            let (head, foot) = (JUMP_HEAD_DP * d, JUMP_FOOT_DP * d);
-            let top = anchor.y + anchor.h + 6.0 * d;
-            // Down to the window's foot, as the other menus (it may cover the bottom bar).
-            let stop = self.height - self.bot_ins - 8.0 * d;
-            let h = (head + body + foot).min((stop - top).max(head + 2.0 * row_h + foot));
+            let w = (gp::LIST_W_DP * d).min(self.width - 2.0 * side);
+            let chrome = gp::list_chrome_dp(false) * d;
+            let top = self.jump_capsule().y + self.jump_capsule().h + gp::HANG_GAP_DP * d;
+            // Down to the window's foot with the same margin the other menus keep (it may
+            // cover the bottom bar); a panel cut short by the screen keeps two rows.
+            let stop = self.height - self.bot_ins - gp::HANG_EDGE_DP * d;
+            let h = (chrome + body).min((stop - top).max(chrome + 2.0 * row_h));
             let x = (anchor.x + anchor.w - w).clamp(side, (self.width - w - side).max(side));
-            let panel = Rect::new(x, top, w, h);
-            let list_r = Rect::new(panel.x, panel.y + head, panel.w, h - head - foot);
-            return Some(JumpLayout { panel, bar: None, head: Rect::new(panel.x, panel.y, panel.w, head), list: list_r, row_h, hung, anchor });
-        }
-        let foot = JUMP_SHEET_FOOT_DP * d;
-        let natural = gp::SHEET_BAR_DP * d + body + foot;
-        let max = self.height * JUMP_SHEET_MAX;
-        let w = (self.width - 2.0 * gp::SHEET_SIDE_DP * d).min(520.0 * d).max(1.0);
-        let h = natural.min(max);
-        let panel = Rect::new((self.width - w) * 0.5, self.sheet_bottom() - h, w, h);
-        let bar = gp::sheet_bar(panel, d);
-        let head = gp::SHEET_BAR_DP * d;
-        let list_r = Rect::new(panel.x, panel.y + head, panel.w, h - head - foot);
-        Some(JumpLayout { panel, bar: Some(bar), head: Rect::new(panel.x, panel.y, panel.w, head), list: list_r, row_h, hung, anchor })
+            (Rect::new(x, top, w, h), false)
+        } else {
+            let natural = gp::list_chrome_dp(true) * d + body;
+            let max = self.height * JUMP_SHEET_MAX;
+            let w = (self.width - 2.0 * gp::SHEET_SIDE_DP * d).min(520.0 * d).max(1.0);
+            let h = natural.min(max);
+            (Rect::new((self.width - w) * 0.5, self.sheet_bottom() - h, w, h), true)
+        };
+        let f = gp::list_frame(panel, sheet, d);
+        Some(JumpLayout { panel, bar: f.bar, head: f.head, list: f.list, row_h, hung, anchor })
     }
 
     /// How far the rows may scroll.

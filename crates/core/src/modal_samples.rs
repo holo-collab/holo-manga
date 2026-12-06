@@ -1,0 +1,200 @@
+//! A state with each sheet, panel, menu or question the app can open over a page, for the
+//! measuring picture test (`crates/ui/src/panel_spacing_tests.rs`). The `match` is exhaustive:
+//! a new `ModalKind` does not compile until it has a sample here.
+
+use super::*;
+
+/// How a sample is laid out: look, theme, whether Frosted glass is on, and the screen.
+#[derive(Clone, Copy, Debug)]
+pub struct SampleSetup {
+    pub look: Look,
+    pub frosted: bool,
+    pub width: f32,
+    pub height: f32,
+    pub density: f32,
+    pub desktop: bool,
+}
+
+fn base(s: SampleSetup) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(s.density);
+    let d = s.density;
+    st.width = s.width;
+    st.height = s.height;
+    st.top_ins = if s.desktop { 0.0 } else { 24.0 * d };
+    st.bot_ins = if s.desktop { 0.0 } else { 16.0 * d };
+    st.desktop = s.desktop;
+    st.settings.look = s.look;
+    st.settings.frosted_glass = s.frosted;
+    st.settings.setup_done = true;
+    st.settings.reader_hint_seen = true;
+    st.settings.select_tip_seen = true;
+    st.clock_ms = 1_720_000_000_000;
+    (db, st)
+}
+
+fn chapters(n: i64, anime: bool) -> Vec<ChapterItem> {
+    (1..=n)
+        .rev()
+        .map(|i| ChapterItem {
+            url: format!("/c{i}"),
+            name: format!("{} {i}", if anime { "Episode" } else { "Chapter" }),
+            chapter_number: i as f32,
+            scanlator: if i % 3 == 0 { "Team A".into() } else { String::new() },
+            date_upload: 1_700_000_000_000 + i * 86_400_000 * 3,
+            read: i < 30,
+            downloaded_path: if i == 35 { "/dl/35".into() } else { String::new() },
+            ..Default::default()
+        })
+        .collect()
+}
+
+fn library(s: SampleSetup, n: usize) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    for i in 0..n {
+        let m = db
+            .upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("Title {i}"), in_library: true, unread_count: 3, ..Default::default() })
+            .unwrap();
+        db.sync_chapters(m.id, &chapters(3, false), 100).unwrap();
+    }
+    st.load_from_db(&db);
+    st.sources = vec![SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.screen = Screen::Main(MainTab::Library);
+    (db, st)
+}
+
+fn reader(s: SampleSetup) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/f".into(), title: "My Girlfriend Was Already Fully Trained".into(), ..Default::default() }).unwrap();
+    db.sync_chapters(m.id, &chapters(60, false), 1).unwrap();
+    let all = db.list_chapters(m.id).unwrap();
+    let idx = all.iter().position(|c| c.name == "Chapter 33").unwrap();
+    let url = all[idx].url.clone();
+    st.open_reader(m, all, idx);
+    let pages = (0..22).map(|i| PageInfo { index: i, url: format!("/p{i}"), image_url: format!("https://x/{i}.jpg") }).collect();
+    st.on_page_list_loaded(5, &url, pages, None, 1, &db);
+    let r = st.reader.as_mut().unwrap();
+    r.mode = ReaderMode::Ltr;
+    r.current_page = 2;
+    r.hud_visible = true;
+    for i in 0..22 {
+        r.page_sizes.insert(i, (400, 600));
+    }
+    (db, st)
+}
+
+fn player(s: SampleSetup) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+    let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/a".into(), title: "My Girlfriend Was Already Fully Trained".into(), kind: 1, ..Default::default() }).unwrap();
+    db.sync_chapters(m.id, &chapters(60, true), 1).unwrap();
+    let all = db.list_chapters(m.id).unwrap();
+    let idx = all.iter().position(|c| c.name == "Episode 33").unwrap();
+    st.open_reader(m, all, idx);
+    let p = st.player.as_mut().unwrap();
+    p.loading = false;
+    p.buffering = false;
+    p.playing = true;
+    p.osd_visible = true;
+    p.osd_until = u64::MAX;
+    p.position_ms = 724_000;
+    p.duration_ms = 1_450_000;
+    (db, st)
+}
+
+/// A state with `kind` open. Reader and player samples are the chapter list over a reader
+/// (or the episode list over a player) for `Jump`; the player's own panel is its Speed list.
+pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
+    let (db, mut st) = match kind {
+        ModalKind::History => {
+            let (db, mut st) = library(s, 3);
+            st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
+            (db, st)
+        }
+        ModalKind::AddonQuestion => {
+            let (db, mut st) = library(s, 3);
+            st.addons.asking_delete = Some(Addon::NvidiaRtx);
+            (db, st)
+        }
+        ModalKind::Jump => {
+            let (db, mut st) = if s.width > s.height || s.desktop { player(s) } else { reader(s) };
+            st.open_jump_list();
+            (db, st)
+        }
+        ModalKind::PlayerPanel => {
+            let (db, mut st) = player(s);
+            let p = st.player.as_mut().unwrap();
+            p.drawer_open = true;
+            p.panel = crate::player::PlayerPanel::Menu;
+            (db, st)
+        }
+        ModalKind::ReaderSheet => {
+            let (db, mut st) = reader(s);
+            st.open_reader_settings();
+            (db, st)
+        }
+        ModalKind::DownloadSheet | ModalKind::TitleMenu => {
+            let (db, mut st) = base(s);
+            let m = db.upsert_manga(&MangaItem { source_id: 5, url: "/m".into(), title: "T".into(), in_library: true, ..Default::default() }).unwrap();
+            db.sync_chapters(m.id, &chapters(6, false), 100).unwrap();
+            st.open_manga_detail(m, &db);
+            st.open_title_menu(if kind == ModalKind::TitleMenu { TitleMenu::More } else { TitleMenu::Download });
+            (db, st)
+        }
+        ModalKind::Choice => {
+            let (db, mut st) = library(s, 3);
+            st.screen = Screen::Settings;
+            st.choice_menu = Some((Choice::LibraryDisplay, Rect::new(40.0, s.height * 0.4, s.width - 80.0, 60.0 * s.density)));
+            (db, st)
+        }
+        ModalKind::CoverMenu => {
+            let (db, mut st) = library(s, 12);
+            st.scroll_y = 0.0;
+            let r = st.grid_card_rect(1, st.library_grid_top(), false);
+            let m = st.visible_library()[1].clone();
+            st.open_cover_menu(m, r);
+            (db, st)
+        }
+        ModalKind::LibraryPanel => {
+            let (db, mut st) = library(s, 12);
+            st.lib_sheet_open = true;
+            (db, st)
+        }
+        ModalKind::Migrate => {
+            let (db, mut st) = library(s, 3);
+            st.migrate_confirm = Some(MigrateConfirmState { from: Rect::new(s.width * 0.5, s.height * 0.6, 300.0, 440.0), ..Default::default() });
+            (db, st)
+        }
+    };
+    st.cmds.clear();
+    (db, st)
+}
+
+impl AppState {
+    /// Scrolls the open panel's list to `frac` (0 = start, 1 = end) where it has one: the
+    /// chapter and episode list, the player's panel. Other panels do not scroll.
+    pub fn sample_scroll(&mut self, frac: f32) {
+        if self.jump_open {
+            self.jump_scroll = self.jump_max_scroll() * frac;
+        } else if self.player.as_ref().is_some_and(|p| p.drawer_open) {
+            let m = self.player_drawer_max_scroll();
+            if let Some(p) = self.player.as_mut() {
+                p.drawer_scroll = m * frac;
+            }
+        }
+    }
+}
+
+impl AppState {
+    /// Puts away whatever the samples open (the page as it is behind a panel).
+    pub fn close_modals_for_sample(&mut self) {
+        self.history_dialog = None;
+        self.addons.asking_delete = None;
+        self.reader_sheet_open = false;
+        self.title_menu = None;
+        self.choice_menu = None;
+        self.cover_menu = None;
+        self.lib_sheet_open = false;
+        self.migrate_confirm = None;
+    }
+}

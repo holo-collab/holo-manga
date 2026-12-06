@@ -12,53 +12,92 @@ use super::*;
 /// not said how wide it is (about what the system's own gesture uses).
 const GESTURE_STRIP_DP: f32 = 24.0;
 
+/// Everything the app can open over a page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModalKind {
+    History,
+    AddonQuestion,
+    Jump,
+    PlayerPanel,
+    ReaderSheet,
+    DownloadSheet,
+    TitleMenu,
+    Choice,
+    CoverMenu,
+    LibraryPanel,
+    Migrate,
+}
+
+impl ModalKind {
+    pub const ALL: [ModalKind; 11] = [
+        ModalKind::History,
+        ModalKind::AddonQuestion,
+        ModalKind::Jump,
+        ModalKind::PlayerPanel,
+        ModalKind::ReaderSheet,
+        ModalKind::DownloadSheet,
+        ModalKind::TitleMenu,
+        ModalKind::Choice,
+        ModalKind::CoverMenu,
+        ModalKind::LibraryPanel,
+        ModalKind::Migrate,
+    ];
+}
+
 impl AppState {
     /// The shape of whatever is open over the page, in the page's own positions. None when
     /// nothing is. The order is the order the taps look at them.
     pub(crate) fn modal_rect(&self) -> Option<Rect> {
+        self.modal_shape().map(|(_, r)| r)
+    }
+
+    /// What is open over the page and its shape. Every kind has a place in `ModalKind::ALL`,
+    /// and the measuring picture test opens each one: a new sheet adds its kind and its shape
+    /// here and is measured with the others.
+    pub fn modal_shape(&self) -> Option<(ModalKind, Rect)> {
         if let Some((b, _)) = self.history_dialog_rects() {
-            return Some(b);
+            return Some((ModalKind::History, b));
         }
         if let Some((b, _)) = self.addon_dialog_rects() {
-            return Some(b);
+            return Some((ModalKind::AddonQuestion, b));
         }
         // The chapter and episode list over the reader or the player.
         if self.jump_open {
             if let Some(l) = self.jump_layout() {
-                return Some(l.panel);
+                return Some((ModalKind::Jump, l.panel));
             }
         }
         match self.screen {
             Screen::Player => {
-                return self.player.as_ref().is_some_and(|p| p.drawer_open && !p.pip).then(|| self.player_drawer_rect());
+                return self.player.as_ref().is_some_and(|p| p.drawer_open && !p.pip).then(|| (ModalKind::PlayerPanel, self.player_drawer_rect()));
             }
-            Screen::Reader => return self.reader_sheet_open.then(|| self.reader_sheet_rect()),
+            Screen::Reader => return self.reader_sheet_open.then(|| (ModalKind::ReaderSheet, self.reader_sheet_rect())),
             _ => {}
         }
         if self.screen == Screen::MangaDetail && self.title_menu.is_some() && !self.selecting_chapters() {
             if self.title_menu == Some(TitleMenu::Download) {
                 if let Some(s) = self.dl_sheet() {
-                    return Some(s.sheet);
+                    return Some((ModalKind::DownloadSheet, s.sheet));
                 }
             }
-            return self.title_menu_rect();
+            return self.title_menu_rect().map(|r| (ModalKind::TitleMenu, r));
         }
         if self.choice_menu.is_some() {
-            return self.choice_rect();
+            return self.choice_rect().map(|r| (ModalKind::Choice, r));
         }
         if let Some(m) = self.cover_menu.as_ref() {
-            return Some(m.layout.menu);
+            return Some((ModalKind::CoverMenu, m.layout.menu));
         }
         if self.lib_sheet_open {
             if let Some(p) = self.lib_panel() {
-                return Some(p.panel);
+                return Some((ModalKind::LibraryPanel, p.panel));
             }
             let d = self.density;
             let h = 372.0 * d + self.bot_ins;
-            return Some(Rect::new(0.0, self.height - h, self.width, h));
+            return Some((ModalKind::LibraryPanel, Rect::new(0.0, self.height - h, self.width, h)));
         }
         if self.migrate_confirm.is_some() {
-            return Some(self.migrate_panel());
+            return Some((ModalKind::Migrate, self.migrate_panel()));
         }
         None
     }

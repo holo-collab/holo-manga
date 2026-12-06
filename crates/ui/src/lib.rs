@@ -10,11 +10,14 @@ pub(crate) mod loading;
 mod loading_tests;
 mod round_icons;
 mod sheet_bar;
+mod list_part;
 mod jump_draw;
 #[cfg(all(test, feature = "wgpu"))]
 mod title_boards_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod jump_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod panel_spacing_tests;
 mod overlay_motion;
 pub(crate) mod grow;
 pub(crate) mod lib_panel_draw;

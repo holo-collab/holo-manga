@@ -465,3 +465,33 @@ fn the_list_panel_is_a_modal_shape_so_nothing_under_it_reacts() {
         assert!(!st.modal_open());
     }
 }
+
+#[test]
+fn the_list_frame_keeps_the_shared_gaps_and_the_hung_panel_stands_clear_of_the_bar() {
+    // A phone on its side: the player's hung panel, cut short by the screen.
+    let (_db, mut st, _m) = player_of(60, 33);
+    st.width = 2160.0;
+    st.height = 1080.0;
+    st.top_ins = 72.0;
+    st.bot_ins = 48.0;
+    st.open_jump_list();
+    let l = st.jump_layout().unwrap();
+    let cap = st.player_top_capsule();
+    assert_eq!(l.panel.y, cap.y + cap.h + gp::HANG_GAP_DP * D, "6 dp under the top capsule, as the Library's panel under its button");
+    assert_eq!(l.panel.y + l.panel.h, st.height - st.bot_ins - gp::HANG_EDGE_DP * D, "8 dp above the screen's foot");
+    assert_eq!(l.head.y - l.panel.y, 16.0 * D, "the heading is the corner gap from the top");
+    assert_eq!(l.head.x - l.panel.x, 16.0 * D);
+    assert_eq!(l.list.y - (l.head.y + l.head.h), 12.0 * D, "the list starts 12 dp under the heading");
+    assert_eq!(l.panel.y + l.panel.h - (l.list.y + l.list.h), 16.0 * D, "rows are cut 16 dp above the foot");
+    assert_eq!(l.row_h, gp::ROW_MIN_TWO_DP * D, "the shared row height");
+    // A row: words at the heading's left edge, tick at the right end, marks left of it.
+    let row = st.jump_row_rect(0).unwrap();
+    let g = gp::list_row_grid(row, true, true, D);
+    assert_eq!(g.text_x, l.head.x);
+    assert_eq!(row.x + row.w - (g.tick.x + g.tick.w), 16.0 * D);
+    assert!(g.mark.x + g.mark.w < g.tick.x && g.text_x + g.text_w < g.mark.x);
+    let inset = [g.hl.x - row.x, g.hl.y - row.y, row.x + row.w - (g.hl.x + g.hl.w), row.y + row.h - (g.hl.y + g.hl.h)];
+    assert!(inset.iter().all(|v| *v == inset[0]), "the bar is inset the same on all four sides: {inset:?}");
+    assert_eq!(g.divider.x, g.text_x);
+    assert_eq!(row.x + row.w - (g.divider.x + g.divider.w), 16.0 * D);
+}

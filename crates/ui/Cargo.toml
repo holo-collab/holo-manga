@@ -11,3 +11,6 @@ glow = "0.18"
 
 [features]
 wgpu = ["manga-platform/wgpu"]
+
+[dev-dependencies]
+manga-core = { path = "../core", features = ["samples"] }

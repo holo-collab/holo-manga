@@ -592,6 +592,101 @@ pub fn bottom_sheet(width: f32, bottom: f32, body_h: f32, max_w_dp: f32, d: f32)
     Rect::new((width - w) * 0.5, bottom - h, w, h)
 }
 
+// ---- A list inside a panel or sheet ----
+//
+// One shared part: the chapter list and the episode list are laid out here and drawn only by
+// `crates/ui/src/list_part.rs`. Every number is a shared one: the corner gap (16 dp) is the
+// distance of the heading and the words from the panel's side, top and foot; the heading is
+// `LABEL_H_DP` high with `HEADER_GAP_DP` under it before the first row.
+
+/// The heading's line: its top is the corner gap from the panel's top.
+pub const LIST_HEAD_TOP_DP: f32 = CORNER_G_DP;
+pub const LIST_HEAD_H_DP: f32 = LABEL_H_DP;
+/// From the heading's foot to the first row.
+pub const LIST_HEAD_GAP_DP: f32 = HEADER_GAP_DP;
+/// From the last row's foot to the panel's foot: rows are cut here, never nearer the curve.
+pub const LIST_FOOT_DP: f32 = CORNER_G_DP;
+/// The selection's bar lies this far inside its row on all four sides.
+pub const LIST_HL_INSET_DP: f32 = 4.0;
+/// The selection's corner (Modern): the panel's 32 less the inset, kept inside the curve
+/// where the last row stands near the foot.
+pub const LIST_HL_R_DP: f32 = 20.0;
+/// Between the marks at a row's right end.
+pub const LIST_MARK_GAP_DP: f32 = 8.0;
+/// A list hung under a button: its width, the gap under the bar's shape, the margin to the
+/// screen's bottom (the same numbers `place_menu` gives the Library's panel).
+pub const LIST_W_DP: f32 = 360.0;
+pub const HANG_GAP_DP: f32 = 6.0;
+pub const HANG_EDGE_DP: f32 = 8.0;
+/// A list's row: two lines (name and a grey line) everywhere in the panel, one height.
+pub const LIST_ROW_DP: f32 = ROW_MIN_TWO_DP;
+
+/// The places of a list's frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListFrame {
+    pub panel: Rect,
+    /// A sheet's header (grabber, X, title beside it); None for a hung panel.
+    pub bar: Option<SheetBar>,
+    /// The hung panel's heading line (its words start `SIDE_DP` in); the sheet's is the bar.
+    pub head: Rect,
+    /// Where rows show: they are cut at its top and its foot.
+    pub list: Rect,
+}
+
+/// What a frame takes besides the rows: a hung panel's heading block and foot, or a sheet's
+/// header and foot.
+pub fn list_chrome_dp(sheet: bool) -> f32 {
+    (if sheet { SHEET_BAR_DP } else { LIST_HEAD_TOP_DP + LIST_HEAD_H_DP + LIST_HEAD_GAP_DP }) + LIST_FOOT_DP
+}
+
+pub fn list_frame(panel: Rect, sheet: bool, d: f32) -> ListFrame {
+    let foot = LIST_FOOT_DP * d;
+    if sheet {
+        let top = SHEET_BAR_DP * d;
+        let head = Rect::new(panel.x, panel.y, panel.w, top);
+        return ListFrame { panel, bar: Some(sheet_bar(panel, d)), head, list: Rect::new(panel.x, panel.y + top, panel.w, (panel.h - top - foot).max(0.0)) };
+    }
+    let side = SIDE_DP * d;
+    let head = Rect::new(panel.x + side, panel.y + LIST_HEAD_TOP_DP * d, (panel.w - 2.0 * side).max(0.0), LIST_HEAD_H_DP * d);
+    let top = head.y + head.h + LIST_HEAD_GAP_DP * d;
+    ListFrame { panel, bar: None, head, list: Rect::new(panel.x, top, panel.w, (panel.y + panel.h - foot - top).max(0.0)) }
+}
+
+/// The parts of one list row (`row` is as wide as the panel).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListRowGrid {
+    /// Every row's words start here: the heading's own left edge.
+    pub text_x: f32,
+    pub text_w: f32,
+    /// The open row's tick, at the row's right end.
+    pub tick: Rect,
+    /// A mark (downloaded) left of the tick's place.
+    pub mark: Rect,
+    /// The selection's bar.
+    pub hl: Rect,
+    /// A divider above this row: from the words' left edge to the corner gap short of the side.
+    pub divider: Rect,
+}
+
+pub fn list_row_grid(row: Rect, current: bool, marked: bool, d: f32) -> ListRowGrid {
+    let (pad, s) = (SIDE_DP * d, TICK_DP * d);
+    let cy = row.y + row.h * 0.5;
+    let right = row.x + row.w - pad;
+    let tick = Rect::new(right - s, cy - s * 0.5, s, s);
+    let mark = Rect::new(tick.x - LIST_MARK_GAP_DP * d - s, cy - s * 0.5, s, s);
+    let text_x = row.x + pad;
+    let stop = if marked { mark.x } else if current { tick.x } else { right + LIST_MARK_GAP_DP * d };
+    let i = LIST_HL_INSET_DP * d;
+    ListRowGrid {
+        text_x,
+        text_w: (stop - LIST_MARK_GAP_DP * d - text_x).max(8.0),
+        tick,
+        mark,
+        hl: Rect::new(row.x + i, row.y + i, (row.w - 2.0 * i).max(0.0), (row.h - 2.0 * i).max(0.0)),
+        divider: Rect::new(text_x, row.y, (right - text_x).max(0.0), d.max(1.0)),
+    }
+}
+
 // ---- Dialog ----
 
 pub const DIALOG_SIDE_DP: f32 = 32.0;
