@@ -578,11 +578,12 @@ pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rec
 
 // ---- Menu ----
 
-pub const MENU_R_DP: f32 = 20.0;
-/// The grown menu's corner (the approved look), a little rounder than a still menu's.
-pub const MENU_GROWN_R_DP: f32 = 26.0;
+pub const MENU_R_DP: f32 = 32.0;
+/// The grown menu's corner: the same as a still menu's, so a menu does not change shape when it
+/// has finished growing (Apple's menu corner is 32).
+pub const MENU_GROWN_R_DP: f32 = 32.0;
 pub const MENU_PAD_Y_DP: f32 = 6.0;
-pub const MENU_ITEM_H_DP: f32 = 44.0;
+pub const MENU_ITEM_H_DP: f32 = 42.0;
 /// A rule between groups: 1 dp with 4 dp above and below.
 pub const MENU_RULE_DP: f32 = 9.0;
 
@@ -910,14 +911,14 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_has_44_items_6_padding_and_9_dp_rules() {
+    fn a_menu_has_42_items_6_padding_and_9_dp_rules() {
         for d in DENSITIES {
             let m = menu(24.0 * d, 480.0 * d, 250.0 * d, 5, 1, d);
-            assert!(near(m.h, (12.0 + 5.0 * 44.0 + 9.0) * d));
+            assert!(near(m.h, (12.0 + 5.0 * 42.0 + 9.0) * d));
             let first = menu_item(m, 0, 0, d);
-            assert!(near(first.y, m.y + 6.0 * d) && near(first.h, 44.0 * d) && near(first.w, 250.0 * d));
+            assert!(near(first.y, m.y + 6.0 * d) && near(first.h, 42.0 * d) && near(first.w, 250.0 * d));
             let after_rule = menu_item(m, 4, 1, d);
-            assert!(near(after_rule.y, m.y + (6.0 + 4.0 * 44.0 + 9.0) * d));
+            assert!(near(after_rule.y, m.y + (6.0 + 4.0 * 42.0 + 9.0) * d));
             assert!(near(after_rule.y + after_rule.h + 6.0 * d, m.y + m.h), "the last item ends 6 above the foot");
         }
     }

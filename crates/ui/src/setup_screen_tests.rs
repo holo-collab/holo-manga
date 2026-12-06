@@ -195,7 +195,11 @@ fn the_empty_pages_are_drawn_by_one_part() {
             assert!(!near(at(&px, t.x + 6.0, t.y + t.h * 0.5), bgc), "{key} {name}: the tile is drawn");
             let b = layout.open;
             assert!(!near(at(&px, b.x + 8.0, b.y + b.h * 0.5), bgc), "{key} {name}: the button is drawn where it is tapped");
-            assert!(!near(at(&px, b.x + 8.0, b.y + b.h * 0.5), hex3(pal.main)), "{key} {name}: grey, not the main colour");
+            if look == Look::Modern {
+                assert!(near(at(&px, b.x + 8.0, b.y + b.h * 0.5), hex3(pal.main)), "{key} {name}: the kit's accent capsule, the page's main action");
+            } else {
+                assert!(!near(at(&px, b.x + 8.0, b.y + b.h * 0.5), hex3(pal.main)), "{key} {name}: grey, not the main colour");
+            }
             save(&format!("empty-{key}-{name}"), &px);
         }
         if look == Look::Modern {

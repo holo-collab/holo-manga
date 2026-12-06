@@ -450,11 +450,10 @@ impl AppState {
         let (left, width) = self.empty_column();
         let lines = self.empty_lines();
         let m = self.modern();
-        Some(EmptyLayout::build(
+        Some(self.empty_build(
             left,
             width,
             top + 96.0 * d,
-            d,
             lines,
             ui_parts::button_h_dp(ui_parts::ButtonSize::Main, m),
             ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, m),
