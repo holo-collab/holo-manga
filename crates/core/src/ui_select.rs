@@ -160,6 +160,7 @@ impl AppState {
         self.touch.active
             && !self.touch.moved
             && !self.touch.long_fired
+            && !self.modal_open()
             && ((self.screen == Screen::MangaDetail && self.detail_row_at(self.touch.start_x, self.touch.start_y).is_some()) || self.library_hold_pending() || self.source_hold_pending())
     }
 

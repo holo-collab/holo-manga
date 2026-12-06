@@ -372,6 +372,10 @@ impl AppState {
             _ => {
                 if let Some(p) = self.player.as_mut() {
                     p.down = None;
+                    // A seek the finger was showing is dropped: the time stays where it was.
+                    if matches!(p.drag, Drag::Seek { .. } | Drag::SeekBar) && matches!(p.hud, Some((Hud::Seek { .. }, _))) {
+                        p.hud = None;
+                    }
                     p.drag = Drag::None;
                     if p.boosted {
                         p.boosted = false;
@@ -392,11 +396,16 @@ impl AppState {
     fn player_down(&mut self, x: f32, y: f32, now: u64) {
         let bar = self.player_seekbar_rect();
         let drawer = self.player_drawer_rect();
+        // A finger that goes down in the strip the phone keeps for its Back gesture is the
+        // phone's: no seek, no brightness, no volume, no time bar.
+        let in_strip = self.in_gesture_strip(x);
         let Some(p) = self.player.as_mut() else { return };
         p.down = Some((x, y, now));
         p.moved = false;
         p.drag = Drag::None;
-        if p.drawer_open && drawer.contains(x, y) {
+        if in_strip && !(p.drawer_open && drawer.contains(x, y)) {
+            p.drag = Drag::Done;
+        } else if p.drawer_open && drawer.contains(x, y) {
             p.drag = Drag::Drawer { last_y: y };
         } else if p.osd_visible && !p.locked && !p.drawer_open && bar.contains(x, y) && p.duration_ms > 0 {
             p.drag = Drag::SeekBar;

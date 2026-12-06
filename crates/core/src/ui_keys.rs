@@ -146,6 +146,10 @@ impl AppState {
         if self.screen != Screen::Reader {
             return false;
         }
+        // The settings list is open over the page: the wheel does not turn it.
+        if self.reader_sheet_open {
+            return true;
+        }
         self.dismiss_reader_hint(db);
         let Some(r) = self.reader.as_ref() else { return false };
         if r.mode == ReaderMode::Webtoon || r.zoom > 1.01 || r.pages.is_empty() {

@@ -529,11 +529,14 @@ impl AppState {
         Some(gp::dialog(self.width, self.height, gp::alert_lines(text, room), self.density))
     }
 
-    /// A tap while the question is up: Clear clears this side, Cancel or anywhere else only
+    /// A tap while the question is up: Clear clears this side, Cancel or outside the box only
     /// closes it. The page behind never acts.
     pub(crate) fn history_dialog_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        let Some((_, [cancel, clear])) = self.history_dialog_rects() else { return };
-        let _ = cancel;
+        let Some((boxr, [cancel, clear])) = self.history_dialog_rects() else { return };
+        // A touch on an empty part of the box does nothing; Cancel and outside close it.
+        if boxr.contains(x, y) && !clear.contains(x, y) && !cancel.contains(x, y) {
+            return;
+        }
         if clear.contains(x, y) {
             let kind = self.kind();
             let n = self.history_dialog.as_ref().map_or(0, |d| d.count);

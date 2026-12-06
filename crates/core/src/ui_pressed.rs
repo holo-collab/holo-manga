@@ -22,6 +22,11 @@ impl AppState {
         if self.desktop || matches!(self.screen, Screen::Reader | Screen::Player) {
             return None;
         }
+        // What is open over the page covers it: only its own parts light up, never a cover or
+        // a row of the page behind (not even where the sheet is empty).
+        if self.modal_open() {
+            return self.hover_spots_at_probe(Some((x, y))).into_iter().find(|s| s.rect.contains(x, y)).map(|s| s.rect);
+        }
         // The tab bar's glass lights under the finger and its mark lifts: no flat patch on top.
         if self.on_glass_tab_bar(x, y) {
             return None;

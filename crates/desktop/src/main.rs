@@ -941,6 +941,7 @@ impl App {
                     self.dirty = true;
                 } else if let Some(dy) = input::reader_key_for(key).and_then(|k| input::scroll_for(k, self.state.height, self.state.density))
                     && !matches!(self.state.screen, manga_core::ui::Screen::Player | manga_core::ui::Screen::Reader)
+                    && !self.state.modal_open()
                 {
                     // Elsewhere the keys scroll the list under the pointer, as the wheel does.
                     let (x, y) = self.cursor;
@@ -2094,6 +2095,14 @@ impl ApplicationHandler<Msg> for App {
                     self.dirty = true;
                 }
             }
+            // The window lost the mouse mid-press (another window came up, Alt+Tab): the press
+            // ends with nothing done, as a touch the system takes away does.
+            WindowEvent::Focused(false) if self.pressed => {
+                self.pressed = false;
+                self.state.on_touch(3, self.cursor.0, self.cursor.1, now_ms(), &self.db);
+                self.vel.clear();
+                self.dirty = true;
+            }
             WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => self.lock_private(),
             WindowEvent::Focused(true) => {
                 // The system's Reduce motion may have been changed while the app was behind.
@@ -2156,7 +2165,9 @@ impl ApplicationHandler<Msg> for App {
                 _ => {}
             },
             WindowEvent::MouseWheel { delta, .. } => {
-                if self.pressed || self.dialog_open() {
+                // Whatever is open over the page (a sheet, a panel, a list, a question) keeps
+                // the wheel: nothing under it scrolls or turns, and it never becomes a click.
+                if self.pressed || self.dialog_open() || (self.settings.is_none() && self.state.modal_open()) {
                     return;
                 }
                 let (dx, dy) = match delta {

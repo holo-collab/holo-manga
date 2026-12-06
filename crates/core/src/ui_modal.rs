@@ -1,0 +1,130 @@
+//! What is open over the page decides, in one place, what the page behind may feel. Every
+//! sheet, panel, menu and question reports its shape here (`modal_rect`); while one is open:
+//! nothing under it lights up, is pressed, held or scrolled, a touch inside its shape that
+//! lands on an empty part does nothing, and a touch outside it only closes it. A new sheet
+//! gets all of this by adding its shape to `modal_rect`.
+//!
+//! Also here: the strip along each side edge that the phone keeps for its own Back gesture.
+
+use super::*;
+
+/// The width of the strip at each side edge that Android keeps for Back when the phone has
+/// not said how wide it is (about what the system's own gesture uses).
+const GESTURE_STRIP_DP: f32 = 24.0;
+
+impl AppState {
+    /// The shape of whatever is open over the page, in the page's own positions. None when
+    /// nothing is. The order is the order the taps look at them.
+    pub(crate) fn modal_rect(&self) -> Option<Rect> {
+        if let Some((b, _)) = self.history_dialog_rects() {
+            return Some(b);
+        }
+        if let Some((b, _)) = self.addon_dialog_rects() {
+            return Some(b);
+        }
+        match self.screen {
+            Screen::Player => {
+                return self.player.as_ref().is_some_and(|p| p.drawer_open && !p.pip).then(|| self.player_drawer_rect());
+            }
+            Screen::Reader => return self.reader_sheet_open.then(|| self.reader_sheet_rect()),
+            _ => {}
+        }
+        if self.screen == Screen::MangaDetail && self.title_menu.is_some() && !self.selecting_chapters() {
+            if self.title_menu == Some(TitleMenu::Download) {
+                if let Some(s) = self.dl_sheet() {
+                    return Some(s.sheet);
+                }
+            }
+            return self.title_menu_rect();
+        }
+        if self.choice_menu.is_some() {
+            return self.choice_rect();
+        }
+        if let Some(m) = self.cover_menu.as_ref() {
+            return Some(m.layout.menu);
+        }
+        if self.lib_sheet_open {
+            if let Some(p) = self.lib_panel() {
+                return Some(p.panel);
+            }
+            let d = self.density;
+            let h = 372.0 * d + self.bot_ins;
+            return Some(Rect::new(0.0, self.height - h, self.width, h));
+        }
+        if self.migrate_confirm.is_some() {
+            return Some(self.migrate_panel());
+        }
+        None
+    }
+
+    /// Something is open over the page: the page behind must not light up, be pressed, held,
+    /// scrolled or turned (a computer's wheel included).
+    pub fn modal_open(&self) -> bool {
+        self.modal_rect().is_some()
+    }
+
+    /// The point is on the open sheet, panel, menu or question (in the page's positions).
+    pub(crate) fn on_modal(&self, x: f32, y: f32) -> bool {
+        self.modal_rect().is_some_and(|r| r.contains(x, y))
+    }
+
+    /// The host says how wide the system's gesture strip is at each side edge, in pixels.
+    pub fn set_gesture_insets(&mut self, left: f32, right: f32) {
+        self.gesture_inset = Some((left.max(0.0), right.max(0.0)));
+    }
+
+    /// The strip at the left and right edge that belongs to the phone's Back gesture. A
+    /// computer has none; a phone that has not said uses a sensible width.
+    pub(crate) fn gesture_strip(&self) -> (f32, f32) {
+        if self.desktop {
+            return (0.0, 0.0);
+        }
+        self.gesture_inset.unwrap_or((GESTURE_STRIP_DP * self.density, GESTURE_STRIP_DP * self.density))
+    }
+
+    /// A touch at window x lands in the system's gesture strip.
+    pub(crate) fn in_gesture_strip(&self, x: f32) -> bool {
+        let (l, r) = self.gesture_strip();
+        x < l || x > self.window_w() - r
+    }
+
+    /// A touch the system took away (Back from the side, Home from the bottom): everything
+    /// the finger had started ends with nothing done. No tap, no turn, no seek, no glide.
+    pub(crate) fn cancel_touch(&mut self) {
+        self.pressed = None;
+        self.side_press = false;
+        self.toast_pressed = false;
+        self.touch.active = false;
+        self.touch.moved = false;
+        self.touch.long_fired = false;
+        self.touch.vel_x = 0.0;
+        self.touch.vel_y = 0.0;
+        self.touch.recent_n = 0;
+        self.fling_vel = 0.0;
+        self.title_left_fling = 0.0;
+        self.left_gesture = false;
+        self.cat_drag_start = None;
+        self.cat_gesture = None;
+        self.media_swipe = None;
+        self.media_swipe_start = false;
+        self.search_row_drag = None;
+        self.search_row_sideways = None;
+        self.pull_dist = 0.0;
+        if self.lib_pull > 0.0 {
+            // The page springs back; no check starts.
+            let shown = self.pull_offset();
+            self.lib_pull = 0.0;
+            self.lib_spring = (shown > 0.0).then_some((shown, 0.0));
+        }
+        self.edge_down = false;
+        if std::mem::take(&mut self.scrubbing) {
+            if let Some(p) = self.scrub_from.take() {
+                self.scrub_to(p);
+            }
+        }
+        self.scrub_from = None;
+        if let Some(r) = self.reader.as_mut() {
+            r.strip_vel = 0.0;
+        }
+    }
+}

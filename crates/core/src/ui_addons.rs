@@ -355,8 +355,11 @@ impl AppState {
 
     /// A tap while the question is up: Delete deletes, anything else closes it.
     pub(crate) fn addon_dialog_tap(&mut self, x: f32, y: f32) {
-        let Some((_, [_, del])) = self.addon_dialog_rects() else { return };
+        let Some((boxr, [cancel, del])) = self.addon_dialog_rects() else { return };
         let Some(a) = self.addons.asking_delete else { return };
+        if boxr.contains(x, y) && !del.contains(x, y) && !cancel.contains(x, y) {
+            return;
+        }
         if del.contains(x, y) {
             self.addon_delete(a);
         } else {

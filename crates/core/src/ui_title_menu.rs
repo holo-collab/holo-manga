@@ -248,6 +248,10 @@ impl AppState {
             // The line that names what is searched is not a button.
             return;
         }
+        // An empty part of the list does nothing; outside it closes it.
+        if hit.is_none() && self.on_modal(x, y) {
+            return;
+        }
         let searching = self.title_search.as_ref().map(|s| s.words.clone());
         self.close_title_menu_animated();
         if let (Some(act), Some(words)) = (hit.filter(|a| matches!(a, TitleAct::SearchLibrary | TitleAct::SearchSource | TitleAct::SearchAll)), searching) {

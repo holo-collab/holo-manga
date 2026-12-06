@@ -551,6 +551,10 @@ impl AppState {
     /// A tap while the list is open: a line sets that value; anywhere else just closes it.
     pub(crate) fn choice_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let hit = self.choice_rows().into_iter().position(|(r, _, _)| r.contains(x, y));
+        // An empty part of the box does nothing; outside it closes the list.
+        if hit.is_none() && self.on_modal(x, y) {
+            return;
+        }
         let Some((c, _)) = self.choice_menu.take() else { return };
         if let Some(i) = hit {
             self.apply_choice(c, i, db);

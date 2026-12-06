@@ -24,6 +24,7 @@ impl AppState {
         // A computer's sideways wheel or trackpad arrives as a drag too: it must not switch the
         // side by accident, so a computer's window keeps to its control.
         !self.desktop
+            && !self.in_gesture_strip(x)
             && matches!(self.screen, Screen::Main(MainTab::Library | MainTab::Updates | MainTab::History))
             && self.shows_media_switch()
             && self.media_swipe_open()

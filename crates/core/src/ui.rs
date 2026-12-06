@@ -1185,6 +1185,12 @@ pub struct AppState {
     pub note_buf: String,
     /// A finger is dragging the reader's page bar.
     pub scrubbing: bool,
+    /// The page the reader was on when a scrub began (where a cancelled scrub puts it back).
+    scrub_from: Option<usize>,
+    /// How wide the system's gesture strip is at the left and right edge, once the phone said.
+    gesture_inset: Option<(f32, f32)>,
+    /// The finger went down in the system's gesture strip: the page's sideways gestures are not its.
+    edge_down: bool,
     /// The reader's page count as the bar says it (long words, then "3 / 22"), made again only
     /// when the page, the count or the spread changes.
     pub reader_texts: (String, String),
@@ -1652,6 +1658,9 @@ impl AppState {
             text_w: HashMap::new(),
             note_buf: String::new(),
             scrubbing: false,
+            scrub_from: None,
+            gesture_inset: None,
+            edge_down: false,
             reader_texts: (String::new(), String::new()),
             reader_text_key: [usize::MAX; 7],
             ext_view_cache: None,
@@ -6137,6 +6146,11 @@ impl AppState {
             return;
         }
         if self.screen == Screen::Player {
+            // Back puts a list that is open away first; the video goes on the next one.
+            if let Some(p) = self.player.as_mut().filter(|p| p.drawer_open) {
+                p.drawer_open = false;
+                return;
+            }
             self.close_player(db);
             return;
         }
@@ -6452,6 +6466,15 @@ impl AppState {
             self.prompt_touch(kind, x, y, db);
             return;
         }
+        // A touch the system took away (Back from the side, Home from the bottom) ends with
+        // nothing done, wherever it was.
+        if kind == 3 {
+            self.cancel_touch();
+            if self.screen == Screen::Player {
+                self.player_touch(3, x, y, now_ms, db);
+            }
+            return;
+        }
         // The page may move now: covers that had no room get another go.
         self.cover_room_changed();
         // A page beside the desktop's sidebar: presses on the sidebar pick a tab, and the
@@ -6515,6 +6538,7 @@ impl AppState {
                 self.touch.last_ms = now_ms;
                 self.touch.down_ms = now_ms;
                 self.touch.long_fired = false;
+                self.edge_down = self.in_gesture_strip(x + self.frame_shift());
                 self.cat_drag_start = self.cat_strip_hit(x, y).then_some(self.cat_scroll);
                 self.cat_gesture = None;
                 self.media_swipe = None;
@@ -6543,6 +6567,7 @@ impl AppState {
                 // A finger on the page bar starts scrubbing through the chapter.
                 if let Some(p) = self.reader_bar_page_at(x, y).filter(|_| !self.reader_sheet_open) {
                     self.scrubbing = true;
+                    self.scrub_from = self.reader.as_ref().map(|r| r.current_page);
                     self.scrub_to(p);
                 }
             }
@@ -6556,8 +6581,16 @@ impl AppState {
                 self.close_title_menu();
                 self.touch.moved = true;
             }
+            // Whatever is open over the page keeps the drag: nothing under it scrolls, and the
+            // lift after it is no tap (a computer's wheel is such a drag).
+            1 if self.modal_open() => {
+                if self.touch.active && (x - self.touch.start_x).hypot(y - self.touch.start_y) > slop {
+                    self.touch.moved = true;
+                    self.pressed = None;
+                }
+            }
             1 => {
-                if !self.touch.active || self.pinching || self.lib_sheet_open || self.migrate_confirm.is_some() || self.title_menu.is_some() || self.choice_menu.is_some() || self.cover_menu.is_some() {
+                if !self.touch.active || self.pinching {
                     return;
                 }
                 let dx = x - self.touch.last_x;
@@ -6592,7 +6625,7 @@ impl AppState {
                             }
                         } else if r.mode == ReaderMode::Webtoon {
                             r.strip_scroll = (r.strip_scroll - dy).clamp(0.0, r.strip_max_scroll.max(0.0));
-                        } else if self.touch.moved {
+                        } else if self.touch.moved && !self.edge_down {
                             // 1:1 live horizontal page drag under the finger, with gentle rubber-band resistance at edges!
                             let mut raw = (x - self.touch.start_x).clamp(-self.width, self.width);
                             let is_rtl = r.mode.reads_rtl();
@@ -6671,6 +6704,9 @@ impl AppState {
                     return;
                 }
                 if self.pinching {
+                    return;
+                }
+                if self.touch.moved && self.modal_open() {
                     return;
                 }
                 if self.media_swipe_finish(x, y, db) {
@@ -7708,10 +7744,11 @@ impl AppState {
             }
             return;
         }
-        if y >= btn_top && y <= btn_top + btn_h {
+        let _ = (btn_top, btn_h);
+        {
             // Each button answers on its own face; the gap between them does nothing.
             let (cancel, go) = self.migrate_confirm_buttons();
-            let on = |b: Rect| x >= b.x && x <= b.x + b.w;
+            let on = |b: Rect| b.contains(x, y);
             if on(cancel) {
                 self.migrate_confirm = None;
             } else if let Some(mc) = self.migrate_confirm.as_mut().filter(|_| on(go)) {
@@ -9218,6 +9255,8 @@ mod ui_chapter_card;
 pub use ui_chapter_card::{CardButton, ChapterCard};
 #[path = "ui_pressed.rs"]
 mod ui_pressed;
+#[path = "ui_modal.rs"]
+mod ui_modal;
 pub use ui_select::{ChapterSelection, SelAction, LONG_PRESS_MS};
 
 #[cfg(test)]
@@ -9253,6 +9292,9 @@ mod chapter_card_tests;
 #[cfg(test)]
 #[path = "pressed_tests.rs"]
 mod pressed_tests;
+#[cfg(test)]
+#[path = "modal_tests.rs"]
+mod modal_tests;
 #[cfg(test)]
 #[path = "motion_press_tests.rs"]
 mod motion_press_tests;

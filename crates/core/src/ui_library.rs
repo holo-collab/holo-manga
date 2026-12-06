@@ -1157,6 +1157,10 @@ impl AppState {
         let Some(menu) = self.cover_menu.clone() else { return };
         let hit = menu.layout.items.iter().find(|(r, _)| r.contains(x, y)).map(|(_, a)| *a);
         let Some(act) = hit else {
+            // An empty part of the menu does nothing; outside it closes it.
+            if menu.layout.menu.contains(x, y) {
+                return;
+            }
             self.close_cover_menu();
             return;
         };
