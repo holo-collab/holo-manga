@@ -32,6 +32,7 @@ class NetworkHelper(private val context: Context) {
             .callTimeout(2, TimeUnit.MINUTES)
             .cache(Cache(File(context.cacheDir, "network_cache"), 16L * 1024 * 1024))
             .addInterceptor(UncaughtExceptionInterceptor())
+            .addInterceptor(dev.mangareader.app.DnsDistrustInterceptor(dev.mangareader.app.SecureDns.dns))
             .addInterceptor(UserAgentInterceptor(::defaultUserAgentProvider))
             .addInterceptor(CloudflareInterceptor(context, cookieJar, ::defaultUserAgentProvider))
             .addInterceptor(TooManyRequestsInterceptor())
