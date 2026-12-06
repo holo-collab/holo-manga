@@ -231,12 +231,20 @@ impl AppState {
         (list.rows.len() as f32 * l.row_h - l.list.h).max(0.0)
     }
 
-    /// The scroll that puts the open row in the middle of the list (as far as the ends allow).
+    /// The scroll the list opens at: a whole number of rows, so the first row shown starts
+    /// exactly at the list's top (no half-cut line at rest), with the open row as near the
+    /// middle as that allows; the plain top or bottom of the list when the open row is near an end.
     fn jump_scroll_for_current(&self) -> f32 {
         let (Some(l), Some(list)) = (self.jump_layout(), self.jump_rows()) else { return 0.0 };
         let Some(i) = list.current else { return 0.0 };
         let target = i as f32 * l.row_h + l.row_h * 0.5 - l.list.h * 0.5;
-        target.clamp(0.0, self.jump_max_scroll())
+        let last = (self.jump_max_scroll() / l.row_h).floor() * l.row_h;
+        let snapped = ((target / l.row_h).round() * l.row_h).clamp(0.0, last);
+        // The open row at the very end: the plain bottom of the list, so it is shown whole.
+        if (i as f32 + 1.0) * l.row_h > snapped + l.list.h + 0.5 {
+            return self.jump_max_scroll();
+        }
+        snapped
     }
 
     /// Row `i`'s rectangle at the scroll now (it may lie partly or wholly outside the list).

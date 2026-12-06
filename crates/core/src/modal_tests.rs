@@ -701,3 +701,20 @@ fn the_library_sheets_close_button_lights_under_the_pointer() {
         assert!(st.hover_spots().iter().any(|s| s.rect == b.close), "{look:?}/{frosted}");
     }
 }
+
+#[test]
+fn the_title_pages_more_menu_is_fully_open_at_once_in_classic() {
+    // Classic has no animation: an opened menu stands at its finished size with its words.
+    for look in [Look::Classic, Look::Modern] {
+        let (_db, mut st) = title_page(look, true);
+        st.open_title_menu(TitleMenu::More);
+        for _ in 0..40 {
+            st.advance_motion_ms(100.0);
+        }
+        st.settle_instantly();
+        let v = st.title_menu_view().expect("the menu is open");
+        let sh = st.title_menu_shape(&v);
+        assert!((sh.w - v.rect.w).abs() < 0.5 && (sh.h - v.rect.h).abs() < 0.5, "{look:?}: the menu is its full size, not {}x{}", sh.w, sh.h);
+        assert!(sh.words > 0.99 && sh.materialise > 0.99, "{look:?}: words {} glass {}", sh.words, sh.materialise);
+    }
+}

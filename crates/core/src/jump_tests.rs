@@ -155,7 +155,7 @@ fn it_opens_with_the_open_chapter_in_the_middle_of_the_list() {
         let l = st.jump_layout().unwrap();
         let row = st.jump_row_rect(200).unwrap();
         let (mid_row, mid_list) = (row.y + row.h * 0.5, l.list.y + l.list.h * 0.5);
-        assert!((mid_row - mid_list).abs() < 0.5, "{look:?}: the open row is centred ({mid_row} vs {mid_list})");
+        assert!((mid_row - mid_list).abs() <= l.row_h * 0.5 + 0.5, "{look:?}: the open row is as near the middle as a row boundary allows ({mid_row} vs {mid_list})");
         assert!(st.jump_visible().contains(&200));
     }
     // At the ends the list cannot scroll past them: the first row is at the top.
@@ -494,4 +494,33 @@ fn the_list_frame_keeps_the_shared_gaps_and_the_hung_panel_stands_clear_of_the_b
     assert!(inset.iter().all(|v| *v == inset[0]), "the bar is inset the same on all four sides: {inset:?}");
     assert_eq!(g.divider.x, g.text_x);
     assert_eq!(row.x + row.w - (g.divider.x + g.divider.w), 16.0 * D);
+}
+
+#[test]
+fn the_list_opens_on_a_row_boundary_with_the_open_row_near_the_middle() {
+    // Right after opening, the first row shown starts exactly at the list's top: no half-cut line.
+    for (n, at) in [(3usize, 1usize), (12, 0), (12, 6), (12, 11), (30, 10), (30, 29), (60, 33), (60, 59), (60, 0)] {
+        for hung in [false, true] {
+            let (db, mut st, _m) = if hung { player_of(n, at) } else { reader_of(Look::Modern, n, at) };
+            if hung {
+                st.height = 1080.0;
+                st.width = 2340.0;
+                let _ = &db;
+            }
+            st.open_jump_list();
+            let l = st.jump_layout().unwrap();
+            let rows = st.jump_scroll / l.row_h;
+            let bottom = (st.jump_scroll - st.jump_max_scroll()).abs() < 0.5;
+            assert!((rows - rows.round()).abs() < 0.001 || bottom, "n {n} at {at} hung {hung}: opens {rows} rows down, not on a row boundary");
+            let cur = st.jump_rows().unwrap().current.unwrap();
+            let r = st.jump_row_rect(cur).unwrap();
+            assert!(r.y >= l.list.y - 0.5 && r.y + r.h <= l.list.y + l.list.h + 0.5, "n {n} at {at} hung {hung}: the open row is shown whole");
+            // As near the middle as a row boundary allows (within one row), unless an end of the list is nearer.
+            let mid = l.list.y + l.list.h * 0.5;
+            let off = (r.y + r.h * 0.5 - mid).abs();
+            let at_top = st.jump_scroll == 0.0;
+            let at_end = st.jump_scroll >= (st.jump_max_scroll() / l.row_h).floor() * l.row_h - 0.5;
+            assert!(off <= l.row_h || at_top || at_end, "n {n} at {at} hung {hung}: {off} px from the middle");
+        }
+    }
 }

@@ -26,8 +26,8 @@ const SIZES: [(&str, f32, f32, f32, bool); 4] =
     [("phone", 780.0, 1688.0, 2.0, false), ("landscape", 1688.0, 780.0, 2.0, false), ("unfolded", 1080.0, 1296.0, 1.5625, false), ("desktop", 1280.0, 733.0, 1.0, true)];
 
 /// Failures that are known, measured and left for the lead to decide: (panel, measure).
-/// - TitleMenu in Classic: the sample draws no new words (cause not found yet, see J-report).
-const KNOWN: &[(ModalKind, &str)] = &[(ModalKind::TitleMenu, "words drawn inside the panel's shape")];
+/// Nothing is known to fail now.
+const KNOWN: &[(ModalKind, &str)] = &[];
 
 fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
     SampleSetup { look, frosted: true, width: size.1, height: size.2, density: size.3, desktop: size.4 }

@@ -103,9 +103,10 @@ impl AppState {
         self.system_reduced = on;
     }
 
-    /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move.
+    /// Where the glass menu is heading: open (1) or not (0). Only Modern's glass menus move; in
+    /// Classic the spring is put on this at once (`aim_motion`), so its menu stands open.
     fn menu_goal(&self) -> f32 {
-        let open = self.modern_look() && self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter | TitleMenu::Search));
+        let open = self.title_flow_on() && matches!(self.title_menu, Some(TitleMenu::More | TitleMenu::Filter | TitleMenu::Search));
         if open { 1.0 } else { 0.0 }
     }
 

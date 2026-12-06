@@ -415,7 +415,8 @@ fn classic_has_no_motion_anywhere() {
     assert!(!st.needs_scroll_frame());
     st.advance_motion_ms(100.0);
     assert!(!st.motion.moving());
-    assert_eq!(st.motion.menu.x, 0.0);
+    // The menu stands open at once (it used to stay at button size: invisible).
+    assert_eq!(st.motion.menu.x, 1.0);
     st.handle_back(&db);
     assert!(st.menu_ghost.is_none());
     let (db, mut st) = library(Look::Classic);
