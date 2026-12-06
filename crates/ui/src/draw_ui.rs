@@ -519,7 +519,10 @@ fn draw_page_wait(
         r.text(gl, batch, &title, cx - tw * 0.5, cy - 12.0 * d, pal.px(Role::Heading, d), wide, Rgba::hex(pal.text), pal.weight(Role::Heading));
         let ew = r.measure(err, pal.px(Role::RowDesc, d), wide, pal.weight(Role::RowDesc)).min(wide);
         r.text(gl, batch, err, cx - ew * 0.5, cy + 14.0 * d, pal.px(Role::RowDesc, d), wide, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        if let Some(b) = retry {
+        if let Some(b) = retry.filter(|_| pal.round) {
+            // Modern: its own tinted pill (content, so no glass).
+            crate::parts::draw_button(gl, r, batch, pal, d, b, "Retry", ButtonKind::Tinted, false);
+        } else if let Some(b) = retry {
             batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
             batch.outline(b, Rgba::hex(pal.accent), 0.0, 1.5 * d);
             let lw = r.measure("Retry", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
@@ -1331,8 +1334,8 @@ pub(crate) fn draw_play_triangle(batch: &mut Batch, cx: f32, cy: f32, d: f32, co
 /// The card between chapters: what was finished, what's next, a skipped-chapter warning,
 /// and its buttons, on the reader's black.
 fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    // Part of the reader, which stays as it is in every look: always on black.
-    let pal = &CLASSIC;
+    // On the reader's black, in the look's own palette (Modern's round buttons and type; no glass).
+    let pal = crate::palette::reader_content_palette(st);
     let Some(card) = st.chapter_card() else { return };
     let d = st.density;
     let (w, h) = (st.width, st.height);
@@ -1365,6 +1368,14 @@ fn draw_chapter_card(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         r.text(gl, batch, gap, x.max((w - col_w) * 0.5), y, pal.px(Role::RowDesc, d), col_w, Rgba::hex(pal.warn_text), pal.weight(Role::RowDesc));
     }
     for (b, kind) in st.chapter_card_buttons() {
+        if pal.round {
+            let (lbl, k) = match kind {
+                CardButton::ReadNext => ("Read next chapter", ButtonKind::Primary),
+                CardButton::AddToLibrary => ("Add this series to my library", ButtonKind::Tinted),
+            };
+            crate::parts::draw_button(gl, r, batch, pal, d, b, lbl, k, false);
+            continue;
+        }
         let (lbl, fill, fg) = match kind {
             CardButton::ReadNext => ("Read next chapter", Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
             CardButton::AddToLibrary => ("Add this series to my library", Rgba::hex(pal.accent).with_alpha(0.16), Rgba::hex(pal.accent)),
@@ -5682,6 +5693,9 @@ fn draw_reader_screen(
 ) {
     manga_platform::gpu::clear(gl, screen);
 
+    // What the reader says on its black page wears the look's own palette (loading, Retry, the
+    // card between chapters).
+    let wait_pal: &'static Palette = crate::palette::reader_content_palette(st);
     let d = st.density;
     let w = st.width;
     let h = st.height;
@@ -5732,7 +5746,7 @@ fn draw_reader_screen(
                             batch.rect(dst, Rgba::hex(0x141414), 0.0);
                             let retry = (idx == reader.current_page).then_some(retry_rect);
                             draw_page_wait(
-                                gl, r, batch, &CLASSIC, animating, d, w * 0.5, top + disp_h * 0.5, idx + 1,
+                                gl, r, batch, wait_pal, animating, d, w * 0.5, top + disp_h * 0.5, idx + 1,
                                 reader.page_progress.get(&idx).copied(), reader.page_errors.get(&idx), retry,
                             );
                         }
@@ -5799,7 +5813,7 @@ fn draw_reader_screen(
                     let retry = (err.is_some() && !retry_shown && drag.abs() < 1.0).then_some(retry_rect);
                     retry_shown |= retry.is_some();
                     draw_page_wait(
-                        gl, r, batch, &CLASSIC, animating, d, slot_x + half_w * 0.5 + drag, h * 0.5, idx + 1,
+                        gl, r, batch, wait_pal, animating, d, slot_x + half_w * 0.5 + drag, h * 0.5, idx + 1,
                         reader.page_progress.get(&idx).copied(), err, retry,
                     );
                 }
@@ -5839,7 +5853,7 @@ fn draw_reader_screen(
                 if !draw_single(page_pass, cur, drag, reader.zoom, reader.pan_x, reader.pan_y) {
                     let retry = (drag.abs() < 1.0).then_some(retry_rect);
                     draw_page_wait(
-                        gl, r, batch, &CLASSIC, animating, d, w * 0.5 + drag, h * 0.5, cur + 1,
+                        gl, r, batch, wait_pal, animating, d, w * 0.5 + drag, h * 0.5, cur + 1,
                         reader.page_progress.get(&cur).copied(), reader.page_errors.get(&cur), retry,
                     );
                 }
@@ -5861,10 +5875,10 @@ fn draw_reader_screen(
             }
         }
     } else if reader.loading_pages {
-        draw_spinner(batch, &CLASSIC, animating, w * 0.5, h * 0.5 - 22.0 * d, 14.0 * d);
+        draw_spinner(batch, wait_pal, animating, w * 0.5, h * 0.5 - 22.0 * d, 14.0 * d);
         let lbl = "Loading chapter...";
         let lw = r.measure(lbl, 14.0 * d, w, Weight::Regular);
-        r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, Rgba::hex(0x9A9A9A), Weight::Regular);
+        r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, if wait_pal.round { Rgba::hex(wait_pal.sub) } else { Rgba::hex(0x9A9A9A) }, Weight::Regular);
     } else if let Some(err) = reader.error.as_ref() {
         // Wrapped over as many lines as it needs (a few at most), never cut.
         draw_wrapped_text(gl, r, batch, err, 20.0 * d, h * 0.48, 14.0 * d, 20.0 * d, w - 40.0 * d, 6, Rgba::hex(0xFF4444), Weight::Regular);

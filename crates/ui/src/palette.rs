@@ -460,6 +460,13 @@ pub fn over(fg: u32, alpha: f32, bg: u32) -> u32 {
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
 }
 
+/// The palette of what the reader says on its black page (a page that is loading, Retry, the
+/// card between chapters): the look's own. Modern's is the reader's dark palette (no glass: this
+/// is content).
+pub fn reader_content_palette(st: &AppState) -> &'static Palette {
+    if st.settings.look == Look::Classic { &CLASSIC } else { &READER }
+}
+
 /// The palette the screens draw with right now.
 pub fn palette(st: &AppState) -> &'static Palette {
     if st.settings.look == Look::Classic {
@@ -546,6 +553,19 @@ mod tests {
 
     fn all_roles() -> [Role; ROLE_COUNT] {
         [PageTitle, SubTitle, Heading, Wordmark, SectionLabel, RowTitle, RowDesc, RowValue, Body, CoverTitle, CoverTitleWide, Chip, Button, PrimaryButton, TabLabel, NavLabel, SideItem, SideItemOn, Badge, Meta, BigName]
+    }
+
+    #[test]
+    fn the_reader_waiting_and_chapter_card_words_use_the_looks_own_palette() {
+        let mut st = AppState::new(3.0);
+        st.settings.look = Look::Modern;
+        let m = reader_content_palette(&st);
+        assert!(m.round, "Modern: round shapes");
+        assert_eq!(m.ty.size(Heading), MODERN_DARK.ty.size(Heading), "Modern's type");
+        assert_eq!(m.accent, MODERN_DARK.accent, "Modern's accent, not Holo blue");
+        st.settings.look = Look::Classic;
+        let c = reader_content_palette(&st);
+        assert!(!c.round && c.accent == CLASSIC.accent, "Classic keeps its own");
     }
 
     #[test]
