@@ -191,4 +191,9 @@ class TorrentioRouteTest {
         route().details(7_340_000_001L, "kitsu:1")
         assertTrue(seen.all { it.contains("/$secret/") })
     }
+
+    @Test
+    fun the_player_waits_two_minutes_for_a_part_that_has_not_arrived() {
+        assertEquals(120_000, TorrentioRoute.READ_LIMIT_MS)
+    }
 }

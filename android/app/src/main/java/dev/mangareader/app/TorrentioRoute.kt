@@ -21,10 +21,14 @@ class TorrentioRoute(
         private const val LAST = 7_340_000_099L
         const val TOKEN = "tio|"
 
+        /** How long the player waits on a read from the add-on (a part that has not arrived yet). */
+        const val READ_LIMIT_MS = 120_000
+
         @Volatile private var shared: TorrentioRoute? = null
 
         /** The app's route: starts the add-on on first use, never before. */
-        fun of(ctx: Context): TorrentioRoute = shared ?: synchronized(this) {
+        fun of(context: Context): TorrentioRoute = shared ?: synchronized(this) {
+            val ctx = context.applicationContext
             shared ?: TorrentioRoute(
                 start = { TorrentioAddon.ensureStarted(ctx) },
                 metered = { TorrentioAddon.metered(ctx) },
