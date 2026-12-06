@@ -9,7 +9,7 @@ use std::fmt::Write;
 use manga_core::ui::glass_parts as gp;
 use manga_core::ui::ui_parts::{label_baseline, ButtonKind};
 use manga_core::ui::{
-    badge_str, AppState, CoverAct, EmptyIcon, EmptyLayout, EmptyPage, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TEXT, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP,
+    badge_str, AppState, CoverAct, EmptyIcon, EmptyLayout, EmptyPage, LibNote, MainTab, MenuFor, TrayAct, EMPTY_TEXT, EMPTY_TITLE, LIBRARY_PILL_ACTION, NAME_GAP_DP, NAME_LINE_DP, PRIVATE_EMPTY_TEXT, PRIVATE_EMPTY_TITLE,
 };
 use manga_draw::batch::Batch;
 use manga_draw::{Rect, Rgba};
@@ -113,13 +113,14 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     if let Some(card) = f.continue_card.filter(|c| c.y + c.h > 0.0) {
         draw_continue_card(gl, r, batch, st, pal, card);
     }
-    if st.library.is_empty() {
+    let total = st.lib_titles().len();
+    if total == 0 {
         st.max_scroll = 0.0;
         draw_empty(gl, r, batch, st, pal);
     } else if items.is_empty() {
         st.max_scroll = 0.0;
-        let (cx, cw, total) = (st.content_left(), st.content_width(), st.library.len());
-        draw_filtered_empty_state(gl, r, batch, pal, cx, cw, top, view_h, d, total, "Library");
+        let (cx, cw) = (st.content_left(), st.content_width());
+        draw_filtered_empty_state(gl, r, batch, pal, cx, cw, top, view_h, d, total, if st.private_view() { "Private Library" } else { "Library" });
     } else if st.library_is_list() {
         draw_list(gl, r, batch, st, pal, &items, top, view_h);
     } else {
@@ -196,7 +197,7 @@ fn draw_note_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
     let base = label_baseline(rect.y, rect.h, em);
     match note {
         LibNote::Filters => {
-            let (shown, all) = (st.visible_library_count(), st.library.len());
+            let (shown, all) = (st.visible_library_count(), st.lib_titles().len());
             st.note_buf.clear();
             let _ = write!(st.note_buf, "Showing {shown} of {all} · filters on");
             r.text(gl, batch, &st.note_buf, rect.x + 20.0 * d, base, em, room, col, pal.weight(Role::Meta));
@@ -237,6 +238,12 @@ pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batc
 /// The empty library: the shared empty page with its two buttons.
 pub(crate) fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette) {
     let Some(e) = st.empty_library_layout() else { return };
+    if st.private_view() {
+        // Today's words of the private page, and its one button.
+        let kind = if pal.round { ButtonKind::Primary } else { ButtonKind::Quiet };
+        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, PRIVATE_EMPTY_TITLE, PRIVATE_EMPTY_TEXT, [Some(("Restore backup", kind)), None]);
+        return;
+    }
     let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };
     draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Book, EMPTY_TITLE, EMPTY_TEXT, [Some(("Open Browse", ButtonKind::Primary)), Some((&second, ButtonKind::Quiet))]);
 }

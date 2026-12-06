@@ -8937,7 +8937,7 @@ mod library_swipe_tests;
 mod ui_library;
 pub use ui_library::{
     badge_str, badge_text, LibListRow, LIST_COVER_H_DP, LIST_COVER_W_DP, LIST_ROW_DP, CoverAct, CoverMenu, CoverMenuItem, CoverMenuLayout, EmptyLayout, LibFlow, LibNote, MenuFor, NameLines, TrayAct, CONTINUE_THUMB_H_DP, CONTINUE_THUMB_W_DP, EMPTY_TEXT, EMPTY_TITLE,
-    LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
+    LibChip, PRIVATE_EMPTY_TEXT, PRIVATE_EMPTY_TITLE, LIBRARY_PILL_ACTION, LIB_SCROLLED_DP, MINI_BAR_H_DP, NAME_BOX_DP, NAME_GAP_DP, NAME_LINE_DP,
 };
 #[cfg(test)]
 #[path = "library_tests.rs"]
