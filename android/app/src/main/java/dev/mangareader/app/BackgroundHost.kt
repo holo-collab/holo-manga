@@ -55,6 +55,8 @@ class BackgroundHost(private val ctx: Context) {
     }
 
     fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean, unreached: Int, total: Int) {
+        // A library update that woke the Torrentio add-on lets it go again, unless the app is open and may be using it.
+        if (!MainActivity.live) TorrentioAddon.stop()
         main.post {
             if (UpdateService.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(ctx)
             notifier.done(newChapters, updatedManga, failed, titles, anime, noConnection, unreached, total)

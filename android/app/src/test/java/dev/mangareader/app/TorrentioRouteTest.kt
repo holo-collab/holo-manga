@@ -1,0 +1,194 @@
+package dev.mangareader.app
+
+import java.util.concurrent.CopyOnWriteArrayList
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** The route against a fake add-on: a local web server that answers like the real one. */
+class TorrentioRouteTest {
+    private val secret = "9f4c0b1d2e3a4f5061728394a5b6c7d8"
+    private val seen = CopyOnWriteArrayList<String>()
+    private val bodies = CopyOnWriteArrayList<String>()
+    private var mobileData = false
+    private val server = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1")).also { ss ->
+        Thread {
+            while (!ss.isClosed) {
+                val sock = try { ss.accept() } catch (_: Exception) { break }
+                Thread { answer(sock) }.start()
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
+    private fun answer(sock: java.net.Socket) = sock.use {
+        val input = sock.getInputStream().buffered()
+        fun line(): String {
+            val sb = StringBuilder()
+            while (true) {
+                val c = input.read()
+                if (c < 0 || c == '\n'.code) break
+                if (c != '\r'.code) sb.append(c.toChar())
+            }
+            return sb.toString()
+        }
+        val first = line().split(' ')
+        var length = 0
+        while (true) {
+            val h = line()
+            if (h.isEmpty()) break
+            if (h.startsWith("Content-Length:", true)) length = h.substringAfter(':').trim().toInt()
+        }
+        val body = if (length > 0) input.readNBytes(length).decodeToString() else ""
+        val path = first[1]
+        seen.add(first[0] + " " + path)
+        if (body.isNotEmpty()) bodies.add(body)
+        val (code, out) = when {
+            !path.startsWith("/$secret/") -> 404 to ""
+            path.startsWith("/$secret/feed") -> 200 to """{"items":[{"source_id":7340000001,"url":"kitsu:1","title":"One","thumbnail_url":"https://x/y.jpg","kind":1}],"more":true}"""
+            path.startsWith("/$secret/details") -> 200 to """{"source_id":7340000001,"url":"kitsu:1","title":"One","status":2,"kind":1}"""
+            path.startsWith("/$secret/episodes") -> 200 to """[{"url":"series/kitsu:1:1","name":"Episode 1","chapter_number":1.0,"date_upload":0}]"""
+            path.startsWith("/$secret/videos") -> 200 to """[{"name":"Torrentio","lazy":false,"token":"tio|series/kitsu:1:1","videos":[]}]"""
+            path.startsWith("/$secret/settings") -> 200 to """{"mobile_data":$mobileData}"""
+            path.startsWith("/$secret/resolve") -> if (body.contains("bad")) 504 to """{"error":"Nobody is sharing this version right now. Pick another one."}""" else 200 to """{"token":"tio|a|1","url":"http://127.0.0.1:1/$secret/stream/a/1/x.mkv"}"""
+            path.startsWith("/$secret/network") -> 200 to """{"metered":true,"blocked":true}"""
+            path.startsWith("/$secret/close") -> 200 to "{}"
+            else -> 404 to ""
+        }
+        val bytes = out.toByteArray()
+        sock.getOutputStream().apply {
+            write("HTTP/1.1 $code X\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+            write(bytes)
+            flush()
+        }
+    }
+    private val base = "http://127.0.0.1:${server.localPort}/$secret"
+
+    @After
+    fun stop() = server.close()
+
+    private fun route(metered: Boolean = false, base: String? = this.base) = TorrentioRoute({ base }, { metered })
+
+    @Test
+    fun the_reserved_sources_and_tokens_are_the_add_ons() {
+        val r = route()
+        assertTrue(r.owns(7_340_000_001L))
+        assertTrue(r.owns(7_340_000_003L))
+        assertFalse(r.owns(7_340_000_100L))
+        assertFalse(r.owns(1234L))
+        assertTrue(r.ownsToken("tio|abc|1"))
+        assertFalse(r.ownsToken("7340000001|x"))
+    }
+
+    @Test
+    fun an_address_of_the_running_add_on_is_recognised() {
+        val r = route()
+        assertTrue(r.ownsUrl("$base/stream/a/1/x.mkv"))
+        assertFalse(r.ownsUrl("http://127.0.0.1:${server.localPort}/other/stream"))
+        assertFalse(r.ownsUrl("https://example.com/video.mkv"))
+        assertFalse(TorrentioRoute({ null }, { false }).ownsUrl("$base/stream/a/1/x.mkv"))
+    }
+
+    @Test
+    fun a_feed_gives_the_titles_and_whether_there_is_more() {
+        val (json, more, err) = route().feed(7_340_000_001L, 2, "sousou no frieren", 3)
+        assertEquals("", err)
+        assertTrue(more)
+        assertTrue(json, json.startsWith("[") && json.contains("\"title\":\"One\""))
+        val call = seen.single { it.contains("/feed") }
+        assertTrue(call, call.contains("kind=search") && call.contains("page=3") && call.contains("query=sousou%20no%20frieren") || call.contains("query=sousou+no+frieren"))
+        assertTrue(call, call.contains("source=7340000001"))
+        assertTrue(call, call.startsWith("GET /$secret/feed"))
+    }
+
+    @Test
+    fun popular_and_latest_lists_are_asked_by_name() {
+        route().feed(7_340_000_001L, 0, "", 1)
+        route().feed(7_340_000_001L, 1, "", 1)
+        assertTrue(seen.any { it.contains("kind=popular") })
+        assertTrue(seen.any { it.contains("kind=latest") })
+    }
+
+    @Test
+    fun a_title_its_episodes_and_its_versions_come_through() {
+        val r = route()
+        assertTrue(r.details(7_340_000_001L, "kitsu:1").first.contains("\"status\":2"))
+        assertTrue(r.chapters(7_340_000_001L, "kitsu:1").first.contains("series/kitsu:1:1"))
+        assertTrue(r.videos(7_340_000_001L, "series/kitsu:1:1").first.contains("\"token\":\"tio|series/kitsu:1:1\""))
+        assertTrue(seen.any { it.contains("url=kitsu%3A1") })
+    }
+
+    @Test
+    fun a_server_that_is_not_lazy_has_nothing_more_to_load() {
+        assertEquals("[]" to "", route().loadHoster("tio|series/kitsu:1:1"))
+        assertEquals("[]", route().filters())
+    }
+
+    @Test
+    fun the_adds_ons_own_sentence_is_the_error() {
+        val (json, err) = route().resolve("bad")
+        assertEquals("{}", json)
+        assertEquals("Nobody is sharing this version right now. Pick another one.", err)
+    }
+
+    @Test
+    fun resolve_gives_the_address_to_play() {
+        val (json, err) = route().resolve("tio|a|1")
+        assertEquals("", err)
+        assertTrue(json, json.contains("/stream/a/1/x.mkv"))
+    }
+
+    @Test
+    fun on_mobile_data_with_it_off_resolve_does_not_ask_the_add_on() {
+        mobileData = false
+        val (json, err) = route(metered = true).resolve("tio|a|1")
+        assertEquals("{}", json)
+        assertEquals("Playing from torrents is off on mobile data. You can change it in Add-ons, Torrentio.", err)
+        assertFalse(seen.any { it.contains("/resolve") })
+    }
+
+    @Test
+    fun on_mobile_data_with_it_on_resolve_goes_ahead() {
+        mobileData = true
+        val (_, err) = route(metered = true).resolve("tio|a|1")
+        assertEquals("", err)
+        assertTrue(seen.any { it.contains("/resolve") })
+    }
+
+    @Test
+    fun without_the_add_on_the_person_is_told_where_to_get_it() {
+        val r = route(base = null)
+        assertEquals("Needs Torrentio. Get it in Add-ons.", r.feed(7_340_000_001L, 0, "", 1).third)
+        assertEquals("Needs Torrentio. Get it in Add-ons.", r.chapters(7_340_000_001L, "kitsu:1").second)
+        assertEquals("Needs Torrentio. Get it in Add-ons.", r.resolve("tio|a|1").second)
+    }
+
+    @Test
+    fun an_add_on_that_cannot_be_reached_gives_a_plain_sentence() {
+        val r = TorrentioRoute({ "http://127.0.0.1:1/$secret" }, { false })
+        val err = r.details(7_340_000_001L, "kitsu:1").second
+        assertEquals("The add-on is not answering. Try again.", err)
+    }
+
+    @Test
+    fun the_connection_kind_is_told_to_the_add_on() {
+        val client = TorrentioClient(base)
+        assertTrue(client.network(true).isSuccess)
+        assertTrue(client.network(false).isSuccess)
+        assertEquals(listOf("""{"metered":true}""", """{"metered":false}"""), bodies.toList())
+        assertTrue(seen.all { it.startsWith("POST /$secret/network") })
+    }
+
+    @Test
+    fun closing_the_player_tells_the_add_on() {
+        TorrentioClient(base).close()
+        assertTrue(seen.contains("POST /$secret/close"))
+    }
+
+    @Test
+    fun a_request_without_the_secret_is_not_what_the_route_sends() {
+        route().details(7_340_000_001L, "kitsu:1")
+        assertTrue(seen.all { it.contains("/$secret/") })
+    }
+}

@@ -66,6 +66,9 @@ class ExtensionHost(private val context: Context) {
 
     private val animeSources = ConcurrentHashMap<Long, LoadedAnime>()
 
+    /** The Torrentio add-on's reserved sources and `tio|` tokens never reach the extensions below; the add-on starts on first use. */
+    private val tio get() = TorrentioRoute.of(context)
+
     /** The source object behind an id, manga or anime (for settings screens). */
     fun sourceObject(sourceId: Long): Any? = resolveSource(sourceId)?.source ?: animeSources[sourceId]?.source
 
@@ -275,7 +278,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     /** The source's filters as a list for the app ("[]" when it has none). */
-    fun sourceFilters(sourceId: Long): String = try {
+    fun sourceFilters(sourceId: Long): String = if (tio.owns(sourceId)) tio.filters() else try {
         animeSources[sourceId]?.let { return SourceFilters.animeToJson(it.source.getFilterList()) }
         val cat = resolveSource(sourceId)?.source as? CatalogueSource ?: return "[]"
         SourceFilters.toJson(cat.getFilterList())
@@ -285,6 +288,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchSourceFeed(sourceId: Long, feedKind: Int, query: String, page: Int, filtersJson: String = ""): Triple<String, Boolean, String> {
+        if (tio.owns(sourceId)) return tio.feed(sourceId, feedKind, query, page)
         animeSources[sourceId]?.let { return fetchAnimeFeed(sourceId, it, feedKind, query, page, filtersJson) }
         val loaded = resolveSource(sourceId) ?: return Triple("[]", false, "Source not found")
         val cat = loaded.source as? CatalogueSource ?: return Triple("[]", false, "Source cannot be browsed")
@@ -438,6 +442,7 @@ class ExtensionHost(private val context: Context) {
      * come back as one server named "". Lazy servers have no videos until [loadHoster].
      */
     fun fetchVideos(sourceId: Long, episodeUrl: String, tag: String = ""): Pair<String, String> {
+        if (tio.owns(sourceId)) return tio.videos(sourceId, episodeUrl)
         val la = animeSources[sourceId] ?: return Pair("[]", "Source not found")
         return try {
             val ep = SEpisode.create().apply { url = episodeUrl; name = "" }
@@ -488,6 +493,7 @@ class ExtensionHost(private val context: Context) {
 
     /** Loads the videos of a server that was listed as lazy. */
     fun loadHoster(token: String): Pair<String, String> {
+        if (tio.ownsToken(token)) return tio.loadHoster(token)
         val (sourceId, h) = lazyHosters[token] ?: return Pair("[]", "Server not found")
         val src = animeSources[sourceId]?.source ?: return Pair("[]", "Source not found")
         return try {
@@ -528,6 +534,7 @@ class ExtensionHost(private val context: Context) {
      * store holds for that address. Returns the video JSON with a real "url".
      */
     fun resolveVideo(token: String): Pair<String, String> {
+        if (tio.ownsToken(token)) return tio.resolve(token)
         val v = videoCache[token] ?: return Pair("{}", "Video expired, open the episode again")
         val sourceId = token.substringBefore('|').toLongOrNull() ?: return Pair("{}", "Bad video")
         val src = animeSources[sourceId]?.source as? AnimeHttpSource ?: return Pair("{}", "Source not found")
@@ -558,6 +565,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchMangaDetails(sourceId: Long, mangaUrl: String): Pair<String, String> {
+        if (tio.owns(sourceId)) return tio.details(sourceId, mangaUrl)
         animeSources[sourceId]?.let { return fetchAnimeDetails(sourceId, it, mangaUrl) }
         val loaded = resolveSource(sourceId) ?: return Pair("{}", "Source not found")
         return withSourceUpdatePermit(sourceId) {
@@ -581,6 +589,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchChapters(sourceId: Long, mangaUrl: String, ticket: Long = Long.MAX_VALUE, background: Boolean = false): Pair<String, String> {
+        if (tio.owns(sourceId)) return tio.chapters(sourceId, mangaUrl)
         animeSources[sourceId]?.let { return fetchEpisodes(sourceId, it, mangaUrl, ticket, background) }
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return guarded(sourceId, ticket, background, "fetchChapters", "[]") {
@@ -602,6 +611,7 @@ class ExtensionHost(private val context: Context) {
     }
 
     fun fetchPageList(sourceId: Long, chapterUrl: String): Pair<String, String> {
+        if (tio.owns(sourceId)) return Pair("[]", "This source has nothing to read.")
         val loaded = resolveSource(sourceId) ?: return Pair("[]", "Source not found")
         return try {
             val req = SChapter.create().apply {

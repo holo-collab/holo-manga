@@ -97,6 +97,7 @@ class MainActivity : Activity() {
     private val addonPool = Executors.newFixedThreadPool(2)
     private val npuCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val packCancel = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val tioCancel = java.util.concurrent.atomic.AtomicBoolean(false)
     private val pagePool = Executors.newFixedThreadPool(4)
     private val updatePool = Executors.newFixedThreadPool(6)
     /**
@@ -649,6 +650,9 @@ class MainActivity : Activity() {
         globalSearchPool.shutdownNow()
         globalSearchWorkers.shutdownNow()
         downloadPool.shutdownNow()
+        // Nothing of the add-on keeps running once the app is closed (a library update that is
+        // still going on may be using it: that one stops it itself when it finishes).
+        if (isFinishing && !keepUpdate) TorrentioAddon.stop()
         super.onDestroy()
     }
 
@@ -947,7 +951,9 @@ class MainActivity : Activity() {
             val o = org.json.JSONObject(headersJson)
             for (k in o.keys()) headers[k] = o.getString(k)
         } catch (_: Exception) {}
-        val target = if (url.startsWith("http://") || url.startsWith("https://")) streamProxy.register(url, headers) else url
+        // The add-on's own address (this phone, no relay needed) is played as it is.
+        val target = if (TorrentioRoute.of(this).ownsUrl(url)) url
+        else if (url.startsWith("http://") || url.startsWith("https://")) streamProxy.register(url, headers) else url
         playerHost.play(target, resumeMs)
         reportPlayerLevels()
     }
@@ -1078,6 +1084,7 @@ class MainActivity : Activity() {
     fun onStopPlayer() {
         playerHost.stop()
         streamProxy.clear()
+        TorrentioAddon.playerClosed()
         main.post {
             val lp = window.attributes
             if (lp.screenBrightness >= 0f) {
@@ -1114,6 +1121,7 @@ class MainActivity : Activity() {
     private external fun nativeVideoFrameRate(fps: Float)
 
     fun onOpenSourceSettings(sourceId: Long) {
+        if (TorrentioRoute.ownsSource(sourceId)) return
         main.post {
             val name = extHost.sourceName(sourceId)
             startActivity(
@@ -1547,6 +1555,10 @@ class MainActivity : Activity() {
     }
 
     fun onDownloadEpisode(sourceId: Long, mangaId: Long, chapterId: Long, episodeUrl: String, episodeName: String, quality: String) {
+        if (TorrentioRoute.ownsSource(sourceId)) {
+            nativeChapterDownloadDone(chapterId, "", "Torrentio episodes can't be saved to the phone.")
+            return
+        }
         val ticket = downloadCancels.ticket(chapterId)
         episodePool.execute {
             val cancelled = { downloadCancels.isCancelled(chapterId, ticket) }
@@ -1582,7 +1594,7 @@ class MainActivity : Activity() {
         main.post { finish() }
     }
 
-    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk. */
+    /** Tells the Add-ons page: kind 0 bytes (a of b), 1 failed (text), 2 cancelled, 3 done, 4 deleted, 5 size on disk, 6 found on the phone (quietly). */
     private fun addonNews(kind: Int, addon: String, a: Long = 0, b: Long = 0, text: String = "") =
         nativeAddonNews(kind, addon, a, b, text)
 
@@ -1591,6 +1603,9 @@ class MainActivity : Activity() {
         addonPool.execute {
             addonNews(5, "translate", TranslatePack.diskBytes(this))
             addonNews(5, "qualcomm", NpuRuntime.diskBytes(this))
+            addonNews(5, "torrentio", TorrentioAddon.diskBytes(this))
+            // Already on the phone: its sources join Browse, with no "ready" message.
+            if (TorrentioAddon.isIntact(this)) addonNews(6, "torrentio")
         }
     }
 
@@ -1606,6 +1621,21 @@ class MainActivity : Activity() {
                 }
                 msg == NpuRuntime.CANCELLED -> addonNews(2, "qualcomm")
                 else -> addonNews(1, "qualcomm", text = msg)
+            }
+        }
+    }
+
+    fun onDownloadTorrentio() {
+        tioCancel.set(false)
+        addonPool.execute {
+            val (ok, msg) = TorrentioAddon.download(this, tioCancel) { done, total -> addonNews(0, "torrentio", done, total) }
+            when {
+                ok -> {
+                    addonNews(3, "torrentio")
+                    reportAddonDisk()
+                }
+                msg == TorrentioAddon.CANCELLED -> addonNews(2, "torrentio")
+                else -> addonNews(1, "torrentio", text = msg)
             }
         }
     }
@@ -1640,11 +1670,19 @@ class MainActivity : Activity() {
         when (addon) {
             "qualcomm" -> npuCancel.set(true)
             "translate" -> packCancel.set(true)
+            "torrentio" -> tioCancel.set(true)
         }
     }
 
     /** Delete on the Add-ons page (the translation pack has onDeleteTranslatePack). */
     fun onDeleteAddon(addon: String) {
+        if (addon == "torrentio") {
+            addonPool.execute {
+                TorrentioAddon.delete(this)
+                addonNews(4, "torrentio")
+            }
+            return
+        }
         if (addon != "qualcomm") return
         addonPool.execute {
             NpuRuntime.delete(this)
