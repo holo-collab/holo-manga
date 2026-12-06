@@ -334,7 +334,7 @@ impl Prompt {
 
     /// Draws over the app's frame. Classic in a computer's window has Modern's box, drawn square.
     pub fn draw(&self, gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-        manga_draw::batch::set_square(st.classic_desk());
+        manga_draw::batch::set_square(st.classic_flat());
         self.draw_shapes(gl, r, batch, st);
         manga_draw::batch::set_square(false);
     }
@@ -599,7 +599,7 @@ mod tests {
     }
 
     #[test]
-    fn modern_has_apples_alert_with_a_field_and_classic_keeps_its_box() {
+    fn modern_has_apples_alert_with_a_field_and_classic_asks_in_the_same_places() {
         use manga_core::model::Look;
         use manga_core::ui::glass_parts as gp;
         let mut st = AppState::new(2.0);
@@ -609,7 +609,7 @@ mod tests {
         let p = Prompt::password(1, "");
         st.settings.look = Look::Classic;
         let old = (p.buttons(&st).unwrap(), p.field_rect(&st));
-        assert_eq!(old.0 .0.w, 88.0 * 2.0, "Classic: the 88 wide OK as before");
+        // Classic asks in the same places as Modern now (drawn square), not in its old 88 wide box.
         st.settings.look = Look::Modern;
         let t = gp::text_dialog(2560.0, 1600.0, false, 2.0);
         let (ok, cancel) = p.buttons(&st).unwrap();
@@ -620,7 +620,7 @@ mod tests {
         // A click lands where it is drawn: the middle of each button is inside its rect, and the
         // old Classic places are not the new ones.
         assert!(ok.contains(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5) && !cancel.contains(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5));
-        assert_ne!(old.0 .0, ok);
+        assert_eq!(old, ((ok, cancel), f), "Classic has the alert's places too");
         // An error makes room for its line, and the field moves down with the panel.
         let e = Prompt::password(1, "The two passwords didn't match. Try again.");
         assert!(e.field_rect(&st).y != f.y || e.buttons(&st).unwrap().0.y != ok.y, "a message line changes the places");
