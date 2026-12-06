@@ -373,3 +373,27 @@ fn a_glass_button_is_flat_inside_with_only_a_thin_bright_rim() {
     let rim = (0..(2.0 * d) as i32).map(|k| lum(b.y + k as f32)).max().unwrap();
     assert!(rim > mid + 40, "the thin rim line is still clearly there: {rim} against {mid}");
 }
+
+/// A sheet is the kit's too: flat inside right up to its edge, with one thin light line round it
+/// (no band of glow along the top).
+#[test]
+fn a_sheet_is_flat_inside_with_a_thin_light_line_round_it() {
+    use crate::library_screen_tests::state;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    // No covers painted: the page behind the sheet is plain, so only the glass's own light shows.
+    let (_db, mut st) = state(0, true, Look::Modern);
+    shot(&gl, &mut r, &mut pages, &mut st);
+    st.lib_sheet_open = true;
+    let px = settled(&gl, &mut r, &mut pages, &mut st);
+    let p = st.lib_panel().expect("the glass sheet").panel;
+    let d = st.density;
+    // The left edge at the sheet's middle height, read going in.
+    let y = p.y + p.h * 0.5;
+    let lum = |x: f32| px_at(&px, x, y).iter().map(|c| *c as i32).sum::<i32>() / 3;
+    let deep = lum(p.x + 40.0 * d);
+    let line = (0..(2.0 * d) as i32).map(|k| lum(p.x + k as f32)).max().unwrap();
+    assert!(line >= deep + 14, "a thin light line marks the edge: {line} against {deep}");
+    for dp in [4.0, 8.0, 14.0] {
+        assert!((lum(p.x + dp * d) - deep).abs() <= 5, "{dp} dp in, the sheet is as dark as its middle: {} against {deep}", lum(p.x + dp * d));
+    }
+}

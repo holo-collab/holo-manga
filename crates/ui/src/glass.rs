@@ -129,7 +129,6 @@ pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect
 /// which also scales its shadow) and how thick it is.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, fill: Fill, under: u32, big: bool, live: manga_draw::glass::Live) {
-    let _ = big;
     shadow_a(batch, pal, d, rect, radius, live.materialise);
     if !pal.round {
         // Classic: square and flat, as it always was.
@@ -164,6 +163,12 @@ pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect:
             let t = manga_draw::glass::tint(dark);
             batch.glass_flat(rect, radius, [t[0], t[1], t[2], t[3] + 0.2], dark, d, live);
         }
+    }
+    if big {
+        // Apple's panels (sheets, menus, alerts, the tab bar) are flat inside with one thin
+        // light line round them; it comes in with the glass as the panel forms.
+        let line = if dark { Rgba::hex(0xFFFFFF).with_alpha(0.16) } else { Rgba::hex(0x000000).with_alpha(0.06) };
+        batch.outline(rect, Rgba([line.0[0], line.0[1], line.0[2], line.0[3] * live.materialise.clamp(0.0, 1.0)]), radius, d);
     }
 }
 
