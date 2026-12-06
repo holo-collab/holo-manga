@@ -689,7 +689,7 @@ fn looking_for_sharers_shows_only_while_the_addon_has_nothing_to_read() {
 
 #[test]
 fn the_addons_error_ends_the_loading_with_its_own_words_and_offers_another_version() {
-    let (db, mut st) = loading();
+    let (db, mut st) = played();
     let sentence = "Nobody is sharing this version right now. Pick another one.";
     st.on_torrent_stats_json(&format!(r#"{{"state":"error","down_bps":0,"sharers":0,"have_bytes":0,"waited_ms":5000,"since_last_byte_ms":0,"error":"{sentence}"}}"#));
     let p = st.player.as_ref().unwrap();
@@ -718,4 +718,18 @@ fn the_dry_spell_number_and_the_state_pass_through_from_the_addons_answer() {
     // Words that are not an answer change nothing.
     st.on_torrent_stats_json("not json");
     assert_eq!(st.player_torrent_line().as_deref(), Some("Paused on mobile data"));
+}
+
+#[test]
+fn the_addons_error_for_a_version_it_has_not_heard_of_yet_is_not_shown() {
+    // Right after the pick the add-on has not yet been given the version (the resolve is still
+    // running), so its stats say "This version is not being played." That is not a failure.
+    let (_db, mut st) = loading();
+    st.on_torrent_stats_json(r#"{"state":"error","down_bps":0,"sharers":0,"have_bytes":0,"waited_ms":0,"since_last_byte_ms":0,"error":"This version is not being played."}"#);
+    assert!(st.player.as_ref().unwrap().error.is_none(), "the pick is still being resolved");
+    assert!(st.player.as_ref().unwrap().loading);
+    // Once the resolve has answered, the same words are the add-on's real word.
+    st.on_video_resolved_for(&format!("tio|{H1}|15"), &resolved(&format!("tio|{H1}|15")), "");
+    st.on_torrent_stats_json(r#"{"state":"error","error":"The add-on lost this version."}"#);
+    assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some("The add-on lost this version."));
 }

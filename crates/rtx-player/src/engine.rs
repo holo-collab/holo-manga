@@ -851,6 +851,9 @@ struct Player<'a> {
     fps: f64,
     speed: f64,
     paused: bool,
+    /// mpv's last track list (text) and whether the first start of playback was checked against it.
+    track_json: String,
+    video_checked: bool,
     /// mpv says it waits for the network cache.
     cache_wait: bool,
     /// mpv's `core-idle`: nothing is being shown or played yet (at the start, after a seek, or
@@ -995,6 +998,8 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         fps: 0.0,
         speed: 1.0,
         paused: false,
+        track_json: String::new(),
+        video_checked: false,
         cache_wait: false,
         core_idle: true,
         live_frames,
@@ -1140,6 +1145,8 @@ impl Player<'_> {
                     return Ok(true);
                 }
                 Event::Ended(Some(why)) => {
+                    // Nothing to play because the only picture is one it cannot decode: say that.
+                    let why = if dropped_video(&self.track_json).is_some() { CANT_SHOW.to_string() } else { why };
                     (self.note)(Note::Failed(why));
                     return Ok(true);
                 }
@@ -1162,11 +1169,7 @@ impl Player<'_> {
                     ("estimated-vf-fps", Value::Double(f)) if self.fps <= 0.0 => self.fps = f,
                     ("speed", Value::Double(s)) => self.speed = s,
                     ("track-list", Value::Str(json)) => {
-                        if let Some(codec) = dropped_video(&json) {
-                            (self.note)(Note::Said(format!("the player library could not open the {codec} picture; the window would stay black")));
-                            (self.note)(Note::Failed(CANT_SHOW.to_string()));
-                            return Ok(true);
-                        }
+                        self.track_json = json.clone();
                         let tracks = parse_track_list(&json);
                         if tracks != self.tracks {
                             (self.note)(Note::Said(format!("tracks in the file: {tracks:?}")));
@@ -1176,9 +1179,20 @@ impl Player<'_> {
                     }
                     _ => {}
                 },
-                Event::Seek => {
+                Event::Seek | Event::Restart => {
                     if let Some(f) = &mut self.frames {
                         f.have_prev = false;
+                    }
+                    // The first time playback has really started the decoders are up: a picture
+                    // track that is still not in use is one this computer cannot decode. (Asked at
+                    // the start of the file it would be a false alarm: nothing is selected yet.)
+                    if matches!(e, Event::Restart) && !std::mem::replace(&mut self.video_checked, true) {
+                        let now = self.mpv.get_string("track-list").unwrap_or_else(|| self.track_json.clone());
+                        if let Some(codec) = dropped_video(&now) {
+                            (self.note)(Note::Said(format!("the player library could not open the {codec} picture; the window would stay black")));
+                            (self.note)(Note::Failed(CANT_SHOW.to_string()));
+                            return Ok(true);
+                        }
                     }
                 }
                 Event::Other => {}

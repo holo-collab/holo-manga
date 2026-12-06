@@ -158,7 +158,8 @@ impl AppState {
         let state = v.get("state").and_then(|x| x.as_str()).unwrap_or("");
         if state == "error" {
             let said = v.get("error").and_then(|x| x.as_str()).filter(|e| !e.is_empty());
-            let loading = self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some() && p.error.is_none() && (p.loading || p.buffering));
+            // Not while the pick is still being resolved: the add-on does not know the version yet.
+            let loading = self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some() && p.error.is_none() && !p.loading && p.buffering);
             if loading {
                 self.on_playback_error(said.unwrap_or("The add-on could not load this version."));
             }

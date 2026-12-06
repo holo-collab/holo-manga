@@ -69,6 +69,8 @@ pub enum Event {
     Shutdown,
     /// A jump in the video: the frame before is no neighbour of the next.
     Seek,
+    /// Playback (re)started: the first one is when the picture and sound decoders are up.
+    Restart,
     Property(String, Value),
     /// The file ended: None at its end or when stopped, else why it couldn't play.
     Ended(Option<String>),
@@ -260,7 +262,8 @@ impl Mpv {
                 // Reason 4 is an error; the others are the end, a stop, a quit or a redirect.
                 Some(Event::Ended((end.reason == 4).then(|| unsafe { CStr::from_ptr((self.calls.error_string)(end.error)) }.to_string_lossy().into_owned())))
             }
-            20 | 21 => Some(Event::Seek),
+            20 => Some(Event::Seek),
+            21 => Some(Event::Restart),
             22 => {
                 let p = unsafe { &*(e.data as *const RawProperty) };
                 let name = unsafe { CStr::from_ptr(p.name) }.to_string_lossy().into_owned();
