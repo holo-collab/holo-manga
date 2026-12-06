@@ -192,6 +192,8 @@ struct Shared {
     tio_pin: Mutex<torrentio::Pin>,
     /// Its download is running, and the Cancel button for it.
     tio_getting: std::sync::atomic::AtomicBool,
+    /// Where its file comes from (the release, or the test override).
+    tio_base: Mutex<String>,
     tio_stop: crate::addons::Stop,
 }
 
@@ -655,6 +657,7 @@ impl Host {
             torrentio: Mutex::new(None),
             tio_pin: Mutex::new(torrentio::pinned()),
             tio_getting: std::sync::atomic::AtomicBool::new(false),
+            tio_base: Mutex::new(torrentio::base()),
             tio_stop: crate::addons::Stop::default(),
         });
         let watch = Arc::downgrade(&shared);
@@ -682,7 +685,7 @@ impl Host {
             let r = if torrentio::present(&s.data, &pin) {
                 Ok(())
             } else {
-                let fetch = torrentio::fetcher(&torrentio::base(), pin.asset);
+                let fetch = torrentio::fetcher(&s.tio_base.lock().unwrap().clone(), pin.asset);
                 let say = |done: u64, total: u64| s.send(Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }));
                 torrentio::download(&s.data, &pin, &fetch, &say, &s.tio_stop)
             };
@@ -737,6 +740,13 @@ impl Host {
             Engine::On(e) => Some(e.helper_pid()),
             _ => None,
         }
+    }
+
+    /// Test aid: check the add-on against this file, and fetch it from here.
+    #[cfg(test)]
+    pub fn use_torrentio(&self, pin: torrentio::Pin, base: &str) {
+        *self.shared.tio_pin.lock().unwrap() = pin;
+        *self.shared.tio_base.lock().unwrap() = base.to_string();
     }
 
     /// Whether the extension helper is running now.
@@ -1303,6 +1313,174 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- the Torrentio add-on's route ----
+
+    const TIO: i64 = manga_core::addons::TORRENTIO_ANIME;
+
+    /// A host with the add-on downloaded (the fake one), and the helper's own fake beside it.
+    fn with_addon(name: &str) -> (Host, mpsc::Receiver<Msg>, PathBuf) {
+        let dir = data(name);
+        let pin = torrentio::install_fake(&dir);
+        let (host, rx) = fake(&dir);
+        host.use_torrentio(pin, "unused");
+        (host, rx, dir)
+    }
+
+    fn started(dir: &Path) -> usize {
+        std::fs::read_to_string(torrentio::dir(dir).join("data/started.log")).map(|t| t.lines().count()).unwrap_or(0)
+    }
+
+    #[test]
+    fn a_reserved_source_goes_to_the_addon_and_java_never_starts() {
+        let (host, rx, dir) = with_addon("tio-route");
+        host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Search, query: "frieren".into(), page: 1, filters: String::new() });
+        let Msg::Feed { source_id, items, more, err, .. } = next_not_sources(&rx) else { panic!("not a feed") };
+        assert_eq!((source_id, err, more), (TIO, None, false));
+        assert_eq!((items[0].title.as_str(), items[0].url.as_str(), items[0].source_id), ("Frieren", "kitsu:1", TIO));
+        host.handle(AppCmd::FetchGlobalSearch { source_id: TIO, query: "frieren".into() });
+        let Msg::GlobalSearch { items, err, .. } = next_not_sources(&rx) else { panic!("not a search") };
+        assert_eq!((items.len(), err), (1, None));
+        host.handle(AppCmd::FetchMangaDetails { source_id: TIO, manga_url: "kitsu:1".into() });
+        let Msg::Details { item, err } = next_not_sources(&rx) else { panic!("not details") };
+        assert_eq!((item.title.as_str(), item.status, err), ("Frieren", 2, None));
+        host.handle(AppCmd::FetchChapters { source_id: TIO, manga_url: "kitsu:1".into(), background: true });
+        let Msg::Chapters { chapters, err, .. } = next_not_sources(&rx) else { panic!("not chapters") };
+        assert_eq!((chapters.len(), chapters[0].url.as_str(), err), (2, "series/kitsu:1:2", None));
+        host.handle(AppCmd::FetchVideos { source_id: TIO, episode_url: "series/kitsu:1:1".into() });
+        let Msg::Videos { json, err } = next_not_sources(&rx) else { panic!("not videos") };
+        assert_eq!(err, "");
+        assert!(json.contains("1080p") && json.contains("tio|"), "{json}");
+        assert!(!host.engine_running(), "the extension helper (Java) was never needed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reserved_source_without_the_addon_says_where_to_get_it() {
+        let dir = data("tio-missing");
+        let (host, rx) = fake(&dir);
+        host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        let Msg::Feed { err, items, .. } = next_not_sources(&rx) else { panic!("not a feed") };
+        assert_eq!(err.as_deref(), Some("Needs Torrentio. Get it in Add-ons."));
+        assert!(items.is_empty() && !host.engine_running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_tio_token_resolves_through_the_addon() {
+        let (host, rx, dir) = with_addon("tio-resolve");
+        host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
+        let Msg::Resolved { json, err } = next_not_sources(&rx) else { panic!("not resolved") };
+        assert_eq!(err, "");
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert!(v["url"].as_str().unwrap().contains("/stream/"), "{json}");
+        host.handle(AppCmd::ResolveVideo { token: "tio|bad|1".into() });
+        let Msg::Resolved { err, .. } = next_not_sources(&rx) else { panic!("not resolved") };
+        assert_eq!(err, "Nobody is sharing this version right now. Pick another one.");
+        // The version list has nothing lazy to open.
+        host.handle(AppCmd::LoadHoster { token: "tio|series/kitsu:1:1".into() });
+        let Msg::Hoster { json, err, .. } = next_not_sources(&rx) else { panic!("not a hoster") };
+        assert_eq!((json.as_str(), err.as_str()), ("[]", ""));
+        assert!(!host.engine_running());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_addon_address_plays_without_the_relay() {
+        let (host, rx, dir) = with_addon("tio-play");
+        host.handle(AppCmd::ResolveVideo { token: format!("tio|{}|3", "a".repeat(40)) });
+        let Msg::Resolved { json, .. } = next_not_sources(&rx) else { panic!("not resolved") };
+        let url = serde_json::from_str::<Value>(&json).unwrap()["url"].as_str().unwrap().to_string();
+        host.handle(AppCmd::PlayVideo { url: url.clone(), headers: Vec::new(), resume_ms: 5, title: "Ep".into() });
+        let Msg::PlayAt { url: played, hold, resume_ms, .. } = next_not_sources(&rx) else { panic!("not playing") };
+        assert_eq!((played, resume_ms), (url, 5), "the player gets the add-on's own address");
+        assert!(hold.is_none(), "nothing of the extension helper is held");
+        assert!(!host.engine_running(), "no relay, so no Java");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reserved_source_cover_is_fetched_directly() {
+        let (host, rx, dir) = with_addon("tio-cover");
+        host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        let Msg::Feed { items, .. } = next_not_sources(&rx) else { panic!("not a feed") };
+        host.handle(AppCmd::FetchCoverImage { source_id: TIO, cover_key: "k".into(), url: items[0].thumbnail_url.clone() });
+        let Msg::Cover { w, rgba, .. } = next_not_sources(&rx) else { panic!("not a cover") };
+        assert_eq!((w, &rgba[..4]), (COVER_PX, &[0u8, 255, 0, 255][..]));
+        assert!(!host.engine_running(), "a plain download, no extension");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reserved_source_has_no_filters() {
+        let (host, rx, dir) = with_addon("tio-filters");
+        host.handle(AppCmd::FetchSourceFilters { source_id: TIO });
+        let Msg::Filters { source_id, json } = next_not_sources(&rx) else { panic!("not filters") };
+        assert_eq!((source_id, json.as_str()), (TIO, "[]"));
+        host.handle(AppCmd::OpenSourceSettings { source_id: TIO });
+        let Msg::Settings { json, err, .. } = next_not_sources(&rx) else { panic!("not settings") };
+        assert_eq!((json.as_str(), err.as_str()), ("[]", ""));
+        assert!(!host.engine_running());
+        assert_eq!(started(&dir), 0, "asking for filters does not wake the add-on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_addon_starts_on_first_use_only() {
+        let (host, rx, dir) = with_addon("tio-lazy");
+        host.handle(AppCmd::ReloadExtensions);
+        let Msg::Sources(_) = next(&rx) else { panic!("not the source list") };
+        feed(&host); // an ordinary source: not the add-on's
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { .. }));
+        assert_eq!(started(&dir), 0, "opening the app and browsing other sources never starts it");
+        for _ in 0..2 {
+            host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+            assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }));
+        }
+        assert_eq!(started(&dir), 1, "the first use started it once, the second used the same");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_download_runs_to_ready_and_delete_takes_it_away() {
+        use crate::host::AddonNews;
+        let dir = data("tio-get");
+        let src = data("tio-get-src");
+        let pin = torrentio::install_fake(&src);
+        std::fs::rename(torrentio::dir(&src).join(torrentio::EXE), src.join(pin.asset)).unwrap();
+        let (host, rx) = fake(&dir);
+        host.use_torrentio(pin, src.to_str().unwrap());
+        host.handle(AppCmd::GetTorrentio);
+        let mut last = (0, 0);
+        loop {
+            match next_not_sources(&rx) {
+                Msg::Addon(AddonNews::Progress { addon: Addon::Torrentio, done, total }) => last = (done, total),
+                Msg::Addon(AddonNews::Done(Addon::Torrentio)) => break,
+                Msg::Addon(AddonNews::Failed(_, why)) => panic!("failed: {why}"),
+                _ => {}
+            }
+        }
+        assert_eq!(last, (pin.size, pin.size));
+        assert!(torrentio::present(&dir, &pin));
+        host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        loop {
+            match next_not_sources(&rx) {
+                Msg::Feed { err, .. } => break assert_eq!(err, None),
+                _ => {}
+            }
+        }
+        let pid = host.shared.tio_running().expect("it is running").pid();
+        host.handle(AppCmd::DeleteAddon(Addon::Torrentio));
+        loop {
+            if let Msg::Addon(AddonNews::Deleted(Addon::Torrentio)) = next_not_sources(&rx) {
+                break;
+            }
+        }
+        assert!(!torrentio::dir(&dir).exists());
+        assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1, "the add-on's process is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&src);
     }
 
     #[test]

@@ -385,6 +385,19 @@ impl Drop for Torrentio {
     }
 }
 
+/// Test aid: puts the fake add-on (a script) where the real file would sit, and says what to pin.
+#[cfg(test)]
+pub fn install_fake(data: &Path) -> Pin {
+    use sha2::Digest;
+    let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/fake_torrentio.py")).unwrap();
+    let dir = dir(data);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(EXE), &bytes).unwrap();
+    make_runnable(&dir.join(EXE));
+    let sum: String = sha2::Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+    Pin { asset: "fake", size: bytes.len() as u64, sha256: Box::leak(sum.into_boxed_str()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,16 +413,6 @@ mod tests {
         let d = std::env::temp_dir().join(format!("holo-tio-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
-    }
-
-    /// Puts the fake add-on where the real one would sit, and says what to pin for it.
-    fn install_fake(data: &Path) -> Pin {
-        let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/testdata/fake_torrentio.py")).unwrap();
-        let dir = dir(data);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(EXE), &bytes).unwrap();
-        make_runnable(&dir.join(EXE));
-        Pin { asset: "fake", size: bytes.len() as u64, sha256: Box::leak(sha256_hex(&bytes).into_boxed_str()) }
     }
 
     fn gone(pid: u32) -> bool {
