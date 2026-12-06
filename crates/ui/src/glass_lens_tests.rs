@@ -43,10 +43,10 @@ fn at_rest(pal: &Palette, on: bool, page: u64) -> Batch {
 #[test]
 fn without_the_lens_a_switch_draws_exactly_what_it_always_did() {
     const PINS: [(&str, bool, u64); 6] = [
-        ("light", false, 5637419962506501282),
-        ("light", true, 1034951323238733498),
-        ("dark", false, 7666581133197152191),
-        ("dark", true, 3433645912810780953),
+        ("light", false, 16419232842845358617),
+        ("light", true, 3542291978071344451),
+        ("dark", false, 3799231715603055783),
+        ("dark", true, 10412254573782680112),
         ("classic", false, 5141976696976871846),
         ("classic", true, 4326170206195431628),
     ];
@@ -177,7 +177,7 @@ fn tab_mark(pal: &Palette, fade: f32, moving: bool, page: u64) -> Batch {
 /// Modern with Frosted glass off.
 #[test]
 fn without_the_lens_the_tab_mark_is_the_flat_pill_it_always_was() {
-    const PINS: [(&str, u64); 3] = [("light", 14497123272205321368), ("dark", 2065712856069005232), ("classic", 1120763481121129152)];
+    const PINS: [(&str, u64); 3] = [("light", 15397825829806581064), ("dark", 1588012556911083332), ("classic", 1120763481121129152)];
     set_lens(false);
     set_touch(None);
     for (k, (name, pin)) in PINS.into_iter().enumerate() {
@@ -262,7 +262,7 @@ fn slider_at(grown: bool, page: u64) -> Batch {
 /// from the build before): the lens off, held or not.
 #[test]
 fn without_the_lens_the_slider_draws_exactly_what_it_always_did() {
-    const PINS: [(bool, u64); 2] = [(false, 10372752026580194676), (true, 12517510846879205566)];
+    const PINS: [(bool, u64); 2] = [(false, 656305299064978313), (true, 10262964762191060007)];
     set_lens(false);
     set_touch(Some((SLIDER.x + SLIDER.w * 0.4, SLIDER.y + SLIDER.h * 0.5)));
     for (k, (grown, pin)) in PINS.into_iter().enumerate() {

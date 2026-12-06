@@ -1775,8 +1775,8 @@ impl AppState {
     pub fn search_ink(&self) -> (u32, u32) {
         match (self.settings.look, self.dark()) {
             (Look::Classic, _) => (0xF5F5F5, 0x7A7A7A),
-            (_, true) => (0xEEF2F7, 0x8E97A5),
-            (_, false) => (0x11151C, 0x7C8594),
+            (_, true) => (0xFFFFFF, 0x98989F),
+            (_, false) => (0x000000, 0x8A8A8E),
         }
     }
 

@@ -165,7 +165,7 @@ fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &
             let text = manga_core::ui::badge_str(item.unread_count, &mut buf);
             let (em, weight) = (pal.px(Role::Badge, d), pal.weight(Role::Badge));
             let tw = st.cached_text_w(text, em, || r.measure(text, em, 80.0 * d, weight));
-            batch.rect(l.badge, Rgba::hex(0x0E1116).with_alpha(0.75), l.badge.h * 0.5);
+            batch.rect(l.badge, Rgba::hex(0x000000).with_alpha(0.75), l.badge.h * 0.5);
             r.text(gl, batch, text, l.badge.x + (l.badge.w - tw) * 0.5, label_baseline(l.badge.y, l.badge.h, em), em, l.badge.w, Rgba::hex(0xFFFFFF), weight);
         }
         if picking {
@@ -323,7 +323,7 @@ pub(crate) fn draw_cover_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     let (em, weight) = (pal.px(Role::Badge, d), pal.weight(Role::Badge));
     let tw = st.cached_text_w(text, em, || r.measure(text, em, 80.0 * d, weight));
     let b = Rect::new(rect.x + 6.0 * d, rect.y + 6.0 * d, (tw + 12.0 * d).max(22.0 * d), 20.0 * d);
-    batch.rect(b, Rgba::hex(0x0E1116).with_alpha(0.75), 10.0 * d);
+    batch.rect(b, Rgba::hex(0x000000).with_alpha(0.75), 10.0 * d);
     r.text(gl, batch, text, b.x + (b.w - tw) * 0.5, label_baseline(b.y, b.h, em), em, b.w, Rgba::hex(0xFFFFFF), weight);
 }
 
@@ -335,7 +335,7 @@ pub(crate) fn draw_cover_tick(batch: &mut Batch, st: &AppState, pal: &Palette, c
     if picked {
         glass::draw_tick(batch, pal, d, cx, cy, true);
     } else {
-        batch.rect(t, Rgba::hex(0x0E1116).with_alpha(0.35), t.h * 0.5);
+        batch.rect(t, Rgba::hex(0x000000).with_alpha(0.35), t.h * 0.5);
         batch.outline(t, Rgba::hex(0xFFFFFF), t.h * 0.5, 1.5 * d);
     }
 }

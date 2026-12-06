@@ -114,9 +114,9 @@ pub fn consts_glsl() -> String {
     TABLE.iter().map(|(n, v)| format!("const float {n} = {v:?};\n")).collect()
 }
 
-/// The tint of the glass: dark `(0.10, 0.12, 0.15)` at 0.49, light white at 0.53.
+/// The tint of the glass: dark neutral grey `(0.11, 0.11, 0.11)` at 0.49, light white at 0.53.
 pub fn tint(dark: bool) -> [f32; 4] {
-    if dark { [0.10, 0.12, 0.15, 0.49] } else { [1.0, 1.0, 1.0, 0.53] }
+    if dark { [0.11, 0.11, 0.11, 0.49] } else { [1.0, 1.0, 1.0, 0.53] }
 }
 
 /// How large glass of this height counts, 0 (a button) to 1 (a menu or sheet).
