@@ -352,6 +352,21 @@ pub fn plan_when_late(way: GiveWay, live: u32, size: UpSize, sizes: UpSizes, wor
     (s != size || fit < live).then_some(Plan { pictures: fit, size: s })
 }
 
+/// Whether a lowered state is worth telling: only when it is lower than what the person was
+/// last told (a window going full screen and back asks the card again, and lands in the same
+/// place: no second note for that).
+pub fn note_due(told: Option<(u32, UpSize)>, now: (u32, UpSize)) -> bool {
+    let rank = |s: UpSize| match s {
+        UpSize::Screen => 2,
+        UpSize::P1440 => 1,
+        UpSize::Video => 0,
+    };
+    match told {
+        None => true,
+        Some(t) => now.0 < t.0 || rank(now.1) < rank(t.1),
+    }
+}
+
 /// What the person is told, in everyday words, when the plan changed something.
 pub fn lowered_note(was: (u32, UpSize), plan: Plan) -> String {
     let size = match plan.size {
@@ -766,6 +781,11 @@ struct Player<'a> {
     /// How far the upscaler enlarges now (lowered when the card is out of time, and the
     /// person keeps the smooth motion).
     up_size: UpSize,
+    /// The state before the current run of step-downs, and when the last step came: the
+    /// person is told once the card has settled, not at every step.
+    chain: Option<((u32, UpSize), Instant)>,
+    /// The lowest state the person was told about.
+    told_lowered: Option<(u32, UpSize)>,
     state: State,
     told: State,
     told_at: Instant,
@@ -896,6 +916,8 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         live_frames,
         late_streak: 0,
         up_size: UpSize::Screen,
+        chain: None,
+        told_lowered: None,
         state: State::default(),
         told: State::default(),
         told_at: Instant::now(),
@@ -947,11 +969,13 @@ impl Player<'_> {
             Ctl::Subtitle(Some(f)) => m.command(&["sub-add", &f.to_string_lossy(), "select"]),
             Ctl::Subtitle(None) => m.command(&["set", "sid", "no"]),
             Ctl::Size(w, h) => {
-                self.opts.size = (w.max(2), h.max(2));
                 // A different size is a real change: the card gets another try at the full set.
-                self.live_frames = self.opts.frames;
-                self.late_streak = 0;
-                self.up_size = UpSize::Screen;
+                if self.opts.size != (w.max(2), h.max(2)) {
+                    self.live_frames = self.opts.frames;
+                    self.late_streak = 0;
+                    self.up_size = UpSize::Screen;
+                }
+                self.opts.size = (w.max(2), h.max(2));
                 self.fit()?;
                 // Redraw at the new size even while paused.
                 self.render()
@@ -959,6 +983,7 @@ impl Player<'_> {
             Ctl::GiveWay(w) => {
                 if self.opts.give_way != w {
                     self.opts.give_way = w;
+                    self.told_lowered = None;
                     self.live_frames = self.opts.frames;
                     self.late_streak = 0;
                     self.up_size = UpSize::Screen;
@@ -1007,6 +1032,7 @@ impl Player<'_> {
         self.live_frames = self.opts.frames;
         self.late_streak = 0;
         self.up_size = UpSize::Screen;
+        self.told_lowered = None;
         self.pace = screen_pace(&self.opts.set);
         self.last_swap = None;
         self.fit()?;
@@ -1242,6 +1268,17 @@ impl Player<'_> {
 
     fn render_inner(&mut self) -> Result<(), String> {
         let begin = Instant::now();
+        // Once the card has stayed put for a moment, the person hears about the step-downs, once.
+        if let Some((from, at)) = self.chain
+            && at.elapsed() > Duration::from_millis(1500)
+        {
+            self.chain = None;
+            let now = (self.live_frames, self.up_size);
+            if now != from && note_due(self.told_lowered, now) {
+                self.told_lowered = Some(self.told_lowered.map_or(now, |t| (t.0.min(now.0), if now.1 == UpSize::Screen { t.1 } else { now.1 })));
+                (self.note)(Note::Lowered(lowered_note(from, Plan { pictures: now.0, size: now.1 })));
+            }
+        }
         let Some(t) = &self.target else {
             // No picture yet: let mpv count the frame as drawn.
             return Ok(());
@@ -1339,9 +1376,9 @@ impl Player<'_> {
                 self.up_size = plan.size;
                 self.fit()?;
             }
-            let note = lowered_note(was, plan);
-            (self.note)(Note::Said(format!("the card can't keep up: {} pictures for each video frame, enlarging {:?}. {note}", plan.pictures, plan.size)));
-            (self.note)(Note::Lowered(note));
+            (self.note)(Note::Said(format!("the card can't keep up: {} pictures for each video frame, enlarging {:?}", plan.pictures, plan.size)));
+            let first = self.chain.map_or(was, |(c, _)| c);
+            self.chain = Some((first, Instant::now()));
         }
         self.swap();
         Ok(())
@@ -1539,6 +1576,17 @@ mod tests {
         assert_eq!(plan_when_late(GiveWay::SmoothMotion, 5, UpSize::Screen, sizes, 80.0, 16.7), Some(Plan { pictures: 4, size: UpSize::Video }));
         // Already at the smallest size and two pictures: nothing left to give.
         assert_eq!(plan_when_late(GiveWay::SmoothMotion, 2, UpSize::Video, sizes, 60.0, 16.7), None);
+    }
+
+    #[test]
+    fn a_step_down_is_told_once_and_not_again_for_the_same_state() {
+        use super::{note_due, UpSize};
+        assert!(note_due(None, (2, UpSize::Screen)), "the first time");
+        assert!(!note_due(Some((2, UpSize::Screen)), (2, UpSize::Screen)), "the same place again: nothing to say");
+        assert!(note_due(Some((3, UpSize::Screen)), (2, UpSize::Screen)), "lower than last told: say it");
+        assert!(!note_due(Some((2, UpSize::Screen)), (3, UpSize::Screen)), "higher than last told: nothing lowered");
+        assert!(note_due(Some((4, UpSize::Screen)), (4, UpSize::P1440)), "the enlargement went down");
+        assert!(!note_due(Some((4, UpSize::P1440)), (4, UpSize::Screen)), "up again is not a lowering");
     }
 
     #[test]
