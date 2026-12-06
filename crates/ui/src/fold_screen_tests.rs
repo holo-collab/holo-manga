@@ -1,0 +1,116 @@
+//! The Fold open (690 x 830 dp at 2.5x) drawn by the real screen code: every tab page and the
+//! pages opened from it, dark and light. `FOLD_SHOTS=/path/prefix` saves each as raw RGBA
+//! (`prefix-<name>.rgba`, 1725 x 2075) for a look. `VK_DRIVER_FILES=... cargo test -p manga-ui
+//! --features wgpu fold_screen`.
+
+use manga_core::db::MangaDb;
+use manga_core::model::{Category, ChapterItem, Look, MangaItem, SourceInfo, ThemeMode};
+use manga_core::ui::{AppState, MainTab, Screen, SettingsSection};
+use manga_draw::batch::{Batch, KIND_GLASS};
+use manga_platform::gpu::Gl;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+
+use crate::draw_ui::draw_app;
+
+const D: f32 = 2.5;
+const W: u32 = 1725;
+const H: u32 = 2075;
+
+fn fold(dark: bool, look: Look, titles: usize, cats: usize) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    for i in 0..titles {
+        let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("A long title number {i} that wraps"), in_library: true, unread_count: (i % 4) as i32, ..Default::default() }).unwrap();
+        let chs: Vec<ChapterItem> = (1..=8).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Chapter {c}"), chapter_number: c as f32, ..Default::default() }).collect();
+        db.sync_chapters(m.id, &chs, 100).unwrap();
+    }
+    let mut st = AppState::new(D);
+    st.width = W as f32;
+    st.height = H as f32;
+    st.top_ins = 24.0 * D;
+    st.bot_ins = 16.0 * D;
+    st.clock_ms = 1_796_328_000_000;
+    st.load_from_db(&db);
+    if titles > 0 {
+        // The first title was being read, so the Library shows its Continue card.
+        let m = st.library[0].clone();
+        let c = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.name == "Chapter 3").unwrap();
+        db.update_chapter_progress(c.id, m.id, 4, 20, false, 10, true).unwrap();
+        st.load_from_db(&db);
+    }
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.settings.reader_hint_seen = true;
+    st.settings.new_look_note_seen = true;
+    st.settings.frosted_glass = true;
+    st.settings.theme_mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    st.sources = vec![SourceInfo { id: 5, name: "Source".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
+    st.categories = (1..=cats as i64).map(|i| Category { id: i, name: format!("Category {i}"), sort_order: i as i32 }).collect();
+    st.screen = Screen::Main(MainTab::Library);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, name: &str) -> Batch {
+    let mut batch = Batch::new();
+    for _ in 0..40 {
+        st.advance_motion_ms(100.0);
+        draw_app(gl, r, pages, &mut batch, st);
+        if !r.wants_redraw() {
+            break;
+        }
+    }
+    if let Ok(prefix) = std::env::var("FOLD_SHOTS") {
+        std::fs::write(format!("{prefix}-{name}.rgba"), gl.capture((W, H))).unwrap();
+    }
+    batch
+}
+
+fn gpu() -> Option<(Gl, Renderer, PagePass)> {
+    let gl = Gl::headless()?;
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let pages = PagePass::new(&gl);
+    Some((gl, r, pages))
+}
+
+#[test]
+fn the_fold_pages_draw_and_no_glass_lies_over_the_rail_except_the_rail() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = fold(dark, Look::Modern, 12, 0);
+        for tab in MainTab::ALL {
+            st.switch_main_tab(tab, &db);
+            let b = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-{tab:?}"));
+            let left = st.content_left();
+            assert!(left > 0.0);
+            // The rail's panel is the one glass piece that may lie in the strip at the left.
+            let strays: Vec<[f32; 4]> = b.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[0] < left - 2.0 && i.rect[2] < left * 1.5 && i.rect[0] + i.rect[2] > left + 2.0).map(|i| i.rect).collect();
+            assert!(strays.is_empty(), "{tag} {tab:?}: glass crosses the rail's edge: {strays:?}");
+            let wide: Vec<[f32; 4]> = b.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.rect[1] > 0.0 && i.rect[0] < left - 2.0 && i.rect[0] + i.rect[2] > left + 2.0).map(|i| i.rect).collect();
+            assert!(wide.is_empty(), "{tag} {tab:?}: glass starts over the rail and runs into the page: {wide:?}");
+        }
+        st.switch_main_tab(MainTab::More, &db);
+        st.push_screen(Screen::Settings);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-Settings"));
+        st.push_screen(Screen::SettingsSub(SettingsSection::Appearance));
+        let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-SettingsAppearance"));
+    }
+}
+
+/// Classic and Modern with Frosted glass off on the same shape, for a look (no assertions).
+#[test]
+fn the_fold_in_classic_and_flat_modern_draws() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (look, frosted, tag) in [(Look::Classic, true, "classic"), (Look::Modern, false, "flat")] {
+        for cats in [0usize, 5] {
+            let (db, mut st) = fold(true, look, 12, cats);
+            st.settings.frosted_glass = frosted;
+            st.settings.show_category_tabs = true;
+            for tab in [MainTab::Library, MainTab::More] {
+                st.switch_main_tab(tab, &db);
+                let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-c{cats}-{tab:?}"));
+            }
+        }
+    }
+}

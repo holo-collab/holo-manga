@@ -549,6 +549,15 @@ pub enum PendingPrivateAction {
     ClearPrivateLibrary,
 }
 
+/// A tall unfolded phone (580 to 900 dp wide) in Modern: true gives the restyled glass side rail
+/// beside the tab pages (B), false the phone's layout with the floating bar (A). One constant.
+pub const UNFOLDED_RAIL: bool = true;
+/// A screen lower than this many dp always keeps the side rail. A phone on its side is about 400
+/// dp tall and the floating bar plus the header would take a third of it; the tall Fold shape
+/// is over 690, so 500 sits well between the two.
+pub const RAIL_ALWAYS_BELOW_DP: f32 = 500.0;
+/// The glass rail's strip: a 68 dp panel with 12 dp round it.
+pub const RAIL_GLASS_W_DP: f32 = 92.0;
 pub const PROMPT_ADD_REPO: i32 = 1;
 pub const PROMPT_ADD_CATEGORY: i32 = 2;
 pub const PROMPT_TRANSLATE_ADDRESS: i32 = 3;
@@ -1360,6 +1369,9 @@ pub struct AppState {
     pub cmds: Vec<AppCmd>,
     /// Running in the desktop window: layouts for a wide window and a mouse.
     pub desktop: bool,
+    /// Which layout a tall unfolded phone gets: true the restyled side rail, false the phone's
+    /// own layout with the floating bar. Starts at `UNFOLDED_RAIL`; tests flip it.
+    pub unfolded_rail: bool,
     /// The computer's graphics card and video player can run NVIDIA RTX Super Resolution.
     pub rtx_video: bool,
     /// ...and RTX Video HDR, which turns ordinary video into HDR.
@@ -1675,6 +1687,7 @@ impl AppState {
             toast_pressed: false,
             cmds: Vec::new(),
             desktop: false,
+            unfolded_rail: UNFOLDED_RAIL,
             rtx_video: false,
             rtx_hdr: false,
             graphics_name: String::new(),
@@ -3336,7 +3349,7 @@ impl AppState {
     /// of its own under the title row (the boards' tab header). On a computer, and in
     /// Classic, it stays in the title row.
     pub fn media_switch_below(&self) -> bool {
-        self.modern() && self.phone_layout() && !self.use_nav_rail() && self.shows_media_switch()
+        self.modern() && self.phone_layout() && (!self.use_nav_rail() || self.rail_glass()) && self.shows_media_switch()
     }
 
     pub fn tab_bar_height(&self) -> f32 {
@@ -3352,11 +3365,23 @@ impl AppState {
         matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide() && !self.narrow_desk() && !self.unfolded_glass()
     }
 
-    /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide: the phone's glass pages
-    /// and floating tab bar, as a computer's window of that width has, instead of the flat side
-    /// rail and the older pages. Classic and wider tablets keep the rail.
+    /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide, on a screen tall enough
+    /// for the bar, and with `unfolded_rail` off: the phone's glass pages and floating tab bar,
+    /// as a computer's window of that width has, instead of the side rail. Classic, tablets of
+    /// 900 dp and over and short screens always keep the rail.
     pub fn unfolded_glass(&self) -> bool {
-        self.modern() && !self.desktop && self.width / self.density.max(1.0) < 900.0
+        self.modern() && !self.desktop && self.width / self.density.max(1.0) < 900.0 && !self.too_low_for_bar() && !self.unfolded_rail
+    }
+
+    /// Lower than `RAIL_ALWAYS_BELOW_DP` a screen is too low for the floating bar.
+    pub fn too_low_for_bar(&self) -> bool {
+        self.height / self.density.max(1.0) < RAIL_ALWAYS_BELOW_DP
+    }
+
+    /// Modern on an unfolded phone or tablet with the side rail: the rail is an inset glass
+    /// panel, and the tab pages are the phone's glass pages in the room beside it.
+    pub fn rail_glass(&self) -> bool {
+        self.modern() && !self.desktop && self.use_nav_rail()
     }
 
     pub fn nav_rail_width(&self) -> f32 {
@@ -3364,9 +3389,20 @@ impl AppState {
             0.0
         } else if self.wide_sidebar() {
             232.0 * self.density
+        } else if self.rail_glass() {
+            RAIL_GLASS_W_DP * self.density
         } else {
             80.0 * self.density
         }
+    }
+
+    /// Modern's rail on an unfolded phone: an inset glass panel 12 dp in from the strip's left
+    /// and 8 dp under the status bar and above the bottom edge, the way the computer's side panel
+    /// sits in its window.
+    pub fn rail_panel_rect(&self) -> Rect {
+        let d = self.density;
+        let top = self.top_ins + 8.0 * d;
+        Rect::new(12.0 * d, top, (RAIL_GLASS_W_DP - 24.0) * d, (self.height - self.bot_ins - 8.0 * d - top).max(1.0))
     }
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
@@ -3704,7 +3740,7 @@ impl AppState {
         if self.desktop {
             return self.narrow_desk() || self.desk_glass_screen();
         }
-        !self.use_nav_rail()
+        !self.use_nav_rail() || self.rail_glass()
     }
 
     /// The pages that, on a Modern computer beside the side panel, use the glass page layouts
@@ -3735,6 +3771,13 @@ impl AppState {
         let d = self.density;
         if self.wide_sidebar() {
             return self.sidebar_layout();
+        }
+        if self.rail_glass() {
+            // Inside the glass panel, from its top: five items that share what the panel has,
+            // at most 64 dp each.
+            let p = self.rail_panel_rect();
+            let item_h = (64.0 * d).min((p.h - 16.0 * d) / MainTab::ALL.len() as f32);
+            return (p.y + 8.0 * d, item_h);
         }
         let item_h = 72.0 * d;
         let total_h = item_h * MainTab::ALL.len() as f32;
@@ -6256,6 +6299,10 @@ impl AppState {
             if self.modern() && self.wide_sidebar() && !self.sidebar_rect().contains(x, y) {
                 return;
             }
+            // So is the glass rail's: the strip round its panel is not a tab.
+            if self.rail_glass() && !self.rail_panel_rect().contains(x, y) {
+                return;
+            }
             let (start_y, item_h) = self.nav_rail_layout();
             if y >= start_y && y < start_y + item_h * MainTab::ALL.len() as f32 {
                 let idx = ((y - start_y) / item_h).floor() as usize;
@@ -8527,6 +8574,9 @@ mod pop_menu_tests;
 #[cfg(test)]
 #[path = "motion_ui_tests.rs"]
 mod motion_ui_tests;
+#[cfg(test)]
+#[path = "unfolded_rail_tests.rs"]
+mod unfolded_rail_tests;
 pub use ui_motion::{page_key, MenuView, PageGo};
 #[path = "ui_title_search.rs"]
 mod ui_title_search;

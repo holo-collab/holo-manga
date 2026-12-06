@@ -220,7 +220,7 @@ impl AppState {
 
     /// The phone Library in Modern: the one that flows under a one-row header.
     pub fn library_flow(&self) -> bool {
-        self.modern() && self.screen == Screen::Main(MainTab::Library) && ((self.phone_layout() && !self.use_nav_rail()) || self.desk_under_glass())
+        self.modern() && self.screen == Screen::Main(MainTab::Library) && ((self.phone_layout() && (!self.use_nav_rail() || self.rail_glass())) || self.desk_under_glass())
     }
 
     /// The page has reached the header: it shows its small title and frosted edge.

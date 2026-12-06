@@ -613,6 +613,10 @@ impl AppState {
                             // Modern's rows sit inside the inset panel.
                             let p = self.sidebar_rect();
                             Rect::new(p.x + 12.0 * d, start + i as f32 * item, p.w - 24.0 * d, 44.0 * d)
+                        } else if self.rail_glass() {
+                            // The glass rail's items sit inside its inset panel.
+                            let p = self.rail_panel_rect();
+                            Rect::new(p.x + 6.0 * d, start + i as f32 * item, p.w - 12.0 * d, item - 4.0 * d)
                         } else {
                             Rect::new(4.0 * d, start + i as f32 * item, rail - 8.0 * d, item)
                         };

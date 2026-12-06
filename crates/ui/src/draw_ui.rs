@@ -1955,7 +1955,47 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     r.text(gl, batch, &note, panel.x + if modern { 24.0 } else { 20.0 } * d, foot + 32.0 * d, pal.px(Role::Meta, d), w - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
 }
 
+/// Modern's rail on an unfolded phone: an inset panel like the computer's side panel (glass with
+/// Frosted glass on, a flat card without), the chosen item tinted with its icon and word in the
+/// accent, no accent bar and no divider.
+fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    let pal = palette(st);
+    let d = st.density;
+    let rail_w = st.nav_rail_width();
+    let panel = st.rail_panel_rect();
+    // The strip round the panel is the page's own colour (a page beside the rail is shifted
+    // right and this strip would otherwise show what is behind it).
+    batch.rect(Rect::new(0.0, 0.0, rail_w, st.height), Rgba::hex(bg(st)), 0.0);
+    let c = Rgba::hex(pal.card).0;
+    if glass_on(st) {
+        glass::shadow(batch, pal, d, panel, 20.0 * d, true);
+        batch.glass_flat(panel, 20.0 * d, [c[0], c[1], c[2], 0.94], glass::is_dark(pal), d, glass::live());
+    } else {
+        batch.rect(panel, Rgba::hex(pal.card), 20.0 * d);
+    }
+    let (start_y, item_h) = st.nav_rail_layout();
+    let em = pal.px(Role::NavLabel, d);
+    for (i, t) in MainTab::ALL.iter().enumerate() {
+        let y0 = start_y + i as f32 * item_h;
+        let on = *t == active;
+        let cell = Rect::new(panel.x + 6.0 * d, y0, panel.w - 12.0 * d, item_h - 4.0 * d);
+        if on {
+            batch.rect(cell, glass::on_fill(pal), 16.0 * d);
+        }
+        let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.text) };
+        let cx = cell.x + cell.w * 0.5;
+        draw_tab_icon(batch, *t, cx, cell.y + 9.0 * d, d, col, true);
+        let room = cell.w - 2.0 * d;
+        let label = t.label();
+        let tw = r.measure(label, em, room, pal.weight(Role::NavLabel));
+        r.text(gl, batch, label, cx - tw * 0.5, label_baseline(cell.y + 34.0 * d, 16.0 * d, em), em, room, col, pal.weight(Role::NavLabel));
+    }
+}
+
 fn draw_nav_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab) {
+    if st.rail_glass() {
+        return draw_glass_rail(gl, r, batch, st, active);
+    }
     let pal = palette(st);
     let d = st.density;
     let rail_w = st.nav_rail_width();

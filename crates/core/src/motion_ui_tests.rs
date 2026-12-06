@@ -781,6 +781,9 @@ fn classic_and_frosted_glass_off_have_no_search_motion() {
 fn unfolded(look: Look, w_dp: f32) -> (MangaDb, AppState) {
     let (db, mut st) = base(look);
     st.width = w_dp * 3.0;
+    // These are the tests of layout A, the phone's own layout with the floating bar; B (the
+    // glass rail) is in `unfolded_rail_tests`.
+    st.unfolded_rail = false;
     (db, st)
 }
 
