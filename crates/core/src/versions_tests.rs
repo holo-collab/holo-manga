@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::addons::{TORRENTIO_ANIME, is_torrentio_source};
+use super::glass_parts as gp;
 use crate::player::{TorrentStats, parse_videos};
 
 const H1: &str = "091b1b30d24c4d41759da1b0e24ddfffc89925c4";
@@ -387,5 +388,143 @@ fn the_list_opens_on_a_whole_row_with_the_playing_version_in_view() {
         assert!(at_end || (st.jump_scroll / l.row_h).fract().abs() < 1e-3, "a whole row at the top: scroll {} of row {}", st.jump_scroll, l.row_h);
         let r = st.jump_row_rect(11).unwrap();
         assert!(r.y >= l.list.y - 0.5 && r.y + r.h <= l.list.y + l.list.h + 0.5, "the playing one is whole in view");
+    }
+}
+
+// ---- Fix round: dismissing, stale answers, the card's place ----
+
+fn list_dismissals() -> Vec<(&'static str, Box<dyn Fn(&mut AppState, &MangaDb)>)> {
+    vec![
+        ("a tap outside the panel", Box::new(|st, db| {
+            st.on_touch(0, 2.0, 2.0, 5_000, db);
+            st.on_touch(2, 2.0, 2.0, 5_050, db);
+        })),
+        ("the round X of the sheet", Box::new(|st, db| {
+            let l = st.jump_layout().unwrap();
+            let b = l.bar.expect("a sheet on the upright phone").close;
+            tap(st, db, b);
+        })),
+        ("Back", Box::new(|st, db| st.handle_back(db))),
+    ]
+}
+
+#[test]
+fn dismissing_the_list_before_any_pick_leaves_the_player_like_back() {
+    for (how, dismiss) in list_dismissals() {
+        let (db, mut st) = tio();
+        let back = st.player.as_ref().unwrap().return_to.clone();
+        st.on_videos_loaded(&tio_json(), "");
+        assert!(st.jump_open);
+        st.cmds.clear();
+        dismiss(&mut st, &db);
+        assert!(st.player.is_none(), "{how}: the player is left");
+        assert_eq!(st.screen, back, "{how}: back to where the person came from");
+        assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::StopPlayer)), "{how}");
+        assert!(!st.jump_open && st.modal_shape().is_none(), "{how}");
+    }
+}
+
+#[test]
+fn dismissing_the_list_with_a_video_playing_or_chosen_only_closes_it() {
+    for (how, dismiss) in list_dismissals() {
+        // Playing.
+        let (db, mut st) = tio();
+        st.on_videos_loaded(&tio_json(), "");
+        st.pick_version(0);
+        st.on_video_resolved(&resolved(&format!("tio|{H1}|15")), "");
+        st.on_playback_state(true, false, 5_000, 1_400_000, 1920, 1080, &db);
+        st.open_versions_list();
+        dismiss(&mut st, &db);
+        assert!(st.player.is_some() && st.screen == Screen::Player && !st.jump_open, "{how}: playing");
+        // A pick is loading and the list was opened again.
+        let (db, mut st) = tio();
+        st.on_videos_loaded(&tio_json(), "");
+        st.pick_version(1);
+        st.open_versions_list();
+        dismiss(&mut st, &db);
+        assert!(st.player.is_some() && st.screen == Screen::Player && !st.jump_open, "{how}: loading");
+    }
+}
+
+#[test]
+fn an_abandoned_picks_error_or_answer_is_dropped() {
+    let (_db, mut st) = tio();
+    st.on_videos_loaded(&tio_json(), "");
+    st.pick_version(0);
+    st.pick_version(1);
+    st.cmds.clear();
+    // A's error arrives after B was picked.
+    st.on_video_resolved_for(&format!("tio|{H1}|15"), "", "Nobody is sharing this version right now. Pick another one.");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.error.is_none(), "nothing shown for the abandoned pick");
+    assert!(p.loading && p.current == Some((0, 1)), "B goes on");
+    // A's late success is dropped too.
+    st.on_video_resolved_for(&format!("tio|{H1}|15"), &resolved(&format!("tio|{H1}|15")), "");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { .. })));
+    // B's own error is shown, B's own answer plays.
+    st.on_video_resolved_for(&format!("tio|{H2}|-1"), "", "Not enough free space: this version needs 700 MB");
+    assert_eq!(st.player.as_ref().unwrap().error.as_deref(), Some("Not enough free space: this version needs 700 MB"));
+    st.pick_version(1);
+    st.on_video_resolved_for(&format!("tio|{H2}|-1"), &resolved(&format!("tio|{H2}|-1")), "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { .. })));
+}
+
+const SCREENS: [(&str, f32, f32, f32, bool); 4] = [("phone", 780.0, 1688.0, 2.0, false), ("landscape", 1688.0, 780.0, 2.0, false), ("unfolded", 1080.0, 1296.0, 1.5625, false), ("desktop", 1280.0, 733.0, 1.0, true)];
+
+fn quiet_on(size: (&str, f32, f32, f32, bool)) -> AppState {
+    let (_db, mut st) = loading();
+    st.width = size.1;
+    st.height = size.2;
+    st.density = size.3;
+    st.desktop = size.4;
+    st.top_ins = if size.4 { 0.0 } else { 24.0 * size.3 };
+    st.bot_ins = if size.4 { 0.0 } else { 16.0 * size.3 };
+    st.on_torrent_stats(stats(0, 2, 0, 31_000));
+    st
+}
+
+#[test]
+fn the_card_has_a_fixed_place_between_the_bars_and_clear_of_the_skip_buttons() {
+    for size in SCREENS {
+        let st = quiet_on(size);
+        let d = size.3;
+        let gap = gp::HEADER_GAP_DP * d;
+        assert!(st.player_torrent_message(), "{}", size.0);
+        let (card, top, bottom) = (st.player_torrent_card(), st.player_top_bar(), st.player_bottom_bar());
+        let skip = [st.player_skip_rect(-1), st.player_skip_rect(1)];
+        assert!(card.y >= top.y + top.h + gap - 0.5, "{}: {:.1} dp under the top bar", size.0, (card.y - top.y - top.h) / d);
+        assert!(bottom.y >= card.y + card.h + gap - 0.5, "{}: {:.1} dp over the bottom bar", size.0, (bottom.y - card.y - card.h) / d);
+        let overlaps_skip_row = |r: Rect| skip.iter().any(|s| r.x < s.x + s.w + gap && r.x + r.w > s.x - gap && r.y < s.y + s.h + gap && r.y + r.h > s.y - gap);
+        if st.player_torrent_replaces() {
+            assert_eq!(size.0, "landscape", "only the low screen replaces the spinner");
+            // Centred in the free area between the bars; the skip buttons are not there.
+            let (a, b) = (top.y + top.h + gap, bottom.y - gap);
+            assert!((card.y + card.h * 0.5 - (a + b) * 0.5).abs() <= 1.0, "{}: centred in the free area", size.0);
+            assert!(st.player_skip_hidden());
+        } else {
+            assert!(!overlaps_skip_row(card), "{}: closer than 12 dp to a skip button", size.0);
+            let sk = skip[0].y + skip[0].h;
+            let (a, b) = (sk + gap, bottom.y - gap);
+            assert!((card.y + card.h * 0.5 - (a + b) * 0.5).abs() <= 1.0, "{}: centred in the free area under the skip buttons", size.0);
+            assert!(!st.player_skip_hidden());
+        }
+        assert!(card.x >= 0.0 && card.x + card.w <= st.width);
+        // The button keeps the shared inset from the card's sides and foot.
+        let btn = st.player_torrent_button();
+        let g = gp::CORNER_G_DP * d;
+        assert!((btn.x - card.x - g).abs() < 0.5 && (card.x + card.w - btn.x - btn.w - g).abs() < 0.5 && (card.y + card.h - btn.y - btn.h - g).abs() < 0.5);
+    }
+}
+
+#[test]
+fn the_loading_line_has_one_fixed_gap_under_the_skip_row_and_clear_of_the_bottom_bar() {
+    for size in SCREENS {
+        let mut st = quiet_on(size);
+        st.on_torrent_stats(stats(2_400_000, 37, 1, 4_000));
+        assert!(!st.player_torrent_message());
+        let (d, l, skip, bar) = (size.3, st.player_torrent_line_rect(), st.player_skip_rect(1), st.player_bottom_bar());
+        assert!(((l.y - skip.y - skip.h) / d - gp::HEADER_GAP_DP).abs() < 0.1, "{}: gap {:.1} dp", size.0, (l.y - skip.y - skip.h) / d);
+        assert!(bar.y - (l.y + l.h) >= gp::HEADER_GAP_DP * d - 0.5, "{}: clear of the bottom bar", size.0);
+        assert!(!st.player_skip_hidden() && !st.player_torrent_replaces());
     }
 }

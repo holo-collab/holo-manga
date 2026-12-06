@@ -367,7 +367,7 @@ impl AppState {
     fn jump_tap(&mut self, x: f32, y: f32, now_ms: u64, db: &MangaDb) {
         let Some(l) = self.jump_layout() else { return };
         if !l.panel.contains(x, y) || l.bar.is_some_and(|b| b.close.contains(x, y)) {
-            self.close_jump_list();
+            self.dismiss_jump_list(db);
             return;
         }
         if !l.list.contains(x, y) {

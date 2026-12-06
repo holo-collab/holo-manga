@@ -315,7 +315,7 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     // Middle: back some seconds, play or pause, forward. The seconds are written in the
     // two small buttons, under the glyph.
     // The "can't play" card takes the middle, so the buttons step aside for it.
-    for dir in [-1, 1].into_iter().filter(|_| !failed) {
+    for dir in [-1, 1].into_iter().filter(|_| !failed && !st.player_skip_hidden()) {
         let b = st.player_skip_rect(dir);
         glass::draw_capsule(batch, pal, d, b, fill, 0);
         let (cx, cy) = mid(b);

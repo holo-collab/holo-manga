@@ -110,6 +110,25 @@ impl AppState {
         self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true });
     }
 
+    /// The list was put away (a tap outside, the X, Back). With no version ever chosen there is
+    /// nothing to show: the player is left, as Back from the player leaves it.
+    pub(crate) fn dismiss_jump_list(&mut self, db: &MangaDb) {
+        let nothing_chosen = self.versions_open() && self.player.as_ref().is_some_and(|p| p.current.is_none() && !p.started);
+        self.close_jump_list();
+        if nothing_chosen {
+            self.close_player(db);
+        }
+    }
+
+    /// The answer to `ResolveVideo` for `token`. One that belongs to a version the person has
+    /// since left for another is dropped, its error too; hosts should use this for add-on tokens.
+    pub fn on_video_resolved_for(&mut self, token: &str, json: &str, err: &str) {
+        if Self::is_addon_token(token) && self.player.as_ref().is_none_or(|p| p.current_video().is_none_or(|c| c.token != token)) {
+            return;
+        }
+        self.on_video_resolved(json, err);
+    }
+
     /// The version list is what is open (not the episode list).
     pub fn versions_open(&self) -> bool {
         self.jump_rows().is_some_and(|l| l.versions)
@@ -155,19 +174,59 @@ impl AppState {
         self.player.as_ref().is_some_and(|p| p.error.is_none() && (p.loading || p.buffering) && Self::quiet(p.torrent.as_ref()))
     }
 
-    /// Where the loading line goes, under the spinner.
+    /// The gap the loading line and the message keep from the bars and the skip buttons.
+    fn torrent_gap(&self) -> f32 {
+        gp::HEADER_GAP_DP * self.density
+    }
+
+    /// Under the skip row (the spinner sits between its buttons): the room the line or the
+    /// message stands in, down to the bottom bar, each a fixed gap away. (top, bottom)
+    fn torrent_room_below_skip(&self) -> (f32, f32) {
+        let s = self.player_skip_rect(1);
+        (s.y + s.h + self.torrent_gap(), self.player_bottom_bar().y - self.torrent_gap())
+    }
+
+    /// The free area between the top bar and the bottom bar, each a fixed gap away.
+    fn torrent_room_between_bars(&self) -> (f32, f32) {
+        let t = self.player_top_bar();
+        (t.y + t.h + self.torrent_gap(), self.player_bottom_bar().y - self.torrent_gap())
+    }
+
+    fn torrent_card_h(&self) -> f32 {
+        (gp::CORNER_G_DP + gp::ROW_NAME_LINE_DP + gp::HEADER_GAP_DP + gp::BTN_STAND_DP + gp::CORNER_G_DP) * self.density
+    }
+
+    /// The free area is too low for spinner, line and card one under the other: the card
+    /// takes the spinner's and the line's place, and the skip buttons step aside.
+    pub fn player_torrent_replaces(&self) -> bool {
+        if !self.player_torrent_message() {
+            return false;
+        }
+        let (a, b) = self.torrent_room_below_skip();
+        b - a < self.torrent_card_h()
+    }
+
+    /// The skip buttons are not there while the card stands where they are.
+    pub fn player_skip_hidden(&self) -> bool {
+        self.player_torrent_replaces()
+    }
+
+    /// Where the loading line goes: one gap under the skip row the spinner sits in.
     pub fn player_torrent_line_rect(&self) -> Rect {
         let d = self.density;
         let w = (self.width - 2.0 * gp::SIDE_DP * d).min(520.0 * d);
-        Rect::new((self.width - w) * 0.5, self.height * 0.5 + (gp::CONTROL_DP * 0.5 + gp::HEADER_GAP_DP) * d, w, gp::LABEL_H_DP * d)
+        let (y, _) = self.torrent_room_below_skip();
+        Rect::new((self.width - w) * 0.5, y, w, gp::LABEL_H_DP * d)
     }
 
-    /// The 30-second message's card, in the line's place.
+    /// The 30-second message's card: centred in the free area under the skip buttons, or, when
+    /// that is too low for it, in the free area between the bars in place of the spinner.
     pub fn player_torrent_card(&self) -> Rect {
         let d = self.density;
-        let l = self.player_torrent_line_rect();
-        let h = gp::CORNER_G_DP + gp::ROW_NAME_LINE_DP + gp::HEADER_GAP_DP + gp::BTN_STAND_DP + gp::CORNER_G_DP;
-        Rect::new(l.x, l.y, l.w, h * d)
+        let w = (self.width - 2.0 * gp::SIDE_DP * d).min(520.0 * d);
+        let h = self.torrent_card_h();
+        let (a, b) = if self.player_torrent_replaces() { self.torrent_room_between_bars() } else { self.torrent_room_below_skip() };
+        Rect::new((self.width - w) * 0.5, (a + (b - a - h) * 0.5).max(a), w, h)
     }
 
     /// The message's "Pick another version" button.

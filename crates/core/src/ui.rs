@@ -6217,7 +6217,7 @@ impl AppState {
             return;
         }
         if self.jump_open {
-            self.close_jump_list();
+            self.dismiss_jump_list(db);
             return;
         }
         if self.reader_sheet_open {

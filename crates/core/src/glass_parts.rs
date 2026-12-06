@@ -8,6 +8,8 @@ use manga_draw::Rect;
 
 /// A header control: the round button, the capsule and a text capsule are all this high.
 pub const CONTROL_DP: f32 = 44.0;
+/// The kit's large activity indicator, outer diameter (the player's spinner).
+pub const SPINNER_LARGE_DP: f32 = 35.0;
 /// Between the back button, the title and the controls of a header.
 pub const HEADER_GAP_DP: f32 = 12.0;
 /// The side margin of everything on a page.

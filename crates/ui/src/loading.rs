@@ -22,7 +22,7 @@ pub(crate) const SPOKES: usize = 8;
 /// The kit's three sizes: outer diameter in dp.
 pub(crate) const SMALL_DP: f32 = 14.0;
 pub(crate) const REGULAR_DP: f32 = 20.0;
-pub(crate) const LARGE_DP: f32 = 35.0;
+pub(crate) const LARGE_DP: f32 = manga_core::ui::glass_parts::SPINNER_LARGE_DP;
 /// The progress bar's height in dp (Modern) and Classic's thinner one.
 pub(crate) const BAR_DP: f32 = 4.0;
 pub(crate) const CLASSIC_BAR_DP: f32 = 3.0;

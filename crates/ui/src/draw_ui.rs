@@ -6957,7 +6957,9 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
 
     if busy {
         let ph = st.spin_phase();
-        draw_spinner(batch, crate::palette::reader_content_palette(st), &mut st.spinner_drawn, ph, w * 0.5, h * 0.5, crate::loading::LARGE_DP * d);
+        if !st.player_torrent_replaces() {
+            draw_spinner(batch, crate::palette::reader_content_palette(st), &mut st.spinner_drawn, ph, w * 0.5, h * 0.5, crate::loading::LARGE_DP * d);
+        }
         crate::media_draw::draw_torrent_status(gl, r, batch, st);
     }
     if let Some(err) = error {
