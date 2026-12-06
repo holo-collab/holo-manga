@@ -5,6 +5,9 @@ pub mod draw_ui;
 pub mod palette;
 pub mod text_dialog;
 mod page_slide;
+pub(crate) mod loading;
+#[cfg(test)]
+mod loading_tests;
 mod round_icons;
 mod sheet_bar;
 mod overlay_motion;

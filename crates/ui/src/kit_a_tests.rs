@@ -102,32 +102,31 @@ fn the_slider_knob_is_apples_white_capsule_37_by_24_and_the_fill_is_the_accent()
 }
 
 #[test]
-fn the_modern_spinner_is_twelve_grey_spokes_and_classics_stays_its_blue_dots() {
+fn the_modern_spinner_is_eight_grey_spokes_and_classics_is_eight_flat_blue_squares() {
     use crate::draw_ui::draw_spinner;
     use crate::palette::CLASSIC;
+    // The kit's regular indicator: 20 dp across (radius 10 at 1x).
     for (name, p) in [("dark", &MODERN_DARK), ("light", &MODERN_LIGHT)] {
         let mut b = Batch::new();
         let mut animating = false;
-        draw_spinner(&mut b, p, &mut animating, 100.0, 100.0, 30.0);
+        draw_spinner(&mut b, p, &mut animating, 0.0, 100.0, 100.0, 40.0);
         assert!(animating, "{name}: it asks for frames while it shows");
         let inst = b.instances();
-        // Thin spokes, each a line of small solid dots: all grey, none at the middle, none past the radius.
         let mut angles = std::collections::BTreeSet::new();
         for i in inst {
             let (r, g, bl) = (i.color[0], i.color[1], i.color[2]);
             assert!((r - bl).abs() < 0.08 && (g - bl).abs() < 0.08 && i.color[3] > 0.99, "{name}: a solid grey spoke, got {:?}", i.color);
             let (x, y) = (i.rect[0] + i.rect[2] * 0.5 - 100.0, i.rect[1] + i.rect[3] * 0.5 - 100.0);
             let dist = (x * x + y * y).sqrt();
-            assert!(dist >= 30.0 * 0.5 && dist <= 30.0 + 0.1, "{name}: spokes run from half the radius to the radius, got {dist}");
-            assert!(i.rect[2] < 30.0 * 0.3, "{name}: thin");
-            angles.insert(((y.atan2(x) / std::f32::consts::TAU * 12.0).round() as i32).rem_euclid(12));
+            assert!(dist >= 20.0 * 0.28 && dist <= 20.0 + 0.1, "{name}: spokes run from a hollow middle to the radius, got {dist}");
+            angles.insert(((y.atan2(x) / std::f32::consts::TAU * 8.0).round() as i32).rem_euclid(8));
         }
-        assert_eq!(angles.len(), 12, "{name}: twelve spokes");
+        assert_eq!(angles.len(), 8, "{name}: eight spokes");
     }
     let mut b = Batch::new();
-    draw_spinner(&mut b, &CLASSIC, &mut false, 100.0, 100.0, 30.0);
-    assert_eq!(b.instances().len(), 12);
-    assert!(b.instances().iter().all(|i| i.params[0] > 0.0 && (i.rect[2] - i.rect[3]).abs() < 0.01), "Classic: round dots");
+    draw_spinner(&mut b, &CLASSIC, &mut false, 0.0, 100.0, 100.0, 40.0);
+    assert_eq!(b.instances().len(), 8);
+    assert!(b.instances().iter().all(|i| i.params[0] == 0.0 && (i.rect[2] - i.rect[3]).abs() < 0.01), "Classic: flat squares");
 }
 
 #[test]
@@ -207,7 +206,7 @@ fn the_parts_of_the_kit_draw_on_one_board_in_both_themes() {
             draw_clear_disc(&mut b, pal, d, field.x + field.w - 22.0 * d, field.y + field.h * 0.5);
             // Spinner.
             let mut anim = false;
-            crate::draw_ui::draw_spinner(&mut b, pal, &mut anim, 40.0 * d, 450.0 * d, 14.0 * d);
+            crate::draw_ui::draw_spinner(&mut b, pal, &mut anim, 0.0, 40.0 * d, 450.0 * d, 35.0 * d);
             // Tab bar with a chosen tab.
             let bar = gp::tab_bar(w * d, h * d, 8.0 * d, d);
             draw_bar(&mut b, pal, d, bar, Fill::Frost, pal.bg);

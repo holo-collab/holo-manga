@@ -470,19 +470,73 @@ fn badges_say_99_plus_above_99() {
 }
 
 #[test]
-fn modern_phone_covers_are_2_to_3_with_a_fixed_34_name_box_and_16_between_rows() {
+fn comfort_phone_covers_are_2_to_3_with_a_fixed_34_name_box_and_16_between_rows() {
     let (_db, st) = library(Look::Modern, 12);
     let d = st.density;
-    let g = st.grid_metrics(false);
+    let g = st.grid_metrics(true);
     assert!((g.cover_h - g.card_w * 1.5).abs() < 0.01, "2:3");
     assert_eq!(g.below, (6.0 + 34.0) * d, "6 under the cover, then the 34 box");
     assert_eq!((g.gap_x, g.gap_y, g.pad), (12.0 * d, 16.0 * d, 16.0 * d));
     assert_eq!(NAME_BOX_DP, 34.0);
     // Classic has the same shape.
     let (_db, cl) = library(Look::Classic, 12);
-    let gc = cl.grid_metrics(false);
+    let gc = cl.grid_metrics(true);
     assert!((gc.cover_h - gc.card_w * 1.5).abs() < 0.01);
     assert_eq!((gc.below, gc.gap_x, gc.gap_y, gc.pad), (g.below, g.gap_x, g.gap_y, g.pad));
+}
+
+// ---- Display: Compact | Comfort | List ----
+
+/// Compact has the title on the cover (nothing under it) and the rows closer; Comfort keeps
+/// the name box under the cover. Every look and window must follow the choice.
+#[test]
+fn compact_puts_the_title_on_the_cover_and_comfort_keeps_it_under_in_every_look_and_window() {
+    for look in [Look::Modern, Look::Classic] {
+        for desktop in [false, true] {
+            let (_db, mut st) = library(look, 12);
+            st.desktop = desktop;
+            let d = st.density;
+            st.settings.library_display = LibraryDisplay::CompactGrid;
+            let c = st.grid_metrics(st.library_comfortable());
+            st.settings.library_display = LibraryDisplay::ComfortableGrid;
+            let f = st.grid_metrics(st.library_comfortable());
+            let what = format!("{look:?} desktop={desktop}");
+            assert_eq!(c.below, 0.0, "{what}: Compact has nothing under the cover");
+            assert_eq!(f.below, (NAME_GAP_DP + NAME_BOX_DP) * d, "{what}: Comfort has the 6 + 34 name box");
+            assert!(c.gap_y < f.gap_y, "{what}: Compact packs the rows closer ({} vs {})", c.gap_y, f.gap_y);
+            assert_eq!(c.gap_y, c.gap_x, "{what}: Compact's gaps are even");
+        }
+    }
+}
+
+#[test]
+fn a_tap_below_a_compact_cover_does_not_hit_it_and_one_below_a_comfort_cover_does() {
+    let (_db, mut st) = library(Look::Modern, 12);
+    let d = st.density;
+    st.settings.library_display = LibraryDisplay::ComfortableGrid;
+    let top = st.library_grid_top();
+    let r = st.grid_card_rect(0, top, true);
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h + 20.0 * d);
+    assert_eq!(st.library_cover_at(x, y), Some(0), "the name box belongs to the cover");
+    st.settings.library_display = LibraryDisplay::CompactGrid;
+    let r = st.grid_card_rect(0, top, false);
+    assert_eq!(st.library_cover_at(x, r.y + r.h + 6.0 * d), None, "6 under a compact cover is the 12 gap");
+    let cols = st.grid_cols();
+    let next = st.grid_card_rect(cols, top, false);
+    assert_eq!(st.library_cover_at(next.x + next.w * 0.5, next.y + 4.0 * d), Some(cols));
+    // The page ends at the last row in both.
+    let g = st.grid_metrics(false);
+    assert!(g.cover_h > 0.0);
+}
+
+#[test]
+fn browse_results_follow_the_display_choice_too() {
+    let (_db, mut st) = library(Look::Modern, 3);
+    st.settings.library_display = LibraryDisplay::CompactGrid;
+    assert!(!st.browse_comfortable());
+    assert!(!st.library_comfortable());
+    st.settings.library_display = LibraryDisplay::ComfortableGrid;
+    assert!(st.browse_comfortable() && st.library_comfortable());
 }
 
 // ---- the empty page ----

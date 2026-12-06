@@ -56,7 +56,7 @@ impl AppState {
                 self.library_list_row(i).map(|r| r.row)
             }
             Screen::Main(MainTab::Library) if self.settings.library_display != LibraryDisplay::List => {
-                let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+                let comfortable = self.library_comfortable();
                 let top = self.library_grid_top();
                 let n = self.visible_library_count();
                 let hit = if self.library_flow() { self.library_cover_at(x, y).filter(|_| self.cover_menu.is_none()) } else { self.hit_manga_grid(x, y, top, n, comfortable) };

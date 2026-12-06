@@ -299,3 +299,60 @@ fn the_player_with_the_rotate_button_sideways_and_upright() {
         }
     }
 }
+
+fn rgb_at(px: &[u8], w: u32, x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * w + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2]]
+}
+
+/// The kit's loading page in the reader: the large indicator centred, the thin bar only once the
+/// download's progress is known, no words in Modern; Classic keeps its words and a flat bar.
+#[test]
+fn the_reader_loading_page_follows_the_kit_in_modern_and_stays_flat_in_classic() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (cx, cy) = (390u32, 844u32);
+    for (name, look, light) in [("modern-dark", Look::Modern, false), ("modern-light", Look::Modern, true), ("classic", Look::Classic, false)] {
+        for progress in [None, Some(40u8)] {
+            let mut st = reader_state(look, light, true, &gl, &mut pages);
+            let rd = st.reader.as_mut().unwrap();
+            rd.hud_visible = false;
+            rd.current_page = 3;
+            if let Some(p) = progress {
+                rd.page_progress.insert(3, p);
+            }
+            let px = shot(&gl, &mut r, &mut pages, &mut st, (780, 1688));
+            save(&format!("loading-{name}-{}", progress.map_or("unknown".to_string(), |p| p.to_string())), &px);
+            let bg = rgb_at(&px, 780, 40, 700);
+            let differs = |x: u32, y: u32| rgb_at(&px, 780, x, y) != bg;
+            // The indicator: something inside the large size's circle (35 dp across), nothing a hand's width outside it.
+            let near = (0..70).any(|dy| (0..70).any(|dx| differs(cx - 35 + dx, cy - 35 + dy)));
+            assert!(near, "{name}: an indicator in the middle");
+            let modern = look == Look::Modern;
+            if modern {
+                // No words anywhere under the indicator but the bar: sample rows from 30 dp to 60 dp below the middle.
+                let bar_y = cy + 75;
+                for y in (cy + 40..cy + 140).filter(|y| progress.is_none() || *y < bar_y - 2 || *y > bar_y + 10) {
+                    for x in (cx - 200..cx + 200).step_by(3) {
+                        assert!(!differs(x, y), "{name} {progress:?}: nothing but the bar under the indicator, found ink at ({x}, {y})");
+                    }
+                }
+                if let Some(p) = progress {
+                    // The bar: 140 dp wide, 4 dp high, centred; the left 40% is the accent, the rest a grey track, and no knob.
+                    let (x0, w) = (cx - 140, 280u32);
+                    let at = |f: f32| rgb_at(&px, 780, x0 + (w as f32 * f) as u32, bar_y + 4);
+                    let fill = at(0.2);
+                    assert!(fill[2] > 200 && fill[0] < 60, "{name}: accent fill at 20%: {fill:?}");
+                    assert_ne!(at(0.8), bg, "{name}: the track shows to the right");
+                    assert!(at(0.8)[2] < 200 || at(0.8)[0] > 60, "{name}: the track is grey, not the accent: {:?}", at(0.8));
+                    assert!(p == 40);
+                }
+            } else {
+                let words = (cx - 80..cx + 80).any(|x| (cy + 36..cy + 48).any(|y| differs(x, y)));
+                assert!(words, "Classic keeps its words under the indicator");
+            }
+        }
+    }
+}

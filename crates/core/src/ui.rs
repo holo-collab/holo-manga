@@ -1127,6 +1127,8 @@ pub struct AppState {
     pub auto_update_retry: bool,
     /// Set while drawing when something animated (a spinner) is on screen.
     pub spinner_drawn: bool,
+    /// The activity indicators' clock (seconds, wrapping), moved by the frame clock's steps.
+    pub spin_t: f32,
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
     /// it a double tap (zoom). `(x, y, time ms)`.
     pub pending_center_tap: Option<(f32, f32, u64)>,
@@ -1631,6 +1633,7 @@ impl AppState {
             ue_all: false,
             auto_update_retry: false,
             spinner_drawn: false,
+            spin_t: 0.0,
             pending_center_tap: None,
             pull_dist: 0.0,
             lib_pull: 0.0,
@@ -6238,7 +6241,16 @@ impl AppState {
         }
     }
 
+    /// Where the activity indicators are (seconds on their own clock).
+    pub fn spin_phase(&self) -> f32 {
+        self.spin_t
+    }
+
     pub fn needs_scroll_frame(&self) -> bool {
+        // A shown indicator is stepped by the frame clock, never by the wall clock.
+        if self.spinner_drawn {
+            return true;
+        }
         if let Some(r) = self.reader.as_ref() {
             if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 12.0 {
                 return true;
@@ -6294,6 +6306,8 @@ impl AppState {
     /// One step of every glide and spring for `dt` seconds (the host passes the time since the
     /// last frame; tests pass a fixed one).
     pub fn step_scroll_by(&mut self, dt: f32) {
+        // The indicators turn by the display's own steps; Reduce motion slows them to a quarter.
+        self.spin_t = (self.spin_t + dt * if self.reduced_motion() { 0.25 } else { 1.0 }) % 600.0;
         self.aim_press();
         self.aim_motion();
         self.motion.step(dt);
@@ -7258,7 +7272,7 @@ impl AppState {
                         }
                     }
                 } else {
-                    let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+                    let comfortable = self.library_comfortable();
                     if let Some(idx) = self.hit_manga_grid(x, y, content_top, visible.len(), comfortable) {
                         let m = visible[idx].clone();
                         self.open_manga_detail(m, db);
@@ -8427,8 +8441,8 @@ impl AppState {
         }
     }
 
-    /// The cover grid's measurements. Modern puts titles under the covers; Classic on a band
-    /// over them unless the comfortable layout is chosen.
+    /// The cover grid's measurements, the same in both looks: Comfort puts the title in a box
+    /// under the cover; Compact draws it on the cover's foot, leaves no box and closes the rows.
     pub fn grid_metrics(&self, comfortable: bool) -> GridMetrics {
         let d = self.density;
         let cols = self.grid_cols() as f32;
@@ -8438,14 +8452,18 @@ impl AppState {
             let (pad, pad_top, gap, gap_y) = self.desktop_grid_spacing();
             let (_, card_w, gap_x) = self.desk_grid(pad, gap);
             // Modern's covers are the boards' 2:3 with the name 6 under in a box 34 high.
-            let below = if self.modern() { (NAME_GAP_DP + NAME_BOX_DP) * d } else if comfortable { 44.0 * d } else { 0.0 };
+            let below = if comfortable { (NAME_GAP_DP + NAME_BOX_DP) * d } else { 0.0 };
+            // Compact has no name box to leave room for: the rows sit as close as the columns.
+            let gap_y = if comfortable || !self.modern() { gap_y } else { gap_x };
             let ratio = if self.modern() { 1.5 } else { 1.48 };
             return GridMetrics { pad, pad_top, gap_x, gap_y, card_w, cover_h: card_w * ratio, below };
         }
         let (pad, pad_top, gap_x, gap_y, below) = if self.modern() {
             // The board: a 16 dp margin on every side, 12 across and 16 down, the name 6 under
             // the cover in a box 34 high.
-            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 12.0 * d, 16.0 * d, (NAME_GAP_DP + NAME_BOX_DP) * d)
+            // Compact (the name on the cover) leaves no box under it and closes the rows to 12.
+            let (below, gap_y) = if comfortable { ((NAME_GAP_DP + NAME_BOX_DP) * d, 16.0 * d) } else { (0.0, 12.0 * d) };
+            (ui_parts::MARGIN_DP * d, ui_parts::MARGIN_DP * d, 12.0 * d, gap_y, below)
         } else {
             // Classic's board: 6 dp margin and gaps.
             (6.0 * d, 6.0 * d, 6.0 * d, 6.0 * d, if comfortable { 36.0 * d } else { 0.0 })
@@ -9143,6 +9161,9 @@ pub use ui_library::{
 #[cfg(test)]
 #[path = "library_tests.rs"]
 mod library_tests;
+#[cfg(test)]
+#[path = "spin_tests.rs"]
+mod spin_tests;
 #[cfg(test)]
 #[path = "history_glass_tests.rs"]
 mod history_glass_tests;

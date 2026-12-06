@@ -479,18 +479,12 @@ fn draw_pull(batch: &mut Batch, st: &mut AppState, pal: &Palette) {
     // In two panes the page is pulled down on the right one, so the circle is over it.
     let cx = if st.title_two_pane() { let f = st.title_flow(); f.card.x + f.card.w * 0.5 } else { st.width * 0.5 };
     let cy = if pull > 0.0 { hb + pull.min(thr * 1.5) - 4.0 * d } else { hb + 36.0 * d };
-    batch.circle(cx, cy, 21.0 * d, Rgba::hex(pal.accent).with_alpha(0.35));
-    batch.circle(cx, cy, 20.0 * d, Rgba::hex(pal.bar));
+    let dia = crate::loading::LARGE_DP * d;
     if pull > 0.0 {
-        let lit = ((pull / thr).min(1.0) * 12.0).round() as usize;
-        let full = pull >= thr;
-        for i in 0..12usize {
-            let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            let alpha = if i < lit { if full { 1.0 } else { 0.75 } } else { 0.12 };
-            batch.circle(cx + a.cos() * 11.0 * d, cy + a.sin() * 11.0 * d, 2.4 * d, Rgba::hex(pal.accent).with_alpha(alpha));
-        }
+        crate::loading::draw_pull_ring(batch, pal, pull / thr, cx, cy, dia);
     } else {
-        crate::draw_ui::draw_spinner(batch, pal, &mut st.spinner_drawn, cx, cy, 11.0 * d);
+        let ph = st.spin_phase();
+        crate::draw_ui::draw_spinner(batch, pal, &mut st.spinner_drawn, ph, cx, cy, dia);
     }
 }
 

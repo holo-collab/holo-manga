@@ -401,7 +401,7 @@ impl AppState {
     pub fn library_lift_rect(&self, i: usize) -> Rect {
         match self.library_list_row(i) {
             Some(r) => r.cover,
-            None => self.grid_card_rect(i, self.library_grid_top(), false),
+            None => self.grid_card_rect(i, self.library_grid_top(), self.library_comfortable()),
         }
     }
 
@@ -422,7 +422,7 @@ impl AppState {
             let r = self.library_list_row(i)?;
             return (i < n && r.row.contains(x, y)).then_some(i);
         }
-        let g = self.grid_metrics(false);
+        let g = self.grid_metrics(self.library_comfortable());
         let cols = self.grid_cols();
         let n = self.visible_library_count();
         let rel_y = y - (f.grid_top - self.scroll_y + g.pad_top);
