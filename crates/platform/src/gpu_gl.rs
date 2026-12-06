@@ -181,6 +181,8 @@ vec4 glass(vec2 p, vec2 half_size) {
         sd_round_rect(p + vec2(0.0, 1.0), half_size, rad) - sd_round_rect(p - vec2(0.0, 1.0), half_size, rad)) + vec2(0.00001));
     float h_dp = v_size.y / dens;
     float big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
+    // Large glass (not a lens) is near-opaque: see G_BIG_FROM in the shared table.
+    float bigx = smoothstep(G_BIG_FROM, G_BIG_H, h_dp) * ((v_params.z > 0.5) ? 0.0 : 1.0);
     float bevel = clamp(G_BEVEL_FRAC * min(v_size.x, v_size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
     float t = clamp(-d / bevel, 0.0, 1.0);
     float hh = sqrt(2.0 * t - t * t);
@@ -195,9 +197,9 @@ vec4 glass(vec2 p, vec2 half_size) {
         vec3 sharp = texture(u_grab, at).rgb;
         vec3 soft = texture(u_backdrop, at).rgb;
         // A lens (v_params.z) keeps what is under it readable: its own, smaller share of blur (v_params.y).
-        g = mix(sharp, soft, (G_BLUR_MIX - G_BLUR_RIM * bend) * ((v_params.z > 0.5) ? v_params.y : 1.0));
+        g = mix(sharp, soft, mix((G_BLUR_MIX - G_BLUR_RIM * bend) * ((v_params.z > 0.5) ? v_params.y : 1.0), 1.0, bigx));
         g = sat(g, G_SAT);
-        g = mix(g, v_color.rgb, min(v_color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP) * (1.0 - G_TINT_RIM * bend) * mat_);
+        g = mix(g, v_color.rgb, mix(min(v_color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, bigx) * (1.0 - G_TINT_RIM * bend) * mat_);
         a_out = 1.0;
     }
     float rim = pow(1.0 - t, G_RIM_POW);
