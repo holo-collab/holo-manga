@@ -220,3 +220,31 @@ fn no_hairline_runs_down_the_rails_edge_on_the_phones_own_shape() {
         }
     }
 }
+
+/// The rail's shadow is sized by its narrow side, like a small control's: in light, the strip
+/// right beside the panel is a few steps darker than the page, not a heavy grey band.
+#[test]
+fn the_rails_shadow_in_light_is_faint_but_there() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [false, true] {
+        let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, D, W as f32, H as f32);
+        st.switch_main_tab(MainTab::More, &db);
+        let mut b = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let img = gl.capture((W, H));
+        let lum = |x: u32, y: u32| -> f32 { let i = ((y * W + x) * 4) as usize; (img[i] as f32 + img[i + 1] as f32 + img[i + 2] as f32) / 3.0 };
+        let p = st.rail_panel_rect();
+        let (x, y) = ((p.x + p.w + 3.0 * D) as u32, (p.y + p.h * 0.5) as u32);
+        let (near, page) = (lum(x, y), lum(x, 4));
+        let step = if dark { page - near } else { page - near };
+        if dark {
+            assert!(step.abs() < 40.0, "dark: {near} against the page {page}");
+        } else {
+            assert!(step > 0.5, "light: a shadow is there: {near} against the page {page}");
+            assert!(step <= 8.0, "light: the shadow is faint: {near} against the page {page}, {step} steps darker");
+        }
+    }
+}
