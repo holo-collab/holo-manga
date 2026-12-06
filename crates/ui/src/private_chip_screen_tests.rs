@@ -125,3 +125,22 @@ fn the_private_chip_and_the_settings_page_in_both_looks() {
         save(&format!("only-{name}"), &only);
     }
 }
+
+/// The word on the Private chip must never be cut: the chip is sized from the word's measured
+/// width plus the lock, and the room worked back from that must not come out short.
+#[test]
+fn private_chip_room_never_falls_short_of_the_word() {
+    use crate::glass::lock_chip_room;
+    let mut short = 0;
+    for di in (100..300).step_by(5) {
+        let d = di as f32 / 100.0;
+        for ai in (3000..5500).step_by(7) {
+            let word = ai as f32 / 100.0;
+            let chip_w = (word + (16.0 * d + 6.0 * d)) + 28.0 * d;
+            if lock_chip_room(chip_w, d) < word {
+                short += 1;
+            }
+        }
+    }
+    assert_eq!(short, 0, "the word on the Private chip would be cut with dots");
+}

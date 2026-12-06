@@ -562,6 +562,13 @@ fn chip_ink(pal: &Palette, chosen: bool, glass: bool) -> Rgba {
     }
 }
 
+/// The room a Private chip leaves for its word: the chip's width less both paddings, the lock and
+/// the gap after it. The chip was sized from the word's measured width, and a line is cut with
+/// "..." when it is even a rounding error wider than its room, so this has a hair of slack.
+pub(crate) fn lock_chip_room(chip_w: f32, d: f32) -> f32 {
+    (chip_w - 2.0 * gp::CHIP_PAD_DP * d - 16.0 * d - 6.0 * d).max(8.0) + 0.5 * d
+}
+
 /// A chip with a small padlock before its words (the Library's Private chip): closed while
 /// the private library is locked, open while it is not. The chip, its fill and its words are
 /// the ones of `draw_row_chip`; the lock is in the words' colour, 16 dp, 6 before them.
@@ -572,7 +579,7 @@ pub(crate) fn draw_row_chip_lock(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let (icon, gap, pad) = (16.0 * d, 6.0 * d, gp::CHIP_PAD_DP * d);
     draw_line_icon(batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, rect.x + pad + icon * 0.5, rect.y + rect.h * 0.5, icon, col);
     let em = pal.px(Role::Chip, d);
-    let room = (rect.w - 2.0 * pad - icon - gap).max(8.0);
+    let room = lock_chip_room(rect.w, d);
     r.text(gl, batch, label, rect.x + pad + icon + gap, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Chip));
 }
 
