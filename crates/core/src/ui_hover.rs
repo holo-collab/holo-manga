@@ -496,6 +496,7 @@ impl AppState {
     fn header_box_tips(&self, check_new: &'static str) -> Vec<&'static str> {
         let desk = self.desktop;
         match &self.screen {
+            Screen::Main(MainTab::Library) if self.lock_button_shown() => vec![find_tip!("Search the private library"), "Filter, sort and display", "Lock the private library"],
             Screen::Main(MainTab::Library) if desk => vec![find_tip!("Search library"), "Filter, sort and display", check_new],
             Screen::Main(MainTab::Library) => vec![find_tip!("Search library"), "Filter, sort and display"],
             Screen::Main(MainTab::Updates) if self.glass_page() && desk => vec![find_tip!("Search updates"), "Mark all as read", check_new],
@@ -505,8 +506,6 @@ impl AppState {
             Screen::Main(MainTab::History) => vec![""],
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => vec![find_tip!("Search extensions"), "Languages"],
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Sources => vec![find_tip!("Search all sources"), "Extensions"],
-            Screen::PrivateLibrary if self.glass_page() => vec![find_tip!("Search the private library"), "Lock the private library"],
-            Screen::PrivateLibrary => vec![find_tip!("Search the private library"), "Filter, sort and display", "Lock the private library"],
             Screen::SourceBrowse if self.glass_page() => vec![find_tip!("Search this source"), "Filters", "Open the website"],
             Screen::SourceBrowse => vec!["", find_tip!("Search this source")],
             Screen::GlobalSearch | Screen::MigrateSearch if !self.glass_page() => vec!["Language", find_tip!("Search")],
@@ -535,6 +534,11 @@ impl AppState {
             HoverSpot { rect, tip }
         };
         match &self.screen {
+            Screen::Main(MainTab::Library) if self.lock_button_shown() => {
+                out.push(icon(132.0, find_tip!("Search the private library")));
+                out.push(icon(80.0, "Filter, sort and display"));
+                out.push(icon(28.0, "Lock the private library"));
+            }
             Screen::Main(MainTab::Library) if self.desktop => {
                 out.push(icon(132.0, find_tip!("Search library")));
                 out.push(icon(80.0, "Filter, sort and display"));
@@ -565,11 +569,6 @@ impl AppState {
             Screen::MangaDetail if !self.selecting_chapters() => out.push(icon(28.0, check_new)),
             Screen::Extensions => out.push(text(78.0, 0.0, "")),
             Screen::Categories => out.push(text(80.0, 0.0, "")),
-            Screen::PrivateLibrary => {
-                out.push(icon(154.0, find_tip!("Search the private library")));
-                out.push(icon(108.0, "Filter, sort and display"));
-                out.push(HoverSpot { rect: Rect::new(w - 80.0 * d, self.top_ins + 14.0 * d, 66.0 * d, 26.0 * d), tip: "Lock the private library" });
-            }
             _ => {}
         }
     }
@@ -704,12 +703,9 @@ impl AppState {
                 }
             }
             Screen::PrivateLibrary => {
-                if self.private_unlocked {
-                    let visible = self.visible_private_library_shared();
-                    let top = self.private_content_top();
-                    if self.settings.library_display != LibraryDisplay::List {
-                        let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
-                        self.grid_spots(out, probe, top, visible.len(), comfortable);
+                for (i, row) in self.private_row_kinds().into_iter().enumerate() {
+                    if row != PrivateRow::State && !(row == PrivateRow::Fingerprint && !self.private_has_bio && !self.private_can_bio) {
+                        self.push_clipped(out, self.private_row_rect(i), "");
                     }
                 }
             }
@@ -798,10 +794,12 @@ impl AppState {
                     self.push_clipped(out, c, "");
                 }
             }
-            if self.library.is_empty() {
+            if self.lib_titles().is_empty() {
                 if let Some(e) = self.empty_library_layout() {
                     self.push_clipped(out, e.open, "");
-                    self.push_clipped(out, e.second, "");
+                    if !self.private_view() {
+                        self.push_clipped(out, e.second, "");
+                    }
                 }
                 return;
             }
@@ -829,8 +827,9 @@ impl AppState {
             content_top += self.cat_strip_h();
         }
         let n = self.visible_library_count();
-        if self.library.is_empty() {
-            for r in self.empty_library_buttons() {
+        if self.lib_titles().is_empty() {
+            let buttons = self.empty_library_buttons();
+            for r in buttons.into_iter().take(if self.private_view() { 1 } else { 2 }) {
                 self.push_clipped(out, r, "");
             }
             return;
@@ -879,11 +878,7 @@ impl AppState {
 
     /// The chip of the chosen category, which a click does not change.
     fn active_category_index(&self) -> Option<usize> {
-        match self.active_category {
-            None => Some(0),
-            Some(0) => Some(1),
-            Some(id) => self.categories.iter().position(|c| c.id == id).map(|i| i + 2),
-        }
+        Some(self.chosen_chip_index())
     }
 
     fn updates_spots(&self, out: &mut Vec<HoverSpot>) {

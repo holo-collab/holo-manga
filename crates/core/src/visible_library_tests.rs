@@ -110,13 +110,15 @@ fn switching_manga_and_anime_updates_the_visible_library() {
 fn the_private_list_follows_its_query_and_lock() {
     let mut st = AppState::new(3.0);
     st.private_library = vec![item(1, "Secret"), item(2, "Hidden")];
-    assert!(st.visible_private_library().is_empty());
+    st.private_vault_exists = true;
+    st.private_chip = true;
+    assert!(st.visible_library().is_empty(), "locked: nothing");
     st.private_unlocked = true;
-    assert_eq!(st.visible_private_library().len(), 2);
-    st.private_query = "sec".into();
-    assert_eq!(st.visible_private_library().len(), 1);
+    assert_eq!(st.visible_library().len(), 2);
+    st.library_query = "sec".into();
+    assert_eq!(st.visible_library().len(), 1);
     st.private_unlocked = false;
-    assert!(st.visible_private_library().is_empty());
+    assert!(st.visible_library().is_empty());
 }
 
 #[test]

@@ -66,6 +66,7 @@ impl AppState {
             && !self.continue_items.is_empty()
             && self.library_query.is_empty()
             && !self.search_active
+            && !self.private_chip
     }
 
     /// Modern shows the card on the chip row, at the right.
@@ -96,7 +97,7 @@ impl AppState {
         if self.library_strip() {
             top += self.cat_strip_h();
         }
-        if self.has_library_banner() && !self.library.is_empty() {
+        if self.has_library_banner() && !self.lib_titles().is_empty() {
             top += 32.0 * d;
         }
         top

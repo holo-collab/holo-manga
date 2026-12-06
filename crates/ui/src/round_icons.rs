@@ -170,6 +170,13 @@ pub(crate) fn draw(pen: &mut Pen, icon: LineIcon) -> bool {
             pen.line(&pts);
             pen.dot(12.0, 15.8, 1.3);
         }
+        LineIcon::LockOpen => {
+            pen.ring(5.0, 10.6, 19.0, 21.0, 2.8);
+            let mut pts = vec![(8.2, 10.6), (8.2, 7.6)];
+            pts.extend(arc_pts(12.0, 7.6, 3.8, PI, 1.85 * PI, 12));
+            pen.line(&pts);
+            pen.dot(12.0, 15.8, 1.3);
+        }
         LineIcon::Gear => {
             // A wheel of eight teeth round a hub.
             let mut pts = Vec::with_capacity(32);

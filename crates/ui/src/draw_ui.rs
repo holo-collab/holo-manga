@@ -195,13 +195,10 @@ fn draw_app_frame(
             }
         }
         Screen::PrivateLibrary => {
-            draw_private_library(gl, r, batch, st);
+            draw_private_settings(gl, r, batch, st);
+            draw_sub_header(gl, r, batch, st, "Private library", &[]);
             draw_more_col_list(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
-            // Classic's sheet; Modern's panel is drawn with the other overlays.
-            if st.lib_sheet_open && !st.pop_glass() {
-                draw_lib_sheet(gl, r, batch, st);
-            }
         }
         Screen::SourceBrowse => {
             draw_source_browse(gl, r, batch, st);
@@ -1204,23 +1201,29 @@ fn draw_main_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
     match tab {
         MainTab::Library => {
             let cnt_val = st.visible_library_count();
+            let lock = st.lock_button_shown();
             // The count goes after the switch where there's room for it (not on a phone).
             let sw = st.media_switch_rect();
             let cnt = manga_core::ui::titles_label(cnt_val);
             let cw_pill = (r.measure(&cnt, pal.px(Role::Badge, d), 100.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
             // A phone's header has two buttons now (search, filter); a computer's three.
-            let right_w = if st.desktop { 146.0 } else { 94.0 };
-            if !st.desktop && (cnt_val > 0 || !st.library.is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - right_w * d {
+            let right_w = if st.desktop || lock { 146.0 } else { 94.0 };
+            if !st.desktop && (cnt_val > 0 || !st.lib_titles().is_empty()) && sw.x + sw.w + 8.0 * d + cw_pill < st.width - right_w * d {
                 let px = sw.x + sw.w + 8.0 * d;
                 batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
                 r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, pal.px(Role::Badge, d), cw_pill, Rgba::hex(pal.accent), pal.weight(Role::Badge));
             }
             let search_col = if st.library_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
             let filt_col = if st.library_filter.any_active() { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-            if st.desktop {
+            if st.desktop || lock {
                 draw_search_icon(batch, st.width - 132.0 * d, icy, d, search_col);
                 draw_filter_icon(batch, st.width - 80.0 * d, icy, d, filt_col);
-                draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+                if lock {
+                    // The Private chip is chosen: a padlock takes the refresh button's place.
+                    glass::draw_line_icon(batch, LineIcon::Lock, st.width - 28.0 * d, icy, 22.0 * d, Rgba::hex(pal.accent));
+                } else {
+                    draw_sync_icon(batch, st.width - 28.0 * d, icy, d, Rgba::hex(pal.accent), Rgba::hex(pal.bar));
+                }
             } else {
                 // The refresh button is gone: pulling the page down checks for new chapters.
                 draw_search_icon(batch, st.width - 80.0 * d, icy, d, search_col);
@@ -1360,9 +1363,15 @@ fn draw_main_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 batch.circle(b.x + b.w - 13.0 * d, b.y + 13.0 * d, 4.0 * d, Rgba::hex(pal.main));
             }
             if h.n_boxes > 2 {
-                // A computer keeps its refresh button.
                 let (x, y) = mid(h.boxes[2]);
-                draw_refresh_icon(batch, pal, x, y, d, ink(false), Rgba::hex(glass_bg));
+                if st.lock_button_shown() {
+                    // The Private chip is chosen: a padlock (it locks at once) where the
+                    // computer's refresh button is.
+                    glass::draw_line_icon(batch, LineIcon::Lock, x, y, 20.0 * d, ink(false));
+                } else {
+                    // A computer keeps its refresh button.
+                    draw_refresh_icon(batch, pal, x, y, d, ink(false), Rgba::hex(glass_bg));
+                }
             }
         }
         MainTab::Updates if st.glass_page() => {
@@ -2453,10 +2462,9 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         draw_continue_row(gl, r, batch, st, 0.0, 0.0);
         return;
     }
-    let mut tabs: Vec<(Option<i64>, String)> = vec![(None, "All".into()), (Some(0), "Default".into())];
-    for c in &st.categories {
-        tabs.push((Some(c.id), c.name.clone()));
-    }
+    // The chips: All, Default and the categories, then Private once a password exists.
+    let n_tabs = st.chip_count();
+    let private_at = (0..n_tabs).find(|&i| st.chip_kind(i) == Some(manga_core::ui::LibChip::Private));
     let strip = st.category_strip();
     let chip_glass = st.settings.frosted_glass;
     // The chips sit in the middle of the row under the header (the row is the Continue card's
@@ -2466,6 +2474,9 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let arrow_w = 36.0 * d;
     let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, pal.px(Role::TabLabel, d)) } else if underline { (28.0 * d, 0.0, 16.0 * d, pal.px(Role::TabLabel, d)) } else { (28.0 * d, 8.0 * d, 16.0 * d, pal.px(Role::Chip, d)) };
     let mut label = String::new();
+    // The Private chip carries a small padlock before its word.
+    let (lock_w, lock_gap) = if classic { (14.0 * d, 5.0 * d) } else { (16.0 * d, 6.0 * d) };
+    let lead = |i: usize| if Some(i) == private_at { lock_w + lock_gap } else { 0.0 };
     let upper = |dst: &mut String, src: &str| {
         dst.clear();
         if underline {
@@ -2479,23 +2490,23 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        for (_, n) in &tabs {
-            n.hash(&mut h);
+        for i in 0..n_tabs {
+            st.chip_name(i).hash(&mut h);
         }
         (cw.to_bits(), d.to_bits(), underline, classic).hash(&mut h);
         h.finish()
     };
-    if st.cat_label_widths.0 != key || st.cat_label_widths.1.len() != tabs.len() {
-        let mut widths = Vec::with_capacity(tabs.len());
-        for (_, name) in tabs.iter() {
-            upper(&mut label, name);
-            widths.push(r.measure(&label, em, cw, pal.weight(if underline { Role::TabLabel } else { Role::Chip })));
+    if st.cat_label_widths.0 != key || st.cat_label_widths.1.len() != n_tabs {
+        let mut widths = Vec::with_capacity(n_tabs);
+        for i in 0..n_tabs {
+            upper(&mut label, st.chip_name(i).unwrap_or(""));
+            widths.push(r.measure(&label, em, cw, pal.weight(if underline { Role::TabLabel } else { Role::Chip })) + lead(i));
         }
         st.cat_label_widths = (key, widths);
     }
     let widths = std::mem::take(&mut st.cat_label_widths.1);
     // Classic tabs are as wide as their words; arrows only when they don't all fit.
-    let total: f32 = widths.iter().map(|w| w + pad).sum::<f32>() + gap * (tabs.len() - 1) as f32 + margin * 2.0;
+    let total: f32 = widths.iter().map(|w| w + pad).sum::<f32>() + gap * (n_tabs - 1) as f32 + margin * 2.0;
     // Modern has no arrows: the chips slide sideways under a finger (or the wheel).
     let overflow = total > cw + 0.5 && !pal.round;
     if pal.round {
@@ -2505,15 +2516,15 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         st.cat_total_w = 0.0;
         st.cat_scroll = 0.0;
     }
-    let mut first = if pal.round { 0 } else { st.cat_first.min(tabs.len() - 1) };
+    let mut first = if pal.round { 0 } else { st.cat_first.min(n_tabs - 1) };
     if overflow {
         // Never scroll past the point where the last tab is fully shown.
         let avail = cw - 2.0 * arrow_w;
         let mut used = 0.0;
-        let mut max_first = tabs.len() - 1;
-        for ti in (0..tabs.len()).rev() {
-            used += widths[ti] + pad + if ti < tabs.len() - 1 { gap } else { 0.0 };
-            if used > avail + 0.5 && ti < tabs.len() - 1 {
+        let mut max_first = n_tabs - 1;
+        for ti in (0..n_tabs).rev() {
+            used += widths[ti] + pad + if ti < n_tabs - 1 { gap } else { 0.0 };
+            if used > avail + 0.5 && ti < n_tabs - 1 {
                 break;
             }
             max_first = ti;
@@ -2525,7 +2536,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     st.cat_first = first;
     let mut hits = std::mem::take(&mut st.cat_tab_hits);
     hits.clear();
-    hits.resize(tabs.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
+    hits.resize(n_tabs, Rect::new(0.0, 0.0, 0.0, 0.0));
     st.cat_strip_overflow = overflow;
     if underline && pal.round {
         // The line the tabs stand on, along the row's foot between the page's margins.
@@ -2538,8 +2549,8 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         let mut x = if pal.round { cx + margin - st.cat_scroll } else if overflow { cx + arrow_w } else { cx + margin };
         let mut spans = std::mem::take(&mut st.cat_chip_spans);
         spans.clear();
-        for (ti, (cid, name)) in tabs.iter().enumerate().skip(first) {
-            upper(&mut label, name);
+        for ti in first..n_tabs {
+            upper(&mut label, st.chip_name(ti).unwrap_or(""));
             let lw = if pal.round { widths[ti] } else { widths[ti].min((limit - x).max(8.0)) };
             let w = lw + pad;
             if pal.round {
@@ -2553,13 +2564,20 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
             } else if ti > first && x + w > limit + 0.5 {
                 break;
             }
-            let act = st.active_category == *cid;
+            let act = st.chip_chosen(ti);
+            let lock = (Some(ti) == private_at).then_some(st.private_unlocked);
             if classic {
                 if act {
                     batch.rect(Rect::new(x, hb + cat_h - 2.0 * d, w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
                 }
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-                r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, em, (limit - x - 14.0 * d).max(8.0), col, pal.weight(Role::TabLabel));
+                let mut tx = x + 14.0 * d;
+                if let Some(open) = lock {
+                    // A small padlock before the word, in the tab's own colour.
+                    glass::draw_line_icon(batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, tx + lock_w * 0.5, hb + cat_h * 0.5 - 1.0 * d, lock_w, col);
+                    tx += lock_w + lock_gap;
+                }
+                r.text(gl, batch, &label, tx, hb + 24.0 * d, em, (limit - tx).max(8.0), col, pal.weight(Role::TabLabel));
             } else if underline {
                 // A computer's window: the same box the chip has, the tab's words in it and the
                 // line under them along the foot of the box.
@@ -2568,11 +2586,19 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
                     batch.rect(Rect::new(tab.x, tab.y + tab.h - 2.0 * d, tab.w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
                 }
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-                r.text(gl, batch, &label, x + 14.0 * d, label_baseline(tab.y, tab.h, em), em, w.max(8.0), col, pal.weight(Role::TabLabel));
+                let mut tx = x + 14.0 * d;
+                if let Some(open) = lock {
+                    glass::draw_line_icon(batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, tx + lock_w * 0.5, tab.y + tab.h * 0.5 - 1.0 * d, lock_w, col);
+                    tx += lock_w + lock_gap;
+                }
+                r.text(gl, batch, &label, tx, label_baseline(tab.y, tab.h, em), em, (x + w - tx).max(8.0), col, pal.weight(Role::TabLabel));
             } else {
                 // 36 high, grey on its track fill or tinted when chosen.
                 let chip = Rect::new(x, chip_y, w, gp::SEG_H_DP * d);
-                glass::draw_row_chip(gl, r, batch, pal, d, chip, &label, act, chip_glass);
+                match lock {
+                    Some(open) => glass::draw_row_chip_lock(gl, r, batch, pal, d, chip, &label, act, chip_glass, open),
+                    None => glass::draw_row_chip(gl, r, batch, pal, d, chip, &label, act, chip_glass),
+                }
             }
             hits[ti] = Rect::new(x, hb, w, cat_h);
             x += w + gap;
@@ -2580,10 +2606,11 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         st.cat_chip_spans = spans;
         if pal.round {
             // The chosen chip is brought fully into view when the choice changes.
-            if st.cat_revealed != Some(st.active_category) {
-                st.cat_revealed = Some(st.active_category);
-                let idx = tabs.iter().position(|(cid, _)| st.active_category == *cid);
-                if let Some((l, w)) = idx.and_then(|i| st.cat_chip_spans.get(i).copied()) {
+            let chosen = st.chosen_chip_index();
+            let marker = if st.private_chip { Some(i64::MIN) } else { st.active_category };
+            if st.cat_revealed != Some(marker) {
+                st.cat_revealed = Some(marker);
+                if let Some((l, w)) = st.cat_chip_spans.get(chosen).copied() {
                     st.cat_scroll = manga_core::ui::ui_parts::reveal_scroll(st.cat_scroll, cw, l, l + w, 16.0 * d, (total - cw).max(0.0));
                 }
             }
@@ -2667,7 +2694,9 @@ fn draw_main_content(
                 content_h = (view_h - st.cat_strip_h()).max(1.0);
             }
             let items = st.visible_library_shared();
-            let show_banner = st.has_library_banner() && !st.library.is_empty();
+            let total = st.lib_titles().len();
+            let area = if st.private_view() { "Private Library" } else { "Library" };
+            let show_banner = st.has_library_banner() && total > 0;
             let banner_y = content_top;
             if show_banner {
                 content_top += 32.0 * d;
@@ -2680,12 +2709,12 @@ fn draw_main_content(
                 content_top = grid_top;
             }
 
-            if st.library.is_empty() {
+            if total == 0 {
                 st.max_scroll = 0.0;
                 crate::library_draw::draw_empty(gl, r, batch, st, pal);
             } else if items.is_empty() {
                 st.max_scroll = 0.0;
-                draw_filtered_empty_state(gl, r, batch, pal, cx, cw, content_top, content_h, d, st.library.len(), "Library");
+                draw_filtered_empty_state(gl, r, batch, pal, cx, cw, content_top, content_h, d, total, area);
             } else if st.settings.library_display == LibraryDisplay::List {
                 draw_manga_list(gl, r, batch, st, &items, content_top, content_h);
             } else {
@@ -2698,7 +2727,7 @@ fn draw_main_content(
             }
 
             if show_banner {
-                draw_library_filter_banner(gl, r, batch, st, cx, cw, banner_y, items.len(), st.library.len());
+                draw_library_filter_banner(gl, r, batch, st, cx, cw, banner_y, items.len(), total);
             }
 
             // Draw pinned Category tabs strip on top of scrolled grid. Under the glass header
@@ -3234,178 +3263,28 @@ pub(crate) fn draw_filtered_empty_state(
     r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, by + 25.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.accent), pal.weight(Role::Button));
 }
 
-fn draw_private_library(
-    gl: &manga_platform::Gl,
-    r: &mut Renderer,
-    batch: &mut Batch,
-    st: &mut AppState,
-) {
+/// More > Private library: the settings of the private library as rows, like another Settings
+/// section (Modern: one card of rows; Classic: full-width rows). The private titles are the
+/// Library's Private chip, not here.
+fn draw_private_settings(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let pal = palette(st);
     let d = st.density;
-    // The chips, the four actions and the note: under the control, going up with the page on
-    // the glass phone; pinned under the header in Classic.
-    let hb = st.private_block_top();
-    let strip_h = st.private_strip_rect().h;
-    let mut content_top = st.private_content_top();
-    if st.top_scrolls() && st.media_switch_rect().y + st.media_switch_rect().h > 0.0 {
-        draw_media_switch(gl, r, batch, st);
-    }
-    let visible = st.visible_private_library_shared();
-    let show_banner = st.has_library_banner() && !st.private_library.is_empty();
-    let banner_y = content_top;
-    if show_banner {
-        content_top += 32.0 * d;
-    }
-    let view_h = (st.page_bottom() - content_top).max(1.0);
-
-    if visible.is_empty() && st.private_library.is_empty() {
-        st.max_scroll = 0.0;
-        let msg = "Private Library is empty";
-        let sub = says(st, "Restore a private backup, or tap Private on a title's page");
-        let mw = r.measure(msg, pal.px(Role::Heading, d), st.width - 32.0 * d, pal.weight(Role::Heading));
-        let sw = r.measure(&sub, pal.px(Role::RowDesc, d), st.width - 36.0 * d, pal.weight(Role::RowDesc));
-        let cy = content_top + view_h * 0.40;
-        r.text(gl, batch, msg, (st.width - mw) * 0.5, cy, pal.px(Role::Heading, d), st.width - 32.0 * d, Rgba::hex(pal.text), pal.weight(Role::Heading));
-        r.text(gl, batch, &sub, (st.width - sw) * 0.5, cy + 26.0 * d, pal.px(Role::RowDesc, d), st.width - 36.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-
-        let btn_w = (st.width - 64.0 * d).min(240.0 * d);
-        let bx = (st.width - btn_w) * 0.5;
-        let by = cy + 64.0 * d;
-        batch.rect(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.24), pill(pal, 44.0 * d));
-        batch.outline(Rect::new(bx, by, btn_w, 44.0 * d), Rgba::hex(pal.accent), pill(pal, 44.0 * d), 1.5 * d);
-        let blbl = "Restore backup";
-        let blw = r.measure(blbl, pal.px(Role::Button, d), btn_w, pal.weight(Role::Button));
-        r.text(gl, batch, blbl, bx + (btn_w - blw) * 0.5, by + 27.0 * d, pal.px(Role::Button, d), btn_w, Rgba::hex(pal.accent), pal.weight(Role::Button));
-    } else if visible.is_empty() {
-        st.max_scroll = 0.0;
-        draw_filtered_empty_state(gl, r, batch, pal, 0.0, st.width, content_top, view_h, d, st.private_library.len(), "Private Library");
-    } else if st.settings.library_display == LibraryDisplay::List {
-        draw_manga_list(gl, r, batch, st, &visible, content_top, view_h);
-    } else {
-        let comfortable = st.settings.library_display == LibraryDisplay::ComfortableGrid;
-        draw_manga_grid(gl, r, batch, st, &visible, content_top, view_h, false, comfortable);
-    }
-
-    if show_banner {
-        // The filter note goes up with the page on the glass phone.
-        let banner_y = banner_y - if st.top_scrolls() { st.scroll_y } else { 0.0 };
-        draw_library_filter_banner(gl, r, batch, st, 0.0, st.width, banner_y, visible.len(), st.private_library.len());
-    }
-
-    // 4-action security & backup bar pinned directly beneath header
-    let chips_h = st.private_chips_h();
-    batch.rect(Rect::new(0.0, hb, st.width, chips_h + strip_h + st.private_note_h()), Rgba::hex(if pal.round { bg(st) } else { pal.surface_lo }), 0.0);
-    if chips_h > 0.0 {
-        // The Library's chips, with this page's own categories: All, then the ones in use.
-        let tabs = st.private_tabs_shared();
-        let (gap, em, sw) = (8.0 * d, pal.px(Role::Chip, d), st.width);
-        let chip_glass = st.settings.frosted_glass;
-        let mut x = 16.0 * d;
-        let mut hits = std::mem::take(&mut st.private_tab_hits);
-        hits.clear();
-        for (cid, name) in tabs.iter() {
-            let w = st.cached_text_w(name, em, || r.measure(name, em, sw, pal.weight(Role::Chip))) + 28.0 * d;
-            if x + w > sw - 8.0 * d {
-                hits.push(Rect::new(0.0, 0.0, 0.0, 0.0));
-                continue;
-            }
-            let chip = Rect::new(x, hb + (chips_h - gp::SEG_H_DP * d) * 0.5, w, gp::SEG_H_DP * d);
-            glass::draw_row_chip(gl, r, batch, pal, d, chip, name, st.private_category == *cid, chip_glass);
-            hits.push(Rect::new(x, hb, w, chips_h));
-            x += w + gap;
-        }
-        st.private_tab_hits = hits;
-    }
-    if !pal.round {
-        batch.rect(Rect::new(0.0, hb + strip_h - d, st.width, d), Rgba::hex(pal.div), 0.0);
-    }
-    let q_w = st.width / 4.0;
-    let bio_lbl = if st.private_has_bio && !pal.round { "Fingerprint on" } else { "Fingerprint" };
-    let labels = [
-        ("Back up", pal.accent),
-        ("Restore", pal.accent),
-        (bio_lbl, if st.private_has_bio { pal.green } else { pal.sub }),
-        ("Password", pal.sub),
-    ];
+    let hb = st.header_bottom();
+    let rows = st.private_settings_rows();
+    crate::parts::measure_notes(r, st, pal, &rows, 0.0, st.width);
+    let layout = st.settings_row_layout(&rows, 0.0, st.width);
+    let rows_h = layout.last().map_or(0.0, |&(t, h, _)| t + h);
+    let head = st.private_settings_head();
+    let tail = if pal.round { 16.0 * d } else { 0.0 };
+    st.max_scroll = (head + rows_h + tail - (st.page_bottom() - hb)).max(0.0);
     if pal.round {
-        // The glass phone: four buttons in a row (the one in use is tinted), then the note.
-        let chips = st.private_chip_rects();
-        for (i, (lbl, _)) in labels.iter().enumerate() {
-            let b = chips[i];
-            let kind = if i == 2 && st.private_has_bio { ButtonKind::Tinted } else { ButtonKind::Quiet };
-            draw_button(gl, r, batch, pal, d, b, lbl, kind, false);
-        }
-        let lock = |batch: &mut Batch, b: Rect, col: Rgba| glass::draw_lock(batch, b.x + b.w * 0.5, b.y + b.h * 0.5, d * 0.7, col);
-        glass::draw_note(gl, r, batch, pal, d, 0.0, hb + chips_h + strip_h + 4.0 * d, st.width, "Unlocked until you leave the app", Some(&lock));
-    } else {
-        for (i, (lbl, col)) in labels.iter().enumerate() {
-            let bx = i as f32 * q_w + 6.0 * d;
-            let bw = q_w - 12.0 * d;
-            batch.rect(Rect::new(bx, hb + 6.0 * d, bw, 28.0 * d), Rgba::hex(*col).with_alpha(0.15), pill(pal, 28.0 * d));
-            let lw = r.measure(lbl, pal.px(Role::NavLabel, d), bw - 8.0 * d, pal.weight(Role::NavLabel));
-            r.text(gl, batch, lbl, bx + (bw - lw) * 0.5, hb + 24.0 * d, pal.px(Role::NavLabel, d), bw - 8.0 * d, Rgba::hex(*col), pal.weight(Role::NavLabel));
-        }
+        let inset = PAGE_INSET * d;
+        batch.rect(Rect::new(inset, hb + head - st.scroll_y, st.width - 2.0 * inset, rows_h), Rgba::hex(pal.card), pal.r_card * d);
     }
-
-    // Top bar header (drawn last so it covers scrolling cards cleanly)
-    if st.search_whole() {
-        draw_inline_search_header(gl, r, batch, st);
-    } else {
-        if pal.round {
-            draw_private_header_modern(gl, r, batch, st, visible.len());
-            return;
-        }
-        batch.rect(Rect::new(0.0, 0.0, st.width, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
-        let cy = st.top_ins + 27.0 * d;
-        let ty = st.top_ins + 34.0 * d;
-        batch.rect(Rect::new(0.0, hb - 2.0 * d, st.width, 2.0 * d), Rgba::hex(pal.accent), 0.0);
-        draw_back_arrow(batch, 24.0 * d, cy, d, Rgba::hex(pal.accent));
-        let tw = r.text(gl, batch, "Private", 52.0 * d, ty, pal.px(Role::SubTitle, d), (st.width - 240.0 * d).max(60.0), Rgba::hex(pal.text), pal.weight(Role::SubTitle));
-        let cnt = visible.len().to_string();
-        let cw_pill = (r.measure(&cnt, pal.px(Role::Badge, d), 56.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
-        let px = 52.0 * d + tw + 8.0 * d;
-        batch.rect(Rect::new(px, st.top_ins + 16.0 * d, cw_pill, 20.0 * d), Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
-        r.text(gl, batch, &cnt, px + 7.0 * d, st.top_ins + 30.0 * d, pal.px(Role::Badge, d), cw_pill, Rgba::hex(pal.accent), pal.weight(Role::Badge));
-
-        let scol = if st.private_query.is_empty() { Rgba::hex(pal.sub) } else { Rgba::hex(pal.accent) };
-        draw_search_icon(batch, st.width - 154.0 * d, cy, d, scol);
-        let fcol = if st.library_filter.any_active() { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
-        draw_filter_icon(batch, st.width - 108.0 * d, cy, d, fcol);
-
-        let lx = st.width - 80.0 * d;
-        let lw_box = 66.0 * d;
-        batch.rect(Rect::new(lx, st.top_ins + 14.0 * d, lw_box, 26.0 * d), Rgba::hex(pal.red).with_alpha(0.22), 0.0);
-        let ltw = r.measure("Lock", pal.px(Role::Chip, d), lw_box, pal.weight(Role::Chip));
-        r.text(gl, batch, "Lock", lx + (lw_box - ltw) * 0.5, st.top_ins + 31.0 * d, pal.px(Role::Chip, d), lw_box, Rgba::hex(pal.red), pal.weight(Role::Chip));
-    }
-}
-
-/// Modern's private library header: Back, "Private" with the count after it, and a capsule
-/// of search, filter and lock.
-fn draw_private_header_modern(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, count: usize) {
-    let pal = palette(st);
-    let d = st.density;
-    let h = draw_opened_chrome(gl, r, batch, st, "Private library", "");
-    let ink = |on: bool| glass::glass_ink(pal, on);
-    let mid = |b: Rect| (b.x + b.w * 0.5, b.y + b.h * 0.5);
-    let (x, y) = mid(h.boxes[0]);
-    draw_search_icon(batch, x, y, d, ink(!st.private_query.is_empty()));
-    // The glass phone has search and lock only; a computer keeps its filter button too.
-    if h.n_boxes > 2 {
-        let (x, y) = mid(h.boxes[1]);
-        draw_filter_icon(batch, x, y, d, ink(st.library_filter.any_active()));
-    }
-    let (x, y) = mid(h.boxes[h.n_boxes - 1]);
-    glass::draw_lock(batch, x, y, d, Rgba::hex(pal.red));
-    // The count, as a small tinted pill after the title.
-    let em = pal.px(Role::SubTitle, d);
-    let tw = r.measure("Private library", em, h.title_room, pal.weight(Role::SubTitle));
-    let cnt = count.to_string();
-    let bw = (r.measure(&cnt, pal.px(Role::Badge, d), 56.0 * d, pal.weight(Role::Badge)) + 14.0 * d).max(24.0 * d);
-    let px = h.title_x + tw + 8.0 * d;
-    if px + bw < h.trailing.map_or(st.width, |t| t.x) - 8.0 * d {
-        batch.rect(Rect::new(px, h.cy - 10.0 * d, bw, 20.0 * d), glass::on_fill(pal), 10.0 * d);
-        r.text(gl, batch, &cnt, px + 7.0 * d, h.cy + 0.36 * pal.px(Role::Badge, d), pal.px(Role::Badge, d), bw, Rgba::hex(pal.accent), pal.weight(Role::Badge));
+    for (i, (title, sub, kind)) in rows.iter().enumerate() {
+        let (top, row_h, _) = layout[i];
+        let y = hb + head + top - st.scroll_y;
+        draw_settings_row(gl, r, batch, st, pal, d, (0.0, st.width), y, row_h, i, title, sub, kind, false, false);
     }
 }
 

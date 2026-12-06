@@ -551,6 +551,41 @@ pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
     }
 }
 
+/// The colour of a chip's words: what `draw_row_chip` writes them in.
+fn chip_ink(pal: &Palette, chosen: bool, glass: bool) -> Rgba {
+    if !glass {
+        return Rgba::hex(if chosen { pal.accent } else { pal.sub });
+    }
+    if !chosen {
+        return Rgba::hex(pal.text);
+    }
+    match chip_mark() {
+        ChipMark::Tint => Rgba::hex(pal.accent),
+        ChipMark::Prominent => Rgba::hex(pal.on_main),
+    }
+}
+
+/// The room a Private chip leaves for its word: the chip's width less both paddings, the lock and
+/// the gap after it. The chip was sized from the word's measured width, and a line is cut with
+/// "..." when it is even a rounding error wider than its room, so this has a hair of slack.
+pub(crate) fn lock_chip_room(chip_w: f32, d: f32) -> f32 {
+    (chip_w - 2.0 * gp::CHIP_PAD_DP * d - 16.0 * d - 6.0 * d).max(8.0) + 0.5 * d
+}
+
+/// A chip with a small padlock before its words (the Library's Private chip): closed while
+/// the private library is locked, open while it is not. The chip, its fill and its words are
+/// the ones of `draw_row_chip`; the lock is in the words' colour, 16 dp, 6 before them.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_row_chip_lock(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, glass: bool, open: bool) {
+    draw_row_chip(gl, r, batch, pal, d, rect, "", chosen, glass);
+    let col = chip_ink(pal, chosen, glass);
+    let (icon, gap, pad) = (16.0 * d, 6.0 * d, gp::CHIP_PAD_DP * d);
+    draw_line_icon(batch, if open { LineIcon::LockOpen } else { LineIcon::Lock }, rect.x + pad + icon * 0.5, rect.y + rect.h * 0.5, icon, col);
+    let em = pal.px(Role::Chip, d);
+    let room = lock_chip_room(rect.w, d);
+    r.text(gl, batch, label, rect.x + pad + icon + gap, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Chip));
+}
+
 /// The kit's Small Glass button as a chip: a glass capsule with the light rim (the same piece as
 /// the other small controls, so the press light and the shadow come with it), the words in the
 /// normal colour; the chosen one is marked by `mark`.
@@ -933,6 +968,8 @@ pub(crate) enum LineIcon {
     Copy,
     /// The outline icons of the More and Settings rows.
     Lock,
+    /// The same padlock with its shackle lifted: the Private chip while it is unlocked.
+    LockOpen,
     Gear,
     Info,
     Palette,
@@ -1151,6 +1188,13 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             let mut pts = vec![(8.5, 11.0), (8.5, 8.0)];
             pts.extend(arc_pts(12.0, 8.0, 3.5, PI, 2.0 * PI, 12));
             pts.push((15.5, 11.0));
+            line(batch, &pts);
+        }
+        LineIcon::LockOpen => {
+            // The Lock's body; the shackle's right end up in the air.
+            batch.outline(Rect::new(ox + 6.0 * k, oy + 11.0 * k, 12.0 * k, 9.0 * k), col, 1.5 * k, w);
+            let mut pts = vec![(8.5, 11.0), (8.5, 8.0)];
+            pts.extend(arc_pts(12.0, 8.0, 3.5, PI, 1.85 * PI, 10));
             line(batch, &pts);
         }
         LineIcon::Gear => {

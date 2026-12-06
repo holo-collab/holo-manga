@@ -9,8 +9,8 @@ impl AppState {
     /// The kind of header and its right-hand controls for the screen, in Modern. `None` for
     /// screens that have no header of this kind (the reader, the player, the setup pages).
     /// The controls' order is the order of the boxes in [AppState::header_rects]:
-    /// Browse: search, Extensions (Languages on the Extensions page) · Library: search, filter (a computer also has refresh) · Updates: nothing on a phone, refresh on a computer · History: Clear ·
-    /// Private library: search, filter, Lock · a source: Website, search ·
+    /// Browse: search, Extensions (Languages on the Extensions page) · Library: search, filter (a computer also has refresh; under the Private chip, a lock instead) · Updates: nothing on a phone, refresh on a computer · History: Clear ·
+    /// a source: Website, search ·
     /// Languages and Model: search · a search page: language, search · a title: refresh
     /// (or, while picking, Select all) · repositories: Add repo · categories: Add.
     pub fn header_spec(&self) -> Option<(HeaderKind, Trailing)> {
@@ -28,6 +28,9 @@ impl AppState {
         Some(match &self.screen {
             // Picking covers: the same skeleton as every opened page, Close and Select all.
             Screen::Main(MainTab::Library) if self.library_flow() && self.selecting_titles() => (HeaderKind::Opened, Trailing::Text(text())),
+            // The Private chip: search, filter and a lock button (on a computer the lock is where
+            // the refresh button is: the private titles are not checked from here).
+            Screen::Main(MainTab::Library) if self.lock_button_shown() => (HeaderKind::Tab, Trailing::Icons(3)),
             // The refresh button is gone on a phone: pulling the page down does that.
             Screen::Main(MainTab::Library) if !self.desktop => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(MainTab::Library) => (HeaderKind::Tab, Trailing::Icons(3)),
@@ -44,9 +47,6 @@ impl AppState {
             Screen::Main(MainTab::Browse) if self.ext_has_back() => (HeaderKind::Opened, Trailing::Icons(2)),
             Screen::Main(MainTab::Browse) if self.browse_subtab != BrowseSubTab::Migrate => (HeaderKind::Tab, Trailing::Icons(2)),
             Screen::Main(_) => (HeaderKind::Tab, Trailing::None),
-            // The glass page is the Library's header less its filter: search and lock.
-            Screen::PrivateLibrary if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(2)),
-            Screen::PrivateLibrary => (HeaderKind::Opened, Trailing::Icons(3)),
             // A source on the glass phone: search, filter and the site's own page.
             Screen::SourceBrowse if self.glass_page() => (HeaderKind::Opened, Trailing::Icons(3)),
             // The glass phone's search page: Back and a field (drawn and tapped as one piece).

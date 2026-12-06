@@ -25,6 +25,8 @@ mod cover_store_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod library_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod private_chip_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod media_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod reader_hover_tests;
