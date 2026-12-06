@@ -547,6 +547,19 @@ fn draw_progress_bar(batch: &mut Batch, pal: &Palette, x: f32, y: f32, w: f32, h
     batch.rect(Rect::new(x, y, (w * frac.clamp(0.0, 1.0)).max(h), h), Rgba::hex(pal.accent), pill(pal, h));
 }
 
+/// The reader's Retry button, for a failed page or a failed chapter.
+fn draw_retry_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, b: Rect) {
+    if pal.round {
+        // Modern: its own tinted pill (content, so no glass).
+        crate::parts::draw_button(gl, r, batch, pal, d, b, "Retry", ButtonKind::Tinted, false);
+    } else {
+        batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
+        batch.outline(b, Rgba::hex(pal.accent), 0.0, 1.5 * d);
+        let lw = r.measure("Retry", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
+        r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+    }
+}
+
 /// A page that isn't on screen yet: spinner, "Page 3 · 45%" and a bar, or the
 /// error with a Retry button (at `retry`, when given).
 #[allow(clippy::too_many_arguments)]
@@ -571,14 +584,8 @@ fn draw_page_wait(
         r.text(gl, batch, &title, cx - tw * 0.5, cy - 12.0 * d, pal.px(Role::Heading, d), wide, Rgba::hex(pal.text), pal.weight(Role::Heading));
         let ew = r.measure(err, pal.px(Role::RowDesc, d), wide, pal.weight(Role::RowDesc)).min(wide);
         r.text(gl, batch, err, cx - ew * 0.5, cy + 14.0 * d, pal.px(Role::RowDesc, d), wide, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        if let Some(b) = retry.filter(|_| pal.round) {
-            // Modern: its own tinted pill (content, so no glass).
-            crate::parts::draw_button(gl, r, batch, pal, d, b, "Retry", ButtonKind::Tinted, false);
-        } else if let Some(b) = retry {
-            batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.22), 0.0);
-            batch.outline(b, Rgba::hex(pal.accent), 0.0, 1.5 * d);
-            let lw = r.measure("Retry", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-            r.text(gl, batch, "Retry", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+        if let Some(b) = retry {
+            draw_retry_button(gl, r, batch, pal, d, b);
         }
         return;
     }
@@ -6006,11 +6013,28 @@ fn draw_reader_screen(
         let lbl = "Loading chapter...";
         let lw = r.measure(lbl, 14.0 * d, w, Weight::Regular);
         r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, if wait_pal.round { Rgba::hex(wait_pal.sub) } else { Rgba::hex(0x9A9A9A) }, Weight::Regular);
-    } else if let Some(err) = reader.error.as_ref() {
-        // Wrapped over as many lines as it needs (a few at most), never cut.
-        // Classic keeps its red; Modern uses its own error colour.
+    } else if let Some(fail) = st.reader_chapter_failure() {
+        // A chapter that would not load: a title, the fault in plain words (wrapped, never
+        // cut; Classic keeps its red, Modern uses its own error colour), and Retry where
+        // asking again can help. All of it centred on the screen.
         let ink = if wait_pal.round { Rgba::hex(wait_pal.error_text) } else { Rgba::hex(0xFF4444) };
-        draw_wrapped_text(gl, r, batch, err, 20.0 * d, h * 0.48, 14.0 * d, 20.0 * d, w - 40.0 * d, 6, ink, Weight::Regular);
+        let (cx, cy) = (w * 0.5, h * 0.5);
+        let wide = (w - 40.0 * d).min(360.0 * d);
+        let (em, line_h) = (14.0 * d, 20.0 * d);
+        let lines = wrap_lines(r, &fail.detail, em, wide, 4, Weight::Regular);
+        // The block ends just above the Retry button, however many lines it takes.
+        let first = cy + 26.0 * d - (lines.len().max(1) - 1) as f32 * line_h;
+        let head = wait_pal.px(Role::Heading, d);
+        let tw = r.measure(fail.title, head, w, wait_pal.weight(Role::Heading));
+        let title_ink = if wait_pal.round { Rgba::hex(wait_pal.text) } else { Rgba::hex(0xE0E0E0) };
+        r.text(gl, batch, fail.title, cx - tw * 0.5, first - 28.0 * d, head, w, title_ink, wait_pal.weight(Role::Heading));
+        for (i, line) in lines.iter().enumerate() {
+            let lw = r.measure(line, em, w, Weight::Regular);
+            r.text(gl, batch, line, cx - lw * 0.5, first + i as f32 * line_h, em, w, ink, Weight::Regular);
+        }
+        if fail.retry {
+            draw_retry_button(gl, r, batch, wait_pal, d, st.reader_retry_rect());
+        }
     }
 
     if st.chapter_card().is_some() {

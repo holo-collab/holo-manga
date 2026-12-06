@@ -5545,6 +5545,40 @@ impl AppState {
         self.cmds.push(cmd);
     }
 
+    /// A chapter whose page list never came: what the reader says in place of the pages.
+    /// The words are plain (no server address), and Retry is offered only where asking again
+    /// can help.
+    pub fn reader_chapter_failure(&self) -> Option<ChapterFailure> {
+        let r = self.reader.as_ref()?;
+        if r.loading_pages || !r.pages.is_empty() {
+            return None;
+        }
+        let err = r.error.as_ref()?;
+        let installed = self.has_installed_source(r.manga.source_id);
+        Some(ChapterFailure {
+            title: "Couldn't load this chapter",
+            detail: if installed { chapter_failure_words(err) } else { err.clone() },
+            retry: installed,
+        })
+    }
+
+    /// Retry on a chapter that would not load: ask for its pages again, spinner back.
+    pub fn retry_reader_chapter(&mut self) {
+        let Some(r) = self.reader.as_ref() else { return };
+        let Some(ch) = r.chapter() else { return };
+        let (source_id, url, id, dl_path) = (r.manga.source_id, ch.url.clone(), ch.id, ch.downloaded_path.clone());
+        let cmd = if self.read_from_download(id, &dl_path) {
+            self.downloaded_pages_cmd(source_id, url, dl_path)
+        } else {
+            AppCmd::FetchPageList { source_id, chapter_url: url }
+        };
+        if let Some(r) = self.reader.as_mut() {
+            r.error = None;
+            r.loading_pages = true;
+        }
+        self.cmds.push(cmd);
+    }
+
     /// Where the Retry button on a failed page sits, centred on the screen.
     pub fn reader_retry_rect(&self) -> Rect {
         let d = self.density;
@@ -7836,6 +7870,12 @@ impl AppState {
             return;
         }
 
+        // A chapter that would not load: Retry asks for it again.
+        if self.reader_chapter_failure().is_some_and(|f| f.retry) && self.reader_retry_rect().contains(x, y) {
+            self.retry_reader_chapter();
+            return;
+        }
+
         // The page shown, or in a two-page spread its partner, that failed.
         let failed_here = self.reader.as_ref().and_then(|r| {
             let cur = r.current_page;
@@ -8933,4 +8973,29 @@ impl TouchTracker {
         let first = self.recent[..n].iter().find(|(_, ms)| lms.saturating_sub(*ms) <= window_ms).copied().unwrap_or(self.recent[n - 1]);
         (ly - first.0).abs()
     }
+}
+
+/// What the reader shows when a chapter's pages never came.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChapterFailure {
+    pub title: &'static str,
+    pub detail: String,
+    pub retry: bool,
+}
+
+/// A site's failure to hand over a chapter, in plain words: a network fault says what to do
+/// about it and never shows a server's address; anything else keeps the site's own short answer.
+pub fn chapter_failure_words(error: &str) -> String {
+    let e = error.trim();
+    let low = e.to_lowercase();
+    if ["connect", "timed out", "timeout", "resolve", "unknown host", "network", "unreachable"].iter().any(|w| low.contains(w)) {
+        return "Couldn't reach this site. Check your connection, then try again.".into();
+    }
+    if let Some(rest) = e.strip_prefix("Failed to ") {
+        return format!("Couldn't {rest}");
+    }
+    if e.is_empty() {
+        return "The site gave no pages for it.".into();
+    }
+    format!("The site answered: {e}")
 }

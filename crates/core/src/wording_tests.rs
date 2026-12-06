@@ -86,3 +86,56 @@ fn an_installed_site_keeps_its_own_error() {
     st.on_page_list_loaded(9, "/c", Vec::new(), Some("HTTP 503".into()), 2, &db);
     assert_eq!(st.reader.as_ref().unwrap().error.as_deref(), Some("HTTP 503"));
 }
+
+#[test]
+fn a_chapter_that_will_not_load_says_so_plainly_without_the_server_address() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_of(0, ReaderMode::Rtl, &db);
+    st.sources = vec![SourceInfo { id: 9, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.on_page_list_loaded(9, "/c", Vec::new(), Some("Failed to connect to api.mangadex.org/139.255.196.196:443".into()), 2, &db);
+    let f = st.reader_chapter_failure().expect("a chapter that failed");
+    assert_eq!(f.title, "Couldn't load this chapter");
+    assert_eq!(f.detail, "Couldn't reach this site. Check your connection, then try again.");
+    assert!(f.retry, "trying again can help here");
+    assert!(!f.detail.chars().any(|c| c.is_ascii_digit()), "no address: {}", f.detail);
+}
+
+#[test]
+fn a_chapter_failure_keeps_the_sites_own_short_answer_and_the_not_installed_sentence() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_of(0, ReaderMode::Rtl, &db);
+    st.sources = vec![SourceInfo { id: 9, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.on_page_list_loaded(9, "/c", Vec::new(), Some("HTTP 503".into()), 2, &db);
+    assert_eq!(st.reader_chapter_failure().unwrap().detail, "The site answered: HTTP 503");
+    st.on_page_list_loaded(9, "/c", Vec::new(), Some("Failed to read the page list".into()), 2, &db);
+    assert_eq!(st.reader_chapter_failure().unwrap().detail, "Couldn't read the page list");
+
+    // A site that isn't installed: its sentence is the whole story, and Retry can't help.
+    let mut gone = reader_of(0, ReaderMode::Rtl, &db);
+    gone.backup_source_names.insert(9, "Weeb Central".into());
+    gone.on_page_list_loaded(9, "/c", Vec::new(), Some("Source 9 is not loaded".into()), 2, &db);
+    let f = gone.reader_chapter_failure().unwrap();
+    assert_eq!(f.detail, "Weeb Central isn't installed. Install it in Browse > Extensions to read this");
+    assert!(!f.retry);
+
+    // Pages on screen, or still loading: nothing to say.
+    let fine = reader_of(3, ReaderMode::Rtl, &db);
+    assert!(fine.reader_chapter_failure().is_none());
+}
+
+#[test]
+fn retry_on_a_failed_chapter_asks_the_site_for_it_again() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = reader_of(0, ReaderMode::Rtl, &db);
+    st.sources = vec![SourceInfo { id: 9, name: "S".into(), lang: "en".into(), ..Default::default() }];
+    st.on_page_list_loaded(9, "/c", Vec::new(), Some("HTTP 503".into()), 2, &db);
+    st.cmds.clear();
+    let b = st.reader_retry_rect();
+    let (x, y) = (b.x + b.w * 0.5, b.y + b.h * 0.5);
+    st.on_touch(0, x, y, 1000, &db);
+    st.on_touch(2, x, y, 1040, &db);
+    let r = st.reader.as_ref().unwrap();
+    assert!(r.loading_pages, "the spinner is back");
+    assert!(r.error.is_none());
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchPageList { source_id: 9, chapter_url } if chapter_url == "/c")));
+}

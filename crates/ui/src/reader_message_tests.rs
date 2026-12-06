@@ -86,3 +86,64 @@ fn the_reader_message_is_in_the_looks_own_red_not_classics() {
         assert_eq!(n > 20, classic_red, "{look:?}: {n} pixels of Classic's red");
     }
 }
+
+#[test]
+fn a_chapter_that_will_not_load_is_centred_and_offers_retry() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Modern, Look::Classic] {
+        let (_db, mut st) = crate::pages_screen_tests::base(true, look);
+        st.sources = vec![manga_core::model::SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
+        let m = MangaItem { source_id: 5, url: "/m".into(), title: "T".into(), ..Default::default() };
+        let ch = ChapterItem { url: "/c".into(), name: "Chapter 1".into(), ..Default::default() };
+        st.open_reader(m, vec![ch], 0);
+        st.screen = Screen::Reader;
+        if let Some(rd) = st.reader.as_mut() {
+            rd.loading_pages = false;
+            rd.hud_visible = false;
+            rd.error = Some("Failed to connect to api.mangadex.org/139.255.196.196:443".into());
+        }
+        let mut batch = Batch::new();
+        let mut px = Vec::new();
+        for _ in 0..10 {
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+            px = gl.capture((780, 1688));
+            if !r.wants_redraw() {
+                break;
+            }
+        }
+        if let Ok(prefix) = std::env::var("PAGES_SHOTS") {
+            std::fs::write(format!("{prefix}-reader-chapter-error-{look:?}.rgba"), &px).unwrap();
+        }
+        let at = |x: usize, y: usize| -> [u8; 4] { px[(y * 780 + x) * 4..][..4].try_into().unwrap() };
+        // The red line of plain words sits in the middle of the screen, not against the left edge.
+        let red = |p: [u8; 4]| p[0] > 200 && p[1] < 135 && p[2] < 135;
+        let (mut lo, mut hi) = (780usize, 0usize);
+        for y in 0..1688 {
+            for x in 0..780 {
+                if red(at(x, y)) {
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+            }
+        }
+        assert!(hi > lo, "{look:?}: no message drawn");
+        let mid = (lo + hi) as f32 * 0.5;
+        assert!((mid - 390.0).abs() < 8.0, "{look:?}: the message runs {lo}..{hi}, not centred");
+        // And a Retry button is drawn where a tap asks again.
+        let b = st.reader_retry_rect();
+        let back = at(4, 4);
+        let mut marks = 0;
+        for y in b.y as usize..(b.y + b.h) as usize {
+            for x in b.x as usize..(b.x + b.w) as usize {
+                let p = at(x, y);
+                if (0..3).any(|i| (p[i] as i32 - back[i] as i32).abs() > 24) {
+                    marks += 1;
+                }
+            }
+        }
+        assert!(marks > 400, "{look:?}: no Retry button ({marks} marked pixels)");
+    }
+}
