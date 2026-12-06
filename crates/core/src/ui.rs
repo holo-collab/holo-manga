@@ -3919,7 +3919,7 @@ impl AppState {
         (72.0 * self.density, 48.0 * self.density)
     }
 
-    fn modern(&self) -> bool {
+    pub fn modern(&self) -> bool {
         self.settings.look == Look::Modern
     }
 

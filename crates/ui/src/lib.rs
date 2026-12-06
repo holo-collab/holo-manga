@@ -3,6 +3,7 @@
 
 pub mod draw_ui;
 pub mod palette;
+pub mod text_dialog;
 mod page_slide;
 mod round_icons;
 mod sheet_bar;
