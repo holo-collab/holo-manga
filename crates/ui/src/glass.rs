@@ -284,7 +284,8 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
         // Frosted glass on: the thumb is glass. It lifts a little while the pointer is on the
         // control and while it travels to the other part.
         let lift = manga_core::motion::lift_at((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)));
-        draw_lens(batch, pal, d, thumb, Rgba::hex(pal.thumb).with_alpha(0.82), lift, 0.0, fade);
+        // White glass on the light page; on the dark page a lighter veil, so the white words stay readable.
+        draw_lens(batch, pal, d, thumb, Rgba::hex(pal.thumb).with_alpha((pal.thumb_alpha * 1.8).min(0.82)), lift, 0.0, fade);
     } else {
         // The thumb has a small shadow of its own (the mockup's lift2).
         let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
