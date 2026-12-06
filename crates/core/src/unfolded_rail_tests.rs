@@ -264,8 +264,10 @@ fn at_the_fold_every_page_that_shows_the_bar_on_a_folded_phone_shows_the_rail_in
         assert!(!(rail && bar), "{screen:?}: never both");
         assert!(!bar, "{screen:?}: no bar at the open shape");
         if rail {
-            assert!((st.width + st.side_frame() - 691.0 * D).abs() < 1.0, "{screen:?}: the page is what the rail leaves");
-            assert!(st.content_left() == 0.0 && st.frame_shift() == st.side_frame());
+            // Settings' sections also leave room for the list of sections (two panes).
+            let list = st.pane_left();
+            assert!((st.width + st.side_frame() + list - 691.0 * D).abs() < 1.0, "{screen:?}: the page is what the rail (and Settings' list of sections) leaves");
+            assert!(st.content_left() == 0.0 && st.frame_shift() == st.side_frame() + list);
             assert_eq!(st.page_bottom(), st.height - st.bot_ins, "{screen:?}: the page runs to the foot, nothing reserved for a bar");
         } else {
             assert_eq!(st.width, 691.0 * D, "{screen:?}: the whole screen");
@@ -283,7 +285,8 @@ fn back_and_tab_changes_keep_the_rails_place_and_the_chosen_item_follows_the_pag
     st.fit_frame();
     assert_eq!((st.rail_panel_rect(), st.sidebar_layout()), (panel, layout), "the rail is where it was, three pages deep");
     assert_eq!(st.bar_tab(), Some(MainTab::More), "More stays the chosen item");
-    st.handle_back(&db);
+    // Settings at this width is one page (its list of sections beside the open section), so
+    // one Back leaves it.
     st.handle_back(&db);
     st.fit_frame();
     assert_eq!(st.screen, Screen::Main(MainTab::More));
