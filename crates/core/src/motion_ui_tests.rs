@@ -782,10 +782,11 @@ fn classic_and_frosted_glass_off_have_no_search_motion() {
 /// A phone (not a computer) `w_dp` wide at 3x on a main page.
 fn unfolded(look: Look, w_dp: f32) -> (MangaDb, AppState) {
     let (db, mut st) = base(look);
-    st.width = w_dp * 3.0;
     // These are the tests of layout A, the phone's own layout with the floating bar; B (the
     // glass rail) is in `unfolded_rail_tests`.
     st.unfolded_rail = false;
+    st.set_window_width(w_dp * 3.0);
+    st.fit_frame();
     (db, st)
 }
 
@@ -816,7 +817,7 @@ fn crossing_the_limit_between_the_bar_and_the_rail_keeps_the_page_and_its_search
     st.switch_main_tab(MainTab::History, &db);
     st.history_query = "frieren".into();
     for w in [950.0, 700.0, 950.0, 600.0] {
-        st.width = w * 3.0;
+        st.set_window_width(w * 3.0);
         st.advance_motion_ms(16.0);
         assert_eq!(st.screen, Screen::Main(MainTab::History), "{w}: still on History");
         assert_eq!(st.history_query, "frieren", "{w}: its search is kept");

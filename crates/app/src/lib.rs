@@ -514,6 +514,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             let (w, h) = g.size();
                             state.width = w.max(1) as f32;
                             state.height = h.max(1) as f32;
+                            if state.window_width != state.width {
+                                // The whole screen's width: the page beside the side rail is laid out in what it leaves.
+                                state.set_window_width(state.width);
+                            }
                             if renderer.is_none() {
                                 renderer = Some(Renderer::new(g.gl(), RendererConfig::GALLERY));
                             }
@@ -1001,7 +1005,11 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 page_pass.as_mut(),
             ) {
                 let (w, h) = g.size();
-                state.width = w.max(1) as f32;
+                // The whole screen's width; the page beside the side rail is laid out in what it leaves.
+                if state.window_width != w.max(1) as f32 {
+                    state.set_window_width(w.max(1) as f32);
+                }
+                state.fit_frame();
                 state.height = h.max(1) as f32;
                 if state.screen != Screen::Player && asked_hz > 0.0 {
                     asked_hz = 0.0;

@@ -38,8 +38,8 @@ pub(crate) fn draw_title_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch:
     batch.mark_controls();
     // The bar, or the tray in its place; the page passing under it is what it blurs.
     crate::draw_ui::draw_subpage_bar(gl, r, batch, st, screen);
-    if st.desk_title() && st.title_tray_on() {
-        // A computer has no tab bar: the tray floats in the middle of the page.
+    if (st.desk_title() || st.rail_on()) && st.title_tray_on() {
+        // A computer, or a phone with the side rail, has no tab bar: the tray floats at the foot of the page.
         draw_title_tray(gl, r, batch, st);
     }
     draw_header(gl, r, batch, st, pal);
@@ -504,7 +504,7 @@ fn tray_icon(a: SelAction) -> LineIcon {
 pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let pal = palette(st);
     let d = st.density;
-    let bar = if st.desk_title() { st.full_bar_rect() } else { st.nav_bar_rect() };
+    let bar = if st.desk_title() || st.rail_on() { st.full_bar_rect() } else { st.nav_bar_rect() };
     glass::draw_bar(batch, pal, d, bar, bar_glass(st), bg(st));
     let em = pal.px(Role::NavLabel, d);
     let weight = pal.weight(Role::NavLabel);

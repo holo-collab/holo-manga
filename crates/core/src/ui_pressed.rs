@@ -11,7 +11,14 @@ impl AppState {
     }
 
     /// What lights up for a touch at (x, y): a button, or a row or cover of the list.
+    /// The point (x, y) is in the page's own positions; the answer is in the window's, where it
+    /// is drawn (beside a side rail the page is drawn shifted right).
     pub(crate) fn press_target(&self, x: f32, y: f32) -> Option<Rect> {
+        let shift = self.frame_shift();
+        self.press_target_in_page(x, y).map(|r| Rect::new(r.x + shift, r.y, r.w, r.h))
+    }
+
+    fn press_target_in_page(&self, x: f32, y: f32) -> Option<Rect> {
         if self.desktop || matches!(self.screen, Screen::Reader | Screen::Player) {
             return None;
         }
@@ -19,7 +26,7 @@ impl AppState {
         if self.on_glass_tab_bar(x, y) {
             return None;
         }
-        if let Some(s) = self.hover_spot_at(x, y) {
+        if let Some(s) = self.hover_spots_at_probe(Some((x, y))).into_iter().find(|s| s.rect.contains(x, y)) {
             return Some(s.rect);
         }
         let row_of = |layout: Vec<(f32, f32, bool)>| {
