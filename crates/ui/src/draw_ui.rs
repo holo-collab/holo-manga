@@ -1070,9 +1070,8 @@ fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let meta = st.site_second_line(ids);
     r.text(gl, batch, &meta, p.text_x, cy + 19.0 * d, pal.px(Role::Meta, d), p.text_w, Rgba::hex(pal.sub), pal.weight(Role::Meta));
     if let Some(b) = p.latest.map(off) {
-        batch.rect(b, Rgba::hex(pal.accent).with_alpha(0.14), pill(pal, b.h));
-        let lw = r.measure("Latest", pal.px(Role::Button, d), b.w, pal.weight(Role::Button));
-        r.text(gl, batch, "Latest", b.x + (b.w - lw) * 0.5, b.y + b.h * 0.5 + 5.0 * d, pal.px(Role::Button, d), b.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+        // The same rimmed capsule with Frosted glass on or off.
+        glass::draw_button(gl, r, batch, pal, d, b, "Latest", ButtonKind::Tinted, false);
     }
     if let Some(b) = p.pin.map(off) {
         let pinned = st.site_pinned(ids);
