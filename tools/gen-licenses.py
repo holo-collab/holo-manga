@@ -298,6 +298,29 @@ def copied_entries(t):
     ]
 
 
+FFMPEG_ANDROID_VERSION = "6.0.1"
+FFMPEG_ANDROID_SHA256 = "9b16b8731d78e596b4be0d720428ca42df642bb2d78342881ff7f5bc29fc9623"
+
+
+def ffmpeg_android_entries(t):
+    """The phone app's sound decoder: Media3's FFmpeg module over an LGPL FFmpeg, built by tools/build-ffmpeg-decoder.sh."""
+    lgpl21 = open(os.path.join(TEXTS, "extra", "mpv-LGPL-2.1.txt"), encoding="utf-8").read()
+    apache = t.standard("Apache-2.0")
+    return [
+        entry("FFmpeg (sound decoder)", FFMPEG_ANDROID_VERSION, "LGPL-2.1-or-later",
+              f"https://ffmpeg.org/releases/ffmpeg-{FFMPEG_ANDROID_VERSION}.tar.xz",
+              ["Copyright © the FFmpeg developers"], [t.add("FFmpeg — LGPL 2.1", lgpl21)],
+              "Plays ac3, eac3, dts and truehd sound on phones that cannot. Built as an LGPL build "
+              "(without --enable-gpl and without --enable-nonfree, only the ac3, eac3, dca, truehd and mlp decoders) "
+              "by the script tools/build-ffmpeg-decoder.sh from the source release ffmpeg-" + FFMPEG_ANDROID_VERSION +
+              ".tar.xz (sha256 " + FFMPEG_ANDROID_SHA256 + "), from https://ffmpeg.org/releases/ffmpeg-" +
+              FFMPEG_ANDROID_VERSION + ".tar.xz. It is the separate file libffmpegJNI.so inside the app."),
+        entry("Media3 FFmpeg decoder module", "1.9.2", "Apache-2.0", "https://github.com/androidx/media/tree/1.9.2/libraries/decoder_ffmpeg",
+              ["Copyright © 2019 The Android Open Source Project"], [apache],
+              "The glue between the player and FFmpeg, built from source with the script above."),
+    ]
+
+
 def on_request_entries():
     """Qualcomm's AI chip files: not in the APK, downloaded from Maven Central only when the user asks."""
     note = ("Not part of the app. Downloaded from Maven Central only if you tap INSTALL under Settings → Reader "
@@ -604,7 +627,7 @@ def main():
     android_open, not_open = gradle_entries(t)
     sections = [
         ("Built into the app (Rust)", "", rust),
-        ("Android libraries", "", android_open),
+        ("Android libraries", "", android_open + ffmpeg_android_entries(t)),
         ("Code adapted from other projects", "", copied_entries(t)),
         ("Bundled models", "", model_entries(t)),
         ("Bundled font", "", font_entries(t)),

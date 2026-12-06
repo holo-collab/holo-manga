@@ -18,6 +18,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
@@ -111,7 +112,11 @@ class PlayerHost(
         currentUrl = url
         av1Tried = false
         onState(false, true, resumeMs, 0, videoW, videoH)
-        val builder = ExoPlayer.Builder(context)
+        // ON, not PREFER: the phone's own sound decoder goes first (hardware where it has one);
+        // the bundled FFmpeg decoder only takes formats the phone cannot play (ac3, eac3, dts, truehd).
+        val renderers = DefaultRenderersFactory(context)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        val builder = ExoPlayer.Builder(context, renderers)
         // The Torrentio add-on's own address (this phone): a part of the video that has not arrived yet is
         // waited for, so the read limit is long (the default few seconds would call a slow swarm a failure).
         if (TorrentioRoute.of(context).ownsUrl(url)) {
