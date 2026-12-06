@@ -118,7 +118,7 @@ impl AppState {
         if !self.desktop || self.side_frame() <= 0.0 {
             return (1, inner);
         }
-        ui_flow::flow(inner, ui_flow::BROWSE_COL_MIN_DP * d, ui_flow::GAP_DP * d)
+        ui_flow::flow(inner, ui_flow::col_min_dp(self.modern(), ui_flow::BROWSE_COL_MIN_DP) * d, ui_flow::GAP_DP * d)
     }
 
     /// The list as drawn with each line's frame across the page: the page's own width on a

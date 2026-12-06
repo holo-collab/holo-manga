@@ -3404,7 +3404,7 @@ impl AppState {
         let d = self.density;
         let Screen::Main(tab) = self.screen else { return false };
         let right = self.header_rects().trailing.map_or(self.content_left() + self.content_width() - glass_parts::SIDE_DP * d, |t| t.x);
-        let title_w = tab.label().chars().count() as f32 * 15.0 * d;
+        let title_w = (tab.label().chars().count() as f32 * 15.0).max(DESK_TITLE_SLOT_DP) * d;
         let need = glass_parts::SIDE_DP * d + title_w + glass_parts::HEADER_GAP_DP * d + DESK_SWITCH_W_DP * d + glass_parts::HEADER_GAP_DP * d;
         self.content_left() + need > right
     }
@@ -3786,7 +3786,25 @@ impl AppState {
     /// The most the page is wide on a computer (dp of cards): the pages that lay their items
     /// out in columns use the room up to 1560; every other list page keeps its rows to 760.
     pub fn desk_page_cap_dp(&self) -> f32 {
+        // Modern: a page of separate things uses the whole room (its columns are kept to a
+        // comfortable width instead); Classic keeps its caps.
+        if self.modern() && self.desk_columns_page() {
+            return f32::MAX / 4.0;
+        }
         if self.desk_columns_page() { ui_flow::PAGE_MAX_DP } else { ui_flow::LIST_MAX_DP }
+    }
+
+    /// Modern on a computer, on a page beside the side panel: its top row spans the whole room
+    /// even where its rows are kept to a list at the left, so the buttons are always in the same
+    /// place.
+    pub fn desk_wide_top(&self) -> bool {
+        self.desktop && self.modern() && self.side_frame() > 0.0 && self.column_screen() && !self.more_two_col()
+    }
+
+    /// How wide the header's row is: the page, or the whole room when the page's rows are kept
+    /// narrower (`desk_wide_top`).
+    pub fn header_span(&self) -> f32 {
+        if self.desk_wide_top() { self.width.max(self.frame_room()) } else { self.content_width() }
     }
 
     /// The pages whose items flow into columns on a wide window.
@@ -3794,7 +3812,7 @@ impl AppState {
         matches!(
             self.screen,
             Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse | MainTab::More) | Screen::Settings | Screen::Categories | Screen::Languages | Screen::Downloads
-        )
+        ) || (self.modern() && self.screen == Screen::Extensions)
     }
 
     /// The page's width beside the sidebar: the room, up to `desk_page_cap_dp`.
@@ -4686,6 +4704,8 @@ impl AppState {
                 m if m > 0.0 => m,
                 _ => match self.screen { Screen::Main(t) => t.label().chars().count() as f32 * 15.0 * d, _ => 0.0 },
             };
+            // On the main tabs the title has one slot for every tab, so the switch never moves.
+            let title_w = if matches!(self.screen, Screen::Main(_)) { title_w.max(DESK_TITLE_SLOT_DP * d) } else { title_w };
             return Rect::new(hr.title_x + title_w + glass_parts::HEADER_GAP_DP * d + 1.0, glass_parts::header_cy(self.top_ins, d) - h * 0.5 + dy, w, h);
         }
         if self.modern() {
@@ -8955,6 +8975,9 @@ mod ui_site_error;
 pub use ui_site_error::ErrButton;
 /// A computer's Manga | Anime switch, and the gap above it when it has a row of its own.
 pub const DESK_SWITCH_W_DP: f32 = 220.0;
+/// The room the title of a main tab gets before the Manga | Anime switch on a computer: the same
+/// for every tab (the widest of their names), so the switch stays put as the tabs are changed.
+pub const DESK_TITLE_SLOT_DP: f32 = 124.0;
 const DESK_WRAP_GAP_DP: f32 = 7.0;
 /// Modern's Manga | Anime switch in a header row (two parts and the track's padding).
 pub const MODERN_SWITCH_W_DP: f32 = 110.0;

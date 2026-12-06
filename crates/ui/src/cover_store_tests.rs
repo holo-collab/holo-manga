@@ -30,7 +30,9 @@ fn library(n: usize) -> AppState {
     st.sources = vec![manga_core::model::SourceInfo { id: 5, name: "S".into(), lang: "en".into(), ..Default::default() }];
     st.screen = Screen::Main(MainTab::Library);
     st.desktop = true;
-    st.height = 1080.0 * D;
+    // Tall enough that, with the bigger covers of a wide window, the page still shows more
+    // covers than the small store holds.
+    st.height = 1500.0 * D;
     st.top_ins = 0.0;
     st.bot_ins = 0.0;
     st.set_window_width(1920.0 * D);

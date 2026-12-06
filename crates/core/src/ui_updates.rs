@@ -175,7 +175,7 @@ impl AppState {
         if !self.desktop || self.side_frame() <= 0.0 {
             return (1, inner);
         }
-        ui_flow::flow(inner, ui_flow::UPDATES_COL_MIN_DP * d, ui_flow::GAP_DP * d)
+        ui_flow::flow(inner, ui_flow::col_min_dp(self.modern(), ui_flow::UPDATES_COL_MIN_DP) * d, ui_flow::GAP_DP * d)
     }
 
     /// Where the cards' room starts and how wide it is: the glass page has the 16 dp margins,

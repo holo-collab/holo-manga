@@ -76,9 +76,13 @@ impl AppState {
     /// How many columns History's cards flow into and how wide each is (the room less the
     /// glass page's margins). One column unless the wide touch layout has room.
     pub fn history_columns(&self) -> (usize, f32) {
-        let (_, inner) = self.history_inner();
+        let (_, inner) = self.history_list_room();
         if self.wide_touch() && self.screen == Screen::Main(MainTab::History) {
             return ui_flow::touch_columns(inner, self.density);
+        }
+        // A computer in the Modern look: as many columns of comfortable width as fit.
+        if self.desktop && self.modern() && self.side_frame() > 0.0 && self.glass_page() && self.screen == Screen::Main(MainTab::History) {
+            return ui_flow::flow(inner, ui_flow::COMFORT_COL_MIN_DP * self.density, ui_flow::GAP_DP * self.density);
         }
         (1, inner)
     }
@@ -91,7 +95,7 @@ impl AppState {
         let (hdr_h, row_h) = if glass { (gp::LABEL_H_DP * d, GLASS_ROW_H * d) } else { (36.0 * d, 72.0 * d) };
         let now = self.clock_ms as i64;
         // One column: the row's frame as it always was; columns: the room's.
-        let (x0, inner_w) = if cols > 1 { self.history_inner() } else { (self.content_left() + gp::SIDE_DP * d, (self.history_row_w() - 2.0 * gp::SIDE_DP * d).max(1.0)) };
+        let (x0, inner_w) = if cols > 1 { self.history_list_room() } else { (self.content_left() + gp::SIDE_DP * d, (self.history_row_w() - 2.0 * gp::SIDE_DP * d).max(1.0)) };
         let gap = self.cols_gap();
         // The glass page's first label is 16 under the switch, which ends 6 above the header's bottom.
         let mut y = self.page_top() - self.scroll_y + if glass { 10.0 * d } else { 0.0 };
@@ -197,11 +201,23 @@ impl AppState {
         }
     }
 
+    /// Where History's rows have room: `(left, width)`, the page's cards less the pick-up column.
+    fn history_list_room(&self) -> (f32, f32) {
+        let (x, inner) = self.history_inner();
+        match self.history_split() {
+            Some((list, _, _)) => (x, list),
+            None => (x, inner),
+        }
+    }
+
     /// On a wide window (a page at least 1100 dp of cards wide) the list takes about 62% and
     /// "Pick up where you left off" the rest: `(list width, gap, side width)`. None: the list alone.
     pub fn history_split(&self) -> Option<(f32, f32, f32)> {
         if !self.desktop || self.side_frame() <= 0.0 || self.screen != Screen::Main(MainTab::History) {
             return None;
+        }
+        if self.modern() {
+            return ui_flow::history_split_modern(self.history_inner().1, self.density);
         }
         ui_flow::history_split(self.history_inner().1, self.density)
     }

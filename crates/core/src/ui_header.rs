@@ -106,7 +106,7 @@ impl AppState {
     pub fn header_rects(&self) -> HeaderRects {
         let (kind, trailing) = self.header_spec().unwrap_or((HeaderKind::Tab, Trailing::None));
         let cy = gp::header_cy(self.top_ins, self.density);
-        gp::header(kind, self.content_left(), self.content_width(), cy, self.density, trailing)
+        gp::header(kind, self.content_left(), self.header_span(), cy, self.density, trailing)
     }
 
     /// True when a tap at (`x`, `y`) is on the header's control number `i` (Modern), or, in

@@ -194,7 +194,7 @@ impl AppState {
         if !self.desktop || self.side_frame() <= 0.0 {
             return (1, inner);
         }
-        ui_flow::flow(inner, ui_flow::BROWSE_COL_MIN_DP * d, ui_flow::GAP_DP * d)
+        ui_flow::flow(inner, ui_flow::col_min_dp(self.modern(), ui_flow::BROWSE_COL_MIN_DP) * d, ui_flow::GAP_DP * d)
     }
 
     /// The space between a tile and the one under it: 12 dp between Modern's cards, none

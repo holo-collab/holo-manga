@@ -118,3 +118,175 @@ fn classic_the_phone_and_the_fold_keep_their_grids() {
     p.screen = Screen::Main(MainTab::Library);
     assert_eq!((p.grid_cols(), p.grid_metrics(false).card_w), (3, (390.0 - 32.0 - 24.0) / 3.0));
 }
+
+// ---- B: every page uses the whole window and the top of every page matches ----
+
+const TABS: [MainTab; 4] = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse];
+
+fn tab_page(w: f32, tab: MainTab) -> AppState {
+    let (_db, st) = room(w, Look::Modern, Screen::Main(tab));
+    st
+}
+
+/// Where a header's right-hand end is, in the window: its buttons' right edge, or where its
+/// title's room ends when it has no buttons.
+fn header_right(st: &AppState) -> f32 {
+    let h = st.header_rects();
+    st.frame_shift() + h.trailing.map_or(h.title_x + h.title_room, |t| t.x + t.w)
+}
+
+#[test]
+fn the_top_row_is_the_same_on_the_library_updates_history_and_browse() {
+    for w in SIZES {
+        let pages: Vec<AppState> = TABS.iter().map(|t| tab_page(w, *t)).collect();
+        let first = &pages[0];
+        for (tab, st) in TABS.iter().zip(&pages) {
+            let tag = format!("{w} {tab:?}");
+            assert!((st.width - (w - 264.0 - 16.0)).abs() < 0.01, "{tag}: the page is the whole room beside the panel ({})", st.width);
+            assert_eq!(st.width, first.width, "{tag}");
+            let (a, b) = (first.header_rects(), st.header_rects());
+            assert_eq!((a.cy, a.title_x), (b.cy, b.title_x), "{tag}: the title is in the same place");
+            assert_eq!(first.media_switch_rect(), st.media_switch_rect(), "{tag}: the Manga | Anime switch is in the same place");
+            assert_eq!(st.header_bottom(), first.header_bottom(), "{tag}: the row is as tall");
+            // The buttons end at the window's right margin: 16 gap + the page's 16 margin.
+            assert!((header_right(st) - (w - 32.0)).abs() < 0.01, "{tag}: buttons end at {}", header_right(st));
+        }
+    }
+}
+
+#[test]
+fn every_page_opened_from_them_ends_its_top_row_at_the_same_place() {
+    let screens = [
+        Screen::Extensions,
+        Screen::Categories,
+        Screen::Languages,
+        Screen::Downloads,
+        Screen::Addons,
+        Screen::UpdateErrors,
+        Screen::SourceFilters,
+        Screen::TranslationLog,
+        Screen::Translations,
+        Screen::TranslateModels,
+        Screen::TranslateLanguages,
+        Screen::MigrateList,
+        Screen::MigrateSource,
+        Screen::SourceBrowse,
+        Screen::GlobalSearch,
+        Screen::PrivateLibrary,
+    ];
+    for w in SIZES {
+        for screen in &screens {
+            let (_db, st) = room(w, Look::Modern, screen.clone());
+            assert!((header_right(&st) - (w - 32.0)).abs() < 0.01, "{w} {screen:?}: the top row ends at {} not {}", header_right(&st), w - 32.0);
+            assert_eq!(st.frame_shift(), 264.0, "{w} {screen:?}: starts beside the panel");
+        }
+    }
+}
+
+/// The pages that flow, each in a state of its own that is only resized.
+fn flowing_pages() -> Vec<(&'static str, AppState)> {
+    let mut out = Vec::new();
+    let (_db, st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Updates));
+    out.push(("Updates", st));
+    let (_db, mut st) = room(1280.0, Look::Modern, Screen::Main(MainTab::Browse));
+    st.browse_subtab = BrowseSubTab::Sources;
+    out.push(("Sources", st));
+    for (name, s) in [("Extensions", Screen::Extensions), ("Categories", Screen::Categories), ("Languages", Screen::Languages), ("Downloads", Screen::Downloads)] {
+        let (_db, st) = room(1280.0, Look::Modern, s);
+        out.push((name, st));
+    }
+    out
+}
+
+/// `(columns, column width)` of a flowing page at a window `w` wide.
+fn columns_at(name: &str, st: &mut AppState, w: f32) -> (usize, f32) {
+    st.set_window_width(w);
+    st.fit_frame();
+    match name {
+        "Updates" => st.updates_columns(),
+        "Sources" => st.source_columns(),
+        "Extensions" => st.ext_columns(),
+        _ => st.deep_columns(),
+    }
+}
+
+#[test]
+fn the_pages_of_separate_things_flow_into_columns_of_a_comfortable_width() {
+    // The room is the window less the panel (264), the right gap (16) and the margins (32).
+    // Each column is at least 380 and 12 apart, so at these windows: (columns, width).
+    let mut pages = flowing_pages();
+    for (w, cols, width) in [(1280.0f32, 2usize, 478.0f32), (1920.0, 4, 393.0), (2560.0, 5, 440.0)] {
+        for (name, st) in pages.iter_mut() {
+            let (c, cw) = columns_at(name, st, w);
+            assert_eq!(c, cols, "{name} at {w}");
+            assert!((cw - width).abs() < 0.01, "{name} at {w}: column {cw}");
+            assert!((380.0..=560.0).contains(&cw), "{name} at {w}: comfortable");
+        }
+    }
+    // Dragging the window: never fewer columns as it grows, and from two columns on never
+    // narrower than 380 nor wider than 580.
+    for (name, st) in pages.iter_mut() {
+        let mut prev = 0usize;
+        for w in 1100..3000 {
+            let (c, cw) = columns_at(name, st, w as f32);
+            assert!(c >= prev, "{name} at {w}: {c} after {prev}");
+            if c > 1 {
+                assert!((380.0..=580.0).contains(&cw), "{name} at {w}: column {cw}");
+            }
+            prev = c;
+        }
+    }
+}
+
+#[test]
+fn history_rows_flow_into_columns_with_the_pick_up_cards_in_a_column_of_their_own() {
+    for (w, cols) in [(1280.0f32, 2usize), (1920.0, 3), (2560.0, 4)] {
+        let st = tab_page(w, MainTab::History);
+        let (c, cw) = st.history_columns();
+        assert_eq!(c, cols, "{w}");
+        assert!((380.0..=560.0).contains(&cw), "{w}: column {cw}");
+        // From 1172 of room the pick-up cards have a column of their own at the right: 380 wide,
+        // 20 from the rows, which flow in what is left.
+        match st.history_split() {
+            None => assert_eq!(w, 1280.0, "{w}: no pick-up column in the normal window"),
+            Some((list, gap, side)) => {
+                assert!(w > 1280.0, "{w}");
+                assert_eq!((gap, side), (20.0, 380.0), "{w}");
+                assert!((list + gap + side - (st.width - 32.0)).abs() < 0.01, "{w}: the three fill the page");
+            }
+        }
+        // Every row is inside the page and no wider than a column.
+        for cell in st.history_cells() {
+            if matches!(cell.row, HistoryRow::Item(_)) {
+                assert!(cell.w <= cw + 0.01 && cell.x >= 16.0 - 0.01 && cell.x + cell.w <= st.width - 16.0 + 0.01, "{w}: {cell:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_page_that_is_one_form_or_log_keeps_its_rows_to_a_list_at_the_left() {
+    for w in SIZES {
+        for screen in [Screen::UpdateErrors, Screen::TranslationLog, Screen::SourceFilters, Screen::TranslateModels, Screen::TranslateLanguages] {
+            let (_db, st) = room(w, Look::Modern, screen.clone());
+            assert!(st.width - 32.0 <= 760.0 + 0.01, "{w} {screen:?}: rows are {} wide", st.width - 32.0);
+            assert_eq!(st.frame_shift(), 264.0, "{w} {screen:?}: at the left");
+        }
+    }
+}
+
+#[test]
+fn classic_keeps_its_caps_and_narrow_windows_their_layouts() {
+    for w in SIZES {
+        let (_db, st) = room(w, Look::Classic, Screen::Main(MainTab::Updates));
+        assert!(st.width <= 1560.0 + 0.01, "Classic Updates still ends at 1560: {}", st.width);
+        let (_db, st) = room(w, Look::Classic, Screen::UpdateErrors);
+        assert!(st.width <= 760.0 + 0.01, "Classic list pages still 760");
+    }
+    // A window just over the panel's threshold: one or two columns as before, full room.
+    for (w, cols) in [(900.0f32, 1usize), (1100.0, 2)] {
+        let (_db, st) = room(w, Look::Modern, Screen::Main(MainTab::Updates));
+        assert_eq!(st.updates_columns().0, cols, "{w}");
+        assert!((st.width - (w - 280.0)).abs() < 0.01, "{w}");
+    }
+}

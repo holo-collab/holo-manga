@@ -26,6 +26,16 @@ pub const HISTORY_GAP_DP: f32 = 20.0;
 /// The side column's least width.
 pub const HISTORY_SIDE_MIN_DP: f32 = 300.0;
 
+/// The least width of a column of cards in the Modern look on a computer: a comfortable row, so
+/// a name and its button are never far apart. Classic keeps each page's own least width.
+pub const COMFORT_COL_MIN_DP: f32 = 380.0;
+
+/// A page's least column width: Modern's comfortable 380 (never narrower than the page's own),
+/// Classic's own.
+pub fn col_min_dp(modern: bool, own_dp: f32) -> f32 {
+    if modern { own_dp.max(COMFORT_COL_MIN_DP) } else { own_dp }
+}
+
 /// How wide a page is on a computer: all the room beside the panel, up to `cap_dp` of cards
 /// (Modern keeps its 16 dp margin at each side, inside the page).
 pub fn page_width(avail: f32, d: f32, modern: bool, cap_dp: f32) -> f32 {
@@ -56,6 +66,23 @@ pub fn history_split(inner: f32, d: f32) -> Option<(f32, f32, f32)> {
     let list = ((inner - gap) * HISTORY_LIST_PARTS / (HISTORY_LIST_PARTS + 1.0)).round();
     let side = inner - list - gap;
     (side >= HISTORY_SIDE_MIN_DP * d).then_some((list, gap, side))
+}
+
+/// The Modern computer's History: from this room (dp of cards) the list has room for two columns
+/// of comfortable width beside the pick-up column.
+pub const HISTORY_SPLIT_MODERN_MIN_DP: f32 = 1172.0;
+/// The pick-up column's width (dp): one comfortable column.
+pub const HISTORY_SIDE_MODERN_DP: f32 = 380.0;
+
+/// The Modern computer's History parts across `inner` of room: `Some((list width, gap, side
+/// width))`. The pick-up column is one comfortable column at the right and the history's rows
+/// flow into columns in the room that is left; None: the rows alone.
+pub fn history_split_modern(inner: f32, d: f32) -> Option<(f32, f32, f32)> {
+    if inner < HISTORY_SPLIT_MODERN_MIN_DP * d {
+        return None;
+    }
+    let (gap, side) = (HISTORY_GAP_DP * d, HISTORY_SIDE_MODERN_DP * d);
+    Some((inner - gap - side, gap, side))
 }
 
 /// Sections of the given heights in reading order, cut into `cols` runs that read down one

@@ -727,6 +727,8 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
                 let two_col = look == Look::Modern && win >= 984.0 && matches!(page, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_));
                 let pane = if two_col { MORE_PANE_W_DP * 1.5 } else { 0.0 };
                 let (room, cap) = if two_col { (room - MORE_PANE_W_DP, 720.0) } else { (room, *cap) };
+                // Modern's pages of columns use the whole room; Classic keeps its cap.
+                let cap = if look == Look::Modern && cap >= 1560.0 && !two_col { 1.0e6 } else { cap };
                 assert_eq!(st.width, (room * 1.5).min(cap * 1.5 + margins), "{tag}: the room, up to the page's widest");
                 assert_eq!(st.col_inset(), 0.0, "{tag}: right beside the panel, not centred");
                 assert_eq!(st.frame_shift(), st.side_frame() + pane, "{tag}");

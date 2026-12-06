@@ -82,7 +82,14 @@ fn a_computers_column_is_narrower_than_the_cap_so_it_is_unchanged() {
     st.window_width = 1600.0;
     st.width = 1600.0;
     st.fit_frame();
-    assert!(st.history_row_w() <= 820.0);
+    // Modern's rows flow into columns of a comfortable width (no 820 cap on a wide window now);
+    // a single column is still at most 820.
+    let (cols, col_w) = st.history_columns();
+    if cols > 1 {
+        assert!((380.0..=560.0).contains(&col_w), "{col_w}");
+    } else {
+        assert!(st.history_row_w() <= 820.0);
+    }
 }
 
 // ---- rows on the row grid ----
