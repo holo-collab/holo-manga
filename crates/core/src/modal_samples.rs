@@ -189,6 +189,12 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             st.addons.asking_delete = Some(Addon::NvidiaRtx);
             (db, st)
         }
+        ModalKind::Notice => {
+            let (db, mut st) = library(s, 3);
+            st.torrentio_ready = true;
+            st.torrentio_notice = true;
+            (db, st)
+        }
         ModalKind::Jump => {
             let (db, mut st) = if s.width > s.height || s.desktop { player(s) } else { reader(s) };
             st.open_jump_list();
@@ -273,6 +279,7 @@ impl AppState {
     pub fn close_modals_for_sample(&mut self) {
         self.history_dialog = None;
         self.addons.asking_delete = None;
+        self.torrentio_notice = false;
         self.reader_sheet_open = false;
         self.title_menu = None;
         self.choice_menu = None;

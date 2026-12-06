@@ -110,7 +110,7 @@ impl PhonePrompt {
     fn text_question(kind: i32, title: String, hint: String, initial: String, turn: u32) -> PhonePrompt {
         let class = match kind {
             PROMPT_TRANSLATE_KEY => InputClass::Password,
-            PROMPT_ADD_REPO | PROMPT_TRANSLATE_ADDRESS | PROMPT_SETUP_MANGA_LIST | PROMPT_SETUP_ANIME_LIST => InputClass::Url,
+            PROMPT_ADD_REPO | PROMPT_TRANSLATE_ADDRESS | PROMPT_SETUP_MANGA_LIST | PROMPT_SETUP_ANIME_LIST | PROMPT_TORRENTIO_LINK => InputClass::Url,
             PROMPT_TRANSLATE_MODEL => InputClass::Plain,
             _ => InputClass::Text,
         };

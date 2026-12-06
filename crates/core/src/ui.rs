@@ -122,10 +122,18 @@ pub enum SettingsSection {
     Translation,
     /// The AI service a translation is sent to; opened from Translation.
     AiService,
+    /// The Torrentio add-on's page; opened from its row on Add-ons, never in `HUB`.
+    Torrentio,
     About,
 }
 
 impl SettingsSection {
+    /// A page that is its own screen on every layout (never a section of the one wide Settings
+    /// page): the AI service form, and the Torrentio add-on's page.
+    pub fn own_page(self) -> bool {
+        matches!(self, SettingsSection::AiService | SettingsSection::Torrentio)
+    }
+
     pub const HUB: [SettingsSection; 7] = [
         SettingsSection::Appearance,
         SettingsSection::Library,
@@ -146,6 +154,7 @@ impl SettingsSection {
             SettingsSection::DataStorage => "Data and storage",
             SettingsSection::Translation => "Translation",
             SettingsSection::AiService => "AI service",
+            SettingsSection::Torrentio => "Torrentio",
             SettingsSection::About => "About",
         }
     }
@@ -174,6 +183,7 @@ impl SettingsSection {
             SettingsSection::DataStorage => "Back up, restore, free up space",
             SettingsSection::Translation => "Your own translation service",
             SettingsSection::AiService => "Service, address, key and model, set up together",
+            SettingsSection::Torrentio => "Storage, sharing and your Torrentio link",
             SettingsSection::About => "Version and the software it's built with",
         }
     }
@@ -282,6 +292,10 @@ pub enum AppCmd {
     /// Show (or, with None, turn off) a subtitle track inside the playing file, or play one of
     /// its sound tracks. `id` is `FileTrack::id`.
     SetFileTrack { kind: crate::player::TrackKind, id: Option<i64> },
+    /// The add-on's settings as they are now: the host posts them to the running add-on
+    /// (`POST /settings`, the same four names) and again every time the add-on starts. Sent
+    /// when the add-on becomes present and on every change; never while it is missing.
+    TorrentioSettings { store_limit_bytes: u64, up_limit_bps: u64, mobile_data: bool, torrentio_base: String },
     FetchSourceFeed {
         source_id: i64,
         feed: BrowseFeed,
@@ -623,6 +637,7 @@ pub const PROMPT_FILTER_TEXT: i32 = 6;
 pub const PROMPT_SETUP_MANGA_LIST: i32 = 7;
 pub const PROMPT_SETUP_ANIME_LIST: i32 = 8;
 pub const PROMPT_SETUP_LANG_SEARCH: i32 = 9;
+pub const PROMPT_TORRENTIO_LINK: i32 = 10;
 
 /// A list gliding faster than this (dp a second) is only stopped by a tap.
 const STOP_NOT_TAP: f32 = 150.0;
@@ -1519,6 +1534,8 @@ pub struct AppState {
     pub torrentio_ready: bool,
     /// How many players have been opened; each starts its subtitle numbers where the last stopped.
     pub(crate) player_sessions: u64,
+    /// The first-use notice of the add-on's sources is open.
+    pub torrentio_notice: bool,
     /// The computer can sharpen pages with NVIDIA's RTX Video Super Resolution.
     pub rtx_pages: bool,
     /// The video player makes in-between frames with NVIDIA's RTX Video Frame Generation.
@@ -1859,6 +1876,7 @@ impl AppState {
             rtx_files_needed: false,
             torrentio_ready: false,
             player_sessions: 0,
+            torrentio_notice: false,
             rtx_pages: false,
             rtx_frames: false,
             metalfx: false,
@@ -4068,7 +4086,7 @@ impl AppState {
         self.settings_pane_sync();
         // A section's page in a window that became wide is the one Settings page, scrolled there.
         if let Screen::SettingsSub(sec) = self.screen {
-            if sec != SettingsSection::AiService && self.settings_one_page() && !self.more_two_layout() {
+            if !sec.own_page() && self.settings_one_page() && !self.more_two_layout() {
                 self.screen = Screen::Settings;
                 self.settings_focus = Some(sec);
             }
@@ -4447,7 +4465,7 @@ impl AppState {
             }
         }
         let next = match next {
-            Screen::SettingsSub(sec) if sec != SettingsSection::AiService && self.settings_one_page() && !self.more_two_layout() => {
+            Screen::SettingsSub(sec) if !sec.own_page() && self.settings_one_page() && !self.more_two_layout() => {
                 self.settings_focus = Some(sec);
                 Screen::Settings
             }
@@ -4548,6 +4566,7 @@ impl AppState {
 
     pub fn open_source_with_feed(&mut self, source: SourceInfo, feed: BrowseFeed) {
         let sid = source.id;
+        self.maybe_show_torrentio_notice(sid);
         self.active_source = Some(source);
         self.browse_feed = feed;
         self.browse_query.clear();
@@ -4574,6 +4593,7 @@ impl AppState {
 
     /// Open a source already searching for `query` (a heading on the search-all page).
     pub fn open_source_search(&mut self, source: SourceInfo, query: String) {
+        self.maybe_show_torrentio_notice(source.id);
         self.close_inline_search();
         self.active_source = Some(source);
         self.push_screen(Screen::SourceBrowse);
@@ -4719,10 +4739,15 @@ impl AppState {
         self.close_title_menu();
         self.detail_desc_expanded = false;
         self.detail_unread_only = false;
-        self.detail_loading = !is_priv;
+        // A title saved from the add-on while it is not here: what was saved stays, nothing is
+        // asked of it, and the message says where to get it.
+        let missing_addon = is_torrentio_source(source_id) && !self.torrentio_ready;
+        self.detail_loading = !is_priv && !missing_addon;
         self.detail_error = None;
         self.push_screen(Screen::MangaDetail);
-        if is_priv {
+        if missing_addon {
+            self.toast_with(Addon::Torrentio.title_needs_line(), ToastAction::Addons);
+        } else if is_priv {
             if self.detail_chapters.is_empty() {
                 self.toast("Private manga — tap Refresh to fetch chapters");
             }
@@ -6220,6 +6245,10 @@ impl AppState {
         if self.history_dialog.take().is_some() {
             return;
         }
+        if self.torrentio_notice {
+            self.close_torrentio_notice(db);
+            return;
+        }
         if self.addons.asking_delete.take().is_some() {
             return;
         }
@@ -6931,6 +6960,10 @@ impl AppState {
         }
         if self.history_dialog.is_some() {
             self.history_dialog_tap(x, y, db);
+            return;
+        }
+        if self.torrentio_notice {
+            self.torrentio_notice_tap(x, y, db);
             return;
         }
         if self.addons.asking_delete.is_some() {
@@ -8116,6 +8149,7 @@ impl AppState {
         },
         SettingsSection::Translation => self.on_translation_row(idx, db),
         SettingsSection::AiService => self.on_ai_service_row(idx, db),
+        SettingsSection::Torrentio => self.on_torrentio_row(idx, db),
         SettingsSection::DataStorage => match DataRow::from_index(idx) {
             Some(DataRow::CreateBackup) => self.cmds.push(AppCmd::PickBackupToCreate { is_private: false }),
             Some(DataRow::PrivateBackup) => self.ask_to_create_private_backup(db),
@@ -8618,6 +8652,11 @@ impl AppState {
         if kind == PROMPT_SETUP_LANG_SEARCH {
             self.setup_lang_query = text.trim().to_string();
             self.scroll_y = 0.0;
+            return;
+        }
+        if kind == PROMPT_TORRENTIO_LINK {
+            // An empty answer is a real one here: it puts Torrentio's own defaults back.
+            self.on_torrentio_link(&text, db);
             return;
         }
         let trimmed = text.trim().to_string();
@@ -9297,6 +9336,9 @@ pub use ui_history::{HistCell, HistoryDialog, HistoryRow};
 mod ui_downloads;
 #[path = "ui_addons.rs"]
 mod ui_addons;
+#[path = "ui_torrentio.rs"]
+mod ui_torrentio;
+pub use ui_torrentio::{TORRENTIO_NOTICE_OK, TORRENTIO_NOTICE_TEXT, TORRENTIO_NOTICE_TITLE};
 pub use ui_addons::{AddonRowAt, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES};
 #[cfg(test)]
 #[path = "addons_tests.rs"]
@@ -9314,6 +9356,9 @@ mod ui_versions;
 mod ui_file_tracks;
 pub use ui_file_tracks::SubtitleRow;
 pub use ui_versions::VersionRow;
+#[cfg(test)]
+#[path = "torrentio_settings_tests.rs"]
+mod torrentio_settings_tests;
 #[cfg(test)]
 #[path = "settings_notes_tests.rs"]
 mod settings_notes_tests;

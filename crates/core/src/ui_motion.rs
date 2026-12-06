@@ -119,6 +119,7 @@ impl AppState {
             || ((self.choice_menu.is_some() || self.cover_menu.is_some()) && !self.pop_glass())
             || self.history_dialog.is_some()
             || self.addons.asking_delete.is_some()
+            || self.torrentio_notice
             || (self.dl_sheet().is_some() && !self.pop_glass())
     }
 

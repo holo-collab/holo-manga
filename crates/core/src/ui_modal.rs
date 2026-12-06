@@ -30,10 +30,12 @@ pub enum ModalKind {
     Versions,
     /// The subtitle button's list: subtitles and spoken languages (the episode list's panel).
     Subtitles,
+    /// The first-use notice of the Torrentio add-on's sources.
+    Notice,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 13] = [
+    pub const ALL: [ModalKind; 14] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::Jump,
@@ -47,6 +49,7 @@ impl ModalKind {
         ModalKind::Migrate,
         ModalKind::Versions,
         ModalKind::Subtitles,
+        ModalKind::Notice,
     ];
 }
 
@@ -63,6 +66,9 @@ impl AppState {
     pub fn modal_shape(&self) -> Option<(ModalKind, Rect)> {
         if let Some((b, _)) = self.history_dialog_rects() {
             return Some((ModalKind::History, b));
+        }
+        if let Some((b, _)) = self.torrentio_notice_rects() {
+            return Some((ModalKind::Notice, b));
         }
         if let Some((b, _)) = self.addon_dialog_rects() {
             return Some((ModalKind::AddonQuestion, b));

@@ -354,6 +354,13 @@ pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
 /// button belongs to the shared button, see the report).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, b: Rect, [cancel, go]: [Rect; 2], title: &str, text: &str, go_label: &str) {
+    draw_alert_with(gl, r, batch, st, b, Some(cancel), go, title, text, go_label, 4, true);
+}
+
+/// The same alert with its button choices: `cancel` None is a notice with one capsule (`go`),
+/// `lines` the most lines its message may take, `danger` the red action.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_alert_with(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, b: Rect, cancel: Option<Rect>, go: Rect, title: &str, text: &str, go_label: &str, lines: usize, danger: bool) {
     let pal = palette(st);
     let d = st.density;
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
@@ -368,8 +375,8 @@ pub(crate) fn draw_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     let room = b.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
     r.text(gl, batch, title, b.x + pad, label_baseline(b.y + pad, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
-    let lines = crate::draw_ui::wrap_lines(r, text, bem, room, 4, pal.weight(Role::Body));
-    for (i, line) in lines.iter().enumerate() {
+    let wrapped = crate::draw_ui::wrap_lines(r, text, bem, room, lines, pal.weight(Role::Body));
+    for (i, line) in wrapped.iter().enumerate() {
         let top = b.y + (gp::DIALOG_PAD_DP + 22.0 + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
         r.text(gl, batch, line, b.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Body));
     }
@@ -378,11 +385,15 @@ pub(crate) fn draw_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
         // The kit's alert: Cancel is the flat grey Secondary, the action the filled capsule (red
         // here, both actions remove something). Drawn flat: a lens inside the alert would show
         // the page behind it.
-        glass::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
-        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, true));
+        if let Some(cancel) = cancel {
+            glass::draw_secondary_button(gl, r, batch, pal, d, cancel, "Cancel");
+        }
+        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Primary, danger));
     } else {
-        glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
-        glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, true);
+        if let Some(cancel) = cancel {
+            glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", ButtonKind::Quiet, false);
+        }
+        glass::draw_button(gl, r, batch, pal, d, go, go_label, ButtonKind::Quiet, danger);
     }
 }
 

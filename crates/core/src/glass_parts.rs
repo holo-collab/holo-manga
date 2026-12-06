@@ -704,7 +704,18 @@ pub const ALERT_LINE_DP: f32 = 20.0;
 /// How many lines an alert's message takes in `room_dp`, from the letters (the draw side wraps
 /// to the same number). 15 dp words average about 7.3 dp a letter.
 pub fn alert_lines(text: &str, room_dp: f32) -> usize {
-    ((text.chars().count() as f32 * 7.3 / room_dp.max(60.0)).ceil() as usize).clamp(1, 4)
+    alert_lines_max(text, room_dp, 4)
+}
+
+/// The same, for a message that may run longer than four lines (a notice).
+pub fn alert_lines_max(text: &str, room_dp: f32, max: usize) -> usize {
+    alert_lines_at(text, room_dp, max, 7.3)
+}
+
+/// The same with the width of a letter given: a long message needs the safer, wider 9.0, so a
+/// line that wraps one more time than the guess never runs into the buttons.
+pub fn alert_lines_at(text: &str, room_dp: f32, max: usize, letter_dp: f32) -> usize {
+    ((text.chars().count() as f32 * letter_dp / room_dp.max(60.0)).ceil() as usize).clamp(1, max)
 }
 
 /// A confirmation box as Apple draws an alert, centred a little above the middle: 32 in from
@@ -720,6 +731,12 @@ pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rec
     let bw = (w - 2.0 * pad - gap) * 0.5;
     let by = b.y + b.h - pad - btn * d;
     (b, [Rect::new(b.x + pad, by, bw, btn * d), Rect::new(b.x + pad + bw + gap, by, bw, btn * d)])
+}
+
+/// An alert with one button (a notice): the same box, the one capsule as wide as both would be.
+pub fn dialog_one(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, Rect) {
+    let (b, [l, r]) = dialog(width, height, desc_lines, d);
+    (b, Rect::new(l.x, l.y, r.x + r.w - l.x, l.h))
 }
 
 /// A text box the app asks for on a computer, as Apple draws an alert with a text field: the

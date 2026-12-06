@@ -91,13 +91,18 @@ impl Addon {
     }
 
     /// What Delete asks before it deletes: a title, then what will stop working.
+    /// Opening a title saved from the add-on while it is not on the device.
+    pub fn title_needs_line(self) -> String {
+        format!("This title needs the {} add-on. Get it in Add-ons.", self.name())
+    }
+
     pub fn delete_question(self) -> (String, &'static str) {
         let title = format!("Delete {}?", self.short());
         let text = match self {
             Addon::NvidiaRtx => "RTX upscaling, RTX HDR and RTX frame generation will stop working until you download them again.",
             Addon::QualcommAi => "Sharpening and translation use the graphics chip until you download them again.",
             Addon::TranslationPack => "Translating chapters will stop working until you download it again.",
-            Addon::Torrentio => "Torrentio's anime, films and series will leave Browse and Search until you download it again.",
+            Addon::Torrentio => "The videos it kept are deleted, and its anime, films and series leave Browse and Search. Titles you saved stay in your library but need it to play.",
         };
         (title, text)
     }
@@ -167,6 +172,8 @@ pub enum AddonButton {
     Cancel,
     TryAgain,
     Delete,
+    /// The add-on's own settings page (only a ready Torrentio row has it).
+    Settings,
 }
 
 impl AddonButton {
@@ -176,6 +183,7 @@ impl AddonButton {
             AddonButton::Cancel => "Cancel",
             AddonButton::TryAgain => "Try again",
             AddonButton::Delete => "Delete",
+            AddonButton::Settings => "Settings",
         }
     }
 }
