@@ -6766,7 +6766,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
         draw_back_arrow(batch, 28.0 * d, top + 32.0 * d, d, Rgba::hex(0xF5F5F5));
         let subs_shown = st.player_shows_subs_button();
-        let right_edge = st.player_look_rect().x;
+        let right_edge = if st.player_shows_rotate() { st.player_rotate_rect().x } else { st.player_look_rect().x };
         let tw = (right_edge - 72.0 * d).max(60.0 * d);
         r.text(gl, batch, &title, 60.0 * d, top + 28.0 * d, 15.0 * d, tw, Rgba::hex(0xF5F5F5), Weight::Bold);
         r.text(gl, batch, &ep, 60.0 * d, top + 50.0 * d, 12.5 * d, tw, Rgba::hex(0x33B5E5), Weight::Regular);
@@ -6796,6 +6796,12 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         batch.rect(lk, Rgba::hex(0x33B5E5).with_alpha(if lit { 0.32 } else { 0.18 }), 0.0);
         let lw = r.measure("Picture", 12.5 * d, lk.w - 8.0 * d, Weight::Bold);
         r.text(gl, batch, "Picture", lk.x + ((lk.w - lw) * 0.5).max(4.0 * d), lk.y + 25.0 * d, 12.5 * d, lk.w - 8.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
+        if st.player_shows_rotate() {
+            // Like its neighbours: a flat tinted chip, the icon in the accent.
+            let rr = st.player_rotate_rect();
+            batch.rect(rr, Rgba::hex(0x33B5E5).with_alpha(0.18), 0.0);
+            crate::glass::draw_line_icon(batch, crate::glass::LineIcon::Rotate, rr.x + rr.w * 0.5, rr.y + rr.h * 0.5, 22.0 * d, Rgba::hex(0x33B5E5));
+        }
         if st.player_shows_episodes_button() {
             let e = st.player_episodes_rect();
             let (ex, ey) = (e.x + e.w * 0.5, e.y + e.h * 0.5);

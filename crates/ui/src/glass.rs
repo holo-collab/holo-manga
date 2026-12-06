@@ -1034,6 +1034,8 @@ pub(crate) enum LineIcon {
     /// Four corners pointing out (go full screen) and in (leave it).
     Expand,
     Shrink,
+    /// A phone with an arrow bending round it: turn the screen (the player's rotate button).
+    Rotate,
 }
 
 thread_local! {
@@ -1196,6 +1198,12 @@ pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32
             batch.outline_raw(Rect::new(ox + 3.0 * k, oy + 3.0 * k, 18.0 * k, 18.0 * k), col, 9.0 * k, w);
             line(batch, &[(12.0, 7.5), (12.0, 13.0)]);
             batch.circle(ox + 12.0 * k, oy + 16.5 * k, 1.1 * k, col);
+        }
+        LineIcon::Rotate => {
+            let (arc, head) = crate::round_icons::rotate_arrow();
+            batch.outline(Rect::new(ox + 4.5 * k, oy + 9.5 * k, 8.0 * k, 12.0 * k), col, 1.0 * k, w);
+            line(batch, &arc);
+            line(batch, &head);
         }
         LineIcon::Expand => {
             line(batch, &[(4.0, 9.0), (4.0, 4.0), (9.0, 4.0)]);

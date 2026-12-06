@@ -1438,6 +1438,9 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::PlayerScreen { on } => {
                 env.call_method(obj, jni_str!("onPlayerScreen"), jni_sig!("(Z)V"), &[JValue::Bool(on)])?;
             }
+            AppCmd::PlayerOrientation { upright } => {
+                env.call_method(obj, jni_str!("onPlayerOrientation"), jni_sig!("(Z)V"), &[JValue::Bool(upright)])?;
+            }
             AppCmd::FetchSubtitle { url, headers } => {
                 let map: serde_json::Map<String, serde_json::Value> =
                     headers.into_iter().map(|(k, v)| (k, serde_json::Value::String(v))).collect();

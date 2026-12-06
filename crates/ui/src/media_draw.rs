@@ -276,6 +276,9 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     glass::draw_back_chevron(batch, bx, by, d, soft);
     let (tx, room) = st.player_title_room();
     two_lines(gl, r, batch, pal, inks, d, tb, tx, room, title, episode);
+    if st.player_shows_rotate() {
+        icon(batch, LineIcon::Rotate, st.player_rotate_rect(), d, soft);
+    }
     let c = st.player_subs_rect();
     let on = p.sub_track.is_some();
     if on {

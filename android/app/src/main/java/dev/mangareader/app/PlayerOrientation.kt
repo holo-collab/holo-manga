@@ -13,13 +13,26 @@ object PlayerOrientation {
      */
     class Step(val orientation: Int, val delayed: Boolean = false)
 
-    fun steps(playerOn: Boolean, smallestWidthDp: Int): List<Step> {
+    /**
+     * The rotate button's choice: sideways in either direction (following how the phone is held), or
+     * upright. Applies at once, and holds until the player closes.
+     */
+    fun lockStep(upright: Boolean): Step =
+        Step(if (upright) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+
+    /**
+     * `autoRotate` is the phone's auto-rotate setting, `heldSideways` how the phone is held right now.
+     * Closing a player on a phone that auto-rotates and is held sideways must not go through
+     * portrait: the sensor would turn it straight back, and the screen would turn twice.
+     */
+    fun steps(playerOn: Boolean, smallestWidthDp: Int, autoRotate: Boolean = false, heldSideways: Boolean = false): List<Step> {
         val phone = smallestWidthDp < PHONE_MAX_DP
         return when {
             playerOn && phone -> listOf(Step(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE))
             playerOn -> emptyList()
             // Leaving: a phone is first put back upright (asking only for "unspecified" leaves one that
             // lies flat, or on its side, stuck in landscape), then left to the sensor again.
+            phone && autoRotate && heldSideways -> listOf(Step(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED))
             phone -> listOf(Step(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT), Step(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, delayed = true))
             else -> listOf(Step(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED))
         }

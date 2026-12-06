@@ -17,6 +17,46 @@ impl AppState {
         self.player.as_ref().is_some_and(|p| p.locked)
     }
 
+    /// The viewer turned the player upright with the rotate button.
+    pub fn player_upright(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.upright_lock == Some(true))
+    }
+
+    /// A phone, a tablet or a folded-out phone can turn the picture; a computer window's shape is
+    /// the viewer's own.
+    pub fn player_shows_rotate(&self) -> bool {
+        !self.desktop
+    }
+
+    /// The rotate button: the first of the small buttons, left of subtitles (Classic's old row:
+    /// left of the Picture button).
+    pub fn player_rotate_rect(&self) -> Rect {
+        if !self.player_shows_rotate() {
+            return Rect::new(0.0, 0.0, 0.0, 0.0);
+        }
+        let d = self.density;
+        if self.modern() {
+            let s = self.player_subs_rect();
+            return Rect::new(s.x - MEDIA_BTN_DP * d, s.y, MEDIA_BTN_DP * d, s.h);
+        }
+        let l = self.player_look_rect();
+        Rect::new(l.x - 56.0 * d, l.y, 48.0 * d, 40.0 * d)
+    }
+
+    /// One tap: sideways becomes upright and upright sideways, and that holds until the player
+    /// closes. Before any choice, the way the screen is held now decides.
+    pub(crate) fn player_rotate(&mut self, now: u64) {
+        let wide = self.width > self.height;
+        let Some(p) = self.player.as_mut() else { return };
+        let upright = match p.upright_lock {
+            Some(u) => !u,
+            None => wide,
+        };
+        p.upright_lock = Some(upright);
+        p.osd_until = now + OSD_MS;
+        self.cmds.push(AppCmd::PlayerOrientation { upright });
+    }
+
     pub fn player_drawer_open(&self) -> bool {
         self.player.as_ref().is_some_and(|p| p.drawer_open)
     }
@@ -480,6 +520,7 @@ impl AppState {
         let error_card = self.player_error_rect();
         let (modern, settings) = (self.modern(), self.player_settings_rect());
         let fullscreen = self.player_fullscreen_rect();
+        let rotate = self.player_rotate_rect();
         if self.player.as_ref().is_some_and(|p| p.error.is_some() && !p.drawer_open) && error_card.contains(x, y) {
             if let Some(p) = self.player.as_mut() {
                 p.error = None;
@@ -566,6 +607,10 @@ impl AppState {
             p.osd_until = now + OSD_MS;
             if back.contains(x, y) {
                 self.close_player(db);
+                return;
+            }
+            if rotate.w > 0.0 && rotate.contains(x, y) {
+                self.player_rotate(now);
                 return;
             }
             if show_lock && !modern && lock.contains(x, y) {
