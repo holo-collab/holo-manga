@@ -201,3 +201,29 @@ fn classics_ok_is_the_accent_filled_square_and_cancel_a_flat_grey_one() {
     assert_eq!(at(&px, t.ok.x + 4.0, t.ok.y + 4.0), hex(pal.accent), "OK is filled to its square corner");
     assert_eq!(at(&px, t.cancel.x + 4.0, t.cancel.y + 4.0), hex(pal.div), "Cancel is flat grey to its square corner");
 }
+
+/// Classic is the light look: its question box has no glass, frost, shadow or rounded part, and
+/// asks for no backdrop pass.
+#[test]
+fn classics_box_has_no_glass_shadow_or_rounding_and_needs_no_backdrop() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (ask, error) in [(category(), ""), (unlock(), "Wrong password")] {
+        let (_db, mut st): (MangaDb, AppState) = base(true, Look::Classic);
+        st.set_keyboard_height(KEYBOARD_DP * D);
+        st.cmds.push(match ask {
+            AppCmd::PromptPrivateUnlock { has_bio, .. } => AppCmd::PromptPrivateUnlock { has_bio, error: error.into() },
+            other => other,
+        });
+        st.sync_prompt();
+        assert!(st.phone_prompt.is_some());
+        let mut batch = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+        }
+        let shapes = batch.instances().to_vec();
+        let bad = crate::classic_layout_screen_tests::bad_shapes(&shapes, st.density);
+        assert!(bad.is_empty(), "Classic's box draws parts it must not: {:?}", &bad[..bad.len().min(6)]);
+        assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "Classic's box asks for a backdrop pass");
+    }
+}

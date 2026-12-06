@@ -38,7 +38,7 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     let pal = palette(st);
     let d = st.density;
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.window_w(), st.height));
-    if pal.round {
+    if !pal.square {
         // This layer is drawn over the finished window, with nothing captured behind it: the panel
         // is the glass colour, solid, with Frosted glass on or off.
         glass::draw_dialog_frame(batch, pal, d, t.panel, glass::Fill::Solid, crate::draw_ui::bg(st));
@@ -59,7 +59,7 @@ pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             r.text(gl, batch, line, t.panel.x + pad, label_baseline(y, gp::ALERT_LINE_DP * d, bem), bem, room, Rgba::hex(ink), pal.weight(Role::Body));
         }
     }
-    if pal.round {
+    if !pal.square {
         glass::draw_search_field(batch, pal, d, t.field, t.field.h * 0.5, 1.0);
         glass::draw_secondary_button(gl, r, batch, pal, d, t.cancel, "Cancel");
         crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));

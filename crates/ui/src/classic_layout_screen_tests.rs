@@ -305,7 +305,9 @@ pub(crate) fn bad_shapes(shapes: &[manga_draw::batch::Instance], d: f32) -> Vec<
             bad.push(format!("glass or frost at {x:.0},{y:.0} {w:.0}x{h:.0}"));
         } else if kind == KIND_SHAPE {
             let dot = (w - h).abs() < 0.6 && (radius * 2.0 - w).abs() < 0.6 && w <= 14.0 * d;
-            if radius > 0.01 && !dot && s.extra[3] == 0.0 {
+            // Classic's own icons keep their little rounded corners and rings (an outline drawn small).
+            let icon = s.params[1] > 0.0 && w <= 44.0 * d && h <= 44.0 * d;
+            if radius > 0.01 && !dot && !icon && s.extra[3] == 0.0 {
                 bad.push(format!("rounded ({radius:.1}) at {x:.0},{y:.0} {w:.0}x{h:.0}"));
             }
             if soft > 0.01 {
