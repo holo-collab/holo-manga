@@ -88,7 +88,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let sub = Rgba::hex(pal.sub);
 
     // On a computer the cover, name and buttons stay while chapters are picked.
-    let picking_now = st.selecting_chapters() && !st.desk_title();
+    let picking_now = st.selecting_chapters() && !st.desk_title() && !st.title_two_pane();
     if picking_now {
         // Picking: the hero is gone, the name is one plain line.
         let (nem, nweight) = (pal.px(Role::BigName, d), pal.weight(Role::BigName));
@@ -239,7 +239,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let (tw, dw) = (pal.weight(Role::RowTitle), pal.weight(Role::RowDesc));
     let (t_off, d_off) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 1);
     // On a computer the rows go up under the header (it washes them), so they are drawn to the top.
-    let cull_top = if st.desk_under_glass() { 0.0 } else { hb };
+    let cull_top = if st.desk_under_glass() || st.title_two_pane() { 0.0 } else { hb };
     let first = (((cull_top - f.card.y) / f.row_h).floor().max(0.0)) as usize * f.cols;
     for i in first..view.rows.len() {
         let g = st.title_row_geom_in(&f, i);
@@ -470,7 +470,8 @@ fn draw_pull(batch: &mut Batch, st: &mut AppState, pal: &Palette) {
     let d = st.density;
     let hb = st.header_bottom();
     let thr = st.pull_threshold();
-    let cx = st.width * 0.5;
+    // In two panes the page is pulled down on the right one, so the circle is over it.
+    let cx = if st.title_two_pane() { let f = st.title_flow(); f.card.x + f.card.w * 0.5 } else { st.width * 0.5 };
     let cy = if pull > 0.0 { hb + pull.min(thr * 1.5) - 4.0 * d } else { hb + 36.0 * d };
     batch.circle(cx, cy, 21.0 * d, Rgba::hex(pal.accent).with_alpha(0.35));
     batch.circle(cx, cy, 20.0 * d, Rgba::hex(pal.bar));

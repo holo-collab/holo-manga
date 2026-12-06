@@ -86,6 +86,9 @@ impl AppState {
         if self.glass_page() && self.desktop {
             // A computer keeps the grid's cover width, 140 to 160 dp.
             ui_parts::desktop_grid(self.content_width(), d, ui_parts::MARGIN_DP * d, 16.0 * d).1
+        } else if self.wide_touch() && self.glass_page() {
+            // Room for more covers across, not bigger ones: the same cover rule as the grids.
+            self.wide_cover_row(self.width - 2.0 * ROW_PAD * d, CARD_GAP * d).1
         } else if self.glass_page() {
             ((self.width - 2.0 * ROW_PAD * d - 2.0 * CARD_GAP * d) / 3.0).max(40.0 * d)
         } else {

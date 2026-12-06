@@ -147,7 +147,7 @@ pub fn lay_out_names(names: &[String], measure: &mut dyn FnMut(&str) -> f32, sep
 impl AppState {
     fn title_genre_key(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.detail_manga.as_ref().map(|m| m.genre.as_str()), self.width.to_bits(), self.density.to_bits(), self.desk_title()).hash(&mut h);
+        (self.detail_manga.as_ref().map(|m| m.genre.as_str()), self.width.to_bits(), self.density.to_bits(), self.desk_title(), self.title_two_pane()).hash(&mut h);
         h.finish()
     }
 
@@ -237,7 +237,7 @@ impl AppState {
 
     fn title_author_key(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.detail_manga.as_ref().map(|m| m.author.as_str()), self.width.to_bits(), self.density.to_bits(), self.desk_title()).hash(&mut h);
+        (self.detail_manga.as_ref().map(|m| m.author.as_str()), self.width.to_bits(), self.density.to_bits(), self.desk_title(), self.title_two_pane()).hash(&mut h);
         h.finish()
     }
 
@@ -271,7 +271,7 @@ impl AppState {
 
     /// Each author name on the Modern page, in screen places.
     pub fn title_author_hits(&self) -> Vec<(Rect, String)> {
-        if !self.title_flow_on() || self.title_body() != TitleBody::Content || (self.selecting_chapters() && !self.desk_title()) {
+        if !self.title_flow_on() || self.title_body() != TitleBody::Content || (self.selecting_chapters() && !self.desk_title() && !self.title_two_pane()) {
             return Vec::new();
         }
         let Some(spans) = self.title_author_spans() else { return Vec::new() };

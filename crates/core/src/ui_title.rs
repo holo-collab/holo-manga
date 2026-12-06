@@ -35,6 +35,11 @@ pub const DESK_COVER_H_DP: f32 = 300.0;
 pub const DESK_DESC_FOLDED_LINES: usize = 3;
 /// Room left under the chapters for the tray.
 const DESK_END_ROOM_DP: f32 = 96.0;
+/// The wide touch layout's two panes (the opened Fold and tablets): the left pane is 44 % of
+/// the room, between 264 dp (the buttons fit side by side) and 340 dp; 16 dp margins and gap.
+const WIDE_LEFT_MIN_DP: f32 = 264.0;
+const WIDE_LEFT_MAX_DP: f32 = 340.0;
+const WIDE_GAP_DP: f32 = 16.0;
 /// A chapter column is at least this wide; fewer than two fit under `CHAPTER_COLS_MIN_ROOM_DP`.
 const CHAPTER_COL_MIN_DP: f32 = 520.0;
 const CHAPTER_COLS_MIN_ROOM_DP: f32 = 1040.0;
@@ -313,12 +318,12 @@ impl AppState {
 
     /// The page scrolled: the header washes the rows passing under it.
     pub fn title_scrolled(&self) -> bool {
-        self.title_flow_on() && self.scroll_y > 8.0 * self.density
+        self.title_flow_on() && (self.scroll_y > 8.0 * self.density || (self.title_two_pane() && self.title_left_scroll() > 8.0 * self.density))
     }
 
     /// The title in the header, once the big name has scrolled under it.
     pub fn title_header_name(&self) -> Option<&str> {
-        if !self.title_flow_on() || self.desk_title() || self.selecting_chapters() || self.title_body() != TitleBody::Content {
+        if !self.title_flow_on() || self.desk_title() || self.title_two_pane() || self.selecting_chapters() || self.title_body() != TitleBody::Content {
             return None;
         }
         let gone = (TOP_GAP_DP - HEADER_REST_DP + TITLE_NAME_LINE_DP) * self.density;
@@ -504,7 +509,8 @@ impl AppState {
         if key == self.title_desc_key() {
             return n.max(1);
         }
-        let per_line = ((self.width / self.density - 32.0) / 7.2).max(8.0);
+        let room_dp = if self.title_two_pane() { self.title_pane_split().0 / self.density } else { self.width / self.density - 32.0 };
+        let per_line = (room_dp / 7.2).max(8.0);
         ((text.chars().count() as f32 / per_line).ceil() as usize).clamp(1, TITLE_DESC_MAX_LINES)
     }
 
@@ -514,6 +520,8 @@ impl AppState {
         if self.desk_title() {
             let x1 = x0 + DESK_LEFT_DP * d + DESK_COLS_GAP_DP * d;
             (self.width - x0 - x1).max(1.0)
+        } else if self.title_two_pane() {
+            self.title_pane_split().0
         } else {
             (self.width - 2.0 * x0).max(1.0)
         }
@@ -550,6 +558,9 @@ impl AppState {
     pub fn title_flow(&self) -> TitleFlow {
         if self.desk_title() {
             return self.desk_title_flow();
+        }
+        if self.title_two_pane() {
+            return self.wide_title_layout().0;
         }
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
@@ -664,6 +675,117 @@ impl AppState {
         TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h }
     }
 
+    /// The wide touch layout's title page: two panes side by side. Left: cover, name, author and
+    /// status, Continue, the library and download buttons, the description and the tags. Right:
+    /// the count with its filter button and the chapter rows. Each scrolls on its own.
+    pub fn title_two_pane(&self) -> bool {
+        self.screen == Screen::MangaDetail && self.wide_touch() && self.title_flow_on()
+    }
+
+    /// The left pane's width and the gap to the right pane, in pixels.
+    pub(crate) fn title_pane_split(&self) -> (f32, f32) {
+        let d = self.density;
+        if self.desk_title() {
+            return (DESK_LEFT_DP * d, DESK_COLS_GAP_DP * d);
+        }
+        ((self.width * 0.44).clamp(WIDE_LEFT_MIN_DP * d, WIDE_LEFT_MAX_DP * d), WIDE_GAP_DP * d)
+    }
+
+    /// How far the left pane is scrolled (0 unless it is taller than the screen).
+    pub fn title_left_scroll(&self) -> f32 {
+        match (&self.detail_manga, self.title_left) {
+            (Some(m), (id, y)) if m.id == id => y.min(self.title_left_max()),
+            _ => 0.0,
+        }
+    }
+
+    /// The most the left pane scrolls: what is below the screen's foot.
+    pub fn title_left_max(&self) -> f32 {
+        let view = (self.page_bottom() - self.header_bottom()).max(1.0);
+        (self.wide_title_layout_at(0.0).1 - view).max(0.0)
+    }
+
+    /// Scrolls the left pane by `dy` (a finger moving down is positive), within its range.
+    pub(crate) fn scroll_title_left(&mut self, dy: f32) {
+        let Some(id) = self.detail_manga.as_ref().map(|m| m.id) else { return };
+        let now = self.title_left_scroll();
+        self.title_left = (id, (now - dy).clamp(0.0, self.title_left_max()));
+    }
+
+    /// The touch lies on the left pane (and so scrolls it).
+    pub(crate) fn in_title_left_pane(&self, x: f32) -> bool {
+        if !self.title_two_pane() || self.title_body() != TitleBody::Content {
+            return false;
+        }
+        let (lw, gap) = self.title_pane_split();
+        x < gp::SIDE_DP * self.density + lw + gap * 0.5
+    }
+
+    fn wide_title_layout(&self) -> (TitleFlow, f32) {
+        self.wide_title_layout_at(self.title_left_scroll())
+    }
+
+    /// The flow with the left pane scrolled by `left_scroll`, and the left pane's height (from
+    /// the header's bottom, with its end margin).
+    fn wide_title_layout_at(&self, left_scroll: f32) -> (TitleFlow, f32) {
+        let d = self.density;
+        let x0 = gp::SIDE_DP * d;
+        let (lw, gap) = self.title_pane_split();
+        let hb = self.header_bottom();
+        let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
+        let ly = ytop - left_scroll;
+        let cw = (lw * 0.6).clamp(150.0 * d, DESK_COVER_W_DP * d);
+        let cover = Rect::new(x0, ly, cw, cw * 1.5);
+        let name = Rect::new(x0, cover.y + cover.h + 16.0 * d, lw, TITLE_NAME_MAX_LINES as f32 * TITLE_NAME_LINE_DP * d);
+        let meta_end = name.y + self.title_name_lines() as f32 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d;
+        let mut y = meta_end + 16.0 * d;
+        let (mut main, mut note) = (None, None);
+        let view = self.title_rows_view();
+        if view.up_to_date {
+            note = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
+            y += gp::BTN_MAIN_DP * d + 12.0 * d;
+        } else if view.main.is_some() {
+            main = Some(Rect::new(x0, y, lw, gp::BTN_MAIN_DP * d));
+            y += gp::BTN_MAIN_DP * d + 12.0 * d;
+        }
+        let h = gp::BTN_STAND_DP * d;
+        let (library, download) = Self::title_two_buttons_with(x0, y, lw, h, self.title_library_label(), "Download", d, 14.0 * d);
+        y = download.y + download.h;
+        let total = self.title_desc_total_lines();
+        let folds = total > TITLE_DESC_FOLDED_LINES;
+        let mut desc = None;
+        if total > 0 {
+            y += 16.0 * d;
+            let lines = if self.detail_desc_expanded { total.min(TITLE_DESC_MAX_LINES) } else { total.min(TITLE_DESC_FOLDED_LINES) };
+            let r = Rect::new(x0, y, lw, lines as f32 * TITLE_DESC_LINE_DP * d);
+            y += r.h;
+            desc = Some(r);
+        }
+        let mut genre = None;
+        if self.title_has_genre() {
+            y += 12.0 * d;
+            let rows = self.title_genre_rows() as f32;
+            let r = Rect::new(x0, y, lw, rows * GENRE_ROW_DP * d - 8.0 * d);
+            y += r.h;
+            genre = Some(r);
+        }
+        let left_h = y + left_scroll - (hb - HEADER_REST_DP * d) + gp::SIDE_DP * d + DESK_END_ROOM_DP * d;
+        // The right pane.
+        let x1 = x0 + lw + gap;
+        let w1 = (self.width - x1 - x0).max(1.0);
+        let mut ry = ytop - self.scroll_y;
+        let label = Rect::new(x1 + 16.0 * d, ry, (w1 - 2.0 * 16.0 * d).max(1.0), gp::LABEL_H_DP * d);
+        ry += gp::LABEL_H_DP * d + gp::LABEL_BOTTOM_DP * d;
+        let box_s = gp::END_BOX_DP * d;
+        let filter = Rect::new(x1 + w1 - 26.0 * d - box_s * 0.5, label.y + label.h * 0.5 - box_s * 0.5, box_s, box_s);
+        let row_h = gp::ROW_MIN_TWO_DP * d;
+        let (cols, col_w) = self.chapter_cols_for(w1);
+        let card = Rect::new(x1, ry, w1, view.rows.len().max(1).div_ceil(cols) as f32 * row_h);
+        let content_h = card.y + card.h + self.scroll_y - hb + DESK_END_ROOM_DP * d;
+        let flow = TitleFlow { cover, name, main, note, library, download, desc, desc_folds: folds, genre, label, filter, card, row_h, cols, col_w, gap: if cols > 1 { ui_flow::GAP_DP * d } else { 0.0 }, content_h };
+        (flow, left_h)
+    }
+
     /// While chapters are picked the hero is gone: the name as a plain line, the count, the
     /// rows (the Selection board).
     fn title_picking_flow(&self, top: f32) -> TitleFlow {
@@ -742,10 +864,11 @@ impl AppState {
     }
 
     /// The chapter list's columns in a block `room` px wide: each at least 520 dp, at most 3, 12 dp
-    /// apart, and one below 1040 dp of room. One everywhere but a computer's window with the side panel.
+    /// apart, and one below 1040 dp of room. One everywhere but a computer's window with the side panel
+    /// and the wide touch page's right pane.
     pub(crate) fn chapter_cols_for(&self, room: f32) -> (usize, f32) {
         let d = self.density;
-        if !self.desktop || self.side_frame() <= 0.0 || room < CHAPTER_COLS_MIN_ROOM_DP * d {
+        if (!self.desktop && !self.title_two_pane()) || self.side_frame() <= 0.0 || room < CHAPTER_COLS_MIN_ROOM_DP * d {
             return (1, room);
         }
         let (cols, w) = ui_flow::flow(room, CHAPTER_COL_MIN_DP * d, ui_flow::GAP_DP * d);
@@ -766,9 +889,16 @@ impl AppState {
     /// The two buttons in a column `lw` wide: equal halves when both fit, else the wider takes
     /// what it needs and the other the rest, else they stack. The words are never cut.
     pub(crate) fn title_two_buttons(x0: f32, y: f32, lw: f32, h: f32, first: &str, second: &str, d: f32) -> (Rect, Rect) {
+        Self::title_two_buttons_with(x0, y, lw, h, first, second, d, 0.0)
+    }
+
+    /// The same with `slack` pixels of room asked for on each button's need (a narrow pane
+    /// stacks them sooner rather than cut a word).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn title_two_buttons_with(x0: f32, y: f32, lw: f32, h: f32, first: &str, second: &str, d: f32, slack: f32) -> (Rect, Rect) {
         let gap = 12.0 * d;
         let half = (lw - gap) * 0.5;
-        let (n1, n2) = (Self::title_button_need(first, d), Self::title_button_need(second, d));
+        let (n1, n2) = (Self::title_button_need(first, d) + slack, Self::title_button_need(second, d) + slack);
         if n1 <= half && n2 <= half {
             return (Rect::new(x0, y, half, h), Rect::new(x0 + half + gap, y, half, h));
         }
@@ -833,7 +963,7 @@ impl AppState {
     /// the main button, two buttons, two text bars, the card, and two bars in each of four
     /// rows. The first is the cover.
     pub fn title_skeleton(&self) -> [Rect; 19] {
-        if self.desk_title() {
+        if self.desk_title() || self.title_two_pane() {
             return self.desk_title_skeleton();
         }
         let d = self.density;
@@ -878,7 +1008,8 @@ impl AppState {
     fn desk_title_skeleton(&self) -> [Rect; 19] {
         let d = self.density;
         let f = self.title_flow();
-        let (x0, lw) = (f.cover.x, DESK_LEFT_DP * d);
+        let (lw, gap) = self.title_pane_split();
+        let x0 = f.cover.x;
         let bar = |x: f32, w: f32, y: f32, h: f32| Rect::new(x, y, w, h * d);
         let ny = f.name.y;
         let mut y = ny + 2.0 * TITLE_NAME_LINE_DP * d + 7.0 * d + 2.0 * gp::ROW_DESC_LINE_DP * d + 16.0 * d;
@@ -887,7 +1018,7 @@ impl AppState {
         let half = (lw - 12.0 * d) * 0.5;
         let b1 = Rect::new(x0, y, half, gp::BTN_STAND_DP * d);
         let b2 = Rect::new(x0 + half + 12.0 * d, y, half, gp::BTN_STAND_DP * d);
-        let x1 = x0 + lw + DESK_COLS_GAP_DP * d;
+        let x1 = x0 + lw + gap;
         let w1 = (self.width - x0 - x1).max(1.0);
         let top = f.cover.y;
         let t1 = bar(x1, w1 * 0.95, top, 14.0);

@@ -70,10 +70,16 @@ pub(crate) fn shadow(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radiu
 
 /// The same shadow at `strength` (0..1) of its depth: glass that is still forming casts less.
 pub(crate) fn shadow_a(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, strength: f32) {
+    shadow_sized(batch, pal, d, rect, radius, strength, rect.h / d);
+}
+
+/// The shadow sized as glass `size_dp` tall. A long, narrow piece (the side rail) is sized by its
+/// narrow side so it gets a small control's faint shadow, not the deepest one for its height.
+pub(crate) fn shadow_sized(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, strength: f32, size_dp: f32) {
     if !pal.round || (pal.shadow_small <= 0.0 && pal.shadow_big <= 0.0) || strength <= 0.002 {
         return;
     }
-    let (dy, soft, a) = manga_draw::glass::shadow(rect.h / d, is_dark(pal));
+    let (dy, soft, a) = manga_draw::glass::shadow(size_dp, is_dark(pal));
     batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a * strength), radius, soft * d);
 }
 

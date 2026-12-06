@@ -18,17 +18,22 @@ const W: u32 = 1725;
 const H: u32 = 2075;
 
 fn fold(dark: bool, look: Look, titles: usize, cats: usize) -> (MangaDb, AppState) {
+    fold_at(dark, look, titles, cats, D, W as f32, H as f32)
+}
+
+/// The same at any density and size (the Xperia at the Fold's shape is 1.5625 and 1080 x 1296).
+fn fold_at(dark: bool, look: Look, titles: usize, cats: usize, d: f32, w: f32, h: f32) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     for i in 0..titles {
         let m = db.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("A long title number {i} that wraps"), in_library: true, unread_count: (i % 4) as i32, ..Default::default() }).unwrap();
         let chs: Vec<ChapterItem> = (1..=8).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Chapter {c}"), chapter_number: c as f32, ..Default::default() }).collect();
         db.sync_chapters(m.id, &chs, 100).unwrap();
     }
-    let mut st = AppState::new(D);
-    st.width = W as f32;
-    st.height = H as f32;
-    st.top_ins = 24.0 * D;
-    st.bot_ins = 16.0 * D;
+    let mut st = AppState::new(d);
+    st.width = w;
+    st.height = h;
+    st.top_ins = 24.0 * d;
+    st.bot_ins = 16.0 * d;
     st.clock_ms = 1_796_328_000_000;
     st.load_from_db(&db);
     if titles > 0 {
@@ -49,7 +54,7 @@ fn fold(dark: bool, look: Look, titles: usize, cats: usize) -> (MangaDb, AppStat
     st.screen = Screen::Main(MainTab::Library);
     st.cmds.clear();
     // The host tells the whole screen's width; the page beside the rail is laid out in what it leaves.
-    st.set_window_width(W as f32);
+    st.set_window_width(w);
     st.fit_frame();
     (db, st)
 }
@@ -186,4 +191,153 @@ fn the_rail_stays_still_while_the_page_beside_it_moves() {
         }
     }
     assert!(moving_frames > 5, "the pages really were moving: {moving_frames}");
+}
+
+/// The phone's own shape (1080 x 1296 at 1.5625): the rail is 143.75 px wide, which is not a
+/// whole pixel. Nothing may be darker than both the rail's strip and the page at that edge (a
+/// hairline of the screen's clear colour showed there), and no divider is drawn.
+#[test]
+fn no_hairline_runs_down_the_rails_edge_on_the_phones_own_shape() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (dd, w, h) = (1.5625_f32, 1080u32, 1296u32);
+    for (dark, tag) in [(false, "light"), (true, "dark")] {
+        let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, dd, w as f32, h as f32);
+        st.switch_main_tab(MainTab::More, &db);
+        let mut b = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let img = gl.capture((w, h));
+        let px = |x: u32, y: u32| -> i32 { let i = ((y * w + x) * 4) as usize; img[i] as i32 + img[i + 1] as i32 + img[i + 2] as i32 };
+        let edge = st.side_frame();
+        assert!(edge.fract() > 0.1, "the test needs a rail edge inside a pixel: {edge}");
+        let x = edge.floor() as u32;
+        // Rows far from the panel and its shadow: the top strip under the status bar, and the foot.
+        for y in [4, h - 4, h / 2 + 300] {
+            let (a, here, c) = (px(x - 3, y), px(x, y), px(x + 3, y));
+            assert!(here + 6 >= a.min(c), "{tag} y {y}: the edge pixel {here} is darker than both sides ({a} and {c})");
+        }
+    }
+}
+
+/// The rail's shadow is sized by its narrow side, like a small control's: in light, the strip
+/// right beside the panel is a few steps darker than the page, not a heavy grey band.
+#[test]
+fn the_rails_shadow_in_light_is_faint_but_there() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [false, true] {
+        let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, D, W as f32, H as f32);
+        st.switch_main_tab(MainTab::More, &db);
+        let mut b = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let img = gl.capture((W, H));
+        let lum = |x: u32, y: u32| -> f32 { let i = ((y * W + x) * 4) as usize; (img[i] as f32 + img[i + 1] as f32 + img[i + 2] as f32) / 3.0 };
+        let p = st.rail_panel_rect();
+        let (x, y) = ((p.x + p.w + 3.0 * D) as u32, (p.y + p.h * 0.5) as u32);
+        let (near, page) = (lum(x, y), lum(x, 4));
+        let step = if dark { page - near } else { page - near };
+        if dark {
+            assert!(step.abs() < 40.0, "dark: {near} against the page {page}");
+        } else {
+            assert!(step > 0.5, "light: a shadow is there: {near} against the page {page}");
+            assert!(step <= 8.0, "light: the shadow is faint: {near} against the page {page}, {step} steps darker");
+        }
+    }
+}
+
+/// Above and below the rail's short panel the strip is the page's own colour: no leftover
+/// strip, tint or line (a little way off the panel, where its shadow has gone).
+#[test]
+fn above_and_below_the_rails_panel_is_only_the_page() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [false, true] {
+        let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, D, W as f32, H as f32);
+        st.switch_main_tab(MainTab::More, &db);
+        let mut b = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let img = gl.capture((W, H));
+        let px = |x: u32, y: u32| -> [u8; 3] { let i = ((y * W + x) * 4) as usize; [img[i], img[i + 1], img[i + 2]] };
+        let p = st.rail_panel_rect();
+        let page = px(2, 4);
+        assert!(p.y > 150.0 * D, "the panel is short: starts at {}", p.y);
+        let mut ys = vec![];
+        let mut y = (st.top_ins + 6.0) as u32;
+        while (y as f32) < p.y - 40.0 * D {
+            ys.push(y);
+            y += 40;
+        }
+        let mut y = (p.y + p.h + 40.0 * D) as u32;
+        while y < H - 4 {
+            ys.push(y);
+            y += 40;
+        }
+        for y in ys {
+            for x in [2, (p.x + p.w * 0.5) as u32, (st.side_frame() - 3.0) as u32] {
+                assert_eq!(px(x, y), page, "dark {dark}: ({x}, {y}) is not the page colour");
+            }
+        }
+    }
+}
+
+/// The title page in two panes at the Fold's shape: the strip between the panes stays the page's
+/// own colour in every row (nothing from one pane runs into the other), the chapter card is drawn
+/// in the right pane and the cover placeholder in the left. `FOLD_SHOTS` saves the pictures.
+#[test]
+fn the_fold_title_page_draws_in_two_panes_with_nothing_across_the_gap() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = fold(dark, Look::Modern, 12, 0);
+        let m = st.library[0].clone();
+        st.open_manga_detail(m, &db);
+        if let Some(m) = st.detail_manga.as_mut() {
+            m.description = "A quiet town hides a long story. ".repeat(12);
+            m.genre = "Action, Drama, Fantasy, Romance, Slice of Life, Mystery".into();
+            m.author = "An Author".into();
+        }
+        st.detail_loading = false;
+        st.toast_msg.clear();
+        let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("w1-{tag}-title"));
+        let img = gl.capture((W, H));
+        let px = |x: u32, y: u32| -> [u8; 3] { let i = ((y * W + x) * 4) as usize; [img[i], img[i + 1], img[i + 2]] };
+        let f = st.title_flow();
+        let shift = st.frame_shift();
+        let gap_x = (shift + f.card.x - 8.0 * D) as u32;
+        let page = px(gap_x, H - 6);
+        for y in ((st.header_bottom() as u32 + 4)..(H - 40)).step_by(7) {
+            assert_eq!(px(gap_x, y), page, "{tag}: the gap between the panes is the page at y {y}");
+        }
+        // The chapter card is a different colour from the page, in the right pane.
+        let card = px((shift + f.card.x + 6.0 * D) as u32, (f.card.y + f.row_h * 0.5) as u32);
+        assert_ne!(card, page, "{tag}: the card is drawn");
+        // The two panes both have content: the cover's place is not the page colour.
+        let cover = px((shift + f.cover.x + f.cover.w * 0.5) as u32, (f.cover.y + f.cover.h * 0.5) as u32);
+        assert_ne!(cover, page, "{tag}: the cover's place is drawn");
+    }
+}
+
+/// Two extremes at the Fold's shape, for a look and for no stray drawing: a very long name and
+/// a thousand chapters.
+#[test]
+fn the_fold_title_page_extremes_draw() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (db, mut st) = fold(false, Look::Modern, 12, 0);
+    let m = st.library[0].clone();
+    st.open_manga_detail(m, &db);
+    if let Some(m) = st.detail_manga.as_mut() {
+        m.title = "A very long title that keeps on going for many many words so that it needs a lot of lines to fit in the left pane of the page".into();
+        m.description = String::new();
+        m.genre = String::new();
+    }
+    let _ = shot(&gl, &mut r, &mut pages, &mut st, "w1-light-title-longname");
+    st.detail_chapters = (1..=1000).rev().map(|n| ChapterItem { id: n, url: format!("/x/{n}"), name: format!("Chapter {n}"), chapter_number: n as f32, ..Default::default() }).collect();
+    st.scroll_y = 20_000.0;
+    let _ = shot(&gl, &mut r, &mut pages, &mut st, "w1-light-title-thousand");
+    assert!(st.scroll_y > 1000.0 && st.scroll_y <= st.max_scroll, "the right pane scrolled to {} of {}", st.scroll_y, st.max_scroll);
 }

@@ -1173,6 +1173,11 @@ pub struct AppState {
     pub scroll_y: f32,
     pub max_scroll: f32,
     pub fling_vel: f32,
+    /// The wide title page's left pane: the title it is scrolled for and by how much, its glide, and
+    /// whether the finger now down began on it.
+    pub title_left: (i64, f32),
+    pub title_left_fling: f32,
+    pub left_gesture: bool,
     pub touch: TouchTracker,
     pub last_frame: Instant,
     /// Modern's springs (press, menu, page, tab mark, ...); Classic never moves them.
@@ -1590,6 +1595,9 @@ impl AppState {
             scroll_y: 0.0,
             max_scroll: 0.0,
             fling_vel: 0.0,
+            title_left: (0, 0.0),
+            title_left_fling: 0.0,
+            left_gesture: false,
             touch: TouchTracker::default(),
             last_frame: Instant::now(),
             motion: crate::motion::Motion::default(),
@@ -3412,6 +3420,12 @@ impl AppState {
         (self.width / self.density.max(1.0)) >= 580.0
     }
 
+    /// The wide touch layout: Modern on a phone or tablet, the glass rail beside the page, and
+    /// at least 560 dp of room beside it (the opened Fold and anything wider).
+    pub fn wide_touch(&self) -> bool {
+        self.modern() && !self.desktop && self.rail_on() && self.content_width() / self.density.max(1.0) >= 560.0
+    }
+
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
         if !self.desktop && self.modern() {
@@ -3479,13 +3493,23 @@ impl AppState {
         }
     }
 
-    /// Modern's rail on an unfolded phone: an inset glass panel 12 dp in from the strip's left
-    /// and 8 dp under the status bar and above the bottom edge, the way the computer's side panel
-    /// sits in its window.
+    /// Modern's rail on an unfolded phone: an inset glass panel 12 dp in from the strip's left,
+    /// only as tall as its five items (the floating bar's padding above the first and below the
+    /// last, so it reads as that bar turned upright), in the middle of the screen's height. When
+    /// the five do not fit, it takes the height there is, 8 dp from the safe edges.
     pub fn rail_panel_rect(&self) -> Rect {
         let d = self.density;
         let top = self.top_ins + 8.0 * d;
-        Rect::new(12.0 * d, top, (RAIL_GLASS_W_DP - 24.0) * d, (self.height - self.bot_ins - 8.0 * d - top).max(1.0))
+        let avail = (self.height - self.bot_ins - 8.0 * d - top).max(1.0);
+        let h = (self.rail_item_h() * MainTab::ALL.len() as f32 - 4.0 * d + 2.0 * glass_parts::BAR_PAD_DP * d).min(avail);
+        Rect::new(12.0 * d, top + (avail - h) * 0.5, (RAIL_GLASS_W_DP - 24.0) * d, h.max(1.0))
+    }
+
+    /// One item of the glass rail: 64 dp, less when the panel is short.
+    fn rail_item_h(&self) -> f32 {
+        let d = self.density;
+        let avail = (self.height - self.bot_ins - 8.0 * d - (self.top_ins + 8.0 * d)).max(1.0);
+        (64.0 * d).min((avail - 2.0 * glass_parts::BAR_PAD_DP * d + 4.0 * d) / MainTab::ALL.len() as f32)
     }
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
@@ -3806,11 +3830,10 @@ impl AppState {
     /// Where the labelled sidebar's tabs start and how tall each is.
     pub fn sidebar_layout(&self) -> (f32, f32) {
         if self.rail_on() {
-            // The glass rail: the group of five in the middle of the panel's height, at most 64
-            // dp each (fewer when the panel is short).
-            let (d, p) = (self.density, self.rail_panel_rect());
-            let item_h = (64.0 * d).min((p.h - 16.0 * d) / MainTab::ALL.len() as f32);
-            return (p.y + (p.h - item_h * MainTab::ALL.len() as f32) * 0.5, item_h);
+            // The glass rail: the five items from the panel's top padding down, at most 64 dp
+            // each (fewer when the panel is short).
+            let p = self.rail_panel_rect();
+            return (p.y + glass_parts::BAR_PAD_DP * self.density, self.rail_item_h());
         }
         if self.modern() {
             // Inside the inset panel: below the app mark, rows 44 high with 4 between.
@@ -4027,7 +4050,22 @@ impl AppState {
         Some((a, pair.then_some(a + 1), n))
     }
 
+    /// The wide touch layout's cover rule: a cover is never narrower than a folded phone's
+    /// (the Display setting's columns across 390 dp, 16 dp margins and 12 dp gaps), less a
+    /// twelfth so the opened Fold fits five. Columns fill the row and the covers grow to fill it.
+    /// `(columns, cover width)` for a row of `inner` pixels with `gap` between covers.
+    pub fn wide_cover_row(&self, inner: f32, gap: f32) -> (usize, f32) {
+        let d = self.density;
+        let n = self.settings.library_columns.clamp(2, 5) as f32;
+        let min_w = ((390.0 - 32.0 - 12.0 * (n - 1.0)) / n) * 0.93 * d;
+        let cols = (((inner + gap) / (min_w + gap)).floor() as usize).max(1);
+        (cols, ((inner - gap * (cols as f32 - 1.0)) / cols as f32).max(40.0))
+    }
+
     pub fn grid_cols(&self) -> usize {
+        if self.wide_touch() {
+            return self.wide_cover_row(self.content_width() - 2.0 * ui_parts::MARGIN_DP * self.density, 12.0 * self.density).0;
+        }
         if self.desktop {
             let (pad, _, gap, _) = self.desktop_grid_spacing();
             return ui_parts::desktop_grid(self.content_width(), self.density, pad, gap).0;
@@ -5906,7 +5944,7 @@ impl AppState {
                 return true;
             }
         }
-        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
+        self.lib_spring.is_some() || self.fling_vel.abs() > 12.0 || self.title_left_fling.abs() > 12.0 || self.motion.moving() || self.motion_goals_pending() || self.glass_press_goal() != self.motion.press[0].to
     }
 
     /// Where the press light should be heading: lit while the pointer is held on a small piece of
@@ -5955,6 +5993,16 @@ impl AppState {
                 r.strip_vel = 0.0;
             }
             return;
+        }
+        if self.title_left_fling.abs() > 14.0 && !self.touch.active {
+            self.scroll_title_left(self.title_left_fling * dt);
+            self.title_left_fling = glide_step(self.title_left_fling, dt, self.density);
+            let (now, max) = (self.title_left_scroll(), self.title_left_max());
+            if now <= 0.0 || now >= max {
+                self.title_left_fling = 0.0;
+            }
+        } else if !self.touch.active {
+            self.title_left_fling = 0.0;
         }
         if self.fling_vel.abs() > 14.0 && !self.touch.active {
             self.scroll_y = (self.scroll_y - self.fling_vel * dt).clamp(0.0, self.max_scroll.max(0.0));
@@ -6161,6 +6209,12 @@ impl AppState {
                     self.fling_vel
                 };
                 self.fling_vel = 0.0;
+                // A finger on the wide title page's left pane scrolls that pane, and stops its glide.
+                self.left_gesture = self.in_title_left_pane(x);
+                if self.left_gesture {
+                    self.touch.prev_fling_vel = self.title_left_fling;
+                }
+                self.title_left_fling = 0.0;
                 if let Some(r) = self.reader.as_mut() {
                     r.strip_vel = 0.0;
                     r.page_drag_x = 0.0;
@@ -6244,8 +6298,10 @@ impl AppState {
                 } else if self.touch.moved {
                     if !(self.use_nav_rail() && self.touch.start_x < self.nav_rail_width()) {
                         // Pull to refresh: dragging down at the top of a manga page.
-                        let can_pull = self.screen == Screen::MangaDetail && !self.detail_loading;
-                        if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
+                        let can_pull = self.screen == Screen::MangaDetail && !self.detail_loading && !self.left_gesture;
+                        if self.left_gesture {
+                            self.scroll_title_left(dy);
+                        } else if can_pull && (self.pull_dist > 0.0 || (self.scroll_y <= 0.0 && dy > 0.0)) {
                             self.pull_dist = (self.pull_dist + dy * 0.5).max(0.0);
                         } else if self.library_pull_move(dy) {
                             // Pulling the Library or Updates down at its top: the page follows.
@@ -6344,6 +6400,9 @@ impl AppState {
                         }
                     } else if self.search_row_sideways == Some(true) || strip_slid {
                         self.fling_vel = 0.0;
+                    } else if std::mem::take(&mut self.left_gesture) {
+                        self.fling_vel = 0.0;
+                        self.title_left_fling = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
                     } else {
                         self.fling_vel = fling_after(self.touch.vel_y, self.touch.prev_fling_vel, self.density);
                     }
@@ -8816,6 +8875,9 @@ mod desk_room_tests;
 #[cfg(test)]
 #[path = "title_cols_tests.rs"]
 mod title_cols_tests;
+#[cfg(test)]
+#[path = "title_wide_tests.rs"]
+mod title_wide_tests;
 #[path = "glass_parts.rs"]
 pub mod glass_parts;
 #[cfg(test)]
