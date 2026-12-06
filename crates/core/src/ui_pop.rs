@@ -88,6 +88,9 @@ impl AppState {
         if self.title_menu == Some(TitleMenu::Download) && self.dl_sheet().is_some() {
             return Some(PanelKind::Download);
         }
+        if self.migrate_confirm.is_some() {
+            return Some(PanelKind::Migrate);
+        }
         if self.reader_sheet_open && self.screen == Screen::Reader {
             return Some(PanelKind::ReaderSettings);
         }
@@ -106,6 +109,19 @@ impl AppState {
             let d = self.density;
             Rect::new(self.width - 60.0 * d, self.top_ins + 5.0 * d, 44.0 * d, 44.0 * d)
         }
+    }
+
+    /// Where the Migrate question is: along the bottom, full width, in the plain looks; an inset
+    /// glass panel in the middle of the page in the glass look.
+    pub fn migrate_panel(&self) -> Rect {
+        let d = self.density;
+        if !self.pop_glass() {
+            let h = 310.0 * d + self.bot_ins;
+            return Rect::new(0.0, self.height - h, self.width, h);
+        }
+        let w = (420.0 * d).min(self.width - 2.0 * gp::DIALOG_SIDE_DP * d);
+        let h = 310.0 * d;
+        Rect::new((self.width - w) * 0.5, (self.height * 0.5 - h * 0.5).max(self.top_ins + 8.0 * d), w, h)
     }
 
     /// The Library sheet's places as a glass panel, hung under the filter button; None unless
@@ -182,6 +198,10 @@ impl AppState {
             PanelKind::Download => {
                 let sh = self.dl_sheet()?;
                 (self.title_flow().download, sh.sheet, sh.rows.to_vec(), false, 0)
+            }
+            PanelKind::Migrate => {
+                let from = self.migrate_confirm.as_ref()?.from;
+                (from, self.migrate_panel(), Vec::new(), true, 0)
             }
             PanelKind::ReaderSettings => {
                 (self.reader_settings_button(), self.reader_sheet_rect(), self.reader_sheet_rows().into_iter().map(|(r, _)| r).collect(), false, 0)

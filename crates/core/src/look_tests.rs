@@ -422,6 +422,8 @@ fn modern_migrate_confirm_taps_hit_the_drawn_rows_and_buttons() {
     for (look, shift, btn_h) in [(Look::Modern, 12.0, 44.0), (Look::Classic, 0.0, 44.0)] {
         let open = |look| {
             let mut st = phone(look);
+            // The full-width bottom sheet is what Modern keeps with Frosted glass off.
+            st.settings.frosted_glass = false;
             st.migrate_confirm = Some(MigrateConfirmState::default());
             st
         };

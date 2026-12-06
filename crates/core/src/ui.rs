@@ -835,6 +835,8 @@ pub struct MigrateConfirmState {
     pub migrate_categories: bool,
     pub delete_old: bool,
     pub migrating: bool,
+    /// The search result that was tapped (the glass question grows out of it).
+    pub from: Rect,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -7052,7 +7054,7 @@ impl AppState {
     /// row height, button top, button height)`. Drawing and taps both use these.
     pub fn migrate_confirm_layout(&self) -> (f32, f32, f32, f32, f32) {
         let d = self.density;
-        let top = self.height - (310.0 * d + self.bot_ins);
+        let top = self.migrate_panel().y;
         let shift = if self.modern() { 12.0 * d } else { 0.0 };
         let body = top + 64.0 * d + shift;
         let row = 46.0 * d;
@@ -7140,10 +7142,8 @@ impl AppState {
     }
 
     fn handle_migrate_confirm_tap(&mut self, x: f32, y: f32) {
-        let d = self.density;
-        let sheet_h = 310.0 * d + self.bot_ins;
-        let sheet_top = self.height - sheet_h;
-        if y < sheet_top {
+        let panel = self.migrate_panel();
+        if y < panel.y || (self.pop_glass() && !panel.contains(x, y)) {
             self.migrate_confirm = None;
             return;
         }
@@ -7161,7 +7161,7 @@ impl AppState {
             return;
         }
         if y >= btn_top && y <= btn_top + btn_h {
-            if x < self.width * 0.45 {
+            if x < panel.x + panel.w * 0.45 {
                 self.migrate_confirm = None;
             } else if let Some(mc) = self.migrate_confirm.as_mut() {
                 if !mc.migrating {

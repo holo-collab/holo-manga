@@ -323,8 +323,8 @@ fn draw_app_frame(
     if st.lib_sheet_open && !st.pop_glass() {
         draw_lib_sheet(gl, r, batch, st);
     }
-    if st.migrate_confirm.is_some() {
-        draw_migrate_confirm_sheet(gl, r, batch, st);
+    if st.migrate_confirm.is_some() && !st.pop_glass() {
+        draw_migrate_confirm_sheet(gl, r, batch, st, false);
     }
 
     if st.choice_menu.is_some() && !st.pop_glass() {
@@ -353,6 +353,7 @@ fn draw_app_frame(
     }
     crate::lib_panel_draw::draw_lib_panel(gl, r, batch, st);
     crate::title_draw::draw_dl_panel(gl, r, batch, st);
+    draw_migrate_panel(gl, r, batch, st);
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
@@ -3409,20 +3410,32 @@ fn draw_lib_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
 
 // --- Migration Confirm Sheet ---
 
-fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+/// The Migrate question as the glass panel that grows out of the result that was tapped.
+fn draw_migrate_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::Migrate) else { return };
+    let from = batch.len();
+    if st.migrate_confirm.is_some() {
+        draw_migrate_confirm_sheet(gl, r, batch, st, true);
+    }
+    crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
+}
+
+fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, grown: bool) {
     let pal = palette(st);
     let Some(mc) = st.migrate_confirm.as_ref() else { return };
     let d = st.density;
-    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.65), 0.0);
-
-    let sheet_h = 310.0 * d + st.bot_ins;
-    let top = st.height - sheet_h;
-    draw_sheet_panel(batch, pal, d, st.width, top, sheet_h);
+    let panel = st.migrate_panel();
+    let (px, pw) = (panel.x, panel.w);
+    if !grown {
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.65), 0.0);
+        draw_sheet_panel(batch, pal, d, st.width, panel.y, panel.h);
+    }
+    let top = panel.y;
 
     let (hy, body_top, row_h, btn_y, btn_h) = st.migrate_confirm_layout();
-    r.text(gl, batch, "Migrate manga?", 20.0 * d, top + 30.0 * d + hy, pal.px(Role::Heading, d), st.width - 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Heading));
+    r.text(gl, batch, "Migrate manga?", px + 20.0 * d, top + 30.0 * d + hy, pal.px(Role::Heading, d), pw - 40.0 * d, Rgba::hex(pal.accent), pal.weight(Role::Heading));
     let sub = format!("To {}  ·  {}", mc.new_source_name, mc.new_manga.title);
-    r.text(gl, batch, &sub, 20.0 * d, top + 52.0 * d + hy, pal.px(Role::RowDesc, d), st.width - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+    r.text(gl, batch, &sub, px + 20.0 * d, top + 52.0 * d + hy, pal.px(Role::RowDesc, d), pw - 40.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
 
     let opts = [
         ("Transfer read chapter progress", mc.migrate_chapters),
@@ -3431,20 +3444,33 @@ fn draw_migrate_confirm_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     ];
     for (i, (lbl, on)) in opts.iter().enumerate() {
         let y = body_top + i as f32 * row_h;
+        if grown {
+            // The glass look: the words, and a switch at the end of the line.
+            let row = Rect::new(px, y, pw, row_h);
+            let sw = Rect::new(px + pw - 20.0 * d - gp::SWITCH_W_DP * d, y + (row_h - gp::SWITCH_H_DP * d) * 0.5, gp::SWITCH_W_DP * d, gp::SWITCH_H_DP * d);
+            r.text(gl, batch, lbl, px + 20.0 * d, label_baseline(row.y, row.h, pal.px(Role::RowTitle, d)), pal.px(Role::RowTitle, d), sw.x - px - 32.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+            glass::draw_switch(batch, pal, d, sw, *on);
+            continue;
+        }
         draw_holo_checkbox(batch, pal, 20.0 * d, y + 13.0 * d, d, *on);
         r.text(gl, batch, lbl, 54.0 * d, y + 29.0 * d, pal.px(Role::RowTitle, d), st.width - 74.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
     }
 
-    let bw = (st.width - 44.0 * d) * 0.5;
-    let btn_r = (pal.r_button * d).min(22.0 * d);
+    let bw = (pw - 44.0 * d) * 0.5;
     let btn_h = btn_h.min(44.0 * d);
+    let mlbl = if mc.migrating { "Migrating…" } else { "Migrate" };
+    if grown {
+        crate::parts::draw_button(gl, r, batch, pal, d, Rect::new(px + 16.0 * d, btn_y, bw, btn_h), "Cancel", ButtonKind::Quiet, false);
+        crate::parts::draw_button(gl, r, batch, pal, d, Rect::new(px + 28.0 * d + bw, btn_y, bw, btn_h), mlbl, ButtonKind::Primary, false);
+        return;
+    }
+    let btn_r = (pal.r_button * d).min(22.0 * d);
     batch.rect(Rect::new(16.0 * d, btn_y, bw, btn_h), Rgba::hex(if pal.round { pal.raised } else { pal.card }), btn_r);
     let cw = r.measure("Cancel", pal.px(Role::Button, d), bw, pal.weight(Role::Button));
     r.text(gl, batch, "Cancel", 16.0 * d + (bw - cw) * 0.5, btn_y + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.sub), pal.weight(Role::Button));
 
     let rx = 28.0 * d + bw;
     batch.rect(Rect::new(rx, btn_y, bw, 44.0 * d), Rgba::hex(pal.main), btn_r);
-    let mlbl = if mc.migrating { "Migrating…" } else { "Migrate" };
     let mw = r.measure(mlbl, pal.px(Role::Button, d), bw, pal.weight(Role::Button));
     r.text(gl, batch, mlbl, rx + (bw - mw) * 0.5, btn_y + 27.0 * d, pal.px(Role::Button, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Button));
 }

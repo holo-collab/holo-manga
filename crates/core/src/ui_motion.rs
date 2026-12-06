@@ -114,7 +114,7 @@ impl AppState {
     /// History and Add-ons questions).
     pub fn overlay_open(&self) -> bool {
         (self.lib_sheet_open && !self.pop_glass())
-            || self.migrate_confirm.is_some()
+            || (self.migrate_confirm.is_some() && !self.pop_glass())
             || ((self.choice_menu.is_some() || self.cover_menu.is_some()) && !self.pop_glass())
             || self.history_dialog.is_some()
             || self.addons.asking_delete.is_some()

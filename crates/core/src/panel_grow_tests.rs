@@ -152,3 +152,72 @@ fn classic_and_frosted_glass_off_keep_the_old_sheet() {
         assert!(st.overlay_open(), "the old rising sheet is still the one that moves");
     }
 }
+
+// ---- F3: the Migrate question ----
+
+fn asking(from: Rect) -> (MangaDb, AppState) {
+    let (db, mut st) = library(true, Look::Modern, true);
+    st.screen = Screen::Main(MainTab::Library);
+    st.migrate_confirm = Some(MigrateConfirmState { from, ..Default::default() });
+    (db, st)
+}
+
+#[test]
+fn the_migrate_question_grows_out_of_the_tapped_result_and_shrinks_back() {
+    let from = Rect::new(600.0, 1500.0, 300.0, 440.0);
+    let (db, mut st) = asking(from);
+    st.advance_motion_ms(0.0);
+    let v = st.pop_view().expect("a glass panel in Modern with Frosted glass on");
+    assert_eq!(v.panel, Some(PanelKind::Migrate));
+    assert_eq!(v.source, from, "it grows out of the result that was tapped");
+    assert!(v.dim, "a question dims the page behind it");
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], box_of(from), "first frame: the result");
+    let side = gp::SIDE_DP * st.density;
+    assert!(v.rect.x >= side - 0.5 && v.rect.x + v.rect.w <= st.width - side + 0.5, "inset from the sides: {:?}", v.rect);
+    assert!(v.rect.y + v.rect.h < st.height - st.bot_ins - 8.0 * st.density, "an inset panel, not a bottom sheet: {:?}", v.rect);
+    run_to_rest(&mut st);
+    assert_eq!(shape_box(&st.pop_shape(&v)), box_of(v.rect));
+    st.handle_back(&db);
+    assert!(st.migrate_confirm.is_none());
+    let g = st.pop_view().expect("drawn while it shrinks");
+    assert_eq!(g.rect, v.rect);
+    run_to_rest(&mut st);
+    assert!(st.pop_view().is_none());
+}
+
+#[test]
+fn the_migrate_questions_options_and_buttons_still_answer_taps() {
+    let (db, mut st) = asking(Rect::new(600.0, 1500.0, 300.0, 440.0));
+    run_to_rest(&mut st);
+    let (_, body, row_h, btn_y, btn_h) = st.migrate_confirm_layout();
+    let p = st.migrate_panel();
+    assert!(body > p.y && btn_y + btn_h <= p.y + p.h, "rows and buttons are inside the panel");
+    tap(&mut st, &db, Rect::new(p.x + 40.0, body + row_h * 0.5, 10.0, 2.0));
+    assert!(st.migrate_confirm.as_ref().unwrap().migrate_chapters, "first option");
+    let m = Rect::new(p.x + p.w * 0.8, btn_y + btn_h * 0.5, 4.0, 2.0);
+    tap(&mut st, &db, m);
+    assert!(st.migrate_confirm.as_ref().unwrap().migrating, "Migrate");
+    let (_, mut st) = asking(Rect::new(600.0, 1500.0, 300.0, 440.0));
+    let (_, _, _, btn_y, btn_h) = st.migrate_confirm_layout();
+    let p = st.migrate_panel();
+    tap(&mut st, &db, Rect::new(p.x + p.w * 0.2, btn_y + btn_h * 0.5, 4.0, 2.0));
+    assert!(st.migrate_confirm.is_none(), "Cancel");
+    let (_, mut st) = asking(Rect::new(600.0, 1500.0, 300.0, 440.0));
+    tap(&mut st, &db, Rect::new(10.0, 10.0, 4.0, 4.0));
+    assert!(st.migrate_confirm.is_none(), "a tap outside the panel closes it");
+}
+
+#[test]
+fn classic_and_frosted_glass_off_keep_the_migrate_sheet_along_the_bottom() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (_db, mut st) = asking(Rect::default());
+        st.settings.look = look;
+        st.settings.frosted_glass = frosted;
+        st.advance_motion_ms(0.0);
+        assert!(st.pop_view().is_none(), "{look:?}");
+        let p = st.migrate_panel();
+        assert_eq!((p.x, p.w, p.y + p.h), (0.0, st.width, st.height), "{look:?}: the old full-width sheet");
+        assert!(st.overlay_open());
+    }
+}
