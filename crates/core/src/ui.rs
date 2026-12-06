@@ -1127,6 +1127,8 @@ pub struct AppState {
     pub auto_update_retry: bool,
     /// Set while drawing when something animated (a spinner) is on screen.
     pub spinner_drawn: bool,
+    /// The activity indicators' clock (seconds, wrapping), moved by the frame clock's steps.
+    pub spin_t: f32,
     /// A lone tap in the reader's middle, waiting to see if a second tap makes
     /// it a double tap (zoom). `(x, y, time ms)`.
     pub pending_center_tap: Option<(f32, f32, u64)>,
@@ -1625,6 +1627,7 @@ impl AppState {
             ue_all: false,
             auto_update_retry: false,
             spinner_drawn: false,
+            spin_t: 0.0,
             pending_center_tap: None,
             pull_dist: 0.0,
             lib_pull: 0.0,
@@ -6224,7 +6227,16 @@ impl AppState {
         }
     }
 
+    /// Where the activity indicators are (seconds on their own clock).
+    pub fn spin_phase(&self) -> f32 {
+        self.spin_t
+    }
+
     pub fn needs_scroll_frame(&self) -> bool {
+        // A shown indicator is stepped by the frame clock, never by the wall clock.
+        if self.spinner_drawn {
+            return true;
+        }
         if let Some(r) = self.reader.as_ref() {
             if r.mode == ReaderMode::Webtoon && r.strip_vel.abs() > 12.0 {
                 return true;
@@ -6280,6 +6292,8 @@ impl AppState {
     /// One step of every glide and spring for `dt` seconds (the host passes the time since the
     /// last frame; tests pass a fixed one).
     pub fn step_scroll_by(&mut self, dt: f32) {
+        // The indicators turn by the display's own steps; Reduce motion slows them to a quarter.
+        self.spin_t = (self.spin_t + dt * if self.reduced_motion() { 0.25 } else { 1.0 }) % 600.0;
         self.aim_press();
         self.aim_motion();
         self.motion.step(dt);
@@ -9110,6 +9124,9 @@ pub use ui_library::{
 #[cfg(test)]
 #[path = "library_tests.rs"]
 mod library_tests;
+#[cfg(test)]
+#[path = "spin_tests.rs"]
+mod spin_tests;
 #[cfg(test)]
 #[path = "history_glass_tests.rs"]
 mod history_glass_tests;

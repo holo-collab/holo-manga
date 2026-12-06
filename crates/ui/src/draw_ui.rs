@@ -188,7 +188,8 @@ fn draw_app_frame(
                     // Library update progress along the bottom edge of the header.
                     let frac = sync.done as f32 / sync.total.max(1) as f32;
                     let d = st.density;
-                    draw_progress_bar(batch, pal, st.content_left(), st.header_bottom() - 3.0 * d, st.content_width(), 3.0 * d, frac);
+                    let h = if pal.round && !pal.square { crate::loading::BAR_DP } else { crate::loading::CLASSIC_BAR_DP } * d;
+                    draw_progress_bar(batch, pal, st.content_left(), st.header_bottom() - h, st.content_width(), h, frac);
                 }
             }
             draw_navigation(gl, r, batch, st, tab);
@@ -557,42 +558,39 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
 
 // --- Geometric Dark Holo Icons & Controls ---
 
-/// The loading spinner: twelve dots round a circle, the bright one moving (Classic); twelve thin
-/// grey spokes in Modern, as in Apple's kit.
-/// Marks the frame as animated so the host keeps drawing while it is shown.
-pub(crate) fn draw_spinner(batch: &mut Batch, pal: &Palette, animating: &mut bool, cx: f32, cy: f32, radius: f32) {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+/// The loading spinner, in the kit's form in Modern and Classic's flat squares (see `loading`).
+/// `diameter` is the outer size in px, `phase` the app's indicator clock (`AppState::spin_phase`,
+/// moved by the frame clock). Marks the frame as animated so the host keeps drawing while it is
+/// shown.
+pub(crate) fn draw_spinner(batch: &mut Batch, pal: &Palette, animating: &mut bool, phase: f32, cx: f32, cy: f32, diameter: f32) {
     *animating = true;
-    let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
-    let head = (t * 12.0 * 1.25) as usize % 12;
-    if pal.round && !pal.square {
-        // The kit's spinner: twelve thin grey spokes, the brightest at the head, fading behind it.
-        for i in 0..12usize {
-            let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            let age = (head + 12 - i) % 12;
-            let alpha = (1.0 - age as f32 / 12.0).max(0.18) * 0.9;
-            let (c, s) = (a.cos(), a.sin());
-            let (r0, r1) = (radius * 0.52, radius);
-            // Solid grey (the grey words' colour at this strength over the page), so the dots a
-            // spoke is drawn with do not show bumps where they overlap.
-            let col = crate::palette::over(pal.sub, alpha, pal.bg);
-            batch.stroke(cx + c * r0, cy + s * r0, cx + c * r1, cy + s * r1, (radius * 0.17).max(1.5), Rgba::hex(col));
-        }
-        return;
-    }
-    let dot = (radius * 0.22).max(2.0);
-    for i in 0..12usize {
-        let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let age = (head + 12 - i) % 12;
-        let alpha = (1.0 - age as f32 / 12.0).max(0.12);
-        batch.circle(cx + a.cos() * radius, cy + a.sin() * radius, dot, Rgba::hex(pal.accent).with_alpha(alpha));
-    }
+    crate::loading::draw_activity(batch, pal, phase, cx, cy, diameter);
 }
 
-/// A thin Holo progress bar; `frac` 0..1.
+/// A progress bar, `frac` 0..1: the kit's thin rounded bar in Modern, a flat square one in
+/// Classic. `h` is its height in px.
 fn draw_progress_bar(batch: &mut Batch, pal: &Palette, x: f32, y: f32, w: f32, h: f32, frac: f32) {
-    batch.rect(Rect::new(x, y, w, h), Rgba::hex(pal.accent).with_alpha(0.18), pill(pal, h));
-    batch.rect(Rect::new(x, y, (w * frac.clamp(0.0, 1.0)).max(h), h), Rgba::hex(pal.accent), pill(pal, h));
+    crate::loading::draw_bar(batch, pal, Rect::new(x, y, w, h), frac);
+}
+
+/// A small indicator whose left edge is at `x`, centred on `cy`, to stand before words that say
+/// something is loading. Returns how far the words move right to make room.
+pub(crate) fn draw_wait_mark(batch: &mut Batch, pal: &Palette, animating: &mut bool, phase: f32, d: f32, x: f32, cy: f32) -> f32 {
+    let dia = crate::loading::SMALL_DP * d;
+    draw_spinner(batch, pal, animating, phase, x + dia * 0.5, cy, dia);
+    dia + 8.0 * d
+}
+
+/// The kit's "spinner with a label": a regular indicator and grey words beside it, the pair
+/// centred on (`cx`, `cy`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_wait_label(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, animating: &mut bool, phase: f32, d: f32, cx: f32, cy: f32, text: &str, room: f32) {
+    let (em, weight) = (pal.px(Role::Body, d), pal.weight(Role::Body));
+    let (dia, gap) = (crate::loading::REGULAR_DP * d, 8.0 * d);
+    let tw = r.measure(text, em, (room - dia - gap).max(1.0), weight).min((room - dia - gap).max(1.0));
+    let x0 = cx - (dia + gap + tw) * 0.5;
+    draw_spinner(batch, pal, animating, phase, x0 + dia * 0.5, cy, dia);
+    r.text(gl, batch, text, x0 + dia + gap, label_baseline(cy - 11.0 * d, 22.0 * d, em), em, tw + 2.0 * d, Rgba::hex(pal.sub), weight);
 }
 
 /// The reader's Retry button, for a failed page or a failed chapter.
@@ -617,6 +615,7 @@ fn draw_page_wait(
     batch: &mut Batch,
     pal: &Palette,
     animating: &mut bool,
+    phase: f32,
     d: f32,
     cx: f32,
     cy: f32,
@@ -637,7 +636,18 @@ fn draw_page_wait(
         }
         return;
     }
-    draw_spinner(batch, pal, animating, cx, cy - 22.0 * d, 14.0 * d);
+    // Modern's loading page is quiet, as the kit's are: the large indicator in the middle of the
+    // screen and, once the download's progress is known, the thin bar under it. The page's
+    // number is in the corner count already, so no words. Classic keeps its words and a flat bar.
+    if pal.round && !pal.square {
+        draw_spinner(batch, pal, animating, phase, cx, cy, crate::loading::LARGE_DP * d);
+        if let Some(p) = progress.filter(|p| *p > 0) {
+            let bw = 140.0 * d;
+            draw_progress_bar(batch, pal, cx - bw * 0.5, cy + (crate::loading::LARGE_DP * 0.5 + 20.0) * d, bw, crate::loading::BAR_DP * d, p as f32 / 100.0);
+        }
+        return;
+    }
+    draw_spinner(batch, pal, animating, phase, cx, cy - 22.0 * d, crate::loading::LARGE_DP * d);
     let lbl = match progress {
         Some(p) if p > 0 => format!("Page {page_no}  \u{00B7}  {p}%"),
         _ => format!("Page {page_no}"),
@@ -645,7 +655,7 @@ fn draw_page_wait(
     let lw = r.measure(&lbl, pal.px(Role::Body, d), wide, pal.weight(Role::Body));
     r.text(gl, batch, &lbl, cx - lw * 0.5, cy + 20.0 * d, pal.px(Role::Body, d), wide, Rgba::hex(pal.sub), pal.weight(Role::Body));
     let bw = 160.0 * d;
-    draw_progress_bar(batch, pal, cx - bw * 0.5, cy + 32.0 * d, bw, 3.0 * d, progress.unwrap_or(0) as f32 / 100.0);
+    draw_progress_bar(batch, pal, cx - bw * 0.5, cy + 32.0 * d, bw, crate::loading::CLASSIC_BAR_DP * d, progress.unwrap_or(0) as f32 / 100.0);
 }
 
 /// A left arrow drawn with three smooth strokes: a shaft and a two-armed head.
@@ -3534,7 +3544,8 @@ pub(crate) fn draw_manga_grid(
         let fy = st.browse_footer_y(grid_top) - st.scroll_y;
         let cx = st.content_left() + st.content_width() * 0.5;
         if st.browse_loading {
-            draw_spinner(batch, pal, &mut st.spinner_drawn, cx, fy + 28.0 * d, 11.0 * d);
+            let ph = st.spin_phase();
+            draw_spinner(batch, pal, &mut st.spinner_drawn, ph, cx, fy + 28.0 * d, crate::loading::REGULAR_DP * d);
         } else if st.browse_error.is_some() {
             let lbl = &says(st, "Couldn't load more  \u{00B7}  Tap to retry");
             let lw = r.measure(lbl, pal.px(Role::Button, d), st.width, pal.weight(Role::Button));
@@ -3841,10 +3852,10 @@ fn draw_source_browse(
         }
     }
     if st.browse_loading && st.browse_items.is_empty() {
-        draw_spinner(batch, pal, &mut st.spinner_drawn, st.width * 0.5, grid_top + view_h * 0.4, 16.0 * d);
+        let ph = st.spin_phase();
         let msg = if st.kind() == 1 { "Loading anime..." } else { "Loading manga..." };
-        let mw = r.measure(msg, pal.px(Role::Body, d), st.width, pal.weight(Role::Body));
-        r.text(gl, batch, msg, (st.width - mw) * 0.5, grid_top + view_h * 0.4 + 44.0 * d, pal.px(Role::Body, d), st.width, Rgba::hex(pal.sub), pal.weight(Role::Body));
+        let (cx, room) = (st.content_left() + st.content_width() * 0.5, st.content_width() - 32.0 * d);
+        draw_wait_label(gl, r, batch, pal, &mut st.spinner_drawn, ph, d, cx, grid_top + view_h * 0.4, msg, room);
     } else {
         let items = st.browse_items.clone();
         let comfortable = st.browse_comfortable();
@@ -4047,9 +4058,14 @@ fn draw_source_filters(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         }
     }
     if filters.is_empty() {
-        let msg = if st.filters_loading { "Loading filters..." } else { "This source has no filters" };
-        let mw = r.measure(msg, pal.px(Role::Body, d), st.width, pal.weight(Role::Body));
-        r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.4, pal.px(Role::Body, d), st.width, Rgba::hex(pal.sub), pal.weight(Role::Body));
+        if st.filters_loading {
+            let ph = st.spin_phase();
+            draw_wait_label(gl, r, batch, pal, &mut st.spinner_drawn, ph, d, st.width * 0.5, hb + view_h * 0.4, "Loading filters...", st.width - 32.0 * d);
+        } else {
+            let msg = "This source has no filters";
+            let mw = r.measure(msg, pal.px(Role::Body, d), st.width, pal.weight(Role::Body));
+            r.text(gl, batch, msg, (st.width - mw) * 0.5, hb + view_h * 0.4, pal.px(Role::Body, d), st.width, Rgba::hex(pal.sub), pal.weight(Role::Body));
+        }
     }
     st.max_scroll = (bottom + 16.0 * d - view_h).max(0.0);
 
@@ -4200,7 +4216,12 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             BulkState::Done => ("Moved".to_string(), it.target.as_ref().map(|t| t.title.clone()).unwrap_or_default(), pal.green),
             BulkState::Failed(e) => ("Failed".to_string(), e.clone(), pal.error_text),
         };
-        r.text(gl, batch, &top, rx, cy - 4.0 * d, pal.px(Role::RowTitle, d), rw, Rgba::hex(col), pal.weight(Role::RowTitle));
+        let mut tx = rx;
+        if matches!(it.state, BulkState::Searching | BulkState::Migrating) {
+            let ph = st.spin_phase();
+            tx += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, rx, cy - 9.0 * d);
+        }
+        r.text(gl, batch, &top, tx, cy - 4.0 * d, pal.px(Role::RowTitle, d), (rw - (tx - rx)).max(20.0 * d), Rgba::hex(col), pal.weight(Role::RowTitle));
         if !bottom.is_empty() {
             r.text(gl, batch, &bottom, rx, cy + 16.0 * d, pal.px(Role::Meta, d), rw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         }
@@ -4310,7 +4331,12 @@ fn draw_grouped_search(
                 };
                 let name_w = (st.width * 0.45).min(220.0 * d);
                 r.text(gl, batch, &g.name, 16.0 * d, y + 25.0 * d, pal.px(Role::SectionLabel, d), name_w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
-                r.text(gl, batch, &status, 28.0 * d + name_w, y + 25.0 * d, pal.px(Role::RowDesc, d), st.width - name_w - 44.0 * d, col, pal.weight(Role::RowDesc));
+                let mut sx = 28.0 * d + name_w;
+                if g.loading {
+                    let ph = st.spin_phase();
+                    sx += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, sx, y + 20.0 * d);
+                }
+                r.text(gl, batch, &status, sx, y + 25.0 * d, pal.px(Role::RowDesc, d), (st.width - sx - 16.0 * d).max(20.0 * d), col, pal.weight(Role::RowDesc));
             }
         }
     }
@@ -4669,6 +4695,13 @@ fn draw_manga_detail(
         // A phone: one "Filter & sort" button, lit when something isn't the usual.
         let fb = Rect::new(fb.x, ch_hdr_screen_y + 6.0 * d, fb.w, fb.h);
         r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, pal.px(Role::RowTitle, d), (fb.x - ch_x - 24.0 * d).max(60.0), Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        if st.detail_loading && st.detail_chapters.is_empty() {
+            // The words say it is loading: the small indicator turns after them.
+            let room = (fb.x - ch_x - 24.0 * d).max(60.0);
+            let tw = r.measure(&sec_title, pal.px(Role::RowTitle, d), room, pal.weight(Role::RowTitle)).min(room);
+            let ph = st.spin_phase();
+            draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ch_x + 16.0 * d + tw + 8.0 * d, ch_hdr_screen_y + 24.0 * d);
+        }
         let lit = st.detail_filter_active() || st.title_menu == Some(TitleMenu::Filter);
         let col = if lit { pal.accent } else { pal.sub };
         batch.rect(fb, Rgba::hex(col).with_alpha(if lit { 0.22 } else { 0.10 }), pill(pal, fb.h));
@@ -4678,6 +4711,13 @@ fn draw_manga_detail(
     } else {
         let chips_left = st.detail_chip(0).0;
         r.text(gl, batch, &sec_title, ch_x + 16.0 * d, ch_hdr_screen_y + 30.0 * d, pal.px(Role::RowTitle, d), (chips_left - ch_x - 24.0 * d).max(60.0), Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        if st.detail_loading && st.detail_chapters.is_empty() {
+            // The words say it is loading: the small indicator turns after them.
+            let room = (chips_left - ch_x - 24.0 * d).max(60.0);
+            let tw = r.measure(&sec_title, pal.px(Role::RowTitle, d), room, pal.weight(Role::RowTitle)).min(room);
+            let ph = st.spin_phase();
+            draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ch_x + 16.0 * d + tw + 8.0 * d, ch_hdr_screen_y + 24.0 * d);
+        }
         // Hide repeats, unread only, sort: lit while on.
         let on = [st.settings.dedup_chapters, st.detail_unread_only, true];
         for (i, lit) in on.into_iter().enumerate() {
@@ -4742,18 +4782,12 @@ fn draw_manga_detail(
         let thr = st.pull_threshold();
         let cx = st.width * 0.5;
         let cy = if pull > 0.0 { hb + pull.min(thr * 1.5) - 4.0 * d } else { hb + 36.0 * d };
-        batch.circle(cx, cy, 21.0 * d, Rgba::hex(pal.accent).with_alpha(0.35));
-        batch.circle(cx, cy, 20.0 * d, Rgba::hex(pal.bar));
+        let dia = crate::loading::LARGE_DP * d;
         if pull > 0.0 {
-            let lit = ((pull / thr).min(1.0) * 12.0).round() as usize;
-            let full = pull >= thr;
-            for i in 0..12usize {
-                let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-                let alpha = if i < lit { if full { 1.0 } else { 0.75 } } else { 0.12 };
-                batch.circle(cx + a.cos() * 11.0 * d, cy + a.sin() * 11.0 * d, 2.4 * d, Rgba::hex(pal.accent).with_alpha(alpha));
-            }
+            crate::loading::draw_pull_ring(batch, pal, pull / thr, cx, cy, dia);
         } else {
-            draw_spinner(batch, pal, &mut st.spinner_drawn, cx, cy, 11.0 * d);
+            let ph = st.spin_phase();
+            draw_spinner(batch, pal, &mut st.spinner_drawn, ph, cx, cy, dia);
         }
     }
 }
@@ -4792,7 +4826,12 @@ fn draw_repos_glass(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         let count = st.repo_extension_count(&repo);
         let kind = st.repo_kind_label(&repo);
         let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}  ·  {count} extensions") };
-        r.text(gl, batch, &info, c.x + 16.0 * d, c.y + 68.0 * d, pal.px(Role::Meta, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        let mut ix = c.x + 16.0 * d;
+        if count == 0 {
+            let ph = st.spin_phase();
+            ix += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ix, c.y + 63.0 * d);
+        }
+        r.text(gl, batch, &info, ix, c.y + 68.0 * d, pal.px(Role::Meta, d), (tw - (ix - c.x - 16.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Meta));
         let (rf, rm) = (st.repo_refresh_rect(i), st.repo_remove_rect(i));
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, "Tap again");
@@ -4839,7 +4878,12 @@ fn draw_repos_body(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let info = if count == 0 { "Loading extensions...".to_string() } else { format!("{kind}  ·  {count} extensions") };
         let rf = st.repo_refresh_rect(i);
         // The status has the whole width of the card, on its own line.
-        r.text(gl, batch, &info, c.x + 12.0 * d, c.y + 66.0 * d, pal.px(Role::Chip, d), tw, Rgba::hex(pal.sub), pal.weight(Role::Chip));
+        let mut ix = c.x + 12.0 * d;
+        if count == 0 {
+            let ph = st.spin_phase();
+            ix += draw_wait_mark(batch, pal, &mut st.spinner_drawn, ph, d, ix, c.y + 61.0 * d);
+        }
+        r.text(gl, batch, &info, ix, c.y + 66.0 * d, pal.px(Role::Chip, d), (tw - (ix - c.x - 12.0 * d)).max(20.0 * d), Rgba::hex(pal.sub), pal.weight(Role::Chip));
         let rm = st.repo_remove_rect(i);
         let pending = st.repo_remove_pending(repo.id);
         let again = says(st, "Tap again");
@@ -6178,6 +6222,7 @@ fn draw_reader_screen(
     let bar = st.reader_bar();
     let bar_rtl = st.reader_bar_rtl();
     let scrubbing = st.scrubbing;
+    let phase = st.spin_phase();
     let animating = &mut st.spinner_drawn;
     let Some(reader) = st.reader.as_mut() else { return };
     if !reader.pages.is_empty() {
@@ -6218,7 +6263,7 @@ fn draw_reader_screen(
                             batch.rect(dst, Rgba::hex(0x141414), 0.0);
                             let retry = (idx == reader.current_page).then_some(retry_rect);
                             draw_page_wait(
-                                gl, r, batch, wait_pal, animating, d, w * 0.5, top + disp_h * 0.5, idx + 1,
+                                gl, r, batch, wait_pal, animating, phase, d, w * 0.5, top + disp_h * 0.5, idx + 1,
                                 reader.page_progress.get(&idx).copied(), reader.page_errors.get(&idx), retry,
                             );
                         }
@@ -6285,7 +6330,7 @@ fn draw_reader_screen(
                     let retry = (err.is_some() && !retry_shown && drag.abs() < 1.0).then_some(retry_rect);
                     retry_shown |= retry.is_some();
                     draw_page_wait(
-                        gl, r, batch, wait_pal, animating, d, slot_x + half_w * 0.5 + drag, h * 0.5, idx + 1,
+                        gl, r, batch, wait_pal, animating, phase, d, slot_x + half_w * 0.5 + drag, h * 0.5, idx + 1,
                         reader.page_progress.get(&idx).copied(), err, retry,
                     );
                 }
@@ -6325,7 +6370,7 @@ fn draw_reader_screen(
                 if !draw_single(page_pass, cur, drag, reader.zoom, reader.pan_x, reader.pan_y) {
                     let retry = (drag.abs() < 1.0).then_some(retry_rect);
                     draw_page_wait(
-                        gl, r, batch, wait_pal, animating, d, w * 0.5 + drag, h * 0.5, cur + 1,
+                        gl, r, batch, wait_pal, animating, phase, d, w * 0.5 + drag, h * 0.5, cur + 1,
                         reader.page_progress.get(&cur).copied(), reader.page_errors.get(&cur), retry,
                     );
                 }
@@ -6347,10 +6392,7 @@ fn draw_reader_screen(
             }
         }
     } else if reader.loading_pages {
-        draw_spinner(batch, wait_pal, animating, w * 0.5, h * 0.5 - 22.0 * d, 14.0 * d);
-        let lbl = "Loading chapter...";
-        let lw = r.measure(lbl, 14.0 * d, w, Weight::Regular);
-        r.text(gl, batch, lbl, (w - lw) * 0.5, h * 0.5 + 20.0 * d, 14.0 * d, w, if wait_pal.round { Rgba::hex(wait_pal.sub) } else { Rgba::hex(0x9A9A9A) }, Weight::Regular);
+        draw_wait_label(gl, r, batch, wait_pal, animating, phase, d, w * 0.5, h * 0.5, "Loading chapter...", w - 32.0 * d);
     } else if let Some(fail) = st.reader_chapter_failure() {
         // A chapter that would not load: a title, the fault in plain words (wrapped, never
         // cut; Classic keeps its red, Modern uses its own error colour), and Retry where
@@ -6914,7 +6956,8 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     }
 
     if busy {
-        draw_spinner(batch, &CLASSIC, &mut st.spinner_drawn, w * 0.5, h * 0.5, 18.0 * d);
+        let ph = st.spin_phase();
+        draw_spinner(batch, crate::palette::reader_content_palette(st), &mut st.spinner_drawn, ph, w * 0.5, h * 0.5, crate::loading::LARGE_DP * d);
     }
     if let Some(err) = error {
         let c = st.player_error_rect();
@@ -7358,7 +7401,10 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
                         batch.outline(Rect::new(mx - 10.0 * d, my - 10.0 * d, 20.0 * d, 20.0 * d), sub_c, 10.0 * d, 1.8 * d);
                         setup_tick(batch, mx, my, 14.0 * d, 1.8 * d, sub_c);
                     }
-                    DoneMark::Spinner => draw_spinner(batch, pal, &mut st.spinner_drawn, mx, my, 8.0 * d),
+                    DoneMark::Spinner => {
+                        let ph = st.spin_phase();
+                        draw_spinner(batch, pal, &mut st.spinner_drawn, ph, mx, my, crate::loading::SMALL_DP * d)
+                    }
                     DoneMark::Empty => batch.outline(Rect::new(mx - 10.0 * d, my - 10.0 * d, 20.0 * d, 20.0 * d), sub_c.with_alpha(0.5), 10.0 * d, 1.8 * d),
                 }
             }

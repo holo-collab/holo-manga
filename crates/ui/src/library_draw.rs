@@ -67,25 +67,10 @@ pub(crate) fn draw_pull_spinner(batch: &mut Batch, st: &AppState) {
     let appear = (shown / (32.0 * d)).min(1.0);
     let fill = st.pull_fill();
     let full = fill >= 1.0;
-    let lit = (fill * 12.0).round() as usize;
-    let half = 16.0 * d;
-    if pal.round {
-        batch.circle(cx, cy, half + d, Rgba::hex(pal.accent).with_alpha(0.35 * appear));
-        batch.circle(cx, cy, half, Rgba::hex(pal.bar).with_alpha(appear));
-    } else {
-        batch.rect(Rect::new(cx - half - d, cy - half - d, 2.0 * half + 2.0 * d, 2.0 * half + 2.0 * d), Rgba::hex(pal.accent).with_alpha(0.35 * appear), 0.0);
-        batch.rect(Rect::new(cx - half, cy - half, 2.0 * half, 2.0 * half), Rgba::hex(pal.bar).with_alpha(appear), 0.0);
-    }
-    for i in 0..12usize {
-        let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-        let alpha = if i < lit { if full { 1.0 } else { 0.75 } } else { 0.12 } * appear;
-        let (x, y) = (cx + a.cos() * 9.0 * d, cy + a.sin() * 9.0 * d);
-        if pal.round {
-            batch.circle(x, y, 2.2 * d, Rgba::hex(pal.accent).with_alpha(alpha));
-        } else {
-            batch.rect(Rect::new(x - 2.0 * d, y - 2.0 * d, 4.0 * d, 4.0 * d), Rgba::hex(pal.accent).with_alpha(alpha), 0.0);
-        }
-    }
+    // The kit's refresh form: the spokes light one by one as the page comes down, fading in with
+    // the gap. (The ring is drawn as the page's own colour over the page, so it needs no disc.)
+    let _ = (full, appear);
+    crate::loading::draw_pull_ring(batch, pal, fill, cx, cy, crate::loading::LARGE_DP * d);
 }
 
 // ---- the column ----
@@ -469,7 +454,9 @@ pub(crate) fn draw_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     }
     let fill = control_glass(st);
     glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(stop), &st.note_buf, LIBRARY_PILL_ACTION, 24.0 * d, pal.round, fill, bg(st));
-    glass::draw_line_icon(batch, LineIcon::Arc, pill.x + 16.0 * d + 8.0 * d, pill.y + pill.h * 0.5, 16.0 * d, glass::glass_ink(pal, false));
+    // The kit's small indicator turns where the arc icon stood.
+    let ph = st.spin_phase();
+    crate::draw_ui::draw_spinner(batch, pal, &mut st.spinner_drawn, ph, pill.x + 24.0 * d, pill.y + pill.h * 0.5, crate::loading::SMALL_DP * d);
 }
 
 // ---- the hold menu ----
