@@ -91,6 +91,9 @@ impl AppState {
         if self.reader_sheet_open && self.screen == Screen::Reader {
             return Some(PanelKind::ReaderSettings);
         }
+        if self.screen == Screen::Player && self.player.as_ref().is_some_and(|p| p.drawer_open) {
+            return Some(PanelKind::PlayerSettings);
+        }
         None
     }
 
@@ -182,6 +185,13 @@ impl AppState {
             }
             PanelKind::ReaderSettings => {
                 (self.reader_settings_button(), self.reader_sheet_rect(), self.reader_sheet_rows().into_iter().map(|(r, _)| r).collect(), false, 0)
+            }
+            PanelKind::PlayerSettings => {
+                let p = self.player.as_ref()?;
+                // The panel that opened from the subtitles button grows out of that one; every
+                // other list comes from the settings button.
+                let source = if p.panel == crate::player::PlayerPanel::Subtitles { self.player_subs_rect() } else { self.player_settings_rect() };
+                (source, self.player_drawer_rect(), Vec::new(), false, p.panel as u64 + 1)
             }
             _ => return None,
         };

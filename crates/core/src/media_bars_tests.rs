@@ -675,3 +675,72 @@ fn the_modern_player_bars_stop_at_720_dp_too() {
     st.width = 700.0;
     assert!((st.player_top_bar().w - 668.0).abs() < 0.01, "a narrow window keeps the margins");
 }
+
+// ---- the settings panel grows out of its button; its lists cross-fade (E12) ----
+
+fn settle(st: &mut AppState) {
+    let mut n = 0;
+    while st.needs_scroll_frame() {
+        st.advance_motion_ms(16.0);
+        n += 1;
+        assert!(n < 600, "never settles");
+    }
+}
+
+#[test]
+fn the_player_settings_grow_out_of_the_settings_button_and_shrink_back() {
+    let (db, mut st) = player(Look::Modern);
+    st.settings.frosted_glass = true;
+    let b = st.player_settings_rect();
+    open_menu(&mut st, &db);
+    st.advance_motion_ms(0.0);
+    let v = st.pop_view().expect("a glass panel in Modern with Frosted glass on");
+    assert_eq!(v.panel, Some(PanelKind::PlayerSettings));
+    assert_eq!(v.source, b);
+    assert_eq!(v.rect, st.player_drawer_rect());
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [b.x, b.y, b.w, b.h], "first frame: the button");
+    settle(&mut st);
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h]);
+    // A tap outside the panel closes it, shrinking back.
+    tap(&mut st, &db, Rect::new(10.0, 540.0, 4.0, 4.0));
+    assert!(!pl(&st).drawer_open);
+    let g = st.pop_view().expect("drawn while it shrinks");
+    assert_eq!(g.rect, v.rect);
+    settle(&mut st);
+    assert!(st.pop_view().is_none());
+}
+
+#[test]
+fn changing_the_list_in_the_player_panel_cross_fades_instead_of_swapping_in_one_frame() {
+    let (db, mut st) = player(Look::Modern);
+    open_menu(&mut st, &db);
+    settle(&mut st);
+    assert_eq!(st.motion.swap.x, 1.0);
+    let before = st.pop_view().unwrap().sub;
+    tap_row(&mut st, &db, PanelAct::Open(PlayerPanel::Speed));
+    assert_eq!(pl(&st).panel, PlayerPanel::Speed);
+    st.advance_motion_ms(16.0);
+    let after = st.pop_view().unwrap().sub;
+    assert_ne!(before, after, "the panel knows another list shows");
+    assert!(st.motion.swap.x < 1.0, "the old list is still fading out: {}", st.motion.swap.x);
+    settle(&mut st);
+    assert_eq!(st.motion.swap.x, 1.0);
+}
+
+#[test]
+fn player_settings_in_classic_or_without_glass_have_no_grown_panel() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (db, mut st) = player(look);
+        st.settings.frosted_glass = frosted;
+        if look == Look::Classic {
+            let r = st.player_quality_rect();
+            tap(&mut st, &db, r);
+        } else {
+            open_menu(&mut st, &db);
+        }
+        st.advance_motion_ms(0.0);
+        assert!(st.pop_view().is_none(), "{look:?} frosted {frosted}");
+    }
+}

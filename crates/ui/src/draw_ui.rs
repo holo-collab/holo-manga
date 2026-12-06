@@ -6352,9 +6352,26 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         r.text(gl, batch, &says(st, "Tap to try again"), bx + 16.0 * d, by + 82.0 * d, 12.5 * d, bw - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
     }
 
-    if drawer {
+    if st.pop_glass() {
+        draw_player_panel(gl, r, batch, st);
+    } else if drawer {
         draw_player_drawer(gl, r, batch, st);
     }
+}
+
+/// The player's settings as the glass panel that grows out of the button that opened it (Modern
+/// with Frosted glass on); the lists inside cross-fade.
+fn draw_player_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::PlayerSettings) else { return };
+    let from = batch.len();
+    if let Some(p) = st.player.as_ref().filter(|p| p.drawer_open) {
+        let mut q = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
+        if st.player_narrow_bar() {
+            q = q.split_whitespace().next().unwrap_or("Server").to_string();
+        }
+        crate::media_draw::draw_player_drawer(gl, r, batch, st, &q, true);
+    }
+    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
 }
 
 /// The server / quality list on the right.
@@ -6366,7 +6383,7 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         if st.player_narrow_bar() {
             q = q.split_whitespace().next().unwrap_or("Server").to_string();
         }
-        crate::media_draw::draw_player_drawer(gl, r, batch, st, &q);
+        crate::media_draw::draw_player_drawer(gl, r, batch, st, &q, false);
         return;
     }
     let dr = st.player_drawer_rect();
