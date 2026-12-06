@@ -250,7 +250,7 @@ fn mockup_middle(page: [f32; 3], dark: bool, h_dp: f32) -> [f32; 3] {
     let old = (t[3] * (1.0 + 0.7 * big)).min(0.8);
     // Round 2: from G_BIG_FROM dp up to G_BIG_H the glass turns near-opaque (the mockup's own
     // numbers are kept for everything smaller).
-    let x = ((h_dp - 120.0) / 80.0).clamp(0.0, 1.0);
+    let x = ((h_dp - 100.0) / 60.0).clamp(0.0, 1.0);
     let amount = old + (0.88 - old) * (x * x * (3.0 - 2.0 * x));
     let mut out = [0.0; 3];
     for i in 0..3 {
@@ -451,6 +451,21 @@ fn large_glass_melts_word_sized_marks_by_frost_not_by_paint() {
         });
         let m = px(&red, (BIG.x + BIG.w * 0.5) as u32, (BIG.y + BIG.h * 0.5) as u32);
         assert!(m[0] - m[2] > 0.03, "dark={dark}: the page's colour no longer comes through big glass ({m:?})");
+    }
+}
+
+#[test]
+fn a_dialog_sized_piece_already_has_the_heavy_frost() {
+    let Some((gl, mut r)) = setup() else { return eprintln!("no graphics card: skipped") };
+    // A question with two buttons is about 170 dp tall: the page's words must not ghost through it.
+    let dialog = Rect { x: 100.0, y: 60.0, w: 260.0, h: 170.0 };
+    for dark in [true, false] {
+        let shown = render(&gl, &mut r, |b| {
+            coarse_text(b, dark);
+            piece(b, dark, dialog);
+        });
+        let left = text_left(&shown, dialog);
+        assert!(left < 0.02, "dark={dark}: word-sized marks ghost through a dialog at {left} of full contrast");
     }
 }
 

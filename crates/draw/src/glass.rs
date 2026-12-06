@@ -43,11 +43,14 @@ pub const TABLE: &[(&str, f32)] = &[
     ("G_PRESS_REACH_THICK", 30.0),
     // Glass this tall (dp) counts as large: the shadow and the tint are at their deepest.
     ("G_BIG_H", 200.0),
-    // Large glass: from this height (dp) up to G_BIG_H the glass turns from the normal frost to
+    // Large glass: from this height (dp) up to G_BIG_FULL the glass turns from the normal frost to
     // a heavy one (all blurred page, blurred again wide, this much tint), so that under a panel
     // of about 200 dp and taller the page's text can no longer be read, while its colours still
     // come through. Under it (buttons, the tab bar, thumbs) nothing changes.
-    ("G_BIG_FROM", 120.0),
+    ("G_BIG_FROM", 100.0),
+    // ... and from this height up the heavy frost is whole (a question with two buttons is
+    // about 170 dp tall and must already hide the words under it).
+    ("G_BIG_FULL", 160.0),
     ("G_BIG_TINT", 0.88),
     // Large glass also frosts much harder: the blurred page is averaged again over a disc
     // this many dp across its radius, so text under a panel melts instead of being painted over.

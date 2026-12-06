@@ -182,7 +182,7 @@ vec4 glass(vec2 p, vec2 half_size) {
     float h_dp = v_size.y / dens;
     float big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
     // Large glass (not a lens) is near-opaque: see G_BIG_FROM in the shared table.
-    float bigx = smoothstep(G_BIG_FROM, G_BIG_H, h_dp) * ((v_params.z > 0.5) ? 0.0 : 1.0);
+    float bigx = smoothstep(G_BIG_FROM, G_BIG_FULL, h_dp) * ((v_params.z > 0.5) ? 0.0 : 1.0);
     float bevel = clamp(G_BEVEL_FRAC * min(v_size.x, v_size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
     float t = clamp(-d / bevel, 0.0, 1.0);
     float hh = sqrt(2.0 * t - t * t);

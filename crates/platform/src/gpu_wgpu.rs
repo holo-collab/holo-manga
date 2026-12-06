@@ -272,7 +272,7 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
     let h_dp = v.size.y / dens;
     let big = clamp(h_dp / G_BIG_H, 0.0, 1.0);
     // Large glass (not a lens) is near-opaque: see G_BIG_FROM in the shared table.
-    let bigx = smoothstep(G_BIG_FROM, G_BIG_H, h_dp) * select(1.0, 0.0, v.params.z > 0.5);
+    let bigx = smoothstep(G_BIG_FROM, G_BIG_FULL, h_dp) * select(1.0, 0.0, v.params.z > 0.5);
     let bevel = clamp(G_BEVEL_FRAC * min(v.size.x, v.size.y) / dens, G_BEVEL_MIN, G_BEVEL_MAX) * thick * dens;
     let t = clamp(-d / bevel, 0.0, 1.0);
     let hh = sqrt(2.0 * t - t * t);
