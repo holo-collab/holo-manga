@@ -155,10 +155,18 @@ fn the_turns_request_check_catches_a_screen_changed_any_way_and_sends_only_chang
     assert!(!on, "the window was left blocked on a library page");
     // Nothing changed: nothing is sent.
     assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::SetSecureScreen(_))));
+    // The Library under its Private chip is blocked; the private settings page has no titles.
     st.screen = Screen::PrivateLibrary;
     on = host_after(&mut st, on);
-    assert!(on);
+    assert!(!on, "the settings page shows no private title");
+    st.screen = Screen::Main(MainTab::Library);
+    st.private_unlocked = true;
+    st.private_vault_exists = true;
+    st.private_chip = true;
+    on = host_after(&mut st, on);
+    assert!(on, "the private covers are blocked from screenshots");
     assert!(!st.take_cmds().iter().any(|c| matches!(c, AppCmd::SetSecureScreen(_))), "sent again with no change");
+    st.private_chip = false;
     st.screen = Screen::Main(MainTab::Library);
     st.detail_manga = Some(plain);
     on = host_after(&mut st, on);
@@ -173,6 +181,9 @@ fn the_log_names_the_screen() {
     st.handle_back(&db);
     st.open_manga_detail(secret, &db);
     assert_eq!(st.secure_reason(), "a private title is open");
-    st.screen = Screen::PrivateLibrary;
+    st.screen = Screen::Main(MainTab::Library);
+    st.private_unlocked = true;
+    st.private_vault_exists = true;
+    st.private_chip = true;
     assert_eq!(st.secure_reason(), "the private library is open");
 }
