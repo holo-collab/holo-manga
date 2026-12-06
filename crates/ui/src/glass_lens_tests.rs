@@ -249,6 +249,60 @@ fn a_half_faded_tab_mark_takes_its_glass_with_it() {
     assert_eq!(tab_mark(&MODERN_DARK, 0.0, false, 5302).instances().len(), 0);
 }
 
+const SLIDER: Rect = Rect { x: 100.0, y: 100.0, w: 300.0 * D, h: 44.0 * D };
+
+fn slider_at(grown: bool, page: u64) -> Batch {
+    set_frame(false, page, 0.0);
+    let mut b = Batch::new();
+    crate::media_draw::slider(&mut b, D, SLIDER, 0.4, false, grown);
+    b
+}
+
+/// What the reader's and the player's slider drew before its knob could turn to glass (pinned
+/// from the build before): the lens off, held or not.
+#[test]
+fn without_the_lens_the_slider_draws_exactly_what_it_always_did() {
+    const PINS: [(bool, u64); 2] = [(false, 10372752026580194676), (true, 12517510846879205566)];
+    set_lens(false);
+    set_touch(Some((SLIDER.x + SLIDER.w * 0.4, SLIDER.y + SLIDER.h * 0.5)));
+    for (k, (grown, pin)) in PINS.into_iter().enumerate() {
+        let b = slider_at(grown, 6000 + k as u64);
+        assert_eq!(glass_pieces(&b), 0);
+        assert_eq!(hash(&b), pin, "grown {grown}");
+    }
+    set_touch(None);
+}
+
+#[test]
+fn a_held_slider_knob_turns_to_a_glass_lens_and_goes_back_to_the_white_knob() {
+    set_lens(true);
+    set_touch(None);
+    let rest = slider_at(false, 6100);
+    assert_eq!(glass_pieces(&rest), 0, "at rest the knob is the plain white one");
+    let mut held = rest;
+    for _ in 0..40 {
+        step_knobs(1.0 / 60.0, false);
+        held = slider_at(true, 6100);
+    }
+    let lens = held.instances().iter().find(|i| i.params[3] == KIND_GLASS).expect("the knob turned to glass while held");
+    assert!(lens.extra[2] < 0.5 && lens.params[2] > 0.5, "real glass, marked as a lens");
+    assert!((lens.params[1] - 1.0).abs() < 0.001, "it sits on the bar's own glass, so it shows the bar's blurred page");
+    assert!(lens.rect[2] > 30.0 * D && lens.rect[3] > 24.0 * D, "bigger than the 20 dp knob: {:?}", lens.rect);
+    let cx = lens.rect[0] + lens.rect[2] * 0.5;
+    assert!((cx - (SLIDER.x + SLIDER.w * 0.4)).abs() < 1.0, "centred on the value: {cx}");
+    // One edge: no white disc left around it.
+    let white = held.instances().iter().filter(|i| i.params[3] != KIND_GLASS && i.color[0] > 0.9 && i.color[1] > 0.9 && i.color[2] > 0.9 && i.color[3] > 0.2 && (i.rect[2] - i.rect[3]).abs() < 1.0 && i.rect[2] < 30.0 * D).count();
+    assert_eq!(white, 0, "no white knob under the glass");
+    set_touch(None);
+    slider_at(false, 6100);
+    for _ in 0..90 {
+        step_knobs(1.0 / 60.0, false);
+        slider_at(false, 6100);
+    }
+    assert_eq!(glass_pieces(&slider_at(false, 6100)), 0, "back to the white knob");
+    assert!(!knobs_moving());
+}
+
 #[test]
 fn the_switch_box_is_what_it_always_was_so_no_row_changes() {
     use manga_core::ui::glass_parts as gp;

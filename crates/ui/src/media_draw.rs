@@ -44,7 +44,7 @@ fn lit(batch: &mut Batch, boxr: Rect, d: f32) {
 /// The track of a slider and what is filled, and the handle. `fill_from_right` is for a slider
 /// that runs right to left. The track is white at 34%, the fill the slider blue, the handle
 /// white 20 dp across.
-fn slider(batch: &mut Batch, d: f32, touch: Rect, frac: f32, fill_from_right: bool, grown: bool) {
+pub(crate) fn slider(batch: &mut Batch, d: f32, touch: Rect, frac: f32, fill_from_right: bool, grown: bool) {
     let cy = touch.y + touch.h * 0.5;
     let track = Rect::new(touch.x, cy - 2.0 * d, touch.w, 4.0 * d);
     batch.rect(track, Rgba::hex(0xFFFFFF).with_alpha(READER_TRACK_ALPHA), 2.0 * d);
@@ -53,8 +53,27 @@ fn slider(batch: &mut Batch, d: f32, touch: Rect, frac: f32, fill_from_right: bo
     if len > 0.0 {
         batch.rect(Rect::new(fx, track.y, len, track.h), Rgba::hex(READER_SLIDER), 2.0 * d);
     }
+    if manga_core::motion::lens_on() {
+        // Frosted glass on: the knob is the white one at rest and turns to the same clear glass
+        // lens as the switch's knob while it is held (it grows, the white goes, the glass comes),
+        // then settles back. It sits on the bar's own glass, so it takes the whole blur.
+        let lift = manga_core::motion::lift_with((touch.x, touch.y, touch.w, touch.h), None, grown);
+        let (w, h) = ((20.0 + (KNOB_LENS_W_DP - 20.0) * lift) * d, (20.0 + (KNOB_LENS_H_DP - 20.0) * lift) * d);
+        let r = Rect::new(knob - w * 0.5, cy - h * 0.5, w, h);
+        let white = 1.0 - manga_core::motion::sstep(0.1, 0.6, lift);
+        if white > 0.002 {
+            batch.circle(knob, cy, if lift > 0.0 { w.min(h) * 0.5 } else { 10.0 * d }, Rgba::hex(0xFFFFFF).with_alpha(white));
+        }
+        let glass_a = manga_core::motion::sstep(0.0, 0.5, lift);
+        glass::draw_lens_rect_blur(batch, &READER, d, r, Rgba::hex(0xFFFFFF).with_alpha(0.10), lift, 0.8, glass_a, 1.0);
+        return;
+    }
     batch.circle(knob, cy, if grown { 12.0 } else { 10.0 } * d, Rgba::hex(0xFFFFFF));
 }
+
+/// The held knob's lens, in dp: wider than tall, a little over the bar's height of the track.
+const KNOB_LENS_W_DP: f32 = 38.0;
+const KNOB_LENS_H_DP: f32 = 28.0;
 
 /// Two lines of words in a bar: the name (15 medium) over a grey line (13).
 #[allow(clippy::too_many_arguments)]
