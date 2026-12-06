@@ -142,6 +142,8 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState, view: &PopView, from: usi
         before.extend(content.iter().filter_map(|i| content_at(*i, dx, dy, m, words)));
     }
     batch.insert_at(from, before.into_iter());
+    // The page's own lenses (a switch, a segmented thumb) are painted before this panel, not over it.
+    batch.controls_no_later_than(from);
 }
 
 /// Called once a frame: when no panel is open or closing, forget what it drew.
