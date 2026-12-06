@@ -259,7 +259,11 @@ impl AppState {
                 let mut rows = vec![
                     ("Library display mode", self.settings.library_display.label().into(), SetRowKind::Value(self.settings.library_display.label().into())),
                     ("Grid columns", format!("{} columns on a phone; more when unfolded", self.settings.library_columns), SetRowKind::Value(format!("{}x", self.settings.library_columns))),
-                    ("Show unread count badges", "Unread chapters on each cover".into(), SetRowKind::Toggle(self.settings.show_unread_badges)),
+                    if self.settings.media_kind == MediaKind::Anime {
+                        ("Show unwatched count badges", "Unwatched episodes on each cover".into(), SetRowKind::Toggle(self.settings.show_unread_badges))
+                    } else {
+                        ("Show unread count badges", "Unread chapters on each cover".into(), SetRowKind::Toggle(self.settings.show_unread_badges))
+                    },
                     (
                         "Interface size",
                         if self.settings.ui_scale > 0.0 {

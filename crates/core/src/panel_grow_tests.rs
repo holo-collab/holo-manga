@@ -257,3 +257,24 @@ fn the_migrate_question_speaks_of_watching_for_an_anime_and_keeps_its_lines_shor
     assert_eq!(st.migrate_words().progress, "Transfer read chapter progress");
     assert_eq!(st.migrate_words().remove, "Remove old entry from Library");
 }
+
+#[test]
+fn the_settings_sort_list_and_badge_rows_say_watching_on_the_anime_half() {
+    use crate::ui::{Choice, SettingsSection};
+    let bad = |w: &str| {
+        let l = w.to_lowercase();
+        l.contains("read") || l.contains("chapter")
+    };
+    let (_db, mut st) = library(true, Look::Modern, true);
+    st.settings.media_kind = MediaKind::Manga;
+    let (manga, _) = st.choice_options(Choice::LibrarySort);
+    assert!(manga.iter().any(|w| w == "Unread count") && manga.iter().any(|w| w == "Total chapters"), "manga keeps its words: {manga:?}");
+    assert_eq!(st.appearance_row_words(2).0, "Unread badges");
+    st.settings.media_kind = MediaKind::Anime;
+    let (anime, _) = st.choice_options(Choice::LibrarySort);
+    assert!(anime.iter().all(|w| !bad(w)), "the Settings sort list says read or chapter for an anime: {anime:?}");
+    assert!(!bad(st.appearance_row_words(2).0), "{}", st.appearance_row_words(2).0);
+    for (name, note, _) in st.settings_rows(SettingsSection::Appearance) {
+        assert!(!bad(&name) && !bad(&note), "an Appearance row says read or chapter for an anime: {name} / {note}");
+    }
+}
