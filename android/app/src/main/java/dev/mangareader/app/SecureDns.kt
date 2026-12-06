@@ -47,12 +47,30 @@ class FallbackDns(
     private val retryPauseMs: Long = 600L,
     private val onSecureUsed: (String) -> Unit = {},
 ) : Dns {
-    private class Entry(val addrs: List<InetAddress>, val at: Long, val mode: SecureDnsMode)
+    private class Entry(val addrs: List<InetAddress>, val at: Long, val mode: SecureDnsMode, val secure: Boolean)
 
     private val cache = ConcurrentHashMap<String, Entry>()
     private val locks = ConcurrentHashMap<String, Any>()
+    private val distrusted = ConcurrentHashMap<String, Long>()
 
-    fun clear() = cache.clear()
+    fun clear() { cache.clear(); distrusted.clear() }
+
+    /**
+     * Called when a connection to an address this lookup gave was refused. Some carriers answer
+     * the phone's own lookup with the address of a block page, so the lookup "works" and the
+     * secure one is never asked. In "On failure" mode this makes the next lookup of [host] ask
+     * the secure service first (the phone's own answer stays the fallback). Returns true when
+     * that changes anything, so the caller can try once more.
+     */
+    fun distrust(host: String): Boolean {
+        if (mode() != SecureDnsMode.FALLBACK) return false
+        val e = cache[host]
+        if (e != null && e.secure) return false
+        if (distrusted[host]?.let { now() - it < ttlMs } == true) return false
+        distrusted[host] = now()
+        cache.remove(host)
+        return true
+    }
 
     override fun lookup(hostname: String): List<InetAddress> {
         val m = mode()
@@ -60,27 +78,37 @@ class FallbackDns(
         synchronized(locks.computeIfAbsent(hostname) { Any() }) {
             // Another caller may have answered while this one waited.
             cache[hostname]?.let { if (it.mode == m && now() - it.at < ttlMs) return it.addrs }
-            val found = resolve(hostname, m)
-            cache[hostname] = Entry(found, now(), m)
-            return found
+            val wary = m == SecureDnsMode.FALLBACK && distrusted[hostname]?.let { now() - it < ttlMs } == true
+            val found = resolve(hostname, m, wary)
+            cache[hostname] = Entry(found.first, now(), m, found.second)
+            return found.first
         }
     }
 
-    private fun resolve(host: String, m: SecureDnsMode): List<InetAddress> {
+    /** The addresses, and whether the secure service gave them. */
+    private fun resolve(host: String, m: SecureDnsMode, wary: Boolean): Pair<List<InetAddress>, Boolean> {
         var firstError: UnknownHostException? = null
         // One more try after a short pause: a lookup that fails once often works a moment later.
         for (round in 0..1) {
             if (round == 1) pause(retryPauseMs)
             try {
                 return when (m) {
-                    SecureDnsMode.ALWAYS -> viaSecure(host)
-                    SecureDnsMode.OFF -> system.lookup(host)
-                    SecureDnsMode.FALLBACK -> try {
-                        system.lookup(host)
-                    } catch (e: UnknownHostException) {
-                        firstError = firstError ?: e
-                        viaSecure(host)
-                    }
+                    SecureDnsMode.ALWAYS -> viaSecure(host) to true
+                    SecureDnsMode.OFF -> system.lookup(host) to false
+                    SecureDnsMode.FALLBACK ->
+                        if (wary) {
+                            try {
+                                viaSecure(host) to true
+                            } catch (e: UnknownHostException) {
+                                firstError = firstError ?: e
+                                system.lookup(host) to false
+                            }
+                        } else try {
+                            system.lookup(host) to false
+                        } catch (e: UnknownHostException) {
+                            firstError = firstError ?: e
+                            viaSecure(host) to true
+                        }
                 }
             } catch (e: UnknownHostException) {
                 firstError = firstError ?: e
@@ -100,6 +128,21 @@ class FallbackDns(
         if (list.isEmpty()) throw UnknownHostException("Unable to resolve host \"$host\": no address")
         onSecureUsed(host)
         return list
+    }
+}
+
+/**
+ * When a connection is refused (not a timeout, not a site answer), the address the phone's own
+ * lookup gave may be a carrier block page. Tell the lookup, and try the same request once more.
+ */
+class DnsDistrustInterceptor(private val dns: FallbackDns) : okhttp3.Interceptor {
+    override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
+        try {
+            return chain.proceed(chain.request())
+        } catch (e: java.net.ConnectException) {
+            if (!dns.distrust(chain.request().url.host)) throw e
+            return chain.proceed(chain.request())
+        }
     }
 }
 
