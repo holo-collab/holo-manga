@@ -77,28 +77,28 @@ fn desktop_covers_sit_on_the_boards_grid_with_room_for_two_title_lines() {
     let mut st = library(true, 1280.0);
     st.settings.look = Look::Modern;
     st.fit_frame();
-    let g = st.grid_metrics(false);
+    let g = st.grid_metrics(true);
     // 1000 points beside the panel less 2 * 16 margin: five covers (the least width is 150 here) with 16 points between,
     // 2:3, the name 6 under the cover in a box 34 high, 20 between the rows.
     assert!((g.card_w - (968.0 - 4.0 * 16.0) / 5.0 * 1.5).abs() < 0.01, "{}", g.card_w / 1.5);
     assert!((g.cover_h - g.card_w * 1.5).abs() < 0.01);
     assert_eq!((g.pad, g.gap_y, g.below), (16.0 * 1.5, 20.0 * 1.5, 40.0 * 1.5), "titles go under the cover");
-    let r = st.grid_card_rect(6, 100.0, false);
+    let r = st.grid_card_rect(6, 100.0, true);
     // The page is drawn in its own frame, 16 in from the panel's gap.
     let want_x = 16.0 * 1.5 + g.card_w + g.gap_x;
     assert!((r.x - want_x).abs() < 0.01, "second column");
     assert!((r.y - (100.0 + 16.0 * 1.5 + g.cover_h + g.below + 20.0 * 1.5)).abs() < 0.01, "second row");
     // Classic in a computer window has the very same grid ...
-    let modern = st.grid_metrics(false);
+    let modern = st.grid_metrics(true);
     st.settings.look = Look::Classic;
-    let classic = st.grid_metrics(false);
+    let classic = st.grid_metrics(true);
     assert_eq!((classic.card_w, classic.cover_h, classic.pad, classic.gap_x, classic.gap_y, classic.below), (modern.card_w, modern.cover_h, modern.pad, modern.gap_x, modern.gap_y, modern.below));
     // ... and so has a phone.
     let mut phone = library(false, 412.0);
     phone.settings.look = Look::Modern;
-    let pm = phone.grid_metrics(false);
+    let pm = phone.grid_metrics(true);
     phone.settings.look = Look::Classic;
-    let pc = phone.grid_metrics(false);
+    let pc = phone.grid_metrics(true);
     assert_eq!((pc.card_w, pc.cover_h, pc.pad, pc.gap_x, pc.gap_y, pc.below), (pm.card_w, pm.cover_h, pm.pad, pm.gap_x, pm.gap_y, pm.below));
 }
 
@@ -108,7 +108,7 @@ fn desktop_covers_start_and_end_on_the_margin() {
         for win in [900.0_f32, 1280.0, 1920.0, 2560.0] {
             let mut st = library(true, win);
             st.settings.look = look;
-            let g = st.grid_metrics(false);
+            let g = st.grid_metrics(true);
             let cols = st.grid_cols();
             let first = st.grid_card_rect(0, 100.0, false);
             let last = st.grid_card_rect(cols - 1, 100.0, false);
@@ -125,7 +125,7 @@ fn the_phone_grid_follows_each_looks_board() {
     let mut st = library(false, 400.0);
     // Modern: a 16 dp margin and 12 across, 16 down; the name 6 under a 2:3 cover in a 34 box.
     st.settings.look = Look::Modern;
-    let g = st.grid_metrics(false);
+    let g = st.grid_metrics(true);
     assert_eq!((g.pad, g.gap_x, g.gap_y, g.below), (16.0 * 1.5, 12.0 * 1.5, 16.0 * 1.5, 40.0 * 1.5));
     assert!((g.cover_h - g.card_w * 1.5).abs() < 0.01);
 }

@@ -313,3 +313,42 @@ fn the_manga_anime_control_fades_away_whole_with_nothing_left_behind() {
         }
     }
 }
+
+fn lum(p: [u8; 3]) -> u32 {
+    p[0] as u32 + p[1] as u32 + p[2] as u32
+}
+
+/// Compact and Comfort must look different in both looks and both themes: Compact darkens the
+/// cover's foot (the name sits on it) and leaves the page colour under the cover; Comfort leaves
+/// the foot as the cover's own colour and draws the name below.
+#[test]
+fn compact_and_comfort_draw_the_title_on_or_under_the_cover_in_both_looks() {
+    use manga_core::model::LibraryDisplay;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for look in [Look::Modern, Look::Classic] {
+        for dark in [true, false] {
+            let tag = format!("{}-{}", if look == Look::Modern { "modern" } else { "classic" }, if dark { "dark" } else { "light" });
+            let (_db, mut st) = state(12, dark, look);
+            st.settings.show_category_tabs = false;
+            paint_covers(&gl, &mut r, &st);
+            let mut shots = Vec::new();
+            for mode in [LibraryDisplay::CompactGrid, LibraryDisplay::ComfortableGrid] {
+                st.settings.library_display = mode;
+                let px = shot(&gl, &mut r, &mut pages, &mut st);
+                save(&format!("display-{tag}-{}", mode.as_str()), &px);
+                let cover = st.grid_card_rect(0, st.library_grid_top(), mode == LibraryDisplay::ComfortableGrid);
+                // A point on the cover's foot clear of the corner curve and the words.
+                let foot = px_at(&px, (cover.x + 14.0 * D) as u32, (cover.y + cover.h - 3.0 * D) as u32);
+                // A point under the cover, 16 dp down, left of the first word.
+                let under = px_at(&px, (cover.x + 2.0 * D) as u32, (cover.y + cover.h + 16.0 * D) as u32);
+                shots.push((px, foot, under));
+            }
+            let (c, f) = (&shots[0], &shots[1]);
+            assert_ne!(c.0, f.0, "{tag}: the two modes draw different pages");
+            assert!(lum(c.1) + 60 < lum(f.1), "{tag}: Compact darkens the cover's foot ({:?} vs {:?})", c.1, f.1);
+        }
+    }
+}

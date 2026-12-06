@@ -534,6 +534,12 @@ impl AppState {
         self.settings.library_display != LibraryDisplay::CompactGrid
     }
 
+    /// The Library's grid shows the titles under the covers (Comfort); Compact puts them on
+    /// the covers. (The List display has no grid.)
+    pub fn library_comfortable(&self) -> bool {
+        self.settings.library_display == LibraryDisplay::ComfortableGrid
+    }
+
     /// The Popular / Latest bar over site results.
     pub fn browse_bar_h(&self) -> f32 {
         // The glass phone's segmented control: 36 dp, 7 under the header and 6 above the grid.

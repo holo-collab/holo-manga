@@ -3464,9 +3464,12 @@ pub(crate) fn draw_manga_grid(
         }
 
         let title_role = if st.desktop { Role::CoverTitleWide } else { Role::CoverTitle };
-        if phone_modern {
+        if phone_modern && !comfortable {
+            // Compact: the name on the cover's foot, over a dark fade.
+            crate::library_draw::draw_cover_overlay_name(gl, r, batch, st, pal, rect, &item.title);
+        } else if phone_modern {
             crate::library_draw::draw_cover_name(gl, r, batch, st, pal, rect, &item.title);
-        } else if comfortable || pal.round {
+        } else if comfortable {
             // Clean cover with a two-line title below: the phone's 12.5 text under 14.5 lines,
             // the computer's board 13 text under 17 lines, a little further from the cover.
             let (first, line) = if st.desktop { (21.0, 17.0) } else { (14.0, 14.5) };

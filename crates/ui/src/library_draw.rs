@@ -124,7 +124,8 @@ pub(crate) fn draw_flow(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     } else if st.library_is_list() {
         draw_list(gl, r, batch, st, pal, &items, top, view_h);
     } else {
-        draw_manga_grid(gl, r, batch, st, &items, top, view_h, false, false);
+        let comfortable = st.library_comfortable();
+        draw_manga_grid(gl, r, batch, st, &items, top, view_h, false, comfortable);
     }
 }
 
@@ -323,6 +324,46 @@ pub(crate) fn draw_cover_name(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         r.text(gl, batch, title, rect.x, label_baseline(top, line, em), em, w, col, weight);
     }
 }
+
+/// Compact's name: white on a dark fade that grows up from the cover's foot, two lines of 13
+/// kept 8 dp in from the cover's sides and foot (the cover's corner is 12, so the words stay
+/// clear of the curve). Modern's fade is a few stacked layers that share the cover's rounded foot;
+/// Classic's is one flat square band.
+pub(crate) fn draw_cover_overlay_name(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, title: &str) {
+    let d = st.density;
+    let (em, weight) = (pal.px(Role::CoverTitle, d), pal.weight(Role::CoverTitle));
+    let (inset, line) = (COMPACT_INSET_DP * d, NAME_LINE_DP * d);
+    let w = (rect.w - 2.0 * inset).max(1.0);
+    let lines = st.cover_name_lines(title, w, || wrap_two(r, title, em, w, weight));
+    let two = lines.n >= 2 && (lines.split as usize) < title.len();
+    let text_h = if two { 2.0 } else { 1.0 } * line;
+    let bottom = rect.y + rect.h;
+    let band = text_h + 2.0 * inset;
+    if pal.square {
+        batch.rect(Rect::new(rect.x, bottom - band, rect.w, band), Rgba::hex(0x000000).with_alpha(0.62), 0.0);
+    } else {
+        let fade = band + COMPACT_FADE_DP * d;
+        for k in 0..COMPACT_FADE_STEPS {
+            let h = fade * (COMPACT_FADE_STEPS - k) as f32 / COMPACT_FADE_STEPS as f32;
+            batch.rect_tb(Rect::new(rect.x, bottom - h, rect.w, h), Rgba::hex(0x000000).with_alpha(COMPACT_FADE_ALPHA), 0.0, pal.r_cover * d);
+        }
+    }
+    let (top, col) = (bottom - inset - text_h, Rgba::hex(0xFFFFFF));
+    if two {
+        let (a, b) = title.split_at(lines.split as usize);
+        r.text(gl, batch, a.trim_end(), rect.x + inset, label_baseline(top, line, em), em, w, col, weight);
+        r.text(gl, batch, b, rect.x + inset, label_baseline(top + line, line, em), em, w, col, weight);
+    } else {
+        r.text(gl, batch, title, rect.x + inset, label_baseline(top, line, em), em, w, col, weight);
+    }
+}
+
+/// Compact's name sits this far (dp) in from the cover's sides and foot.
+pub(crate) const COMPACT_INSET_DP: f32 = 8.0;
+/// The fade climbs this far (dp) above the words, in this many layers of this alpha each.
+pub(crate) const COMPACT_FADE_DP: f32 = 16.0;
+pub(crate) const COMPACT_FADE_STEPS: usize = 5;
+pub(crate) const COMPACT_FADE_ALPHA: f32 = 0.15;
 
 /// The unread badge: a neutral dark pill, 6 in from the corner, 20 high, "99+" past 99.
 pub(crate) fn draw_cover_badge(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, pal: &Palette, rect: Rect, count: i32) {

@@ -848,7 +848,7 @@ impl AppState {
                 self.push_clipped(out, r, "");
             }
         } else {
-            let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
+            let comfortable = self.library_comfortable();
             self.grid_spots(out, probe, content_top, n, comfortable);
         }
     }
