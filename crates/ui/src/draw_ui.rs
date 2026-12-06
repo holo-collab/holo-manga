@@ -12,7 +12,7 @@ use manga_platform::fonts::Weight;
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::Renderer;
 
-use crate::palette::{palette, Palette, Role, CLASSIC};
+use crate::palette::{palette, Palette, Role, CLASSIC, READER, READER_INK, READER_INK_SOFT};
 use crate::glass::{self, Fill, LineIcon};
 use crate::parts::{draw_button, draw_section_label};
 use manga_core::ui::glass_parts as gp;
@@ -5959,28 +5959,36 @@ fn draw_reader_screen(
         }
         let zones = st.reader_hint_zones();
         if !zones.is_empty() {
+            // Modern: the reader palette (its dark bar colour, soft white words) and round
+            // pills, no glass; Classic keeps its black boxes and blue lines.
+            let rp = &READER;
+            let hint_fill = |a: f32| if modern { Rgba::hex(rp.glass).with_alpha(a) } else { Rgba::hex(0x000000).with_alpha(a) };
+            let hint_radius = |h: f32| if modern { h * 0.5 } else { 0.0 };
+            let hint_line = if modern { Rgba::hex(READER_INK_SOFT).with_alpha(0.35) } else { Rgba::hex(0x33B5E5).with_alpha(0.6) };
+            let hint_edge = if modern { Rgba::hex(READER_INK_SOFT).with_alpha(0.4) } else { Rgba::hex(0x33B5E5) };
+            let (hint_ink, hint_weight) = if modern { (Rgba::hex(READER_INK), rp.weight(Role::Chip)) } else { (Rgba::hex(0xF5F5F5), Weight::Bold) };
             batch.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
             for (i, (z, lbl)) in zones.iter().enumerate() {
                 if i > 0 {
-                    batch.rect(Rect::new(z.x, 0.0, 1.0 * d, h), Rgba::hex(0x33B5E5).with_alpha(0.6), 0.0);
+                    batch.rect(Rect::new(z.x, 0.0, 1.0 * d, h), hint_line, 0.0);
                 }
                 let max = z.w - 16.0 * d;
                 let em = 15.0 * d;
                 // A narrow phone zone: one word per line rather than a cut-off label.
-                let lines: Vec<&str> = if r.measure(lbl, em, w, Weight::Bold) > max {
+                let lines: Vec<&str> = if r.measure(lbl, em, w, hint_weight) > max {
                     lbl.split(' ').collect()
                 } else {
                     vec![lbl.as_str()]
                 };
                 let top = h * 0.5 - (lines.len() as f32 - 1.0) * 10.0 * d;
                 // A dark pill behind the words, so they read over bright pages.
-                let widest = lines.iter().map(|l| r.measure(l, em, max, Weight::Bold)).fold(0.0, f32::max);
+                let widest = lines.iter().map(|l| r.measure(l, em, max, hint_weight)).fold(0.0, f32::max);
                 let pill = Rect::new(z.x + (z.w - widest) * 0.5 - 12.0 * d, top - 22.0 * d, widest + 24.0 * d, lines.len() as f32 * 20.0 * d + 16.0 * d);
-                batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.8), 0.0);
+                batch.rect(pill, hint_fill(0.8), hint_radius(pill.h));
                 for (k, line) in lines.iter().enumerate() {
-                    let lw = r.measure(line, em, max, Weight::Bold);
+                    let lw = r.measure(line, em, max, hint_weight);
                     let y = top + k as f32 * 20.0 * d;
-                    r.text(gl, batch, line, z.x + (z.w - lw) * 0.5, y, em, max, Rgba::hex(0xF5F5F5), Weight::Bold);
+                    r.text(gl, batch, line, z.x + (z.w - lw) * 0.5, y, em, max, hint_ink, hint_weight);
                 }
             }
             let more = match (st.reader.as_ref().map(|r| r.mode), bar_rtl) {
@@ -5989,11 +5997,11 @@ fn draw_reader_screen(
                 _ => format!("This manga reads left to right. {} anywhere to start", st.click_word()),
             };
             // In a dark pill like the zone names, so it isn't missed.
-            let mw = r.measure(&more, 13.0 * d, w - 32.0 * d, Weight::Bold);
+            let mw = r.measure(&more, 13.0 * d, w - 32.0 * d, hint_weight);
             let pill = Rect::new((w - mw) * 0.5 - 14.0 * d, h - st.bot_ins - 62.0 * d, mw + 28.0 * d, 34.0 * d);
-            batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.85), 0.0);
-            batch.outline(pill, Rgba::hex(0x33B5E5), 0.0, 1.0 * d);
-            r.text(gl, batch, &more, (w - mw) * 0.5, pill.y + 22.0 * d, 13.0 * d, w - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
+            batch.rect(pill, hint_fill(0.85), hint_radius(pill.h));
+            batch.outline(pill, hint_edge, hint_radius(pill.h), 1.0 * d);
+            r.text(gl, batch, &more, (w - mw) * 0.5, pill.y + 22.0 * d, 13.0 * d, w - 32.0 * d, hint_ink, hint_weight);
         }
     }
 

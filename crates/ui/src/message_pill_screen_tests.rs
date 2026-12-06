@@ -56,3 +56,37 @@ fn classic_and_frosted_glass_off_draw_no_glass_pill_for_a_plain_message() {
     let off = glass_pills(Look::Modern, false, |st| st.toast("Library updated")).unwrap();
     assert!(off.is_empty(), "{off:?}");
 }
+
+fn hint_instances(look: Look) -> Option<Vec<manga_draw::batch::Instance>> {
+    let gl = Gl::headless()?;
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let (_db, mut st) = crate::pages_screen_tests::base(true, look);
+    let m = manga_core::model::MangaItem { source_id: 5, url: "/m".into(), title: "T".into(), ..Default::default() };
+    let ch = manga_core::model::ChapterItem { url: "/c1".into(), name: "Chapter 1".into(), chapter_number: 1.0, ..Default::default() };
+    st.open_reader(m, vec![ch], 0);
+    st.screen = Screen::Reader;
+    st.reader.as_mut().unwrap().hint = true;
+    let mut batch = Batch::new();
+    for _ in 0..4 {
+        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+    }
+    Some(batch.instances().to_vec())
+}
+
+fn is_classic_blue(i: &manga_draw::batch::Instance) -> bool {
+    (i.color[0] - 0x33 as f32 / 255.0).abs() < 0.01 && (i.color[1] - 0xB5 as f32 / 255.0).abs() < 0.01 && (i.color[2] - 0xE5 as f32 / 255.0).abs() < 0.01 && i.color[3] > 0.0
+}
+
+#[test]
+fn the_first_open_hint_zones_use_modern_shapes_and_colours_not_classic_blue_and_squares() {
+    let Some(modern) = hint_instances(Look::Modern) else { return eprintln!("no graphics card: skipped") };
+    let blue: Vec<_> = modern.iter().filter(|i| is_classic_blue(i) && (i.rect[2] > 40.0 || i.rect[3] > 40.0)).map(|i| (i.rect, i.params)).collect();
+    assert!(blue.is_empty(), "{blue:?} no Classic blue lines or outlines in Modern");
+    assert!(!modern.iter().any(|i| i.params[3] == KIND_GLASS), "the hint is not glass");
+    let pills = modern.iter().filter(|i| i.params[3] == manga_draw::batch::KIND_SHAPE && i.rect[3] < 400.0 && i.rect[3] > 20.0 && i.color[3] > 0.5 && i.params[0] > 0.0).count();
+    assert!(pills >= 4, "the three zone names and the line below are rounded pills: {pills}");
+    let classic = hint_instances(Look::Classic).unwrap();
+    assert!(classic.iter().any(|i| is_classic_blue(i) && (i.rect[2] > 40.0 || i.rect[3] > 40.0)), "Classic keeps its blue as before");
+}
