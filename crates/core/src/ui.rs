@@ -2185,7 +2185,7 @@ impl AppState {
             PendingPrivateAction::OpenPrivateLibrary => {
                 self.reload_private_library(db);
                 self.private_count = self.private_library.len();
-                self.push_screen(Screen::PrivateLibrary);
+                self.open_in_more_col(|st| st.push_screen(Screen::PrivateLibrary));
             }
             PendingPrivateAction::ToggleMangaPrivate(manga_id) => {
                 if self.detail_manga.as_ref().is_some_and(|m| m.id == manga_id) {
@@ -4229,14 +4229,7 @@ impl AppState {
         };
         if let Screen::SettingsSub(sec) = next {
             if self.more_two_col() && Self::in_more_list(sec) && matches!(self.screen, Screen::SettingsSub(_)) {
-                if self.screen == Screen::SettingsSub(SettingsSection::AiService) && matches!(self.back_stack.last(), Some((Screen::SettingsSub(_), _))) {
-                    self.back_stack.pop();
-                }
-                self.screen = next;
-                self.settings_pane = sec;
-                self.scroll_y = 0.0;
-                self.fling_vel = 0.0;
-                self.close_inline_search();
+                self.more_show_in_col(next);
                 return;
             }
         }

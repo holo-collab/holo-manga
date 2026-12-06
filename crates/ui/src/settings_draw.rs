@@ -552,6 +552,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
     let tone = bg(st);
     let capsule = side_capsule(pal, tone);
     let rows = st.more_list_rows();
+    let chosen = st.more_chosen();
     let (hb, bottom) = (st.header_bottom(), st.page_bottom());
     // The surface runs one pixel into the section's column (the two meet inside a pixel on
     // most screens); the hairline is the last whole pixel of the strip, so it is drawn on
@@ -568,6 +569,9 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
         }
         match row.item {
             MoreItem::Switch(m) | MoreItem::Page(m) => {
+                if chosen == row.item {
+                    batch.rect(rc, Rgba::hex(capsule), rc.h * 0.5);
+                }
                 let on = match m {
                     manga_core::ui::MoreRow::DownloadedOnly => Some(st.settings.downloaded_only),
                     manga_core::ui::MoreRow::Incognito => Some(st.settings.incognito_mode),
@@ -589,7 +593,7 @@ pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
                 crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, rc.y, g.text_w, title, &note, 1, 0);
             }
             MoreItem::Section(sec) => {
-                if st.settings_pane == sec {
+                if chosen == row.item {
                     batch.rect(rc, Rgba::hex(capsule), rc.h * 0.5);
                 }
                 let g = AppState::more_list_grid(rc, gp::RowEnd::None, d);

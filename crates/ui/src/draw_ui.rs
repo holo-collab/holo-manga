@@ -193,6 +193,7 @@ fn draw_app_frame(
         }
         Screen::PrivateLibrary => {
             draw_private_library(gl, r, batch, st);
+            draw_more_col_list(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
             if st.lib_sheet_open {
                 draw_lib_sheet(gl, r, batch, st);
@@ -249,6 +250,7 @@ fn draw_app_frame(
         Screen::Translations => {
             draw_translations(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Translations", &[]);
+            draw_more_col_list(gl, r, batch, st);
         }
         Screen::Downloads => {
             if palette(st).round {
@@ -257,11 +259,13 @@ fn draw_app_frame(
                 draw_downloads(gl, r, batch, st);
             }
             draw_sub_header(gl, r, batch, st, "Downloads", &[]);
+            draw_more_col_list(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::Addons => {
             crate::addons_draw::draw_addons(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Add-ons", &[]);
+            draw_more_col_list(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
         }
         Screen::TranslateModels => {
@@ -300,6 +304,7 @@ fn draw_app_frame(
         Screen::Categories => {
             draw_categories(gl, r, batch, st);
             draw_sub_header(gl, r, batch, st, "Categories", &[manga_core::ui::CATEGORIES_ADD_WORD]);
+            draw_more_col_list(gl, r, batch, st);
         }
         Screen::MigrateList => {
             draw_migrate_list(gl, r, batch, st);
@@ -1739,6 +1744,13 @@ fn draw_opened_chrome(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text).with_alpha(shown));
     }
     h
+}
+
+/// The two-column More page's list, beside one of the pages it opens on the right.
+fn draw_more_col_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    if st.more_two_col() {
+        crate::settings_draw::draw_more_list(gl, r, batch, st);
+    }
 }
 
 fn draw_sub_header(

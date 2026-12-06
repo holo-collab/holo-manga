@@ -14,6 +14,16 @@ impl AppState {
     /// Languages and Model: search · a search page: language, search · a title: refresh
     /// (or, while picking, Select all) · repositories: Add repo · categories: Add.
     pub fn header_spec(&self) -> Option<(HeaderKind, Trailing)> {
+        let spec = self.header_spec_page()?;
+        // A page in the two-column More page's right column is a column's page: its name and
+        // its own buttons over it, no Back (the list is beside it).
+        if self.more_two_col() && Self::more_page_row(&self.screen).is_some() && spec.0 == HeaderKind::Opened {
+            return Some((HeaderKind::Tab, spec.1));
+        }
+        Some(spec)
+    }
+
+    fn header_spec_page(&self) -> Option<(HeaderKind, Trailing)> {
         let text = || self.header_words_w();
         Some(match &self.screen {
             // Picking covers: the same skeleton as every opened page, Close and Select all.
