@@ -286,10 +286,11 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     }
     if st.player_shows_list() {
         let l = st.player_list_rect();
-        if st.jump_open {
+        let episodes_open = st.jump_open && !st.versions_open();
+        if episodes_open {
             lit(batch, pal, l, d);
         }
-        icon(batch, LineIcon::Chapters, l, d, if st.jump_open { Rgba::hex(pal.accent) } else { soft });
+        icon(batch, LineIcon::Chapters, l, d, if episodes_open { Rgba::hex(pal.accent) } else { soft });
     }
     if st.player_shows_subs_button() {
         let c = st.player_subs_rect();
@@ -489,5 +490,29 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
                 line(row, &server.videos[v].title, on, None, None, true, false, false);
             }
         }
+    }
+}
+
+/// Under the spinner of an add-on version that loads: the line of speed and sharers, or, when
+/// nothing has arrived for 30 seconds, the message with its button. Places are the core's
+/// (`player_torrent_line_rect`, `player_torrent_card`, `player_torrent_button`).
+pub(crate) fn draw_torrent_status(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    use manga_core::ui::glass_parts as gp;
+    let (pal, d) = (media_pal(st), st.density);
+    let (ink, soft) = media_inks(st);
+    if st.player_torrent_message() {
+        let card = st.player_torrent_card();
+        let radius = if pal.round { gp::CARD_R_DP * d } else { 0.0 };
+        batch.rect(card, Rgba::hex(pal.glass).with_alpha(0.92), radius);
+        let (em, w) = (pal.px(Role::RowTitle, d), pal.weight(Role::RowTitle));
+        let pad = gp::CORNER_G_DP * d;
+        let words = Rect::new(card.x + pad, card.y + pad, card.w - 2.0 * pad, gp::ROW_NAME_LINE_DP * d);
+        r.text(gl, batch, "Nothing has arrived in 30 seconds.", words.x, label_baseline(words.y, words.h, em), em, words.w, ink, w);
+        crate::parts::draw_button(gl, r, batch, pal, d, st.player_torrent_button(), "Pick another version", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+    } else if let Some(line) = st.player_torrent_line() {
+        let b = st.player_torrent_line_rect();
+        let (em, w) = (pal.px(Role::RowDesc, d), pal.weight(Role::RowDesc));
+        let lw = r.measure(&line, em, b.w, w);
+        r.text(gl, batch, &line, b.x + (b.w - lw) * 0.5, label_baseline(b.y, b.h, em), em, b.w, soft, w);
     }
 }

@@ -102,6 +102,51 @@ fn player(s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// A player on one of the Torrentio add-on's episodes that has twelve versions on offer, the
+/// third of them playing.
+pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    st.torrentio_ready = true;
+    let m = db
+        .upsert_manga(&MangaItem { source_id: crate::addons::TORRENTIO_ANIME, url: "kitsu:46474".into(), title: "Sousou no Frieren".into(), kind: 1, ..Default::default() })
+        .unwrap();
+    db.sync_chapters(m.id, &chapters(28, true), 1).unwrap();
+    let all = db.list_chapters(m.id).unwrap();
+    let idx = all.iter().position(|c| c.name == "Episode 1").unwrap();
+    st.open_reader(m, all, idx);
+    let quality = [("4K", 2160u32), ("1080p", 1080), ("1080p", 1080), ("720p", 720), ("720p", 720), ("480p", 480)];
+    let videos: Vec<crate::player::VideoOption> = (0..12)
+        .map(|i| {
+            let (q, _) = quality[i % quality.len()];
+            let sharers = 150 - i as u32 * 11;
+            crate::player::VideoOption {
+                token: format!("tio|{:040x}|{i}", i + 1),
+                title: format!("{q} · {}.{} GB · {sharers} sharers", 1 + (i % 3), i % 10),
+                detail: if i % 4 == 0 {
+                    format!("[Feibanyama] Sousou no Frieren - 01 [IQIYI WebRip {q} HEVC OPUS Multi-Subs] [{i:08X}].mkv")
+                } else {
+                    format!("Frieren.Beyond.Journeys.End.S01E01.{q}.WEB-DL.mkv")
+                },
+                bytes: 1_400_000_000,
+                sharers,
+                ..Default::default()
+            }
+        })
+        .collect();
+    let p = st.player.as_mut().unwrap();
+    p.servers = vec![crate::player::Server { name: "Torrentio".into(), token: "tio|series/kitsu:46474:1".into(), lazy: false, videos }];
+    p.current = Some((0, 2));
+    p.loading = false;
+    p.buffering = false;
+    p.playing = true;
+    p.started = true;
+    p.osd_visible = true;
+    p.osd_until = u64::MAX;
+    p.position_ms = 724_000;
+    p.duration_ms = 1_450_000;
+    (db, st)
+}
+
 /// A state with `kind` open. Reader and player samples are the chapter list over a reader
 /// (or the episode list over a player) for `Jump`; the player's own panel is its Speed list.
 pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
@@ -119,6 +164,11 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
         ModalKind::Jump => {
             let (db, mut st) = if s.width > s.height || s.desktop { player(s) } else { reader(s) };
             st.open_jump_list();
+            (db, st)
+        }
+        ModalKind::Versions => {
+            let (db, mut st) = versions_player(s);
+            st.open_versions_list();
             (db, st)
         }
         ModalKind::PlayerPanel => {

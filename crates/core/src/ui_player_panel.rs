@@ -273,6 +273,15 @@ impl AppState {
         if inside && pick.is_none() {
             return;
         }
+        if pick == Some(PanelAct::Open(PlayerPanel::Quality)) && self.versions_first() {
+            // The add-on's episodes have versions, not servers: its list opens in place of this one.
+            if let Some(p) = self.player.as_mut() {
+                p.drawer_open = false;
+                p.osd_until = now + 3_500;
+            }
+            self.open_versions_list();
+            return;
+        }
         if let Some(PanelAct::Open(panel)) = pick {
             // From the settings list: the next panel opens in place of it.
             if let Some(p) = self.player.as_mut() {

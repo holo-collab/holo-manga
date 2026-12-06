@@ -1,0 +1,391 @@
+//! The version list before play (Torrentio add-on): pressing play on an add-on episode shows the
+//! versions and starts nothing until one is picked; every other source still starts by itself.
+//! Also the loading line and the message after thirty quiet seconds.
+
+use super::*;
+use crate::addons::{TORRENTIO_ANIME, is_torrentio_source};
+use crate::player::{TorrentStats, parse_videos};
+
+const H1: &str = "091b1b30d24c4d41759da1b0e24ddfffc89925c4";
+const H2: &str = "a779fa75a779fa75a779fa75a779fa75a779fa75";
+const H3: &str = "88594aaa88594aaa88594aaa88594aaa88594aaa";
+
+fn tio_json() -> String {
+    format!(
+        r#"[{{"name":"Torrentio","lazy":false,"token":"tio|series/kitsu:46474:1","videos":[
+ {{"token":"tio|{H1}|15","title":"1080p · 1.4 GB · 152 sharers","detail":"[Feibanyama] Frieren 01 [WebRip 1080p].mkv","url":"","resolution":1080,"preferred":false,"headers":{{}},"subtitles":[],"audio":[],"bytes":1400000000,"sharers":152}},
+ {{"token":"tio|{H2}|-1","title":"720p · 700 MB · 31 sharers","detail":"Frieren.S01E01.720p.mkv","url":"","resolution":720,"preferred":false,"headers":{{}},"subtitles":[],"audio":[],"bytes":700000000,"sharers":31}},
+ {{"token":"tio|{H3}|2","title":"480p · 1 sharer","detail":"frieren 01 480p.mkv","url":"","resolution":480,"preferred":false,"headers":{{}},"subtitles":[],"audio":[],"bytes":0,"sharers":1}}]}}]"#
+    )
+}
+
+fn resolved(token: &str) -> String {
+    format!(r#"{{"token":"{token}","title":"[Feibanyama] Frieren 01.mkv","detail":"","url":"http://127.0.0.1:43121/secret/stream/{H1}/15/x.mkv","resolution":0,"preferred":false,"headers":{{}},"subtitles":[],"audio":[],"bytes":1400000000,"sharers":3}}"#)
+}
+
+fn state(source: i64, ready: bool) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(2.0);
+    st.width = 780.0;
+    st.height = 1688.0;
+    st.settings.setup_done = true;
+    st.torrentio_ready = ready;
+    let m = db.upsert_manga(&MangaItem { source_id: source, url: "kitsu:46474".into(), title: "Sousou no Frieren".into(), kind: 1, ..Default::default() }).unwrap();
+    db.sync_chapters(
+        m.id,
+        &[
+            ChapterItem { url: "series/kitsu:46474:2".into(), name: "Episode 2".into(), chapter_number: 2.0, ..Default::default() },
+            ChapterItem { url: "series/kitsu:46474:1".into(), name: "Episode 1".into(), chapter_number: 1.0, ..Default::default() },
+        ],
+        1,
+    )
+    .unwrap();
+    let chs = db.list_chapters(m.id).unwrap();
+    st.open_reader(m, chs, 1);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn tio() -> (MangaDb, AppState) {
+    state(TORRENTIO_ANIME, true)
+}
+
+fn resolves(st: &AppState) -> Vec<String> {
+    st.cmds.iter().filter_map(|c| if let AppCmd::ResolveVideo { token } = c { Some(token.clone()) } else { None }).collect()
+}
+
+fn tap(st: &mut AppState, db: &MangaDb, r: Rect) {
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, 1_000, db);
+    st.on_touch(2, x, y, 1_050, db);
+}
+
+#[test]
+fn an_addon_episode_shows_the_list_and_plays_nothing_until_a_pick() {
+    let (_db, mut st) = tio();
+    assert!(is_torrentio_source(st.player.as_ref().unwrap().manga.source_id));
+    st.on_videos_loaded(&tio_json(), "");
+    assert!(resolves(&st).is_empty(), "nothing is resolved before a pick");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { .. })));
+    let p = st.player.as_ref().unwrap();
+    assert!(!p.loading && !p.started && p.current.is_none());
+    assert!(st.jump_open, "the list is open");
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Versions));
+    let rows = st.version_rows();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].title, "1080p · 1.4 GB · 152 sharers");
+    assert_eq!(rows[0].detail, "[Feibanyama] Frieren 01 [WebRip 1080p].mkv");
+    assert!(rows.iter().all(|r| !r.current));
+    let l = st.jump_rows().unwrap();
+    assert_eq!((l.title, l.count.as_str()), ("Versions", "3 versions"));
+}
+
+#[test]
+fn other_sources_still_start_by_themselves() {
+    // A plain source.
+    let (_db, mut st) = state(9, false);
+    st.on_videos_loaded(&format!(r#"[{{"name":"S","lazy":false,"token":"9|0","videos":[{{"token":"9|0|0","title":"1080p","url":"","preferred":false}}]}}]"#), "");
+    assert_eq!(resolves(&st), vec!["9|0|0".to_string()]);
+    assert!(!st.jump_open && st.version_rows().is_empty());
+    // A reserved id while the add-on is not there: the same, nothing of the list.
+    let (_db, mut st) = state(TORRENTIO_ANIME, false);
+    st.on_videos_loaded(&tio_json(), "");
+    assert_eq!(resolves(&st).len(), 1);
+    assert!(!st.jump_open && st.version_rows().is_empty());
+    assert!(st.modal_shape().is_none());
+}
+
+#[test]
+fn a_pick_resolves_that_token() {
+    let (db, mut st) = tio();
+    st.on_videos_loaded(&tio_json(), "");
+    let r = st.jump_row_rect(1).unwrap();
+    tap(&mut st, &db, r);
+    assert_eq!(resolves(&st), vec![format!("tio|{H2}|-1")]);
+    assert!(!st.jump_open, "the list closes");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.loading && p.current == Some((0, 1)));
+    // The same through the call the list makes.
+    let (_db, mut st) = tio();
+    st.on_videos_loaded(&tio_json(), "");
+    st.pick_version(2);
+    assert_eq!(resolves(&st), vec![format!("tio|{H3}|2")]);
+    // Out of range: nothing.
+    st.cmds.clear();
+    st.pick_version(9);
+    assert!(st.cmds.is_empty());
+}
+
+#[test]
+fn the_picked_row_keeps_its_own_words_after_the_address_comes_back() {
+    let (_db, mut st) = tio();
+    st.on_videos_loaded(&tio_json(), "");
+    st.pick_version(0);
+    st.on_video_resolved(&resolved(&format!("tio|{H1}|15")), "");
+    let rows = st.version_rows();
+    assert_eq!(rows[0].title, "1080p · 1.4 GB · 152 sharers", "not the file's name");
+    assert_eq!(rows[0].detail, "[Feibanyama] Frieren 01 [WebRip 1080p].mkv");
+    assert!(rows[0].current && !rows[1].current);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { url, .. } if url.starts_with("http://127.0.0.1:43121/"))));
+}
+
+#[test]
+fn an_answer_for_a_version_no_longer_wanted_is_dropped() {
+    let (_db, mut st) = tio();
+    st.on_videos_loaded(&tio_json(), "");
+    st.pick_version(0);
+    st.pick_version(1);
+    st.cmds.clear();
+    st.on_video_resolved(&resolved(&format!("tio|{H1}|15")), "");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { .. })), "the first pick was left behind");
+    assert!(st.player.as_ref().unwrap().loading, "still waiting for the second");
+    st.on_video_resolved(&resolved(&format!("tio|{H2}|-1")), "");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PlayVideo { .. })));
+}
+
+#[test]
+fn the_quality_button_opens_the_list_again_while_playing() {
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = tio();
+        st.settings.look = look;
+        st.on_videos_loaded(&tio_json(), "");
+        st.pick_version(1);
+        st.on_video_resolved(&resolved(&format!("tio|{H2}|-1")), "");
+        st.on_playback_state(true, false, 5_000, 1_400_000, 1920, 1080, &db);
+        {
+            let p = st.player.as_mut().unwrap();
+            p.osd_visible = true;
+            p.osd_until = u64::MAX;
+            p.drawer_open = true;
+            p.panel = crate::player::PlayerPanel::Menu;
+        }
+        let at = st.player_panel_items().iter().position(|(l, _, _)| l == "Quality").expect("the settings list has Quality");
+        let row = st.player_drawer_row_rect(at);
+        st.cmds.clear();
+        tap(&mut st, &db, row);
+        assert!(st.jump_open, "{look:?}: the list opens");
+        assert!(!st.player.as_ref().unwrap().drawer_open, "{look:?}: in place of the settings list");
+        assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Versions));
+        let rows = st.version_rows();
+        assert!(rows[1].current && !rows[0].current, "{look:?}: the playing one is marked");
+        assert!(resolves(&st).is_empty(), "opening it changes nothing");
+        // Picking the playing one only closes; picking another resolves it at the same place.
+        let (_, panel) = st.modal_shape().unwrap();
+        assert!(panel.w > 0.0);
+        st.jump_pick(1, 2_000, &db);
+        assert!(!st.jump_open && resolves(&st).is_empty());
+    }
+}
+
+#[test]
+fn a_plain_source_keeps_its_quality_list() {
+    let (db, mut st) = state(9, false);
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    {
+        let p = st.player.as_mut().unwrap();
+        p.osd_visible = true;
+        p.osd_until = u64::MAX;
+        p.drawer_open = true;
+        p.panel = crate::player::PlayerPanel::Menu;
+    }
+    let at = st.player_panel_items().iter().position(|(l, _, _)| l == "Quality").unwrap();
+    let row = st.player_drawer_row_rect(at);
+    tap(&mut st, &db, row);
+    assert!(!st.jump_open);
+    assert_eq!(st.player.as_ref().unwrap().panel, crate::player::PlayerPanel::Quality);
+}
+
+#[test]
+fn addon_links_are_never_saved_for_reuse() {
+    let (_db, mut st) = tio();
+    st.on_videos_loaded(&tio_json(), "");
+    st.pick_version(0);
+    st.on_video_resolved(&resolved(&format!("tio|{H1}|15")), "");
+    assert!(st.video_links.is_empty(), "the stream address is only good for this run of the add-on");
+    // The control: a plain source does save its link.
+    let (_db, mut st) = state(9, false);
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","preferred":false,"headers":{}}"#, "");
+    assert_eq!(st.video_links.len(), 1);
+}
+
+#[test]
+fn a_version_row_reads_old_answers_with_defaults() {
+    let v = parse_videos(r#"[{"token":"a|0|0","title":"720p"}]"#);
+    assert_eq!((v[0].detail.as_str(), v[0].bytes, v[0].sharers), ("", 0, 0));
+    let v = parse_videos(&format!(r#"[{{"token":"t","title":"x","detail":"d","bytes":5,"sharers":2}}]"#));
+    assert_eq!((v[0].detail.as_str(), v[0].bytes, v[0].sharers), ("d", 5, 2));
+}
+
+// ---- Loading line and the thirty-second message ----
+
+fn stats(down_bps: u64, sharers: u32, have_bytes: u64, waited_ms: u64) -> TorrentStats {
+    TorrentStats { down_bps, sharers, have_bytes, waited_ms, ..Default::default() }
+}
+
+fn loading() -> (MangaDb, AppState) {
+    let (db, mut st) = tio();
+    st.on_videos_loaded(&tio_json(), "");
+    st.pick_version(0);
+    st.cmds.clear();
+    (db, st)
+}
+
+#[test]
+fn the_loading_line_shows_speed_and_sharers() {
+    let (_db, mut st) = loading();
+    st.on_torrent_stats(stats(2_400_000, 37, 5_000_000, 4_000));
+    assert_eq!(st.player_torrent_line().as_deref(), Some("2.4 MB/s · 37 sharers"));
+    st.on_torrent_stats(stats(310_000, 1, 100_000, 5_000));
+    assert_eq!(st.player_torrent_line().as_deref(), Some("310 KB/s · 1 sharer"));
+    st.on_torrent_stats(stats(0, 0, 0, 2_000));
+    assert_eq!(st.player_torrent_line().as_deref(), Some("Looking for sharers"));
+    st.on_torrent_stats(TorrentStats { blocked: true, ..stats(0, 0, 0, 2_000) });
+    assert_eq!(st.player_torrent_line().as_deref(), Some("Paused on mobile data"));
+}
+
+#[test]
+fn nothing_after_thirty_seconds_offers_the_list() {
+    let (db, mut st) = loading();
+    st.on_torrent_stats(stats(0, 2, 0, 29_999));
+    assert!(!st.player_torrent_message());
+    st.on_torrent_stats(stats(0, 2, 0, 30_000));
+    assert!(st.player_torrent_message());
+    let b = st.player_torrent_button();
+    assert!(b.w > 0.0 && st.player_torrent_card().contains(b.x + 1.0, b.y + 1.0));
+    st.cmds.clear();
+    {
+        let p = st.player.as_mut().unwrap();
+        p.osd_visible = true;
+        p.osd_until = u64::MAX;
+    }
+    tap(&mut st, &db, b);
+    assert!(st.jump_open, "the list opens");
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Versions));
+    assert!(st.version_rows()[0].current, "the one that is waiting is marked");
+    // Another pick starts over.
+    st.pick_version(1);
+    assert!(!st.player_torrent_message() && st.player_torrent_line().is_none());
+}
+
+#[test]
+fn bytes_arriving_keeps_the_message_away() {
+    let (_db, mut st) = loading();
+    st.on_torrent_stats(stats(1_000, 3, 1, 60_000));
+    assert!(!st.player_torrent_message());
+    // Paused on mobile data is its own line, not "nothing arrived".
+    st.on_torrent_stats(TorrentStats { blocked: true, ..stats(0, 0, 0, 90_000) });
+    assert!(!st.player_torrent_message());
+}
+
+#[test]
+fn closing_the_player_tells_the_addon() {
+    let (db, mut st) = loading();
+    st.cmds.clear();
+    st.close_player(&db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::CloseTorrent)));
+    // A plain source says nothing of the kind.
+    let (db, mut st) = state(9, false);
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    st.cmds.clear();
+    st.close_player(&db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::CloseTorrent)));
+}
+
+#[test]
+fn the_line_redraws_only_when_stats_change() {
+    let (_db, mut st) = loading();
+    st.needs_redraw = false;
+    st.on_torrent_stats(stats(2_400_000, 37, 5_000_000, 4_000));
+    assert!(st.needs_redraw, "a new line");
+    st.needs_redraw = false;
+    // Other numbers, the same words.
+    st.on_torrent_stats(stats(2_410_000, 37, 7_000_000, 5_000));
+    assert!(!st.needs_redraw, "the same line is not drawn again");
+    st.on_torrent_stats(stats(2_900_000, 37, 9_000_000, 6_000));
+    assert!(st.needs_redraw, "the speed changed");
+    // The message appearing is a change too.
+    st.needs_redraw = false;
+    st.on_torrent_stats(stats(0, 37, 0, 30_000));
+    assert!(st.needs_redraw);
+    st.needs_redraw = false;
+    st.on_torrent_stats(stats(0, 37, 0, 31_000));
+    assert!(!st.needs_redraw);
+}
+
+#[test]
+fn the_core_asks_for_the_numbers_once_a_second_while_loading_and_stops_when_smooth() {
+    let (db, mut st) = loading();
+    let polls = |st: &AppState| st.cmds.iter().filter(|c| matches!(c, AppCmd::PollTorrentStats { hash } if hash == H1)).count();
+    assert!(st.player_wants_tick());
+    st.player_tick(10_000);
+    assert_eq!(polls(&st), 1);
+    st.player_tick(10_400);
+    assert_eq!(polls(&st), 1, "not before a second has passed");
+    st.player_tick(11_000);
+    assert_eq!(polls(&st), 2);
+    // Playing smoothly: no more asking.
+    st.on_video_resolved(&resolved(&format!("tio|{H1}|15")), "");
+    st.on_playback_state(true, false, 1_000, 1_400_000, 1920, 1080, &db);
+    st.cmds.clear();
+    st.player_tick(20_000);
+    assert_eq!(polls(&st), 0);
+    // Buffering again: it asks again.
+    st.on_playback_state(false, true, 1_000, 1_400_000, 1920, 1080, &db);
+    st.player_tick(21_000);
+    assert_eq!(polls(&st), 1);
+    // A plain source never asks.
+    let (_db, mut st) = state(9, false);
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    st.cmds.clear();
+    st.player_tick(30_000);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::PollTorrentStats { .. })));
+}
+
+#[test]
+fn stats_for_another_player_or_none_are_ignored() {
+    let (_db, mut st) = state(9, false);
+    st.needs_redraw = false;
+    st.on_torrent_stats(stats(1, 1, 1, 1));
+    assert!(!st.needs_redraw && st.player_torrent_line().is_none() && !st.player_torrent_message());
+    st.player = None;
+    st.on_torrent_stats(stats(1, 1, 1, 1));
+}
+
+#[test]
+fn without_the_addon_the_player_shows_no_trace_of_versions() {
+    let (_db, mut st) = state(9, false);
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    st.player.as_mut().unwrap().drawer_open = true;
+    st.player.as_mut().unwrap().panel = crate::player::PlayerPanel::Menu;
+    for (label, _, _) in st.player_panel_items() {
+        let l = label.to_lowercase();
+        assert!(!l.contains("version") && !l.contains("sharer") && !l.contains("torrent"), "{label}");
+    }
+    assert!(st.version_rows().is_empty() && st.player_torrent_line().is_none());
+}
+
+#[test]
+fn the_list_opens_on_a_whole_row_with_the_playing_version_in_view() {
+    for (w, h, d) in [(780.0, 1688.0, 2.0), (1688.0, 780.0, 2.0)] {
+        let (_db, mut st) = tio();
+        st.width = w;
+        st.height = h;
+        let json = tio_json().replace(
+            "]}]",
+            &(0..9).map(|i| format!(r#",{{"token":"tio|{:040x}|{i}","title":"480p · {i} sharers","detail":"x{i}.mkv"}}"#, i + 7)).collect::<String>() ,
+        ) + "";
+        let json = format!("{}]}}]", json.trim_end_matches("]}]").to_string());
+        st.on_videos_loaded(&json, "");
+        st.pick_version(11);
+        st.on_video_resolved(&resolved(&st.player.as_ref().unwrap().current_video().unwrap().token.clone()), "");
+        st.open_versions_list();
+        let l = st.jump_layout().unwrap();
+        let rows = st.version_rows().len();
+        assert_eq!(rows, 12);
+        let at_end = (st.jump_scroll - st.jump_max_scroll()).abs() < 0.5;
+        assert!(at_end || (st.jump_scroll / l.row_h).fract().abs() < 1e-3, "a whole row at the top: scroll {} of row {}", st.jump_scroll, l.row_h);
+        let r = st.jump_row_rect(11).unwrap();
+        assert!(r.y >= l.list.y - 0.5 && r.y + r.h <= l.list.y + l.list.h + 0.5, "the playing one is whole in view");
+    }
+}

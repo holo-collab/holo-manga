@@ -1,0 +1,211 @@
+//! The Torrentio add-on's version list. Pressing play on one of its episodes lists the versions
+//! first (quality, size, sharers, and the release name beneath) and starts nothing until one is
+//! picked; the list opens again from the player's settings list. It is the episode list's own
+//! panel (a sheet on a phone, hung under its button on wide screens) holding other rows.
+//!
+//! Also here: the loading line under the spinner ("2.4 MB/s · 37 sharers") and the message that
+//! offers the list again when nothing has arrived for 30 seconds. The core asks the host for
+//! the add-on's numbers once a second while a version loads or buffers (`PollTorrentStats`),
+//! and tells it when the player closes (`CloseTorrent`); the host does the asking.
+
+use super::*;
+use super::glass_parts as gp;
+use crate::addons::{TORRENTIO_TOKEN, is_torrentio_source};
+use crate::player::TorrentStats;
+
+/// How long nothing may arrive before the list is offered again.
+pub const TORRENT_QUIET_MS: u64 = 30_000;
+/// How often the add-on is asked for its numbers while a version loads.
+const TORRENT_POLL_MS: u64 = 1_000;
+
+/// One version in the list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VersionRow {
+    /// "1080p · 1.4 GB · 152 sharers".
+    pub title: String,
+    /// The release name.
+    pub detail: String,
+    /// The one playing (or being loaded).
+    pub current: bool,
+}
+
+/// "2.4 MB/s", "310 KB/s", "80 B/s" (decimal units, as the add-on writes sizes).
+fn speed_words(bps: u64) -> String {
+    if bps >= 1_000_000 {
+        format!("{:.1} MB/s", bps as f64 / 1_000_000.0)
+    } else if bps >= 1_000 {
+        format!("{} KB/s", (bps as f64 / 1_000.0).round() as u64)
+    } else {
+        format!("{bps} B/s")
+    }
+}
+
+/// The hash in a `tio|{hash}|{file}` token.
+fn token_hash(token: &str) -> Option<&str> {
+    token.strip_prefix(TORRENTIO_TOKEN)?.split('|').next().filter(|h| h.len() == 40 && h.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+impl AppState {
+    /// Pressing play lists the versions first: the add-on is there and this is its episode.
+    pub(crate) fn versions_first(&self) -> bool {
+        self.torrentio_ready && self.player.as_ref().is_some_and(|p| is_torrentio_source(p.manga.source_id))
+    }
+
+    /// The versions on offer, in the order the add-on gave them (best first), as the list shows
+    /// them. Empty unless this is an add-on episode.
+    pub fn version_rows(&self) -> Vec<VersionRow> {
+        let Some(p) = self.player.as_ref().filter(|_| self.versions_first()) else { return Vec::new() };
+        p.servers
+            .iter()
+            .enumerate()
+            .flat_map(|(si, s)| s.videos.iter().enumerate().map(move |(vi, v)| (si, vi, v)))
+            .map(|(si, vi, v)| VersionRow { title: v.title.clone(), detail: v.detail.clone(), current: p.current == Some((si, vi)) })
+            .collect()
+    }
+
+    /// Where version `i` of the list is: (server, video).
+    fn version_at(&self, i: usize) -> Option<(usize, usize)> {
+        let p = self.player.as_ref()?;
+        p.servers.iter().enumerate().flat_map(|(si, s)| (0..s.videos.len()).map(move |vi| (si, vi))).nth(i)
+    }
+
+    /// A version was picked: it is asked of the add-on, and what was loading before is left
+    /// behind. Picking the one that is already playing does nothing.
+    pub fn pick_version(&mut self, i: usize) {
+        let Some((si, vi)) = self.version_at(i) else { return };
+        self.close_jump_list();
+        let Some(p) = self.player.as_mut() else { return };
+        if p.current == Some((si, vi)) && (p.started || p.loading) {
+            return;
+        }
+        if p.started {
+            // Another version of an episode that is playing: carry on from where it was.
+            p.resume_ms = p.position_ms;
+        }
+        let token = p.servers[si].videos[vi].token.clone();
+        p.current = Some((si, vi));
+        p.loading = true;
+        p.error = None;
+        p.torrent_hash = token_hash(&token).map(str::to_string);
+        p.torrent = None;
+        p.torrent_line.clear();
+        p.torrent_poll_at = 0;
+        self.cmds.push(AppCmd::ResolveVideo { token });
+    }
+
+    /// Opens the version list (with the playing one in view).
+    pub fn open_versions_list(&mut self) {
+        let rows = self.version_rows();
+        if rows.is_empty() {
+            return;
+        }
+        let n = rows.len();
+        let current = rows.iter().position(|r| r.current);
+        let rows = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| JumpRow { idx: i, name: r.title, sub: r.detail, read: false, current: r.current, downloaded: false })
+            .collect();
+        let count = format!("{n} version{}", if n == 1 { "" } else { "s" });
+        self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true });
+    }
+
+    /// The version list is what is open (not the episode list).
+    pub fn versions_open(&self) -> bool {
+        self.jump_rows().is_some_and(|l| l.versions)
+    }
+
+    /// The numbers the add-on gave for the version that loads: the line under the spinner and
+    /// the 30-second message follow from them. Nothing is drawn again unless they changed.
+    pub fn on_torrent_stats(&mut self, stats: TorrentStats) {
+        let Some(p) = self.player.as_mut().filter(|p| p.torrent_hash.is_some()) else { return };
+        let (line, message) = (p.torrent_line.clone(), Self::quiet(p.torrent.as_ref()));
+        p.torrent = Some(stats);
+        let new = Self::line_words(&stats);
+        let shown = Self::quiet(p.torrent.as_ref());
+        let changed = new != line || shown != message;
+        p.torrent_line = new;
+        if changed {
+            self.needs_redraw = true;
+        }
+    }
+
+    fn line_words(s: &TorrentStats) -> String {
+        if s.blocked {
+            "Paused on mobile data".to_string()
+        } else if s.sharers == 0 && s.down_bps == 0 {
+            "Looking for sharers".to_string()
+        } else {
+            format!("{} · {} sharer{}", speed_words(s.down_bps), s.sharers, if s.sharers == 1 { "" } else { "s" })
+        }
+    }
+
+    fn quiet(s: Option<&TorrentStats>) -> bool {
+        s.is_some_and(|s| !s.blocked && s.have_bytes == 0 && s.waited_ms >= TORRENT_QUIET_MS)
+    }
+
+    /// The loading line, while a version loads or buffers and the add-on has said something.
+    pub fn player_torrent_line(&self) -> Option<String> {
+        let p = self.player.as_ref()?;
+        (p.torrent_hash.is_some() && p.torrent.is_some() && !p.torrent_line.is_empty()).then(|| p.torrent_line.clone())
+    }
+
+    /// Nothing has arrived in 30 seconds: the message with its button shows instead of the line.
+    pub fn player_torrent_message(&self) -> bool {
+        self.player.as_ref().is_some_and(|p| p.error.is_none() && (p.loading || p.buffering) && Self::quiet(p.torrent.as_ref()))
+    }
+
+    /// Where the loading line goes, under the spinner.
+    pub fn player_torrent_line_rect(&self) -> Rect {
+        let d = self.density;
+        let w = (self.width - 2.0 * gp::SIDE_DP * d).min(520.0 * d);
+        Rect::new((self.width - w) * 0.5, self.height * 0.5 + (gp::CONTROL_DP * 0.5 + gp::HEADER_GAP_DP) * d, w, gp::LABEL_H_DP * d)
+    }
+
+    /// The 30-second message's card, in the line's place.
+    pub fn player_torrent_card(&self) -> Rect {
+        let d = self.density;
+        let l = self.player_torrent_line_rect();
+        let h = gp::CORNER_G_DP + gp::ROW_NAME_LINE_DP + gp::HEADER_GAP_DP + gp::BTN_STAND_DP + gp::CORNER_G_DP;
+        Rect::new(l.x, l.y, l.w, h * d)
+    }
+
+    /// The message's "Pick another version" button.
+    pub fn player_torrent_button(&self) -> Rect {
+        let (d, c) = (self.density, self.player_torrent_card());
+        let pad = gp::CORNER_G_DP * d;
+        Rect::new(c.x + pad, c.y + c.h - pad - gp::BTN_STAND_DP * d, c.w - 2.0 * pad, gp::BTN_STAND_DP * d)
+    }
+
+    /// A tap on the message's button opens the list. True when it was on it.
+    pub(crate) fn player_torrent_tap(&mut self, x: f32, y: f32) -> bool {
+        if !self.player_torrent_message() || !self.player_torrent_button().contains(x, y) {
+            return false;
+        }
+        self.open_versions_list();
+        true
+    }
+
+    /// Asks the host for the add-on's numbers once a second while a version loads or buffers.
+    pub(crate) fn torrent_poll(&mut self, now: u64) {
+        let Some(p) = self.player.as_mut() else { return };
+        let Some(hash) = p.torrent_hash.clone() else { return };
+        if p.error.is_some() || !(p.loading || p.buffering) || now < p.torrent_poll_at {
+            return;
+        }
+        p.torrent_poll_at = now + TORRENT_POLL_MS;
+        self.cmds.push(AppCmd::PollTorrentStats { hash });
+    }
+
+    /// The player is closing: the add-on pauses what it was fetching.
+    pub(crate) fn torrent_close(&mut self) {
+        if self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some()) {
+            self.cmds.push(AppCmd::CloseTorrent);
+        }
+    }
+
+    /// Is an add-on token's stream address reusable? Never: it is good for this run only.
+    pub(crate) fn is_addon_token(token: &str) -> bool {
+        token.starts_with(TORRENTIO_TOKEN)
+    }
+}

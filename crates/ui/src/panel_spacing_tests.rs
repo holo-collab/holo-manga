@@ -29,6 +29,11 @@ const SIZES: [(&str, f32, f32, f32, bool); 4] =
 /// Nothing is known to fail now.
 const KNOWN: &[(ModalKind, &str)] = &[];
 
+/// The chapter and episode list, and the version list: one panel with other rows.
+fn is_list(kind: ModalKind) -> bool {
+    matches!(kind, ModalKind::Jump | ModalKind::Versions)
+}
+
 fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
     SampleSetup { look, frosted: true, width: size.1, height: size.2, density: size.3, desktop: size.4 }
 }
@@ -127,7 +132,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
             for size in SIZES {
                 // The other panels do not change shape between the unfolded phone, the
                 // landscape phone and the others: measure them on the phone and the computer.
-                if kind != ModalKind::Jump && size.0 != "phone" && size.0 != "desktop" {
+                if !is_list(kind) && size.0 != "phone" && size.0 != "desktop" {
                     continue;
                 }
                 let s = setup(look, size);
@@ -146,7 +151,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                     assert!(size.0 != "phone", "{kind:?} {look:?}: the phone sample opens {k:?}");
                     continue;
                 }
-                if size.0 == "phone" || kind == ModalKind::Jump && size.0 == "landscape" {
+                if size.0 == "phone" || is_list(kind) && size.0 == "landscape" {
                     visited.push(kind);
                 }
                 let radius = if look == Look::Classic { 0.0 } else if matches!(kind, ModalKind::History | ModalKind::AddonQuestion | ModalKind::Migrate) { 38.0 * d } else { 32.0 * d };
@@ -179,7 +184,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
                         });
                         t.put(kind, look, size.0, "nothing in the corner curve", bad.clone().unwrap_or_else(|| "clear".into()), bad.is_none());
                     }
-                    if kind == ModalKind::Jump {
+                    if is_list(kind) {
                         let l = st.jump_layout().unwrap();
                         let (list, row_h) = (l.list, l.row_h);
                         let band = longest_blank(&g, list, d);
@@ -240,7 +245,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
 /// The same state with the panel closed (the page as it is behind).
 fn close_it(st: &mut AppState, kind: ModalKind) {
     match kind {
-        ModalKind::Jump => st.close_jump_list(),
+        ModalKind::Jump | ModalKind::Versions => st.close_jump_list(),
         ModalKind::PlayerPanel => {
             if let Some(p) = st.player.as_mut() {
                 p.drawer_open = false;
