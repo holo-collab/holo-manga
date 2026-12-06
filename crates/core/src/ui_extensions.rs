@@ -241,7 +241,8 @@ impl AppState {
         if y > 0.0 {
             y += self.ext_gap_dp() * d;
         }
-        Some(y)
+        // The first label stands a little under the strip above it.
+        Some(y + if self.glass_page() { 12.0 * d } else { 0.0 })
     }
 
     /// Top of row `i` from the list's start: under its group's label on the glass page, down

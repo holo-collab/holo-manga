@@ -417,3 +417,50 @@ fn a_sheets_x_sits_on_a_disc_lighter_than_the_sheet() {
     let disc = lum(c.x + c.w * 0.5, c.y + c.h * 0.2);
     assert!(disc >= sheet + 12, "the disc is lighter than the sheet: {disc} against {sheet}");
 }
+
+/// The first column (from the left) where the words in a label box start.
+fn first_ink_x(px: &[u8], y0: f32, y1: f32) -> f32 {
+    let bg = px_at(px, 2.0, y0);
+    for x in 4..(W as usize / 2) {
+        for y in (y0 as usize..y1 as usize).step_by(2) {
+            let p = px_at(px, x as f32, y as f32);
+            if (0..3).map(|i| (p[i] as i32 - bg[i] as i32).abs()).sum::<i32>() > 90 {
+                return x as f32;
+            }
+        }
+    }
+    -1.0
+}
+
+#[test]
+fn the_words_above_every_list_card_start_on_the_same_line_and_the_rows_inside_keep_16_dp() {
+    use crate::pages_screen_tests::{browse_state, history_state, paint, paint_items};
+    let _ = paint_items;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let d = D;
+        let line = 32.0 * d;
+        // Browse: "Pinned", and the tile 16 dp inside its card.
+        let (_db, mut st) = browse_state(dark, Look::Modern, false);
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("rows-browse-{}", if dark { "dark" } else { "light" }), &px);
+        let top = st.sources_list_top();
+        let cells = st.source_cells();
+        let head = &cells[0];
+        let x = first_ink_x(&px, top + head.y + 3.0 * d, top + head.y + head.h - 12.0 * d);
+        assert!((x - line).abs() <= 5.0 * d, "dark={dark}: Browse's heading starts at {x}, the card's text line is {line}");
+        let i = cells.iter().position(|c| matches!(c.row, manga_core::ui::SourceRow::Site(_))).unwrap();
+        let p = st.source_row_parts(i).unwrap();
+        let pal = palette(&st);
+        let card_col = pal.card;
+        assert!(near(px_at(&px, p.card.x + 8.0 * d, p.card.y + p.card.h * 0.5), card_col, 6), "dark={dark}: nothing between the card's edge and the tile");
+        assert!(!near(px_at(&px, p.tile.x + 2.0 * d, p.tile.y + 2.0 * d + 12.0 * d), card_col, 4), "dark={dark}: the tile starts where the grid says");
+        // History: "Today" on the same line.
+        let (_db, mut h) = history_state(dark, Look::Modern);
+        paint(&gl, &mut r, &h);
+        let px = shot(&gl, &mut r, &mut pages, &mut h);
+        let (hy, hh, _) = h.history_layout()[0].clone();
+        let x = first_ink_x(&px, hy + 3.0 * d, hy + hh - 6.0 * d);
+        assert!((x - line).abs() <= 5.0 * d, "dark={dark}: History's heading starts at {x}");
+    }
+}

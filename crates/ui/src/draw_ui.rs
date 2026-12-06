@@ -5124,11 +5124,11 @@ fn draw_extensions_body(
         let mm = if pal.round { PAGE_INSET } else { 14.0 } * d;
         let (cx, cw) = st.ext_manage_frame();
         batch.rect(Rect::new(cx + mm, manage_y, cw - 2.0 * mm, mh), Rgba::hex(pal.card), pal.r_card * d);
-        r.text(gl, batch, "Extension repositories", cx + mm + 14.0 * d, manage_y + 24.0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+        r.text(gl, batch, "Extension repositories", cx + mm + 16.0 * d, manage_y + 24.0 * d, pal.px(Role::RowTitle, d), cw - 80.0 * d, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         let n = st.repos.len();
         let sub = format!("{n} list{} · add or remove", if n == 1 { "" } else { "s" });
-        r.text(gl, batch, &sub, cx + mm + 14.0 * d, manage_y + 43.0 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-        r.text(gl, batch, "›", cx + cw - mm - 20.0 * d, manage_y + 34.0 * d, pal.px(Role::Heading, d), 20.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Heading));
+        r.text(gl, batch, &sub, cx + mm + 16.0 * d, manage_y + 43.0 * d, pal.px(Role::RowDesc, d), cw - 80.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
+        r.text(gl, batch, "›", cx + cw - mm - 26.0 * d, manage_y + 34.0 * d, pal.px(Role::Heading, d), 20.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Heading));
     }
 }
 
@@ -5173,7 +5173,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
             r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(pal.accent), pal.weight(Role::Heading));
             let tx = cx + 74.0 * d + sh;
-            let tw = cw - 180.0 * d - 2.0 * sh;
+            let tw = cw - 172.0 * d - 2.0 * sh;
             r.text(gl, batch, &ext.name, tx, y + row_h * 0.5 - 5.0 * d, pal.px(Role::RowTitle, d), tw - if ext.nsfw != 0 { 36.0 * d } else { 0.0 }, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
             if ext.nsfw != 0 {
                 let nw = r.measure(&ext.name, pal.px(Role::RowTitle, d), tw - 36.0 * d, pal.weight(Role::RowTitle));
@@ -5192,7 +5192,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             } else {
                 "Install"
             };
-            let b = Rect::new(cx + cw - 94.0 * d - sh, y + (row_h - 36.0 * d) * 0.5, 80.0 * d, 36.0 * d);
+            let b = Rect::new(cx + cw - 86.0 * d - sh, y + (row_h - 36.0 * d) * 0.5, 72.0 * d, 36.0 * d);
             draw_button(gl, r, batch, pal, d, b, lbl, ButtonKind::Quiet, false);
         }
     }
@@ -5224,20 +5224,20 @@ fn draw_languages(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, 
         }
         let cy = y + row_h * 0.5;
         if row.selected {
-            batch.rect(Rect::new(fx + 16.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), if pal.round { 9.0 * d } else { 0.0 });
-            batch.stroke(fx + 20.0 * d + sh, cy, fx + 23.5 * d + sh, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
-            batch.stroke(fx + 23.5 * d + sh, cy + 4.0 * d, fx + 30.0 * d + sh, cy - 4.5 * d, 2.2 * d, Rgba::hex(pal.bar));
+            batch.rect(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.accent), if pal.round { 9.0 * d } else { 0.0 });
+            batch.stroke(fx + 18.0 * d + sh, cy, fx + 21.5 * d + sh, cy + 4.0 * d, 2.2 * d, Rgba::hex(pal.bar));
+            batch.stroke(fx + 21.5 * d + sh, cy + 4.0 * d, fx + 28.0 * d + sh, cy - 4.5 * d, 2.2 * d, Rgba::hex(pal.bar));
         } else {
-            batch.outline(Rect::new(fx + 16.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), if pal.round { 9.0 * d } else { 0.0 }, 1.8 * d);
+            batch.outline(Rect::new(fx + 14.0 * d + sh, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), if pal.round { 9.0 * d } else { 0.0 }, 1.8 * d);
         }
         let weight = pal.weight(if row.code.is_none() { Role::RowTitle } else { Role::Body });
-        r.text(gl, batch, &row.name, fx + 50.0 * d + sh, cy + 5.5 * d, pal.px(Role::RowTitle, d), fw - 150.0 * d - 2.0 * sh, Rgba::hex(pal.text), weight);
+        r.text(gl, batch, &row.name, fx + 48.0 * d + sh, cy + 5.5 * d, pal.px(Role::RowTitle, d), fw - 150.0 * d - 2.0 * sh, Rgba::hex(pal.text), weight);
         let meta = match &row.code {
             Some(c) => format!("{}  ·  {}", c.to_ascii_uppercase(), row.count),
             None => String::new(),
         };
         let mw = r.measure(&meta, pal.px(Role::Meta, d), 120.0 * d, pal.weight(Role::Meta));
-        r.text(gl, batch, &meta, fx + fw - 16.0 * d - sh - mw, cy + 5.0 * d, pal.px(Role::Meta, d), 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
+        r.text(gl, batch, &meta, fx + fw - 14.0 * d - sh - mw, cy + 5.0 * d, pal.px(Role::Meta, d), 120.0 * d, Rgba::hex(pal.sub), pal.weight(Role::Meta));
         if modern {
             if i > 0 && !wide {
                 draw_row_divider_at(batch, pal, d, fx, fw, 44.0, y, PAGE_INSET);
