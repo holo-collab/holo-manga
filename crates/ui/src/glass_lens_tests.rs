@@ -201,8 +201,8 @@ fn the_tab_mark_is_the_same_glass_lens_as_the_segmented_thumb_and_not_a_flat_pil
         assert_eq!(glass_pieces(&b), 1, "one lens");
         let g = b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap();
         assert!(g.extra[2] < 0.5 && g.params[2] > 0.5, "real glass, marked as a lens");
-        let body = crate::glass::lens_body(pal);
-        assert!((g.color[3] - body.0[3]).abs() < 0.001, "the thumb's own tint strength: {} against {}", g.color[3], body.0[3]);
+        let body = crate::glass::lens_body_on_glass(pal);
+        assert!((g.color[3] - body.0[3]).abs() < 0.001, "the tint a lens on a bar's glass takes: {} against {}", g.color[3], body.0[3]);
         assert!((g.rect[2] - MARK.w).abs() < 0.5 && (g.rect[3] - MARK.h).abs() < 0.5, "at rest it is exactly the mark: {:?}", g.rect);
         assert!((g.params[1] - 1.0).abs() < 0.001, "over the bar's own frost it shows the same blurred page the bar shows, not a sharp page: {}", g.params[1]);
         let of = crate::glass::on_fill(pal);

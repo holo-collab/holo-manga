@@ -294,6 +294,19 @@ pub(crate) fn lens_body(pal: &Palette) -> Rgba {
     Rgba::hex(pal.thumb).with_alpha(if pal.thumb_alpha < 1.0 { 0.16 } else { 0.40 })
 }
 
+/// The tint of a lens that sits on a bar's own glass (the tab mark, the slider knob on a bar): the
+/// words and the icon laid over it must stay readable whatever page lies under the bar, so it
+/// carries more of the bar's own tint than a lens on a plain track: dark glass colour on the dark
+/// theme (the pale blue word on a bright cover would otherwise be lost), white on the light one.
+pub(crate) fn lens_body_on_glass(pal: &Palette) -> Rgba {
+    if is_dark(pal) {
+        let t = manga_draw::glass::tint(true);
+        Rgba([t[0], t[1], t[2], 0.9])
+    } else {
+        Rgba::hex(0xFFFFFF).with_alpha(0.85)
+    }
+}
+
 /// The tab bar's chosen mark. Modern with Frosted glass on: the same small lens as the
 /// Manga | Anime thumb (same tint, same bend, same rim), quiet at rest, lifting while a finger
 /// is on the bar and while the mark travels between tabs. `fade` 0..1 takes it away by the
@@ -306,7 +319,7 @@ pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect
         // It sits on the bar's own glass: it takes the whole blur, so it shows the page as the bar does.
         let grow = LENS_GROW * lift;
         let r = Rect::new(mark.x - mark.w * grow * 0.5, mark.y - mark.h * grow * 0.5, mark.w * (1.0 + grow), mark.h * (1.0 + grow));
-        draw_lens_rect_blur(batch, pal, d, r, lens_body(pal), lift, 0.0, fade, 1.0);
+        draw_lens_rect_blur(batch, pal, d, r, lens_body_on_glass(pal), lift, 0.0, fade, 1.0);
         return;
     }
     batch.rect(mark, on_fill(pal).with_alpha(on_fill(pal).0[3] * fade), mark.h * 0.5);
