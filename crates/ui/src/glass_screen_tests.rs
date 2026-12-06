@@ -174,7 +174,9 @@ fn the_light_edge_is_brighter_toward_the_top_left_in_both_themes() {
         let x = (CAP.x + CAP.w * 0.5) as u32;
         let (top, bottom) = (px(&img, x, CAP.y as u32 + 1), px(&img, x, (CAP.y + CAP.h) as u32 - 2));
         let inner = px(&img, x, (CAP.y + CAP.h * 0.5) as u32);
-        assert!(lum(top) > lum(inner) + 0.02 || !dark, "dark={dark}: no light edge on top: {top:?} vs {inner:?}");
+        // Faint by design: glass at rest is nearly flat inside (the bright line itself is the
+        // capsule's own rim, drawn over this).
+        assert!(lum(top) > lum(inner) + 0.01 || !dark, "dark={dark}: no light edge on top: {top:?} vs {inner:?}");
         assert!(lum(top) != lum(bottom), "dark={dark}: the edge is the same all round");
         if dark {
             assert!(lum(top) > lum(bottom), "the light comes from the top left: {top:?} {bottom:?}");
@@ -485,8 +487,9 @@ fn glass_of_a_button_size_is_drawn_exactly_as_before() {
     assert_eq!(sums, SMALL_GLASS_BEFORE, "small glass changed: {sums:?}");
 }
 
-// The dark one is new on purpose: the dark glass tint is neutral grey now (it was blue-tinted).
-const SMALL_GLASS_BEFORE: [u64; 2] = [13275166289901772521, 8499364866929869028];
+// Both are new on purpose: glass at rest is flat inside with a faint, narrow edge light, as in
+// Apple's kit (it had a wide band of light reaching in from the rim).
+const SMALL_GLASS_BEFORE: [u64; 2] = [15788922031097639491, 100624574777983582];
 
 #[test]
 fn big_glass_hides_text_drawn_after_the_first_glass_of_the_screen() {

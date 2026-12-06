@@ -214,7 +214,10 @@ vec4 glass(vec2 p, vec2 half_size) {
         g = mix(g, v_color.rgb, mix(min(v_color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, bigx) * (1.0 - G_TINT_RIM * bend) * mat_);
         a_out = 1.0;
     }
-    float rim = pow(1.0 - t, G_RIM_POW);
+    // Glass at rest is flat inside, as in Apple's kit: its edge light reaches only G_RIM_REACH
+    // in and is faint. A lens (lifted under a finger) keeps the wide light of its bevel.
+    float rest = pow(1.0 - clamp(-d / (G_RIM_REACH * dens), 0.0, 1.0), G_RIM_POW) * G_RIM_REST;
+    float rim = (v_params.z > 0.5) ? pow(1.0 - t, G_RIM_POW) : rest;
     float lit = dot(n, normalize(vec2(G_LIGHT_X, G_LIGHT_Y)));
     float theme = dark ? 1.0 : G_RIM_LIGHT_THEME;
     float light = rim * (G_RIM_BASE + (G_RIM_NEAR + G_RIM_TOWARD * max(lit, 0.0) + G_RIM_AWAY * max(-lit, 0.0)) * G_K) * theme * mat_;

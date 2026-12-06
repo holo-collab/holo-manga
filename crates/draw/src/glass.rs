@@ -26,6 +26,10 @@ pub const TABLE: &[(&str, f32)] = &[
     ("G_TINT_RIM", 0.5),
     // The light edge, in the mockup's terms.
     ("G_RIM_POW", 3.0),
+    // Glass at rest (not a lens): the edge light reaches this many dp in, at this share of its
+    // strength, so the body is flat with one thin bright rim (Apple's kit).
+    ("G_RIM_REACH", 4.0),
+    ("G_RIM_REST", 0.35),
     ("G_RIM_BASE", 0.05),
     ("G_RIM_NEAR", 0.05),
     ("G_RIM_TOWARD", 0.55),

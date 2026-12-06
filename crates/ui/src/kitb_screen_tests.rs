@@ -352,3 +352,24 @@ fn the_lines_between_a_titles_chapters_start_at_the_words_and_stop_short_of_the_
         assert!(!line(g.row.x + g.row.w - 6.0 * d), "dark={dark}: it stops short of the right edge");
     }
 }
+
+/// Apple's glass button is flat inside with one thin bright line round its edge: no wide band of
+/// light reaching in from the rim (that band made ours look like a curved tube).
+#[test]
+fn a_glass_button_is_flat_inside_with_only_a_thin_bright_rim() {
+    use crate::title_screen_tests::title_state;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (_db, mut st) = title_state(true, Look::Modern);
+    let px = shot(&gl, &mut r, &mut pages, &mut st);
+    let d = st.density;
+    let b = st.title_flow().library;
+    // A column through the button's body, left of its tick and words.
+    let x = b.x + b.h * 0.75;
+    let lum = |y: f32| px_at(&px, x, y).iter().map(|c| *c as i32).sum::<i32>() / 3;
+    let mid = lum(b.y + b.h * 0.5);
+    for (what, y) in [("under the top edge", b.y + 4.0 * d), ("over the bottom edge", b.y + b.h - 4.0 * d)] {
+        assert!((lum(y) - mid).abs() <= 8, "4 dp {what} the glass is as dark as its middle: {} against {mid}", lum(y));
+    }
+    let rim = (0..(2.0 * d) as i32).map(|k| lum(b.y + k as f32)).max().unwrap();
+    assert!(rim > mid + 40, "the thin rim line is still clearly there: {rim} against {mid}");
+}

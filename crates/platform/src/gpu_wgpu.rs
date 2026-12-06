@@ -302,7 +302,11 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
         g = mix(g, v.color.rgb, mix(min(v.color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, bigx) * (1.0 - G_TINT_RIM * bend) * mat);
         a_out = 1.0;
     }
-    let rim = pow(1.0 - t, G_RIM_POW);
+    // Glass at rest is flat inside, as in Apple's kit: its edge light reaches only G_RIM_REACH
+    // in and is faint. A lens (lifted under a finger) keeps the wide light of its bevel.
+    let lens = v.params.z > 0.5;
+    let rest = pow(1.0 - clamp(-d / (G_RIM_REACH * dens), 0.0, 1.0), G_RIM_POW) * G_RIM_REST;
+    let rim = select(rest, pow(1.0 - t, G_RIM_POW), lens);
     let lit = dot(n, normalize(vec2<f32>(G_LIGHT_X, G_LIGHT_Y)));
     let theme = select(G_RIM_LIGHT_THEME, 1.0, dark);
     var light = rim * (G_RIM_BASE + (G_RIM_NEAR + G_RIM_TOWARD * max(lit, 0.0) + G_RIM_AWAY * max(-lit, 0.0)) * G_K) * theme * mat;
