@@ -157,7 +157,7 @@ fn a_glass_chip_costs_one_more_piece_than_a_flat_one() {
     // Pieces drawn for one chip: flat = a fill and the words; glass = a shadow and the glass on top.
     let flat = one_chip(Look::Modern, false, false).0.instances().len();
     let glass = one_chip(Look::Modern, true, false).0.instances().len();
-    assert_eq!(glass, flat + 1, "an unchosen glass chip: one more piece than the flat one (the shadow), the glass replacing the fill");
+    assert_eq!(glass, flat + 2, "an unchosen glass chip: two more pieces than the flat one (the shadow and the light rim), the glass replacing the fill");
     let chosen = one_chip(Look::Modern, true, true).0.instances().len();
     assert_eq!(chosen, glass + 2, "the chosen one adds its fill and the light rim kept round it");
 }

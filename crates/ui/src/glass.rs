@@ -170,6 +170,15 @@ pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect:
 /// A capsule (or round button): a glass pill the height of the rectangle.
 pub(crate) fn draw_capsule(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Fill, under: u32) {
     glass_surface(batch, pal, d, rect, rect.h * 0.5, fill, under, false);
+    if pal.round {
+        batch.outline(rect, rim_colour(pal), rect.h * 0.5, d);
+    }
+}
+
+/// The thin light rim Apple's small glass has all the way round (a clear line, brightest on the
+/// dark page; a soft grey one on the white page where a light line would vanish).
+pub(crate) fn rim_colour(pal: &Palette) -> Rgba {
+    if is_dark(pal) { Rgba::hex(0xFFFFFF).with_alpha(0.30) } else { Rgba::hex(0x000000).with_alpha(0.14) }
 }
 
 /// A capsule that is forming in place (or dissolving): its bend and tint grow in with `form`
@@ -675,8 +684,8 @@ fn draw_modern_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32
     // trade places as the knob travels (each at its strength).
     let t = t.clamp(0.0, 1.0);
     if t > 0.01 {
-        let (bw, bh) = (1.6 * d, 10.0 * d);
-        batch.rect(Rect::new(sw.x + (sw.w - 2.0 * pad - kw) * 0.5 + pad - bw * 0.5, cy - bh * 0.5, bw, bh), Rgba::hex(0xFFFFFF).with_alpha(0.95 * t), bw * 0.5);
+        let (bw, bh) = (1.3 * d, 10.0 * d);
+        batch.rect(Rect::new(sw.x + (sw.w - 2.0 * pad - kw) * 0.5 + pad - bw * 0.5, cy - bh * 0.5, bw, bh), Rgba::hex(0xFFFFFF).with_alpha(0.85 * t), bw * 0.5);
     }
     if t < 0.99 {
         let s = 9.0 * d;

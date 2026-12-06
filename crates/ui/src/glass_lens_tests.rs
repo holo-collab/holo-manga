@@ -46,9 +46,9 @@ fn at_rest(pal: &Palette, on: bool, page: u64) -> Batch {
 fn without_the_lens_a_switch_draws_exactly_what_it_always_did() {
     const PINS: [(&str, bool, u64); 6] = [
         ("light", false, 7530942873748715787),
-        ("light", true, 17641843637927091270),
+        ("light", true, 1613721348991470026),
         ("dark", false, 17506160390654900276),
-        ("dark", true, 13759348098019233305),
+        ("dark", true, 15122566536449314091),
         ("classic", false, 5141976696976871846),
         ("classic", true, 4326170206195431628),
     ];
