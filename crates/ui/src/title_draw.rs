@@ -535,7 +535,11 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
 pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let screen = (st.window_w() as i32, st.height as i32);
     if let Some(sheet) = st.dl_sheet() {
-        draw_dl_sheet(gl, r, batch, st, &sheet, screen);
+        // The glass look draws the list as a panel that grows out of its button (see
+        // `draw_dl_panel`); the plain looks keep their sheet.
+        if !st.pop_glass() {
+            draw_dl_sheet(gl, r, batch, st, &sheet, screen);
+        }
     } else if st.title_flow_on() && (st.title_menu.is_some() || st.menu_ghost.is_some()) {
         draw_glass_menu(gl, r, batch, st, screen);
     }
@@ -546,6 +550,16 @@ pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, bat
 /// otherwise the plain glass colour.
 pub(crate) fn frost_over_page(st: &AppState) -> glass::Fill {
     control_glass(st)
+}
+
+/// The Download list as the glass panel that grows out of the Download button.
+pub(crate) fn draw_dl_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::Download) else { return };
+    let from = batch.len();
+    if let Some(sh) = st.dl_sheet() {
+        draw_dl_content(gl, r, batch, st, &sh);
+    }
+    crate::grow::finish(batch, st, &view, from, crate::grow::page_frame(st));
 }
 
 fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet, _screen: (i32, i32)) {
@@ -559,6 +573,14 @@ fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
         batch.rect(sh.sheet, Rgba::hex(pal.menu), 0.0);
         batch.outline(sh.sheet, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
     }
+    draw_dl_content(gl, r, batch, st, sh);
+}
+
+/// The words, rows and Cancel button of the Download list (the glass or the plain box is under
+/// them).
+fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, sh: &manga_core::ui::DlSheet) {
+    let pal = palette(st);
+    let d = st.density;
     let ink = Rgba::hex(pal.text);
     let gink = glass::glass_ink(pal, false);
     let em = pal.px(Role::SubTitle, d);

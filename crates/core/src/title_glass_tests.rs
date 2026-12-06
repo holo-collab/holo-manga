@@ -335,7 +335,8 @@ fn the_download_button_opens_the_five_choices() {
     assert_eq!(sh.rows.len(), 5);
     assert!(sh.rows.iter().all(|r| r.h == gp::ROW_MIN_TWO_DP * st.density));
     assert_eq!(sh.cancel.h, 44.0 * st.density);
-    assert!(sh.sheet.y + sh.sheet.h <= st.height - 8.0 * st.density + 0.5, "8 up from the bottom");
+    // Modern with glass hangs it from the button (below); the 8 dp rule is for the plain bottom sheet.
+    assert!(sh.sheet.y + sh.sheet.h <= st.height - 8.0 * st.density + 0.5, "inside the screen's bottom margin");
 }
 
 #[test]
@@ -921,7 +922,9 @@ fn rows_under_the_header_are_not_tapped_through_it() {
 
 #[test]
 fn the_download_sheet_floats_8_dp_from_the_sides_and_the_bottom() {
+    // The plain bottom sheet (Modern with Frosted glass off; with glass the list hangs from its button).
     let (db, mut st) = phone(Look::Modern);
+    st.settings.frosted_glass = false;
     let f = st.title_flow();
     tap_rect(&mut st, &db, f.download);
     let d = st.density;
@@ -940,4 +943,73 @@ fn the_download_sheet_floats_8_dp_from_the_sides_and_the_bottom() {
     let gap = st.height - (ds.sheet.y + ds.sheet.h);
     assert!((gap - (48.0 + 8.0) * d).abs() < 0.01, "sheet bottom is bar + 8 dp from the edge, not {} dp", gap / d);
     assert!(ds.cancel.y + ds.cancel.h <= st.height - st.bot_ins, "Cancel is clear of the system buttons");
+}
+
+// ---- the Download list grows out of the Download button (E10, E11) ----
+
+fn run_rest(st: &mut AppState) {
+    let mut n = 0;
+    while st.needs_scroll_frame() {
+        st.advance_motion_ms(16.0);
+        n += 1;
+        assert!(n < 600, "never settles");
+    }
+}
+
+#[test]
+fn the_download_list_grows_out_of_the_download_button_on_a_phone_and_shrinks_back() {
+    let (db, mut st) = phone(Look::Modern);
+    let f = st.title_flow();
+    tap_rect(&mut st, &db, f.download);
+    st.advance_motion_ms(0.0);
+    let v = st.pop_view().expect("a glass panel in Modern with Frosted glass on");
+    assert_eq!(v.panel, Some(PanelKind::Download));
+    assert_eq!(v.source, f.download, "it starts at the Download button");
+    let sh = st.dl_sheet().unwrap();
+    assert_eq!(v.rect, sh.sheet);
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [f.download.x, f.download.y, f.download.w, f.download.h], "first frame: the button");
+    let below = sh.sheet.y >= f.download.y + f.download.h;
+    let above = sh.sheet.y + sh.sheet.h <= f.download.y;
+    // Too tall for either side of the button: it covers the button, the screen's bottom margin kept.
+    let over = sh.sheet.x < f.download.x + f.download.w && sh.sheet.x + sh.sheet.w > f.download.x && sh.sheet.y <= f.download.y + f.download.h;
+    assert!(below || above || over, "it hangs from the button: {:?}", sh.sheet);
+    assert!(sh.sheet.y + sh.sheet.h <= st.height - 8.0 * st.density + 0.5);
+    run_rest(&mut st);
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h]);
+    assert!(!st.overlay_open(), "it is not the rising sheet any more");
+    st.handle_back(&db);
+    assert_eq!(st.title_menu, None);
+    let g = st.pop_view().expect("drawn while it shrinks");
+    assert_eq!(g.rect, v.rect);
+    run_rest(&mut st);
+    assert!(st.pop_view().is_none());
+}
+
+#[test]
+fn a_tap_on_a_download_line_still_queues_it_from_the_grown_list() {
+    let (db, mut st) = phone(Look::Modern);
+    let f = st.title_flow();
+    tap_rect(&mut st, &db, f.download);
+    run_rest(&mut st);
+    let row = st.dl_sheet().unwrap().rows[0];
+    tap_rect(&mut st, &db, row);
+    assert_eq!(st.title_menu, None);
+    assert_eq!(queued(&st), ["Chapter 1"], "the first line queues the next chapter");
+}
+
+#[test]
+fn classic_and_frosted_glass_off_keep_the_download_sheet_at_the_bottom() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (db, mut st) = phone(look);
+        st.settings.frosted_glass = frosted;
+        let b = if look == Look::Classic { st.title_action_buttons().into_iter().find(|(_, b)| *b == TitleButton::Download).map(|(r, _)| r).unwrap() } else { st.title_flow().download };
+        tap_rect(&mut st, &db, b);
+        st.advance_motion_ms(0.0);
+        assert!(st.pop_view().is_none(), "{look:?}");
+        let sh = st.dl_sheet().unwrap();
+        assert!(sh.sheet.y + sh.sheet.h > st.height - 16.0 * st.density, "{look:?}: still along the bottom");
+        assert!(st.overlay_open());
+    }
 }

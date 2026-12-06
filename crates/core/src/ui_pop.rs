@@ -85,6 +85,9 @@ impl AppState {
         if self.lib_sheet_open {
             return Some(PanelKind::Library);
         }
+        if self.title_menu == Some(TitleMenu::Download) && self.dl_sheet().is_some() {
+            return Some(PanelKind::Download);
+        }
         None
     }
 
@@ -169,6 +172,10 @@ impl AppState {
                 let p = self.lib_panel()?;
                 let rows = p.rows.iter().copied().filter(|r| !(self.lib_sheet_tab == LibSheetTab::Display && *r == p.rows[0])).collect::<Vec<_>>();
                 (self.lib_anchor(), p.panel, rows, false, self.lib_sheet_tab as u64 + 1)
+            }
+            PanelKind::Download => {
+                let sh = self.dl_sheet()?;
+                (self.title_flow().download, sh.sheet, sh.rows.to_vec(), false, 0)
             }
             _ => return None,
         };

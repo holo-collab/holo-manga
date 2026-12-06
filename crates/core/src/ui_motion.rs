@@ -118,7 +118,7 @@ impl AppState {
             || ((self.choice_menu.is_some() || self.cover_menu.is_some()) && !self.pop_glass())
             || self.history_dialog.is_some()
             || self.addons.asking_delete.is_some()
-            || self.dl_sheet().is_some()
+            || (self.dl_sheet().is_some() && !self.pop_glass())
     }
 
     /// How far the sheet or dialog has come (0 gone, 1 whole). Reduced motion's spring has no

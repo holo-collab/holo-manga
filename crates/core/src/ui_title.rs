@@ -1083,15 +1083,20 @@ impl AppState {
         // margin above it, so the Cancel button is never under the system buttons.
         let lift = if self.bot_ins > 32.0 * d { self.bot_ins } else { 0.0 };
         let mut sheet = gp::sheet(self.width, self.height - lift, rows_h, d);
-        if self.desk_title() {
-            // A computer: the same sheet, hung from the Download button (above it when there
-            // is no room under it) instead of the bottom edge.
+        if self.desk_title() || self.pop_glass() {
+            // A computer, or the glass look on a phone: the same list, hung from the Download
+            // button (above it when there is no room under it) instead of the bottom edge, and
+            // grown out of that button.
             let b = self.title_flow().download;
             let w = (380.0 * d).min(self.width - 16.0 * d);
             let x = b.x.min(self.width - w - 8.0 * d).max(8.0 * d);
             let mut y = b.y + b.h + 8.0 * d;
-            if y + sheet.h > self.height - 8.0 * d {
-                y = (b.y - sheet.h - 8.0 * d).max(8.0 * d);
+            let limit = self.height - lift - 8.0 * d;
+            if y + sheet.h > limit {
+                let above = b.y - sheet.h - 8.0 * d;
+                // Above the button if it fits there; else as high as the screen allows, over
+                // the button (the list grows out of it all the same).
+                y = if above >= self.top_ins + 8.0 * d { above } else { (limit - sheet.h).max(8.0 * d) };
             }
             sheet = Rect::new(x, y, w, sheet.h);
         }

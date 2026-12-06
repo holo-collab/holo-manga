@@ -352,6 +352,7 @@ fn draw_app_frame(
         crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }
     crate::lib_panel_draw::draw_lib_panel(gl, r, batch, st);
+    crate::title_draw::draw_dl_panel(gl, r, batch, st);
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
