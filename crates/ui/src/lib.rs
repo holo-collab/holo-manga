@@ -9,6 +9,8 @@ mod round_icons;
 mod sheet_bar;
 mod jump_draw;
 #[cfg(all(test, feature = "wgpu"))]
+mod title_boards_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod jump_screen_tests;
 mod overlay_motion;
 pub(crate) mod grow;
