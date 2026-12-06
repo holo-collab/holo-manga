@@ -248,3 +248,40 @@ fn the_rails_shadow_in_light_is_faint_but_there() {
         }
     }
 }
+
+/// Above and below the rail's short panel the strip is the page's own colour: no leftover
+/// strip, tint or line (a little way off the panel, where its shadow has gone).
+#[test]
+fn above_and_below_the_rails_panel_is_only_the_page() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [false, true] {
+        let (db, mut st) = fold_at(dark, Look::Modern, 12, 0, D, W as f32, H as f32);
+        st.switch_main_tab(MainTab::More, &db);
+        let mut b = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let img = gl.capture((W, H));
+        let px = |x: u32, y: u32| -> [u8; 3] { let i = ((y * W + x) * 4) as usize; [img[i], img[i + 1], img[i + 2]] };
+        let p = st.rail_panel_rect();
+        let page = px(2, 4);
+        assert!(p.y > 150.0 * D, "the panel is short: starts at {}", p.y);
+        let mut ys = vec![];
+        let mut y = (st.top_ins + 6.0) as u32;
+        while (y as f32) < p.y - 40.0 * D {
+            ys.push(y);
+            y += 40;
+        }
+        let mut y = (p.y + p.h + 40.0 * D) as u32;
+        while y < H - 4 {
+            ys.push(y);
+            y += 40;
+        }
+        for y in ys {
+            for x in [2, (p.x + p.w * 0.5) as u32, (st.side_frame() - 3.0) as u32] {
+                assert_eq!(px(x, y), page, "dark {dark}: ({x}, {y}) is not the page colour");
+            }
+        }
+    }
+}

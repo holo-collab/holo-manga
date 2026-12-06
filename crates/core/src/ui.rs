@@ -3485,13 +3485,23 @@ impl AppState {
         }
     }
 
-    /// Modern's rail on an unfolded phone: an inset glass panel 12 dp in from the strip's left
-    /// and 8 dp under the status bar and above the bottom edge, the way the computer's side panel
-    /// sits in its window.
+    /// Modern's rail on an unfolded phone: an inset glass panel 12 dp in from the strip's left,
+    /// only as tall as its five items (the floating bar's padding above the first and below the
+    /// last, so it reads as that bar turned upright), in the middle of the screen's height. When
+    /// the five do not fit, it takes the height there is, 8 dp from the safe edges.
     pub fn rail_panel_rect(&self) -> Rect {
         let d = self.density;
         let top = self.top_ins + 8.0 * d;
-        Rect::new(12.0 * d, top, (RAIL_GLASS_W_DP - 24.0) * d, (self.height - self.bot_ins - 8.0 * d - top).max(1.0))
+        let avail = (self.height - self.bot_ins - 8.0 * d - top).max(1.0);
+        let h = (self.rail_item_h() * MainTab::ALL.len() as f32 - 4.0 * d + 2.0 * glass_parts::BAR_PAD_DP * d).min(avail);
+        Rect::new(12.0 * d, top + (avail - h) * 0.5, (RAIL_GLASS_W_DP - 24.0) * d, h.max(1.0))
+    }
+
+    /// One item of the glass rail: 64 dp, less when the panel is short.
+    fn rail_item_h(&self) -> f32 {
+        let d = self.density;
+        let avail = (self.height - self.bot_ins - 8.0 * d - (self.top_ins + 8.0 * d)).max(1.0);
+        (64.0 * d).min((avail - 2.0 * glass_parts::BAR_PAD_DP * d + 4.0 * d) / MainTab::ALL.len() as f32)
     }
 
     /// The desktop's labelled sidebar (the app's name, then each tab's icon and name), for
@@ -3812,11 +3822,10 @@ impl AppState {
     /// Where the labelled sidebar's tabs start and how tall each is.
     pub fn sidebar_layout(&self) -> (f32, f32) {
         if self.rail_on() {
-            // The glass rail: the group of five in the middle of the panel's height, at most 64
-            // dp each (fewer when the panel is short).
-            let (d, p) = (self.density, self.rail_panel_rect());
-            let item_h = (64.0 * d).min((p.h - 16.0 * d) / MainTab::ALL.len() as f32);
-            return (p.y + (p.h - item_h * MainTab::ALL.len() as f32) * 0.5, item_h);
+            // The glass rail: the five items from the panel's top padding down, at most 64 dp
+            // each (fewer when the panel is short).
+            let p = self.rail_panel_rect();
+            return (p.y + glass_parts::BAR_PAD_DP * self.density, self.rail_item_h());
         }
         if self.modern() {
             // Inside the inset panel: below the app mark, rows 44 high with 4 between.

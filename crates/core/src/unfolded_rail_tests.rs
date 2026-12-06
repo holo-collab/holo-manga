@@ -164,10 +164,14 @@ fn the_glass_rails_items_are_inside_its_panel_centred_in_its_height_and_a_tap_on
     let p = st.rail_panel_rect();
     let (start, item_h) = st.nav_rail_layout();
     assert!(start >= p.y && start + item_h * 5.0 <= p.y + p.h, "five items fit the panel");
-    // The group of five sits in the middle of the panel's height (the owner's wish; my round-2
-    // test said "at the top", which was wrong).
-    let group_mid = start + item_h * 2.5;
-    assert!((group_mid - (p.y + p.h * 0.5)).abs() < 1.0, "the five items are centred in the panel: group middle {group_mid}, panel middle {}", p.y + p.h * 0.5);
+    // The panel is only as tall as its items (the floating bar's padding above the first and
+    // below the last, like that bar turned upright) and sits in the middle of the screen's height.
+    let pad = glass_parts::BAR_PAD_DP * D;
+    let (first_top, last_bottom) = (start, start + item_h * 5.0 - 4.0 * D);
+    assert!((p.y - (first_top - pad)).abs() < 0.5 && (p.y + p.h - (last_bottom + pad)).abs() < 0.5, "the panel hugs the items: panel {}..{}, items {first_top}..{last_bottom}, padding {pad}", p.y, p.y + p.h);
+    let safe_mid = (st.top_ins + st.height - st.bot_ins) * 0.5;
+    assert!((p.y + p.h * 0.5 - safe_mid).abs() < 1.0, "the panel is in the middle of the screen's height: panel middle {}, screen middle {safe_mid}", p.y + p.h * 0.5);
+    assert!(p.h < st.height * 0.6, "not from the top of the screen to the bottom: {} of {}", p.h, st.height);
     assert!(p.x > 0.0 && p.x + p.w < st.side_frame(), "the panel is inset from the strip's edges");
     for (i, tab) in MainTab::ALL.iter().enumerate() {
         let (x, y) = (p.x + p.w * 0.5, start + item_h * (i as f32 + 0.5) - 2.0 * D);
@@ -338,4 +342,16 @@ fn wide_touch_is_the_modern_phone_with_the_rail_and_560_dp_of_room() {
     let (_db, mut st) = fold(Look::Modern, 2);
     st.desktop = true;
     assert!(!st.wide_touch());
+}
+
+#[test]
+fn on_a_short_screen_the_rails_panel_takes_the_height_there_is_with_8_dp_from_the_safe_edges() {
+    let (_db, mut st) = fold(Look::Modern, 4);
+    st.set_window_width(830.0 * D);
+    for h in [330.0, 300.0, 250.0] {
+        st.height = h * D;
+        let (p, (start, item_h)) = (st.rail_panel_rect(), st.sidebar_layout());
+        assert!((p.y - (st.top_ins + 8.0 * D)).abs() < 0.5 && (p.y + p.h - (st.height - st.bot_ins - 8.0 * D)).abs() < 0.5, "{h} dp: the panel takes the height there is: {p:?}");
+        assert!(start >= p.y && start + item_h * 5.0 - 4.0 * D <= p.y + p.h + 0.5, "{h} dp: all five items inside the panel, nothing cut");
+    }
 }
