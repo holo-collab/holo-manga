@@ -17,12 +17,17 @@ const W: u32 = 1725;
 const H: u32 = 2075;
 
 fn fold(dark: bool) -> (MangaDb, AppState) {
+    fold_at(dark, D, W, H)
+}
+
+/// The same opened Fold on a screen of another sharpness (pixels per dp).
+fn fold_at(dark: bool, d: f32, w: u32, h: u32) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
-    let mut st = AppState::new(D);
-    st.width = W as f32;
-    st.height = H as f32;
-    st.top_ins = 24.0 * D;
-    st.bot_ins = 16.0 * D;
+    let mut st = AppState::new(d);
+    st.width = w as f32;
+    st.height = h as f32;
+    st.top_ins = 24.0 * d;
+    st.bot_ins = 16.0 * d;
     st.clock_ms = 1_796_328_000_000;
     st.load_from_db(&db);
     st.settings.look = Look::Modern;
@@ -34,7 +39,7 @@ fn fold(dark: bool) -> (MangaDb, AppState) {
     st.sources = vec![SourceInfo { id: 5, name: "Source".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
     st.screen = Screen::Main(MainTab::More);
     st.cmds.clear();
-    st.set_window_width(W as f32);
+    st.set_window_width(w as f32);
     st.fit_frame();
     (db, st)
 }
@@ -120,6 +125,38 @@ fn settings_draws_its_list_of_sections_beside_the_open_section_and_marks_the_ope
     }
 }
 
+
+#[test]
+fn no_hairline_between_the_settings_list_and_the_open_section() {
+    // The test phone at the Fold's shape: 1.5625 pixels per dp, so the rail and the list both
+    // end inside a pixel. The seam between the list and the section's page must be the page's
+    // colour all the way down, not a line of the screen's clear colour.
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (w, h, d) = (1080u32, 1296u32, 1.5625f32);
+    let (_db, mut st) = fold_at(false, d, w, h);
+    st.push_screen(Screen::Settings);
+    let mut batch = Batch::new();
+    for _ in 0..30 {
+        st.advance_motion_ms(100.0);
+        draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+    }
+    let px = gl.capture((w, h));
+    let at = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y * w + x) * 4) as usize;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    let seam = st.frame_shift() as u32;
+    let y0 = (st.header_bottom() + 4.0 * d) as u32;
+    let bg = at(seam - 6, y0);
+    let mut worst = 0;
+    for y in y0..h - (40.0 * d) as u32 {
+        for x in seam - 2..=seam + 2 {
+            let p = at(x, y);
+            worst = worst.max((0..3).map(|k| (p[k] as i32 - bg[k] as i32).abs()).max().unwrap());
+        }
+    }
+    assert!(worst <= 3, "a line runs down the seam: {worst} steps off the page colour");
+}
 
 const NOW: i64 = 1_796_328_000_000;
 const DAY: i64 = 86_400_000;

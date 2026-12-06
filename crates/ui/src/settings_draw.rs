@@ -448,9 +448,12 @@ pub(crate) fn draw_settings_list(gl: &manga_platform::Gl, r: &mut Renderer, batc
         manga_core::ui::Screen::SettingsSub(s) => Some(s),
         _ => None,
     };
-    // The strip is the page's colour (the window behind it is not).
+    // The strip is the page's colour (the window behind it is not). It runs one pixel into
+    // the page: the two meet inside a pixel on most screens, and edge to edge they would leave
+    // a hairline of the screen's clear colour down the seam.
     let x0 = -manga_core::ui::SETTINGS_PANE_W_DP * d;
-    batch.rect(Rect::new(x0, 0.0, -x0, st.height), Rgba::hex(under), 0.0);
+    let strip_w = -x0 + 1.0;
+    batch.rect(Rect::new(x0, 0.0, strip_w, st.height), Rgba::hex(under), 0.0);
     let (em, ink) = (pal.px(Role::RowTitle, d), Rgba::hex(pal.text));
     for (sec, rc) in manga_core::ui::SettingsSection::HUB.iter().zip(rows.iter()) {
         if rc.y + rc.h < hb || rc.y > bottom {
@@ -468,7 +471,7 @@ pub(crate) fn draw_settings_list(gl: &manga_platform::Gl, r: &mut Renderer, batc
     // The header covers rows scrolled under it.
     let h = st.settings_list_header();
     batch.mark_controls();
-    batch.rect(Rect::new(x0, 0.0, -x0, hb), Rgba::hex(under), 0.0);
+    batch.rect(Rect::new(x0, 0.0, strip_w, hb), Rgba::hex(under), 0.0);
     let back = h.lead.unwrap_or_default();
     let fill = crate::draw_ui::control_glass(st);
     glass::draw_capsule(batch, pal, d, back, fill, under);
