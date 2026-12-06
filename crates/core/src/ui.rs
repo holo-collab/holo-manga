@@ -1517,6 +1517,8 @@ pub struct AppState {
     pub rtx_files_needed: bool,
     /// The Torrentio add-on is on this device (the host says so); its sources are listed only then.
     pub torrentio_ready: bool,
+    /// How many players have been opened; each starts its subtitle numbers where the last stopped.
+    pub(crate) player_sessions: u64,
     /// The computer can sharpen pages with NVIDIA's RTX Video Super Resolution.
     pub rtx_pages: bool,
     /// The video player makes in-between frames with NVIDIA's RTX Video Frame Generation.
@@ -1856,6 +1858,7 @@ impl AppState {
             window_full: false,
             rtx_files_needed: false,
             torrentio_ready: false,
+            player_sessions: 0,
             rtx_pages: false,
             rtx_frames: false,
             metalfx: false,
@@ -5211,7 +5214,12 @@ impl AppState {
         } else {
             self.cmds.push(AppCmd::PlayerScreen { on: true });
         }
-        self.player = Some(crate::player::PlayerState::new(manga, episodes, idx, back));
+        let mut player = crate::player::PlayerState::new(manga, episodes, idx, back);
+        // The drawing keeps the last subtitle it parsed under its number: a new player must not
+        // count its numbers from zero again and meet one it still holds.
+        self.player_sessions += 1;
+        player.sub_gen = self.player_sessions << 32;
+        self.player = Some(player);
         if let Some(p) = self.player.as_mut() {
             p.pip = was_pip;
             p.upright_lock = upright_lock;

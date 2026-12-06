@@ -160,11 +160,19 @@ class PlayerHost(
                     (0 until g.length).map { g.getTrackFormat(it).sampleMimeType.orEmpty() to g.isTrackSupported(it) }
                 }
                 if (player === p && needsAv1Fallback(video)) switchToAv1(p)
-                if (player === p) onFileTracks(FileTracks.json(rawTracks(tracks)))
+                if (player === p) {
+                    val json = FileTracks.json(rawTracks(tracks))
+                    Log.i(TAG, "tracks in the file: $json")
+                    onFileTracks(json)
+                }
             }
 
             override fun onCues(cueGroup: CueGroup) {
-                if (player === p) onCue(FileTracks.cueText(cueGroup.cues.map { if (it.bitmap == null) it.text else null }))
+                if (player === p) {
+                    val text = FileTracks.cueText(cueGroup.cues.map { if (it.bitmap == null) it.text else null })
+                    Log.d(TAG, "cue at ${p.currentPosition} ms: ${text.length} characters")
+                    onCue(text)
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {

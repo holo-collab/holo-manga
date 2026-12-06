@@ -293,3 +293,32 @@ fn the_phones_track_list_is_read_as_the_player_wrote_it() {
     st.on_file_tracks_json(r#"{"tracks":[{"id":"x"}]}"#);
     assert!(st.player.as_ref().unwrap().file_tracks.is_empty());
 }
+
+#[test]
+fn a_new_player_never_reuses_a_subtitle_number_the_drawing_may_still_hold() {
+    // The drawing keeps the last parsed subtitle under its number and re-reads only when the
+    // number changes; a player that started counting again from zero could show the old one.
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..5 {
+        st.on_cue_text(Some(format!("Line {i}")));
+        seen.insert(st.player.as_ref().unwrap().sub_gen);
+        st.on_cue_text(None);
+        seen.insert(st.player.as_ref().unwrap().sub_gen);
+    }
+    // Another video in the same app run.
+    let m = st.player.as_ref().unwrap().manga.clone();
+    let eps = st.player.as_ref().unwrap().episodes.clone();
+    st.open_player(m, eps, 0);
+    let mut later = vec![st.player.as_ref().unwrap().sub_gen];
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.mkv","headers":{},"subtitles":[]}"#, "");
+    later.push(st.player.as_ref().unwrap().sub_gen);
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    st.on_cue_text(Some("Line".into()));
+    later.push(st.player.as_ref().unwrap().sub_gen);
+    assert!(later.iter().all(|g| !seen.contains(g)), "{later:?} met {seen:?}");
+}
