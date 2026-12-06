@@ -130,7 +130,7 @@ fn at_form_with(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32
 /// itself (`params[1]`, how much of the body is held back), so the pane does not pop in whole
 /// on the first frame. Everything else (and flat glass, which also scales its light edge) fades
 /// by its colour.
-fn fade(mut i: Instance, a: f32) -> Instance {
+pub(crate) fn fade(mut i: Instance, a: f32) -> Instance {
     if i.params[3] == manga_draw::batch::KIND_GLASS {
         // Glass's light edge is added by the shader on top of its colour, so every kind of glass
         // scales it by `materialise` (flat glass also fades its colour, below).
