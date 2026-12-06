@@ -58,7 +58,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
         for (rect, b) in &row.buttons {
             let (kind, danger) = match b {
                 AddonButton::Download | AddonButton::TryAgain => (ButtonKind::Primary, false),
-                AddonButton::Cancel => (ButtonKind::Tinted, false),
+                AddonButton::Cancel | AddonButton::Settings => (ButtonKind::Tinted, false),
                 AddonButton::Delete => (ButtonKind::Quiet, true),
             };
             draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
@@ -73,4 +73,14 @@ pub(crate) fn draw_addon_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let Some(a) = st.addons.asking_delete else { return };
     let (title, text) = a.delete_question();
     crate::pages_draw::draw_alert(gl, r, batch, st, b, buttons, &title, text, "Delete");
+}
+
+/// The notice shown once the first time one of the add-on's sources is opened: one box, one
+/// OK button, drawn as every alert is.
+pub(crate) fn draw_torrentio_notice(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some((b, ok)) = st.torrentio_notice_rects() else { return };
+    crate::pages_draw::draw_alert_with(
+        gl, r, batch, st, b, None, ok, manga_core::ui::TORRENTIO_NOTICE_TITLE, manga_core::ui::TORRENTIO_NOTICE_TEXT, manga_core::ui::TORRENTIO_NOTICE_OK,
+        manga_core::ui::AppState::torrentio_notice_lines(), false,
+    );
 }

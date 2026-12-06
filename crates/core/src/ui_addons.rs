@@ -12,6 +12,8 @@ const ADDON_GAP_DP: f32 = 12.0;
 const ADDON_SIDE_DP: f32 = 16.0;
 const BUTTON_H_DP: f32 = 36.0;
 const BUTTON_W_DP: f32 = 108.0;
+/// Two buttons on one row stand this far apart.
+const ADDON_BTN_GAP_DP: f32 = 8.0;
 /// A capsule button (18 dp radius) in the card's corner is concentric with the 26 dp curve at 8 dp.
 const CORNER_G_BUTTON_DP: f32 = 8.0;
 
@@ -261,7 +263,10 @@ impl AppState {
                 self.npu_ready = false;
             }
             Addon::TranslationPack => self.translate_pack_busy = false,
-            Addon::Torrentio => self.on_torrentio_present(false),
+            Addon::Torrentio => {
+                self.torrentio_settings_forgotten();
+                self.on_torrentio_present(false);
+            }
         }
         self.toast(format!("Deleted {}", a.short()));
     }
@@ -269,7 +274,15 @@ impl AppState {
     /// The host says whether the add-on is on this device. Its sources join the Browse list
     /// when it is and leave it when it is not.
     pub fn on_torrentio_present(&mut self, present: bool) {
+        let was = self.torrentio_ready;
         self.torrentio_ready = present;
+        if present && !was {
+            // The add-on is told what the app shows, whenever it starts.
+            self.send_torrentio_settings();
+        }
+        if !present {
+            self.torrentio_gone();
+        }
         let list = std::mem::take(&mut self.sources);
         self.on_sources_loaded(list);
     }
@@ -293,12 +306,19 @@ impl AppState {
                 let card = Rect::new(x, top + i as f32 * (ADDON_ROW_DP + ADDON_GAP_DP) * d, w, ADDON_ROW_DP * d);
                 let state = self.addon_state(addon);
                 let by = card.y + card.h - (CORNER_G_BUTTON_DP + BUTTON_H_DP) * d;
-                let buttons = state
-                    .buttons()
+                // Buttons stand right to left from the card's corner, the last one in the corner.
+                let mut list = state.buttons();
+                if addon == Addon::Torrentio && matches!(state, AddonState::Ready { .. }) {
+                    list.insert(0, AddonButton::Settings);
+                }
+                let n = list.len();
+                let buttons = list
                     .into_iter()
-                    .map(|b| {
+                    .enumerate()
+                    .map(|(i, b)| {
                         let bw = BUTTON_W_DP * d;
-                        (Rect::new(card.x + card.w - CORNER_G_BUTTON_DP * d - bw, by, bw, BUTTON_H_DP * d), b)
+                        let from_right = (n - 1 - i) as f32;
+                        (Rect::new(card.x + card.w - CORNER_G_BUTTON_DP * d - bw - from_right * (bw + ADDON_BTN_GAP_DP * d), by, bw, BUTTON_H_DP * d), b)
                     })
                     .collect();
                 let text_x = card.x + 16.0 * d;
@@ -393,6 +413,9 @@ impl AppState {
                 AddonButton::Download | AddonButton::TryAgain => self.addon_get(row.addon),
                 AddonButton::Cancel => self.addon_cancel(row.addon),
                 AddonButton::Delete => self.addon_ask_delete(row.addon),
+                AddonButton::Settings => {
+                    self.open_torrentio_settings();
+                }
             }
             return;
         }

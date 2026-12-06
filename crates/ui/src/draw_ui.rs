@@ -396,6 +396,9 @@ fn draw_app_frame(
     if st.addons.asking_delete.is_some() {
         crate::addons_draw::draw_addon_dialog(gl, r, batch, st);
     }
+    if st.torrentio_notice {
+        crate::addons_draw::draw_torrentio_notice(gl, r, batch, st);
+    }
     // The Download list is a sheet like the others; the title's glass menus move on their own.
     let mut over_to = batch.len();
     if st.screen == Screen::MangaDetail {
@@ -5899,6 +5902,8 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Browse => LineIcon::Compass,
             SettingsSection::DataStorage => LineIcon::Data,
             SettingsSection::Translation | SettingsSection::AiService => LineIcon::Translate,
+            // Never in the list of sections (its page opens from the add-on's row).
+            SettingsSection::Torrentio => LineIcon::Player,
             SettingsSection::About => LineIcon::Info,
         };
         let icon = match sec {
@@ -5909,6 +5914,7 @@ fn draw_settings_hub(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             SettingsSection::Browse => MenuIcon::Browse,
             SettingsSection::DataStorage => MenuIcon::Storage,
             SettingsSection::Translation | SettingsSection::AiService => MenuIcon::Translate,
+            SettingsSection::Torrentio => MenuIcon::Player,
             SettingsSection::About => MenuIcon::About,
         };
         if modern {

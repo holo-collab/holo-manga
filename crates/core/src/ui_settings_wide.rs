@@ -479,6 +479,7 @@ impl AppState {
                     ),
                 })
                 .collect(),
+            SettingsSection::Torrentio => self.torrentio_rows(),
             SettingsSection::About => vec![
                 ("Holo Manga", "Version 0.6.1".into(), SetRowKind::Action("")),
                 ("Renderer", self.renderer_words(), SetRowKind::Action("")),
@@ -533,6 +534,7 @@ impl AppState {
             SettingsSection::DataStorage => DataRow::ALL.len(),
             SettingsSection::Translation => TR_COUNT,
             SettingsSection::AiService => self.ai_service_rows().len(),
+            SettingsSection::Torrentio => self.torrentio_rows().len(),
             SettingsSection::About => 5,
         }
     }

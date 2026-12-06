@@ -445,6 +445,7 @@ fn section_line_icon(sec: manga_core::ui::SettingsSection) -> LineIcon {
         S::Browse => LineIcon::Compass,
         S::DataStorage => LineIcon::Data,
         S::Translation | S::AiService => LineIcon::Translate,
+        S::Torrentio => LineIcon::Player,
         S::About => LineIcon::Info,
     }
 }

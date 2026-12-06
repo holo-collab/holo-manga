@@ -50,8 +50,10 @@ fn every_label(st: &mut AppState) -> Vec<String> {
         out.extend(st.global_search_sources().into_iter().flat_map(|s| [s.name, s.lang, s.pkg_name, s.base_url]));
         out.extend(st.filtered_sources().into_iter().map(|s| s.name));
     }
-    for sec in SettingsSection::HUB.into_iter().chain([SettingsSection::AiService, SettingsSection::About]) {
-        out.push(sec.title().to_string());
+    for sec in SettingsSection::HUB.into_iter().chain([SettingsSection::AiService, SettingsSection::Torrentio, SettingsSection::About]) {
+        if sec != SettingsSection::Torrentio {
+            out.push(sec.title().to_string());
+        }
         for (title, desc, _) in st.settings_rows(sec) {
             out.push(title);
             out.push(desc);
@@ -188,4 +190,26 @@ fn the_reserved_ids_and_token() {
     assert!(is_torrentio_source(7_340_000_000) && is_torrentio_source(7_340_000_099));
     assert!(!is_torrentio_source(7_339_999_999) && !is_torrentio_source(7_340_000_100) && !is_torrentio_source(0));
     assert_eq!(TORRENTIO_TOKEN, "tio|");
+}
+
+#[test]
+fn without_the_addon_the_settings_the_notice_and_the_lists_cannot_be_opened() {
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = device(look);
+        assert!(!st.open_torrentio_settings());
+        assert!(st.settings_rows(SettingsSection::Torrentio).is_empty());
+        assert!(!st.settings_row_choice(SettingsSection::Torrentio, 0));
+        st.settings_row_tap(SettingsSection::Torrentio, 0, &db);
+        assert!(st.choice_menu.is_none());
+        assert!(st.cmds.is_empty(), "{:?}", st.cmds);
+        // A reserved source cannot be opened into the notice, and no question or panel shows.
+        st.open_source(torrentio_sources().remove(0));
+        assert!(!st.torrentio_notice && st.torrentio_notice_rects().is_none());
+        assert!(st.modal_shape().is_none());
+        // Words of the page and the notice never come from any list the page can show.
+        let all = every_label(&mut st);
+        assert!(all.iter().all(|l| !l.contains("Use mobile data") && !l.contains("Video storage") && !l.contains("Upload speed")), "{all:?}");
+        // The Add-ons row's own question is the one place that names it.
+        assert_eq!(st.addon_state(Addon::Torrentio).buttons(), [AddonButton::Download]);
+    }
 }

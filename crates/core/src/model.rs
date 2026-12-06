@@ -692,6 +692,17 @@ pub struct AppSettings {
     pub translate_language: String,
     /// Translation: source languages whose readers to download, e.g. "ja,ko,zh".
     pub translate_sources: String,
+    /// Torrentio add-on: how much kept videos may take, in GB (0 = the device's own default:
+    /// 5 on a phone, 20 on a computer).
+    pub torrentio_store_gb: u32,
+    /// Torrentio add-on: how fast others may take parts from us, KB a second (0 = no limit).
+    pub torrentio_up_kbps: u32,
+    /// Torrentio add-on: may it use mobile data (phones).
+    pub torrentio_mobile_data: bool,
+    /// Torrentio add-on: the link pasted from Torrentio's configure page ("" = its defaults).
+    pub torrentio_link: String,
+    /// Torrentio add-on: the first-use notice has been shown.
+    pub torrentio_notice_seen: bool,
     /// Translation service: "openai", "anthropic", "gemini", or "" before one is picked.
     pub translate_kind: String,
     /// Translation service address (OpenAI-compatible services only).
@@ -799,6 +810,11 @@ impl Default for AppSettings {
             download_sharpen: false,
             translate_language: "English".into(),
             translate_sources: "ja,ko,zh".into(),
+            torrentio_store_gb: 0,
+            torrentio_up_kbps: 500,
+            torrentio_mobile_data: false,
+            torrentio_link: String::new(),
+            torrentio_notice_seen: false,
             translate_kind: String::new(),
             translate_address: String::new(),
             translate_model: String::new(),

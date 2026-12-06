@@ -195,6 +195,8 @@ struct Shared {
     /// Where its file comes from (the release, or the test override).
     tio_base: Mutex<String>,
     tio_stop: crate::addons::Stop,
+    /// The add-on's settings as the app last said them: posted when it starts and on change.
+    tio_settings: Mutex<Option<Value>>,
 }
 
 pub struct Host {
@@ -292,6 +294,12 @@ impl Shared {
         }
         log::info!("starting the Torrentio add-on");
         let t = Arc::new(Torrentio::start_with(&self.data, &pin)?);
+        // What the app shows for its settings is what the add-on works with, from the start.
+        if let Some(want) = self.tio_settings.lock().unwrap().clone() {
+            if let Err(e) = t.set_settings(&want) {
+                log::warn!("the add-on did not take its settings: {e}");
+            }
+        }
         *slot = Some(t.clone());
         Ok(t)
     }
@@ -659,6 +667,7 @@ impl Host {
             tio_getting: std::sync::atomic::AtomicBool::new(false),
             tio_base: Mutex::new(torrentio::base()),
             tio_stop: crate::addons::Stop::default(),
+            tio_settings: Mutex::new(None),
         });
         let watch = Arc::downgrade(&shared);
         let _ = std::thread::Builder::new().name("ext-idle".into()).spawn(move || {
@@ -945,6 +954,19 @@ impl Host {
             }),
             AppCmd::GetTorrentio => self.get_torrentio(),
             AppCmd::CancelAddon(Addon::Torrentio) => s.tio_stop.press(),
+            // Kept for its next start; sent now only if it is running (settings never start it).
+            AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => {
+                let want = json!({"store_limit_bytes": store_limit_bytes, "up_limit_bps": up_limit_bps, "mobile_data": mobile_data, "torrentio_base": torrentio_base});
+                *s.tio_settings.lock().unwrap() = Some(want.clone());
+                self.lists.run(move || {
+                    if let Some(t) = s.tio_running() {
+                        match t.set_settings(&want) {
+                            Ok(_) => {}
+                            Err(e) => s.send(Msg::Toast(e)),
+                        }
+                    }
+                });
+            }
             AppCmd::DeleteAddon(Addon::Torrentio) => self.delete_torrentio(),
             AppCmd::OpenSourceSettings { source_id } => self.lists.run(move || s.send_settings(source_id)),
             // The add-on lists every version at once: there is no server left to open.
@@ -1481,6 +1503,50 @@ mod tests {
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1, "the add-on's process is gone");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&src);
+    }
+
+    fn requests(dir: &Path) -> Vec<String> {
+        std::fs::read_to_string(torrentio::dir(dir).join("data/requests.log")).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default()
+    }
+
+    fn change(store: u64) -> AppCmd {
+        AppCmd::TorrentioSettings { store_limit_bytes: store, up_limit_bps: 0, mobile_data: false, torrentio_base: "stremio://torrentio.strem.fun/qualityfilter=4k/manifest.json".into() }
+    }
+
+    fn waits_for(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < end, "gave up after 10 s waiting for {what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_changed_setting_reaches_the_running_addon() {
+        let (host, rx, dir) = with_addon("tio-set");
+        host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }));
+        host.handle(change(10_000_000_000));
+        waits_for("the add-on to be told", || requests(&dir).iter().any(|r| r.starts_with("POST /") && r.contains("/settings ")));
+        let line = requests(&dir).into_iter().find(|r| r.contains("/settings ")).unwrap();
+        let body: Value = serde_json::from_str(line.split_once("/settings ").unwrap().1).unwrap();
+        assert_eq!(body["store_limit_bytes"], 10_000_000_000u64);
+        assert_eq!(body["up_limit_bps"], 0);
+        assert_eq!(body["mobile_data"], false);
+        assert_eq!(body["torrentio_base"], "stremio://torrentio.strem.fun/qualityfilter=4k/manifest.json");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_alone_never_start_the_addon_and_are_sent_when_it_starts() {
+        let (host, rx, dir) = with_addon("tio-set-late");
+        host.handle(change(5_000_000_000));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(started(&dir), 0, "settings do not wake it");
+        host.handle(AppCmd::FetchSourceFeed { source_id: TIO, feed: BrowseFeed::Popular, query: String::new(), page: 1, filters: String::new() });
+        assert!(matches!(next_not_sources(&rx), Msg::Feed { err: None, .. }));
+        assert!(requests(&dir).iter().any(|r| r.contains("/settings ") && r.contains("5000000000")), "{:?}", requests(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

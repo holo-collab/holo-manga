@@ -1,0 +1,290 @@
+//! The add-on's small settings page, the notice shown once, and what removing it does.
+
+use super::*;
+use crate::addons::*;
+
+fn device(desktop: bool, look: Look) -> (MangaDb, AppState) {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(if desktop { 1.0 } else { 2.0 });
+    st.desktop = desktop;
+    st.width = if desktop { 1280.0 } else { 780.0 };
+    st.height = if desktop { 733.0 } else { 1688.0 };
+    st.settings.look = look;
+    st.settings.setup_done = true;
+    st.settings.new_look_note_seen = true;
+    st.settings.media_kind = MediaKind::Anime;
+    st.on_sources_loaded(vec![SourceInfo { id: 11, name: "AnimeOne".into(), lang: "en".into(), kind: 1, ..Default::default() }]);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn with_addon(desktop: bool, look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = device(desktop, look);
+    st.on_torrentio_present(true);
+    st.cmds.clear();
+    (db, st)
+}
+
+fn sent(st: &AppState) -> Vec<(u64, u64, bool, String)> {
+    st.cmds
+        .iter()
+        .filter_map(|c| match c {
+            AppCmd::TorrentioSettings { store_limit_bytes, up_limit_bps, mobile_data, torrentio_base } => Some((*store_limit_bytes, *up_limit_bps, *mobile_data, torrentio_base.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn row_of(st: &AppState, title: &str) -> usize {
+    st.settings_rows(SettingsSection::Torrentio).iter().position(|r| r.0 == title).unwrap_or_else(|| panic!("no row {title}: {:?}", st.settings_rows(SettingsSection::Torrentio)))
+}
+
+#[test]
+fn the_settings_open_from_the_addon_row_only() {
+    for look in [Look::Modern, Look::Classic] {
+        // Not downloaded: the row offers Download, there is no page and no way to open one.
+        let (_, mut st) = device(false, look);
+        assert_eq!(st.addon_rows().iter().find(|r| r.addon == Addon::Torrentio).unwrap().buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonButton::Download]);
+        assert!(!st.open_torrentio_settings());
+        assert!(!matches!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio)));
+        assert!(st.settings_rows(SettingsSection::Torrentio).is_empty());
+        // Downloaded: the row has Settings and Delete, and Settings opens the page.
+        st.on_torrentio_present(true);
+        st.open_addons();
+        let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
+        assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonButton::Settings, AddonButton::Delete], "{look:?}");
+        let (r, _) = row.buttons[0];
+        st.addons_tap(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Torrentio), "{look:?}");
+        assert!(!st.settings_rows(SettingsSection::Torrentio).is_empty());
+        // It is nowhere else: not in the hub, not in any list of sections.
+        assert!(!SettingsSection::HUB.contains(&SettingsSection::Torrentio));
+        // The other add-ons' rows do not get a Settings button.
+        let others: Vec<_> = st.addon_rows().into_iter().filter(|r| r.addon != Addon::Torrentio).flat_map(|r| r.buttons.into_iter().map(|b| b.1)).collect();
+        assert!(!others.contains(&AddonButton::Settings));
+    }
+}
+
+#[test]
+fn mobile_data_shows_on_phones_only() {
+    let (_, phone) = with_addon(false, Look::Modern);
+    let (_, computer) = with_addon(true, Look::Modern);
+    let titles = |st: &AppState| st.settings_rows(SettingsSection::Torrentio).into_iter().map(|r| r.0).collect::<Vec<_>>();
+    assert!(titles(&phone).contains(&"Use mobile data".to_string()), "{:?}", titles(&phone));
+    assert!(!titles(&computer).contains(&"Use mobile data".to_string()), "{:?}", titles(&computer));
+    assert_eq!(titles(&phone).len(), titles(&computer).len() + 1);
+}
+
+#[test]
+fn the_defaults_are_five_on_a_phone_and_twenty_on_a_computer() {
+    let (_, phone) = with_addon(false, Look::Modern);
+    let (_, computer) = with_addon(true, Look::Modern);
+    assert_eq!(phone.torrentio_store_gb(), 5);
+    assert_eq!(computer.torrentio_store_gb(), 20);
+    assert_eq!(phone.settings.torrentio_up_kbps, 500);
+    assert!(!phone.settings.torrentio_mobile_data);
+    assert_eq!(phone.choice_options(Choice::TorrentioStore).0, ["2 GB", "5 GB", "10 GB", "20 GB", "50 GB"]);
+    assert_eq!(phone.choice_options(Choice::TorrentioStore).1, 1);
+    assert_eq!(computer.choice_options(Choice::TorrentioStore).1, 3);
+    assert_eq!(phone.choice_options(Choice::TorrentioUpload).0, ["100 KB/s", "500 KB/s", "1000 KB/s", "5000 KB/s", "No limit"]);
+    assert_eq!(phone.choice_options(Choice::TorrentioUpload).1, 1);
+}
+
+#[test]
+fn a_changed_limit_is_sent_to_the_addon() {
+    let (db, mut st) = with_addon(false, Look::Modern);
+    // The rows open their lists.
+    let store = row_of(&st, "Video storage");
+    assert_eq!(st.setting_choice_at(SettingsSection::Torrentio, store), Some(Choice::TorrentioStore));
+    st.apply_choice(Choice::TorrentioStore, 2, &db);
+    assert_eq!(sent(&st), [(10_000_000_000, 500_000, false, String::new())]);
+    st.cmds.clear();
+    st.apply_choice(Choice::TorrentioUpload, 4, &db);
+    assert_eq!(sent(&st), [(10_000_000_000, 0, false, String::new())], "No limit is an explicit zero");
+    st.cmds.clear();
+    st.apply_choice(Choice::TorrentioUpload, 0, &db);
+    assert_eq!(sent(&st), [(10_000_000_000, 100_000, false, String::new())]);
+    st.cmds.clear();
+    // The switch.
+    let m = row_of(&st, "Use mobile data");
+    st.settings_row_tap(SettingsSection::Torrentio, m, &db);
+    assert_eq!(sent(&st), [(10_000_000_000, 100_000, true, String::new())]);
+    // Kept across a restart.
+    let again = db.load_settings();
+    assert_eq!((again.torrentio_store_gb, again.torrentio_up_kbps, again.torrentio_mobile_data), (10, 100, true));
+    // A computer sends its own default when nothing was chosen.
+    let (_, mut pc) = device(true, Look::Modern);
+    pc.on_torrentio_present(true);
+    assert_eq!(sent(&pc), [(20_000_000_000, 500_000, false, String::new())], "the add-on is told what the app shows as soon as it is here");
+}
+
+#[test]
+fn a_pasted_link_is_checked_and_sent() {
+    let (db, mut st) = with_addon(true, Look::Modern);
+    let link = row_of(&st, "Torrentio link");
+    st.settings_row_tap(SettingsSection::Torrentio, link, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { kind: PROMPT_TORRENTIO_LINK, .. })), "{:?}", st.cmds);
+    st.cmds.clear();
+    // Another site's link is refused and nothing changes or is sent.
+    st.on_prompt_result(PROMPT_TORRENTIO_LINK, "https://example.com/qualityfilter=4k/manifest.json".into(), &db);
+    assert!(sent(&st).is_empty());
+    assert!(st.settings.torrentio_link.is_empty());
+    assert!(st.active_toast().unwrap().contains("not a link from Torrentio"));
+    // Torrentio's own, in either form.
+    st.on_prompt_result(PROMPT_TORRENTIO_LINK, " stremio://torrentio.strem.fun/qualityfilter=4k/manifest.json ".into(), &db);
+    assert_eq!(sent(&st).last().unwrap().3, "stremio://torrentio.strem.fun/qualityfilter=4k/manifest.json");
+    assert_eq!(db.load_settings().torrentio_link, "stremio://torrentio.strem.fun/qualityfilter=4k/manifest.json");
+    // An empty answer puts the default back.
+    st.cmds.clear();
+    st.on_prompt_result(PROMPT_TORRENTIO_LINK, "  ".into(), &db);
+    assert_eq!(sent(&st).last().unwrap().3, "");
+    assert!(st.settings.torrentio_link.is_empty());
+}
+
+#[test]
+fn the_notice_shows_once_on_first_open_of_an_addon_source() {
+    for look in [Look::Modern, Look::Classic] {
+        let (db, mut st) = with_addon(false, look);
+        // Another source never shows it.
+        st.open_source(st.sources.iter().find(|s| s.id == 11).unwrap().clone());
+        assert!(!st.torrentio_notice);
+        st.screen = Screen::Main(MainTab::Browse);
+        let src = torrentio_sources().remove(0);
+        st.open_source(src.clone());
+        assert!(st.torrentio_notice, "{look:?}");
+        let (kind, _) = st.modal_shape().unwrap();
+        assert_eq!(kind, ModalKind::Notice);
+        assert_eq!(TORRENTIO_NOTICE_TITLE, "Playing from torrents");
+        assert_eq!(
+            TORRENTIO_NOTICE_TEXT,
+            "Videos come from other people's devices, and while you watch, yours shares the parts it has with them. Others can see your internet address while you watch. What you may download depends on where you live."
+        );
+        assert_eq!(TORRENTIO_NOTICE_OK, "OK");
+        // A tap inside the box that is not the button leaves it up; the button closes it.
+        let (b, ok) = st.torrentio_notice_rects().unwrap();
+        st.handle_tap(b.x + 4.0, b.y + 4.0, 0, &db);
+        assert!(st.torrentio_notice);
+        st.handle_tap(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5, 0, &db);
+        assert!(!st.torrentio_notice);
+        assert!(st.settings.torrentio_notice_seen);
+        assert!(db.load_settings().torrentio_notice_seen, "kept, so it never comes back");
+        // Never again: not on the next open, not by search.
+        st.handle_back(&db);
+        st.open_source(src.clone());
+        assert!(!st.torrentio_notice);
+        st.open_source_search(src, "frieren".into());
+        assert!(!st.torrentio_notice);
+    }
+}
+
+#[test]
+fn the_notice_cannot_appear_without_the_addon() {
+    let (_, mut st) = device(false, Look::Modern);
+    st.open_source(torrentio_sources().remove(0));
+    assert!(!st.torrentio_notice);
+    assert!(st.modal_shape().is_none());
+}
+
+fn saved_title(db: &MangaDb, st: &mut AppState) -> MangaItem {
+    let m = db
+        .upsert_manga(&MangaItem { source_id: TORRENTIO_ANIME, url: "kitsu:1".into(), title: "Frieren".into(), kind: 1, in_library: true, ..Default::default() })
+        .unwrap();
+    db.save_settings(&st.settings).unwrap();
+    st.load_from_db(db);
+    m
+}
+
+#[test]
+fn after_removal_saved_titles_stay_and_say_the_addon_is_needed() {
+    let (db, mut st) = with_addon(false, Look::Modern);
+    let m = saved_title(&db, &mut st);
+    st.settings.torrentio_store_gb = 10;
+    st.settings.torrentio_link = "https://torrentio.strem.fun/qualityfilter=4k".into();
+    // The settings page is open when it is removed: the page goes.
+    st.open_addons();
+    assert!(st.open_torrentio_settings());
+    st.on_addon_deleted(Addon::Torrentio);
+    assert!(!st.torrentio_ready);
+    assert!(st.sources.iter().all(|s| !is_torrentio_source(s.id)));
+    assert_eq!(st.screen, Screen::Addons, "the page is gone, the Add-ons page stays");
+    assert!(st.settings_rows(SettingsSection::Torrentio).is_empty());
+    assert!(!st.open_torrentio_settings());
+    // The settings go with it.
+    assert_eq!(st.settings.torrentio_store_gb, 0);
+    assert!(st.settings.torrentio_link.is_empty());
+    // The title is still in the library.
+    assert!(st.visible_library().iter().any(|t| t.title == "Frieren"));
+    // Opening it asks nothing of the add-on and says what is needed, with a way to Add-ons.
+    st.cmds.clear();
+    st.screen = Screen::Main(MainTab::Library);
+    st.open_manga_detail(m, &db);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchMangaDetails { .. } | AppCmd::FetchChapters { .. })), "{:?}", st.cmds);
+    assert_eq!(st.active_toast(), Some("This title needs the Torrentio add-on. Get it in Add-ons."));
+    assert_eq!(st.toast_action(), Some(ToastAction::Addons));
+    assert!(!st.detail_loading);
+    // The same title with the add-on back is asked as before.
+    st.on_torrentio_present(true);
+    st.cmds.clear();
+    let m = st.detail_manga.clone().unwrap();
+    st.open_manga_detail(m, &db);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })));
+}
+
+#[test]
+fn library_update_skips_addon_titles_while_it_is_missing() {
+    let (db, mut st) = with_addon(false, Look::Modern);
+    saved_title(&db, &mut st);
+    st.on_addon_deleted(Addon::Torrentio);
+    st.cmds.clear();
+    let n = st.queue_library_sync();
+    assert_eq!(n, 0);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })), "{:?}", st.cmds);
+    assert!(st.update_errors.is_empty(), "no failure is counted");
+    assert!(st.lib_sync.is_none());
+}
+
+#[test]
+fn delete_question_says_the_store_goes_too() {
+    let (_, text) = Addon::Torrentio.delete_question();
+    assert!(text.contains("videos"), "{text}");
+    assert!(text.contains("deleted"), "{text}");
+    assert!(text.contains("library"), "{text}");
+    // Both looks draw it through the same box; it fits its lines.
+    let (_, mut st) = with_addon(false, Look::Classic);
+    st.addon_ask_delete(Addon::Torrentio);
+    assert!(st.addon_dialog_rects().is_some());
+}
+
+#[test]
+fn removal_stops_the_notice_and_the_settings_page() {
+    let (_, mut st) = with_addon(false, Look::Modern);
+    st.open_source(torrentio_sources().remove(0));
+    assert!(st.torrentio_notice);
+    st.on_addon_deleted(Addon::Torrentio);
+    assert!(!st.torrentio_notice);
+}
+
+/// The page is built from the shared rows: its first row starts where another settings page's
+/// does, on the same left edge and width, and a one-line row is as high as theirs.
+#[test]
+fn the_page_measures_the_same_as_the_other_settings_pages() {
+    for desktop in [false, true] {
+        for look in [Look::Modern, Look::Classic] {
+            let (_, mut st) = with_addon(desktop, look);
+            let one_line = |st: &AppState, sec: SettingsSection| -> Vec<(usize, Rect)> {
+                st.settings_rows(sec).iter().enumerate().filter(|(_, r)| r.1.len() <= 26).map(|(i, _)| (i, st.settings_row_rect(sec, i))).collect()
+            };
+            st.screen = Screen::SettingsSub(SettingsSection::Browse);
+            let b0 = st.settings_row_rect(SettingsSection::Browse, 0);
+            let browse = one_line(&st, SettingsSection::Browse);
+            st.screen = Screen::SettingsSub(SettingsSection::Torrentio);
+            let t0 = st.settings_row_rect(SettingsSection::Torrentio, 0);
+            let tio = one_line(&st, SettingsSection::Torrentio);
+            println!("MEASURE desktop={desktop} {look:?}: browse first ({:.1},{:.1},{:.1}) torrentio first ({:.1},{:.1},{:.1}); one-line rows browse {:?} torrentio {:?}", b0.x, b0.y, b0.w, t0.x, t0.y, t0.w, browse.first().map(|r| r.1.h), tio.first().map(|r| r.1.h));
+            assert_eq!((t0.x, t0.y, t0.w), (b0.x, b0.y, b0.w), "{desktop} {look:?}");
+            if let (Some(a), Some(b)) = (browse.first(), tio.first()) {
+                assert_eq!(a.1.h, b.1.h, "{desktop} {look:?} a one-line row is as high as the other pages'");
+            }
+        }
+    }
+}

@@ -70,6 +70,9 @@ pub enum Choice {
     PlayerSmooth,
     PlayerSmoothMethod,
     PlayerGivesWay,
+    /// The Torrentio add-on's page: how much kept videos may take, and the upload limit.
+    TorrentioStore,
+    TorrentioUpload,
 }
 
 const QUALITIES: [&str; 5] = ["", "1080p", "720p", "480p", "360p"];
@@ -384,6 +387,7 @@ impl AppState {
                 i if Some(i) == self.player_gives_way_row() => Some(Choice::PlayerGivesWay),
                 _ => None,
             },
+            SettingsSection::Torrentio => self.torrentio_choice_at(idx),
             _ => None,
         }
     }
@@ -482,6 +486,7 @@ impl AppState {
                 };
                 (all.iter().map(|m| name(m).to_string()).collect(), pos(all.iter().position(|m| *m == s.player_smooth_method)))
             }
+            Choice::TorrentioStore | Choice::TorrentioUpload => self.torrentio_choice_options(c),
             Choice::PlayerGivesWay => (
                 vec!["Keep sharpness".to_string(), "Keep smooth motion".to_string()],
                 pos(Some(usize::from(s.player_gives_way == crate::model::GiveWay::SmoothMotion))),
@@ -610,6 +615,10 @@ impl AppState {
     }
 
     pub(crate) fn apply_choice(&mut self, c: Choice, i: usize, db: &MangaDb) {
+        if matches!(c, Choice::TorrentioStore | Choice::TorrentioUpload) {
+            self.apply_torrentio_choice(c, i, db);
+            return;
+        }
         match c {
             Choice::LibraryDisplay => self.settings.library_display = LibraryDisplay::ALL[i.min(2)],
             Choice::GridColumns => self.settings.library_columns = COLUMNS[i.min(2)],
@@ -657,6 +666,7 @@ impl AppState {
             Choice::PlayerGivesWay => {
                 self.settings.player_gives_way = if i == 1 { crate::model::GiveWay::SmoothMotion } else { crate::model::GiveWay::Sharpness };
             }
+            Choice::TorrentioStore | Choice::TorrentioUpload => {}
         }
         let _ = db.save_settings(&self.settings);
     }
