@@ -168,3 +168,53 @@ fn the_list_is_clickable_on_a_computer() {
     let r = row_of(&st, SheetRow::Mode(ReaderMode::Ltr));
     assert!(st.hover_spot_at(r.x + 4.0, r.y + 4.0).is_some());
 }
+
+// ---- the list grows out of the settings button (E13) ----
+
+fn settle(st: &mut AppState) {
+    let mut n = 0;
+    while st.needs_scroll_frame() {
+        st.advance_motion_ms(16.0);
+        n += 1;
+        assert!(n < 600, "never settles");
+    }
+}
+
+#[test]
+fn the_reader_settings_grow_out_of_their_button_and_shrink_back() {
+    let (db, mut st) = reader(ReaderMode::Rtl);
+    st.settings.look = Look::Modern;
+    st.settings.frosted_glass = true;
+    let b = st.reader_settings_button();
+    st.open_reader_settings();
+    st.advance_motion_ms(0.0);
+    let v = st.pop_view().expect("a glass panel in Modern with Frosted glass on");
+    assert_eq!(v.panel, Some(PanelKind::ReaderSettings));
+    assert_eq!(v.source, b, "it starts at the settings button");
+    assert_eq!(v.rect, st.reader_sheet_rect());
+    assert!(!v.dim, "a list from a button does not dim the page");
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [b.x, b.y, b.w, b.h]);
+    settle(&mut st);
+    let s = st.pop_shape(&v);
+    assert_eq!([s.x, s.y, s.w, s.h], [v.rect.x, v.rect.y, v.rect.w, v.rect.h]);
+    // A tap outside shrinks it back.
+    tap(&mut st, &db, 4.0, 4.0, 5000);
+    assert!(!st.reader_sheet_open);
+    let g = st.pop_view().expect("drawn while it shrinks");
+    assert_eq!(g.rect, v.rect);
+    settle(&mut st);
+    assert!(st.pop_view().is_none());
+}
+
+#[test]
+fn reader_settings_in_classic_or_without_glass_have_no_grown_panel() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (_db, mut st) = reader(ReaderMode::Rtl);
+        st.settings.look = look;
+        st.settings.frosted_glass = frosted;
+        st.open_reader_settings();
+        st.advance_motion_ms(0.0);
+        assert!(st.pop_view().is_none(), "{look:?} frosted {frosted}");
+    }
+}

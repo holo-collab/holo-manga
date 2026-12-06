@@ -88,6 +88,9 @@ impl AppState {
         if self.title_menu == Some(TitleMenu::Download) && self.dl_sheet().is_some() {
             return Some(PanelKind::Download);
         }
+        if self.reader_sheet_open && self.screen == Screen::Reader {
+            return Some(PanelKind::ReaderSettings);
+        }
         None
     }
 
@@ -176,6 +179,9 @@ impl AppState {
             PanelKind::Download => {
                 let sh = self.dl_sheet()?;
                 (self.title_flow().download, sh.sheet, sh.rows.to_vec(), false, 0)
+            }
+            PanelKind::ReaderSettings => {
+                (self.reader_settings_button(), self.reader_sheet_rect(), self.reader_sheet_rows().into_iter().map(|(r, _)| r).collect(), false, 0)
             }
             _ => return None,
         };

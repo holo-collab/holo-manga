@@ -5974,8 +5974,10 @@ fn draw_reader_screen(
         }
     }
 
-    if st.reader_sheet_open {
-        draw_reader_sheet(gl, r, batch, st);
+    if st.pop_glass() {
+        draw_reader_panel(gl, r, batch, st);
+    } else if st.reader_sheet_open {
+        draw_reader_sheet(gl, r, batch, st, false);
     }
 
     draw_hover(gl, r, batch, st);
@@ -5985,12 +5987,26 @@ fn draw_reader_screen(
 
 /// The reader's settings list along the bottom: the four reading modes with the current one
 /// ticked, "Use for every series" when this series differs, then two switches.
-fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+/// The reader's settings as the glass panel that grows out of the settings button (Modern with
+/// Frosted glass on): the reader's dark glass, no dim over the page.
+fn draw_reader_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some(view) = crate::grow::view_of(st, manga_core::ui::PanelKind::ReaderSettings) else { return };
+    let from = batch.len();
+    if st.reader_sheet_open {
+        draw_reader_sheet(gl, r, batch, st, true);
+    }
+    // Solid: the bars are still drawn behind it and must not show through the words.
+    crate::grow::finish(batch, st, &view, from, crate::grow::Frame { pal: &crate::palette::READER, fill: Fill::Solid, under: 0 });
+}
+
+fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, grown: bool) {
     use manga_core::ui::SheetRow;
     let Some(reader) = st.reader.as_ref() else { return };
     let d = st.density;
-    // Dim the page so the list reads as on top of it.
-    batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
+    // Dim the page so the list reads as on top of it (the grown panel hangs from a button: no dim).
+    if !grown {
+        batch.rect(Rect::new(0.0, 0.0, st.width, st.height), Rgba::hex(0x000000).with_alpha(0.45), 0.0);
+    }
     let p = st.reader_sheet_rect();
     // Modern: the reader's dark glass, like its bars. Classic: the square dark panel.
     let modern = st.settings.look == Look::Modern;
@@ -6000,7 +6016,9 @@ fn draw_reader_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     } else {
         (Rgba::hex(0x33B5E5), Rgba::hex(0xF5F5F5), Rgba::hex(0x9A9A9A))
     };
-    if modern {
+    if grown {
+        // The glass is drawn by `grow`.
+    } else if modern {
         // Solid: the bars are still drawn behind it and must not show through the words.
         glass::draw_sheet_frame(batch, rpal, d, p, Fill::Solid, 0);
     } else {
