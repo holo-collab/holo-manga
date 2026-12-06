@@ -283,7 +283,13 @@ impl AppState {
 
     /// How many lines the folded description shows.
     pub fn title_desc_folded_lines(&self) -> usize {
-        if self.desk_title() { DESK_DESC_FOLDED_LINES } else { TITLE_DESC_FOLDED_LINES }
+        if self.desk_title() {
+            DESK_DESC_FOLDED_LINES
+        } else if self.title_two_pane() {
+            self.wide_desc_folded_lines()
+        } else {
+            TITLE_DESC_FOLDED_LINES
+        }
     }
 
     fn title_name_key(&self) -> u64 {
@@ -727,10 +733,13 @@ impl AppState {
 
     /// The flow with the left pane scrolled by `left_scroll`, and the left pane's height (from
     /// the header's bottom, with its end margin).
-    fn wide_title_layout_at(&self, left_scroll: f32) -> (TitleFlow, f32) {
+    /// The left pane's head with the pane scrolled by `left_scroll`: cover, name, the main
+    /// button or the up-to-date note, the library and download buttons, and where they end.
+    #[allow(clippy::type_complexity)]
+    fn wide_left_head(&self, left_scroll: f32) -> (Rect, Rect, Option<Rect>, Option<Rect>, Rect, Rect, f32) {
         let d = self.density;
         let x0 = gp::SIDE_DP * d;
-        let (lw, gap) = self.title_pane_split();
+        let (lw, _) = self.title_pane_split();
         let hb = self.header_bottom();
         let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
         let ly = ytop - left_scroll;
@@ -750,13 +759,36 @@ impl AppState {
         }
         let h = gp::BTN_STAND_DP * d;
         let (library, download) = Self::title_two_buttons_with(x0, y, lw, h, self.title_library_label(), "Download", d, 14.0 * d);
-        y = download.y + download.h;
+        (cover, name, main, note, library, download, download.y + download.h)
+    }
+
+    /// The folded description in the two-pane page: as many lines as fit between the buttons
+    /// and the pane's foot with the tags under them (never fewer than a phone shows), so the
+    /// room under the buttons is used instead of left empty.
+    fn wide_desc_folded_lines(&self) -> usize {
+        let d = self.density;
+        let end = self.wide_left_head(0.0).6;
+        let tags = if self.title_has_genre() { 12.0 * d + self.title_genre_layout().map_or(1, |l| l.shown(false).2) as f32 * GENRE_ROW_DP * d - 8.0 * d } else { 0.0 };
+        let foot = self.page_bottom() - (HEADER_REST_DP + gp::SIDE_DP) * d;
+        let fit = ((foot - end - 16.0 * d - tags) / (TITLE_DESC_LINE_DP * d)).floor().max(0.0) as usize;
+        fit.clamp(TITLE_DESC_FOLDED_LINES, TITLE_DESC_MAX_LINES)
+    }
+
+    fn wide_title_layout_at(&self, left_scroll: f32) -> (TitleFlow, f32) {
+        let d = self.density;
+        let x0 = gp::SIDE_DP * d;
+        let (lw, gap) = self.title_pane_split();
+        let hb = self.header_bottom();
+        let ytop = hb - HEADER_REST_DP * d + TOP_GAP_DP * d;
+        let (cover, name, main, note, library, download, mut y) = self.wide_left_head(left_scroll);
+        let view = self.title_rows_view();
+        let folded = self.wide_desc_folded_lines();
         let total = self.title_desc_total_lines();
-        let folds = total > TITLE_DESC_FOLDED_LINES;
+        let folds = total > folded;
         let mut desc = None;
         if total > 0 {
             y += 16.0 * d;
-            let lines = if self.detail_desc_expanded { total.min(TITLE_DESC_MAX_LINES) } else { total.min(TITLE_DESC_FOLDED_LINES) };
+            let lines = if self.detail_desc_expanded { total.min(TITLE_DESC_MAX_LINES) } else { total.min(folded) };
             let r = Rect::new(x0, y, lw, lines as f32 * TITLE_DESC_LINE_DP * d);
             y += r.h;
             desc = Some(r);
@@ -769,7 +801,9 @@ impl AppState {
             y += r.h;
             genre = Some(r);
         }
-        let left_h = y + left_scroll - (hb - HEADER_REST_DP * d) + gp::SIDE_DP * d + DESK_END_ROOM_DP * d;
+        // The left pane ends a margin above the screen's foot: with the rail there is no bar
+        // under it to clear, so it needs none of the computer page's end room.
+        let left_h = y + left_scroll - (hb - HEADER_REST_DP * d) + gp::SIDE_DP * d;
         // The right pane.
         let x1 = x0 + lw + gap;
         let w1 = (self.width - x1 - x0).max(1.0);

@@ -215,3 +215,36 @@ fn picking_chapters_keeps_the_left_pane_and_the_tray_sits_beside_the_rail() {
     assert!(tray.x >= 0.0 && tray.x + tray.w <= st.width + 0.5, "the tray is inside the page's room: {tray:?}");
     let _ = db;
 }
+
+#[test]
+fn the_left_pane_shows_as_much_of_the_description_as_fits_instead_of_two_lines() {
+    // A long description on the opened Fold: there is empty room under the buttons, so the
+    // folded description takes it, down to the pane's foot, and the tags still follow it.
+    let long = "A story about a quiet town and the people in it. ".repeat(40);
+    let (_db, st) = page(599.0, 30, "A Title", &long, "Comedy, Drama");
+    let f = st.title_flow();
+    let desc = f.desc.expect("a description");
+    let lines = (desc.h / (TITLE_DESC_LINE_DP * D)).round() as usize;
+    assert!(lines > TITLE_DESC_FOLDED_LINES, "only {lines} lines shown with room to spare");
+    assert_eq!(lines, st.title_desc_folded_lines(), "what is laid out is what is drawn");
+    let genre = f.genre.expect("tags");
+    assert!(genre.y >= desc.y + desc.h, "the tags follow the description");
+    assert!(genre.y + genre.h <= st.page_bottom(), "nothing runs under the foot: {} > {}", genre.y + genre.h, st.page_bottom());
+    assert_eq!(st.title_left_max(), 0.0, "filling the room does not make the pane scroll");
+    assert!(f.desc_folds, "it is still longer than what fits, so a tap opens it");
+
+    // A short description is shown whole and does not fold.
+    let (_db, short) = page(599.0, 30, "A Title", "Three lines of story, give or take, for a short title that says little about itself beyond this.", "Comedy");
+    let f = short.title_flow();
+    let total = short.title_desc_total_lines();
+    assert_eq!((f.desc.unwrap().h / (TITLE_DESC_LINE_DP * D)).round() as usize, total);
+    assert!(!f.desc_folds || total > short.title_desc_folded_lines());
+
+    // A folded phone keeps its two lines.
+    let (_db, mut phone) = page(599.0, 30, "A Title", &long, "Comedy");
+    phone.width = 390.0 * D;
+    phone.set_window_width(390.0 * D);
+    phone.fit_frame();
+    assert!(!phone.title_two_pane());
+    assert_eq!(phone.title_desc_folded_lines(), TITLE_DESC_FOLDED_LINES);
+}
