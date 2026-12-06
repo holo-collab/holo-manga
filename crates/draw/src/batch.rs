@@ -12,6 +12,9 @@ pub const KIND_FROST: f32 = 3.0;
 /// Real glass: the page behind it bends at the rim, a soft blurred middle, tint, light edge (see
 /// `glass`). Needs the backdrop, which the renderer captures before the first glass shape.
 pub const KIND_GLASS: f32 = 4.0;
+/// `params.z` of a glass piece that is a tab mark: a lens (anything over 0.5 is) with a capsule's
+/// look of its own that it turns into continuously (see `Batch::glass_mark`).
+pub const GLASS_MARK: f32 = 2.0;
 /// How much of the glass's usual blur a lens keeps: a small share, so the words and the track
 /// under it stay readable as they bend.
 pub const LENS_BLUR: f32 = 0.18;
@@ -299,6 +302,25 @@ impl Batch {
             [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
             [radius, blur, 1.0, KIND_GLASS],
             [live.touch.0, live.touch.1, 0.0, density],
+        );
+    }
+
+    /// A tab mark: the capsule of the tab bar or of the side rail, ONE shape that is the flat
+    /// capsule at `lens` 0 and the glass lens at `lens` 1, every property (size is the caller's,
+    /// the body's tint and strength, the bend, the light edge, the press light) changing
+    /// continuously between them. `tint` is the lens's body (colour and strength); the capsule
+    /// has the same colour darkened `rest_dark` (0..1, toward black) at `rest_alpha` strength.
+    /// `fade` 0..1 draws the whole piece at that strength (the bar shrinking). Marked
+    /// `params.z` 2, which the shaders read as a lens that also has its capsule. At `lens` 0 and
+    /// `fade` 1 it looks exactly as a `rect` of the capsule's colour does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn glass_mark(&mut self, r: Rect, radius: f32, tint: [f32; 4], rest_dark: f32, rest_alpha: f32, dark: bool, density: f32, thickness: f32, lens: f32, fade: f32, blur: f32) {
+        self.push(
+            r,
+            tint,
+            [thickness, lens, fade, if dark { 1.0 } else { 0.0 }],
+            [radius, blur, GLASS_MARK, KIND_GLASS],
+            [rest_dark, rest_alpha, 0.0, density],
         );
     }
 

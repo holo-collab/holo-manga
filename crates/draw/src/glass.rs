@@ -40,6 +40,9 @@ pub const TABLE: &[(&str, f32)] = &[
     // The dark return edge of the light theme.
     ("G_DARK_EDGE", 0.10),
     ("G_DARK_EDGE_POW", 6.0),
+    // A tab mark (the capsule of the tab bar and of the side rail): as it turns from the flat
+    // capsule into the lens, its press light comes up with its lens amount, to this much.
+    ("G_MARK_PRESS", 0.6),
     // Press light.
     ("G_PRESS_BASE", 0.05),
     ("G_PRESS_GLOW", 0.30),
