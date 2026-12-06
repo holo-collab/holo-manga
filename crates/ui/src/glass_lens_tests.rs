@@ -9,7 +9,9 @@ use manga_draw::batch::{Batch, KIND_GLASS};
 use manga_draw::Rect;
 
 const D: f32 = 3.0;
-const SW: Rect = Rect { x: 100.0, y: 100.0, w: 51.0 * D, h: 31.0 * D };
+/// The box Modern's switch is drawn in (Apple's 64 by 28); Classic's old drawing keeps its own.
+const SW: Rect = Rect { x: 100.0, y: 100.0, w: 64.0 * D, h: 28.0 * D };
+const SW_CLASSIC: Rect = Rect { x: 100.0, y: 100.0, w: 51.0 * D, h: 31.0 * D };
 
 fn hash(b: &Batch) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -20,7 +22,7 @@ fn hash(b: &Batch) -> u64 {
 
 fn switch(pal: &Palette, on: bool) -> Batch {
     let mut b = Batch::new();
-    draw_switch(&mut b, pal, D, SW, on);
+    draw_switch(&mut b, pal, D, if pal.round { SW } else { SW_CLASSIC }, on);
     b
 }
 
@@ -43,10 +45,10 @@ fn at_rest(pal: &Palette, on: bool, page: u64) -> Batch {
 #[test]
 fn without_the_lens_a_switch_draws_exactly_what_it_always_did() {
     const PINS: [(&str, bool, u64); 6] = [
-        ("light", false, 16419232842845358617),
-        ("light", true, 3542291978071344451),
-        ("dark", false, 3799231715603055783),
-        ("dark", true, 10412254573782680112),
+        ("light", false, 7530942873748715787),
+        ("light", true, 17641843637927091270),
+        ("dark", false, 17506160390654900276),
+        ("dark", true, 13759348098019233305),
         ("classic", false, 5141976696976871846),
         ("classic", true, 4326170206195431628),
     ];
@@ -131,7 +133,7 @@ fn at_rest_the_switch_is_a_wide_track_with_a_capsule_knob_wider_than_tall_and_no
         let rects: Vec<[f32; 4]> = pieces(&b).into_iter().map(|p| p.1).collect();
         let track = rects[0];
         assert_eq!(track[2], SW.w, "the track fills the switch's box in width");
-        assert!(track[3] < SW.h, "and is lower than the box");
+        assert_eq!(track[3], SW.h, "and is as high as Apple's 28 dp track");
         let knob = rects.iter().skip(1).filter(|r| r[2] > r[3] * 1.2).count();
         assert!(knob >= 1, "a capsule knob wider than tall: {rects:?}");
     }
@@ -304,14 +306,15 @@ fn a_held_slider_knob_turns_to_a_glass_lens_and_goes_back_to_the_white_knob() {
 }
 
 #[test]
-fn the_switch_box_is_what_it_always_was_so_no_row_changes() {
+fn the_switch_is_apples_64_by_28_and_its_row_gives_it_that_box() {
     use manga_core::ui::glass_parts as gp;
-    assert_eq!((gp::SWITCH_W_DP, gp::SWITCH_H_DP), (51.0, 31.0));
+    assert_eq!((gp::SWITCH_W_DP, gp::SWITCH_H_DP), (64.0, 28.0), "Apple's switch is 64 by 28");
     let row = Rect::new(0.0, 0.0, 360.0 * D, 60.0 * D);
     let g = gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Switch, D);
     let e = g.end.unwrap();
-    assert_eq!((e.w, e.h), (51.0 * D, 31.0 * D));
-    assert!(gp::GLASS_SWITCH_TRACK_H_DP * D <= e.h && gp::GLASS_LENS_W_DP > gp::SWITCH_W_DP * 0.8);
+    assert_eq!((e.w, e.h), (64.0 * D, 28.0 * D));
+    assert_eq!((gp::GLASS_SWITCH_KNOB_W_DP, gp::GLASS_SWITCH_KNOB_H_DP), (36.0, 24.0), "a capsule knob nearly the track's height");
+    assert!(gp::GLASS_SWITCH_TRACK_H_DP * D <= e.h && gp::GLASS_LENS_W_DP > gp::SWITCH_W_DP * 0.6);
 }
 
 #[test]
@@ -425,5 +428,59 @@ mod segmented {
         let on = hash(&control(&gl, &mut r, &CLASSIC, 0, 1.0, 2311));
         assert_eq!(off, on, "Classic has no glass thumb");
         set_touch(None);
+    }
+}
+
+/// The colour of the first piece drawn (the track), as 0xRRGGBB.
+fn first_colour(b: &Batch) -> u32 {
+    let c = b.instances()[0].color;
+    let q = |v: f32| (v * 255.0).round() as u32;
+    (q(c[0]) << 16) | (q(c[1]) << 8) | q(c[2])
+}
+
+#[test]
+fn the_on_track_is_apples_green_in_both_themes_and_with_or_without_the_lens() {
+    for lens in [true, false] {
+        set_lens(lens);
+        set_touch(None);
+        for (k, (pal, green)) in [(&MODERN_DARK, 0x30D158_u32), (&MODERN_LIGHT, 0x34C759)].into_iter().enumerate() {
+            let b = at_rest(pal, true, 7000 + k as u64 + if lens { 0 } else { 10 });
+            let got = first_colour(&b);
+            let diff = |a: u32, b: u32| ((a >> 16) & 0xFF).abs_diff((b >> 16) & 0xFF) + ((a >> 8) & 0xFF).abs_diff((b >> 8) & 0xFF) + (a & 0xFF).abs_diff(b & 0xFF);
+            assert!(diff(got, green) <= 3, "lens {lens} theme {k}: the track is {got:06X}, Apple's is {green:06X}");
+        }
+    }
+    set_lens(true);
+}
+
+#[test]
+fn modern_draws_the_same_capsule_knob_with_frosted_glass_off_as_on() {
+    // Same shapes with the plain material: the track and the capsule knob, no round knob.
+    let shapes = |lens: bool, page: u64| {
+        set_lens(lens);
+        set_touch(None);
+        pieces(&at_rest(&MODERN_DARK, true, page)).into_iter().map(|p| p.1).collect::<Vec<_>>()
+    };
+    let (on, off) = (shapes(true, 7100), shapes(false, 7101));
+    assert_eq!(on, off, "the switch at rest is the same drawing with and without Frosted glass");
+    set_lens(true);
+}
+
+#[test]
+fn the_track_carries_apples_small_marks_a_bar_when_on_and_a_ring_when_off() {
+    set_lens(true);
+    set_touch(None);
+    for (k, on) in [true, false].into_iter().enumerate() {
+        let b = at_rest(&MODERN_DARK, on, 7200 + k as u64);
+        let rects: Vec<[f32; 4]> = pieces(&b).into_iter().map(|p| p.1).collect();
+        let (track, knob_w) = (rects[0], 36.0 * D);
+        // A mark: a small piece inside the track, clear of the knob and much narrower than it.
+        let marks: Vec<&[f32; 4]> = rects.iter().skip(1).filter(|r| r[2] < knob_w * 0.5 && r[3] < track[3] && r[0] >= track[0] && r[0] + r[2] <= track[0] + track[2]).collect();
+        assert!(!marks.is_empty(), "on={on}: no mark on the track: {rects:?}");
+        let knob = rects.iter().skip(1).find(|r| r[2] > knob_w * 0.9).expect("the knob");
+        let mid = track[0] + track[2] * 0.5;
+        let mark_x = marks[0][0] + marks[0][2] * 0.5;
+        // On: the knob is at the right, the bar at the left. Off: the other way round.
+        assert_eq!(mark_x < mid, knob[0] > mid - knob[2] * 0.5, "on={on}: the mark sits on the free side of the track");
     }
 }

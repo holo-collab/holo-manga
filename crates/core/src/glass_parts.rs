@@ -254,15 +254,17 @@ pub const SLOT_DP: f32 = 44.0;
 /// A thumbnail in a picture slot (44 wide); a tile is 44 square.
 pub const THUMB_H_DP: f32 = 62.0;
 pub const END_BOX_DP: f32 = 44.0;
-pub const SWITCH_W_DP: f32 = 51.0;
-pub const SWITCH_H_DP: f32 = 31.0;
+/// Modern's switch is Apple's: a track 64 wide and 28 high (the box a row gives it) with a white
+/// capsule knob 36 by 24, 2 in from the ends.
+pub const SWITCH_W_DP: f32 = 64.0;
+pub const SWITCH_H_DP: f32 = 28.0;
+/// The round knob of the plain switch Classic's code once drew inside a 51 by 31 box (kept for
+/// `switch_knob`, which only that old drawing uses).
 pub const SWITCH_KNOB_DP: f32 = 27.0;
-/// The glass look's switch, drawn inside the same 51 by 31 box (so no row changes): a 24 high
-/// track, a 30 by 20 capsule knob 2 in from the ends, and the lens it turns to while held, 46 by
-/// 34, which stands out of the track's height.
-pub const GLASS_SWITCH_TRACK_H_DP: f32 = 24.0;
-pub const GLASS_SWITCH_KNOB_W_DP: f32 = 30.0;
-pub const GLASS_SWITCH_KNOB_H_DP: f32 = 20.0;
+/// The lens the knob turns to while held, 46 by 34, stands out of the track's height.
+pub const GLASS_SWITCH_TRACK_H_DP: f32 = 28.0;
+pub const GLASS_SWITCH_KNOB_W_DP: f32 = 36.0;
+pub const GLASS_SWITCH_KNOB_H_DP: f32 = 24.0;
 pub const GLASS_SWITCH_PAD_DP: f32 = 2.0;
 pub const GLASS_LENS_W_DP: f32 = 46.0;
 pub const GLASS_LENS_H_DP: f32 = 34.0;
@@ -735,18 +737,14 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_is_51_by_31_with_its_edge_16_from_the_card() {
+    fn a_switch_is_64_by_28_with_its_edge_16_from_the_card() {
         for d in DENSITIES {
             let card = Rect::new(16.0 * d, 0.0, 328.0 * d, 60.0 * d);
             let g = row_grid(card, RowLead::Icon, RowEnd::Switch, d);
             let s = g.end.unwrap();
-            assert!(near(s.w, 51.0 * d) && near(s.h, 31.0 * d));
+            assert!(near(s.w, 64.0 * d) && near(s.h, 28.0 * d));
             assert!(near(card.x + card.w - (s.x + s.w), 16.0 * d));
             assert!(near(s.y + s.h * 0.5, 30.0 * d));
-            let (kx, ky, kr) = switch_knob(s, false, d);
-            assert!(near(kr * 2.0, 27.0 * d) && near(kx - kr, s.x + 2.0 * d) && near(ky, s.y + s.h * 0.5));
-            let (kx, _, _) = switch_knob(s, true, d);
-            assert!(near(kx + kr, s.x + s.w - 2.0 * d), "the knob has 2 dp left when on");
             let b = row_grid(card, RowLead::None, RowEnd::Button(80.0 * d), d).end.unwrap();
             assert!(near(b.h, 36.0 * d) && near(card.x + card.w - (b.x + b.w), 16.0 * d));
         }

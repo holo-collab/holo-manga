@@ -293,7 +293,7 @@ fn modern_more_rows_stand_on_the_row_grid_and_the_grid_is_what_the_text_width_co
         assert!(end.x + end.w <= card.x + card.w + 0.01 && end.y >= card.y && end.y + end.h <= card.y + card.h);
         match info.row {
             MoreRow::DownloadedOnly | MoreRow::Incognito => {
-                assert!(near(end.w, 51.0 * d) && near(end.h, 31.0 * d), "{}: a 51 by 31 switch", info.title);
+                assert!(near(end.w, 64.0 * d) && near(end.h, 28.0 * d), "{}: a 64 by 28 switch", info.title);
                 assert!(near(end.x + end.w, card.x + card.w - 16.0 * d), "{}: 16 from the card", info.title);
             }
             _ => {
@@ -330,8 +330,8 @@ fn a_settings_page_row_puts_its_switch_16_from_the_card_and_its_words_before_it(
     let mut st = phone(Look::Modern);
     let d = st.density;
     for (sec, idx, end, want_w) in [
-        (SettingsSection::Appearance, 2, RowEnd::Switch, 51.0),
-        (SettingsSection::Library, 3, RowEnd::Switch, 51.0),
+        (SettingsSection::Appearance, 2, RowEnd::Switch, 64.0),
+        (SettingsSection::Library, 3, RowEnd::Switch, 64.0),
         (SettingsSection::Library, 0, RowEnd::Glyph, 44.0),
     ] {
         st.screen = Screen::SettingsSub(sec);

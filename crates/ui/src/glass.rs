@@ -560,8 +560,9 @@ pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: R
 
 // ---- Switch and ticks ----
 
-/// A switch, 51 by 31: the track is the on colour or the off grey, the knob white with a
-/// small shadow.
+/// A switch. Modern's is Apple's: a track 64 by 28 (the box it is given) that is green when on,
+/// with a white capsule knob and a small mark on the free end of the track (a bar when on, a ring
+/// when off). Classic keeps its plain switch with the round knob inside a 51 by 31 box.
 pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
     // Modern's knob slides from one end to the other with the tab mark's spring, the track
     // changing colour on the way (it is already at rest the first time the switch is seen).
@@ -569,8 +570,8 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     let (on_c, off_c) = (Rgba::hex(pal.switch_on), Rgba::hex(pal.off).with_alpha(pal.off_alpha));
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
-    if pal.round && manga_core::motion::lens_on() {
-        draw_glass_switch(batch, pal, d, sw, t, track_c);
+    if pal.round {
+        draw_modern_switch(batch, pal, d, sw, t, track_c, manga_core::motion::lens_on());
         return;
     }
     batch.rect(sw, track_c, sw.h * 0.5);
@@ -581,13 +582,13 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
 }
 
-/// The present-day switch (Modern with Frosted glass on): a wide track with a white capsule
-/// knob, wider than tall, inside the same 51 by 31 box the row has always given a switch. While
-/// the finger is on it and while the knob travels after a tap, the knob becomes a clear glass
-/// lens, bigger than the track (it stands out of the track's height), the track's colour
-/// showing through and bending at its rim; then it settles back to the white capsule. The
-/// white capsule and the lens share one outline all the way, so there is only ever one edge.
-fn draw_glass_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32, track_c: Rgba) {
+/// Modern's switch: a wide track with a white capsule knob, wider than tall, filling the track's
+/// height. With Frosted glass on, while the finger is on it and while the knob travels after a tap,
+/// the knob becomes a clear glass lens, bigger than the track (it stands out of the track's
+/// height), the track's colour showing through and bending at its rim; then it settles back to the
+/// white capsule. The white capsule and the lens share one outline all the way, so there is only
+/// ever one edge. With the glass off the same shapes are drawn in the plain material (no lens).
+fn draw_modern_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32, track_c: Rgba, lens: bool) {
     let th = gp::GLASS_SWITCH_TRACK_H_DP * d;
     let cy = sw.y + sw.h * 0.5;
     batch.rect(Rect::new(sw.x, cy - th * 0.5, sw.w, th), track_c, th * 0.5);
@@ -595,8 +596,20 @@ fn draw_glass_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32,
     let pad = gp::GLASS_SWITCH_PAD_DP * d;
     let (x_off, x_on) = (sw.x + pad + kw * 0.5, sw.x + sw.w - pad - kw * 0.5);
     let kx = x_off + (x_on - x_off) * t;
+    // Apple's marks on the free end of the track: a thin bar when on, a small ring when off. They
+    // trade places as the knob travels (each at its strength).
+    let t = t.clamp(0.0, 1.0);
+    if t > 0.01 {
+        let (bw, bh) = (1.6 * d, 10.0 * d);
+        batch.rect(Rect::new(sw.x + (sw.w - 2.0 * pad - kw) * 0.5 + pad - bw * 0.5, cy - bh * 0.5, bw, bh), Rgba::hex(0xFFFFFF).with_alpha(0.95 * t), bw * 0.5);
+    }
+    if t < 0.99 {
+        let s = 9.0 * d;
+        let cx = sw.x + sw.w - pad - (sw.w - 2.0 * pad - kw) * 0.5;
+        batch.outline(Rect::new(cx - s * 0.5, cy - s * 0.5, s, s), Rgba::hex(pal.sub).with_alpha(0.9 * (1.0 - t)), s * 0.5, 1.6 * d);
+    }
     let m = 6.0 * d;
-    let lift = manga_core::motion::lift_at((sw.x - m, sw.y - m, sw.w + 2.0 * m, sw.h + 2.0 * m), Some((sw.x, sw.y)));
+    let lift = if lens { manga_core::motion::lift_at((sw.x - m, sw.y - m, sw.w + 2.0 * m, sw.h + 2.0 * m), Some((sw.x, sw.y))) } else { 0.0 };
     // The knob's rectangle grows into the lens's: wider, and taller than the track.
     let (lw, lh) = (kw + (gp::GLASS_LENS_W_DP * d - kw) * lift, kh + (gp::GLASS_LENS_H_DP * d - kh) * lift);
     let r = Rect::new(kx - lw * 0.5, cy - lh * 0.5, lw, lh);
@@ -606,7 +619,9 @@ fn draw_glass_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32,
         batch.rect(r, Rgba::hex(0xFFFFFF).with_alpha(white), r.h * 0.5);
     }
     let glass = manga_core::motion::sstep(0.0, 0.5, lift);
-    draw_lens_rect(batch, pal, d, r, Rgba::hex(0xFFFFFF).with_alpha(0.10), lift, 0.8, glass);
+    if lens {
+        draw_lens_rect(batch, pal, d, r, Rgba::hex(0xFFFFFF).with_alpha(0.10), lift, 0.8, glass);
+    }
 }
 
 /// A tick: 24 round. Selected is the main fill with a white check; empty is a ring.

@@ -19,7 +19,7 @@ fn knob_x(batch: &Batch) -> f32 {
 
 fn switch_at(on: bool) -> f32 {
     let mut b = Batch::new();
-    draw_switch(&mut b, &MODERN_LIGHT, D, Rect::new(100.0, 100.0, 51.0 * D, 31.0 * D), on);
+    draw_switch(&mut b, &MODERN_LIGHT, D, Rect::new(100.0, 100.0, 64.0 * D, 28.0 * D), on);
     knob_x(&b)
 }
 
