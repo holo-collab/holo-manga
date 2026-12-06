@@ -8,20 +8,21 @@ use manga_core::ui::MainTab;
 use manga_draw::batch::Batch;
 use manga_draw::Rgba;
 
-const ICONS: [LineIcon; 39] = [
+const ICONS: [LineIcon; 40] = [
     LineIcon::Book, LineIcon::Select, LineIcon::Eye, LineIcon::EyeOff, LineIcon::Down, LineIcon::Tag, LineIcon::Trash, LineIcon::PhoneDown,
     LineIcon::Filter, LineIcon::Arc, LineIcon::Clock, LineIcon::Puzzle, LineIcon::Globe, LineIcon::Pin, LineIcon::PinFilled, LineIcon::Retry,
     LineIcon::Alert, LineIcon::Chev, LineIcon::Plus, LineIcon::Search, LineIcon::PlayOutline, LineIcon::Copy, LineIcon::Lock, LineIcon::Gear,
     LineIcon::Info, LineIcon::Palette, LineIcon::Data, LineIcon::Translate, LineIcon::Reader, LineIcon::Player, LineIcon::Compass, LineIcon::Sliders,
     LineIcon::SkipPrev, LineIcon::SkipNext, LineIcon::Pause, LineIcon::Play, LineIcon::List, LineIcon::Expand, LineIcon::Shrink,
+    LineIcon::Rotate,
 ];
 const TABS: [MainTab; 5] = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse, MainTab::More];
 
 /// The icons Modern draws its own way; every other one is the same in both looks.
-const ROUNDED: [LineIcon; 20] = [
+const ROUNDED: [LineIcon; 21] = [
     LineIcon::Book, LineIcon::Tag, LineIcon::Trash, LineIcon::PhoneDown, LineIcon::Puzzle, LineIcon::Pin, LineIcon::PinFilled, LineIcon::PlayOutline,
     LineIcon::Copy, LineIcon::Lock, LineIcon::Gear, LineIcon::Data, LineIcon::Reader, LineIcon::Player, LineIcon::SkipPrev, LineIcon::SkipNext,
-    LineIcon::Play, LineIcon::List, LineIcon::Expand, LineIcon::Shrink,
+    LineIcon::Play, LineIcon::List, LineIcon::Expand, LineIcon::Shrink, LineIcon::Rotate,
 ];
 
 /// One grid unit in pixels in these tests (a 240 px icon).
@@ -102,7 +103,7 @@ fn extent(b: &Batch) -> (f32, f32, f32, f32) {
 
 #[test]
 fn classic_icons_are_drawn_exactly_as_before() {
-    let pins: [(LineIcon, u64); 39] = [
+    let pins: [(LineIcon, u64); 40] = [
         (LineIcon::Book, 0x0bbffc4cf8b5ed9c),
         (LineIcon::Select, 0x4ac02c50c8eff9a2),
         (LineIcon::Eye, 0xfc2d194d2ecf8572),
@@ -142,6 +143,7 @@ fn classic_icons_are_drawn_exactly_as_before() {
         (LineIcon::List, 0x5a821140c7cfb886),
         (LineIcon::Expand, 0xa356c16e52691dcd),
         (LineIcon::Shrink, 0xbbcbd335572d1a11),
+        (LineIcon::Rotate, 0x66bacfb1bd6956b1),
     ];
     for (icon, pin) in pins {
         assert_eq!(hash(&line_icon(icon, false)), pin, "Classic's {icon:?} changed");

@@ -206,3 +206,94 @@ fn the_player_in_landscape() {
         save(name, &px);
     }
 }
+
+/// The player on a phone held sideways (1688x780) and upright (780x1688), with the rotate button,
+/// in each look. `MEDIA_SHOTS` saves them as `player-rot-<look>-<sideways|upright>`.
+#[test]
+fn the_player_with_the_rotate_button_sideways_and_upright() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (look, lname) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+        for upright in [false, true] {
+            let (w, h) = if upright { (780.0f32, 1688.0f32) } else { (1688.0, 780.0) };
+            let db = MangaDb::open_in_memory().unwrap();
+            let mut st = AppState::new(D);
+            st.width = w;
+            st.height = h;
+            st.top_ins = if upright { 48.0 } else { 0.0 };
+            st.bot_ins = if upright { 32.0 } else { 0.0 };
+            st.settings.look = look;
+            st.settings.setup_done = true;
+            st.settings.frosted_glass = true;
+            st.sources = vec![SourceInfo { id: 9, name: "AnimePahe".into(), kind: 1, ..Default::default() }];
+            let m = db.upsert_manga(&MangaItem { source_id: 9, url: "/a".into(), title: "Frieren: Beyond Journey's End".into(), kind: 1, ..Default::default() }).unwrap();
+            let eps: Vec<ChapterItem> = (3..=7).rev().map(|n| ChapterItem { url: format!("/play/{n}"), name: format!("Episode {n} · Phantoms of the Dead"), chapter_number: n as f32, ..Default::default() }).collect();
+            db.sync_chapters(m.id, &eps, 1).unwrap();
+            let all = db.list_chapters(m.id).unwrap();
+            st.open_reader(m, all, 2);
+            st.on_videos_loaded(
+                r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","preferred":false,"headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}],"audio":[]}]}]"#,
+                "",
+            );
+            st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.m3u8","headers":{},"subtitles":[{"url":"https://v/en.vtt","lang":"English"}]}"#, "");
+            let p = st.player.as_mut().unwrap();
+            p.loading = false;
+            p.buffering = false;
+            p.playing = true;
+            p.osd_visible = true;
+            p.osd_until = u64::MAX;
+            p.position_ms = 724_000;
+            p.duration_ms = 1_450_000;
+            p.intro_ms = Some((700_000, 790_000));
+            if upright {
+                p.upright_lock = Some(true);
+            }
+            let rr = st.player_rotate_rect();
+            // The bars fade in; take the motion to its end first.
+            for _ in 0..90 {
+                st.advance_motion_ms(16.0);
+            }
+            let mut batch = Batch::new();
+            let mut px = Vec::new();
+            for _ in 0..30 {
+                let mut scene = Batch::new();
+                scene.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x1B2330), 0.0);
+                // The video, fitted to the screen's width at 16:9, like the real picture.
+                let (vw, vh) = if upright { (w, w * 9.0 / 16.0) } else { (h * 16.0 / 9.0, h) };
+                scene.rect(Rect::new((w - vw) * 0.5, (h - vh) * 0.5, vw, vh), Rgba::hex(0x243041), 0.0);
+                scene.circle(w * 0.62, h * 0.4, vh * 0.15, Rgba::hex(0x3A4A60));
+                r.begin_frame();
+                r.draw_layer(&gl, &mut scene, (w as i32, h as i32), true);
+                draw_app(&gl, &mut r, &mut pages, &mut batch, &mut st);
+                px = gl.capture((w as u32, h as u32));
+                if !r.wants_redraw() {
+                    break;
+                }
+            }
+            // The button is drawn on its box: a good many pixels in it differ from its corner's.
+            let at = |x: f32, y: f32| -> [i32; 3] {
+                let i = ((y as usize) * w as usize + x as usize) * 4;
+                [px[i] as i32, px[i + 1] as i32, px[i + 2] as i32]
+            };
+            let base = at(rr.x + 2.0, rr.y + 2.0);
+            let mut ink = 0;
+            for y in rr.y as usize..(rr.y + rr.h) as usize {
+                for x in rr.x as usize..(rr.x + rr.w) as usize {
+                    let c = at(x as f32, y as f32);
+                    if (0..3).map(|i| (c[i] - base[i]).abs()).sum::<i32>() > 120 {
+                        ink += 1;
+                    }
+                }
+            }
+            save(&format!("player-rot-{lname}-{}", if upright { "upright" } else { "sideways" }), &px);
+            // Classic's old phone row is too wide for an upright screen; it takes Modern's layout
+            // in the join with the layout work, and is checked then.
+            if look == Look::Classic && upright && !st.modern() {
+                continue;
+            }
+            assert!(ink > 40, "{lname} upright {upright}: the rotate button is not drawn ({ink} marked pixels, box {rr:?}, base {base:?})");
+        }
+    }
+}

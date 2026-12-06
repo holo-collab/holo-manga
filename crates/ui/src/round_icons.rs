@@ -70,6 +70,22 @@ impl Pen<'_> {
     }
 }
 
+/// The rotate icon's arrow on the 24 grid: the arc over the top and down the right side, and the
+/// two strokes of its head, pointing down where the arc ends.
+pub(crate) fn rotate_arrow() -> (Vec<(f32, f32)>, Vec<(f32, f32)>) {
+    let (cx, cy, r) = (11.5, 12.5, 8.0);
+    let (a0, a1) = (-115.0f32.to_radians(), 15.0f32.to_radians());
+    let arc = arc_pts(cx, cy, r, a0, a1, 20);
+    let end = *arc.last().unwrap();
+    let (sin, cos) = a1.sin_cos();
+    // Back along the arc's direction at its end, and across it.
+    let (back, side) = ((sin, -cos), (cos, sin));
+    let tip = (end.0 + back.0 * 0.0, end.1 + back.1 * 0.0);
+    let base = (end.0 + back.0 * 3.0, end.1 + back.1 * 3.0);
+    let head = vec![(base.0 - side.0 * 2.6, base.1 - side.1 * 2.6), tip, (base.0 + side.0 * 2.6, base.1 + side.1 * 2.6)];
+    (arc, head)
+}
+
 /// The Library tab: two books standing and one leaning on them.
 pub(crate) fn library_tab(pen: &mut Pen) {
     pen.ring(3.17, 4.5, 6.37, 19.5, 1.3);
@@ -225,6 +241,12 @@ pub(crate) fn draw(pen: &mut Pen, icon: LineIcon) -> bool {
             pen.line(&[(7.0, 11.6), (11.0, 11.6)]);
             pen.line(&[(13.4, 11.6), (17.0, 11.6)]);
             pen.line(&[(7.0, 14.8), (17.0, 14.8)]);
+        }
+        LineIcon::Rotate => {
+            let (arc, head) = rotate_arrow();
+            pen.ring(5.4, 10.4, 11.6, 20.6, 1.9);
+            pen.line(&arc);
+            pen.line(&round_path(&head, 0.9, false));
         }
         LineIcon::Expand => {
             pen.line(&round_path(&[(4.0, 9.0), (4.0, 4.0), (9.0, 4.0)], 2.0, false));

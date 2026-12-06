@@ -376,6 +376,31 @@ class MainActivity : Activity() {
     private var pipVideoW = 16
     private var pipVideoH = 9
 
+    /** How the phone is held, while the player is open: the sensor's angle is in the sideways bands. */
+    @Volatile private var heldSideways = false
+    private var heldWatch: android.view.OrientationEventListener? = null
+
+    private fun setHeldSidewaysWatch(on: Boolean) {
+        heldWatch?.disable()
+        heldWatch = null
+        heldSideways = false
+        if (!on) return
+        val w = object : android.view.OrientationEventListener(this) {
+            override fun onOrientationChanged(angle: Int) {
+                // Flat (-1) says nothing about the sides; keep the last answer.
+                if (angle >= 0) heldSideways = angle in 60..120 || angle in 240..300
+            }
+        }
+        if (w.canDetectOrientation()) { w.enable(); heldWatch = w }
+    }
+
+    /** The rotate button: sideways (either way, following the phone) or upright, until the player closes. */
+    fun onPlayerOrientation(upright: Boolean) {
+        main.post {
+            if (playerScreenOn) requestedOrientation = PlayerOrientation.lockStep(upright).orientation
+        }
+    }
+
     private val pipReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
             nativePipAction(intent?.getIntExtra("a", 0) ?: 0)
@@ -386,7 +411,8 @@ class MainActivity : Activity() {
     fun onPlayerScreen(on: Boolean) {
         main.post {
             playerScreenOn = on
-            for (step in PlayerOrientation.steps(on, resources.configuration.smallestScreenWidthDp)) {
+            val autoRotate = android.provider.Settings.System.getInt(contentResolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+            for (step in PlayerOrientation.steps(on, resources.configuration.smallestScreenWidthDp, autoRotate, heldSideways)) {
                 if (step.delayed) {
                     // Only if the player has not been opened again in the meantime.
                     main.postDelayed({ if (playerScreenOn == on) requestedOrientation = step.orientation }, 700)
@@ -394,6 +420,7 @@ class MainActivity : Activity() {
                     requestedOrientation = step.orientation
                 }
             }
+            setHeldSidewaysWatch(on)
             setSystemBarsHidden(on)
             setPlayerBackExclusion(on)
             if (Build.VERSION.SDK_INT >= 31) {

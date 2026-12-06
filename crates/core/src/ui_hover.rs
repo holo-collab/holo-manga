@@ -172,6 +172,9 @@ impl AppState {
         } else {
             out.push(HoverSpot { rect: self.player_quality_rect(), tip: "" });
         }
+        if self.player_shows_rotate() {
+            out.push(HoverSpot { rect: self.player_rotate_rect(), tip: "Rotate" });
+        }
         if self.player_shows_subs_button() {
             out.push(HoverSpot { rect: self.player_subs_rect(), tip: "Subtitles" });
         }

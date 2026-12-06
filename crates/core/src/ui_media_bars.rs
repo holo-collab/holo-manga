@@ -305,7 +305,9 @@ impl AppState {
     pub fn player_title_room(&self) -> (f32, f32) {
         let d = self.density;
         let left = self.player_back_rect();
-        let stop = if self.modern() {
+        let stop = if self.player_shows_rotate() {
+            self.player_rotate_rect().x
+        } else if self.modern() {
             self.player_subs_rect().x
         } else {
             self.player_look_rect().x
@@ -324,7 +326,7 @@ impl AppState {
     /// Where the elapsed time and the total time start in the bottom bar (left aligned).
     pub fn player_time_xs(&self) -> (f32, f32) {
         let (d, bar) = (self.density, self.player_bottom_bar());
-        let end = match self.player_skip_intro_rect() {
+        let end = match self.player_skip_intro_rect().filter(|_| !self.player_narrow_bar()) {
             Some(r) => r.x - 12.0 * d,
             None => bar.x + bar.w - 20.0 * d,
         };
@@ -340,7 +342,7 @@ impl AppState {
         Rect::new(x0, bar.y + (bar.h - MEDIA_SLIDER_TOUCH_DP * d) * 0.5, (x1 - x0).max(40.0), MEDIA_SLIDER_TOUCH_DP * d)
     }
 
-    /// "Skip intro", at the right end of the bottom bar: only in Modern, only when the
+    /// "Skip intro", at the right end of the bottom bar (above it on a narrow, upright screen): only in Modern, only when the
     /// episode's intro is known, and only until the intro is over.
     pub fn player_skip_intro_rect(&self) -> Option<Rect> {
         if !self.modern() {
@@ -354,6 +356,10 @@ impl AppState {
         let (d, bar) = (self.density, self.player_bottom_bar());
         let c = MEDIA_BTN_DP * d;
         let w = 108.0 * d;
+        if self.player_narrow_bar() {
+            // An upright phone: the slider needs the whole bar, so the button rides just above it.
+            return Some(Rect::new(bar.x + bar.w - w, bar.y - 8.0 * d - c, w, c));
+        }
         Some(Rect::new(bar.x + bar.w - MEDIA_PAD_DP * d - w, bar.y + (bar.h - c) * 0.5, w, c))
     }
 

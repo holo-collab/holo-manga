@@ -165,6 +165,10 @@ pub struct PlayerState {
     /// for: the words are made again only when a second changes.
     pub clock_text: (String, String),
     pub clock_key: (i64, i64),
+    /// The orientation the viewer chose with the rotate button for this player session:
+    /// `Some(true)` upright, `Some(false)` sideways, `None` as the player opened. It is kept
+    /// from one episode to the next and dropped when the player closes.
+    pub upright_lock: Option<bool>,
 }
 
 impl PlayerState {
@@ -218,6 +222,7 @@ impl PlayerState {
             tried_hosters: Vec::new(),
             from_saved_links: false,
             intro_ms: None,
+            upright_lock: None,
             clock_text: (String::new(), String::new()),
             clock_key: (-1, -1),
         }

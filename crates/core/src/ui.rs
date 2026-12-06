@@ -410,6 +410,9 @@ pub enum AppCmd {
     /// The player screen opened (true) or closed (false): Android turns landscape
     /// on a folded phone and allows picture-in-picture only while it is open.
     PlayerScreen { on: bool },
+    /// The rotate button: lock the screen upright (true) or sideways (false) until the player
+    /// closes. Closing needs no request of its own: `PlayerScreen { on: false }` restores it.
+    PlayerOrientation { upright: bool },
     /// Download a subtitle file with the video's headers; answered by `on_subtitle_loaded`.
     FetchSubtitle { url: String, headers: Vec<(String, String)> },
     /// Stops playback and releases the player.
@@ -5058,6 +5061,8 @@ impl AppState {
             self.screen.clone()
         };
         let was_pip = self.player.as_ref().is_some_and(|p| p.pip);
+        // The next episode in the same session keeps what the rotate button chose.
+        let upright_lock = self.player.as_ref().and_then(|p| p.upright_lock);
         if self.player.is_some() {
             self.cmds.push(AppCmd::StopPlayer);
         } else {
@@ -5066,6 +5071,7 @@ impl AppState {
         self.player = Some(crate::player::PlayerState::new(manga, episodes, idx, back));
         if let Some(p) = self.player.as_mut() {
             p.pip = was_pip;
+            p.upright_lock = upright_lock;
         }
         self.screen = Screen::Player;
         self.refresh_secure_screen();
@@ -8850,6 +8856,9 @@ mod anime_tests;
 #[cfg(test)]
 #[path = "player_tests.rs"]
 mod player_tests;
+#[cfg(test)]
+#[path = "player_rotate_tests.rs"]
+mod player_rotate_tests;
 #[path = "ui_player.rs"]
 mod ui_player;
 #[path = "ui_auto_update.rs"]
