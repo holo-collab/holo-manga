@@ -34,24 +34,38 @@ fn one_chip(look: Look, frosted: bool, chosen: bool) -> (Batch, Rect) {
     let mut b = Batch::new();
     let w = r.measure("Reading", pal.px(Role::Chip, d), 400.0, pal.weight(Role::Chip));
     let rect = gp::chip_rect(40.0, 40.0, w, d);
-    let glass = crate::glass::chips_are_glass(st.settings.look, st.settings.frosted_glass);
-    crate::glass::draw_row_chip(&gl, &mut r, &mut b, pal, d, rect, "Reading", chosen, glass);
+    crate::glass::draw_row_chip(&gl, &mut r, &mut b, pal, d, rect, "Reading", chosen, st.settings.frosted_glass);
     (b, rect)
 }
 
+/// The shape of what a batch draws: every piece's place, size, corner and line width (the colour
+/// and the kind of fill are what Frosted glass changes).
+fn outline_of(b: &Batch) -> Vec<([i32; 4], [i32; 3])> {
+    let q = |v: f32| (v * 10.0).round() as i32;
+    b.instances().iter().map(|i| ([q(i.rect[0]), q(i.rect[1]), q(i.rect[2]), q(i.rect[3])], [q(i.params[0]), q(i.params[1]), q(i.params[2])])).collect()
+}
+
 #[test]
-fn a_chip_is_glass_only_in_modern_with_frosted_glass() {
+fn a_chip_has_one_shape_in_modern_with_frosted_glass_on_or_off() {
     if gpu().is_none() {
         return eprintln!("no graphics card: skipped");
     }
-    let n = |look, frosted| glass_pieces(&one_chip(look, frosted, false).0, 36.0 * 3.0).len();
-    assert_eq!(n(Look::Modern, true), 1, "Modern with Frosted glass on: one glass capsule");
-    assert_eq!(n(Look::Modern, false), 0, "Modern with Frosted glass off: flat");
-    assert_eq!(n(Look::Classic, true), 0, "Classic: flat");
-    assert_eq!(n(Look::Classic, false), 0, "Classic without glass: flat");
-    assert!(crate::glass::chips_are_glass(Look::Modern, true));
-    assert!(!crate::glass::chips_are_glass(Look::Modern, false));
-    assert!(!crate::glass::chips_are_glass(Look::Classic, true));
+    for chosen in [false, true] {
+        let on = one_chip(Look::Modern, true, chosen).0;
+        let off = one_chip(Look::Modern, false, chosen).0;
+        assert_eq!(glass_pieces(&on, 36.0 * 3.0).len(), 1, "a capsule with its rim");
+        assert_eq!(glass_pieces(&off, 36.0 * 3.0).len(), 1, "Frosted glass off: the same capsule in plain colour (chosen={chosen})");
+        assert_eq!(outline_of(&on).len(), outline_of(&off).len(), "the same pieces (chosen={chosen})");
+        let (a, b) = (outline_of(&on), outline_of(&off));
+        // The glass body's own softness differs (it bends the page); places, sizes and corners agree.
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.0, y.0, "chosen={chosen}: same place and size");
+            assert_eq!((x.1[0], x.1[1]), (y.1[0], y.1[1]), "chosen={chosen}: same corner and line");
+        }
+    }
+    let classic = |frosted| one_chip(Look::Classic, frosted, false).0.instances().len();
+    assert_eq!(glass_pieces(&one_chip(Look::Classic, true, false).0, 36.0 * 3.0).len(), 0, "Classic: flat");
+    assert_eq!(classic(true), classic(false), "Classic ignores the switch");
 }
 
 #[test]
@@ -59,7 +73,7 @@ fn flat_chips_draw_exactly_what_they_drew_before() {
     if gpu().is_none() {
         return eprintln!("no graphics card: skipped");
     }
-    for (look, frosted) in [(Look::Modern, false), (Look::Classic, true)] {
+    for (look, frosted) in [(Look::Classic, false), (Look::Classic, true)] {
         for chosen in [false, true] {
             let (a, rect) = one_chip(look, frosted, chosen);
             let (gl, mut r, _p) = gpu().unwrap();
@@ -155,7 +169,7 @@ fn a_glass_chip_costs_one_more_piece_than_a_flat_one() {
         return eprintln!("no graphics card: skipped");
     }
     // Pieces drawn for one chip: flat = a fill and the words; glass = a shadow and the glass on top.
-    let flat = one_chip(Look::Modern, false, false).0.instances().len();
+    let flat = one_chip(Look::Classic, false, false).0.instances().len();
     let glass = one_chip(Look::Modern, true, false).0.instances().len();
     assert_eq!(glass, flat + 2, "an unchosen glass chip: two more pieces than the flat one (the shadow and the light rim), the glass replacing the fill");
     let chosen = one_chip(Look::Modern, true, true).0.instances().len();

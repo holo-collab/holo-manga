@@ -208,8 +208,8 @@ fn the_reader_settings_grow_out_of_their_button_and_shrink_back() {
 }
 
 #[test]
-fn reader_settings_in_classic_or_without_glass_have_no_grown_panel() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+fn reader_settings_have_no_grown_panel_in_classic() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
         let (_db, mut st) = reader(ReaderMode::Rtl);
         st.settings.look = look;
         st.settings.frosted_glass = frosted;

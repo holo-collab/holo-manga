@@ -499,13 +499,6 @@ pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     r.text(gl, batch, label, rect.x + gp::CHIP_PAD_DP * d, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Chip));
 }
 
-/// Whether the chips of a row (the Library's categories and filters) are small glass capsules:
-/// Modern with Frosted glass on. Classic, and Modern with it off, keep the flat chip. (The
-/// owner decided this on 2026-12-06; the genre tags on a title's page stay flat labels.)
-pub(crate) fn chips_are_glass(look: manga_core::model::Look, frosted: bool) -> bool {
-    look == manga_core::model::Look::Modern && frosted
-}
-
 /// How the chosen glass chip is marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ChipMark {
@@ -538,11 +531,13 @@ fn chip_mark() -> ChipMark {
     CHIP_MARK
 }
 
-/// A chip of a row: a small glass capsule when `glass`, else the flat chip.
+/// A chip of a row: in Modern a small capsule with the light rim, see-through glass when
+/// `frosted` and the same capsule in plain colour when not; Classic keeps the flat chip. (The
+/// genre tags on a title's page stay flat labels.)
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, glass: bool) {
-    if glass {
-        draw_glass_chip(gl, r, batch, pal, d, rect, label, chosen, chip_mark());
+pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, frosted: bool) {
+    if pal.round {
+        draw_glass_chip(gl, r, batch, pal, d, rect, label, chosen, chip_mark(), if frosted { Fill::Frost } else { Fill::Solid });
     } else {
         draw_chip(gl, r, batch, pal, d, rect, label, chosen);
     }
@@ -552,8 +547,8 @@ pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &m
 /// the other small controls, so the press light and the shadow come with it), the words in the
 /// normal colour; the chosen one is marked by `mark`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_glass_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, mark: ChipMark) {
-    draw_capsule(batch, pal, d, rect, Fill::Frost, pal.bg);
+pub(crate) fn draw_glass_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, mark: ChipMark, fill: Fill) {
+    draw_capsule(batch, pal, d, rect, fill, pal.bg);
     let col = if !chosen {
         Rgba::hex(pal.text)
     } else {

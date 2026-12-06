@@ -642,10 +642,9 @@ fn no_light_on_a_page_that_is_still_sliding_but_the_controls_that_stay_are_lit_t
 
 #[test]
 fn no_light_on_the_lines_of_a_sheet_that_is_still_rising() {
+    // A Modern dialog still forms (Classic's rising sheet is the other case).
     let (_db, mut st) = library(Look::Modern);
-    // The rising bottom sheet is what Modern keeps with Frosted glass off.
-    st.settings.frosted_glass = false;
-    st.lib_sheet_open = true;
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
     st.advance_motion_ms(30.0);
     assert!(st.overlay_form() < 0.999);
     let line = Rect::new(100.0, st.height - 300.0, 600.0, 100.0);
@@ -679,7 +678,9 @@ fn the_search_field_is_one_glass_capsule_from_back_to_the_cross_with_the_typing_
     let Some(AppCmd::ShowInlineSearch { left_px, right_px, .. }) = st.cmds.iter().rev().find(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).cloned() else { panic!("no box") };
     assert!(left_px as f32 >= f.x + 22.0 * d && (st.width - right_px as f32) <= f.x + f.w - 22.0 * d, "the box sits inside the field's rounded ends");
     st.settings.frosted_glass = false;
-    assert!(st.inline_field_rect().is_none(), "Frosted glass off keeps the old Back, cross and underline");
+    assert_eq!(st.inline_field_rect(), Some(f), "Frosted glass off: the same field in the same place");
+    let (_db2, classic) = base(Look::Classic);
+    assert!(classic.inline_field_rect().is_none(), "Classic keeps its Back, cross and underline");
 }
 
 #[test]

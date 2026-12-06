@@ -73,8 +73,8 @@ fn the_list_is_glass_over_an_undimmed_page_in_modern_and_a_dimmed_panel_in_class
         // (The header strip: its title and Back button are not black.)
         let strip = |px: &[u8]| px[..(size.0 * (size.1 / 10) * 4) as usize].iter().map(|v| *v as u64).sum::<u64>();
         let dimmed = strip(&closed) != strip(&open);
-        if look == Look::Modern && frosted {
-            assert!(!dimmed, "{name}: the page is not dimmed black behind the glass list");
+        if look == Look::Modern {
+            assert!(!dimmed, "{name}: the page is not dimmed black behind the list (Frosted glass on or off)");
             let v = st.pop_view().expect("glass list");
             let mut changed = 0;
             for yy in (v.rect.y as u32..(v.rect.y + v.rect.h) as u32).step_by(2) {

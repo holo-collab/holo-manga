@@ -3292,11 +3292,11 @@ impl AppState {
         Some((Rect::new(x, y, w, bh), Rect::new(x + w - bw, y, bw, bh)))
     }
 
-    /// Whether the message is drawn as the glass pill: Modern with Frosted glass on, for every
-    /// message; and the Message board's Undo on a glass page, as it always was. Everything else
+    /// Whether the message is drawn as the glass pill: Modern, for every message (plain colour
+    /// with Frosted glass off); and the Message board's Undo on a glass page, as it always was. Everything else
     /// keeps its card.
     pub fn toast_is_pill(&self) -> bool {
-        self.active_toast().is_some() && (self.undo_pill_page() || (self.modern() && self.settings.frosted_glass))
+        self.active_toast().is_some() && (self.undo_pill_page() || self.modern())
     }
 
     fn undo_pill_page(&self) -> bool {
@@ -3931,7 +3931,7 @@ impl AppState {
         (72.0 * self.density, 48.0 * self.density)
     }
 
-    fn modern(&self) -> bool {
+    pub fn modern(&self) -> bool {
         self.settings.look == Look::Modern
     }
 
@@ -7544,7 +7544,8 @@ impl AppState {
     }
 
     fn handle_lib_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        if self.pop_glass() {
+        // Modern's sheet has the same places with Frosted glass on or off.
+        if self.modern() {
             self.lib_panel_tap(x, y, db);
             return;
         }

@@ -612,6 +612,40 @@ pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rec
     (b, [Rect::new(b.x + pad, by, bw, btn * d), Rect::new(b.x + pad + bw + gap, by, bw, btn * d)])
 }
 
+/// A text box the app asks for on a computer, as Apple draws an alert with a text field: the
+/// panel, its field and its two capsule buttons (Cancel, then OK).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextDialog {
+    pub panel: Rect,
+    /// The rounded field the typing goes in.
+    pub field: Rect,
+    pub cancel: Rect,
+    pub ok: Rect,
+}
+
+/// The widest a text box gets (dp).
+pub const TEXT_DIALOG_W_DP: f32 = 480.0;
+/// The field's height (dp) and the words' inset inside it.
+pub const TEXT_FIELD_H_DP: f32 = 44.0;
+pub const TEXT_FIELD_PAD_DP: f32 = 16.0;
+
+/// The text box in a window `width` by `height`, centred a little above the middle: a 22 dp
+/// padding, the title (22 high), a line of message (20 high, 6 below) when `message`, 14, the
+/// 44 dp field, 18, then the two 48 dp buttons side by side, 14 in from the edges and 14 above
+/// the bottom (the alert's own places).
+pub fn text_dialog(width: f32, height: f32, message: bool, d: f32) -> TextDialog {
+    let btn = BTN_MAIN_DP;
+    let msg = if message { 6.0 + ALERT_LINE_DP } else { 0.0 };
+    let h = (DIALOG_PAD_DP + 22.0 + msg + 14.0 + TEXT_FIELD_H_DP + 18.0 + btn + DIALOG_BTN_PAD_DP) * d;
+    let w = (width - 2.0 * DIALOG_SIDE_DP * d).min(TEXT_DIALOG_W_DP * d).max(1.0);
+    let panel = Rect::new((width - w) * 0.5, height * 0.45 - h * 0.5, w, h);
+    let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
+    let field = Rect::new(panel.x + pad, panel.y + (DIALOG_PAD_DP + 22.0 + msg + 14.0) * d, w - 2.0 * pad, TEXT_FIELD_H_DP * d);
+    let bw = (w - 2.0 * pad - gap) * 0.5;
+    let by = panel.y + panel.h - pad - btn * d;
+    TextDialog { panel, field, cancel: Rect::new(panel.x + pad, by, bw, btn * d), ok: Rect::new(panel.x + pad + bw + gap, by, bw, btn * d) }
+}
+
 // ---- Menu ----
 
 pub const MENU_R_DP: f32 = 32.0;
@@ -955,6 +989,27 @@ mod tests {
             let after_rule = menu_item(m, 4, 1, d);
             assert!(near(after_rule.y, m.y + (6.0 + 4.0 * 42.0 + 9.0) * d));
             assert!(near(after_rule.y + after_rule.h + 6.0 * d, m.y + m.h), "the last item ends 6 above the foot");
+        }
+    }
+
+    #[test]
+    fn the_text_box_is_an_alert_with_a_field_between_the_words_and_the_buttons() {
+        for d in DENSITIES {
+            for message in [false, true] {
+                let t = text_dialog(1280.0 * d, 800.0 * d, message, d);
+                assert!(near(t.panel.w, TEXT_DIALOG_W_DP * d), "480 wide on a wide window");
+                assert!(near(t.panel.x + t.panel.w * 0.5, 640.0 * d), "centred");
+                assert!(t.field.y >= t.panel.y + (DIALOG_PAD_DP + 22.0) * d, "the field is under the title");
+                assert!(t.field.y + t.field.h < t.cancel.y, "and above the buttons");
+                assert!(near(t.field.h, 44.0 * d) && near(t.cancel.h, BTN_MAIN_DP * d));
+                assert!(near(t.cancel.y, t.ok.y) && t.cancel.x + t.cancel.w < t.ok.x, "Cancel, then OK, in one row");
+                assert!(near(t.cancel.x, t.field.x) && near(t.ok.x + t.ok.w, t.field.x + t.field.w), "the buttons and the field are as wide as one another");
+                assert!(near(t.cancel.y + t.cancel.h + DIALOG_BTN_PAD_DP * d, t.panel.y + t.panel.h), "14 above the bottom");
+            }
+            let (a, b) = (text_dialog(1280.0 * d, 800.0 * d, false, d), text_dialog(1280.0 * d, 800.0 * d, true, d));
+            assert!(near(b.panel.h - a.panel.h, (6.0 + ALERT_LINE_DP) * d), "a message line adds its room");
+            let narrow = text_dialog(300.0 * d, 800.0 * d, false, d);
+            assert!(near(narrow.panel.w, (300.0 - 2.0 * DIALOG_SIDE_DP) * d), "32 in from the sides of a narrow window");
         }
     }
 }

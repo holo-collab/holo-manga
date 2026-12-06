@@ -75,7 +75,19 @@ impl Prompt {
             let (text, hint) = st.search_ink();
             return Ink { text, hint, caret: text, select: Rgba::hex(text).with_alpha(0x55 as f32 / 255.0) };
         }
+        if st.modern() {
+            // Modern's text box is the app's own alert with a field: the page's colours.
+            let pal = manga_ui::palette::palette(st);
+            return Ink { text: pal.text, hint: pal.sub, caret: pal.accent, select: Rgba::hex(pal.accent).with_alpha(0.35) };
+        }
         Ink { text: TEXT, hint: MUTED, caret: ACCENT, select: Rgba::hex(ACCENT).with_alpha(0.35) }
+    }
+
+    /// Modern's text box: Apple's alert with a text field (None for the search bar and in
+    /// Classic, which keep their own). A line of message is made room for while there is an
+    /// error to show.
+    fn modern_box(&self, st: &AppState) -> Option<manga_core::ui::glass_parts::TextDialog> {
+        (self.inline.is_none() && st.modern()).then(|| manga_core::ui::glass_parts::text_dialog(st.window_w(), st.height, !self.error.is_empty(), st.density))
     }
 
     /// The text around the caret, with the word being composed between: (before, word, after).
@@ -286,6 +298,9 @@ impl Prompt {
         if self.inline.is_some() {
             return None;
         }
+        if let Some(t) = self.modern_box(st) {
+            return Some((t.ok, t.cancel));
+        }
         let (b, d) = (Self::dialog_box(st), st.density);
         let (w, h, pad, gap) = (88.0 * d, 36.0 * d, 16.0 * d, 8.0 * d);
         let y = b.y + b.h - pad - h;
@@ -307,6 +322,11 @@ impl Prompt {
         if let Some(r) = self.inline_rect(st.window_w(), st.frame_shift()) {
             return r;
         }
+        if let Some(t) = self.modern_box(st) {
+            // The typing sits inside the rounded field, a little in from its ends.
+            let inset = manga_core::ui::glass_parts::TEXT_FIELD_PAD_DP * st.density;
+            return Rect::new(t.field.x + inset, t.field.y, t.field.w - 2.0 * inset, t.field.h);
+        }
         let (b, d) = (Self::dialog_box(st), st.density);
         let pad = 24.0 * d;
         Rect::new(b.x + pad, b.y + 64.0 * d, b.w - 2.0 * pad, 40.0 * d)
@@ -318,6 +338,11 @@ impl Prompt {
         batch.clear();
         match self.inline_rect(st.window_w(), st.frame_shift()) {
             Some(rect) => self.field(gl, r, batch, rect, 16.0 * d, d, self.ink(st)),
+            None if st.modern() => {
+                manga_ui::text_dialog::draw_text_dialog(gl, r, batch, st, &self.title, &self.error);
+                let field = self.field_rect(st);
+                self.field(gl, r, batch, field, 16.0 * d, d, self.ink(st));
+            }
             None => {
                 batch.rect(Rect::new(0.0, 0.0, st.window_w(), st.height), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
                 let b = Self::dialog_box(st);
@@ -515,11 +540,18 @@ mod tests {
             assert!(contrast(ink.text, pal.bg) >= 4.5, "{look:?} {mode:?}: text is readable on the page");
             assert!(contrast(ink.hint, pal.bg) >= 3.0, "{look:?} {mode:?}: so is the hint ({})", contrast(ink.hint, pal.bg));
         }
-        // A dialog has its own dark box and keeps its own colours in a light theme.
-        st.settings.look = Look::Modern;
+        // Classic's dialog has its own dark box and keeps its own colours in a light theme.
+        st.settings.look = Look::Classic;
         st.settings.theme_mode = ThemeMode::Light;
         let d = Prompt::dialog(3, "Add repo".into(), String::new(), String::new());
         assert_eq!((d.ink(&st).text, d.ink(&st).caret), (TEXT, ACCENT));
+        // Modern's is the app's alert with a field: the page's colours, dark and light.
+        st.settings.look = Look::Modern;
+        for mode in [ThemeMode::Dark, ThemeMode::Light] {
+            st.settings.theme_mode = mode;
+            let pal = palette(&st);
+            assert_eq!((d.ink(&st).text, d.ink(&st).hint, d.ink(&st).caret), (pal.text, pal.sub, pal.accent), "{mode:?}");
+        }
     }
 
     #[test]
@@ -558,5 +590,92 @@ mod tests {
         assert!(cancel.x + cancel.w <= ok.x, "Cancel, then OK at the right");
         let search = Prompt::inline(String::new(), "Search".into(), true, (100, 50, 48, 40));
         assert!(search.buttons(&st).is_none(), "the search bar has none");
+    }
+
+    #[test]
+    fn modern_has_apples_alert_with_a_field_and_classic_keeps_its_box() {
+        use manga_core::model::Look;
+        use manga_core::ui::glass_parts as gp;
+        let mut st = AppState::new(2.0);
+        st.width = 2560.0;
+        st.set_window_width(2560.0);
+        st.height = 1600.0;
+        let p = Prompt::password(1, "");
+        st.settings.look = Look::Classic;
+        let old = (p.buttons(&st).unwrap(), p.field_rect(&st));
+        assert_eq!(old.0 .0.w, 88.0 * 2.0, "Classic: the 88 wide OK as before");
+        st.settings.look = Look::Modern;
+        let t = gp::text_dialog(2560.0, 1600.0, false, 2.0);
+        let (ok, cancel) = p.buttons(&st).unwrap();
+        assert_eq!((ok, cancel), (t.ok, t.cancel), "the buttons are the alert's capsules");
+        assert!(ok.h == 48.0 * 2.0 && cancel.x + cancel.w < ok.x, "48 high, Cancel then OK");
+        let f = p.field_rect(&st);
+        assert!(f.x > t.field.x && f.x + f.w < t.field.x + t.field.w && f.h == t.field.h, "the typing is inside the rounded field");
+        // A click lands where it is drawn: the middle of each button is inside its rect, and the
+        // old Classic places are not the new ones.
+        assert!(ok.contains(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5) && !cancel.contains(ok.x + ok.w * 0.5, ok.y + ok.h * 0.5));
+        assert_ne!(old.0 .0, ok);
+        // An error makes room for its line, and the field moves down with the panel.
+        let e = Prompt::password(1, "The two passwords didn't match. Try again.");
+        assert!(e.field_rect(&st).y != f.y || e.buttons(&st).unwrap().0.y != ok.y, "a message line changes the places");
+        // The search bar has no box in either look.
+        assert!(Prompt::inline(String::new(), "Search".into(), true, (100, 50, 48, 40)).buttons(&st).is_none());
+    }
+
+    /// The real drawing, read back as pixels: Modern's password box is a rounded panel with a
+    /// filled field and two capsules, in both themes, and the same with Frosted glass on or off.
+    #[test]
+    fn modern_password_box_is_drawn_as_the_alert_with_a_field_in_both_themes() {
+        use manga_core::model::{Look, ThemeMode};
+        use manga_core::ui::glass_parts as gp;
+        use manga_platform::render::RendererConfig;
+        if manga_platform::gpu::Gl::headless().is_none() {
+            return eprintln!("no graphics card: skipped");
+        }
+        let (w, h) = (1280u32, 800u32);
+        let mut pics: Vec<Vec<u8>> = Vec::new();
+        for (mode, frosted) in [(ThemeMode::Dark, true), (ThemeMode::Dark, false), (ThemeMode::Light, true), (ThemeMode::Light, false)] {
+            // A fresh target each time: the dim is drawn over whatever is already there.
+            let gl = manga_platform::gpu::Gl::headless().unwrap();
+            let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+            r.load_fonts();
+            r.set_glyph_budget(std::time::Duration::from_secs(30));
+            let mut st = AppState::new(1.0);
+            st.settings.look = Look::Modern;
+            st.settings.theme_mode = mode;
+            st.settings.frosted_glass = frosted;
+            st.desktop = true;
+            st.height = h as f32;
+            st.set_window_width(w as f32);
+            let pal = manga_ui::palette::palette(&st);
+            let mut p = Prompt::password(1, "");
+            p.insert("secret");
+            let mut batch = Batch::new();
+            p.draw(&gl, &mut r, &mut batch, &st);
+            let px = gl.capture((w, h));
+            let at = |x: f32, y: f32| {
+                let i = ((y as usize).min(h as usize - 1) * w as usize + (x as usize).min(w as usize - 1)) * 4;
+                [px[i], px[i + 1], px[i + 2]]
+            };
+            let near = |c: [u8; 3], hex: u32| (0..3).all(|k| (c[k] as i32 - ((hex >> (16 - 8 * k)) & 0xFF) as i32).abs() <= 3);
+            let t = gp::text_dialog(w as f32, h as f32, false, 1.0);
+            // The panel's corner is round: the very corner of the box shows the dimmed page, the
+            // middle of its left edge the panel.
+            assert!(!near(at(t.panel.x + 1.0, t.panel.y + 1.0), pal.glass), "{mode:?}: round corners");
+            assert!(near(at(t.panel.x + 8.0, t.panel.y + t.panel.h * 0.5), pal.glass), "{mode:?}/{frosted}: the panel is the glass colour, solid ({:?})", at(t.panel.x + 8.0, t.panel.y + t.panel.h * 0.5));
+            // The field is the kit's filled field (not a line), the OK capsule is filled with the main colour.
+            assert!(near(at(t.field.x + t.field.w - 10.0, t.field.y + t.field.h * 0.5), pal.raised), "{mode:?}: a filled field");
+            assert!(near(at(t.ok.x + 10.0 + t.ok.h * 0.5, t.ok.y + 4.0), pal.main) || near(at(t.ok.x + t.ok.w * 0.5, t.ok.y + 5.0), pal.main), "{mode:?}: OK is the main colour, got {:?}", at(t.ok.x + t.ok.w * 0.5, t.ok.y + 5.0));
+            let grey = if mode == ThemeMode::Dark { 0x363639 } else { 0xE5E5EA };
+            assert!(near(at(t.cancel.x + t.cancel.w * 0.5, t.cancel.y + 5.0), grey), "{mode:?}: Cancel is the flat grey capsule");
+            // No underline along the field's foot.
+            assert!(!near(at(t.field.x + t.field.w * 0.5, t.field.y + t.field.h + 2.0), pal.accent), "{mode:?}: no accent underline");
+            if let Ok(prefix) = std::env::var("PROMPT_SHOTS") {
+                std::fs::write(format!("{prefix}-{mode:?}-{}.rgba", if frosted { "on" } else { "off" }), &px).unwrap();
+            }
+            pics.push(px);
+        }
+        assert!(pics[0] == pics[1], "dark: Frosted glass on or off, the same box");
+        assert!(pics[2] == pics[3], "light: Frosted glass on or off, the same box");
     }
 }

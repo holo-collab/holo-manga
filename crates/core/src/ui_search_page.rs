@@ -118,11 +118,11 @@ impl AppState {
         Some(Rect::new(x0, super::glass_parts::header_cy(self.top_ins, d) - 22.0 * d, (x1 - x0).max(1.0), 44.0 * d))
     }
 
-    /// Modern with Frosted glass on, on a page whose search is the inline one: the one glass
+    /// Modern (Frosted glass on or off), on a page whose search is the inline one: the one glass
     /// field that runs from Back to the cross (Back's chevron sits in its left end, the cross in
     /// its right, the typing box between them).
     pub fn inline_field_rect(&self) -> Option<Rect> {
-        if !(self.modern() && self.settings.frosted_glass) || self.search_field_rect().is_some() {
+        if !self.modern() || self.search_field_rect().is_some() {
             return None;
         }
         let d = self.density;

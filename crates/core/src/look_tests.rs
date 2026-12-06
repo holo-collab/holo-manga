@@ -392,40 +392,49 @@ fn lib_sheet_top(st: &AppState) -> f32 {
 fn modern_lib_sheet_taps_hit_the_drawn_rows() {
     let db = MangaDb::open_in_memory().unwrap();
     let d = 3.0;
-    for (look, first_row) in [(Look::Modern, 56.0), (Look::Classic, 50.0)] {
-        let mut st = phone(look);
-        // The flat bottom sheet is what Modern keeps with Frosted glass off (glass has its own panel).
-        st.settings.frosted_glass = false;
-        st.lib_sheet_open = true;
-        st.lib_sheet_tab = LibSheetTab::Filter;
-        let top = lib_sheet_top(&st);
-        // Near the bottom of the drawn first row: that row, not the next one.
-        tap(&mut st, &db, 100.0, top + (first_row + 48.0 - 2.0) * d);
-        assert!(st.library_filter.unread_only, "{look:?}: first row");
-        assert!(!st.library_filter.started_only, "{look:?}: not the second row");
-        // Near the top of the drawn third row, and just inside the reset line.
-        tap(&mut st, &db, 100.0, top + (first_row + 96.0 + 2.0) * d);
-        assert!(st.library_filter.completed_only, "{look:?}: third row");
-        tap(&mut st, &db, 100.0, top + (first_row + 144.0 + 2.0) * d);
-        assert!(!st.library_filter.unread_only, "{look:?}: reset");
+    // Classic keeps its flat bottom sheet.
+    let mut st = phone(Look::Classic);
+    st.lib_sheet_open = true;
+    st.lib_sheet_tab = LibSheetTab::Filter;
+    let top = lib_sheet_top(&st);
+    // Near the bottom of the drawn first row: that row, not the next one.
+    tap(&mut st, &db, 100.0, top + (50.0 + 48.0 - 2.0) * d);
+    assert!(st.library_filter.unread_only, "first row");
+    assert!(!st.library_filter.started_only, "not the second row");
+    // Near the top of the drawn third row, and just inside the reset line.
+    tap(&mut st, &db, 100.0, top + (50.0 + 96.0 + 2.0) * d);
+    assert!(st.library_filter.completed_only, "third row");
+    tap(&mut st, &db, 100.0, top + (50.0 + 144.0 + 2.0) * d);
+    assert!(!st.library_filter.unread_only, "reset");
+    // Modern has one sheet whether Frosted glass is on or off: its rows and tabs take the taps.
+    for frosted in [true, false] {
+        let mut m = phone(Look::Modern);
+        m.settings.frosted_glass = frosted;
+        m.lib_sheet_open = true;
+        m.lib_sheet_tab = LibSheetTab::Filter;
+        let p = m.lib_panel().expect("Modern's sheet");
+        let (r0, r2, r3) = (p.rows[0], p.rows[2], p.rows[3]);
+        tap(&mut m, &db, r0.x + 40.0, r0.y + r0.h - 2.0 * d);
+        assert!(m.library_filter.unread_only, "frosted {frosted}: first row");
+        assert!(!m.library_filter.started_only, "frosted {frosted}: not the second row");
+        tap(&mut m, &db, r2.x + 40.0, r2.y + 2.0 * d);
+        assert!(m.library_filter.completed_only, "frosted {frosted}: third row");
+        tap(&mut m, &db, r3.x + 40.0, r3.y + 2.0 * d);
+        assert!(!m.library_filter.unread_only, "frosted {frosted}: reset");
+        let sort = p.tabs.taps[1];
+        tap(&mut m, &db, sort.x + sort.w * 0.5, sort.y + sort.h - 1.0);
+        assert_eq!(m.lib_sheet_tab, LibSheetTab::Sort, "frosted {frosted}: the tab's bottom edge");
     }
-    // Modern's tab chips are drawn down to 46 dp: tapping their bottom edge picks the tab.
-    let mut m = phone(Look::Modern);
-    m.settings.frosted_glass = false;
-    m.lib_sheet_open = true;
-    let top = lib_sheet_top(&m);
-    tap(&mut m, &db, 540.0, top + 45.0 * d);
-    assert_eq!(m.lib_sheet_tab, LibSheetTab::Sort);
 }
 
 #[test]
 fn modern_migrate_confirm_taps_hit_the_drawn_rows_and_buttons() {
     let db = MangaDb::open_in_memory().unwrap();
     let d = 3.0;
-    for (look, shift, btn_h) in [(Look::Modern, 12.0, 44.0), (Look::Classic, 0.0, 44.0)] {
+    // Classic's full-width bottom sheet (Modern has its own panel, with Frosted glass on or off).
+    for (look, shift, btn_h) in [(Look::Classic, 0.0, 44.0)] {
         let open = |look| {
             let mut st = phone(look);
-            // The full-width bottom sheet is what Modern keeps with Frosted glass off.
             st.settings.frosted_glass = false;
             st.migrate_confirm = Some(MigrateConfirmState::default());
             st

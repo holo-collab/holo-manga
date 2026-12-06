@@ -272,7 +272,7 @@ impl AppState {
             out.extend(m.layout.items.iter().map(|(rect, _)| HoverSpot { rect: *rect, tip: "" }));
             return true;
         }
-        if self.lib_sheet_open && self.pop_glass() {
+        if self.lib_sheet_open && self.modern() {
             if let Some(p) = self.lib_panel() {
                 for (i, t) in LibSheetTab::ALL.iter().enumerate() {
                     if *t != self.lib_sheet_tab {

@@ -28,7 +28,9 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let (ink, accent) = (Rgba::hex(pal.text), Rgba::hex(pal.accent));
     let em = pal.px(Role::RowTitle, d);
     let weight = pal.weight(Role::RowTitle);
-    crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &p.bar, "Library", crate::draw_ui::control_glass(st), crate::draw_ui::bg(st));
+    if let Some(bar) = &p.bar {
+        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, bar, "Library", crate::draw_ui::control_glass(st), crate::draw_ui::bg(st));
+    }
     let active = LibSheetTab::ALL.iter().position(|t| *t == st.lib_sheet_tab).unwrap_or(0);
     let labels: Vec<&str> = LibSheetTab::ALL.iter().map(|t| t.label()).collect();
     crate::parts::draw_segmented(gl, r, batch, pal, d, &p.tabs.taps[..p.tabs.n], &labels, active);

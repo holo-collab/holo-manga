@@ -3,6 +3,7 @@
 
 pub mod draw_ui;
 pub mod palette;
+pub mod text_dialog;
 mod page_slide;
 mod round_icons;
 mod sheet_bar;
@@ -81,3 +82,5 @@ mod desk2_screen_tests;
 mod kitb_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod classic_desktop_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod frostless_screen_tests;
