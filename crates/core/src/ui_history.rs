@@ -48,8 +48,8 @@ pub struct HistoryPickups {
     pub cards: Vec<PickupCard>,
 }
 
-/// The glass row: 8 above, the 66 cover, 8 below.
-const GLASS_ROW_H: f32 = 82.0;
+/// The glass row: 12 above, the 66 cover, 12 below.
+const GLASS_ROW_H: f32 = gp::THUMB_ROW_DP;
 /// The most a History row is wide on a tablet or a wide window (dp).
 const ROW_MAX_DP: f32 = 820.0;
 

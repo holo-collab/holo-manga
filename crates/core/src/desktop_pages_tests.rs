@@ -75,7 +75,7 @@ fn updates_on_a_computer_is_the_glass_page_beside_the_panel() {
         let UpdatesRow::Item(first) = layout.iter().find(|(_, _, r)| matches!(r, UpdatesRow::Item(_))).unwrap().2 else { unreachable!() };
         let parts = st.updates_row_parts(first).expect("glass row parts");
         assert_eq!(parts.end.w, 44.0, "the end box");
-        assert_eq!(parts.row.h, 82.0);
+        assert_eq!(parts.row.h, 98.0);
         assert!(parts.row.x >= 16.0 && parts.row.x + parts.row.w <= st.width, "the row stays in the column");
         // The capsule: search, mark all read, refresh.
         let h = st.header_rects();
@@ -135,7 +135,7 @@ fn history_on_a_computer_is_the_glass_page_and_its_taps_use_the_drawn_rects() {
         assert_eq!(h.n_boxes, 2, "search and the bin, in one capsule: no X per row, no Clear pill");
         let first = st.history_layout().into_iter().find_map(|(_, _, r)| if let HistoryRow::Item(i) = r { Some(i) } else { None }).unwrap();
         let p = st.history_row_parts(first).expect("glass row parts");
-        assert_eq!((p.end.w, p.row.h), (44.0, 82.0));
+        assert_eq!((p.end.w, p.row.h), (44.0, 98.0));
         assert!(p.row.x >= 16.0 && p.row.x + p.row.w <= st.width + 0.01, "inside the column at {w}");
         // The bin asks before it clears; the end box takes the row out with an Undo.
         tap_page(&mut st, &db, h.boxes[1]);

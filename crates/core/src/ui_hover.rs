@@ -1003,7 +1003,7 @@ impl AppState {
         let glass = self.glass_page();
         let counts = if glass { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
         let row_y = |i: usize| top + list_start - self.scroll_y + self.ext_item_y(i, counts);
-        let pitch = EXT_ROW_H * d;
+        let pitch = self.ext_row_dp() * d;
         let wide = self.ext_columns().0 > 1;
         let y0 = row_y(0);
         // The grouped list has labels between its rows; look at the probe's rows and a few

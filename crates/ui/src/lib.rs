@@ -86,3 +86,5 @@ mod kitb_screen_tests;
 mod classic_desk_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod frostless_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod corner_gap_tests;

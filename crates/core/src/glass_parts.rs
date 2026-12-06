@@ -179,8 +179,21 @@ pub const SEG_MAX: usize = 3;
 pub const PAGE_TOP_DP: f32 = 11.0;
 /// The two look cards on Appearance.
 pub const LOOK_CARD_H_DP: f32 = 172.0;
-/// A list row with a thumbnail (Downloads): the 66 high cover and 8 above and below.
-pub const THUMB_ROW_DP: f32 = 82.0;
+/// How far above and below a picture in a list row (a cover, a source's tile): the picture
+/// stays clear of the card's 26 dp curve and the rows do not feel packed.
+pub const THUMB_PAD_Y_DP: f32 = 16.0;
+/// Apple's concentric corners: a part in the corner of a card keeps the same gap `G` from the
+/// card's vertical edge, its horizontal edge and its curve, which holds when the part's own
+/// corner radius is the card's (26) less `G`. Pictures and tiles: G 16, radius 10.
+pub const CORNER_G_DP: f32 = 16.0;
+pub const CARD_R_DP: f32 = 26.0;
+pub const INNER_R_DP: f32 = CARD_R_DP - CORNER_G_DP;
+/// A list row with a cover (History, Updates, Downloads): the 66 high cover and 16 above and below.
+pub const THUMB_ROW_DP: f32 = 66.0 + 2.0 * THUMB_PAD_Y_DP;
+/// A row with a 44 square tile (a source): the tile and 16 above and below.
+pub const TILE_ROW_DP: f32 = SLOT_DP + 2.0 * THUMB_PAD_Y_DP;
+/// Between a picture and the words after it.
+pub const SLOT_GAP_DP: f32 = 16.0;
 
 /// A segmented control on a plain track. `thumbs` are where the chosen thumb sits for each
 /// part (30 high, inside the padding); `taps` are the full-height columns taps land in.
@@ -245,8 +258,8 @@ pub fn chip_fade(right: f32, d: f32) -> [(f32, f32, f32); FADE_STEPS] {
 pub const ROW_PAD_X_DP: f32 = 16.0;
 pub const ROW_PAD_Y_DP: f32 = 8.0;
 pub const ROW_GAP_DP: f32 = 12.0;
-pub const ROW_MIN_ONE_DP: f32 = 52.0;
-pub const ROW_MIN_TWO_DP: f32 = 60.0;
+pub const ROW_MIN_ONE_DP: f32 = 56.0;
+pub const ROW_MIN_TWO_DP: f32 = 56.0;
 /// A second line (13 dp text on an 18 dp line) after the first.
 pub const ROW_DESC_LINE_DP: f32 = 18.0;
 pub const LEAD_ICON_DP: f32 = 24.0;
@@ -335,7 +348,7 @@ pub fn row_grid(row: Rect, lead: RowLead, end: RowEnd, d: f32) -> RowGrid {
         RowLead::Slot => {
             let s = SLOT_DP * d;
             g.lead = Some(Rect::new(row.x + pad, cy - s * 0.5, s, s));
-            g.text_x += s + gap;
+            g.text_x += s + SLOT_GAP_DP * d;
         }
     }
     g.end = match end {
@@ -371,17 +384,17 @@ pub const TICK_DP: f32 = 24.0;
 
 // ---- Labels and notes ----
 
-/// A section label: 17 dp semi-bold, 24 above, 8 below, its words on the card's text line
+/// A section label: 17 dp semi-bold, 28 above, 10 below, its words on the card's text line
 /// (16 dp margin plus 16 dp card padding = 32).
-pub const LABEL_TOP_DP: f32 = 24.0;
-pub const LABEL_BOTTOM_DP: f32 = 8.0;
+pub const LABEL_TOP_DP: f32 = 28.0;
+pub const LABEL_BOTTOM_DP: f32 = 10.0;
 pub const LABEL_H_DP: f32 = 22.0;
 pub const LABEL_X_DP: f32 = 32.0;
 /// A note line sits 12 above and is 15 dp grey text, with an optional 14 dp icon.
 pub const NOTE_TOP_DP: f32 = 12.0;
 pub const NOTE_ICON_DP: f32 = 14.0;
 
-/// The whole block a label takes: 24 + 22 + 8.
+/// The whole block a label takes: 28 + 22 + 10.
 pub fn label_block_dp() -> f32 {
     LABEL_TOP_DP + LABEL_H_DP + LABEL_BOTTOM_DP
 }
@@ -799,7 +812,7 @@ mod tests {
             assert!(near(icon.text_x, 68.0 * d), "icon in a 24 box: 68");
             assert!(near(icon.lead.unwrap().w, 24.0 * d));
             let slot = row_grid(card, RowLead::Slot, RowEnd::None, d);
-            assert!(near(slot.text_x, 88.0 * d), "picture slot of 44: 88");
+            assert!(near(slot.text_x, 92.0 * d), "picture slot of 44, 16 between it and the words: 92");
             assert!(near(slot.lead.unwrap().w, 44.0 * d));
         }
     }
@@ -836,8 +849,8 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_52_for_a_name_and_60_for_a_name_with_a_grey_line() {
-        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [52.0, 60.0, 73.0, 91.0]);
+    fn rows_are_56_for_a_name_and_for_a_name_with_a_grey_line() {
+        assert_eq!([row_min_dp(0), row_min_dp(1), row_min_dp(2), row_min_dp(3)], [56.0, 56.0, 73.0, 91.0]);
         // The text block is centred: the same place for a name and one line, and a name and two.
         let (t1, d1) = row_baselines_dp(60.0, 1);
         assert!((t1 - 26.6).abs() < 0.1 && (d1 - 45.2).abs() < 0.1, "{t1} {d1}");
@@ -865,9 +878,9 @@ mod tests {
     }
 
     #[test]
-    fn a_label_sits_24_below_what_is_above_and_8_above_what_it_names_at_x_32() {
-        assert_eq!((LABEL_TOP_DP, LABEL_BOTTOM_DP, LABEL_X_DP), (24.0, 8.0, 32.0));
-        assert_eq!(label_block_dp(), 54.0);
+    fn a_label_sits_28_below_what_is_above_and_10_above_what_it_names_at_x_32() {
+        assert_eq!((LABEL_TOP_DP, LABEL_BOTTOM_DP, LABEL_X_DP), (28.0, 10.0, 32.0));
+        assert_eq!(label_block_dp(), 60.0);
     }
 
     #[test]

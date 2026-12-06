@@ -357,7 +357,7 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     let d = st.density;
     // Whatever the text and the room, no More row grows past 60 dp, and none is measured.
     for info in st.more_infos().iter() {
-        let want = if info.desc.is_empty() { 52.0 } else { 60.0 };
+        let want = 56.0;
         assert_eq!(info.lines, usize::from(!info.desc.is_empty()), "{}", info.title);
         assert_eq!(info.split, 0);
         assert!(near(info.h, want * d), "{}: {} px", info.title, info.h);
@@ -366,7 +366,7 @@ fn modern_descriptions_are_one_line_unless_the_row_is_marked_two() {
     let hub = st.hub_info();
     for i in 0..SettingsSection::HUB.len() {
         assert_eq!(hub.lines[i], (1, 0));
-        assert!(near(hub.tops[i + 1] - hub.tops[i], 60.0 * d));
+        assert!(near(hub.tops[i + 1] - hub.tops[i], 56.0 * d));
     }
     // The rule: only a row marked two may use a second line.
     assert!(!st.more_row_two(MoreRow::DownloadedOnly));

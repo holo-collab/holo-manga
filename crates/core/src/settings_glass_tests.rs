@@ -111,13 +111,13 @@ fn modern_more_stands_as_the_board_the_app_row_then_cards_twelve_apart() {
     assert_eq!(top(DownloadedOnly), app.y + app.h + 12.0 * d);
     // Rows are 60 high and a card's rows touch; 12 between cards.
     let h = |r: MoreRow| st.more_row_y(r).1;
-    assert_eq!(h(DownloadedOnly), 60.0 * d);
-    assert_eq!(top(Incognito), top(DownloadedOnly) + 60.0 * d);
-    assert_eq!(top(PrivateLibrary), top(Incognito) + 60.0 * d + 12.0 * d);
-    assert_eq!(top(Settings), top(Translations) + 60.0 * d + 12.0 * d);
-    // Settings and About have no second line: 52 high.
-    assert_eq!(h(Settings), 52.0 * d);
-    assert_eq!(h(About), 52.0 * d);
+    assert_eq!(h(DownloadedOnly), 56.0 * d);
+    assert_eq!(top(Incognito), top(DownloadedOnly) + 56.0 * d);
+    assert_eq!(top(PrivateLibrary), top(Incognito) + 56.0 * d + 12.0 * d);
+    assert_eq!(top(Settings), top(Translations) + 56.0 * d + 12.0 * d);
+    // Settings and About have no second line: 56 high like the rest.
+    assert_eq!(h(Settings), 56.0 * d);
+    assert_eq!(h(About), 56.0 * d);
     let (_db, classic) = phone(Look::Classic);
     assert!(classic.more_app_rect().is_none(), "Classic keeps its centred name");
 }
@@ -203,7 +203,7 @@ fn the_settings_hub_has_the_boards_rows_with_data_and_storage_sixty_high() {
     for (i, (sec, words)) in want.iter().enumerate() {
         assert_eq!(SettingsSection::HUB[i], *sec);
         assert_eq!(sec.subtitle_for(false), *words);
-        assert_eq!(st.hub_row_h(i), 60.0 * d, "rows are 60 high");
+        assert_eq!(st.hub_row_h(i), 56.0 * d, "rows are 56 high");
     }
     assert_eq!(st.hub_row_top(0), 11.0 * d, "16 under the header's controls");
 }
@@ -215,7 +215,7 @@ fn settings_pages_have_sixty_high_rows_in_one_card_under_the_header() {
     st.screen = Screen::SettingsSub(SettingsSection::Reader);
     let (r0, r1) = (st.settings_row_rect(SettingsSection::Reader, 0), st.settings_row_rect(SettingsSection::Reader, 1));
     assert_eq!(r0.y, st.header_bottom() + 11.0 * d);
-    assert_eq!((r0.h, r1.y - r0.y), (60.0 * d, 60.0 * d));
+    assert_eq!((r0.h, r1.y - r0.y), (56.0 * d, 56.0 * d));
     let card = st.card_row_rect(r0);
     assert_eq!((card.x, card.w), (16.0 * d, W - 32.0 * d), "the card is 16 in from each side");
     let (_db, mut c) = phone(Look::Classic);
@@ -266,15 +266,15 @@ fn appearance_stands_where_the_board_has_it() {
     let (_db, st) = appearance(Look::Modern, false);
     let (d, hb) = (st.density, st.header_bottom());
     let [classic, modern] = st.look_card_rects();
-    assert_eq!(classic.y, hb + 41.0 * d, "label Look, then the cards");
+    assert_eq!(classic.y, hb + 43.0 * d, "label Look, then the cards");
     assert_eq!(classic.h, 172.0 * d);
     assert_eq!((classic.x, modern.x - classic.x - classic.w), (16.0 * d, 12.0 * d));
     assert_eq!(modern.x + modern.w, W - 16.0 * d);
     let seg = st.theme_option_rects();
-    assert_eq!(seg[0].y, hb + (41.0 + 172.0 + 24.0 + 26.0 + 4.0) * d, "label Theme 24 under the cards, then the track");
+    assert_eq!(seg[0].y, hb + (43.0 + 172.0 + 28.0 + 26.0 + 6.0) * d, "label Theme 28 under the cards, then the track");
     assert_eq!(seg[0].h, 36.0 * d);
     let f = st.frosted_row_rect();
-    assert_eq!(f.y, hb + (41.0 + 172.0 + 24.0 + 26.0 + 4.0 + 36.0 + 12.0) * d);
+    assert_eq!(f.y, hb + (43.0 + 172.0 + 28.0 + 26.0 + 6.0 + 36.0 + 12.0) * d);
 }
 
 #[test]
@@ -330,7 +330,7 @@ fn the_library_rows_follow_the_board_and_still_change_their_settings() {
     let d = st.density;
     let first = st.settings_row_rect(SettingsSection::Appearance, 0);
     let third = st.settings_row_rect(SettingsSection::Appearance, 2);
-    assert_eq!((first.h, third.h), (60.0 * d, 52.0 * d), "Display and Columns have a second line; Unread badges has none");
+    assert_eq!((first.h, third.h), (56.0 * d, 56.0 * d), "Display and Columns have a second line; Unread badges has none; both rows are 56");
     assert_eq!(st.appearance_row_words(0), ("Display", "Compact grid".to_string()));
     assert_eq!(st.appearance_row_words(1), ("Columns", "3".to_string()));
     st.settings.show_unread_badges = true;
@@ -427,7 +427,7 @@ fn a_didnt_finish_row_has_its_reason_on_two_lines_and_a_red_retry_in_the_end_box
     assert!(st.download_job_two_line(i));
     assert_eq!(st.download_job_desc(i), "Chapter 4 · The site didn't answer");
     let p = st.download_job_parts(i).unwrap();
-    assert_eq!(p.row.h, 82.0 * st.density);
+    assert_eq!(p.row.h, 98.0 * st.density);
     let (retry, kind) = st.download_job_buttons(i)[0];
     assert_eq!(kind, DlButton::Retry);
     assert_eq!(retry, p.end, "the retry glyph is the end box");
@@ -704,7 +704,7 @@ fn reduce_motion_is_a_card_under_frosted_glass_and_a_tap_flips_it_and_keeps_it()
     assert_eq!(r.y, f.y + f.h + 12.0 * d, "12 dp under Frosted glass, as that is under Theme");
     assert_eq!((r.x, r.w, r.h), (f.x, f.w, f.h));
     let geom = st.appearance_geom();
-    assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 24.0 * d, "the Library label moved down by the new card");
+    assert_eq!(geom.library_label_y, (r.y - st.header_bottom() + st.scroll_y) + r.h + 28.0 * d, "the Library label moved down by the new card");
     assert!(!st.reduced_motion());
     tap_rect(&mut st, &db, r);
     assert!(st.reduced_motion() && st.settings.reduce_chosen);

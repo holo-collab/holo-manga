@@ -7,6 +7,11 @@ use manga_draw::Rect;
 
 /// The side margin of titles, chips, cards and grids on a phone.
 pub const MARGIN_DP: f32 = 16.0;
+/// How far inside its card a row's content sits (the kit's 16, the same at the right edge).
+pub const CARD_PAD_DP: f32 = 16.0;
+/// The older list pages lay their rows out 14 dp in from a frame whose card edge is at
+/// `MARGIN_DP`; this moves that content in so it sits `CARD_PAD_DP` inside the card.
+pub const OLD_ROW_SHIFT_DP: f32 = MARGIN_DP + CARD_PAD_DP - 14.0;
 /// Everything in a header (round icon buttons, the Manga/Anime switch, pills) is this high.
 pub const HEADER_CONTROL_H_DP: f32 = 40.0;
 /// A chip, and one track of a segmented choice.

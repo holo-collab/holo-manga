@@ -20,10 +20,10 @@ pub enum UpdButton {
 /// A plain row, and a card with its button line.
 const ROW_H: f32 = 68.0;
 const CARD_H: f32 = 112.0;
-/// The glass page's row: 8 above, the 66 cover (44 wide, 2:3), 8 below. A card of several
+/// The glass page's row: 12 above, the 66 cover (44 wide, 2:3), 12 below. A card of several
 /// chapters adds a 44 line for its buttons (36 high, 8 under the cover).
-const GLASS_ROW_H: f32 = 82.0;
-const GLASS_GROUP_H: f32 = 126.0;
+const GLASS_ROW_H: f32 = gp::THUMB_ROW_DP;
+const GLASS_GROUP_H: f32 = gp::THUMB_ROW_DP + 44.0;
 const THUMB_W: f32 = 44.0;
 const THUMB_H: f32 = 66.0;
 
@@ -505,12 +505,12 @@ impl AppState {
                 return None;
             }
             // Under the cover, on the words' line: 36 high, 8 apart.
-            let x = x + (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
+            let x = x + (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP) * d;
             let y = self.page_top() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
             // In a narrow column the two buttons share what is left of the card (16 dp margin at
             // its right) instead of running past its edge.
             let (_, card_w) = self.updates_columns();
-            let card_left = x - (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
+            let card_left = x - (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP) * d;
             let room = (card_left + card_w - gp::ROW_PAD_X_DP * d - x).max(0.0);
             let (mut read_w, mut dl_w) = (96.0 * d, 140.0 * d);
             if read_w + 8.0 * d + dl_w > room {

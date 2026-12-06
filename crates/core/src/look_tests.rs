@@ -602,7 +602,7 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         st.screen = Screen::Main(MainTab::More);
         let d = st.density;
         // Classic's rows are 58 dp; Modern's are the glass grid's 60 (a name and a grey line).
-        let (min, hub_min) = if look == Look::Modern { (60.0, 60.0) } else { (58.0, 68.0) };
+        let (min, hub_min) = if look == Look::Modern { (56.0, 56.0) } else { (58.0, 68.0) };
         let rows = st.more_layout();
         let find = |row| rows.iter().find(|(_, _, r)| *r == row).copied().unwrap();
         let (_, h_dl, _) = find(MoreRow::DownloadedOnly);
@@ -612,7 +612,7 @@ fn long_descriptions_on_more_and_settings_rows_take_two_lines_and_taps_follow() 
         // grow; Classic's 12 dp fits this one on one line too (the estimate at this width).
         assert_eq!(h_dl, min * d, "{look:?}: 'Show only titles with downloaded chapters'");
         assert_eq!(h_inc, min * d, "{look:?}: a short line keeps the usual height");
-        assert_eq!(h_about, if look == Look::Modern { 52.0 } else { min } * d, "Modern has no second line on About");
+        assert_eq!(h_about, if look == Look::Modern { 56.0 } else { min } * d, "Modern has no second line on About");
         // Rows follow each other with no gap or overlap inside a group, and a tap in the
         // taller row's lower half still opens that row.
         let (y_dl, _, _) = find(MoreRow::DownloadedOnly);
@@ -796,7 +796,7 @@ fn buttons_inside_modern_cards_move_in_with_the_card_edge_and_classic_stays() {
     st.screen = Screen::Main(MainTab::History);
     let classic = st.history_remove_rect(0).unwrap();
     st.settings.look = Look::Modern;
-    assert_eq!(st.card_shift_px(), 10.0 * d, "16 dp margin less the old 6 dp");
+    assert_eq!(st.card_shift_px(), 18.0 * d, "rows laid out 14 dp in end up 16 dp inside a card that is 16 dp from the page");
     let modern = st.history_remove_rect(0).unwrap();
     // Modern's phone rows are the boards': the cross is a 44 box centred 26 dp in from the
     // card's edge, and the card is 16 dp in from the page.

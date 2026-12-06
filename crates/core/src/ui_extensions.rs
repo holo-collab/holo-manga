@@ -197,6 +197,20 @@ impl AppState {
         ui_flow::flow(inner, ui_flow::col_min_dp(self.modern(), ui_flow::BROWSE_COL_MIN_DP) * d, ui_flow::GAP_DP * d)
     }
 
+    /// The glass page's label block, the gap above a label and a row's height (dp): History's
+    /// label and a row as tall as its 44 tile and the room round it. Classic's stay as they were.
+    pub fn ext_label_dp(&self) -> f32 {
+        if self.glass_page() { glass_parts::LABEL_H_DP + glass_parts::LABEL_BOTTOM_DP } else { EXT_LABEL_H }
+    }
+
+    pub fn ext_gap_dp(&self) -> f32 {
+        if self.glass_page() { glass_parts::LABEL_TOP_DP } else { EXT_GROUP_GAP }
+    }
+
+    pub fn ext_row_dp(&self) -> f32 {
+        if self.glass_page() { glass_parts::TILE_ROW_DP } else { EXT_ROW_H }
+    }
+
     /// The space between a tile and the one under it: 12 dp between Modern's cards, none
     /// between Classic's flat rows.
     fn ext_vgap(&self) -> f32 {
@@ -207,7 +221,7 @@ impl AppState {
     fn ext_group_h(&self, size: usize, with_label: bool) -> f32 {
         let d = self.density;
         let rows = size.div_ceil(self.ext_columns().0);
-        (if with_label { EXT_LABEL_H * d } else { 0.0 }) + rows as f32 * EXT_ROW_H * d + rows.saturating_sub(1) as f32 * self.ext_vgap()
+        (if with_label { self.ext_label_dp() * d } else { 0.0 }) + rows as f32 * self.ext_row_dp() * d + rows.saturating_sub(1) as f32 * self.ext_vgap()
     }
 
     /// Top of group `g`'s label, from the list's start (None when the group is empty).
@@ -220,14 +234,15 @@ impl AppState {
         let mut y = 0.0;
         for size in sizes.iter().take(g) {
             if *size > 0 {
-                y += if y > 0.0 { EXT_GROUP_GAP * d } else { 0.0 };
+                y += if y > 0.0 { self.ext_gap_dp() * d } else { 0.0 };
                 y += self.ext_group_h(*size, true);
             }
         }
         if y > 0.0 {
-            y += EXT_GROUP_GAP * d;
+            y += self.ext_gap_dp() * d;
         }
-        Some(y)
+        // The first label stands a little under the strip above it.
+        Some(y + if self.glass_page() { 12.0 * d } else { 0.0 })
     }
 
     /// Top of row `i` from the list's start: under its group's label on the glass page, down
@@ -236,10 +251,10 @@ impl AppState {
         let d = self.density;
         let cols = self.ext_columns().0;
         if !self.glass_page() {
-            return (i / cols) as f32 * EXT_ROW_H * d;
+            return (i / cols) as f32 * self.ext_row_dp() * d;
         }
         let (g, first) = if i < counts.0 { (0, 0) } else if i < counts.0 + counts.1 { (1, counts.0) } else { (2, counts.0 + counts.1) };
-        self.ext_label_y(g, counts, usize::MAX / 2).unwrap_or(0.0) + EXT_LABEL_H * d + ((i - first) / cols) as f32 * (EXT_ROW_H * d + self.ext_vgap())
+        self.ext_label_y(g, counts, usize::MAX / 2).unwrap_or(0.0) + self.ext_label_dp() * d + ((i - first) / cols) as f32 * (self.ext_row_dp() * d + self.ext_vgap())
     }
 
     /// Where row `i`'s frame is across the page: `(left, width)`. The frame is the page's own
@@ -267,14 +282,14 @@ impl AppState {
 
     /// Height of the whole grouped list.
     pub fn ext_list_h(&self, n: usize, counts: (usize, usize)) -> f32 {
-        if n == 0 { 0.0 } else { self.ext_item_y(n - 1, counts) + EXT_ROW_H * self.density }
+        if n == 0 { 0.0 } else { self.ext_item_y(n - 1, counts) + self.ext_row_dp() * self.density }
     }
 
     /// The row under `rel` (from the list's start) in the grouped list.
     pub fn ext_item_at(&self, rel: f32, n: usize, counts: (usize, usize)) -> Option<usize> {
         (0..n).find(|i| {
             let y = self.ext_item_y(*i, counts);
-            rel >= y && rel < y + EXT_ROW_H * self.density
+            rel >= y && rel < y + self.ext_row_dp() * self.density
         })
     }
 
@@ -285,7 +300,7 @@ impl AppState {
         (0..n).find(|&i| {
             let y = self.ext_item_y(i, counts);
             let (fx, fw) = self.ext_item_frame(i, counts);
-            rel >= y && rel < y + EXT_ROW_H * self.density && x >= fx + inset && x < fx + fw - inset
+            rel >= y && rel < y + self.ext_row_dp() * self.density && x >= fx + inset && x < fx + fw - inset
         })
     }
 
