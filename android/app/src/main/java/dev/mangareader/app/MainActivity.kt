@@ -386,10 +386,13 @@ class MainActivity : Activity() {
     fun onPlayerScreen(on: Boolean) {
         main.post {
             playerScreenOn = on
-            if (on && resources.configuration.smallestScreenWidthDp < 600) {
-                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-            } else if (!on) {
-                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            for (step in PlayerOrientation.steps(on, resources.configuration.smallestScreenWidthDp)) {
+                if (step.delayed) {
+                    // Only if the player has not been opened again in the meantime.
+                    main.postDelayed({ if (playerScreenOn == on) requestedOrientation = step.orientation }, 700)
+                } else {
+                    requestedOrientation = step.orientation
+                }
             }
             setSystemBarsHidden(on)
             setPlayerBackExclusion(on)

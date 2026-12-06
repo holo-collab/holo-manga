@@ -486,6 +486,29 @@ pub fn message_pill(width: f32, bar_top: f32, text_w: f32, action_w: f32, d: f32
     (pill, action)
 }
 
+/// The message pill for any message: centred in the page (`left`, `width`), its foot at `bottom`,
+/// 16 dp from each side at most. One line is the 44 dp pill; more lines make it taller, growing
+/// upward. Returns `(pill, action button)`; the words get `pill.w` less the padding (see
+/// `toast_pill_chrome`).
+pub fn toast_pill(left: f32, width: f32, bottom: f32, text_w: f32, action_w: f32, lines: usize, d: f32) -> (Rect, Option<Rect>) {
+    let lines = lines.max(1);
+    let h = if lines == 1 { PILL_H_DP } else { 2.0 * 13.0 + 18.0 * lines as f32 } * d;
+    let chrome = toast_pill_chrome(action_w, d);
+    let w = (chrome + text_w).min((width - 32.0 * d).max(chrome + 40.0 * d));
+    let pill = Rect::new(left + (width - w) * 0.5, bottom - h, w, h);
+    let right_pad = if action_w > 0.0 { 6.0 } else { 16.0 } * d;
+    let action = (action_w > 0.0).then(|| {
+        let (bh, bw) = (PILL_ACTION_H_DP * d, action_w + 24.0 * d);
+        Rect::new(pill.x + pill.w - right_pad - bw, pill.y + (h - bh) * 0.5, bw, bh)
+    });
+    (pill, action)
+}
+
+/// What the pill spends on padding, gap and button, so the words get the rest.
+pub fn toast_pill_chrome(action_w: f32, d: f32) -> f32 {
+    16.0 * d + if action_w > 0.0 { 12.0 * d + action_w + 24.0 * d + 6.0 * d } else { 16.0 * d }
+}
+
 // ---- Sheet ----
 
 pub const SHEET_SIDE_DP: f32 = 8.0;

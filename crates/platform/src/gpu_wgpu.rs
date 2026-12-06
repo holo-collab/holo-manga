@@ -325,7 +325,9 @@ fn fs(v: VOut) -> @location(0) vec4<f32> {
     let p = v.local - half_size;
     let kind = v.params.w;
     if (kind > 3.5) {                                   // real glass
-        return glass(v, p, half_size);
+        // A pane that is still forming holds back `params.y` of its body; a lens (params.z) never does.
+        let body = select(1.0 - clamp(v.params.y, 0.0, 1.0), 1.0, v.params.z > 0.5);
+        return glass(v, p, half_size) * body;
     }
     if (kind > 2.5) {                                   // frosted glass
         var m = clamp(0.5 - sd_round_rect(p, half_size, v.params.x), 0.0, 1.0);

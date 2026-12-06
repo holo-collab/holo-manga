@@ -1069,6 +1069,8 @@ pub struct AppState {
     /// The widest the message pill's words and its button's word are, with the key they were
     /// measured for.
     pub message_text: std::cell::Cell<(u64, f32, f32)>,
+    /// How many lines the message's words took in the pill (key, lines).
+    pub message_lines: std::cell::Cell<(u64, u8)>,
     /// When this side's library was last checked (ms since 1970; 0 = not known).
     pub updates_checked_ms: i64,
     /// The Updates note's words, kept: the minute and the check time they were made for.
@@ -1520,6 +1522,7 @@ impl AppState {
             key_buf: String::new(),
             history_dialog: None,
             message_text: Default::default(),
+            message_lines: Default::default(),
             updates_checked_ms: 0,
             updates_note_cache: (i64::MIN, 0, String::new()),
             updates_note_builds: 0,
@@ -3186,11 +3189,8 @@ impl AppState {
     pub fn toast_action_rects(&self) -> Option<(Rect, Rect)> {
         self.toast_action()?;
         let d = self.density;
-        if self.glass_page() && matches!(self.toast_action(), Some(ToastAction::UndoHistory | ToastAction::UndoMarkRead)) {
-            // The Message board's pill: centred, 12 above the bar, its word in a 32 high button.
-            let (t, a) = self.message_words_w();
-            let (pill, action) = glass_parts::message_pill(self.width, self.bottom_bar_top(), t, a, d);
-            return action.map(|a| (pill, a));
+        if self.toast_is_pill() {
+            return self.toast_pill_rects().and_then(|(p, a)| a.map(|a| (p, a)));
         }
         let (bh, bw) = (64.0 * d, 96.0 * d);
         let w = self.content_width() - 32.0 * d;
@@ -3198,6 +3198,48 @@ impl AppState {
         // Modern's phone bar floats over the page: the message sits above it.
         let y = if self.floating_bar() { self.nav_bar_rect().y - 12.0 * d - bh } else { self.height - self.bot_ins - 120.0 * d };
         Some((Rect::new(x, y, w, bh), Rect::new(x + w - bw, y, bw, bh)))
+    }
+
+    /// Whether the message is drawn as the glass pill: Modern with Frosted glass on, for every
+    /// message; and the Message board's Undo on a glass page, as it always was. Everything else
+    /// keeps its card.
+    pub fn toast_is_pill(&self) -> bool {
+        self.active_toast().is_some() && (self.undo_pill_page() || (self.modern() && self.settings.frosted_glass))
+    }
+
+    fn undo_pill_page(&self) -> bool {
+        self.glass_page() && matches!(self.toast_action(), Some(ToastAction::UndoHistory | ToastAction::UndoMarkRead))
+    }
+
+    /// The pill and its button (when the message has one). The words' widths come from the
+    /// drawing (a guess on the first frame); a message that does not fit on one line wraps.
+    pub fn toast_pill_rects(&self) -> Option<(Rect, Option<Rect>)> {
+        if !self.toast_is_pill() {
+            return None;
+        }
+        let d = self.density;
+        let (t, a) = self.message_words_w();
+        let (left, width) = if self.undo_pill_page() { (0.0, self.width) } else { (self.content_left(), self.content_width()) };
+        let room = (width - 32.0 * d - glass_parts::toast_pill_chrome(a, d)).max(40.0 * d);
+        let key = self.message_words_key_now();
+        let lines = match self.message_lines.get() {
+            (k, n) if k == key => n as usize,
+            _ => ((t / room).ceil() as usize).clamp(1, 3),
+        };
+        Some(glass_parts::toast_pill(left, width, self.toast_bottom(), t.min(room * lines as f32), a, lines, d))
+    }
+
+    /// The width the pill leaves for its words.
+    pub fn toast_pill_room(&self) -> f32 {
+        let d = self.density;
+        let (_, a) = self.message_words_w();
+        let width = if self.undo_pill_page() { self.width } else { self.content_width() };
+        (width - 32.0 * d - glass_parts::toast_pill_chrome(a, d)).max(40.0 * d)
+    }
+
+    /// The drawing tells how many lines the words took in the pill.
+    pub fn set_message_lines(&self, key: u64, n: usize) {
+        self.message_lines.set((key, n.clamp(1, 3) as u8));
     }
 
     /// The key the pill's measured words are kept under: the message, its button's word and
@@ -8699,6 +8741,12 @@ pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
 #[cfg(test)]
 #[path = "look_tests.rs"]
 mod look_tests;
+#[cfg(test)]
+#[path = "bars_motion_tests.rs"]
+mod bars_motion_tests;
+#[cfg(test)]
+#[path = "message_pill_tests.rs"]
+mod message_pill_tests;
 #[cfg(test)]
 #[path = "desktop_glass_tests.rs"]
 mod desktop_glass_tests;

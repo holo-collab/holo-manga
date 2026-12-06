@@ -358,25 +358,53 @@ pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, bat
     glass::draw_button(gl, r, batch, pal, d, clear, "Clear", manga_core::ui::ui_parts::ButtonKind::Quiet, true);
 }
 
-// ---- the Message board's pill ----
+// ---- the message pill ----
 
-/// A message with a button on the glass page: a pill, centred, 12 above the bar. True when
-/// this drew it (else the caller draws the older card).
+/// Every message in Modern with Frosted glass on, and the Message board's Undo: one glass pill,
+/// centred, 12 above the bar, with the button's word in a 32 high button when there is one. A
+/// message too long for one line wraps (up to three lines) in a taller pill. `reader` draws it
+/// in the reader's dark palette over the pages. True when this drew it (else the caller draws
+/// the card).
 pub(crate) fn draw_message_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) -> bool {
-    if !st.glass_page() || !matches!(st.toast_action(), Some(ToastAction::UndoHistory | ToastAction::UndoMarkRead)) {
+    if !st.toast_is_pill() {
         return false;
     }
-    let (Some(msg), Some(act)) = (st.active_toast(), st.toast_action()) else { return false };
-    let pal = palette(st);
+    let Some(msg) = st.active_toast() else { return false };
+    let act = st.toast_action();
+    let on_media = matches!(st.screen, manga_core::ui::Screen::Reader | manga_core::ui::Screen::Player);
+    let pal = if on_media { &crate::palette::READER } else { palette(st) };
+    let (fill, under) = if on_media {
+        (if st.settings.frosted_glass { crate::glass::Fill::Frost } else { crate::glass::Fill::Solid }, 0)
+    } else {
+        (control_glass(st), bg(st))
+    };
     let d = st.density;
+    let em = pal.px(Role::Chip, d);
     // The words are measured once for this message; the pill's size comes from them.
     let key = st.message_words_key_now();
     if st.message_text.get().0 != key {
-        let em = pal.px(Role::Chip, d);
-        let (t, a) = (r.measure(msg, em, 400.0 * d, pal.weight(Role::Chip)), r.measure(act.label(), em, 200.0 * d, pal.weight(Role::Button)));
+        let label = act.map_or("", |a| a.label());
+        let t = r.measure(msg, em, 600.0 * d, pal.weight(Role::Chip));
+        let a = if label.is_empty() { 0.0 } else { r.measure(label, em, 200.0 * d, pal.weight(Role::Button)) };
         st.set_message_words_w(key, t, a);
     }
-    let Some((pill, action)) = st.toast_action_rects() else { return false };
-    glass::draw_message_pill(gl, r, batch, pal, d, pill, Some(action), msg, act.label(), 0.0, pal.round, control_glass(st), bg(st));
+    let room = st.toast_pill_room();
+    let lines = crate::draw_ui::wrap_lines(r, msg, em, room, 3, pal.weight(Role::Chip));
+    if st.message_lines.get() != (key, lines.len().clamp(1, 3) as u8) {
+        st.set_message_lines(key, lines.len());
+    }
+    let Some((pill, action)) = st.toast_pill_rects() else { return false };
+    let radius = if pal.round { (pill.h * 0.5).min(24.0 * d) } else { 0.0 };
+    glass::glass_surface(batch, pal, d, pill, radius, fill, under, false);
+    let ink = glass::glass_ink(pal, false);
+    let lh = 18.0 * d;
+    let first = pill.y + (pill.h - lines.len() as f32 * lh) * 0.5;
+    for (i, line) in lines.iter().enumerate() {
+        r.text(gl, batch, line, pill.x + 16.0 * d, label_baseline(first + i as f32 * lh, lh, em), em, room, ink, pal.weight(Role::Chip));
+    }
+    if let (Some(a), Some(act)) = (action, act) {
+        let w = r.measure(act.label(), em, a.w, pal.weight(Role::Chip));
+        r.text(gl, batch, act.label(), a.x + (a.w - w) * 0.5, label_baseline(a.y, a.h, em), em, a.w, Rgba::hex(pal.accent), pal.weight(Role::Button));
+    }
     true
 }

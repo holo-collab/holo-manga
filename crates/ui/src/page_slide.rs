@@ -14,6 +14,8 @@ thread_local! {
     static OLD_PAGE: RefCell<Vec<Instance>> = const { RefCell::new(Vec::new()) };
     /// The header's trailing capsule as drawn last frame (before any slide): its place and
     /// everything drawn on it.
+    /// The tab bar as drawn last frame (before any slide): its place and everything drawn on it.
+    static OLD_BAR: RefCell<(Option<Rect>, Vec<Instance>)> = const { RefCell::new((None, Vec::new())) };
     static OLD_TRAIL: RefCell<(Option<Rect>, Vec<Instance>)> = const { RefCell::new((None, Vec::new())) };
 }
 
@@ -84,6 +86,32 @@ fn trailing_change(batch: &mut Batch, st: &AppState, now: Option<Rect>, q: f32) 
     let _ = st;
 }
 
+/// Where the tab bar is on this page, with room for its shadow; None when the page has none.
+fn bar_zone(st: &AppState) -> Option<Rect> {
+    if !st.floating_bar() {
+        return None;
+    }
+    let (b, m) = (st.nav_bar_rect(), 40.0 * st.density);
+    Some(Rect::new(b.x - m, b.y - m, b.w + 2.0 * m, b.h + 2.0 * m))
+}
+
+/// The tab bar on a page change: when the page reached has none, the old bar fades out where it
+/// was; when the page reached has one and the old had none, it fades in. A bar both pages have
+/// stays. `q` is how far the change has come (0 just begun, 1 done).
+fn bar_change(batch: &mut Batch, old: &(Option<Rect>, Vec<Instance>), now: Option<Rect>, q: f32) {
+    match (old.0, now) {
+        (Some(_), None) => {
+            let a = 1.0 - q;
+            batch.insert_at(usize::MAX, old.1.iter().map(|i| crate::overlay_motion::fade(*i, a)));
+        }
+        (None, Some(z)) => {
+            let (cf, n) = (batch.controls_from(), batch.len());
+            batch.map_range(cf, n, |i| if centre_in(&i, z) { crate::overlay_motion::fade(i, q) } else { i });
+        }
+        _ => {}
+    }
+}
+
 /// Called once per frame when the page and its controls are drawn: puts the slide in, or, when
 /// no slide is on, keeps this frame's page as the one a later slide will start from.
 pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
@@ -96,6 +124,8 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
             let old = old.borrow();
             batch.slide_page(&old, s.old_dx, s.old_a, s.new_dx, s.new_a);
             trailing_change(batch, st, st.header_rects().trailing.filter(|_| header_on(st)), st.page_change_progress());
+            let old_bar = OLD_BAR.with(|o| o.borrow().clone());
+            bar_change(batch, &old_bar, bar_zone(st), st.motion.page.x.clamp(0.0, 1.0));
             // Under both pages: their own colour fading must not show the window behind.
             let under = Rgba::hex(crate::draw_ui::bg(st));
             batch.rect_first(Rect::new(0.0, 0.0, st.width, st.height), under, 0.0);
@@ -104,6 +134,16 @@ pub(crate) fn finish(batch: &mut Batch, st: &AppState) {
             let mut old = old.borrow_mut();
             old.clear();
             old.extend_from_slice(batch.page_part());
+            OLD_BAR.with(|o| {
+                let mut o = o.borrow_mut();
+                o.1.clear();
+                o.0 = bar_zone(st);
+                if let Some(z) = o.0 {
+                    let cf = batch.controls_from();
+                    let n = batch.len();
+                    o.1.extend(batch.range(cf, n).iter().filter(|i| centre_in(i, z)).copied());
+                }
+            });
             OLD_TRAIL.with(|o| {
                 let mut o = o.borrow_mut();
                 o.1.clear();
@@ -182,5 +222,46 @@ mod tests {
         trailing_change(&mut b, &st, Some(new), 1.0);
         assert_eq!(b.instances()[0].rect, [340.0, 10.0, 60.0, 44.0]);
         assert_eq!(b.instances().last().unwrap().color[3], 0.0, "the old icon is fully gone");
+    }
+
+    fn bar_items(z: Rect) -> Vec<Instance> {
+        let mut t = Batch::new();
+        t.rect(Rect::new(z.x + 40.0, z.y + 40.0, z.w - 80.0, z.h - 80.0), Rgba::hex(0xffffff), 20.0);
+        t.circle(z.x + z.w * 0.5, z.y + z.h * 0.5, 4.0, Rgba::hex(0x000000));
+        t.instances().to_vec()
+    }
+
+    #[test]
+    fn a_bar_the_new_page_lacks_fades_out_where_it_was_and_one_it_gains_fades_in() {
+        let z = Rect::new(0.0, 700.0, 400.0, 160.0);
+        let old = (Some(z), bar_items(z));
+        // Going to a page without a bar: the old bar is put back, fainter as the change goes on.
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::hex(0x123456), 0.0);
+        b.mark_controls();
+        bar_change(&mut b, &old, None, 0.25);
+        assert_eq!(b.len(), 3, "the page and the old bar's two pieces");
+        assert!((b.instances()[1].color[3] - 0.75).abs() < 1e-3, "three quarters left: {}", b.instances()[1].color[3]);
+        let mut b = Batch::new();
+        b.mark_controls();
+        bar_change(&mut b, &old, None, 1.0);
+        assert!(b.instances().iter().all(|i| i.color[3] == 0.0), "gone when the change is done");
+        // Coming to a page with a bar from one without: the bar in the new page's controls forms.
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::hex(0x123456), 0.0);
+        b.mark_controls();
+        b.rect(Rect::new(z.x + 40.0, z.y + 40.0, z.w - 80.0, z.h - 80.0), Rgba::hex(0xffffff), 20.0);
+        b.circle(z.x + z.w * 0.5, z.y + z.h * 0.5, 4.0, Rgba::hex(0x000000));
+        bar_change(&mut b, &(None, Vec::new()), Some(z), 0.25);
+        assert!((b.instances()[1].color[3] - 0.25).abs() < 1e-3, "a quarter formed: {}", b.instances()[1].color[3]);
+        // Both pages have a bar: nothing changes.
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::hex(0x123456), 0.0);
+        b.mark_controls();
+        b.rect(Rect::new(z.x + 40.0, z.y + 40.0, z.w - 80.0, z.h - 80.0), Rgba::hex(0xffffff), 20.0);
+        b.circle(z.x + z.w * 0.5, z.y + z.h * 0.5, 4.0, Rgba::hex(0x000000));
+        bar_change(&mut b, &old, Some(z), 0.25);
+        assert_eq!(b.len(), 3);
+        assert_eq!(b.instances()[1].color[3], 1.0);
     }
 }

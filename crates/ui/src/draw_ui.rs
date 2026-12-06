@@ -12,7 +12,7 @@ use manga_platform::fonts::Weight;
 use manga_platform::page_pass::PagePass;
 use manga_platform::render::Renderer;
 
-use crate::palette::{palette, Palette, Role, CLASSIC};
+use crate::palette::{palette, Palette, Role, CLASSIC, READER, READER_INK, READER_INK_SOFT};
 use crate::glass::{self, Fill, LineIcon};
 use crate::parts::{draw_button, draw_section_label};
 use manga_core::ui::glass_parts as gp;
@@ -183,7 +183,10 @@ fn draw_app_frame(
             }
             draw_navigation(gl, r, batch, st, tab);
             if matches!(tab, MainTab::Library | MainTab::Updates) {
+                let from = batch.len();
                 crate::library_draw::draw_pill(gl, r, batch, st);
+                let to = batch.len();
+                crate::overlay_motion::finish_library_pill(batch, st, from, to);
             }
         }
         Screen::PrivateLibrary => {
@@ -386,10 +389,23 @@ fn draw_app_frame(
     }
     draw_hover(gl, r, batch, st);
     // Phone: a light over whatever the finger is on.
-    if let Some(p) = st.pressed {
+    if let Some(p) = st.pressed && grey_patch_wanted(batch, st) {
         batch.rect(p, Rgba::hex(pal.text).with_alpha(0.12), wash_r(pal, st.density, p));
     }
     r.draw(gl, batch, screen);
+}
+
+/// The finger's grey light over what it is on (the phone's feedback for rows, covers and the
+/// like). Modern's glass lights itself from the finger, so a patch on top of that is left out.
+fn grey_patch_wanted(batch: &Batch, st: &AppState) -> bool {
+    if st.pressed.is_none() {
+        return false;
+    }
+    if !palette(st).round {
+        return true;
+    }
+    let at = (st.touch.start_x + st.frame_shift(), st.touch.start_y);
+    manga_platform::render::glass_under(batch.instances(), at, 90.0 * st.density).is_none()
 }
 
 /// A list page is narrower than the room beside the sidebar: the strips left and right of its
@@ -5910,8 +5926,21 @@ fn draw_reader_screen(
 
     let modern = st.settings.look == Look::Modern;
     if let Some(reader) = st.reader.as_ref() {
-        if reader.hud_visible && modern {
+        let form = st.bars_form();
+        if modern && (reader.hud_visible || form > 0.003) {
+            // The bars form and leave over a short spring (glass by its own materialise).
+            let from = batch.len();
             crate::media_draw::draw_reader_hud(gl, r, batch, st);
+            let to = batch.len();
+            crate::overlay_motion::fade_range(batch, from, to, form);
+            // The small page count in the corner takes over as the bars leave and gives way as
+            // they form.
+            if !reader.pages.is_empty() && !reader.hint && form < 0.997 {
+                let from = batch.len();
+                crate::media_draw::draw_reader_corner_count(gl, r, batch, st);
+                let to = batch.len();
+                crate::overlay_motion::fade_range(batch, from, to, st.corner_count_form());
+            }
         } else if reader.hud_visible {
             let top_h = st.top_ins + 54.0 * d;
             batch.rect(Rect::new(0.0, 0.0, w, top_h), Rgba::hex(0x141414), 0.0);
@@ -5996,28 +6025,36 @@ fn draw_reader_screen(
         }
         let zones = st.reader_hint_zones();
         if !zones.is_empty() {
+            // Modern: the reader palette (its dark bar colour, soft white words) and round
+            // pills, no glass; Classic keeps its black boxes and blue lines.
+            let rp = &READER;
+            let hint_fill = |a: f32| if modern { Rgba::hex(rp.glass).with_alpha(a) } else { Rgba::hex(0x000000).with_alpha(a) };
+            let hint_radius = |h: f32| if modern { h * 0.5 } else { 0.0 };
+            let hint_line = if modern { Rgba::hex(READER_INK_SOFT).with_alpha(0.35) } else { Rgba::hex(0x33B5E5).with_alpha(0.6) };
+            let hint_edge = if modern { Rgba::hex(READER_INK_SOFT).with_alpha(0.4) } else { Rgba::hex(0x33B5E5) };
+            let (hint_ink, hint_weight) = if modern { (Rgba::hex(READER_INK), rp.weight(Role::Chip)) } else { (Rgba::hex(0xF5F5F5), Weight::Bold) };
             batch.rect(Rect::new(0.0, 0.0, w, h), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
             for (i, (z, lbl)) in zones.iter().enumerate() {
                 if i > 0 {
-                    batch.rect(Rect::new(z.x, 0.0, 1.0 * d, h), Rgba::hex(0x33B5E5).with_alpha(0.6), 0.0);
+                    batch.rect(Rect::new(z.x, 0.0, 1.0 * d, h), hint_line, 0.0);
                 }
                 let max = z.w - 16.0 * d;
                 let em = 15.0 * d;
                 // A narrow phone zone: one word per line rather than a cut-off label.
-                let lines: Vec<&str> = if r.measure(lbl, em, w, Weight::Bold) > max {
+                let lines: Vec<&str> = if r.measure(lbl, em, w, hint_weight) > max {
                     lbl.split(' ').collect()
                 } else {
                     vec![lbl.as_str()]
                 };
                 let top = h * 0.5 - (lines.len() as f32 - 1.0) * 10.0 * d;
                 // A dark pill behind the words, so they read over bright pages.
-                let widest = lines.iter().map(|l| r.measure(l, em, max, Weight::Bold)).fold(0.0, f32::max);
+                let widest = lines.iter().map(|l| r.measure(l, em, max, hint_weight)).fold(0.0, f32::max);
                 let pill = Rect::new(z.x + (z.w - widest) * 0.5 - 12.0 * d, top - 22.0 * d, widest + 24.0 * d, lines.len() as f32 * 20.0 * d + 16.0 * d);
-                batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.8), 0.0);
+                batch.rect(pill, hint_fill(0.8), hint_radius(pill.h));
                 for (k, line) in lines.iter().enumerate() {
-                    let lw = r.measure(line, em, max, Weight::Bold);
+                    let lw = r.measure(line, em, max, hint_weight);
                     let y = top + k as f32 * 20.0 * d;
-                    r.text(gl, batch, line, z.x + (z.w - lw) * 0.5, y, em, max, Rgba::hex(0xF5F5F5), Weight::Bold);
+                    r.text(gl, batch, line, z.x + (z.w - lw) * 0.5, y, em, max, hint_ink, hint_weight);
                 }
             }
             let more = match (st.reader.as_ref().map(|r| r.mode), bar_rtl) {
@@ -6026,11 +6063,11 @@ fn draw_reader_screen(
                 _ => format!("This manga reads left to right. {} anywhere to start", st.click_word()),
             };
             // In a dark pill like the zone names, so it isn't missed.
-            let mw = r.measure(&more, 13.0 * d, w - 32.0 * d, Weight::Bold);
+            let mw = r.measure(&more, 13.0 * d, w - 32.0 * d, hint_weight);
             let pill = Rect::new((w - mw) * 0.5 - 14.0 * d, h - st.bot_ins - 62.0 * d, mw + 28.0 * d, 34.0 * d);
-            batch.rect(pill, Rgba::hex(0x000000).with_alpha(0.85), 0.0);
-            batch.outline(pill, Rgba::hex(0x33B5E5), 0.0, 1.0 * d);
-            r.text(gl, batch, &more, (w - mw) * 0.5, pill.y + 22.0 * d, 13.0 * d, w - 32.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
+            batch.rect(pill, hint_fill(0.85), hint_radius(pill.h));
+            batch.outline(pill, hint_edge, hint_radius(pill.h), 1.0 * d);
+            r.text(gl, batch, &more, (w - mw) * 0.5, pill.y + 22.0 * d, 13.0 * d, w - 32.0 * d, hint_ink, hint_weight);
         }
     }
 
@@ -6041,7 +6078,11 @@ fn draw_reader_screen(
     }
 
     draw_hover(gl, r, batch, st);
+    // A message forms and leaves here as it does on the other pages.
+    let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
+    let pill_to = batch.len();
+    crate::overlay_motion::finish(batch, st, (pill_from, pill_from), (pill_from, pill_to));
     r.draw_layer(gl, batch, screen, false);
 }
 
@@ -6252,10 +6293,14 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     };
 
     let modern = st.settings.look == Look::Modern;
-    if osd && modern {
+    let form = st.bars_form();
+    if modern && (osd || (form > 0.003 && !locked)) {
         let shown = drag_target.unwrap_or(pos);
         st.refresh_player_clock(shown);
+        let from = batch.len();
         crate::media_draw::draw_player_controls(gl, r, batch, st, &title, &ep, busy, error.is_some(), playing, shown);
+        let to = batch.len();
+        crate::overlay_motion::fade_range(batch, from, to, form);
     } else if osd {
         let top = st.top_ins;
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);
@@ -7098,5 +7143,59 @@ mod backdrop_tests {
             assert!(st.floating_bar());
             assert_eq!((bar_glass(&st), control_glass(&st)), (Fill::Frost, Fill::Frost));
         }
+    }
+}
+
+#[cfg(test)]
+mod press_patch_tests {
+    use super::*;
+    use manga_core::model::Look;
+
+    fn held(look: Look) -> (AppState, Batch) {
+        let mut st = AppState::new(2.0);
+        st.settings.look = look;
+        st.settings.setup_done = true;
+        st.width = 800.0;
+        st.height = 1600.0;
+        st.touch.active = true;
+        st.touch.start_x = 700.0;
+        st.touch.start_y = 160.0;
+        st.pressed = Some(Rect::new(640.0, 100.0, 120.0, 120.0));
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 800.0, 1600.0), Rgba::hex(0x101418), 0.0);
+        (st, b)
+    }
+
+    #[test]
+    fn a_finger_on_a_glass_button_gets_the_glass_light_and_no_grey_patch() {
+        let (st, mut b) = held(Look::Modern);
+        b.glass(Rect::new(560.0, 100.0, 220.0, 120.0), 60.0, [0.1, 0.1, 0.1, 0.4], true, 2.0, manga_draw::glass::Live::default());
+        assert!(!grey_patch_wanted(&b, &st), "the glass's own press light is the feedback");
+    }
+
+    #[test]
+    fn a_finger_on_a_row_or_a_cover_still_gets_the_grey_patch() {
+        let (st, b) = held(Look::Modern);
+        assert!(grey_patch_wanted(&b, &st));
+        let (mut st, mut b) = held(Look::Modern);
+        // Glass elsewhere on the screen does not count.
+        b.glass(Rect::new(20.0, 1400.0, 760.0, 128.0), 64.0, [0.1, 0.1, 0.1, 0.4], true, 2.0, manga_draw::glass::Live::default());
+        assert!(grey_patch_wanted(&b, &st));
+        st.pressed = None;
+        assert!(!grey_patch_wanted(&b, &st), "nothing pressed, nothing drawn");
+    }
+
+    #[test]
+    fn classic_keeps_its_patch_even_over_a_glass_shaped_piece() {
+        let (st, mut b) = held(Look::Classic);
+        b.glass(Rect::new(560.0, 100.0, 220.0, 120.0), 60.0, [0.1, 0.1, 0.1, 0.4], true, 2.0, manga_draw::glass::Live::default());
+        assert!(grey_patch_wanted(&b, &st));
+    }
+
+    #[test]
+    fn flat_glass_with_frosted_glass_off_counts_as_glass_too() {
+        let (st, mut b) = held(Look::Modern);
+        b.glass_flat(Rect::new(560.0, 100.0, 220.0, 120.0), 60.0, [0.1, 0.1, 0.1, 0.6], true, 2.0, manga_draw::glass::Live::default());
+        assert!(!grey_patch_wanted(&b, &st));
     }
 }

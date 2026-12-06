@@ -15,6 +15,8 @@
 //! freeze            # real time stops moving anything; only tick does
 //! tick 50            # moves every motion on by exactly 50 ms (and holds time still between
 //!                    # ticks), so a picture can be taken at an exact moment of a motion
+//! toast Library updated      # raises a message
+//! toast_action addons Needs an add-on   # a message with a button (addons, settings or undo)
 //! shot library.png   # a picture of the window
 //! quit
 //! ```
@@ -56,6 +58,8 @@ pub enum Step {
     /// A key, with Ctrl held or not.
     Key { ctrl: bool, key: ScriptKey },
     Shot(String),
+    /// Raises a message, with a button when one is named (addons, settings, undo).
+    Toast { text: String, action: Option<String> },
     Quit,
 }
 
@@ -108,6 +112,12 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 };
                 key.map(|key| Step::Key { ctrl, key }).ok_or_else(|| format!("unknown key {name:?}"))
             }
+            "toast" if !rest.is_empty() => Ok(Step::Toast { text: rest.to_string(), action: None }),
+            "toast" => Err("toast needs the words".to_string()),
+            "toast_action" => match rest.split_once(' ') {
+                Some((a @ ("addons" | "settings" | "undo"), text)) if !text.trim().is_empty() => Ok(Step::Toast { text: text.trim().to_string(), action: Some(a.to_string()) }),
+                _ => Err("toast_action needs addons, settings or undo, then the words".to_string()),
+            },
             "shot" if !rest.is_empty() => Ok(Step::Shot(rest.to_string())),
             "shot" => Err("shot needs a file name".to_string()),
             "quit" => Ok(Step::Quit),
@@ -176,5 +186,13 @@ mod tests {
         assert_eq!(parse("wait 1\nclick 10").unwrap_err(), "line 2: click needs x and y");
         assert_eq!(parse("jump").unwrap_err(), "line 1: unknown step \"jump\"");
         assert_eq!(parse("key f5").unwrap_err(), "line 1: unknown key \"f5\"");
+    }
+
+    #[test]
+    fn a_message_step_has_words_and_may_name_a_button() {
+        assert_eq!(parse("toast Library updated").unwrap(), vec![Step::Toast { text: "Library updated".into(), action: None }]);
+        assert_eq!(parse("toast_action addons Needs an add-on").unwrap(), vec![Step::Toast { text: "Needs an add-on".into(), action: Some("addons".into()) }]);
+        assert!(parse("toast").is_err());
+        assert!(parse("toast_action fly Hello").is_err());
     }
 }

@@ -1019,6 +1019,9 @@ fn the_spring_back_ends_at_zero_and_then_nothing_redraws() {
     st.max_scroll = 4000.0;
     assert!(!st.needs_scroll_frame(), "idle: no frames");
     timed_pull(&mut st, &db, 800.0, 900);
+    // The pull started a check, whose "Checking" pill now forms by its own spring (tested with
+    // the bars); this test is about the page's spring-back alone.
+    st.lib_sync = None;
     assert!(st.needs_scroll_frame(), "the spring-back asks for frames");
     let mut last = st.pull_shown();
     assert_eq!(last, 96.0 * st.density, "it starts from where the page was");

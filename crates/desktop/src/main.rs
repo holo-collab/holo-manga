@@ -1833,6 +1833,15 @@ impl App {
                     self.shot = Some(file.into());
                     self.dirty = true;
                 }
+                Step::Toast { text, action } => {
+                    match action.as_deref() {
+                        Some("addons") => self.state.toast_with(text, manga_core::ui::ToastAction::Addons),
+                        Some("settings") => self.state.toast_with(text, manga_core::ui::ToastAction::TranslateSettings),
+                        Some("undo") => self.state.toast_with(text, manga_core::ui::ToastAction::UndoHistory),
+                        _ => self.state.toast(text),
+                    }
+                    self.dirty = true;
+                }
                 Step::Quit => self.quit = true,
             }
         }

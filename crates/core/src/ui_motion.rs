@@ -134,6 +134,38 @@ impl AppState {
         self.motion.toast.x.clamp(0.0, 1.0)
     }
 
+    /// How far the reader's or the player's bars have formed (0 gone, 1 whole). Classic cuts.
+    pub fn bars_form(&self) -> f32 {
+        if !self.modern() { return self.bars_goal() }
+        self.motion.bars.x.clamp(0.0, 1.0)
+    }
+
+    /// How far the "Checking N of M" pill has formed (0 gone, 1 whole). Classic cuts.
+    pub fn library_pill_form(&self) -> f32 {
+        if !self.modern() { return self.lib_pill_goal() }
+        self.motion.lib_pill.x.clamp(0.0, 1.0)
+    }
+
+    fn lib_pill_goal(&self) -> f32 {
+        if self.library_pill_active() { 1.0 } else { 0.0 }
+    }
+
+    /// How formed the reader's small page count in the corner is: it takes over from the bars as
+    /// they leave and gives way as they form, so the two never swap in one frame.
+    pub fn corner_count_form(&self) -> f32 {
+        1.0 - self.bars_form()
+    }
+
+    /// 1 while the bars of the page on screen are meant to show.
+    fn bars_goal(&self) -> f32 {
+        let on = match self.screen {
+            Screen::Reader => self.reader.as_ref().is_some_and(|r| r.hud_visible),
+            Screen::Player => self.player.as_ref().is_some_and(|p| p.osd_visible && !p.locked),
+            _ => false,
+        };
+        if on { 1.0 } else { 0.0 }
+    }
+
     fn overlay_goal(&self) -> f32 {
         if self.overlay_open() { 1.0 } else { 0.0 }
     }
@@ -158,7 +190,7 @@ impl AppState {
         self.motion.reduced = self.reduced_motion();
         if !self.modern() {
             let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast] {
+            for s in [&mut m.menu, &mut m.pop, &mut m.swap, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.bars, &mut m.lib_pill] {
                 s.x = s.to;
                 s.v = 0.0;
             }
@@ -182,6 +214,20 @@ impl AppState {
         }
         if tg != self.motion.toast.to {
             self.motion.toast.go(tg);
+        }
+        // The bars of the reader and the player form and fade; on any other page they are not
+        // there, so there is nothing to fade out slowly.
+        let bg = self.bars_goal();
+        if !matches!(self.screen, Screen::Reader | Screen::Player) {
+            self.motion.bars.x = bg;
+            self.motion.bars.to = bg;
+            self.motion.bars.v = 0.0;
+        } else if bg != self.motion.bars.to {
+            self.motion.bars.go(bg);
+        }
+        let lg = self.lib_pill_goal();
+        if lg != self.motion.lib_pill.to {
+            self.motion.lib_pill.go(lg);
         }
         // The mark slides only while the bar is on screen; coming back to a screen with the bar,
         // it is already on its tab.
@@ -222,6 +268,8 @@ impl AppState {
             || self.pop_goal() != self.motion.pop.to
             || self.overlay_goal() != self.motion.sheet.to
             || self.toast_goal() != self.motion.toast.to
+            || self.bars_goal() != self.motion.bars.to
+            || self.lib_pill_goal() != self.motion.lib_pill.to
             || self.mini_goal() != self.motion.mini.to
             || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }
