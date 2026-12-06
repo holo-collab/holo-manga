@@ -2311,6 +2311,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         tabs.push((Some(c.id), c.name.clone()));
     }
     let strip = st.category_strip();
+    let chip_glass = glass::chips_are_glass(st.settings.look, st.settings.frosted_glass);
     // The chips sit in the middle of the row under the header (the row is the Continue card's
     // height when the card is on it).
     let chip_y = if flow { hb + (cat_h - gp::SEG_H_DP * d) * 0.5 } else { hb + st.strip_top_pad() + (st.strip_row_h() - gp::SEG_H_DP * d) * 0.5 };
@@ -2411,7 +2412,7 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
             } else {
                 // 36 high, grey on its track fill or tinted when chosen.
                 let chip = Rect::new(x, chip_y, w, gp::SEG_H_DP * d);
-                glass::draw_chip(gl, r, batch, pal, d, chip, &label, act);
+                glass::draw_row_chip(gl, r, batch, pal, d, chip, &label, act, chip_glass);
             }
             hits[ti] = Rect::new(x, hb, w, cat_h);
             x += w + gap;
@@ -3119,6 +3120,7 @@ fn draw_private_library(
         // The Library's chips, with this page's own categories: All, then the ones in use.
         let tabs = st.private_tabs_shared();
         let (gap, em, sw) = (8.0 * d, pal.px(Role::Chip, d), st.width);
+        let chip_glass = glass::chips_are_glass(st.settings.look, st.settings.frosted_glass);
         let mut x = 16.0 * d;
         let mut hits = std::mem::take(&mut st.private_tab_hits);
         hits.clear();
@@ -3129,7 +3131,7 @@ fn draw_private_library(
                 continue;
             }
             let chip = Rect::new(x, hb + (chips_h - gp::SEG_H_DP * d) * 0.5, w, gp::SEG_H_DP * d);
-            glass::draw_chip(gl, r, batch, pal, d, chip, name, st.private_category == *cid);
+            glass::draw_row_chip(gl, r, batch, pal, d, chip, name, st.private_category == *cid, chip_glass);
             hits.push(Rect::new(x, hb, w, chips_h));
             x += w + gap;
         }
@@ -4114,7 +4116,7 @@ fn draw_grouped_search(
                 let labels = ["All sources".to_string(), "Pinned".to_string(), st.lang_chip_text()];
                 let chosen = [!st.search_pinned_only, st.search_pinned_only, false];
                 for (i, chip) in st.search_scope_chips().into_iter().enumerate() {
-                    glass::draw_chip(gl, r, batch, pal, d, chip, &labels[i], chosen[i]);
+                    glass::draw_row_chip(gl, r, batch, pal, d, chip, &labels[i], chosen[i], glass::chips_are_glass(st.settings.look, st.settings.frosted_glass));
                 }
             }
             SearchRow::Chips => {

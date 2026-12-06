@@ -408,6 +408,80 @@ pub(crate) fn draw_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     r.text(gl, batch, label, rect.x + gp::CHIP_PAD_DP * d, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Chip));
 }
 
+/// Whether the chips of a row (the Library's categories and filters) are small glass capsules:
+/// Modern with Frosted glass on. Classic, and Modern with it off, keep the flat chip. (The
+/// owner decided this on 2026-12-06; the genre tags on a title's page stay flat labels.)
+pub(crate) fn chips_are_glass(look: manga_core::model::Look, frosted: bool) -> bool {
+    look == manga_core::model::Look::Modern && frosted
+}
+
+/// How the chosen glass chip is marked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChipMark {
+    /// The chosen tint over the glass and the accent words (the flat chip's own mark).
+    #[allow(dead_code)] // shown in the pictures that chose between the two marks
+    Tint,
+    /// The kit's Glass Prominent: filled with the main colour, white words.
+    Prominent,
+}
+
+/// What the app uses to mark the chosen chip.
+const CHIP_MARK: ChipMark = ChipMark::Prominent;
+
+#[cfg(test)]
+thread_local! {
+    static MARK_OVERRIDE: std::cell::Cell<Option<ChipMark>> = const { std::cell::Cell::new(None) };
+}
+
+/// Pictures only: show the other way of marking the chosen chip.
+#[cfg(test)]
+pub(crate) fn set_chip_mark_for_tests(m: Option<ChipMark>) {
+    MARK_OVERRIDE.with(|c| c.set(m));
+}
+
+fn chip_mark() -> ChipMark {
+    #[cfg(test)]
+    if let Some(m) = MARK_OVERRIDE.with(|c| c.get()) {
+        return m;
+    }
+    CHIP_MARK
+}
+
+/// A chip of a row: a small glass capsule when `glass`, else the flat chip.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_row_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, glass: bool) {
+    if glass {
+        draw_glass_chip(gl, r, batch, pal, d, rect, label, chosen, chip_mark());
+    } else {
+        draw_chip(gl, r, batch, pal, d, rect, label, chosen);
+    }
+}
+
+/// The kit's Small Glass button as a chip: a glass capsule with the light rim (the same piece as
+/// the other small controls, so the press light and the shadow come with it), the words in the
+/// normal colour; the chosen one is marked by `mark`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_glass_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, chosen: bool, mark: ChipMark) {
+    draw_capsule(batch, pal, d, rect, Fill::Frost, pal.bg);
+    let col = if !chosen {
+        Rgba::hex(pal.text)
+    } else {
+        match mark {
+            ChipMark::Tint => {
+                batch.rect(rect, on_fill(pal), rect.h * 0.5);
+                Rgba::hex(pal.accent)
+            }
+            ChipMark::Prominent => {
+                batch.rect(rect, Rgba::hex(pal.main), rect.h * 0.5);
+                Rgba::hex(pal.on_main)
+            }
+        }
+    };
+    let em = pal.px(Role::Chip, d);
+    let room = (rect.w - 2.0 * gp::CHIP_PAD_DP * d).max(8.0);
+    r.text(gl, batch, label, rect.x + gp::CHIP_PAD_DP * d, label_baseline(rect.y, rect.h, em), em, room, col, pal.weight(Role::Chip));
+}
+
 /// The fade over the end of a chip row that ends at `right` (it covers `top..top + h`): the
 /// page colour laid over the chips, growing to solid at the end.
 pub(crate) fn draw_chip_fade(batch: &mut Batch, d: f32, right: f32, top: f32, h: f32, page: u32) {

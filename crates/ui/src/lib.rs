@@ -65,3 +65,5 @@ mod wide_screen_tests;
 mod icon_style_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod more_two_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod chip_screen_tests;

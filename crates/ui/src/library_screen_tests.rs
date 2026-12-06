@@ -284,6 +284,9 @@ fn the_manga_anime_control_fades_away_whole_with_nothing_left_behind() {
     for dark in [true, false] {
         let suffix = if dark { "dark" } else { "light" };
         let (_db, mut st) = state(21, dark, Look::Modern);
+        // Without the category row: its chips are glass now and cast their own faint shadow up
+        // into the margin this test reads, which would be taken for a ghost of the control.
+        st.settings.show_category_tabs = false;
         paint_covers(&gl, &mut r, &st);
         st.max_scroll = 9000.0;
         for dp in [0.0f32, 4.0, 8.0, 12.0, 16.0, 20.0] {
