@@ -228,6 +228,34 @@ pub(crate) fn text_capsule_words(r: &mut Renderer, pal: &Palette, d: f32, label:
     r.measure(label, pal.px(Role::Button, d), 240.0 * d, pal.weight(Role::Button))
 }
 
+// ---- The lens: the one small piece of glass of a control ----
+
+/// How big the lens grows at full lift, and how much the glass thickens.
+const LENS_GROW: f32 = 0.07;
+const LENS_THICK: f32 = 0.5;
+
+/// The one small glass piece of a control, used by the segmented control's thumb and by the
+/// switch knob while it is held or on its way: the shared glass material (the table's tint, rim
+/// light and shadow) drawn flat over what is under it (the control's own track), so the track's
+/// colour shows through; `body` is its colour (and strength). `lift` 0..1 grows it a little and thickens it (the rim reads stronger),
+/// `clear` 0..1 makes the body more see-through (a switch knob is clear glass), `fade` 0..1 takes
+/// the whole piece, shadow and rim included, away. Page content cannot take a backdrop capture
+/// (it would break the header's fade drawn after it), so the lens is the flat kind of the same
+/// material: no extra drawing cost and nothing to capture.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_lens(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, body: Rgba, lift: f32, clear: f32, fade: f32) {
+    if fade <= 0.002 {
+        return;
+    }
+    let grow = LENS_GROW * lift;
+    let r = Rect::new(rect.x - rect.w * grow * 0.5, rect.y - rect.h * grow * 0.5, rect.w * (1.0 + grow), rect.h * (1.0 + grow));
+    let radius = r.h * 0.5;
+    shadow_a(batch, pal, d, r, radius, fade * (1.0 + 0.5 * lift));
+    let dark = is_dark(pal);
+    let live = manga_draw::glass::Live { materialise: fade, thickness: 1.0 + LENS_THICK * lift, press: 0.6 * lift, touch: (r.w * 0.5, r.h * 0.5) };
+    batch.glass_flat(r, radius, [body.0[0], body.0[1], body.0[2], body.0[3] * fade * (1.0 - 0.7 * clear)], dark, d, live);
+}
+
 // ---- Segmented control ----
 
 /// A segmented control on a plain track: the chosen part has a raised thumb. Words are 15
@@ -252,10 +280,17 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let place = if pal.round { manga_core::motion::knob_at(seg.track.x, seg.track.y, active as f32) } else { active as f32 };
     let t0 = seg.thumbs[0];
     let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
-    // The thumb has a small shadow of its own (the mockup's lift2).
-    let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
-    batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * fade), thumb.h * 0.5, blur * d);
-    batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), thumb.h * 0.5);
+    if pal.round && manga_core::motion::lens_on() {
+        // Frosted glass on: the thumb is glass. It lifts a little while the pointer is on the
+        // control and while it travels to the other part.
+        let lift = manga_core::motion::lift_at((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)));
+        draw_lens(batch, pal, d, thumb, Rgba::hex(pal.thumb).with_alpha(0.82), lift, 0.0, fade);
+    } else {
+        // The thumb has a small shadow of its own (the mockup's lift2).
+        let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
+        batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * fade), thumb.h * 0.5, blur * d);
+        batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), thumb.h * 0.5);
+    }
     for (i, label) in labels.iter().enumerate().take(seg.n) {
         let t = seg.thumbs[i];
         // The words take the chosen colour as the thumb arrives under them.
@@ -329,15 +364,36 @@ pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: R
 pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on: bool) {
     // Modern's knob slides from one end to the other with the tab mark's spring, the track
     // changing colour on the way (it is already at rest the first time the switch is seen).
-    let t = if pal.round { manga_core::motion::knob_at(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else if on { 1.0 } else { 0.0 };
+    let (t, _) = if pal.round { manga_core::motion::knob_state(sw.x, sw.y, if on { 1.0 } else { 0.0 }) } else { (if on { 1.0 } else { 0.0 }, false) };
     let (on_c, off_c) = (Rgba::hex(pal.switch_on), Rgba::hex(pal.off).with_alpha(pal.off_alpha));
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     batch.rect(sw, Rgba([mix(0), mix(1), mix(2), mix(3)]), sw.h * 0.5);
     let (ox, ky, kr) = gp::switch_knob(sw, false, d);
     let (nx, _, _) = gp::switch_knob(sw, true, d);
     let kx = ox + (nx - ox) * t;
-    batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25), kr, 4.0 * d);
-    batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
+    // Frosted glass on: while the pointer is on the switch and while the knob travels, the knob
+    // grows a little and turns to clear glass over the track, then white again as it settles.
+    let lift = if pal.round && manga_core::motion::lens_on() {
+        let m = 6.0 * d;
+        manga_core::motion::lift_at((sw.x - m, sw.y - m, sw.w + 2.0 * m, sw.h + 2.0 * m), Some((sw.x, sw.y)))
+    } else {
+        0.0
+    };
+    if lift <= 0.002 {
+        batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25), kr, 4.0 * d);
+        batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF));
+        return;
+    }
+    // The white knob gives way to the glass; the glass is a capsule a little wider than tall
+    // that never leaves the track.
+    let white = 1.0 - lift;
+    if white > 0.002 {
+        batch.glow(Rect::new(kx - kr, ky - kr + 2.0 * d, kr * 2.0, kr * 2.0), Rgba::hex(0x000000).with_alpha(0.25 * white), kr, 4.0 * d);
+        batch.circle(kx, ky, kr, Rgba::hex(0xFFFFFF).with_alpha(white));
+    }
+    let (kw, kh) = (kr * 2.0 * (1.0 + 0.3 * lift), kr * 2.0);
+    let x0 = (kx - kw * 0.5).clamp(sw.x + 1.0 * d, sw.x + sw.w - kw - 1.0 * d);
+    draw_lens(batch, pal, d, Rect::new(x0, ky - kh * 0.5, kw, kh), Rgba::hex(0xFFFFFF).with_alpha(0.9), lift, 0.8, 1.0);
 }
 
 /// A tick: 24 round. Selected is the main fill with a white check; empty is a ring.

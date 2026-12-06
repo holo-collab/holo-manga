@@ -78,6 +78,10 @@ pub fn draw_app(
     };
     // Switches and the marks of segmented controls find their own springs by where they sit.
     manga_core::motion::set_frame(st.motion.reduced, manga_core::ui::page_key(&st.screen), st.scroll_y);
+    // Where the pointer is held (the page's own positions) and whether switches and segmented
+    // controls may take on glass: Modern with Frosted glass on only.
+    manga_core::motion::set_touch(if st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
+    manga_core::motion::set_lens(glass_on(st));
     // A new page may have just been opened: its slide starts with this frame.
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);

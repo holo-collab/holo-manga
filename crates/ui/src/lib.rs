@@ -36,6 +36,7 @@ mod desktop_screen_tests;
 mod glass_screen_tests;
 #[cfg(test)]
 mod motion_draw_tests;
+mod glass_lens_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod settings_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
