@@ -427,7 +427,7 @@ fn a_didnt_finish_row_has_its_reason_on_two_lines_and_a_red_retry_in_the_end_box
     assert!(st.download_job_two_line(i));
     assert_eq!(st.download_job_desc(i), "Chapter 4 · The site didn't answer");
     let p = st.download_job_parts(i).unwrap();
-    assert_eq!(p.row.h, 90.0 * st.density);
+    assert_eq!(p.row.h, 98.0 * st.density);
     let (retry, kind) = st.download_job_buttons(i)[0];
     assert_eq!(kind, DlButton::Retry);
     assert_eq!(retry, p.end, "the retry glyph is the end box");

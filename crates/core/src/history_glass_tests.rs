@@ -104,7 +104,7 @@ fn history_rows_stand_on_the_row_grid_with_a_44_by_66_cover_and_an_x() {
     assert_eq!(p.end, g.end.unwrap());
     assert_eq!(p.row.x, 16.0 * d);
     assert_eq!(p.row.w, st.width - 32.0 * d);
-    assert_eq!(p.row.h, 90.0 * d);
+    assert_eq!(p.row.h, 98.0 * d);
     assert_eq!((p.thumb.w, p.thumb.h), (44.0 * d, 66.0 * d));
     assert!((p.end.x + p.end.w * 0.5 - (p.row.x + p.row.w - 26.0 * d)).abs() < 0.01);
     assert_eq!((p.end.w, p.end.h), (44.0 * d, 44.0 * d), "the X is a 44 tap box");
@@ -127,9 +127,9 @@ fn the_page_starts_with_a_label_10_under_the_header_and_one_card_a_day() {
         other => panic!("{other:?}"),
     }
     assert_eq!(rows[1].0, rows[0].0 + rows[0].1 + 10.0 * d, "the card is 10 under its label");
-    assert_eq!(rows[1].1, 90.0 * d);
+    assert_eq!(rows[1].1, 98.0 * d);
     assert_eq!(rows[2].0, rows[1].0 + rows[1].1);
-    assert_eq!(rows[2].1, 91.0 * d, "the rule above the second row");
+    assert_eq!(rows[2].1, 99.0 * d, "the rule above the second row");
     // The next day's label is 28 under the card.
     let (y, _, r) = &rows[3];
     assert!(matches!(r, HistoryRow::Header(l) if l == "Yesterday"));

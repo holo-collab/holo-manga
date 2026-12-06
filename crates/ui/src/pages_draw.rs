@@ -22,7 +22,7 @@ use crate::parts::draw_book_mark;
 /// The cover (or tile) of a row: placeholder, the book mark, then the picture once it is in.
 /// Returns true when the picture is drawn (else the caller asks for it).
 fn draw_thumb(r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, key: &str) -> bool {
-    let rad = 8.0 * d;
+    let rad = gp::INNER_R_DP * d;
     batch.rect(rect, Rgba::hex(pal.placeholder), rad);
     if let Some(uv) = r.icon_uv(key) {
         batch.image(rect, uv, rad, 1.0);

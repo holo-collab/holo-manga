@@ -18,7 +18,7 @@ pub const LIB_SCROLLED_DP: f32 = 8.0;
 pub const NOTE_LINE_DP: f32 = 16.0;
 const NOTE_GAP_DP: f32 = 12.0;
 /// The Continue card: a 44 by 66 cover with 8 above and below.
-pub const CONTINUE_H_DP: f32 = 82.0;
+pub const CONTINUE_H_DP: f32 = 98.0;
 pub const CONTINUE_THUMB_W_DP: f32 = 44.0;
 pub const CONTINUE_THUMB_H_DP: f32 = 66.0;
 /// A cover's name: 6 under the cover, in a box 34 high (two lines of 17).
@@ -341,7 +341,7 @@ impl AppState {
         let c = self.continue_card()?;
         let d = self.density;
         let s = 36.0 * d;
-        Some(Rect::new(c.x + c.w - 8.0 * d - s, c.y + (c.h - s) * 0.5, s, s))
+        Some(Rect::new(c.x + c.w - 16.0 * d - s, c.y + (c.h - s) * 0.5, s, s))
     }
 
     /// True when the phone Library shows its titles as rows.

@@ -1047,7 +1047,7 @@ fn draw_modern_site_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
     let off = |b: Rect| Rect::new(b.x, b.y + dy, b.w, b.h);
     let av = off(p.tile);
     let pill_col = if src.is_local { pal.green } else { pal.accent };
-    batch.rect(av, Rgba::hex(pill_col).with_alpha(0.18), 12.0 * d);
+    batch.rect(av, Rgba::hex(pill_col).with_alpha(0.18), gp::INNER_R_DP * d);
     let letter: String = src.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
     let lw = r.measure(&letter, pal.px(Role::Heading, d), av.w, pal.weight(Role::Heading));
     r.text(gl, batch, &letter, av.x + (av.w - lw) * 0.5, av.y + av.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), av.w, Rgba::hex(pill_col), pal.weight(Role::Heading));
@@ -5073,7 +5073,7 @@ fn draw_extensions_body(
             if modern {
                 // The first letter of the site on a rounded tile, as on the Sources page.
                 let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
-                batch.rect(tile, Rgba::hex(lcol).with_alpha(0.18), 12.0 * d);
+                batch.rect(tile, Rgba::hex(lcol).with_alpha(0.18), gp::INNER_R_DP * d);
                 let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
                 let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
                 r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(lcol), pal.weight(Role::Heading));
@@ -5168,7 +5168,7 @@ fn draw_ext_groups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
                 draw_row_divider(batch, pal, d, cx, cw, gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::SLOT_GAP_DP, y);
             }
             let tile = Rect::new(cx + 14.0 * d + sh, y + (row_h - 44.0 * d) * 0.5, 44.0 * d, 44.0 * d);
-            batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), 12.0 * d);
+            batch.rect(tile, Rgba::hex(pal.accent).with_alpha(0.18), gp::INNER_R_DP * d);
             let letter: String = ext.name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
             let lw = r.measure(&letter, pal.px(Role::Heading, d), tile.w, pal.weight(Role::Heading));
             r.text(gl, batch, &letter, tile.x + (tile.w - lw) * 0.5, tile.y + tile.h * 0.5 + 7.0 * d, pal.px(Role::Heading, d), tile.w, Rgba::hex(pal.accent), pal.weight(Role::Heading));

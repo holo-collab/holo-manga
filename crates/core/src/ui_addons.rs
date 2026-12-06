@@ -12,7 +12,8 @@ const ADDON_GAP_DP: f32 = 12.0;
 const ADDON_SIDE_DP: f32 = 16.0;
 const BUTTON_H_DP: f32 = 36.0;
 const BUTTON_W_DP: f32 = 108.0;
-const BUTTON_ROOM_DP: f32 = 14.0;
+/// A capsule button (18 dp radius) in the card's corner is concentric with the 26 dp curve at 8 dp.
+const CORNER_G_BUTTON_DP: f32 = 8.0;
 
 /// What Qualcomm's two files weigh to download (both archives, as Maven Central lists them).
 pub const QUALCOMM_DOWNLOAD_BYTES: u64 = 75_957_725;
@@ -276,13 +277,13 @@ impl AppState {
             .map(|(i, addon)| {
                 let card = Rect::new(x, top + i as f32 * (ADDON_ROW_DP + ADDON_GAP_DP) * d, w, ADDON_ROW_DP * d);
                 let state = self.addon_state(addon);
-                let by = card.y + card.h - (BUTTON_ROOM_DP - 4.0 + BUTTON_H_DP) * d;
+                let by = card.y + card.h - (CORNER_G_BUTTON_DP + BUTTON_H_DP) * d;
                 let buttons = state
                     .buttons()
                     .into_iter()
                     .map(|b| {
                         let bw = BUTTON_W_DP * d;
-                        (Rect::new(card.x + card.w - 16.0 * d - bw, by, bw, BUTTON_H_DP * d), b)
+                        (Rect::new(card.x + card.w - CORNER_G_BUTTON_DP * d - bw, by, bw, BUTTON_H_DP * d), b)
                     })
                     .collect();
                 let text_x = card.x + 16.0 * d;

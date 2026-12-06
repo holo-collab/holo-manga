@@ -181,10 +181,16 @@ pub const PAGE_TOP_DP: f32 = 11.0;
 pub const LOOK_CARD_H_DP: f32 = 172.0;
 /// How far above and below a picture in a list row (a cover, a source's tile): the picture
 /// stays clear of the card's 26 dp curve and the rows do not feel packed.
-pub const THUMB_PAD_Y_DP: f32 = 12.0;
-/// A list row with a cover (History, Updates, Downloads): the 66 high cover and 12 above and below.
+pub const THUMB_PAD_Y_DP: f32 = 16.0;
+/// Apple's concentric corners: a part in the corner of a card keeps the same gap `G` from the
+/// card's vertical edge, its horizontal edge and its curve, which holds when the part's own
+/// corner radius is the card's (26) less `G`. Pictures and tiles: G 16, radius 10.
+pub const CORNER_G_DP: f32 = 16.0;
+pub const CARD_R_DP: f32 = 26.0;
+pub const INNER_R_DP: f32 = CARD_R_DP - CORNER_G_DP;
+/// A list row with a cover (History, Updates, Downloads): the 66 high cover and 16 above and below.
 pub const THUMB_ROW_DP: f32 = 66.0 + 2.0 * THUMB_PAD_Y_DP;
-/// A row with a 44 square tile (a source): the tile and 12 above and below.
+/// A row with a 44 square tile (a source): the tile and 16 above and below.
 pub const TILE_ROW_DP: f32 = SLOT_DP + 2.0 * THUMB_PAD_Y_DP;
 /// Between a picture and the words after it.
 pub const SLOT_GAP_DP: f32 = 16.0;

@@ -86,7 +86,7 @@ fn nothing_in_a_source_row_runs_into_the_cards_curve() {
         let p = st.source_row_parts(i).unwrap();
         let rad = 26.0 * d;
         assert!(corner_inside(p.card, rad, p.tile, 4.0 * d), "the picture keeps 4 dp from the curve");
-        assert!((p.tile.y - p.card.y - 12.0 * d).abs() < 0.5, "12 dp above the picture");
+        assert!((p.tile.y - p.card.y - 16.0 * d).abs() < 0.5, "16 dp above the picture");
     }
 }
 
@@ -96,7 +96,7 @@ fn a_source_row_is_as_tall_as_its_picture_and_12_dp_above_and_below() {
     let d = st.density;
     let h = st.source_cells().into_iter().find(|c| matches!(c.row, SourceRow::Site(_))).unwrap().h;
     assert!((h - gp::TILE_ROW_DP * d).abs() < 0.5);
-    assert_eq!(gp::TILE_ROW_DP, 44.0 + 2.0 * gp::THUMB_PAD_Y_DP);
+    assert_eq!(gp::TILE_ROW_DP, 44.0 + 2.0 * 16.0);
 }
 
 #[test]
@@ -130,14 +130,14 @@ fn history_and_updates_rows_have_room_round_the_cover() {
     st.settings.setup_done = true;
     let d = st.density;
     let h = gp::THUMB_ROW_DP * d;
-    assert_eq!(gp::THUMB_ROW_DP, 66.0 + 2.0 * gp::THUMB_PAD_Y_DP);
+    assert_eq!(gp::THUMB_ROW_DP, 66.0 + 2.0 * 16.0);
     let p = st.history_parts_at(0.0, h);
-    assert!((p.thumb.y - p.row.y - 12.0 * d).abs() < 0.5, "12 dp above the cover");
+    assert!((p.thumb.y - p.row.y - 16.0 * d).abs() < 0.5, "16 dp above the cover");
     assert!((p.thumb.x - p.row.x - 16.0 * d).abs() < 0.5, "16 dp from the card's side");
     assert!((p.text_x - (p.thumb.x + p.thumb.w) - 16.0 * d).abs() < 0.5, "16 dp between the cover and the words");
     assert!(corner_inside(p.row, 26.0 * d, p.thumb, 4.0 * d));
     let u = st.updates_parts_at(0.0, h, false);
-    assert!((u.thumb.y - u.row.y - 12.0 * d).abs() < 0.5);
+    assert!((u.thumb.y - u.row.y - 16.0 * d).abs() < 0.5);
     assert!((u.text_x - (u.thumb.x + u.thumb.w) - 16.0 * d).abs() < 0.5);
 }
 

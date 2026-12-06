@@ -356,7 +356,7 @@ fn the_continue_card_is_a_row_card_in_the_flow_with_a_36_play_button() {
     assert!(st.shows_continue_row(), "on a phone too, in Modern");
     let card = st.continue_card().unwrap();
     let f = st.library_flow_layout().unwrap();
-    assert_eq!((card.x, card.w, card.h), (16.0 * d, st.width - 32.0 * d, 82.0 * d));
+    assert_eq!((card.x, card.w, card.h), (16.0 * d, st.width - 32.0 * d, 98.0 * d));
     assert_eq!(card, f.continue_card.unwrap());
     let sw = f.switch.unwrap();
     assert!((card.y - (sw.y + sw.h + 16.0 * d)).abs() < 0.01, "16 under the switch when there are no chips");
@@ -366,7 +366,7 @@ fn the_continue_card_is_a_row_card_in_the_flow_with_a_36_play_button() {
     assert_eq!(g.pad_top, 16.0 * d);
     let play = st.continue_play_rect().unwrap();
     assert_eq!((play.w, play.h), (36.0 * d, 36.0 * d));
-    assert!((play.x + play.w - (card.x + card.w - 8.0 * d)).abs() < 0.01, "8 from the card's edge (16 less the 8 the board pulls it out)");
+    assert!((play.x + play.w - (card.x + card.w - 16.0 * d)).abs() < 0.01, "16 from the card's edge, as far as the cover is from the left");
     assert!((play.y + play.h * 0.5 - (card.y + card.h * 0.5)).abs() < 0.01);
     // It scrolls with the grid.
     st.max_scroll = 4000.0;

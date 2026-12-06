@@ -216,11 +216,11 @@ pub(crate) fn draw_continue_card(gl: &manga_platform::Gl, r: &mut Renderer, batc
     batch.rect(card, Rgba::hex(pal.card), pal.r_card * d);
     let Some(item) = st.continue_items.first() else { return };
     let thumb = Rect::new(card.x + 16.0 * d, card.y + (card.h - manga_core::ui::CONTINUE_THUMB_H_DP * d) * 0.5, manga_core::ui::CONTINUE_THUMB_W_DP * d, manga_core::ui::CONTINUE_THUMB_H_DP * d);
-    batch.rect(thumb, Rgba::hex(pal.placeholder), 8.0 * d);
+    batch.rect(thumb, Rgba::hex(pal.placeholder), gp::INNER_R_DP * d);
     draw_book_mark(batch, pal, thumb);
     let key = item.manga.cover_key();
     if let Some(uv) = r.icon_uv(&key) {
-        batch.image(thumb, uv, 8.0 * d, 1.0);
+        batch.image(thumb, uv, gp::INNER_R_DP * d, 1.0);
     } else {
         let (sid, url) = (item.manga.source_id, item.manga.thumbnail_url.clone());
         st.request_cover_if_needed(sid, &key, &url);
