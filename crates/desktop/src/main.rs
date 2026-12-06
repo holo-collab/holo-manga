@@ -362,6 +362,27 @@ fn hide_from_capture(window: &Window, on: bool) {
     let _ = (window, on);
 }
 
+/// The window's small and big pictures: the program file's own icon at 24 and 48 pixels, the
+/// drawn picture when the file has none.
+#[cfg(windows)]
+fn windows_icons() -> (Option<winit::window::Icon>, Option<winit::window::Icon>) {
+    use winit::dpi::PhysicalSize;
+    use winit::platform::windows::IconExtWindows;
+    let from_file = |n: u32| winit::window::Icon::from_resource(1, Some(PhysicalSize::new(n, n))).ok();
+    let small = from_file(24).or_else(|| winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok());
+    let big = from_file(48).or_else(|| winit::window::Icon::from_rgba(icon::rgba(256), 256, 256).ok());
+    (small, big)
+}
+
+/// Gives the window its pictures again, which makes the task bar look at them again.
+#[cfg(windows)]
+fn set_window_pictures_again(window: &Window) {
+    use winit::platform::windows::WindowExtWindows;
+    let (small, big) = windows_icons();
+    window.set_window_icon(small);
+    window.set_taskbar_icon(big);
+}
+
 /// The desktop's open-source licenses page, made by `tools/gen-licenses.py --desktop`.
 static LICENSES: &str = include_str!("../assets/licenses.html");
 
@@ -547,11 +568,8 @@ impl Gfx {
         // its plain program picture.
         #[cfg(windows)]
         let attrs = {
-            use winit::dpi::PhysicalSize;
-            use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
-            let from_file = |n: u32| winit::window::Icon::from_resource(1, Some(PhysicalSize::new(n, n))).ok();
-            let small = from_file(24).or_else(|| winit::window::Icon::from_rgba(icon::rgba(64), 64, 64).ok());
-            let big = from_file(48).or_else(|| winit::window::Icon::from_rgba(icon::rgba(256), 256, 256).ok());
+            use winit::platform::windows::WindowAttributesExtWindows;
+            let (small, big) = windows_icons();
             WindowAttributesExtWindows::with_taskbar_icon(attrs.with_window_icon(small), big)
         };
         // Wayland names the app (for the task bar and a .desktop file) instead of taking an icon.
@@ -561,6 +579,7 @@ impl Gfx {
             winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, &app_id, &app_id)
         };
         let window = Arc::new(el.create_window(attrs).map_err(|e| format!("the window wasn't made: {e}"))?);
+        let window_made = Instant::now();
         // WGPU_BACKEND=vulkan|dx12|metal|gl picks the graphics system when the default misbehaves.
         // On Windows one system at a time (Vulkan, DX12, then OpenGL): with both started together the
         // task bar shows Windows' plain program picture instead of ours.
@@ -582,7 +601,7 @@ impl Gfx {
         });
         let (_instance, surface, adapter, device, queue) = found?;
         let info = adapter.get_info();
-        log::info!("drawing with {} on {:?}", info.name, info.backend);
+        log::info!("drawing with {} on {:?} (the window waited {} ms for it)", info.name, info.backend, window_made.elapsed().as_millis());
         GRAPHICS_NAME.with(|n| *n.borrow_mut() = graphics_system_name(info.backend).to_string());
         let size = window.inner_size();
         let mut config = surface
@@ -657,6 +676,9 @@ struct App {
     state: AppState,
     db: MangaDb,
     gfx: Option<Gfx>,
+    /// The window's pictures were said again after the first frame (Windows).
+    #[cfg(windows)]
+    pictures_resent: bool,
     batch: Batch,
     dirty: bool,
     cursor: (f32, f32),
@@ -1639,6 +1661,14 @@ impl App {
             }
         }
         g.gl.queue.present(frame);
+        // The task bar asks a window for its picture just as it appears; while the window is busy
+        // starting the graphics it can miss that and keep the plain program picture. Once the
+        // first frame is up, say the pictures again.
+        #[cfg(windows)]
+        if !self.pictures_resent {
+            self.pictures_resent = true;
+            set_window_pictures_again(&g.window);
+        }
         if let Some(file) = self.shot.take() {
             save_shot(&g.gl, (w, h), &file);
         }
@@ -2386,6 +2416,8 @@ fn main() {
         state,
         db,
         gfx: None,
+        #[cfg(windows)]
+        pictures_resent: false,
         batch: Batch::new(),
         dirty: true,
         cursor: (0.0, 0.0),
