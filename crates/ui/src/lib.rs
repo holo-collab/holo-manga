@@ -63,6 +63,8 @@ mod fold_screen_tests;
 mod wide_screen_tests;
 #[cfg(test)]
 mod icon_style_tests;
+#[cfg(test)]
+mod kit_a_tests;
 mod filled_icons;
 #[cfg(test)]
 mod filled_icon_tests;

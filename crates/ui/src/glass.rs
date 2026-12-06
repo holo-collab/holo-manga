@@ -507,7 +507,7 @@ pub(crate) fn draw_glass_chip(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
                 Rgba::hex(pal.accent)
             }
             ChipMark::Prominent => {
-                batch.rect(rect, Rgba::hex(pal.main), rect.h * 0.5);
+                draw_prominent_fill(batch, pal, d, rect, pal.main);
                 Rgba::hex(pal.on_main)
             }
         }
@@ -527,27 +527,64 @@ pub(crate) fn draw_chip_fade(batch: &mut Batch, d: f32, right: f32, top: f32, h:
 
 // ---- Buttons ----
 
-/// A button for the three kinds of action: Primary is the main fill with white words,
-/// Tinted is the chosen tint with the chosen words, Quiet is the grey control fill.
+/// What a button is filled with and the colour of its words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ButtonLook {
+    /// `Some(colour)`: Apple's "Glass Prominent", a capsule filled with this colour. `None`: plain
+    /// glass.
+    pub fill: Option<u32>,
+    pub words: u32,
+}
+
+/// The kit has two kinds of button, both glass capsules with the light rim: plain "Glass" (the
+/// normal words, red words when destructive) and "Glass Prominent" (filled with the accent, or
+/// with red when destructive, white words). It has no flat tinted button, so `Tinted` (In
+/// library and its like) is plain Glass: those buttons name a state or a side action, and only
+/// the one main action of a screen is filled.
+pub(crate) fn button_look(pal: &Palette, kind: manga_core::ui::ui_parts::ButtonKind, danger: bool) -> ButtonLook {
+    use manga_core::ui::ui_parts::ButtonKind;
+    match kind {
+        ButtonKind::Primary => ButtonLook { fill: Some(if danger { pal.red } else { pal.main }), words: pal.on_main },
+        ButtonKind::Tinted | ButtonKind::Quiet => ButtonLook { fill: None, words: if danger { pal.red } else { pal.text } },
+    }
+}
+
+/// Glass Prominent's body: the solid colour with the glass's own light rim kept round it (the
+/// fill covers the glass, so the rim is drawn again on top).
+pub(crate) fn draw_prominent_fill(batch: &mut Batch, _pal: &Palette, d: f32, rect: Rect, colour: u32) {
+    batch.rect(rect, Rgba::hex(colour), rect.h * 0.5);
+    batch.outline(rect, Rgba::hex(0xFFFFFF).with_alpha(0.30), rect.h * 0.5, d);
+}
+
+/// How a button's glass is filled: the real glass over the page when Frosted glass is on, the
+/// plain glass colour inside a panel (a lens there would see the page behind the panel) and with
+/// Frosted glass off.
+fn button_fill() -> Fill {
+    if manga_core::motion::lens_on() { Fill::Frost } else { Fill::Solid }
+}
+
+/// A button, Modern: a glass capsule with the light rim; the main action is filled with the
+/// accent (see [button_look]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_button(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, label: &str, kind: manga_core::ui::ui_parts::ButtonKind, danger: bool) {
     use manga_core::ui::ui_parts::ButtonKind;
-    let (fill, text) = match kind {
-        ButtonKind::Primary => (Rgba::hex(pal.main), Rgba::hex(pal.on_main)),
-        ButtonKind::Tinted => (on_fill(pal), Rgba::hex(pal.accent)),
-        ButtonKind::Quiet => (ctl_fill(pal), Rgba::hex(if danger { pal.red } else { pal.text })),
-    };
-    batch.rect(rect, fill, rect.h * 0.5);
+    let look = button_look(pal, kind, danger);
+    draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
+    if let Some(fill) = look.fill {
+        draw_prominent_fill(batch, pal, d, rect, fill);
+    }
     let role = if kind == ButtonKind::Primary { Role::PrimaryButton } else { Role::Button };
     let em = pal.px(role, d);
     let room = (rect.w - 8.0 * d).max(8.0);
     let w = r.measure(label, em, room, pal.weight(role));
-    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, text, pal.weight(role));
+    r.text(gl, batch, label, rect.x + (rect.w - w) * 0.5, label_baseline(rect.y, rect.h, em), em, room, Rgba::hex(look.words), pal.weight(role));
 }
 
-/// The round play button of a row: 36, the main fill, a white triangle.
+/// The round main-action button (the play button of a row, the kit's accent-filled round
+/// button): glass, filled with the accent, the light rim, a white triangle.
 pub(crate) fn draw_play_button(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect) {
-    batch.rect(rect, Rgba::hex(pal.main), rect.h * 0.5);
+    draw_capsule(batch, pal, d, rect, button_fill(), pal.bg);
+    draw_prominent_fill(batch, pal, d, rect, pal.main);
     let (cx, cy, k) = (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5, 16.0 * d / 24.0);
     let col = Rgba::hex(pal.on_main);
     // M8 5l11 7-11 7z, centred: three strokes make a solid-looking triangle.
