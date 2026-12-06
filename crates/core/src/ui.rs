@@ -7532,7 +7532,8 @@ impl AppState {
     }
 
     fn handle_lib_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        if self.pop_glass() {
+        // Modern's sheet has the same places with Frosted glass on or off.
+        if self.modern() {
             self.lib_panel_tap(x, y, db);
             return;
         }

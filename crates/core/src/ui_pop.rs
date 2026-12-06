@@ -47,8 +47,9 @@ pub enum PanelKind {
 #[derive(Clone, Debug)]
 pub struct LibPanel {
     pub panel: Rect,
-    /// The grabber, the round X and the title's place.
-    pub bar: gp::SheetBar,
+    /// A phone's sheet: the grabber, the round X and the title's place. None on a computer,
+    /// where the panel hangs under the filter button.
+    pub bar: Option<gp::SheetBar>,
     /// Filter | Sort | Display.
     pub tabs: gp::Segmented,
     /// The lines of the tab that is showing (on Display: the three modes come first, as `modes`).
@@ -161,7 +162,7 @@ impl AppState {
     }
 
     /// The filter button the Library's sheet grows out of.
-    fn lib_anchor(&self) -> Rect {
+    pub fn lib_anchor(&self) -> Rect {
         let h = self.header_rects();
         if h.n_boxes > 1 {
             h.boxes[1]
@@ -184,22 +185,33 @@ impl AppState {
         gp::bottom_sheet(self.width, self.sheet_bottom(), (MIGRATE_SUB_DP + 3.0 * MIGRATE_ROW_DP + 12.0) * d, 520.0, d)
     }
 
-    /// The Library sheet's places as a glass sheet along the bottom (the kit's: 8 dp in from the
-    /// sides, a grabber, a round X with the title beside it, then its tabs and lines); None unless
-    /// it is open as one. It grows out of the filter button.
+    /// The Library sheet's places in Modern, with Frosted glass on or off (only what it is made
+    /// of differs). On a phone: the kit's sheet along the bottom (8 dp in from the sides, a
+    /// grabber, a round X with the title beside it, then its tabs and lines). On a computer: a
+    /// panel hung under the filter button, as the Download list hangs from its button. None
+    /// unless it is open; Classic keeps its own sheet.
     pub fn lib_panel(&self) -> Option<LibPanel> {
-        if self.panel_kind() != Some(PanelKind::Library) {
+        if !self.lib_sheet_open || !self.modern() {
             return None;
         }
         let d = self.density;
         let row_h = gp::MENU_ITEM_H_DP * d;
-        // The tabs, then room for the longest tab (Sort), so the sheet does not change size.
-        let head = (gp::SEG_H_DP + 8.0) * d;
+        // Room for the longest tab (Sort), so the sheet does not change size.
         let body = LibrarySort::ALL.len() as f32 * row_h;
-        let panel = gp::bottom_sheet(self.width, self.sheet_bottom(), head + body + 12.0 * d, 520.0, d);
-        let bar = gp::sheet_bar(panel, d);
-        let tabs = gp::segmented(panel.x + 16.0 * d, panel.y + gp::SHEET_BAR_DP * d, panel.w - 32.0 * d, 3, d);
-        let top = panel.y + gp::SHEET_BAR_DP * d + head;
+        let (panel, bar, tabs, top) = if self.desk_title() {
+            let anchor = self.lib_anchor();
+            let side = gp::SIDE_DP * d;
+            let w = (360.0 * d).min(self.width - 2.0 * side);
+            let head = (12.0 + gp::SEG_H_DP + 8.0) * d;
+            let x_lo = (self.content_left() + 8.0 * d).max(side);
+            let panel = self.place_menu(anchor, anchor.x + anchor.w - w, x_lo, w, head + body + gp::MENU_PAD_Y_DP * d);
+            (panel, None, gp::segmented(panel.x + 12.0 * d, panel.y + 12.0 * d, panel.w - 24.0 * d, 3, d), panel.y + head)
+        } else {
+            let head = (gp::SEG_H_DP + 8.0) * d;
+            let panel = gp::bottom_sheet(self.width, self.sheet_bottom(), head + body + 12.0 * d, 520.0, d);
+            let tabs = gp::segmented(panel.x + 16.0 * d, panel.y + gp::SHEET_BAR_DP * d, panel.w - 32.0 * d, 3, d);
+            (panel, Some(gp::sheet_bar(panel, d)), tabs, panel.y + gp::SHEET_BAR_DP * d + head)
+        };
         let n = match self.lib_sheet_tab {
             LibSheetTab::Filter => 4,
             LibSheetTab::Sort => LibrarySort::ALL.len(),
@@ -213,7 +225,8 @@ impl AppState {
             rows.push(Rect::new(panel.x, y, panel.w, rh));
             y += rh;
         }
-        let modes = (self.lib_sheet_tab == LibSheetTab::Display).then(|| gp::segmented(panel.x + 16.0 * d, rows[0].y + 4.0 * d, panel.w - 32.0 * d, 3, d));
+        let inset = tabs.track.x - panel.x;
+        let modes = (self.lib_sheet_tab == LibSheetTab::Display).then(|| gp::segmented(panel.x + inset, rows[0].y + 4.0 * d, panel.w - 2.0 * inset, 3, d));
         Some(LibPanel { panel, bar, tabs, rows, modes })
     }
 
@@ -225,7 +238,7 @@ impl AppState {
     /// A tap while the Library's glass panel is open.
     pub(crate) fn lib_panel_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
         let Some(p) = self.lib_panel() else { return };
-        if !p.panel.contains(x, y) || p.bar.close.contains(x, y) {
+        if !p.panel.contains(x, y) || p.bar.is_some_and(|b| b.close.contains(x, y)) {
             self.lib_sheet_open = false;
             return;
         }
@@ -287,10 +300,11 @@ impl AppState {
         Some(PopView { key, source, rect, lines, cover: None, tight_rules: false, dim, panel: Some(kind), sub })
     }
 
-    /// Lists from a control are glass in Modern with Frosted glass on; Classic and Frosted glass
-    /// off keep their plain lists (and their dim).
+    /// Modern's lists, sheets and panels from a control have one set of shapes and places,
+    /// whether Frosted glass is on (see-through glass) or off (the same panel in plain colour).
+    /// Classic keeps its plain lists (and their dim).
     pub fn pop_glass(&self) -> bool {
-        self.modern() && self.settings.frosted_glass
+        self.modern()
     }
 
     /// A glass list is open (a Settings row's list).

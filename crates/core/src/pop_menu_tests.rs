@@ -79,15 +79,21 @@ fn the_list_has_no_black_dim_and_does_not_rise_like_a_sheet() {
     let (_db, mut st) = open(true, Look::Modern, true);
     st.settings_row_choice(SettingsSection::Player, 1);
     assert!(!st.overlay_open(), "the glass list moves on its own, not as a rising sheet");
+    // Frosted glass off: the same list in the same place, only made of plain colour.
+    let (_db, mut on) = open(true, Look::Modern, true);
+    on.settings_row_choice(SettingsSection::Player, 1);
+    on.advance_motion_ms(0.0);
     let (_db, mut st) = open(true, Look::Modern, false);
     st.settings_row_choice(SettingsSection::Player, 1);
-    assert!(st.overlay_open(), "Frosted glass off keeps the plain list");
-    assert!(st.pop_view().is_none());
+    st.advance_motion_ms(0.0);
+    assert!(!st.overlay_open(), "no rising sheet with Frosted glass off either");
+    assert_eq!(st.pop_view().map(|v| v.rect), on.pop_view().map(|v| v.rect), "the same place");
+    assert!(st.pop_view().is_some());
 }
 
 #[test]
-fn classic_and_frosted_glass_off_keep_their_plain_list() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false), (Look::Modern, false)] {
+fn classic_keeps_its_plain_list() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
         let (_db, mut st) = open(true, look, frosted);
         st.settings_row_choice(SettingsSection::Player, 1);
         st.advance_motion_ms(0.0);
@@ -291,8 +297,8 @@ fn the_cover_and_its_menu_stay_inside_the_margins_and_clear_of_the_bars_in_all_f
 }
 
 #[test]
-fn classic_and_frosted_glass_off_keep_the_cover_menu_as_it_was() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+fn classic_keeps_the_cover_menu_as_it_was() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
         let (db, mut st) = library(true, look, frosted);
         let r = st.grid_card_rect(1, st.library_grid_top(), false);
         hold(&mut st, &db, r);

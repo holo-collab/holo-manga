@@ -642,10 +642,9 @@ fn no_light_on_a_page_that_is_still_sliding_but_the_controls_that_stay_are_lit_t
 
 #[test]
 fn no_light_on_the_lines_of_a_sheet_that_is_still_rising() {
+    // A Modern dialog still forms (Classic's rising sheet is the other case).
     let (_db, mut st) = library(Look::Modern);
-    // The rising bottom sheet is what Modern keeps with Frosted glass off.
-    st.settings.frosted_glass = false;
-    st.lib_sheet_open = true;
+    st.history_dialog = Some(ui_history::HistoryDialog { count: 3, title: "Clear history".into(), text: "Remove all of it?".into() });
     st.advance_motion_ms(30.0);
     assert!(st.overlay_form() < 0.999);
     let line = Rect::new(100.0, st.height - 300.0, 600.0, 100.0);

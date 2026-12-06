@@ -70,10 +70,15 @@ fn the_library_sheet_grows_out_of_the_filter_button_and_shrinks_back() {
         assert!(!v.dim, "a list that hangs from a button does not dim the page");
         run_to_rest(&mut st);
         assert_eq!(shape_box(&st.pop_shape(&v)), box_of(v.rect), "last frame: the panel");
-        // It is the kit's sheet: 8 in from the sides, floating 8 above the bottom of the screen.
         let side = gp::SHEET_SIDE_DP * st.density;
         assert!(v.rect.x >= side - 0.5 && v.rect.x + v.rect.w <= st.width - side + 0.5, "inside the margins: {:?}", v.rect);
-        assert!((v.rect.y + v.rect.h - (st.height - st.bot_ins - 8.0 * st.density)).abs() < 0.5, "floating along the bottom: {:?}", v.rect);
+        if phone {
+            // The kit's sheet: floating 8 above the bottom of the screen.
+            assert!((v.rect.y + v.rect.h - (st.height - st.bot_ins - 8.0 * st.density)).abs() < 0.5, "floating along the bottom: {:?}", v.rect);
+        } else {
+            // On a computer it hangs from its button, like the Download list on a title's page.
+            assert!(v.rect.y >= button.y + button.h - 0.5 && v.rect.y - (button.y + button.h) < 16.0 * st.density, "just under the button: {:?} against {button:?}", v.rect);
+        }
         assert!(v.rect.y >= st.top_ins, "below the top: {:?}", v.rect);
         // Back shrinks it into the button again.
         st.handle_back(&db);
@@ -141,16 +146,63 @@ fn reduce_motion_fades_the_library_sheet_with_no_travel() {
 }
 
 #[test]
-fn classic_and_frosted_glass_off_keep_the_old_sheet() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
-        let (db, mut st) = library(true, look, frosted);
+fn classic_keeps_the_old_sheet() {
+    let (db, mut st) = library(true, Look::Classic, true);
+    let button = filter_button(&st);
+    tap(&mut st, &db, button);
+    assert!(st.lib_sheet_open);
+    st.advance_motion_ms(0.0);
+    assert!(st.pop_view().is_none(), "no glass panel");
+    assert!(st.lib_panel().is_none());
+    assert!(st.overlay_open(), "the old rising sheet is still the one that moves");
+}
+
+/// The owner, 2026-12-06: with Frosted glass off the Filter / Sort / Display sheet was still the
+/// old one (three pills across the whole screen, no header), unlike every other sheet. It has
+/// the same places with Frosted glass off as with it on; only what it is made of differs.
+#[test]
+fn with_frosted_glass_off_the_library_sheet_has_the_same_places_as_with_it_on() {
+    for phone in [true, false] {
+        let places = |frosted: bool| {
+            let (db, mut st) = library(phone, Look::Modern, frosted);
+            let button = filter_button(&st);
+            tap(&mut st, &db, button);
+            run_to_rest(&mut st);
+            let p = st.lib_panel().unwrap_or_else(|| panic!("phone {phone} frosted {frosted}: the sheet's places"));
+            (box_of(p.panel), p.bar.map(|b| box_of(b.close)), box_of(p.tabs.taps[1]), p.rows.len())
+        };
+        assert_eq!(places(false), places(true), "phone {phone}");
+    }
+    // And it answers taps there: a tab, then outside to close.
+    let (db, mut st) = library(true, Look::Modern, false);
+    let button = filter_button(&st);
+    tap(&mut st, &db, button);
+    run_to_rest(&mut st);
+    let p = st.lib_panel().unwrap();
+    tap(&mut st, &db, p.tabs.taps[2]);
+    assert_eq!(st.lib_sheet_tab, LibSheetTab::Display);
+    assert!(st.lib_sheet_open);
+    let p = st.lib_panel().unwrap();
+    tap(&mut st, &db, p.bar.expect("a phone's sheet has the header").close);
+    assert!(!st.lib_sheet_open, "the X closes it");
+}
+
+/// The owner, 2026-12-06, on a computer: "it open the modal on the bottom, why it not showing on
+/// the near button like the one on manga detail?" On a computer it hangs under the filter button.
+#[test]
+fn on_a_computer_the_library_sheet_hangs_under_the_filter_button() {
+    for frosted in [true, false] {
+        let (db, mut st) = library(false, Look::Modern, frosted);
         let button = filter_button(&st);
         tap(&mut st, &db, button);
-        assert!(st.lib_sheet_open);
-        st.advance_motion_ms(0.0);
-        assert!(st.pop_view().is_none(), "{look:?} frosted {frosted}: no glass panel");
-        assert!(st.lib_panel().is_none());
-        assert!(st.overlay_open(), "the old rising sheet is still the one that moves");
+        run_to_rest(&mut st);
+        let d = st.density;
+        let (p, a) = (st.lib_panel().expect("the panel"), st.lib_anchor());
+        assert!(p.bar.is_none(), "frosted {frosted}: no phone header with a grabber");
+        assert!(p.panel.y >= a.y + a.h - 0.5 && p.panel.y <= a.y + a.h + 16.0 * d, "frosted {frosted}: just under the button: {:?} against {:?}", p.panel, a);
+        assert!(p.panel.x + p.panel.w <= a.x + a.w + 16.0 * d && p.panel.x + p.panel.w >= a.x, "frosted {frosted}: ending at the button's side");
+        assert!(p.panel.w <= 400.0 * d, "frosted {frosted}: a small panel, not the window's width: {}", p.panel.w);
+        assert!(p.panel.y + p.panel.h < st.height * 0.75, "frosted {frosted}: not along the bottom");
     }
 }
 
@@ -210,8 +262,8 @@ fn the_migrate_questions_options_and_buttons_still_answer_taps() {
 }
 
 #[test]
-fn classic_and_frosted_glass_off_keep_the_migrate_sheet_along_the_bottom() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+fn classic_keeps_the_migrate_sheet_along_the_bottom() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
         let (_db, mut st) = asking(Rect::default());
         st.settings.look = look;
         st.settings.frosted_glass = frosted;
@@ -252,9 +304,12 @@ fn the_migrate_question_speaks_of_watching_for_an_anime_and_keeps_its_lines_shor
     for w in [m.progress, m.categories, m.remove, a.progress, a.categories, a.remove] {
         assert!(w.chars().count() <= 26, "short enough for the switch row: {w}");
     }
-    // The plain looks keep their words (an anime's still say watched).
+    // Modern's words do not depend on Frosted glass.
     let (_db, mut st) = asking(Rect::default());
     st.settings.frosted_glass = false;
+    assert_eq!(st.migrate_words().progress, m.progress);
+    // Classic keeps its words (an anime's still say watched).
+    st.settings.look = Look::Classic;
     assert_eq!(st.migrate_words().progress, "Transfer read chapter progress");
     assert_eq!(st.migrate_words().remove, "Remove old entry from Library");
 }

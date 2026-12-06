@@ -1000,8 +1000,8 @@ fn a_tap_on_a_download_line_still_queues_it_from_the_grown_list() {
 }
 
 #[test]
-fn classic_and_frosted_glass_off_keep_the_download_sheet_at_the_bottom() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+fn classic_keeps_the_download_sheet_at_the_bottom() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
         let (db, mut st) = phone(look);
         st.settings.frosted_glass = frosted;
         let b = if look == Look::Classic { st.title_action_buttons().into_iter().find(|(_, b)| *b == TitleButton::Download).map(|(r, _)| r).unwrap() } else { st.title_flow().download };

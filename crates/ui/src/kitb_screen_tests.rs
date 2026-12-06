@@ -199,15 +199,16 @@ fn the_library_sheet_floats_8_in_from_the_sides_with_a_grabber_a_round_x_and_a_t
         save(&format!("libsheet-{}", if dark { "dark" } else { "light" }), &px);
         let p = st.lib_panel().expect("the glass sheet");
         let d = st.density;
+        let bar = p.bar.expect("a phone's sheet has the kit's header");
         assert_eq!(p.panel.x, 8.0 * d, "8 in from the left");
         assert_eq!(p.panel.x + p.panel.w, st.width - 8.0 * d, "and from the right");
         assert!((p.panel.y + p.panel.h - (st.height - st.bot_ins - 8.0 * d)).abs() < 0.5, "8 above the bottom: it floats");
-        assert_eq!((p.bar.close.w, p.bar.close.h), (44.0 * d, 44.0 * d), "a round 44 X");
-        assert!(p.bar.close.x < p.bar.title_x && p.bar.title_x - (p.bar.close.x + p.bar.close.w) > 8.0 * d, "the title is beside it");
-        assert!(p.tabs.taps[0].y >= p.bar.close.y + p.bar.close.h, "the tabs are under the header");
+        assert_eq!((bar.close.w, bar.close.h), (44.0 * d, 44.0 * d), "a round 44 X");
+        assert!(bar.close.x < bar.title_x && bar.title_x - (bar.close.x + bar.close.w) > 8.0 * d, "the title is beside it");
+        assert!(p.tabs.taps[0].y >= bar.close.y + bar.close.h, "the tabs are under the header");
         // A tap on the X closes the sheet; one on a tab does not.
         let pal = palette(&st);
-        let c = p.bar.close;
+        let c = bar.close;
         let at = |x: f32, y: f32| px_at(&px, x, y);
         // The X's cross is drawn: ink at the middle of a stroke.
         let (cx, cy) = (c.x + c.w * 0.5, c.y + c.h * 0.5);
@@ -218,11 +219,12 @@ fn the_library_sheet_floats_8_in_from_the_sides_with_a_grabber_a_round_x_and_a_t
         st2.lib_sheet_open = true;
         st2.advance_motion_ms(1000.0);
         let p2 = st2.lib_panel().unwrap();
+        let bar2 = p2.bar.unwrap();
         st2.on_touch(0, p2.tabs.taps[1].x + 4.0, p2.tabs.taps[1].y + 4.0, 1_000, &db2);
         st2.on_touch(2, p2.tabs.taps[1].x + 4.0, p2.tabs.taps[1].y + 4.0, 1_040, &db2);
         assert!(st2.lib_sheet_open, "a tab does not close it");
-        st2.on_touch(0, p2.bar.close.x + 20.0, p2.bar.close.y + 20.0, 2_000, &db2);
-        st2.on_touch(2, p2.bar.close.x + 20.0, p2.bar.close.y + 20.0, 2_040, &db2);
+        st2.on_touch(0, bar2.close.x + 20.0, bar2.close.y + 20.0, 2_000, &db2);
+        st2.on_touch(2, bar2.close.x + 20.0, bar2.close.y + 20.0, 2_040, &db2);
         assert!(!st2.lib_sheet_open, "the X closes it");
     }
 }
@@ -409,9 +411,10 @@ fn a_sheets_x_sits_on_a_disc_lighter_than_the_sheet() {
     st.lib_sheet_open = true;
     let px = settled(&gl, &mut r, &mut pages, &mut st);
     let p = st.lib_panel().expect("the glass sheet");
+    let bar = p.bar.unwrap();
     let d = st.density;
     let lum = |x: f32, y: f32| px_at(&px, x, y).iter().map(|c| *c as i32).sum::<i32>() / 3;
-    let c = p.bar.close;
+    let c = bar.close;
     let sheet = lum(p.panel.x + 40.0 * d, p.panel.y + p.panel.h * 0.5);
     // Inside the disc, above the cross.
     let disc = lum(c.x + c.w * 0.5, c.y + c.h * 0.2);

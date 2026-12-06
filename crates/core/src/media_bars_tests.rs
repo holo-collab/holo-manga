@@ -736,8 +736,13 @@ fn changing_the_list_in_the_player_panel_cross_fades_instead_of_swapping_in_one_
 }
 
 #[test]
-fn player_settings_in_classic_or_without_glass_have_no_grown_panel() {
-    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+fn player_settings_have_no_grown_panel_in_classic_and_the_same_one_in_modern_without_frosted_glass() {
+    let (db, mut st) = player(Look::Modern);
+    st.settings.frosted_glass = false;
+    open_menu(&mut st, &db);
+    st.advance_motion_ms(0.0);
+    assert!(st.pop_view().is_some(), "Modern keeps its panel with Frosted glass off");
+    for (look, frosted) in [(Look::Classic, true), (Look::Classic, false)] {
         let (db, mut st) = player(look);
         st.settings.frosted_glass = frosted;
         if look == Look::Classic {

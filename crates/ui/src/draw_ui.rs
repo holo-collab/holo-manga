@@ -194,7 +194,8 @@ fn draw_app_frame(
         Screen::PrivateLibrary => {
             draw_private_library(gl, r, batch, st);
             draw_subpage_bar(gl, r, batch, st, screen);
-            if st.lib_sheet_open {
+            // Classic's sheet; Modern's panel is drawn with the other overlays.
+            if st.lib_sheet_open && !st.pop_glass() {
                 draw_lib_sheet(gl, r, batch, st);
             }
         }
