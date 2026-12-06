@@ -169,6 +169,9 @@ impl AppState {
     pub fn updates_columns(&self) -> (usize, f32) {
         let d = self.density;
         let (_, inner) = self.updates_inner();
+        if self.wide_touch() && self.screen == Screen::Main(MainTab::Updates) {
+            return ui_flow::touch_columns(inner, d);
+        }
         if !self.desktop || self.side_frame() <= 0.0 {
             return (1, inner);
         }
@@ -228,7 +231,7 @@ impl AppState {
     fn glass_updates_cells_wide(&self, top: f32, day_groups: &[(String, Vec<Vec<usize>>)], cols: usize, col_w: f32) -> Vec<UpdCell> {
         let d = self.density;
         let (x0, inner) = self.updates_inner();
-        let gap = ui_flow::GAP_DP * d;
+        let gap = self.cols_gap();
         let mut out = Vec::with_capacity(self.updates.len() + 10);
         let mut y = top + 6.0 * d;
         if self.shows_update_errors_strip() {
@@ -262,7 +265,7 @@ impl AppState {
     fn classic_updates_cells_wide(&self, top: f32, day_groups: &[(String, Vec<Vec<usize>>)], cols: usize, col_w: f32) -> Vec<UpdCell> {
         let d = self.density;
         let (x0, inner) = self.updates_inner();
-        let gap = ui_flow::GAP_DP * d;
+        let gap = self.cols_gap();
         let hdr_h = 36.0 * d;
         let mut out = Vec::with_capacity(self.updates.len() + 8);
         let mut y = top;
@@ -504,8 +507,17 @@ impl AppState {
             // Under the cover, on the words' line: 36 high, 8 apart.
             let x = x + (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
             let y = self.page_top() + ry - self.scroll_y + (rh - GLASS_GROUP_H * d) + GLASS_ROW_H * d;
-            let read_w = 96.0 * d;
-            return Some([(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, 140.0 * d, 36.0 * d), UpdButton::Download)]);
+            // In a narrow column the two buttons share what is left of the card (16 dp margin at
+            // its right) instead of running past its edge.
+            let (_, card_w) = self.updates_columns();
+            let card_left = x - (gp::ROW_PAD_X_DP + gp::SLOT_DP + gp::ROW_GAP_DP) * d;
+            let room = (card_left + card_w - gp::ROW_PAD_X_DP * d - x).max(0.0);
+            let (mut read_w, mut dl_w) = (96.0 * d, 140.0 * d);
+            if read_w + 8.0 * d + dl_w > room {
+                read_w = (room - 8.0 * d) * 0.4;
+                dl_w = room - 8.0 * d - read_w;
+            }
+            return Some([(Rect::new(x, y, read_w, 36.0 * d), UpdButton::Read), (Rect::new(x + read_w + 8.0 * d, y, dl_w, 36.0 * d), UpdButton::Download)]);
         }
         if rh < CARD_H * d {
             return None;

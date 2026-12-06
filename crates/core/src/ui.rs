@@ -8811,7 +8811,7 @@ mod history_glass_tests;
 mod browse_glass_tests;
 #[path = "ui_history.rs"]
 mod ui_history;
-pub use ui_history::{HistoryDialog, HistoryRow};
+pub use ui_history::{HistCell, HistoryDialog, HistoryRow};
 #[path = "ui_downloads.rs"]
 mod ui_downloads;
 #[path = "ui_addons.rs"]
@@ -8855,6 +8855,9 @@ pub use ui_settings_pane::SETTINGS_PANE_W_DP;
 #[cfg(test)]
 #[path = "settings_pane_tests.rs"]
 mod settings_pane_tests;
+#[cfg(test)]
+#[path = "wide_lists_tests.rs"]
+mod wide_lists_tests;
 pub use ui_settings_wide::{CLASSIC_NAME_LINE_DP, SecBox, SetRowKind, SettingsWide, NAME_MAX_LINES, NOTE_MAX_LINES, QUALCOMM_ROW, WIDE_SECTIONS};
 #[cfg(test)]
 #[path = "desk_room_tests.rs"]

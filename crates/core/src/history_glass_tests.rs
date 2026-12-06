@@ -62,7 +62,9 @@ fn rows_are_never_wider_than_820_on_a_tablet_or_a_wide_window() {
     st.set_window_width(1400.0 * d);
     st.fit_frame();
     assert!(st.use_nav_rail());
-    assert_eq!(st.history_row_w(), 820.0 * d, "the cap is back");
+    // The wide touch layout lays the rows in columns across the whole room instead of capping one list.
+    assert!(st.history_columns().0 > 1);
+    assert_eq!(st.history_row_w(), st.content_width(), "columns use the room");
     // A tap past the capped rows is not on a row.
     let (db, mut st2) = phone(Look::Classic);
     st2.width = 1400.0 * d;

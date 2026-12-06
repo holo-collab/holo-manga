@@ -6,11 +6,21 @@ use super::*;
 use ui_flow as fl;
 
 impl AppState {
+    /// The gap between columns and between cards: 16 dp on the wide touch layout, 12 dp on a
+    /// computer's window.
+    pub(crate) fn cols_gap(&self) -> f32 {
+        if self.wide_touch() { fl::TOUCH_GAP_DP * self.density } else { fl::GAP_DP * self.density }
+    }
+
     /// `(columns, a tile's width)`: a tile is the row less Modern's margin each side.
     pub fn deep_columns(&self) -> (usize, f32) {
         let d = self.density;
         let inset = ui_parts::card_inset_dp(self.modern()) * d;
         let inner = (self.content_width() - 2.0 * inset).max(1.0);
+        // The wide touch layout's Downloads: two columns (three on a wide tablet).
+        if self.wide_touch() && self.screen == Screen::Downloads {
+            return fl::touch_columns(inner, d);
+        }
         if !self.desktop || self.side_frame() <= 0.0 || !matches!(self.screen, Screen::Languages | Screen::Categories | Screen::Downloads) {
             return (1, inner);
         }
@@ -27,7 +37,7 @@ impl AppState {
             return (self.content_left(), self.content_width(), i as f32 * row_h);
         }
         let inset = ui_parts::card_inset_dp(self.modern()) * d;
-        let gap = fl::GAP_DP * d;
+        let gap = self.cols_gap();
         (self.content_left() + fl::col_x(i % cols, col_w, gap), col_w + 2.0 * inset, (i / cols) as f32 * (row_h + gap))
     }
 
@@ -38,7 +48,7 @@ impl AppState {
             return 0.0;
         }
         let rows = n.div_ceil(cols);
-        rows as f32 * row_h + if cols > 1 { (rows - 1) as f32 * fl::GAP_DP * self.density } else { 0.0 }
+        rows as f32 * row_h + if cols > 1 { (rows - 1) as f32 * self.cols_gap() } else { 0.0 }
     }
 
     /// The row at `x` and `rel_y` (from the list's top before scrolling), if any.
@@ -51,7 +61,7 @@ impl AppState {
             let i = (rel_y / row_h) as usize;
             return (i < n).then_some(i);
         }
-        let gap = fl::GAP_DP * self.density;
+        let gap = self.cols_gap();
         let row = (rel_y / (row_h + gap)) as usize;
         if rel_y - row as f32 * (row_h + gap) >= row_h {
             return None;
