@@ -249,7 +249,10 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         }
         let ch = &view.rows[i];
         if i >= f.cols {
-            batch.rect(Rect::new(g.row.x, g.row.y, g.row.w, d), Rgba::hex(pal.row_div), 0.0);
+            // The kit's line starts at the words and stops short of the card's edge; Classic's
+            // runs the row's whole width.
+            let (x0, x1) = if pal.round { (g.text_x, g.row.x + g.row.w - gp::ROW_PAD_X_DP * d) } else { (g.row.x, g.row.x + g.row.w) };
+            batch.rect(Rect::new(x0, g.row.y, (x1 - x0).max(0.0), d), Rgba::hex(pal.row_div), 0.0);
         }
         draw_row_lead_end(batch, st, pal, &g, ch.id, st.chapter_end(ch), picking);
         // The name (grey once read) and the line under it: the date, then the state.

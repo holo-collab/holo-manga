@@ -330,3 +330,25 @@ fn the_chosen_looks_ring_is_the_accent_and_not_the_switchs_green() {
         assert!(blue > 200, "dark={dark}: the chosen look's ring and tick are the accent ({blue} pixels)");
     }
 }
+
+/// The lines between a title's chapters are the kit's too: they start at the words and stop
+/// short of the card's right edge.
+#[test]
+fn the_lines_between_a_titles_chapters_start_at_the_words_and_stop_short_of_the_edge() {
+    use crate::title_screen_tests::title_state;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let (_db, mut st) = title_state(dark, Look::Modern);
+        let px = shot(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("title-{}", if dark { "dark" } else { "light" }), &px);
+        let pal = palette(&st);
+        let d = st.density;
+        let f = st.title_flow();
+        let g = st.title_row_geom_in(&f, 1);
+        assert!(g.row.y > 0.0 && g.row.y < H as f32 - 4.0, "the second row is on the screen");
+        let line = |x: f32| near(px_at(&px, x, g.row.y), pal.row_div, 6);
+        assert!(line(g.text_x + 24.0 * d), "dark={dark}: the line is drawn under the words");
+        assert!(!line(g.row.x + 4.0 * d), "dark={dark}: it does not start at the card's edge");
+        assert!(!line(g.row.x + g.row.w - 6.0 * d), "dark={dark}: it stops short of the right edge");
+    }
+}
