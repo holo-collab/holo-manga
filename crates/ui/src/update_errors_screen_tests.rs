@@ -148,3 +148,88 @@ fn the_page_in_every_look_and_size_with_every_cause_on_the_first_screen() {
         }
     }
 }
+
+/// Draws `st` to rest and returns the shapes of the last frame, plus the redraws still wanted
+/// after the first frame (Classic has no animation: none).
+fn rest_shapes(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> (Vec<manga_draw::batch::Instance>, bool) {
+    let mut batch = Batch::new();
+    draw_app(gl, r, pages, &mut batch, st);
+    let wants_after_one = st.needs_scroll_frame();
+    for _ in 0..10 {
+        st.advance_motion_ms(100.0);
+        draw_app(gl, r, pages, &mut batch, st);
+    }
+    (batch.instances().to_vec(), wants_after_one)
+}
+
+fn classic_clean(name: &str, st: &AppState, shapes: &[manga_draw::batch::Instance], wants: bool) {
+    let bad = crate::classic_layout_screen_tests::bad_shapes(shapes, st.density);
+    assert!(bad.is_empty(), "{name}: {} parts Classic must not draw: {:?}", bad.len(), &bad[..bad.len().min(6)]);
+    assert!(!shapes.iter().any(manga_platform::render::needs_backdrop), "{name}: Classic asks for a backdrop pass");
+    assert!(!wants, "{name}: Classic wants more frames after the first one");
+}
+
+#[test]
+fn classics_update_errors_page_and_secure_lookup_rows_are_flat_and_still() {
+    use manga_core::ui::SettingsSection;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for desk in [false, true] {
+        let tag = if desk { "desk" } else { "phone" };
+        let (_db, mut st) = state(Look::Classic, true, desk);
+        let (s, w) = rest_shapes(&gl, &mut r, &mut pages, &mut st);
+        assert!(s.len() > 20);
+        classic_clean(&format!("errors collapsed {tag}"), &st, &s, w);
+        let key = st.update_error_groups()[0].key.clone();
+        st.ue_toggle(&key);
+        st.ue_details = true;
+        let (s, w) = rest_shapes(&gl, &mut r, &mut pages, &mut st);
+        classic_clean(&format!("errors open {tag}"), &st, &s, w);
+        st.ue_all = true;
+        st.scroll_y = 0.0;
+        let (s, w) = rest_shapes(&gl, &mut r, &mut pages, &mut st);
+        classic_clean(&format!("errors all {tag}"), &st, &s, w);
+
+        let (_db, mut st) = state(Look::Classic, true, desk);
+        st.screen = manga_core::ui::Screen::SettingsSub(SettingsSection::Library);
+        st.scroll_y = 0.0;
+        let (s, w) = rest_shapes(&gl, &mut r, &mut pages, &mut st);
+        classic_clean(&format!("settings library {tag}"), &st, &s, w);
+    }
+    // The check sees Modern's rounded parts on the same page, so it cannot pass by looking at nothing.
+    let (_db, mut m) = state(Look::Modern, true, false);
+    let (s, _) = rest_shapes(&gl, &mut r, &mut pages, &mut m);
+    assert!(!crate::classic_layout_screen_tests::bad_shapes(&s, m.density).is_empty());
+}
+
+#[test]
+fn classics_upright_player_with_the_rotate_button_is_flat_and_still() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for upright in [false, true] {
+        let mut st = crate::media_screen_tests::player_state(Look::Classic, true, None, false);
+        if upright {
+            st.width = 780.0;
+            st.height = 1688.0;
+            st.top_ins = 98.0;
+            st.bot_ins = 48.0;
+        }
+        let mut scene = Batch::new();
+        let (w, h) = (st.width, st.height);
+        scene.rect(manga_draw::Rect::new(0.0, 0.0, w, h), manga_draw::Rgba::hex(0x1B2330), 0.0);
+        r.begin_frame();
+        r.draw_layer(&gl, &mut scene, (w as i32, h as i32), true);
+        let (s, wants) = rest_shapes(&gl, &mut r, &mut pages, &mut st);
+        classic_clean(&format!("player upright {upright}"), &st, &s, wants);
+    }
+}
+
+#[test]
+fn modern_errors_cards_use_the_shared_inset_and_frosted_glass_does_not_move_them() {
+    let (_db, mut st) = state(Look::Modern, true, false);
+    let g = st.ue_geom();
+    assert_eq!(g.x, 16.0 * st.density, "the card sits one shared inset from the edge");
+    let cards = |st: &AppState| st.update_error_cards().iter().map(|c| (c.y, c.head_h)).collect::<Vec<_>>();
+    let on = cards(&st);
+    st.settings.frosted_glass = false;
+    assert_eq!(on, cards(&st));
+    assert_eq!(g.x, st.ue_geom().x);
+}
