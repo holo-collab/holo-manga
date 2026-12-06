@@ -48,7 +48,7 @@ pub const TABLE: &[(&str, f32)] = &[
     // panel of about 200 dp and taller the page's text can no longer be read. Under it
     // (buttons, the tab bar, thumbs) nothing changes.
     ("G_BIG_FROM", 120.0),
-    ("G_BIG_TINT", 0.94),
+    ("G_BIG_TINT", 0.98),
     // The fade under a scrolled header (the mockup's `edge`): full to FADE_START_DP from the top
     // of the screen, easing to nothing at FADE_END_DP; at full it is this share of the page
     // mixed this far toward the page colour from the blurred page.

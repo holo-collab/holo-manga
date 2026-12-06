@@ -224,7 +224,7 @@ fn mockup_middle(page: [f32; 3], dark: bool, h_dp: f32) -> [f32; 3] {
     // Round 2: from G_BIG_FROM dp up to G_BIG_H the glass turns near-opaque (the mockup's own
     // numbers are kept for everything smaller).
     let x = ((h_dp - 120.0) / 80.0).clamp(0.0, 1.0);
-    let amount = old + (0.94 - old) * (x * x * (3.0 - 2.0 * x));
+    let amount = old + (0.98 - old) * (x * x * (3.0 - 2.0 * x));
     let mut out = [0.0; 3];
     for i in 0..3 {
         let g = (l + (page[i] - l) * sat).clamp(0.0, 1.0);
