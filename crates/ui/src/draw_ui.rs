@@ -6949,7 +6949,7 @@ fn draw_player_panel(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
 fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let d = st.density;
     let Some(p) = st.player.as_ref() else { return };
-    if st.settings.look == Look::Modern {
+    if st.modern() {
         let mut q = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
         if st.player_narrow_bar() {
             q = q.split_whitespace().next().unwrap_or("Server").to_string();

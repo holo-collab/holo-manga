@@ -295,11 +295,6 @@ fn the_player_with_the_rotate_button_sideways_and_upright() {
                 }
             }
             save(&format!("player-rot-{lname}-{}", if upright { "upright" } else { "sideways" }), &px);
-            // Classic's old phone row is too wide for an upright screen; it takes Modern's layout
-            // in the join with the layout work, and is checked then.
-            if look == Look::Classic && upright && !st.modern() {
-                continue;
-            }
             assert!(ink > 40, "{lname} upright {upright}: the rotate button is not drawn ({ink} marked pixels, box {rr:?}, base {base:?})");
         }
     }

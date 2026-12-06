@@ -131,8 +131,8 @@ class LibraryUpdateNotifier(private val activity: Context) {
             if (n != null) Updated(line.substring(tab + 1), n) else Updated(line, 0)
         }
 
-        /** "Title · 2 new" (the count is left out when it is not known). */
-        fun titleLine(u: Updated): String = if (u.items > 0) "${u.title} · ${u.items} new" else u.title
+        /** "2 new · Title": the count comes first so it survives when the system cuts a long title. */
+        fun titleLine(u: Updated): String = if (u.items > 0) "${u.items} new · ${u.title}" else u.title
 
         const val MAX_LINES = 6
 
@@ -166,7 +166,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
             val collapsed = when {
                 titles.isEmpty() -> failedLine(failed)
                 titles.size == 1 -> titleLine(titles[0])
-                else -> "${titles[0].title} +${titles.size - 1} more"
+                else -> "${titleLine(titles[0])} +${titles.size - 1} more"
             }
             return DoneText(head, collapsed, lines)
         }

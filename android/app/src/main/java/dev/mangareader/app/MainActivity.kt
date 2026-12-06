@@ -1112,6 +1112,14 @@ class MainActivity : Activity() {
         }
     }
 
+    fun onFetchGlobalSearch(sourceId: Long, query: String) {
+        latestGlobalSearch = query
+        globalSearchPool.execute {
+            if (query != latestGlobalSearch) return@execute
+            searchOneSource(sourceId, query)
+        }
+    }
+
     /** A bulk migration's search, one manga at a time; a typed search never drops it. */
     fun onFetchMigrateMatch(sourceId: Long, query: String) {
         latestMigrateMatch = query

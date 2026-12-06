@@ -35,8 +35,24 @@ class UpdateNotificationTextTest {
     @Test fun oneLinePerTitleWithCounts() {
         val t = n.doneText(5, 4, 0, listOf(u("My Neighbor Ms. Kurokawa", 2), u("Ponkotsu, Fuukiiin", 1)), false, false)!!
         assertEquals("5 new chapters in 4 manga", t.title)
-        assertEquals(listOf("My Neighbor Ms. Kurokawa · 2 new", "Ponkotsu, Fuukiiin · 1 new"), t.lines)
-        assertEquals("My Neighbor Ms. Kurokawa +1 more", t.collapsed)
+        assertEquals(listOf("2 new · My Neighbor Ms. Kurokawa", "1 new · Ponkotsu, Fuukiiin"), t.lines)
+        assertEquals("2 new · My Neighbor Ms. Kurokawa +1 more", t.collapsed)
+    }
+
+    @Test fun theCountComesFirstSoALongTitleCutByTheSystemKeepsIt() {
+        val long = "A very long title that the system will cut somewhere near the end of the line"
+        val line = n.titleLine(u(long, 12))
+        assertEquals("12 new · $long", line)
+        assertEquals("12 new · A very", line.take(15))
+        assertEquals("1 new · X", n.titleLine(u("X", 1)))
+        assertEquals("X", n.titleLine(u("X", 0)))
+    }
+
+    @Test fun animeKeepsItsEpisodeWordingAndCountFirst() {
+        val t = n.doneText(3, 1, 0, listOf(u("Show", 3)), true, false)!!
+        assertEquals("3 new episodes", t.title)
+        assertEquals(listOf("3 new · Show"), t.lines)
+        assertEquals("1 new episode", n.summaryTitle(1, 1, true))
     }
 
     @Test fun atMostSixLinesThenMore() {
@@ -47,7 +63,7 @@ class UpdateNotificationTextTest {
 
     @Test fun failedNoteIsTheLastShortLine() {
         val t = n.doneText(1, 1, 189, listOf(u("A", 1)), false, false)!!
-        assertEquals("189 couldn't be checked", t.lines.last()); assertEquals("A · 1 new", t.collapsed)
+        assertEquals("189 couldn't be checked", t.lines.last()); assertEquals("1 new · A", t.collapsed)
         // With many titles the failure note still has its own line, inside seven in all.
         val many = n.doneText(9, 9, 3, (1..9).map { u("T$it", 1) }, false, false)!!
         assertEquals(7, many.lines.size); assertEquals("+4 more", many.lines[5]); assertEquals("3 couldn't be checked", many.lines[6])

@@ -212,11 +212,8 @@ fn modern_controls_fit_an_upright_phone() {
 
 #[test]
 fn classic_controls_fit_an_upright_phone() {
-    // Classic takes Modern's layout in the join with the layout work; until then its old top row is
-    // too wide for 360 dp.
+    // Classic uses Modern's layout, so its upright top row fits 360 dp.
     let (_db, st) = upright(Look::Classic);
-    if !st.modern() {
-        return;
-    }
+    assert!(st.modern());
     upright_fits(Look::Classic);
 }
