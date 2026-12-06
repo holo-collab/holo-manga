@@ -42,7 +42,7 @@ pub const DESC_LINE_DP: f32 = 17.0;
 /// The Settings hub's rows are a little taller than More's.
 const HUB_ROW_H: f32 = 68.0;
 
-const GAP: f32 = 12.0;
+const GAP: f32 = ui_flow::GAP_DP;
 /// The new-look note: its card, and the space it takes above the first row.
 const NOTE_H: f32 = 60.0;
 const NOTE_SPACE: f32 = 72.0;

@@ -117,16 +117,22 @@ pub(crate) fn draw_updates(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
             UpdatesRow::Note => {
                 if on_screen {
                     // Whole or shorter: on a narrow phone the last words give way to "pull to
-                    // check", so the line never ends in an ellipsis.
-                    let em = pal.px(Role::Meta, d);
-                    let room = (cw - 2.0 * gp::LABEL_X_DP * d - 24.0 * d).max(1.0);
-                    let nw = st.cached_text_w(&note, em, || r.measure(&note, em, 4000.0 * d, pal.weight(Role::Meta)));
+                    // check", then to the time alone, so the line never ends in an ellipsis. It
+                    // is measured the way draw_note draws it: the footer's size, the room after
+                    // the clock.
+                    let em = pal.px(Role::Footer, d);
+                    let room = gp::note_line(left, y, cw, true, d).text_w;
+                    let nw = st.cached_text_w(&note, em, || r.measure(&note, em, 4000.0 * d, pal.weight(Role::Footer)));
                     if nw <= room {
                         glass::draw_note(gl, r, batch, pal, d, left, y, cw, &note, Some(draw_clock));
                     } else {
                         line.clear();
                         let head = note.strip_suffix(" · pull down to check now").unwrap_or(&note);
                         let _ = write!(line, "{head} · pull to check");
+                        if r.measure(&line, em, 4000.0 * d, pal.weight(Role::Footer)) > room {
+                            line.clear();
+                            line.push_str(head);
+                        }
                         glass::draw_note(gl, r, batch, pal, d, left, y, cw, &line, Some(draw_clock));
                     }
                 }
