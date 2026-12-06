@@ -1761,7 +1761,7 @@ impl App {
                 Step::Wait(ms) => self.next_step_ms = now + ms,
                 Step::Click(x, y) => {
                     self.cursor = (x * d, y * d);
-                    if self.settings_click(x * d, y * d) {
+                    if self.prompt_click(x * d, y * d) || self.settings_click(x * d, y * d) {
                         continue;
                     }
                     self.touch(Touch::Down(x * d, y * d));
@@ -1858,6 +1858,34 @@ impl App {
     /// over the page (the search bar is part of the page and does not stop it).
     fn hover_free(&self) -> bool {
         hover_free(self.prompt.as_ref(), self.settings.is_some())
+    }
+
+    /// A click while a text box is open: true when the box took it (a click in the search box,
+    /// or anything while a dialog is up: its buttons answer it, the rest of the window is shut).
+    fn prompt_click(&mut self, x: f32, y: f32) -> bool {
+        let Some(p) = self.prompt.as_mut() else { return false };
+        match p.inline_rect(self.state.window_w(), self.state.frame_shift()) {
+            // A click in the search box types into it.
+            Some(r) if r.contains(x, y) => {
+                p.focused = true;
+                self.dirty = true;
+                true
+            }
+            Some(_) => {
+                p.focused = false;
+                false
+            }
+            // A dialog box keeps the clicks to itself; its buttons answer it.
+            None => {
+                match p.buttons(&self.state) {
+                    Some((ok, _)) if ok.contains(x, y) => self.prompt_confirm(),
+                    Some((_, cancel)) if cancel.contains(x, y) => self.prompt_cancel(),
+                    _ => {}
+                }
+                self.dirty = true;
+                true
+            }
+        }
     }
 
     /// A dialog box (not the search bar) is open over the app.
@@ -2092,26 +2120,8 @@ impl ApplicationHandler<Msg> for App {
             WindowEvent::MouseInput { state, button, .. } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
                     let (x, y) = self.cursor;
-                    if let Some(p) = self.prompt.as_mut() {
-                        match p.inline_rect(self.state.window_w(), self.state.frame_shift()) {
-                            // A click in the search box types into it.
-                            Some(r) if r.contains(x, y) => {
-                                p.focused = true;
-                                self.dirty = true;
-                                return;
-                            }
-                            Some(_) => p.focused = false,
-                            // A dialog box keeps the clicks to itself; its buttons answer it.
-                            None => {
-                                match p.buttons(&self.state) {
-                                    Some((ok, _)) if ok.contains(x, y) => self.prompt_confirm(),
-                                    Some((_, cancel)) if cancel.contains(x, y) => self.prompt_cancel(),
-                                    _ => {}
-                                }
-                                self.dirty = true;
-                                return;
-                            }
-                        }
+                    if self.prompt_click(x, y) {
+                        return;
                     }
                     if self.settings_click(x, y) {
                         return;
