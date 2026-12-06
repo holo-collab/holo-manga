@@ -540,7 +540,10 @@ pub enum AppCmd {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PendingPrivateAction {
+    /// Open More > Private library (its settings page).
     OpenPrivateLibrary,
+    /// Choose the Private chip in the Library once it is unlocked.
+    ChoosePrivateChip,
     ToggleMangaPrivate(i64),
     RestoreBackup(String),
     CreateBackup(String),
@@ -610,6 +613,12 @@ pub use ui_search_page::{search_failure_words, SearchGroup, SearchRow, CARD_W as
 pub use ui_update_errors::*;
 #[path = "ui_backup.rs"]
 mod ui_backup;
+#[path = "ui_private.rs"]
+mod ui_private;
+#[cfg(test)]
+#[path = "private_chip_tests.rs"]
+mod private_chip_tests;
+pub use ui_private::PrivateRow;
 #[path = "ui_empty.rs"]
 mod ui_empty;
 pub use ui_empty::{empty_text_lines, EmptyIcon, EmptyPage};
@@ -1230,13 +1239,9 @@ pub struct AppState {
     pub private_can_bio: bool,
     pub private_count: usize,
     pub private_library: Vec<MangaItem>,
-    pub private_query: String,
-    /// The category chip picked on the Private page (None is All).
-    pub private_category: Option<i64>,
-    /// Where the drawing put each of Private's chips, for taps.
-    pub private_tab_hits: Vec<Rect>,
-    /// The chips' words, kept until the titles or categories change.
-    pub private_tabs_cache: std::cell::RefCell<Option<(u64, std::sync::Arc<Vec<(Option<i64>, String)>>)>>,
+    /// The Library's Private chip is the chosen one. It is never saved, so the app starts on
+    /// the first chip, and it is only ever true while the private library is unlocked.
+    pub private_chip: bool,
     pub private_master_key: Option<VaultKey>,
     pub pending_private_action: Option<PendingPrivateAction>,
     pub clear_private_armed: bool,
@@ -1641,10 +1646,7 @@ impl AppState {
             private_can_bio: false,
             private_count: 0,
             private_library: Vec::new(),
-            private_query: String::new(),
-            private_category: None,
-            private_tab_hits: Vec::new(),
-            private_tabs_cache: std::cell::RefCell::new(None),
+            private_chip: false,
             private_master_key: None,
             pending_private_action: None,
             clear_private_armed: false,
@@ -1884,22 +1886,33 @@ impl AppState {
     /// The same list, shared: worked out once and handed out again until something it
     /// depends on changes. Drawing uses this every frame.
     pub fn visible_library_shared(&self) -> std::sync::Arc<Vec<MangaItem>> {
+        if self.private_chip {
+            // The Private chip: the unlocked private titles through the Library's own search,
+            // filters and sort. Locked, nothing at all.
+            return self.cached_list(&self.private_library, None, &self.library_query, false, !self.private_unlocked);
+        }
         self.cached_list(&self.library, self.active_category, &self.library_query, true, false)
+    }
+
+    /// True while the Library is showing the private titles: the Private chip is chosen and the
+    /// private library is unlocked.
+    pub fn private_view(&self) -> bool {
+        self.private_chip && self.private_unlocked
+    }
+
+    /// The titles the Library page is about (to tell an empty page from a filtered one):
+    /// the private ones under the Private chip, else the library's own.
+    pub fn lib_titles(&self) -> &[MangaItem] {
+        if self.private_view() {
+            &self.private_library
+        } else {
+            &self.library
+        }
     }
 
     /// How many titles are showing, without copying any of them.
     pub fn visible_library_count(&self) -> usize {
         self.visible_library_shared().len()
-    }
-
-    pub fn visible_private_library(&self) -> Vec<MangaItem> {
-        (*self.visible_private_library_shared()).clone()
-    }
-
-    pub fn visible_private_library_shared(&self) -> std::sync::Arc<Vec<MangaItem>> {
-        // A chip whose category has no private title left shows everything again.
-        let category = self.private_category.filter(|c| self.private_library.iter().any(|m| m.category_id == *c));
-        self.cached_list(&self.private_library, category, &self.private_query, false, !self.private_unlocked)
     }
 
     /// How many times a visible list has been worked out from scratch.
@@ -2193,6 +2206,12 @@ impl AppState {
                 self.private_count = self.private_library.len();
                 self.open_in_more_col(|st| st.push_screen(Screen::PrivateLibrary));
             }
+            PendingPrivateAction::ChoosePrivateChip => {
+                // Only if the Library is still what is showing: the person may have gone on.
+                if self.screen == Screen::Main(MainTab::Library) {
+                    self.enter_private_chip();
+                }
+            }
             PendingPrivateAction::ToggleMangaPrivate(manga_id) => {
                 if self.detail_manga.as_ref().is_some_and(|m| m.id == manga_id) {
                     self.apply_toggle_detail_private(db);
@@ -2267,7 +2286,6 @@ impl AppState {
         self.clear_private_armed = false;
         let removed = db.clear_private_library().unwrap_or(0);
         self.private_library.clear();
-        self.private_query.clear();
         self.private_count = db.count_private_library(self.kind());
         self.scroll_y = 0.0;
         self.toast(format!("Removed {} from the private library. Your library isn't touched", titles_label(removed)));
@@ -2277,8 +2295,20 @@ impl AppState {
         self.private_master_key = None;
         self.private_unlocked = false;
         self.private_library.clear();
-        self.private_query.clear();
-        self.private_category = None;
+        // The worked-out list of private titles goes with them.
+        *self.private_list_cache.borrow_mut() = None;
+        if self.private_chip {
+            // The Private chip was chosen: the Library goes back to its first chip, and what was
+            // typed in its search (it may be a private title's name) goes too.
+            self.private_chip = false;
+            self.active_category = None;
+            self.library_query.clear();
+            self.close_inline_search();
+            self.lib_sheet_open = false;
+            if self.screen == Screen::Main(MainTab::Library) {
+                self.scroll_y = 0.0;
+            }
+        }
         self.pending_private_action = None;
         self.clear_private_armed = false;
         self.private_count = db.count_private_library(self.kind());
@@ -2684,8 +2714,9 @@ impl AppState {
     /// there; None where the screen has no search box.
     fn screen_search(&self) -> Option<(String, &'static str)> {
         match self.screen {
+            Screen::Main(MainTab::Library) if self.private_chip => Some((self.library_query.clone(), "Search private library...")),
             Screen::Main(MainTab::Library) => Some((self.library_query.clone(), "Search library...")),
-            Screen::PrivateLibrary => Some((self.private_query.clone(), "Search private library...")),
+            Screen::PrivateLibrary => None,
             Screen::Main(MainTab::Updates) if self.glass_page() => Some((self.updates_query.clone(), "Search updates...")),
             Screen::Main(MainTab::History) if self.glass_page() => Some((self.history_query.clone(), "Search history...")),
             Screen::Main(MainTab::Browse) if self.browse_subtab == BrowseSubTab::Extensions => {
@@ -2828,10 +2859,6 @@ impl AppState {
             }
             Screen::Main(MainTab::Library) => {
                 self.library_query = text;
-                self.scroll_y = 0.0;
-            }
-            Screen::PrivateLibrary => {
-                self.private_query = text;
                 self.scroll_y = 0.0;
             }
             Screen::Main(MainTab::Updates) if self.glass_page() => {
@@ -3947,7 +3974,7 @@ impl AppState {
     /// of the phone, in the 720 dp column. The one layout per page is the phone's: the column's
     /// rectangle (`content_left`, `content_width`, `top_ins`) is what differs.
     pub fn desk_glass_screen(&self) -> bool {
-        self.side_frame() > 0.0 && matches!(self.screen, Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse) | Screen::SourceBrowse | Screen::GlobalSearch | Screen::PrivateLibrary)
+        self.side_frame() > 0.0 && matches!(self.screen, Screen::Main(MainTab::Updates | MainTab::History | MainTab::Browse) | Screen::SourceBrowse | Screen::GlobalSearch)
     }
 
     /// The desktop sidebar's panel: Modern sets it 12 dp in from the window's edges with
@@ -4198,7 +4225,7 @@ impl AppState {
     pub fn category_strip(&self) -> CategoryStrip {
         let d = self.density;
         let (cx, cw) = (self.content_left(), self.content_width() - self.continue_reserve());
-        let n = self.categories.len() + 2;
+        let n = self.chip_count();
         let tab_w = (cw / n.min(5) as f32).max(64.0 * d);
         if n as f32 * tab_w <= cw + 0.5 {
             return CategoryStrip { left: cx, tab_w, first: 0, shown: n, arrows: false, arrow_w: 0.0, right: cx + cw };
@@ -4209,8 +4236,10 @@ impl AppState {
         CategoryStrip { left: cx + arrow_w, tab_w, first, shown, arrows: true, arrow_w, right: cx + cw }
     }
 
+    /// The Library's row of chips: the categories when they are on and there are some, and the
+    /// Private chip as soon as a private password exists.
     pub fn has_category_tabs(&self) -> bool {
-        self.settings.show_category_tabs && !self.categories.is_empty()
+        (self.settings.show_category_tabs && !self.categories.is_empty()) || self.private_vault_exists
     }
 
     pub fn has_library_banner(&self) -> bool {
@@ -4780,7 +4809,7 @@ impl AppState {
         matches!(
             self.screen,
             Screen::Main(MainTab::Library) | Screen::Main(MainTab::Updates) | Screen::Main(MainTab::History) | Screen::Main(MainTab::Browse)
-        ) || (self.screen == Screen::PrivateLibrary && self.glass_page())
+        )
     }
 
     /// "episodes" on an anime's page, "chapters" on a manga's.
@@ -6736,8 +6765,13 @@ impl AppState {
                 Screen::Main(MainTab::Library) => {
                     // A phone has two buttons (search, filter): pulling the page down is the
                     // refresh. A computer keeps its three.
-                    let (filter_from, search_from) = if self.desktop { (106.0, 158.0) } else { (54.0, 106.0) };
-                    if self.desktop && self.header_box_hit(2, x, y, x > self.width - 54.0 * d) {
+                    // The Private chip adds a lock button (on a computer it takes the refresh
+                    // button's place): the phone's two icons make room for it.
+                    let lock = self.lock_button_shown();
+                    let (filter_from, search_from) = if self.desktop || lock { (106.0, 158.0) } else { (54.0, 106.0) };
+                    if lock && self.header_box_hit(2, x, y, x > self.width - 54.0 * d) {
+                        self.header_lock_tap(db);
+                    } else if self.desktop && !lock && self.header_box_hit(2, x, y, x > self.width - 54.0 * d) {
                         let n = self.queue_library_sync();
                         let msg = self.library_sync_message(n);
                         self.toast(msg);
@@ -6876,26 +6910,6 @@ impl AppState {
                         self.open_language_picker();
                     }
                 }
-                Screen::PrivateLibrary if self.glass_page() => {
-                    if self.header_box_hit(1, x, y, false) {
-                        self.lock_private_library(db);
-                        self.toast("Private Library locked");
-                    } else if self.header_box_hit(0, x, y, false) {
-                        let cur = self.private_query.clone();
-                        self.open_inline_search(cur, "Search private library...");
-                    }
-                }
-                Screen::PrivateLibrary => {
-                    if self.header_box_hit(2, x, y, x > self.width - 84.0 * d) {
-                        self.lock_private_library(db);
-                        self.toast("Private Library locked");
-                    } else if self.header_box_hit(1, x, y, x > self.width - 130.0 * d) {
-                        self.lib_sheet_open = true;
-                    } else if self.header_box_hit(0, x, y, x > self.width - 178.0 * d) {
-                        let cur = self.private_query.clone();
-                        self.open_inline_search(cur, "Search private library...");
-                    }
-                }
                 Screen::MangaDetail if self.desk_title() => {
                     if self.header_box_hit(0, x, y, false) {
                         self.refresh_detail_manga();
@@ -6995,20 +7009,13 @@ impl AppState {
                                 None => return,
                             }
                         };
-                        if idx == 0 {
-                            self.active_category = None;
-                        } else if idx == 1 {
-                            self.active_category = Some(0);
-                        } else if let Some(cat) = self.categories.get(idx - 2) {
-                            self.active_category = Some(cat.id);
-                        }
-                        self.scroll_y = 0.0;
+                        self.choose_chip(idx);
                         return;
                     }
                     content_top += cat_h;
                 }
 
-                if self.has_library_banner() && !self.library.is_empty() {
+                if self.has_library_banner() && !self.lib_titles().is_empty() {
                     let bh = 32.0 * d;
                     if y < content_top + bh {
                         self.clear_library_filters(db);
@@ -7022,8 +7029,14 @@ impl AppState {
                 content_top = self.library_grid_top();
 
                 let visible = self.visible_library_shared();
-                if visible.is_empty() && self.library.is_empty() {
+                if visible.is_empty() && self.lib_titles().is_empty() {
                     let [browse, second] = self.empty_library_buttons();
+                    if self.private_view() {
+                        if browse.contains(x, y) {
+                            self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
+                        }
+                        return;
+                    }
                     if browse.contains(x, y) {
                         self.browse_subtab = BrowseSubTab::Sources;
                         self.switch_main_tab(MainTab::Browse, db);
@@ -7067,104 +7080,12 @@ impl AppState {
                 }
             }
             Screen::PrivateLibrary => {
-                if !self.private_unlocked {
+                if self.private_vault_exists && !self.private_unlocked {
                     self.lock_private_library(db);
                     return;
                 }
-                let chips_h = self.private_chips_h();
-                // The chips, the four actions and the note are where the page has them now.
-                let pt = self.private_block_top();
-                if y < pt {
-                    return;
-                }
-                if y < pt + chips_h {
-                    // A chip: what the drawing left as each one's place.
-                    if let Some(i) = self.private_tab_hits.iter().position(|r| r.w > 0.0 && x >= r.x && x < r.x + r.w) {
-                        if let Some((cid, _)) = self.private_tabs().into_iter().nth(i) {
-                            self.private_category = cid;
-                            self.scroll_y = 0.0;
-                        }
-                    }
-                    return;
-                }
-                let strip_h = chips_h + self.private_strip_rect().h;
-                if y < pt + strip_h {
-                    let chips = self.private_chip_rects();
-                    // A tap between two chips counts for the nearer one.
-                    let col = (0..4).min_by(|a, b| {
-                        let dist = |r: &Rect| if x < r.x { r.x - x } else if x > r.x + r.w { x - r.x - r.w } else { 0.0 };
-                        dist(&chips[*a]).total_cmp(&dist(&chips[*b]))
-                    }).unwrap_or(0);
-                    match col {
-                        0 => self.ask_to_create_private_backup(db),
-                        1 => self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true }),
-                        2 => {
-                            if self.private_has_bio {
-                                self.cmds.push(AppCmd::ClearPrivateBiometric);
-                                self.private_has_bio = false;
-                                self.toast("Fingerprint unlock disabled");
-                            } else if self.private_can_bio {
-                                if let Some(mk) = self.private_master_key.as_ref() {
-                                    self.cmds.push(AppCmd::EnrollPrivateBiometric {
-                                        master_key: mk.as_bytes().to_vec(),
-                                    });
-                                }
-                            } else {
-                                self.toast("Fingerprint hardware unavailable");
-                            }
-                        }
-                        _ => self.cmds.push(AppCmd::PromptPrivateChangePwd { error: String::new() }),
-                    }
-                    return;
-                }
-
-                let mut content_top = self.private_content_top();
-                if self.has_library_banner() && !self.private_library.is_empty() {
-                    let bh = 32.0 * d;
-                    // The note line moves with the page on the glass phone.
-                    let banner_y = content_top - if self.top_scrolls() { self.scroll_y } else { 0.0 };
-                    if y < banner_y + bh {
-                        self.clear_library_filters(db);
-                        self.toast("Filters cleared");
-                        return;
-                    }
-                    content_top += bh;
-                }
-                let visible = self.visible_private_library_shared();
-                if visible.is_empty() && self.private_library.is_empty() {
-                    let view_h = (self.height - self.bot_ins - content_top).max(1.0);
-                    let btn_y = content_top + view_h * 0.40 + 64.0 * d;
-                    if y >= btn_y && y <= btn_y + 44.0 * d {
-                        self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
-                    }
-                    return;
-                }
-                if visible.is_empty() {
-                    let view_h = (self.height - self.bot_ins - content_top).max(1.0);
-                    let btn_y = content_top + view_h * 0.42 + 44.0 * d;
-                    if y >= btn_y && y <= btn_y + 42.0 * d {
-                        self.private_query.clear();
-                        self.close_inline_search();
-                        self.clear_library_filters(db);
-                        self.toast("Showing all private manga");
-                    }
-                    return;
-                }
-                if self.settings.library_display == LibraryDisplay::List {
-                    let row_h = 68.0 * d;
-                    let rel_y = y - content_top + self.scroll_y;
-                    if rel_y >= 0.0 {
-                        let idx = (rel_y / row_h) as usize;
-                        if let Some(m) = visible.get(idx).cloned() {
-                            self.open_manga_detail(m, db);
-                        }
-                    }
-                } else {
-                    let comfortable = self.settings.library_display == LibraryDisplay::ComfortableGrid;
-                    if let Some(idx) = self.hit_manga_grid(x, y, content_top, visible.len(), comfortable) {
-                        let m = visible[idx].clone();
-                        self.open_manga_detail(m, db);
-                    }
+                if let Some(i) = self.private_row_at(y) {
+                    self.private_row_tap(i, db);
                 }
             }
             Screen::Main(MainTab::Updates) => {

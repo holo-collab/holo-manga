@@ -34,6 +34,9 @@ pub const LIBRARY_PILL_ACTION: &str = "Stop";
 /// The shrunk tab bar: the current tab's icon and word in a pill 52 high.
 pub const MINI_BAR_H_DP: f32 = 52.0;
 pub const EMPTY_TITLE: &str = "Nothing in your library yet";
+/// The empty Private view's words (today's Private library page's own).
+pub const PRIVATE_EMPTY_TITLE: &str = "Private Library is empty";
+pub const PRIVATE_EMPTY_TEXT: &str = "Restore a private backup, or tap Private on a title's page";
 pub const EMPTY_TEXT: &str = "Find something on Browse and tap Add to library. It shows up here.";
 /// How far the lifted cover of the hold menu is wide, and the menu.
 const LIFT_W_DP: f32 = 150.0;
@@ -129,6 +132,16 @@ pub enum CoverAct {
     Remove,
     /// A category, by id (0 is Default).
     Category(i64),
+}
+
+/// What a chip of the Library's row stands for. `Private` is not a category of the database:
+/// it is the private library, shown through the same grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LibChip {
+    All,
+    Default,
+    Category(i64),
+    Private,
 }
 
 /// One line of a menu.
@@ -234,7 +247,7 @@ impl AppState {
     /// The notes that apply now, in the board's order. Nothing on an empty library.
     fn notes_now(&self) -> [Option<LibNote>; 2] {
         let mut out = [None; 2];
-        if self.library.is_empty() {
+        if self.lib_titles().is_empty() {
             return out;
         }
         let mut n = 0;
@@ -258,7 +271,7 @@ impl AppState {
 
     pub fn library_note_text(&self, n: LibNote) -> String {
         match n {
-            LibNote::Filters => format!("Showing {} of {} · filters on", self.visible_library_count(), self.library.len()),
+            LibNote::Filters => format!("Showing {} of {} · filters on", self.visible_library_count(), self.lib_titles().len()),
             LibNote::DownloadedOnly => "Downloaded only is on".into(),
         }
     }
@@ -442,14 +455,20 @@ impl AppState {
 
     /// The empty Library's parts (the phone's Modern page), 96 under the switch.
     pub fn empty_library_layout(&self) -> Option<EmptyLayout> {
-        if !self.library.is_empty() {
+        if !self.lib_titles().is_empty() {
             return None;
         }
         let d = self.density;
         let top = self.library_flow_layout().map_or_else(|| self.library_grid_top(), |f| f.grid_top);
         let (left, width) = self.empty_column();
-        let lines = self.empty_lines();
         let m = self.modern();
+        if self.private_view() {
+            // Today's private page: its words and one button (Restore backup).
+            let lines = empty_text_lines(PRIVATE_EMPTY_TEXT, width - 4.0 * gp::SIDE_DP * d, d);
+            let h = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, m);
+            return Some(self.empty_build(left, width, top + 96.0 * d, lines, h, 0.0));
+        }
+        let lines = self.empty_lines();
         Some(self.empty_build(
             left,
             width,
@@ -564,7 +583,7 @@ impl AppState {
             return false;
         }
         match self.screen {
-            Screen::Main(MainTab::Library) => !self.library.is_empty() && !self.selecting_titles() && self.cover_menu.is_none(),
+            Screen::Main(MainTab::Library) => !self.library.is_empty() && !self.private_chip && !self.selecting_titles() && self.cover_menu.is_none(),
             Screen::Main(MainTab::Updates) => true,
             _ => false,
         }
@@ -970,6 +989,7 @@ impl AppState {
             && !self.touch.long_fired
             && self.cover_menu.is_none()
             && self.library_flow()
+            && !self.private_chip
             && self.library_cover_at(self.touch.start_x, self.touch.start_y).is_some()
     }
 
@@ -1215,7 +1235,7 @@ impl AppState {
                 return;
             }
         }
-        if self.library.is_empty() {
+        if self.lib_titles().is_empty() {
             if let Some(e) = self.empty_library_layout() {
                 self.empty_library_tap(e, x, y, db);
             }
@@ -1238,6 +1258,13 @@ impl AppState {
 
     /// The empty page's two buttons.
     fn empty_library_tap(&mut self, e: EmptyLayout, x: f32, y: f32, db: &MangaDb) {
+        if self.private_view() {
+            // The private page's one button.
+            if e.open.contains(x, y) {
+                self.cmds.push(AppCmd::PickBackupToRestore { preset_private: true });
+            }
+            return;
+        }
         if e.open.contains(x, y) {
             self.browse_subtab = BrowseSubTab::Sources;
             self.switch_main_tab(MainTab::Browse, db);
@@ -1265,6 +1292,105 @@ impl AppState {
         }
     }
 
+    // ---- the chips ----
+
+    /// How many chips come before Private: All, Default and the categories when the row of
+    /// categories is on, else only All (a row kept for the Private chip alone).
+    fn plain_chip_count(&self) -> usize {
+        if self.settings.show_category_tabs && !self.categories.is_empty() {
+            self.categories.len() + 2
+        } else {
+            1
+        }
+    }
+
+    /// How many chips the row has: the Private chip is the last, once a password exists.
+    pub fn chip_count(&self) -> usize {
+        self.plain_chip_count() + usize::from(self.private_vault_exists)
+    }
+
+    /// What chip `i` stands for.
+    pub fn chip_kind(&self, i: usize) -> Option<LibChip> {
+        let plain = self.plain_chip_count();
+        if i >= plain {
+            return (i == plain && self.private_vault_exists).then_some(LibChip::Private);
+        }
+        Some(match i {
+            0 => LibChip::All,
+            1 => LibChip::Default,
+            _ => LibChip::Category(self.categories.get(i - 2)?.id),
+        })
+    }
+
+    /// The word on chip `i` (`None` past the last chip).
+    pub fn chip_name(&self, i: usize) -> Option<&str> {
+        Some(match self.chip_kind(i)? {
+            LibChip::All => "All",
+            LibChip::Default => "Default",
+            LibChip::Category(id) => self.categories.iter().find(|c| c.id == id)?.name.as_str(),
+            LibChip::Private => "Private",
+        })
+    }
+
+    /// True when chip `i` is the chosen one.
+    pub fn chip_chosen(&self, i: usize) -> bool {
+        match self.chip_kind(i) {
+            Some(LibChip::Private) => self.private_chip,
+            Some(LibChip::All) => !self.private_chip && self.active_category.is_none(),
+            Some(LibChip::Default) => !self.private_chip && self.active_category == Some(0),
+            Some(LibChip::Category(id)) => !self.private_chip && self.active_category == Some(id),
+            None => false,
+        }
+    }
+
+    /// The chosen chip's place in the row.
+    pub fn chosen_chip_index(&self) -> usize {
+        (0..self.chip_count()).find(|&i| self.chip_chosen(i)).unwrap_or(0)
+    }
+
+    /// Chooses chip `i`. Private asks for the password first (the earlier chip stays chosen
+    /// until it is given); any other chip drops the Private view, and the search with it.
+    pub fn choose_chip(&mut self, i: usize) {
+        let Some(chip) = self.chip_kind(i) else { return };
+        if chip == LibChip::Private {
+            if self.private_unlocked {
+                self.enter_private_chip();
+            } else {
+                self.request_private_unlock(PendingPrivateAction::ChoosePrivateChip);
+            }
+            return;
+        }
+        if self.private_chip {
+            self.leave_private_chip();
+        }
+        self.active_category = match chip {
+            LibChip::All => None,
+            LibChip::Default => Some(0),
+            LibChip::Category(id) => Some(id),
+            LibChip::Private => return,
+        };
+        self.scroll_y = 0.0;
+    }
+
+    /// The Private chip becomes the chosen one (the private library is unlocked). What was
+    /// typed in the Library's search belongs to the chip it was typed on, so it goes.
+    pub(crate) fn enter_private_chip(&mut self) {
+        if !self.private_unlocked || !self.private_vault_exists {
+            return;
+        }
+        self.library_query.clear();
+        self.close_inline_search();
+        self.private_chip = true;
+        self.scroll_y = 0.0;
+    }
+
+    /// Back from the Private chip to another one: its titles and what was typed leave the page.
+    fn leave_private_chip(&mut self) {
+        self.private_chip = false;
+        self.library_query.clear();
+        self.close_inline_search();
+    }
+
     /// A tap on one of the chips.
     fn tap_category_chip(&mut self, x: f32, y: f32, strip_top: f32) {
         let idx = if self.cat_tab_hits.is_empty() {
@@ -1281,14 +1407,7 @@ impl AppState {
                 None => return,
             }
         };
-        if idx == 0 {
-            self.active_category = None;
-        } else if idx == 1 {
-            self.active_category = Some(0);
-        } else if let Some(cat) = self.categories.get(idx - 2) {
-            self.active_category = Some(cat.id);
-        }
-        self.scroll_y = 0.0;
+        self.choose_chip(idx);
         self.track_bar_scroll();
     }
 

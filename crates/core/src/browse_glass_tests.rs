@@ -384,40 +384,6 @@ fn private(look: Look) -> (MangaDb, AppState) {
     (db, st)
 }
 
-#[test]
-fn the_private_library_has_the_manga_anime_control_on_the_glass_phone() {
-    let (db, mut st) = private(Look::Modern);
-    assert!(st.shows_media_switch());
-    let sw = st.media_switch_rect();
-    assert!(sw.y > st.top_ins + 44.0 * 3.0, "under the header row: {sw:?}");
-    assert!(sw.y + sw.h <= st.page_top(), "inside the top block that scrolls");
-    assert_eq!(st.media_kind(), MediaKind::Manga);
-    tap(&mut st, &db, Rect::new(sw.x + sw.w * 0.75, sw.y, 1.0, sw.h));
-    assert_eq!(st.media_kind(), MediaKind::Anime);
-    // Classic keeps its older header with no control.
-    let (_db, c) = private(Look::Classic);
-    assert!(!c.shows_media_switch());
-}
-
-#[test]
-fn the_four_private_actions_are_chips_under_the_control_and_the_note_follows() {
-    let (db, mut st) = private(Look::Modern);
-    let strip = st.private_strip_rect();
-    assert!(strip.y >= st.header_bottom());
-    let hb = st.page_top();
-    assert_eq!(strip.y, hb, "the chips start right under the control, and scroll away with it");
-    // Restore is the second chip.
-    let chips = st.private_chip_rects();
-    assert!(chips.iter().all(|c| c.x >= 16.0 * 3.0 - 0.1 && c.x + c.w <= st.width - 16.0 * 3.0 + 0.1 && c.h >= 36.0 * 3.0 - 0.1), "{chips:?}");
-    tap(&mut st, &db, chips[1]);
-    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::PickBackupToRestore { preset_private: true })));
-    assert!(st.private_note_h() > 0.0, "the unlocked note has a line");
-    assert!(st.private_content_top() >= strip.y + strip.h + st.private_note_h());
-    let (_db, c) = private(Look::Classic);
-    assert_eq!(c.private_note_h(), 0.0);
-    assert_eq!(c.private_strip_rect().h, 40.0 * 3.0);
-}
-
 // ---- the typing box ----
 
 #[test]
@@ -557,56 +523,6 @@ fn classic_and_other_pages_have_no_bar_there() {
     let (_db, mut m) = browse(Look::Modern);
     m.screen = Screen::Categories;
     assert_eq!(m.bar_tab(), None);
-}
-
-// ---- Private: the Library's header and chips ----
-
-/// Private titles in two categories ("Reading" and "Later") and one with none.
-fn private_with_categories() -> (MangaDb, AppState) {
-    let (db, mut st) = private(Look::Modern);
-    st.categories = vec![Category { id: 11, name: "Reading".into(), sort_order: 1 }, Category { id: 12, name: "Later".into(), sort_order: 2 }, Category { id: 13, name: "Unused".into(), sort_order: 3 }];
-    let mk = |id: i64, title: &str, cat: i64| MangaItem { id, title: title.into(), is_private: true, in_library: true, category_id: cat, ..Default::default() };
-    st.private_library = vec![mk(1, "Aa", 11), mk(2, "Bb", 11), mk(3, "Cc", 12), mk(4, "Dd", 0)];
-    st.list_generation += 1;
-    (db, st)
-}
-
-#[test]
-fn the_glass_private_header_is_search_and_lock_in_one_capsule_with_no_filter_box() {
-    let (db, mut st) = private(Look::Modern);
-    let h = st.header_rects();
-    assert_eq!(h.n_boxes, 2, "search, lock");
-    tap(&mut st, &db, h.boxes[0]);
-    assert!(st.search_active, "the magnifier opens the search box");
-    assert!(!st.lib_sheet_open, "there is no filter button");
-    st.on_inline_search_changed(String::new());
-    st.close_inline_search();
-    tap(&mut st, &db, h.boxes[1]);
-    assert!(!st.private_unlocked, "the lock locks");
-    assert_eq!(st.screen, Screen::Main(MainTab::Library), "and leaves the page");
-}
-
-#[test]
-fn private_chips_are_all_then_the_categories_its_titles_use_and_pick_what_shows() {
-    let (db, mut st) = private_with_categories();
-    let names: Vec<String> = st.private_tabs().into_iter().map(|(_, n)| n).collect();
-    assert_eq!(names, ["All", "Default", "Reading", "Later"], "Unused has no private title, so no chip");
-    assert!(st.private_chips_h() > 0.0);
-    assert_eq!(st.private_strip_rect().y, st.page_top() + st.private_chips_h(), "the four actions sit under the chips");
-    assert_eq!(st.visible_private_library().len(), 4);
-    // The drawing leaves where each chip is; a tap on the third picks Reading.
-    let band = Rect::new(0.0, st.page_top(), 100.0, st.private_chips_h());
-    st.private_tab_hits = (0..4).map(|i| Rect::new(i as f32 * 100.0, band.y, 100.0, band.h)).collect();
-    tap(&mut st, &db, Rect::new(250.0, band.y + 10.0, 1.0, 1.0));
-    assert_eq!(st.private_category, Some(11));
-    assert_eq!(st.visible_private_library().len(), 2, "Aa and Bb");
-    tap(&mut st, &db, Rect::new(50.0, band.y + 10.0, 1.0, 1.0));
-    assert_eq!(st.private_category, None);
-    assert_eq!(st.visible_private_library().len(), 4);
-    // No categories in use: no row, and the actions start right under the header.
-    let (_db, none) = private(Look::Modern);
-    assert_eq!(none.private_chips_h(), 0.0);
-    assert_eq!(none.private_strip_rect().y, none.page_top());
 }
 
 // ---- Popular | Latest goes up with the page (nothing pinned is plain paint over covers) ----

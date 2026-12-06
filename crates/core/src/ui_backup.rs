@@ -61,10 +61,10 @@ impl AppState {
                     self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
                 }
                 if to_private {
-                    if self.private_unlocked && self.screen != Screen::PrivateLibrary {
-                        self.push_screen(Screen::PrivateLibrary);
+                    // The titles show under the Library's Private chip (or on its empty page).
+                    if self.screen == Screen::Main(MainTab::Library) {
+                        self.scroll_y = 0.0;
                     }
-                    self.scroll_y = 0.0;
                     self.toast(format!("Restored {} into the private library", stats.titles_label()));
                 } else {
                     self.toast(format!("Restored {}. Install their sites in Browse > Extensions", stats.titles_label()));

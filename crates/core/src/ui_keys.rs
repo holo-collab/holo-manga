@@ -48,7 +48,6 @@ impl AppState {
                         BrowseSubTab::Extensions => 106.0,
                         BrowseSubTab::Migrate => return false,
                     },
-                    Screen::PrivateLibrary => 154.0,
                     Screen::SourceBrowse | Screen::Languages => 30.0,
                     _ => return false,
                 };

@@ -93,7 +93,7 @@ fn the_librarys_top_block_moves_with_the_page_and_its_taps_follow() {
 
 #[test]
 fn a_tab_pages_switch_moves_with_the_page_and_taps_where_it_is() {
-    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let (db, mut st) = phone_on(screen.clone(), 844.0, 3);
         let d = st.density;
         let top0 = st.page_top();
@@ -122,7 +122,7 @@ fn a_tab_pages_first_content_starts_where_the_page_top_says() {
 
 #[test]
 fn the_big_title_goes_up_with_the_page_on_the_five_tabs() {
-    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
         let d = st.density;
         st.max_scroll = 100_000.0;
@@ -172,7 +172,7 @@ fn the_headers_fade_comes_in_over_the_first_26_dp_of_scroll() {
 
 #[test]
 fn the_control_fades_out_and_the_title_does_not_fade_at_all() {
-    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+    for screen in [Screen::Main(MainTab::Library), Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let (_db, mut st) = phone_on(screen.clone(), 844.0, 12);
         let d = st.density;
         st.max_scroll = 100_000.0;
@@ -245,7 +245,7 @@ fn the_faded_switch_lets_taps_through_on_the_library() {
 
 #[test]
 fn the_faded_switch_lets_taps_through_on_the_other_tab_pages() {
-    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let (db, mut st) = phone_on(screen.clone(), 844.0, 3);
         let d = st.density;
         scroll_to(&mut st, 25.0);
@@ -444,7 +444,7 @@ fn control_heights_do_not_change_with_the_screen() {
 
 #[test]
 fn the_other_tab_pages_tighten_their_two_gaps_too() {
-    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::PrivateLibrary] {
+    for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse)] {
         let at = |h: f32| {
             let (_db, st) = phone_on(screen.clone(), h, 3);
             let d = st.density;
