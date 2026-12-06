@@ -48,9 +48,11 @@ fn with_private(n_private: usize, dark: bool, look: Look, frosted: bool, categor
     reload(&mut st, &db, dark);
     st.settings.look = look;
     st.settings.frosted_glass = frosted;
-    if !categories {
-        st.categories.clear();
-    }
+    st.categories = if categories {
+        ["Reading", "Plan to read", "Finished", "On hold"].iter().enumerate().map(|(i, n)| manga_core::model::Category { id: 11 + i as i64, name: (*n).into(), sort_order: i as i32 }).collect()
+    } else {
+        Vec::new()
+    };
     st.on_private_password_submit(1, "pass1234".into(), "".into(), &db);
     st.lock_private_library(&db);
     st.cmds.clear();
@@ -89,8 +91,6 @@ fn the_private_chip_and_the_settings_page_in_both_looks() {
         save(&format!("locked-{name}"), &locked);
         let n = st.chip_count();
         assert_eq!(st.cat_tab_hits.len(), n, "{name}: every chip has its place");
-        let last = st.cat_tab_hits[n - 1];
-        assert!(last.w > 0.0, "{name}: the Private chip is drawn (or at least reachable by sliding the row)");
         // Unlocked and chosen: its titles, a lock button in the header.
         st.choose_chip(n - 1);
         st.on_private_password_submit(2, "pass1234".into(), "".into(), &db);

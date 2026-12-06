@@ -1372,6 +1372,20 @@ impl AppState {
         self.scroll_y = 0.0;
     }
 
+    /// Slides the row of chips so the chosen one is fully in view, from where the last frame
+    /// put the chips. Done at once (not left to the next frame's drawing) so a choice made while
+    /// nothing else moves, such as after the password, is drawn in its place.
+    fn reveal_chosen_chip(&mut self) {
+        if !self.modern() {
+            return;
+        }
+        let d = self.density;
+        let cw = self.content_width() - self.continue_reserve();
+        if let Some(&(l, w)) = self.cat_chip_spans.get(self.chosen_chip_index()) {
+            self.cat_scroll = ui_parts::reveal_scroll(self.cat_scroll, cw, l, l + w, 16.0 * d, (self.cat_total_w - cw).max(0.0));
+        }
+    }
+
     /// The Private chip becomes the chosen one (the private library is unlocked). What was
     /// typed in the Library's search belongs to the chip it was typed on, so it goes.
     pub(crate) fn enter_private_chip(&mut self) {
@@ -1382,6 +1396,7 @@ impl AppState {
         self.close_inline_search();
         self.private_chip = true;
         self.scroll_y = 0.0;
+        self.reveal_chosen_chip();
     }
 
     /// Back from the Private chip to another one: its titles and what was typed leave the page.
