@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use manga_draw::Rect;
 
-use crate::addons::{Addon, AddonsState, Feature};
+use crate::addons::{Addon, AddonsState, Feature, is_torrentio_source, torrentio_sources};
 use crate::db::MangaDb;
 use crate::model::{
     AppSettings, Look, ThemeMode, Category, ChapterItem, ExtensionRepo, HistoryEntry, LOCAL_SOURCE_ID,
@@ -271,6 +271,8 @@ pub enum AppCmd {
     /// Desktop: the window in or out of full screen (a double click on a video).
     ToggleFullscreen,
     ReloadExtensions,
+    /// Download the Torrentio add-on (its row's Download button).
+    GetTorrentio,
     FetchSourceFeed {
         source_id: i64,
         feed: BrowseFeed,
@@ -1504,6 +1506,8 @@ pub struct AppState {
     pub window_full: bool,
     /// RTX video needs NVIDIA's libraries downloaded first (Linux).
     pub rtx_files_needed: bool,
+    /// The Torrentio add-on is on this device (the host says so); its sources are listed only then.
+    pub torrentio_ready: bool,
     /// The computer can sharpen pages with NVIDIA's RTX Video Super Resolution.
     pub rtx_pages: bool,
     /// The video player makes in-between frames with NVIDIA's RTX Video Frame Generation.
@@ -1842,6 +1846,7 @@ impl AppState {
             hdr_screen: None,
             window_full: false,
             rtx_files_needed: false,
+            torrentio_ready: false,
             rtx_pages: false,
             rtx_frames: false,
             metalfx: false,
@@ -2535,7 +2540,7 @@ impl AppState {
             .filter(|s| self.source_shown_for_age(s))
             .filter(|s| s.kind == self.kind())
             .filter(|s| {
-                if !(s.is_local || self.lang_ok(&s.lang)) {
+                if !(s.is_local || is_torrentio_source(s.id) || self.lang_ok(&s.lang)) {
                     return false;
                 }
                 if !q.is_empty() {
@@ -3051,7 +3056,7 @@ impl AppState {
     /// so Global Search & Migrate Search show ALL installed extensions without an artificial cap.
     pub fn all_searchable_sources(&self) -> Vec<SourceInfo> {
         let mut out = self.all_searchable_sources_any_lang();
-        out.retain(|s| s.is_local || self.lang_ok(&s.lang));
+        out.retain(|s| s.is_local || is_torrentio_source(s.id) || self.lang_ok(&s.lang));
         out
     }
 
@@ -3410,7 +3415,7 @@ impl AppState {
         let targets: Vec<SourceInfo> = self
             .all_searchable_sources()
             .into_iter()
-            .filter(|s| s.id != old_sid && !s.is_local)
+            .filter(|s| s.id != old_sid && !s.is_local && !is_torrentio_source(s.id))
             .collect();
         if targets.is_empty() {
             self.toast("No matching target extensions — tap LANG: ALL or install extensions");
@@ -8598,7 +8603,11 @@ impl AppState {
 
     /// The installed extensions' sources, with the local folder's in front when one is chosen.
     pub fn on_sources_loaded(&mut self, list: Vec<SourceInfo>) {
-        self.sources = list.into_iter().filter(|s| s.id != LOCAL_SOURCE_ID).collect();
+        // The add-on's sources are ours to add, only while it is here: never taken from the host's list.
+        self.sources = list.into_iter().filter(|s| s.id != LOCAL_SOURCE_ID && !is_torrentio_source(s.id)).collect();
+        if self.torrentio_ready {
+            self.sources.extend(torrentio_sources());
+        }
         if !self.settings.local_dir.is_empty() {
             self.add_local_source();
         }
@@ -9239,6 +9248,9 @@ pub use ui_addons::{AddonRowAt, ADDON_ROW_DP, QUALCOMM_DOWNLOAD_BYTES};
 #[cfg(test)]
 #[path = "addons_tests.rs"]
 mod addons_tests;
+#[cfg(test)]
+#[path = "torrentio_hidden_tests.rs"]
+mod torrentio_hidden_tests;
 #[cfg(test)]
 #[path = "settings_notes_tests.rs"]
 mod settings_notes_tests;

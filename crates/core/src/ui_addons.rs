@@ -37,7 +37,7 @@ impl AppState {
         match a {
             Addon::NvidiaRtx => self.desktop && (self.rtx_pages || self.rtx_frames),
             Addon::QualcommAi => !self.desktop && self.addons.qualcomm_chip,
-            Addon::TranslationPack => true,
+            Addon::TranslationPack | Addon::Torrentio => true,
         }
     }
 
@@ -52,6 +52,7 @@ impl AppState {
             Addon::NvidiaRtx => !self.rtx_files_needed,
             Addon::QualcommAi => self.npu_ready,
             Addon::TranslationPack => !self.translate_pack.is_empty(),
+            Addon::Torrentio => self.torrentio_ready,
         }
     }
 
@@ -68,6 +69,8 @@ impl AppState {
             Addon::NvidiaRtx => nvidia_mb() as u64 * 1_000_000,
             Addon::QualcommAi => if self.addons.qualcomm_bytes > 0 { self.addons.qualcomm_bytes } else { QUALCOMM_DOWNLOAD_BYTES },
             Addon::TranslationPack => pack_bytes(&self.addons.pack_parts, &self.settings.translate_sources),
+            // Not known until the host says (the row then shows only "Not downloaded").
+            Addon::Torrentio => 0,
         }
     }
 
@@ -159,6 +162,7 @@ impl AppState {
                 self.translate_pack_busy = true;
                 self.cmds.push(AppCmd::DownloadTranslatePack { langs });
             }
+            Addon::Torrentio => self.cmds.push(AppCmd::GetTorrentio),
         }
         let total = self.addon_download_bytes(a);
         self.addons.set_run(a, AddonRun::Downloading { done: 0, total });
@@ -207,7 +211,7 @@ impl AppState {
         match a {
             Addon::QualcommAi => self.npu_installing = false,
             Addon::TranslationPack => self.translate_pack_busy = false,
-            Addon::NvidiaRtx => {}
+            Addon::NvidiaRtx | Addon::Torrentio => {}
         }
         self.addons.set_run(a, AddonRun::Failed(why.clone()));
         self.toast(format!("Couldn't download {}: {why}", a.short()));
@@ -218,7 +222,7 @@ impl AppState {
         match a {
             Addon::QualcommAi => self.npu_installing = false,
             Addon::TranslationPack => self.translate_pack_busy = false,
-            Addon::NvidiaRtx => {}
+            Addon::NvidiaRtx | Addon::Torrentio => {}
         }
         self.addons.clear_run(a);
         let verb = if a == Addon::TranslationPack { "wasn't" } else { "weren't" };
@@ -235,11 +239,13 @@ impl AppState {
                 self.npu_ready = true;
             }
             Addon::TranslationPack => self.translate_pack_busy = false,
+            Addon::Torrentio => self.on_torrentio_present(true),
         }
         let what = match a {
             Addon::NvidiaRtx => "RTX upscaling, RTX HDR and RTX frame generation can be chosen now.",
             Addon::QualcommAi => "Sharpening and translation can use the AI chip now.",
             Addon::TranslationPack => "You can translate chapters now.",
+            Addon::Torrentio => "Its anime is in Browse and Search now.",
         };
         self.toast(format!("{} ready. {what}", capital(a.short())));
     }
@@ -255,8 +261,17 @@ impl AppState {
                 self.npu_ready = false;
             }
             Addon::TranslationPack => self.translate_pack_busy = false,
+            Addon::Torrentio => self.on_torrentio_present(false),
         }
         self.toast(format!("Deleted {}", a.short()));
+    }
+
+    /// The host says whether the add-on is on this device. Its sources join the Browse list
+    /// when it is and leave it when it is not.
+    pub fn on_torrentio_present(&mut self, present: bool) {
+        self.torrentio_ready = present;
+        let list = std::mem::take(&mut self.sources);
+        self.on_sources_loaded(list);
     }
 
     /// What a ready add-on takes on disk.

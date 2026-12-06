@@ -85,8 +85,10 @@ impl AppState {
     /// something is) and one group per language; Classic has "Last used", "Pinned" and the
     /// rest. The flag is true when the list ends with "Add more sources" (Classic only).
     fn source_groups(&self) -> (Vec<(String, Vec<Vec<i64>>)>, bool) {
-        let sites = self.source_sites();
+        let (addon_sites, sites): (Vec<_>, Vec<_>) = self.source_sites().into_iter().partition(|ids| ids.iter().all(|id| crate::addons::is_torrentio_source(*id)));
         let mut out: Vec<(String, Vec<Vec<i64>>)> = Vec::new();
+        // The add-on's sources have one heading of their own, after Pinned / Last used.
+        let addon_group = ("Torrentio".to_string(), addon_sites);
         if self.modern() {
             let (pinned, rest): (Vec<_>, Vec<_>) = sites.into_iter().partition(|ids| self.site_pinned(ids));
             out.push(("Pinned".into(), pinned));
@@ -98,6 +100,7 @@ impl AppState {
                     None => groups.push((lang, vec![ids])),
                 }
             }
+            out.push(addon_group);
             out.extend(groups);
             out.retain(|(_, v)| !v.is_empty());
             return (out, false);
@@ -117,6 +120,7 @@ impl AppState {
         let n = rest.len();
         out.push(("Last used".into(), last));
         out.push(("Pinned".into(), pinned));
+        out.push(addon_group);
         out.push((format!("{} ({n})", self.sources_heading()), rest));
         out.retain(|(_, v)| !v.is_empty());
         (out, true)

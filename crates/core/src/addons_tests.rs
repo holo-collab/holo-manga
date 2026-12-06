@@ -56,19 +56,19 @@ fn button(st: &AppState, a: Addon, b: AddonButton) -> Rect {
 #[test]
 fn a_device_lists_only_the_add_ons_it_can_use() {
     let (_, phone) = device(false);
-    assert_eq!(phone.addons_listed(), [Addon::TranslationPack], "no Snapdragon, no NVIDIA");
+    assert_eq!(phone.addons_listed(), [Addon::TranslationPack, Addon::Torrentio], "no Snapdragon, no NVIDIA");
     let (_, snap) = qualcomm_phone();
-    assert_eq!(snap.addons_listed(), [Addon::QualcommAi, Addon::TranslationPack]);
+    assert_eq!(snap.addons_listed(), [Addon::QualcommAi, Addon::TranslationPack, Addon::Torrentio]);
     let (_, mac) = device(true);
-    assert_eq!(mac.addons_listed(), [Addon::TranslationPack], "a computer without an NVIDIA card (a Mac)");
+    assert_eq!(mac.addons_listed(), [Addon::TranslationPack, Addon::Torrentio], "a computer without an NVIDIA card (a Mac)");
     let (_, rtx) = nvidia(false);
-    assert_eq!(rtx.addons_listed(), [Addon::NvidiaRtx, Addon::TranslationPack]);
+    assert_eq!(rtx.addons_listed(), [Addon::NvidiaRtx, Addon::TranslationPack, Addon::Torrentio]);
     let (_, mut phone_rtx) = device(false);
     (phone_rtx.rtx_pages, phone_rtx.rtx_frames) = (true, true);
-    assert_eq!(phone_rtx.addons_listed(), [Addon::TranslationPack], "NVIDIA is never on a phone");
+    assert_eq!(phone_rtx.addons_listed(), [Addon::TranslationPack, Addon::Torrentio], "NVIDIA is never on a phone");
     let (_, mut computer_qc) = device(true);
     computer_qc.addons.qualcomm_chip = true;
-    assert_eq!(computer_qc.addons_listed(), [Addon::TranslationPack], "Qualcomm is never on a computer");
+    assert_eq!(computer_qc.addons_listed(), [Addon::TranslationPack, Addon::Torrentio], "Qualcomm is never on a computer");
 }
 
 #[test]
@@ -83,7 +83,7 @@ fn more_has_an_add_ons_row_next_to_downloads_that_opens_the_page() {
     st.on_touch(2, 300.0, y + h * 0.5, 1_030, &db);
     assert_eq!(st.screen, Screen::Addons);
     let info = st.more_infos().iter().find(|i| i.row == MoreRow::Addons).cloned().unwrap();
-    assert_eq!((info.title, info.desc.as_str()), ("Add-ons", "0 of 1 downloaded"));
+    assert_eq!((info.title, info.desc.as_str()), ("Add-ons", "0 of 2 downloaded"));
 }
 
 // ---- each state and its buttons ----

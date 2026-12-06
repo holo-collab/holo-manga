@@ -12,10 +12,43 @@ pub enum Addon {
     QualcommAi,
     /// The models that find and read the text on a page, for translation.
     TranslationPack,
+    /// Watching from torrents: a separate program the app starts when it is needed. Until it
+    /// is downloaded nothing about torrents shows anywhere but this row.
+    Torrentio,
+}
+
+/// The add-on's sources have ids in this range, which no extension uses.
+pub const TORRENTIO_ANIME: i64 = 7_340_000_001;
+pub const TORRENTIO_FILMS: i64 = 7_340_000_002;
+pub const TORRENTIO_SERIES: i64 = 7_340_000_003;
+const TORRENTIO_RANGE: std::ops::RangeInclusive<i64> = 7_340_000_000..=7_340_000_099;
+
+/// What starts an add-on's own link token (as opposed to an extension's).
+pub const TORRENTIO_TOKEN: &str = "tio|";
+
+/// This source id belongs to the Torrentio add-on, not to an extension.
+pub fn is_torrentio_source(id: i64) -> bool {
+    TORRENTIO_RANGE.contains(&id)
+}
+
+/// The sources the add-on brings once it is here (anime only for now).
+pub fn torrentio_sources() -> Vec<crate::model::SourceInfo> {
+    vec![crate::model::SourceInfo {
+        id: TORRENTIO_ANIME,
+        name: "Torrentio".into(),
+        lang: "all".into(),
+        pkg_name: "torrentio".into(),
+        supports_latest: true,
+        is_nsfw: false,
+        is_local: false,
+        base_url: "torrentio.strem.fun".into(),
+        kind: 1,
+        configurable: false,
+    }]
 }
 
 impl Addon {
-    pub const ALL: [Addon; 3] = [Addon::NvidiaRtx, Addon::QualcommAi, Addon::TranslationPack];
+    pub const ALL: [Addon; 4] = [Addon::NvidiaRtx, Addon::QualcommAi, Addon::TranslationPack, Addon::Torrentio];
 
     /// The row's name.
     pub fn name(self) -> &'static str {
@@ -23,6 +56,7 @@ impl Addon {
             Addon::NvidiaRtx => "NVIDIA RTX video files",
             Addon::QualcommAi => "Qualcomm AI chip files",
             Addon::TranslationPack => "Translation pack",
+            Addon::Torrentio => "Torrentio",
         }
     }
 
@@ -32,6 +66,7 @@ impl Addon {
             Addon::NvidiaRtx => "NVIDIA's RTX video files",
             Addon::QualcommAi => "Qualcomm's AI chip files",
             Addon::TranslationPack => "the translation pack",
+            Addon::Torrentio => "Torrentio",
         }
     }
 
@@ -41,6 +76,7 @@ impl Addon {
             Addon::NvidiaRtx => "For RTX upscaling of video and pages, RTX HDR and smooth motion.",
             Addon::QualcommAi => "Runs sharpening and translation on the AI chip, which is faster.",
             Addon::TranslationPack => "Finds and reads the text on manga pages so a chapter can be translated.",
+            Addon::Torrentio => "Watch anime from torrents: pick a version and it plays while it downloads.",
         }
     }
 
@@ -49,6 +85,7 @@ impl Addon {
         match self {
             Addon::NvidiaRtx | Addon::QualcommAi => format!("Needs {}. Get them in Add-ons.", self.short()),
             Addon::TranslationPack => "Needs the translation pack. Get it in Add-ons.".to_string(),
+            Addon::Torrentio => "Needs Torrentio. Get it in Add-ons.".to_string(),
         }
     }
 
@@ -59,6 +96,7 @@ impl Addon {
             Addon::NvidiaRtx => "RTX upscaling, RTX HDR and RTX frame generation will stop working until you download them again.",
             Addon::QualcommAi => "Sharpening and translation use the graphics chip until you download them again.",
             Addon::TranslationPack => "Translating chapters will stop working until you download it again.",
+            Addon::Torrentio => "Torrentio's anime will leave Browse and Search until you download it again.",
         };
         (title, text)
     }
@@ -69,6 +107,7 @@ impl Addon {
             Addon::NvidiaRtx => "nvidia",
             Addon::QualcommAi => "qualcomm",
             Addon::TranslationPack => "translate",
+            Addon::Torrentio => "torrentio",
         }
     }
 

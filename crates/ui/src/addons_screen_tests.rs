@@ -118,3 +118,45 @@ fn the_nvidia_row_and_what_waits_for_it_in_both_looks() {
         assert!(g.choice_blocked(Choice::PlayerUpscaler, g.choice_options(Choice::PlayerUpscaler).0.iter().position(|n| n == "NVIDIA RTX").unwrap()).is_some());
     }
 }
+
+/// The fourth row, Torrentio, on a phone with a Snapdragon chip (three rows), dark and light,
+/// both looks: not downloaded, going, failed, ready, and the delete question. The row is
+/// drawn by the page's own row code, so its card must match its neighbours' size and gap.
+#[test]
+fn the_torrentio_row_in_each_state_in_both_looks_and_themes() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            let t = if dark { "dark" } else { "light" };
+            let (_db, mut st) = base(dark, look);
+            st.addons.qualcomm_chip = true;
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            let rows = st.addon_rows();
+            assert_eq!(rows.iter().map(|r| r.addon).collect::<Vec<_>>(), [Addon::QualcommAi, Addon::TranslationPack, Addon::Torrentio]);
+            let (a, b, c) = (&rows[1].card, &rows[2].card, &rows[2].card);
+            assert_eq!((b.h, b.w, b.x), (a.h, a.w, a.x), "same card as the row above");
+            assert!(c.y + c.h <= st.height, "the new row is on the page, not below it");
+            let name = format!("torrentio-missing-{l}-{t}");
+            let missing = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&name, &missing);
+            st.addon_get(Addon::Torrentio);
+            st.on_addon_progress(Addon::Torrentio, 4_000_000, 9_000_000);
+            let going = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-downloading-{l}-{t}"), &going);
+            assert!(diff(&missing, &going) > 2000, "{l} {t}: the row shows the bar");
+            st.on_addon_failed(Addon::Torrentio, "the connection broke off".into());
+            save(&format!("torrentio-failed-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            st.on_addon_done(Addon::Torrentio);
+            st.on_addon_disk(Addon::Torrentio, 8_000_000);
+            let ready = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("torrentio-ready-{l}-{t}"), &ready);
+            assert!(diff(&missing, &ready) > 2000, "{l} {t}: Ready and Delete show");
+            st.addon_ask_delete(Addon::Torrentio);
+            save(&format!("torrentio-delete-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
+        }
+    }
+}
