@@ -59,16 +59,48 @@ fn style_of(items: &[Instance], st: &AppState, force_form: bool) -> Style {
     }
 }
 
-/// `i` as it is at `form` (0 gone, 1 whole).
-fn at_form(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4], w: f32, h: f32) -> Instance {
+/// How much of the glass body (blur, tint, light edge, shadow) is there at `form`: it forms first.
+fn body_of(form: f32) -> f32 {
+    manga_core::motion::sstep(0.0, 0.6, form)
+}
+
+/// How much of what is written or drawn on the body (words, buttons, icons) is there: it arrives
+/// only once the body is whole, and on leaving goes first. Never a frame of readable words over
+/// a page still showing sharp through half-formed glass.
+fn words_of(form: f32) -> f32 {
+    manga_core::motion::sstep(0.65, 1.0, form)
+}
+
+/// The glass body of the overlay: its big piece of glass (not a button) and the shadow under it.
+fn is_body(i: &Instance, b: [f32; 4]) -> bool {
+    let area = |w: f32, h: f32| w.max(0.0) * h.max(0.0);
+    let glass = i.params[3] == manga_draw::batch::KIND_GLASS && area(i.rect[2], i.rect[3]) >= 0.5 * area(b[2] - b[0], b[3] - b[1]);
+    let shadow = i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[2] > 0.0 && i.params[1] == 0.0;
+    glass || shadow
+}
+
+/// The overlay has a body of real (blurring) glass: the page shows through it.
+fn has_glass_body(items: &[Instance], b: [f32; 4]) -> bool {
+    items.iter().any(|i| is_real_glass(i) && is_body(i, b))
+}
+
+/// `i` as it is at `form` (0 gone, 1 whole), every piece fading together.
+fn at_form(i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4], w: f32, h: f32) -> Instance {
+    at_form_with(i, form, style, reduced, b, w, h, false)
+}
+
+/// `at_form`; with `stagger` (the overlay's body is real glass, which the page shows through)
+/// the body forms first and the words and buttons come after it.
+#[allow(clippy::too_many_arguments)]
+fn at_form_with(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4], w: f32, h: f32, stagger: bool) -> Instance {
     let dim = is_dim(&i, w, h);
-    let mut a = form;
+    let mut sheet = false;
     if !reduced && !dim {
         match style {
             Style::Sheet => {
                 // The sheet itself does not fade: it rises (its edge is the first thing seen).
                 i.rect[1] += (1.0 - form) * (h - b[1]);
-                a = 1.0;
+                sheet = true;
             }
             Style::Form => {
                 let s = FORM_FROM + (1.0 - FORM_FROM) * form;
@@ -81,6 +113,15 @@ fn at_form(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4],
             }
         }
     }
+    let a = if sheet {
+        1.0
+    } else if dim || !stagger {
+        form
+    } else if is_body(&i, b) {
+        body_of(form)
+    } else {
+        words_of(form)
+    };
     fade(i, a)
 }
 
@@ -135,10 +176,11 @@ fn run(layer: &'static std::thread::LocalKey<RefCell<Layer>>, batch: &mut Batch,
         let Some(style) = l.style else { return };
         let Some(b) = bounds(&l.last, w, h) else { return };
         let reduced = st.motion.reduced;
+        let stagger = has_glass_body(&l.last, b);
         if live {
-            batch.map_range(from, to, |i| at_form(i, form, style, reduced, b, w, h));
+            batch.map_range(from, to, |i| at_form_with(i, form, style, reduced, b, w, h, stagger));
         } else if form > 0.003 {
-            batch.insert_at(from, l.last.iter().map(|i| at_form(*i, form, style, reduced, b, w, h)));
+            batch.insert_at(from, l.last.iter().map(|i| at_form_with(*i, form, style, reduced, b, w, h, stagger)));
         }
     });
 }
@@ -241,6 +283,66 @@ mod tests {
         assert_eq!((whole.uv[1], whole.params[1]), (g.uv[1], g.params[1]), "whole once formed");
         let reduced = at_form(g, 0.5, Style::Form, true, bb, 1080.0, 2400.0);
         assert_eq!((reduced.rect, reduced.uv[1]), (g.rect, 0.5), "reduced motion: no travel, the same ease");
+    }
+
+    /// A dialog as the drawing lays it down: the dim, the shadow, the glass body, a glass button and
+    /// a word (a plain shape stands in for it).
+    fn dialog() -> Vec<Instance> {
+        let mut b = Batch::new();
+        let live = manga_draw::glass::Live::default();
+        b.rect(Rect::new(0.0, 0.0, 1080.0, 2400.0), Rgba::hex(0x000000).with_alpha(0.6), 0.0);
+        b.glow(Rect::new(100.0, 900.0, 880.0, 500.0), Rgba::hex(0x000000).with_alpha(0.3), 40.0, 30.0);
+        b.glass(Rect::new(100.0, 900.0, 880.0, 500.0), 40.0, [0.1, 0.1, 0.1, 0.4], true, 3.0, live);
+        b.glass(Rect::new(160.0, 1280.0, 360.0, 90.0), 45.0, [0.2, 0.2, 0.2, 0.3], true, 3.0, live);
+        b.rect(Rect::new(200.0, 950.0, 300.0, 40.0), Rgba::hex(0xffffff), 0.0);
+        b.instances().to_vec()
+    }
+
+    #[test]
+    fn the_body_forms_first_and_the_words_and_buttons_arrive_once_it_is_whole() {
+        let items = dialog();
+        let bb = bounds(&items, 1080.0, 2400.0).unwrap();
+        let at = |f: f32| -> Vec<Instance> { items.iter().map(|i| at_form_with(*i, f, Style::Form, false, bb, 1080.0, 2400.0, true)).collect() };
+        // [dim, shadow, body, button, word]
+        for f in [0.1_f32, 0.3, 0.5, 0.64] {
+            let v = at(f);
+            assert_eq!(v[4].color[3], 0.0, "form {f}: no word yet, or it would sit on the page showing through");
+            assert_eq!(v[3].uv[1], 0.0, "form {f}: no button yet");
+            assert_eq!(v[3].params[1], 1.0, "form {f}: nor its body");
+        }
+        let v = at(0.3);
+        assert!(v[2].uv[1] > 0.1 && v[2].uv[1] < 0.9, "the body is on its way at 0.3: {:?}", v[2].uv);
+        assert!(v[1].color[3] > 0.0, "and so is the shadow");
+        let v = at(0.65);
+        assert!((v[2].uv[1] - 1.0).abs() < 1e-3 && v[2].params[1] < 1e-3, "the body is whole when the words begin: {:?}", v[2]);
+        let v = at(0.825);
+        assert!(v[4].color[3] > 0.2 && v[4].color[3] < 0.8, "the words are half there later: {}", v[4].color[3]);
+        let v = at(1.0);
+        assert_eq!((v[4].color[3], v[3].uv[1], v[2].uv[1]), (items[4].color[3], items[3].uv[1], items[2].uv[1]), "all whole");
+        // Leaving is the same function run backwards: the words are gone while the body still is.
+        let v = at(0.7);
+        assert!(v[4].color[3] < 0.2 && v[2].uv[1] > 0.99, "words first, body last");
+    }
+
+    #[test]
+    fn only_an_overlay_with_a_real_glass_body_is_staggered() {
+        let items = dialog();
+        let bb = bounds(&items, 1080.0, 2400.0).unwrap();
+        assert!(has_glass_body(&items, bb));
+        let mut flat = Batch::new();
+        flat.rect(Rect::new(100.0, 900.0, 880.0, 500.0), Rgba::hex(0xffffff), 20.0);
+        let fi = flat.instances().to_vec();
+        assert!(!has_glass_body(&fi, bounds(&fi, 1080.0, 2400.0).unwrap()), "a plain panel hides the page: it just fades");
+    }
+
+    #[test]
+    fn reduced_motion_staggers_the_same_way_without_any_travel() {
+        let items = dialog();
+        let bb = bounds(&items, 1080.0, 2400.0).unwrap();
+        let v: Vec<Instance> = items.iter().map(|i| at_form_with(*i, 0.4, Style::Form, true, bb, 1080.0, 2400.0, true)).collect();
+        assert_eq!(v[2].rect, items[2].rect);
+        assert_eq!(v[4].color[3], 0.0);
+        assert!(v[2].uv[1] > 0.3);
     }
 
     #[test]
