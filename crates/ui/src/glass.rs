@@ -73,8 +73,15 @@ pub(crate) fn shadow_a(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, rad
     if !pal.round || (pal.shadow_small <= 0.0 && pal.shadow_big <= 0.0) || strength <= 0.002 {
         return;
     }
-    let (dy, soft, a) = manga_draw::glass::shadow(rect.h / d);
+    let (dy, soft, a) = manga_draw::glass::shadow(rect.h / d, is_dark(pal));
     batch.glow(Rect::new(rect.x, rect.y + dy * d, rect.w, rect.h), Rgba::hex(pal.shadow).with_alpha(a * strength), radius, soft * d);
+}
+
+/// The shadow under a held cover: `(down in dp, softness in dp, strength)`. Fainter and closer
+/// on the light page, by the same shares as the shadow under glass.
+pub(crate) fn lifted_shadow(dark: bool) -> (f32, f32, f32) {
+    use manga_draw::glass::{SHADOW_LIGHT_DOWN, SHADOW_LIGHT_STRENGTH};
+    if dark { (18.0, 20.0, 0.45) } else { (18.0 * SHADOW_LIGHT_DOWN, 20.0, 0.45 * SHADOW_LIGHT_STRENGTH) }
 }
 
 /// Whether the palette is a dark one (picks the glass tint and the light edge).

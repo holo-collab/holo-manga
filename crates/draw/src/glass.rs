@@ -114,10 +114,20 @@ pub fn big(h_dp: f32) -> f32 {
 
 /// The shadow under glass of this height: `(down in dp, softness in dp, strength)`. Deeper for
 /// larger glass.
-pub fn shadow(h_dp: f32) -> (f32, f32, f32) {
+///
+/// A dark shadow shows far more on a pale page than on a dark one, so the light page gets a
+/// fainter one that sits closer to the glass (the mockup board's strengths: about .07 under a
+/// button, .13 under a menu).
+pub fn shadow(h_dp: f32, dark: bool) -> (f32, f32, f32) {
     let big = big(h_dp);
-    (5.0 + 9.0 * big, 9.0 + 14.0 * big, (0.20 + 0.22 * big) * (0.55 + 0.45 * K))
+    let (down, strength) = (5.0 + 9.0 * big, (0.20 + 0.22 * big) * (0.55 + 0.45 * K));
+    let (near, faint) = if dark { (1.0, 1.0) } else { (SHADOW_LIGHT_DOWN, SHADOW_LIGHT_STRENGTH) };
+    (down * near, 9.0 + 14.0 * big, strength * faint)
 }
+
+/// The light page's share of the dark page's shadow: how far down it falls, and how strong.
+pub const SHADOW_LIGHT_DOWN: f32 = 0.6;
+pub const SHADOW_LIGHT_STRENGTH: f32 = 0.42;
 
 /// The live values a glass shape takes: constants for now, except where a control is already
 /// drawn pressed. `press` 0..1 with the pointer at `touch` (shape-local px), `materialise` 0..1
@@ -155,9 +165,26 @@ mod tests {
         let get = |n: &str| TABLE.iter().find(|(k, _)| *k == n).unwrap().1;
         assert!((get("G_BEND") - 9.88).abs() < 0.01, "bend about 10 dp at the rim");
         assert!((get("G_SAT") - 1.133).abs() < 0.001);
-        let (down, soft, s) = shadow(44.0);
+        let (down, soft, s) = shadow(44.0, true);
         assert!(down > 5.0 && down < 8.0 && soft > 9.0 && s > 0.15 && s < 0.20);
-        let (down_big, soft_big, s_big) = shadow(400.0);
+        let (down_big, soft_big, s_big) = shadow(400.0, true);
         assert!((down_big - 14.0).abs() < 0.01 && (soft_big - 23.0).abs() < 0.01 && (s_big - 0.42 * 0.721).abs() < 0.01, "deeper for larger glass");
+    }
+
+    #[test]
+    fn the_shadow_on_a_light_page_is_much_fainter_and_sits_closer() {
+        // A dark shadow on a pale page shows far more than on a dark one, so the light page
+        // gets the mockup board's strengths: about .066 under a button and .14 under a menu.
+        for h in [44.0, 120.0, 400.0] {
+            let (down_d, soft_d, s_d) = shadow(h, true);
+            let (down_l, soft_l, s_l) = shadow(h, false);
+            assert!(s_l < s_d * 0.5, "{h}: light {s_l} against dark {s_d}");
+            assert!(down_l < down_d * 0.7, "{h}: it sits closer to the glass");
+            assert_eq!(soft_l, soft_d, "{h}: as soft as before");
+        }
+        let (_, _, small) = shadow(44.0, false);
+        let (_, _, big) = shadow(400.0, false);
+        assert!((0.055..=0.08).contains(&small), "a button: {small}");
+        assert!((0.12..=0.15).contains(&big), "a menu: {big}");
     }
 }

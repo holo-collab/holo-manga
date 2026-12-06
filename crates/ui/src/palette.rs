@@ -723,6 +723,14 @@ mod tests {
     }
 
     #[test]
+    fn a_held_covers_shadow_is_fainter_and_closer_on_the_light_page() {
+        use crate::glass::lifted_shadow;
+        let ((down_d, soft_d, s_d), (down_l, soft_l, s_l)) = (lifted_shadow(true), lifted_shadow(false));
+        assert_eq!((down_d, soft_d, s_d), (18.0, 20.0, 0.45), "the dark page keeps its shadow");
+        assert!(s_l < 0.2 && down_l < 12.0 && soft_l == soft_d, "light: {down_l} down at {s_l}");
+    }
+
+    #[test]
     fn the_cover_menus_name_reads_on_the_scrim_in_every_theme() {
         for (name, p) in [("classic", CLASSIC), ("dark", MODERN_DARK), ("light", MODERN_LIGHT)] {
             let page = over(p.scrim, p.scrim_alpha, p.bg);

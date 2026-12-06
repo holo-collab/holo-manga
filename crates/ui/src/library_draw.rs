@@ -441,7 +441,8 @@ pub(crate) fn menu_icon(act: CoverAct) -> Option<LineIcon> {
 pub(crate) fn draw_lifted_cover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, m: &manga_core::model::MangaItem, c: Rect, name: Rect, shadow: f32, words: f32) {
     let pal = palette(st);
     let d = st.density;
-    batch.glow(Rect::new(c.x, c.y + 18.0 * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(0.45 * shadow), 12.0 * d, 20.0 * d);
+    let (down, soft, strength) = crate::glass::lifted_shadow(crate::glass::is_dark(pal));
+    batch.glow(Rect::new(c.x, c.y + down * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(strength * shadow), 12.0 * d, soft * d);
     batch.rect(c, Rgba::hex(pal.card), pal.r_cover * d);
     draw_book_mark(batch, pal, c);
     let key = m.cover_key();
