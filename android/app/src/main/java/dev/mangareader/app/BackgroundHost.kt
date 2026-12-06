@@ -44,11 +44,21 @@ class BackgroundHost(private val ctx: Context) {
     }
 
     fun onLibraryUpdateProgress(done: Int, total: Int, title: String, anime: Boolean) {
-        main.post { notifier.progress(done, total, title, anime) }
+        main.post {
+            notifier.progress(done, total, title, anime)
+            // Tried here too: Android may refuse a service start from a job; then the job's own time is all there is.
+            if (UpdateService.run.progress(done, total) == UpdateRun.Step.START_SERVICE) {
+                UpdateService.stopEngine = { nativeStopLibraryCheck() }
+                UpdateService.start(ctx)
+            }
+        }
     }
 
     fun onLibraryUpdateDone(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean) {
-        main.post { notifier.done(newChapters, updatedManga, failed, titles, anime, noConnection) }
+        main.post {
+            if (UpdateService.run.finished() == UpdateRun.Step.STOP_SERVICE) UpdateService.stop(ctx)
+            notifier.done(newChapters, updatedManga, failed, titles, anime, noConnection)
+        }
     }
 
     fun onAutoUpdateFinished(retry: Boolean) = AutoUpdate.finished(retry)
@@ -61,6 +71,7 @@ class BackgroundHost(private val ctx: Context) {
         AutoUpdate.schedule(ctx, hours, wifiOnly, charging)
 
     private external fun nativeStartBackground(host: BackgroundHost, dataDir: String)
+    private external fun nativeStopLibraryCheck()
     private external fun nativeSourcesLoaded(json: String)
     private external fun nativeChaptersLoaded(sourceId: Long, mangaUrl: String, json: String, error: String)
 

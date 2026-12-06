@@ -234,3 +234,16 @@ fn the_titles_checked_longest_ago_go_first() {
     st.start_auto_update(DAY, &db);
     assert_eq!(queued(&st), vec!["/b", "/c", "/m", "/a"], "never checked, then oldest first");
 }
+
+#[test]
+fn stopping_an_automatic_update_ends_the_whole_run() {
+    // The notification's Stop button ends the run: no anime side afterwards, and Android is told it is over.
+    let (db, mut st) = state();
+    assert_eq!(st.start_auto_update(1000, &db), 1);
+    st.cmds.clear();
+    st.stop_library_check(&db);
+    assert!(st.lib_sync.is_none());
+    assert!(finished(&st), "Android is told the run is over");
+    assert!(queued(&st).is_empty(), "the anime side is not started after a Stop");
+    assert!(st.auto_update.is_none());
+}

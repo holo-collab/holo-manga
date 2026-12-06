@@ -20,11 +20,13 @@ class LibraryUpdateNotifier(private val activity: Context) {
     private val nm = activity.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     private var lastPost = 0L
     private var asked = false
+    private data class Last(val done: Int, val total: Int, val title: String, val anime: Boolean)
 
     init {
         // A new process has no update running: drop a progress bar left behind
         // if the app was closed in the middle of one.
-        nm.cancel(ID_PROGRESS)
+        // (Not while the update service holds it: then the update is alive and this is its notification.)
+        if (!UpdateService.holdsNotification()) nm.cancel(ID_PROGRESS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             nm.createNotificationChannel(
                 NotificationChannel(CH_PROGRESS, "Library update progress", NotificationManager.IMPORTANCE_LOW).apply {
@@ -66,21 +68,46 @@ class LibraryUpdateNotifier(private val activity: Context) {
 
     fun progress(done: Int, total: Int, title: String, anime: Boolean) {
         if (done == 0) ensurePermission()
+        last = Last(done, total, title, anime)
         // Android drops updates posted too often; a few a second is plenty.
         val now = SystemClock.elapsedRealtime()
         if (done != 0 && done != total && now - lastPost < 400) return
         lastPost = now
-        val n = builder(CH_PROGRESS)
-            .setContentTitle(progressTitle(done, total, anime))
+        post(ID_PROGRESS, progressNotification(done, total, title, anime))
+    }
+
+    /** The notification the update service shows from its first second (the latest count, or a start-up text). */
+    fun foregroundNotification(): Notification {
+        val l = last ?: Last(0, 0, "", false)
+        return progressNotification(l.done, l.total, l.title, l.anime)
+    }
+
+    private fun progressNotification(done: Int, total: Int, title: String, anime: Boolean): Notification {
+        val b = builder(CH_PROGRESS)
+            .setContentTitle(if (total > 0) progressTitle(done, total, anime) else "Checking for updates")
             .setContentText(title)
-            .setProgress(total.coerceAtLeast(1), done, false)
+            .setProgress(total.coerceAtLeast(1), done, total <= 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .build()
-        post(ID_PROGRESS, n)
+        val stop = PendingIntent.getService(
+            activity,
+            1,
+            Intent(activity, UpdateService::class.java).setAction(UpdateService.ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        @Suppress("DEPRECATION")
+        val action = if (Build.VERSION.SDK_INT >= 23) {
+            Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(activity, R.drawable.ic_stat_sync), "Stop", stop).build()
+        } else {
+            Notification.Action.Builder(R.drawable.ic_stat_sync, "Stop", stop).build()
+        }
+        b.addAction(action)
+        if (Build.VERSION.SDK_INT >= 31) b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+        return b.build()
     }
 
     fun done(newChapters: Int, updatedManga: Int, failed: Int, titles: String, anime: Boolean, noConnection: Boolean = false) {
+        last = null
         nm.cancel(ID_PROGRESS)
         val text = doneText(newChapters, updatedManga, failed, parseTitles(titles), anime, noConnection) ?: return
         val b = builder(CH_DONE)
@@ -106,6 +133,8 @@ class LibraryUpdateNotifier(private val activity: Context) {
     }
 
     companion object {
+        @Volatile private var last: Last? = null
+
         fun progressTitle(done: Int, total: Int, anime: Boolean): String =
             "Checking for new ${if (anime) "episodes" else "chapters"} ($done of $total)"
 
@@ -173,7 +202,7 @@ class LibraryUpdateNotifier(private val activity: Context) {
 
         private const val CH_PROGRESS = "library_update_progress"
         private const val CH_DONE = "library_update_done"
-        private const val ID_PROGRESS = 4101
+        const val ID_PROGRESS = 4101
         private const val ID_DONE = 4102
         private const val ID_DONE_ANIME = 4103
 

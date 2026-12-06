@@ -73,6 +73,8 @@ enum Msg {
     TouchUp { x: f32, y: f32, vx: f32, vy: f32 },
     Pinch { phase: i32, scale: f32, fx: f32, fy: f32 },
     Back,
+    /// The notification's Stop button (or the service ending): end the library check, keep what it found.
+    StopLibraryCheck,
     SourcesLoaded(String),
     SourceFeedLoaded {
         source_id: i64,
@@ -715,6 +717,12 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 Msg::Pinch { phase, scale, fx, fy } => {
                     state.on_pinch(phase, scale, fx, fy);
                     dirty = true;
+                }
+                Msg::StopLibraryCheck => {
+                    if let Some(d) = db.as_ref() {
+                        state.stop_library_check(d);
+                        dirty = true;
+                    }
                 }
                 Msg::Back => {
                     if let Some(d) = db.as_ref() {
@@ -2060,6 +2068,22 @@ pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStartBackgr
         send(Msg::Init { data_dir: dir, density: 1.0, text_scale: 1.0, activity: global, background: true });
         Ok(())
     });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_BackgroundHost_nativeStopLibraryCheck(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::StopLibraryCheck);
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeStopLibraryCheck(
+    _env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+) {
+    send(Msg::StopLibraryCheck);
 }
 
 #[unsafe(no_mangle)]

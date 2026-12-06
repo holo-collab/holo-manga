@@ -660,6 +660,11 @@ impl AppState {
         self.cmds.push(AppCmd::StopLibraryFetch);
         let (n, total) = (done.done, done.total);
         self.finish_library_sync(done, db);
+        if self.auto_update.take().is_some() {
+            // A scheduled run ends here too: the anime side is not started, and Android hears it is over.
+            let retry = std::mem::take(&mut self.auto_update_retry);
+            self.cmds.push(AppCmd::AutoUpdateFinished { retry });
+        }
         self.toast(format!("Stopped after {n} of {total}"));
     }
 
