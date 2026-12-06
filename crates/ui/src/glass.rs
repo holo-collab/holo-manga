@@ -359,28 +359,26 @@ pub(crate) fn chosen_capsule(pal: &Palette) -> Rgba {
 /// is on the bar and while the mark travels between tabs. `fade` 0..1 takes it away by the
 /// shader's own materialise (the shrunk bar uses it). Otherwise the flat tinted pill it always
 /// was. The icons and words are laid over it afterwards, crisp.
-pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, fade: f32, moving: bool) {
+pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, zone: Rect, fade: f32, moving: bool) {
     if pal.round && manga_core::motion::lens_on() {
         if fade <= 0.002 {
             return;
         }
-        let lift = manga_core::motion::lift_with(mark_zone(mark), None, moving);
+        // The lift is remembered by the bar, which stays put, not by the mark, which moves: one
+        // lift then lasts the mark's whole trip (and a finger anywhere on the bar raises it).
+        let lift = manga_core::motion::lift_with((zone.x, zone.y, zone.w, zone.h), None, moving);
         // At rest the kit's capsule: flat, neutral and solid (so the chosen word keeps its contrast
         // over any page). While a finger is on the bar and while the mark travels it turns to the
         // glass lens, the flat capsule giving way as the lens lifts.
         batch.rect(mark, chosen_capsule(pal).with_alpha(fade * (1.0 - lift)), mark.h * 0.5);
         if lift > 0.003 {
-            draw_tab_mark_lifted(batch, pal, d, mark, fade, lift);
+            // The lens comes and goes with its lift, trading places with the flat capsule.
+            draw_tab_mark_lifted(batch, pal, d, mark, fade * lift, lift);
         }
         return;
     }
     let fill = if pal.round { chosen_capsule(pal).with_alpha(fade) } else { on_fill(pal).with_alpha(on_fill(pal).0[3] * fade) };
     batch.rect(mark, fill, mark.h * 0.5);
-}
-
-/// The area whose touch lifts a tab mark (the mark and what is round it).
-fn mark_zone(mark: Rect) -> (f32, f32, f32, f32) {
-    (mark.x - mark.w * 0.5, mark.y - mark.h * 0.5, mark.w * 2.0, mark.h * 2.0)
 }
 
 /// The mark's glass lens, lifted `lift` (0 at rest, 1 held or travelling).
@@ -402,8 +400,9 @@ pub(crate) fn rail_mark_shade(pal: &Palette) -> f32 {
 /// travels between tabs it becomes the glass lens (the same one as the tab bar's mark and the
 /// segmented control's thumb), the lens taking over from the flat capsule as it lifts. Without
 /// the lens (Frosted glass off, Reduce motion) it stays the flat capsule.
-pub(crate) fn draw_rail_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, moving: bool) {
-    let lift = if pal.round && manga_core::motion::lens_on() { manga_core::motion::lift_with(mark_zone(mark), None, moving) } else { 0.0 };
+pub(crate) fn draw_rail_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, zone: Rect, moving: bool) {
+    // Remembered by the rail (see `draw_tab_mark`).
+    let lift = if pal.round && manga_core::motion::lens_on() { manga_core::motion::lift_with((zone.x, zone.y, zone.w, zone.h), None, moving) } else { 0.0 };
     batch.rect(mark, Rgba::hex(0x000000).with_alpha(rail_mark_shade(pal) * (1.0 - lift)), mark.w * 0.5);
     if lift > 0.003 {
         draw_tab_mark_lifted(batch, pal, d, mark, lift, lift);

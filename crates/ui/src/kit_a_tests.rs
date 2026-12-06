@@ -211,7 +211,7 @@ fn the_parts_of_the_kit_draw_on_one_board_in_both_themes() {
             // Tab bar with a chosen tab.
             let bar = gp::tab_bar(w * d, h * d, 8.0 * d, d);
             draw_bar(&mut b, pal, d, bar, Fill::Frost, pal.bg);
-            draw_tab_mark(&mut b, pal, d, gp::bar_item(bar, 0, 5, d), 1.0, false);
+            draw_tab_mark(&mut b, pal, d, gp::bar_item(bar, 0, 5, d), bar, 1.0, false);
             for i in 0..5 {
                 let item = gp::bar_item(bar, i, 5, d);
                 draw_bar_item(&gl, &mut r, &mut b, pal, d, item, ["Library", "Updates", "History", "Browse", "More"][i], false, false, |bb, cx, cy, col| bb.circle(cx, cy, 8.0 * d, col));

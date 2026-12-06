@@ -168,11 +168,51 @@ fn a_held_knob_is_a_lens_taller_than_the_track_with_one_clean_edge_over_off_and_
 
 const MARK: Rect = Rect { x: 100.0, y: 100.0, w: 70.0 * D, h: 52.0 * D };
 
+/// The bar the mark lives in: five tabs wide, the mark's own height plus the bar's padding.
+const BAR: Rect = Rect { x: 90.0, y: 90.0, w: 5.0 * 70.0 * D + 20.0, h: 52.0 * D + 20.0 };
+
 fn tab_mark(pal: &Palette, fade: f32, moving: bool, page: u64) -> Batch {
+    tab_mark_at(pal, MARK.x, fade, moving, page)
+}
+
+fn tab_mark_at(pal: &Palette, x: f32, fade: f32, moving: bool, page: u64) -> Batch {
     set_frame(false, page, 0.0);
     let mut b = Batch::new();
-    crate::glass::draw_tab_mark(&mut b, pal, D, MARK, fade, moving);
+    crate::glass::draw_tab_mark(&mut b, pal, D, Rect { x, ..MARK }, BAR, fade, moving);
     b
+}
+
+/// The owner's phone, 2026-12-06: with Frosted glass on the mark flickered when changing tabs.
+/// A recording showed it flat the whole way across, then flipping between the flat capsule and
+/// the lens frame by frame as it settled, then a pop at the end. The lift was remembered by the
+/// mark's own place, so every step of its travel began a new one.
+#[test]
+fn the_tab_mark_stays_lifted_all_the_way_across_the_bar() {
+    set_lens(true);
+    set_touch(None);
+    // The lens's thickness in each frame of a trip to the right (None: no lens that frame).
+    let mut seen = Vec::new();
+    for k in 0..24 {
+        step_knobs(1.0 / 60.0, false);
+        let b = tab_mark_at(&MODERN_DARK, MARK.x + k as f32 * 7.3, 1.0, true, 5300);
+        seen.push(b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| i.uv[0]));
+    }
+    let from = seen.iter().position(|s| s.is_some()).expect("it lifts on the way");
+    assert!(from <= 3, "it lifts as soon as it sets off, not at the end: first lens in frame {from}");
+    let thick: Vec<f32> = seen[from..].iter().map(|s| s.expect("once lifted it does not drop back on the way")).collect();
+    assert!(thick.windows(2).all(|w| w[1] >= w[0] - 1e-4), "and only rises while it travels: {thick:?}");
+    // Landing: the lens fades away with its lift, so the last frame that still has one is all
+    // but gone (it used to stay at full strength over the capsule, then vanish in one frame).
+    let mut last = 1.0;
+    for _ in 0..120 {
+        step_knobs(1.0 / 60.0, false);
+        let b = tab_mark_at(&MODERN_DARK, MARK.x + 23.0 * 7.3, 1.0, false, 5300);
+        match b.instances().iter().find(|i| i.params[3] == KIND_GLASS) {
+            Some(g) => last = g.uv[1],
+            None => break,
+        }
+    }
+    assert!(last < 0.06, "the lens is nearly gone before it is dropped: {last}");
 }
 
 /// What the tab bar's mark drew before it was glass (pinned from the build before): Classic and

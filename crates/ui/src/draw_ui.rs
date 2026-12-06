@@ -2175,7 +2175,7 @@ fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let stretch = st.tab_mark_stretch_dp(item_h / d) * d;
     mark.y -= stretch * 0.5;
     mark.h += stretch;
-    glass::draw_rail_mark(batch, pal, d, mark, st.tab_mark_travelling());
+    glass::draw_rail_mark(batch, pal, d, mark, panel, st.tab_mark_travelling());
     for (i, t) in MainTab::ALL.iter().enumerate() {
         let tab = st.rail_tab_rect(i);
         let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
@@ -2289,7 +2289,7 @@ fn draw_floating_bar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
         let mark = Rect::new(lerp(mx, bar.x + pad, m), lerp(it0.y, bar.y + pad, m), lerp(mw, bar.w - 2.0 * pad, m), lerp(it0.h, bar.h - 2.0 * pad, m));
         let a = 1.0 - manga_core::motion::sstep(0.5, 1.0, mn);
         if a > 0.003 {
-            glass::draw_tab_mark(batch, pal, d, mark, a, st.tab_mark_travelling());
+            glass::draw_tab_mark(batch, pal, d, mark, bar, a, st.tab_mark_travelling());
         }
     }
     let em = pal.px(Role::NavLabel, d);

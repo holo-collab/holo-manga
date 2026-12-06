@@ -39,7 +39,7 @@ fn measure(gl: &Gl, r: &mut Renderer, pal: &Palette, page: u32) -> (f32, f32) {
     r.begin_frame();
     b.rect(Rect::new(0.0, 0.0, W as f32, H as f32), Rgba::hex(page), 0.0);
     draw_bar(&mut b, pal, D, bar, Fill::Frost, page);
-    draw_tab_mark(&mut b, pal, D, mark, 1.0, false);
+    draw_tab_mark(&mut b, pal, D, mark, mark, 1.0, false);
     r.draw(gl, &b, (W as i32, H as i32));
     let img = gl.capture((W, H));
     let ink = glass_ink(pal, true).0;
