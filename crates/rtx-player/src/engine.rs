@@ -225,6 +225,20 @@ pub fn frames_for(wanted: u32, fps: f64, refresh: Option<f64>) -> u32 {
     }
 }
 
+/// When the card is out of time for a video frame's slot: how many pictures for each video
+/// frame it can do instead, worked out from what the `live` pictures just cost. `work` is the
+/// time they took to make (time spent waiting for their slots left out) and `period` the slot,
+/// both in milliseconds. `None` when it kept up, or is down to two already (fewer is no
+/// smooth motion at all).
+pub fn pictures_that_fit(live: u32, work: f64, period: f64) -> Option<u32> {
+    let room = period * 0.95;
+    if work <= room || live <= 2 {
+        return None;
+    }
+    let each = work / live as f64;
+    Some(((room / each).floor() as u32).clamp(2, live - 1))
+}
+
 const LIST_ACTIONS: [&str; 8] = ["append", "add", "pre", "set", "clr", "remove", "del", "toggle"];
 
 /// Reads mpv command-line style options (`--name=value`, `--name`, `--no-name`, list
@@ -1067,6 +1081,7 @@ impl Player<'_> {
     }
 
     fn render_inner(&mut self) -> Result<(), String> {
+        let begin = Instant::now();
         let Some(t) = &self.target else {
             // No picture yet: let mpv count the frame as drawn.
             return Ok(());
@@ -1111,29 +1126,41 @@ impl Player<'_> {
         self.stats.borrow_mut().copy += t_copy.elapsed();
         if let Some(f) = &self.frames {
             let period = if self.fps > 0.0 { 1.0 / (self.fps * self.speed.max(0.01)) } else { 0.0 };
+            let mut made = 0;
+            let mut waited = Duration::ZERO;
             if fresh && f.have_prev && !self.paused && period > 0.0 {
                 // The frames between are shown first and this one after them, so the
                 // picture runs a fraction of a frame behind the sound.
                 let n = frames_for(self.live_frames, self.fps * self.speed, None);
                 let step = Duration::from_secs_f64(period / n as f64);
+                made = n;
                 for k in 1..n {
                     let t_gen = Instant::now();
                     f.effect.set_f32("Timestep", k as f32 / n as f32)?;
                     f.effect.run()?;
                     self.stats.borrow_mut().gen_t += t_gen.elapsed();
                     self.publish_mem(f.mid, w, h)?;
+                    let t_wait = Instant::now();
                     if !wait_until(start + step * k) {
                         self.stats.borrow_mut().late += 1;
                     }
+                    waited += t_wait.elapsed();
                 }
-                self.late_streak = if start.elapsed().as_secs_f64() > period * 0.95 { self.late_streak + 1 } else { 0 };
-                if self.late_streak >= 3 && self.live_frames > 2 {
-                    self.live_frames -= 1;
+            }
+            self.publish_mem(f.cur, w, h)?;
+            if made > 0 {
+                // Judged on the whole frame: mpv's own drawing and this last picture too (its
+                // upscale, HDR and copy are the biggest part at 4K), and not on the time
+                // spent waiting for slots.
+                let work = (begin.elapsed().saturating_sub(waited)).as_secs_f64() * 1000.0;
+                let slot = period * 1000.0;
+                self.late_streak = if work > slot * 0.95 { self.late_streak + 1 } else { 0 };
+                if self.late_streak >= 3 && let Some(fit) = pictures_that_fit(self.live_frames, work, slot) {
+                    self.live_frames = fit;
                     self.late_streak = 0;
                     (self.note)(Note::Said(format!("the card can't keep up: {} pictures for each video frame now", self.live_frames)));
                 }
             }
-            self.publish_mem(f.cur, w, h)?;
             if fresh {
                 r.cuda.copy(f.prev, f.cur, (w * h * 4) as usize)?;
             }
@@ -1304,6 +1331,18 @@ mod tests {
         assert!(why.contains("H.264") && why.contains("sudo dnf swap ffmpeg-free ffmpeg --allowerasing"), "{why}");
         assert_eq!(format_advice("vp9", &missing), None, "formats it can play are left alone");
         assert_eq!(format_advice("h264", &unplayable_formats(FULL)), None);
+    }
+
+    #[test]
+    fn a_card_out_of_time_drops_straight_to_the_pictures_that_fit() {
+        use super::pictures_that_fit;
+        // 4K with HDR: about 13 ms for each picture, in a 41.7 ms slot (24 frames a second).
+        assert_eq!(pictures_that_fit(2, 27.0, 41.7), None, "two pictures fit with room to spare");
+        assert_eq!(pictures_that_fit(3, 38.0, 41.7), None, "just in time is fine");
+        assert_eq!(pictures_that_fit(3, 43.0, 41.7), Some(2), "three that take 43 ms don't fit; two do");
+        assert_eq!(pictures_that_fit(4, 52.0, 41.7), Some(3), "four at 13 ms each: three fit");
+        assert_eq!(pictures_that_fit(5, 75.0, 41.7), Some(2), "five at 15 ms each: only two fit, not four");
+        assert_eq!(pictures_that_fit(2, 60.0, 41.7), None, "two is the lowest: below that it is just the video");
     }
 
     #[test]
