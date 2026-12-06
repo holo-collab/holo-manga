@@ -12,6 +12,9 @@ pub const KIND_FROST: f32 = 3.0;
 /// Real glass: the page behind it bends at the rim, a soft blurred middle, tint, light edge (see
 /// `glass`). Needs the backdrop, which the renderer captures before the first glass shape.
 pub const KIND_GLASS: f32 = 4.0;
+/// How much of the glass's usual blur a lens keeps: a small share, so the words and the track
+/// under it stay readable as they bend.
+pub const LENS_BLUR: f32 = 0.18;
 
 /// One shape, image or glyph. The shader reads exactly this layout.
 #[repr(C)]
@@ -43,6 +46,10 @@ pub struct Batch {
     items: Vec<Instance>,
     /// Where the page's own controls (header, bars) begin: everything before is the page.
     controls: Option<usize>,
+    /// Pieces drawn in the page that must be painted after all of it (a glass lens over a
+    /// control: it bends what is under it, so everything under it must already be there): the
+    /// ranges of `items`, in the order they were given.
+    late: Vec<(usize, usize)>,
 }
 
 impl Batch {
@@ -53,6 +60,42 @@ impl Batch {
     pub fn clear(&mut self) {
         self.items.clear();
         self.controls = None;
+        self.late.clear();
+    }
+
+    /// What was drawn from `from` up to now is painted after the rest of the page, just before
+    /// its controls (see `in_draw_order`). Nothing is stored for a frame that has none.
+    pub fn defer(&mut self, from: usize) {
+        let to = self.items.len();
+        if to > from {
+            self.late.push((from, to));
+        }
+    }
+
+    /// The items in the order they are painted: the pieces given to `defer` that lie in the page
+    /// (before its controls) move to where the controls begin, so a glass lens sees the whole
+    /// page and the header's wash still sees it too. None when nothing was deferred.
+    pub fn in_draw_order(&self) -> Option<Vec<Instance>> {
+        if self.late.is_empty() {
+            return None;
+        }
+        let c = self.controls_from();
+        let moved: Vec<(usize, usize)> = self.late.iter().copied().filter(|&(_, to)| to <= c).collect();
+        if moved.is_empty() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(self.items.len());
+        let is_moved = |k: usize| moved.iter().any(|&(a, b)| k >= a && k < b);
+        for (k, it) in self.items.iter().enumerate().take(c) {
+            if !is_moved(k) {
+                out.push(*it);
+            }
+        }
+        for &(a, b) in &moved {
+            out.extend_from_slice(&self.items[a..b]);
+        }
+        out.extend_from_slice(&self.items[c..]);
+        Some(out)
     }
 
     /// Says that what is drawn from here on is the page's controls (header, bars) and not the
@@ -98,6 +141,12 @@ impl Batch {
         if let Some(c) = self.controls.as_mut() {
             if *c >= at {
                 *c += added;
+            }
+        }
+        for r in &mut self.late {
+            if r.0 >= at {
+                r.0 += added;
+                r.1 += added;
             }
         }
     }
@@ -220,6 +269,19 @@ impl Batch {
             tint,
             [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
             [radius, 0.0, 0.0, KIND_GLASS],
+            [live.touch.0, live.touch.1, 0.0, density],
+        );
+    }
+
+    /// Real glass for a small moving piece in the page (a control's thumb or knob): the same
+    /// glass, marked as a lens so the renderer paints it after the whole page and does not split
+    /// its capture for it.
+    pub fn glass_lens(&mut self, r: Rect, radius: f32, tint: [f32; 4], dark: bool, density: f32, live: crate::glass::Live) {
+        self.push(
+            r,
+            tint,
+            [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
+            [radius, LENS_BLUR, 1.0, KIND_GLASS],
             [live.touch.0, live.touch.1, 0.0, density],
         );
     }
@@ -400,5 +462,36 @@ mod tests {
         assert_eq!((it[1].rect[0], it[1].color[3]), (100.0, 0.25), "the new page");
         assert_eq!((it[2].rect[0], it[2].color[3]), (0.0, 1.0), "the control stays where it was, as bright");
         assert_eq!(b.page_part().len(), 2, "the controls still start after the pages");
+    }
+
+    #[test]
+    fn a_deferred_lens_is_painted_after_the_whole_page_and_before_the_controls() {
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::hex(0xff0000), 0.0); // page, before the lens
+        let a = b.len();
+        b.glass_lens(Rect::new(1.0, 1.0, 4.0, 4.0), 2.0, [1.0, 1.0, 1.0, 0.3], false, 1.0, crate::glass::Live::default());
+        b.defer(a);
+        b.rect(Rect::new(20.0, 0.0, 10.0, 10.0), Rgba::hex(0x00ff00), 0.0); // page, after the lens
+        b.mark_controls();
+        b.rect(Rect::new(0.0, 0.0, 50.0, 5.0), Rgba::hex(0x0000ff), 0.0); // header
+        let o = b.in_draw_order().expect("something was deferred");
+        let kinds: Vec<f32> = o.iter().map(|i| i.params[3]).collect();
+        assert_eq!(o.len(), 4);
+        assert_eq!(kinds[2], KIND_GLASS, "the lens comes after both page pieces: {kinds:?}");
+        assert_eq!(o[3].rect[2], 50.0, "and the header after the lens");
+        assert_eq!((o[2].params[2], o[2].extra[2]), (1.0, 0.0), "real glass, marked as a lens");
+        assert_eq!(b.instances().len(), 4, "the batch itself is as it was drawn");
+    }
+
+    #[test]
+    fn nothing_deferred_means_no_reordering_and_a_lens_in_the_controls_stays_where_it_is() {
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::hex(0xff0000), 0.0);
+        assert!(b.in_draw_order().is_none());
+        b.mark_controls();
+        let a = b.len();
+        b.glass_lens(Rect::new(1.0, 1.0, 4.0, 4.0), 2.0, [1.0; 4], false, 1.0, crate::glass::Live::default());
+        b.defer(a);
+        assert!(b.in_draw_order().is_none(), "a lens drawn in the header is not moved out of it");
     }
 }

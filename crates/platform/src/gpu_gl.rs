@@ -194,7 +194,8 @@ vec4 glass(vec2 p, vec2 half_size) {
         vec2 at = vec2(top.x, u_screen.y - top.y) / u_screen;
         vec3 sharp = texture(u_grab, at).rgb;
         vec3 soft = texture(u_backdrop, at).rgb;
-        g = mix(sharp, soft, G_BLUR_MIX - G_BLUR_RIM * bend);
+        // A lens (v_params.z) keeps what is under it readable: its own, smaller share of blur (v_params.y).
+        g = mix(sharp, soft, (G_BLUR_MIX - G_BLUR_RIM * bend) * ((v_params.z > 0.5) ? v_params.y : 1.0));
         g = sat(g, G_SAT);
         g = mix(g, v_color.rgb, min(v_color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP) * (1.0 - G_TINT_RIM * bend) * mat_);
         a_out = 1.0;

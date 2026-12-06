@@ -117,6 +117,64 @@ fn a_held_switch_knob_turns_to_glass_and_a_quick_tap_still_shows_it_on_the_way()
     }
 }
 
+fn pieces(b: &Batch) -> Vec<(f32, [f32; 4])> {
+    b.instances().iter().map(|i| (i.params[3], i.rect)).collect()
+}
+
+#[test]
+fn at_rest_the_switch_is_a_wide_track_with_a_capsule_knob_wider_than_tall_and_no_glass() {
+    set_lens(true);
+    set_touch(None);
+    for (k, on) in [false, true].into_iter().enumerate() {
+        let b = at_rest(&MODERN_LIGHT, on, 3000 + k as u64);
+        assert_eq!(glass_pieces(&b), 0);
+        let rects: Vec<[f32; 4]> = pieces(&b).into_iter().map(|p| p.1).collect();
+        let track = rects[0];
+        assert_eq!(track[2], SW.w, "the track fills the switch's box in width");
+        assert!(track[3] < SW.h, "and is lower than the box");
+        let knob = rects.iter().skip(1).filter(|r| r[2] > r[3] * 1.2).count();
+        assert!(knob >= 1, "a capsule knob wider than tall: {rects:?}");
+    }
+}
+
+#[test]
+fn a_held_knob_is_a_lens_taller_than_the_track_with_one_clean_edge_over_off_and_on_tracks() {
+    set_lens(true);
+    for (k, on) in [false, true].into_iter().enumerate() {
+        let page = 3100 + k as u64;
+        set_frame(false, page, 0.0);
+        set_touch(None);
+        let rest = switch(&MODERN_LIGHT, on);
+        let track_h = rest.instances()[0].rect[3];
+        press_on_switch();
+        let mut b = rest;
+        for _ in 0..40 {
+            step_knobs(1.0 / 60.0, false);
+            set_frame(false, page, 0.0);
+            b = switch(&MODERN_LIGHT, on);
+        }
+        set_touch(None);
+        let lens = b.instances().iter().find(|i| i.params[3] == KIND_GLASS).expect("the knob turned to glass");
+        assert!(lens.extra[2] < 0.5 && lens.params[2] > 0.5, "real glass, marked as a lens");
+        assert!(lens.rect[3] > track_h * 1.2, "it stands out of the track's height: {} against {track_h}", lens.rect[3]);
+        assert!(lens.rect[2] > lens.rect[3], "a capsule");
+        // One edge: no white capsule is left showing around it.
+        let white = b.instances().iter().filter(|i| i.params[3] != KIND_GLASS && i.color[0] > 0.9 && i.color[1] > 0.9 && i.color[2] > 0.9 && i.color[3] > 0.2 && i.rect[2] > i.rect[3] * 1.2 && (i.rect[3] - lens.rect[3]).abs() > 0.5).count();
+        assert_eq!(white, 0, "no second outline");
+    }
+}
+
+#[test]
+fn the_switch_box_is_what_it_always_was_so_no_row_changes() {
+    use manga_core::ui::glass_parts as gp;
+    assert_eq!((gp::SWITCH_W_DP, gp::SWITCH_H_DP), (51.0, 31.0));
+    let row = Rect::new(0.0, 0.0, 360.0 * D, 60.0 * D);
+    let g = gp::row_grid(row, gp::RowLead::None, gp::RowEnd::Switch, D);
+    let e = g.end.unwrap();
+    assert_eq!((e.w, e.h), (51.0 * D, 31.0 * D));
+    assert!(gp::GLASS_SWITCH_TRACK_H_DP * D <= e.h && gp::GLASS_LENS_W_DP > gp::SWITCH_W_DP * 0.8);
+}
+
 #[test]
 fn with_reduce_motion_the_switch_has_no_glass_moment() {
     set_lens(true);
@@ -160,6 +218,13 @@ mod segmented {
         for (k, p) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
             let b = control(&gl, &mut r, p, 0, 1.0, 2000 + k as u64);
             assert_eq!(glass_pieces(&b), 1, "one glass thumb");
+            let g = b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap();
+            assert!(g.extra[2] < 0.5, "real glass, not the flat kind: it bends what is under it");
+            assert!(g.params[2] > 0.5, "marked as a lens, so the renderer paints it after the page");
+            let order = b.in_draw_order().expect("the thumb is painted late");
+            let at = order.iter().position(|i| i.params[3] == KIND_GLASS).unwrap();
+            assert!(order[..at].iter().any(|i| i.params[3] == manga_draw::batch::KIND_GLYPH), "the words are painted before the lens, so it bends them");
+            assert!(order[at + 1..].iter().any(|i| i.params[3] == manga_draw::batch::KIND_GLYPH), "and the chosen word is laid crisp over it at rest");
             assert!(!knobs_moving(), "at rest nothing moves");
         }
     }

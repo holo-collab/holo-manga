@@ -130,7 +130,7 @@ pub fn glass_under(items: &[manga_draw::batch::Instance], at: (f32, f32), max_h:
     items
         .iter()
         .rev()
-        .filter(|i| i.params[3] == manga_draw::batch::KIND_GLASS && i.rect[3] <= max_h)
+        .filter(|i| i.params[3] == manga_draw::batch::KIND_GLASS && !is_lens(i) && i.rect[3] <= max_h)
         .map(|i| i.rect)
         .find(|r| at.0 >= r[0] && at.0 <= r[0] + r[2] && at.1 >= r[1] && at.1 <= r[1] + r[3])
 }
@@ -473,7 +473,9 @@ impl Renderer {
     /// shared capture for all the glass on screen), then the rest is drawn over. Nothing is
     /// captured when there is no glass, which is how glass off costs nothing.
     pub fn draw_layer(&mut self, gl: &Gl, batch: &Batch, screen: (i32, i32), clear: bool) {
-        let items = batch.instances();
+        // Lenses and what goes over them are painted after the whole page, before its controls.
+        let ordered = batch.in_draw_order();
+        let items = ordered.as_deref().unwrap_or(batch.instances());
         // The pointer's glass is found when it goes down and kept until its light has faded.
         if self.press.down && self.press_rect.is_none() {
             self.press_rect = glass_under(items, self.press.at, self.press.max_h);
@@ -489,7 +491,7 @@ impl Renderer {
                 // A header wash (frost) comes before the glass over it: the glass must see the
                 // page as washed, so the wash is drawn from its own capture and the glass takes
                 // a second one. Without a wash in front there is one capture.
-                let g = items[k..].iter().position(is_real_glass).map(|n| n + k).filter(|&g| g > k);
+                let g = items[k..].iter().position(|i| is_real_glass(i) && !is_lens(i)).map(|n| n + k).filter(|&g| g > k);
                 self.pass.draw(gl, &self.icons.tex, &self.glyphs.tex, &items[..k], screen, clear);
                 if let Some(g) = g {
                     let regions = glass_strips(&items[k..g], screen);
@@ -558,6 +560,11 @@ pub fn glass_strips(items: &[manga_draw::batch::Instance], screen: (i32, i32)) -
         strips.remove(at + 1);
     }
     strips
+}
+
+/// A glass lens (a control's thumb or knob; see `Batch::glass_lens`).
+pub fn is_lens(i: &manga_draw::batch::Instance) -> bool {
+    i.params[3] == manga_draw::batch::KIND_GLASS && i.params[2] > 0.5
 }
 
 /// Real glass that is not the flat kind: it takes a capture of the page behind it.

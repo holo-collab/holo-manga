@@ -257,6 +257,15 @@ pub const END_BOX_DP: f32 = 44.0;
 pub const SWITCH_W_DP: f32 = 51.0;
 pub const SWITCH_H_DP: f32 = 31.0;
 pub const SWITCH_KNOB_DP: f32 = 27.0;
+/// The glass look's switch, drawn inside the same 51 by 31 box (so no row changes): a 24 high
+/// track, a 30 by 20 capsule knob 2 in from the ends, and the lens it turns to while held, 46 by
+/// 34, which stands out of the track's height.
+pub const GLASS_SWITCH_TRACK_H_DP: f32 = 24.0;
+pub const GLASS_SWITCH_KNOB_W_DP: f32 = 30.0;
+pub const GLASS_SWITCH_KNOB_H_DP: f32 = 20.0;
+pub const GLASS_SWITCH_PAD_DP: f32 = 2.0;
+pub const GLASS_LENS_W_DP: f32 = 46.0;
+pub const GLASS_LENS_H_DP: f32 = 34.0;
 
 /// The name's line box and the gap under it, in a row with grey lines.
 pub const ROW_NAME_LINE_DP: f32 = 18.0;

@@ -198,3 +198,63 @@ fn the_glass_menus_on_a_computer_window() {
         save(&format!("wide-cover-{name}"), &px);
     }
 }
+
+/// The Appearance page with its Theme thumb and two switches (Frosted glass on, Reduce motion
+/// off), at rest and with a finger held on each, as pictures (`POP_SHOTS`).
+#[test]
+fn the_lens_pictures_thumb_and_switches_at_rest_and_held() {
+    use manga_draw::batch::KIND_GLASS;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (dark, name) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = base(dark, Look::Modern);
+        st.settings.frosted_glass = true;
+        st.motion.slow = 1.0;
+        st.screen = manga_core::ui::Screen::SettingsSub(SettingsSection::Appearance);
+        let size = (st.window_w().max(st.width) as u32, st.height as u32);
+        let draw = |gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState| -> (Vec<u8>, Batch) {
+            let mut batch = Batch::new();
+            let mut px = Vec::new();
+            for _ in 0..40 {
+                draw_app(gl, r, pages, &mut batch, st);
+                px = gl.capture(size);
+                if !r.wants_redraw() {
+                    break;
+                }
+            }
+            (px, batch)
+        };
+        let _ = draw(&gl, &mut r, &mut pages, &mut st);
+        st.advance_motion_ms(2000.0);
+        let _ = draw(&gl, &mut r, &mut pages, &mut st);
+        st.advance_motion_ms(500.0);
+        let (rest, batch) = draw(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("lens-{name}-rest"), &rest);
+        let _ = batch;
+        for (what, which) in [("thumb", 0usize), ("frosted-on", 1), ("reduce-off", 2)] {
+            // Where things are now (the page may still be settling): the last drawing's own boxes.
+            st.advance_motion_ms(300.0);
+            let (_, batch) = draw(&gl, &mut r, &mut pages, &mut st);
+            let lens = batch.instances().iter().find(|i| i.params[3] == KIND_GLASS && i.params[2] > 0.5).expect("the Theme thumb is a lens").rect;
+            let sw: Vec<[f32; 4]> = batch.instances().iter().filter(|i| (i.rect[2] - 102.0).abs() < 0.5 && (i.rect[3] - 48.0).abs() < 0.5).map(|i| i.rect).collect();
+            assert!(sw.len() >= 2, "two switches on the page: {sw:?}");
+            let pick = if which == 0 { lens } else { sw[which - 1] };
+            let (x, y) = (pick[0] + pick[2] * 0.5, pick[1] + pick[3] * 0.5);
+            st.on_touch(0, x, y, 1_000, &db);
+            for ms in [0.0, 60.0, 120.0, 300.0] {
+                st.advance_motion_ms(ms);
+                let (px, b) = draw(&gl, &mut r, &mut pages, &mut st);
+                let lenses = b.instances().iter().filter(|i| i.params[3] == KIND_GLASS && i.params[2] > 0.5).map(|i| i.rect).collect::<Vec<_>>();
+                eprintln!("{name} {what} {ms}: touch {} moved {} lenses {lenses:?} at ({x},{y}) sw {sw:?}", st.touch.active, st.touch.moved);
+                save(&format!("lens-{name}-{what}-{}", ms as u32), &px);
+            }
+            // Let go away from the control (no tap).
+            st.on_touch(1, 5.0, 5.0, 1_500, &db);
+            st.on_touch(2, 5.0, 5.0, 1_520, &db);
+            st.advance_motion_ms(1500.0);
+            let _ = draw(&gl, &mut r, &mut pages, &mut st);
+        }
+    }
+}

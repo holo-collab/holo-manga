@@ -282,7 +282,8 @@ fn glass(v: VOut, p: vec2<f32>, half_size: vec2<f32>) -> vec4<f32> {
         let at = (v.pos.xy - n * bend * G_BEND * thick * mat * dens) / screen.size;
         let sharp = textureSampleLevel(grab, samp, at, 0.0).rgb;
         let soft = textureSampleLevel(backdrop, samp, at, 0.0).rgb;
-        g = mix(sharp, soft, G_BLUR_MIX - G_BLUR_RIM * bend);
+        // A lens (v.params.z) keeps what is under it readable: its own, smaller share of blur (v.params.y).
+        g = mix(sharp, soft, (G_BLUR_MIX - G_BLUR_RIM * bend) * select(1.0, v.params.y, v.params.z > 0.5));
         g = sat(g, G_SAT);
         g = mix(g, v.color.rgb, min(v.color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP) * (1.0 - G_TINT_RIM * bend) * mat);
         a_out = 1.0;
