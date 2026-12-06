@@ -3334,7 +3334,14 @@ impl AppState {
 
     /// Mihon-style adaptive navigation rail on unfolded Fold / tablet top-level screens.
     pub fn use_nav_rail(&self) -> bool {
-        matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide() && !self.narrow_desk()
+        matches!(self.screen, Screen::Main(_)) && self.is_unfolded_wide() && !self.narrow_desk() && !self.unfolded_glass()
+    }
+
+    /// An unfolded phone (not a computer) in Modern, 580 to 900 dp wide: the phone's glass pages
+    /// and floating tab bar, as a computer's window of that width has, instead of the flat side
+    /// rail and the older pages. Classic and wider tablets keep the rail.
+    pub fn unfolded_glass(&self) -> bool {
+        self.modern() && !self.desktop && self.width / self.density.max(1.0) < 900.0
     }
 
     pub fn nav_rail_width(&self) -> f32 {

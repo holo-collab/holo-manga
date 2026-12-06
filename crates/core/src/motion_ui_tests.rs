@@ -736,3 +736,46 @@ fn classic_and_frosted_glass_off_have_no_search_motion() {
         let _ = &db;
     }
 }
+
+// ---- an unfolded phone (580 dp and over, not a computer) ----
+
+/// A phone (not a computer) `w_dp` wide at 3x on a main page.
+fn unfolded(look: Look, w_dp: f32) -> (MangaDb, AppState) {
+    let (db, mut st) = base(look);
+    st.width = w_dp * 3.0;
+    (db, st)
+}
+
+#[test]
+fn an_unfolded_phone_in_modern_gets_the_glass_pages_and_the_floating_bar_like_a_narrow_computer_window() {
+    for w in [580.0, 700.0, 840.0, 899.0] {
+        let (_db, st) = unfolded(Look::Modern, w);
+        assert!(st.is_unfolded_wide(), "{w} dp is the unfolded width");
+        assert!(!st.use_nav_rail(), "{w}: no flat side rail in Modern");
+        assert!(st.glass_page() && st.floating_bar(), "{w}: the glass pages and the floating bar");
+        assert_eq!(st.nav_rail_width(), 0.0);
+    }
+}
+
+#[test]
+fn classic_and_a_big_tablet_keep_their_rail_and_a_narrow_phone_its_bar() {
+    let (_db, st) = unfolded(Look::Classic, 700.0);
+    assert!(st.use_nav_rail() && !st.glass_page(), "Classic keeps the rail from 580 dp");
+    let (_db, st) = unfolded(Look::Modern, 1000.0);
+    assert!(st.use_nav_rail(), "a tablet of 900 dp and over keeps the rail");
+    let (_db, st) = unfolded(Look::Modern, 400.0);
+    assert!(!st.use_nav_rail() && st.floating_bar(), "an ordinary phone");
+}
+
+#[test]
+fn crossing_the_limit_between_the_bar_and_the_rail_keeps_the_page_and_its_search() {
+    let (db, mut st) = unfolded(Look::Modern, 700.0);
+    st.switch_main_tab(MainTab::History, &db);
+    st.history_query = "frieren".into();
+    for w in [950.0, 700.0, 950.0, 600.0] {
+        st.width = w * 3.0;
+        st.advance_motion_ms(16.0);
+        assert_eq!(st.screen, Screen::Main(MainTab::History), "{w}: still on History");
+        assert_eq!(st.history_query, "frieren", "{w}: its search is kept");
+    }
+}
