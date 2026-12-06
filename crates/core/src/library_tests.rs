@@ -701,6 +701,51 @@ fn select_in_the_menu_starts_picking_with_that_cover_and_taps_pick_more() {
 }
 
 #[test]
+fn the_tray_and_its_header_dissolve_in_and_out_when_picking_starts_and_ends() {
+    let (db, mut st) = library(Look::Modern, 12);
+    st.settings.frosted_glass = true;
+    st.motion.slow = 1.0;
+    st.advance_motion_ms(16.0);
+    assert_eq!((st.tray_morph(), st.pick_header_morph()), (0.0, 0.0), "not picking");
+    start_selecting(&mut st, &db, 0);
+    assert!(st.selecting_titles());
+    st.advance_motion_ms(16.0);
+    assert!(st.tray_morph() < 0.5 && st.pick_header_morph() < 0.5, "not all there in one frame: {} {}", st.tray_morph(), st.pick_header_morph());
+    assert!(st.needs_scroll_frame(), "the host keeps drawing while it changes");
+    st.advance_motion_ms(100.0);
+    let (a, b) = (st.tray_morph(), st.pick_header_morph());
+    assert!(a > 0.05 && a < 0.95 && b > 0.05 && b < 0.95, "on the way: {a} {b}");
+    st.advance_motion_ms(1500.0);
+    assert!((st.tray_morph() - 1.0).abs() < 0.001 && (st.pick_header_morph() - 1.0).abs() < 0.001);
+    st.lib_selection = None;
+    st.advance_motion_ms(100.0);
+    let (a, b) = (st.tray_morph(), st.pick_header_morph());
+    assert!(a > 0.05 && a < 0.95 && b > 0.05 && b < 0.95, "leaving is not one frame either: {a} {b}");
+    st.advance_motion_ms(1500.0);
+    assert_eq!((st.tray_morph(), st.pick_header_morph()), (0.0, 0.0));
+    assert!(!st.needs_scroll_frame(), "nothing runs at rest");
+}
+
+#[test]
+fn picking_changes_over_at_once_in_classic_and_with_frosted_glass_off() {
+    for (look, frosted) in [(Look::Classic, true), (Look::Modern, false)] {
+        let (_db, mut st) = library(look, 12);
+        st.settings.frosted_glass = frosted;
+        let id = st.library[0].id;
+        st.lib_selection = Some(std::collections::BTreeSet::from([id]));
+        st.advance_motion_ms(16.0);
+        let on = if st.tray_on() { 1.0 } else { 0.0 };
+        assert_eq!((st.tray_morph(), st.pick_header_morph()), (on, on), "{look:?}/{frosted}");
+        if look == Look::Modern {
+            assert_eq!(on, 1.0, "the tray is there at once");
+        }
+        st.lib_selection = None;
+        st.advance_motion_ms(16.0);
+        assert_eq!((st.tray_morph(), st.pick_header_morph()), (0.0, 0.0), "{look:?}/{frosted}");
+    }
+}
+
+#[test]
 fn the_trays_category_list_grows_out_of_the_trays_category_button() {
     let (db, mut st) = library(Look::Modern, 12);
     start_selecting(&mut st, &db, 0);

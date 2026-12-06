@@ -8,6 +8,7 @@ mod overlay_motion;
 pub(crate) mod glass;
 pub(crate) mod media_draw;
 pub(crate) mod parts;
+pub(crate) mod pick_dissolve;
 pub(crate) mod library_draw;
 pub(crate) mod pages_draw;
 pub(crate) mod title_draw;
@@ -45,3 +46,5 @@ mod addons_screen_tests;
 mod pop_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod search_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod pick_screen_tests;

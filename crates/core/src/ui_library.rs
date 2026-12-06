@@ -799,6 +799,22 @@ impl AppState {
         self.library_flow() && self.selecting_titles()
     }
 
+    /// How far the picking tray has taken over from the tab bar, 0..1 (1 and 0 at once in Classic
+    /// and with Frosted glass off).
+    pub fn tray_morph(&self) -> f32 {
+        if self.modern() && self.settings.frosted_glass { self.motion.pick.x.clamp(0.0, 1.0) } else if self.tray_on() { 1.0 } else { 0.0 }
+    }
+
+    /// How far the picking header has taken over from the ordinary one, 0..1.
+    pub fn pick_header_morph(&self) -> f32 {
+        self.tray_morph()
+    }
+
+    /// Covers or chapters are being picked.
+    pub fn tray_on(&self) -> bool {
+        self.library_tray_drawn() || self.title_tray_on()
+    }
+
     /// The tray is the tab bar's place with four equal items.
     pub fn tray_item_rects(&self) -> [Rect; 4] {
         let bar = self.full_bar_rect();

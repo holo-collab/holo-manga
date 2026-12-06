@@ -163,7 +163,7 @@ impl AppState {
         self.motion.reduced = self.reduced_motion();
         if !self.modern() {
             let m = &mut self.motion;
-            for s in [&mut m.menu, &mut m.pop, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.search] {
+            for s in [&mut m.menu, &mut m.pop, &mut m.tab_x, &mut m.mini, &mut m.sheet, &mut m.toast, &mut m.search, &mut m.pick] {
                 s.x = s.to;
                 s.v = 0.0;
             }
@@ -179,6 +179,10 @@ impl AppState {
         let goal = self.menu_goal();
         if goal != self.motion.menu.to {
             self.motion.menu.go(goal);
+        }
+        let pg2 = if self.tray_on() { 1.0 } else { 0.0 };
+        if pg2 != self.motion.pick.to {
+            self.motion.pick.go(pg2);
         }
         let sg = self.search_goal();
         if sg != self.motion.search.to {
@@ -232,6 +236,7 @@ impl AppState {
             || self.toast_goal() != self.motion.toast.to
             || self.mini_goal() != self.motion.mini.to
             || self.search_goal() != self.motion.search.to
+            || (if self.tray_on() { 1.0 } else { 0.0 }) != self.motion.pick.to
             || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }
 

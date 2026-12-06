@@ -358,6 +358,7 @@ fn draw_app_frame(
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();
     crate::overlay_motion::finish(batch, st, (over_from, over_to), (pill_from, pill_to));
+    crate::pick_dissolve::finish(batch, st);
     crate::page_slide::finish(batch, st);
     let side = st.side_frame();
     if side > 0.0 {

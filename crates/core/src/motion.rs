@@ -99,6 +99,9 @@ pub struct Motion {
     pub mini: Spring,
     /// The inline search's field growing out of its button (1) and back into it (0).
     pub search: Spring,
+    /// Picking covers or chapters: the tray and the picking header taking over (1) from the
+    /// tab bar and the ordinary header, and handing back (0).
+    pub pick: Spring,
     /// Press light per control slot (0..1), and the slight growth under a press.
     pub press: Vec<Spring>,
     pub scale: Vec<Spring>,
@@ -125,6 +128,7 @@ impl Default for Motion {
             tab_x: Spring::new(0.0, preset::TAB_X),
             mini: Spring::new(0.0, preset::MINI),
             search: Spring::new(0.0, preset::MENU),
+            pick: Spring::new(0.0, preset::MENU),
             hover_in: Spring::new(0.0, preset::HOVER),
             hover_out: Spring::new(0.0, preset::HOVER),
             press: (0..5).map(|_| Spring::new(0.0, preset::PRESS)).collect(),
@@ -148,7 +152,7 @@ pub(crate) fn slowmo_factor(debug: bool, value: Option<&str>) -> f32 {
 
 impl Motion {
     fn all(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.menu, &mut self.pop, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.search, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
+        [&mut self.menu, &mut self.pop, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.search, &mut self.pick, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
     }
 
     /// Steps every spring by `dt` real seconds. Returns whether anything is still moving.
@@ -185,7 +189,7 @@ impl Motion {
 
     /// True while any spring has not settled: the hosts keep drawing frames while this is so.
     pub fn moving(&self) -> bool {
-        [&self.menu, &self.pop, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.search, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
+        [&self.menu, &self.pop, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.search, &self.pick, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
     }
 }
 
