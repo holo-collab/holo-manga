@@ -95,6 +95,8 @@ pub fn draw_app(
     // controls may take on glass: Modern with Frosted glass on only.
     manga_core::motion::set_touch(if st.touch.active && !st.touch.moved { Some((st.touch.start_x, st.touch.start_y)) } else { None });
     manga_core::motion::set_lens(glass_on(st));
+    // Modern draws its small icons rounded; Classic keeps its own.
+    glass::set_round_icons(modern);
     // A new page may have just been opened: its slide starts with this frame.
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
@@ -1901,6 +1903,9 @@ pub(crate) fn draw_tab_icon(batch: &mut Batch, t: MainTab, cx: f32, iy: f32, d: 
         }
     };
     match t {
+        // Modern: books on a shelf, and a bell with a soft rim.
+        MainTab::Library if modern => crate::round_icons::library_tab(&mut crate::round_icons::Pen { batch, ox, oy, k, w, col }),
+        MainTab::Updates if modern => crate::round_icons::bell_tab(&mut crate::round_icons::Pen { batch, ox, oy, k, w, col }),
         MainTab::Library => {
             // The book: its page block and the foot of its cover.
             batch.outline(Rect::new(ox + 4.0 * k, oy + 3.0 * k, 15.0 * k, 16.0 * k), col, 2.0 * k, w);

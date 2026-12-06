@@ -695,9 +695,25 @@ pub(crate) enum LineIcon {
     Shrink,
 }
 
+thread_local! {
+    /// Whether the small icons are drawn in Modern's rounded manner. Each frame sets it from
+    /// the look; Classic keeps its own squarer drawings.
+    static ROUND_ICONS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// Chooses the manner the small icons are drawn in until the next call: rounded (Modern) or
+/// as Classic has always drawn them.
+pub(crate) fn set_round_icons(on: bool) {
+    ROUND_ICONS.with(|c| c.set(on));
+}
+
+fn round_icons() -> bool {
+    ROUND_ICONS.with(|c| c.get())
+}
+
 /// Points along an arc of the 24 grid: centre, radius, from and to (radians, clockwise from
 /// the right), in `n` steps.
-fn arc_pts(cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize) -> Vec<(f32, f32)> {
+pub(crate) fn arc_pts(cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize) -> Vec<(f32, f32)> {
     (0..=n).map(|i| {
         let a = a0 + (a1 - a0) * i as f32 / n as f32;
         (cx + r * a.cos(), cy + r * a.sin())
@@ -705,11 +721,16 @@ fn arc_pts(cx: f32, cy: f32, r: f32, a0: f32, a1: f32, n: usize) -> Vec<(f32, f3
 }
 
 /// Draws `icon` centred at (`cx`, `cy`), `size` wide, in `col`. The strokes are 1.9 on the
-/// 24 grid (2.4 for the arc), as in the mockup.
+/// 24 grid (2.4 for the arc), as in the mockup. These are Classic's drawings; Modern swaps in
+/// its rounded ones (`round_icons`) for the icons that have one.
 pub(crate) fn draw_line_icon(batch: &mut Batch, icon: LineIcon, cx: f32, cy: f32, size: f32, col: Rgba) {
     let k = size / 24.0;
     let w = if icon == LineIcon::Arc { 2.4 * k } else { 1.9 * k };
     let (ox, oy) = (cx - 12.0 * k, cy - 12.0 * k);
+    // Modern has its own, rounder drawing of the angular ones.
+    if round_icons() && crate::round_icons::draw(&mut crate::round_icons::Pen { batch, ox, oy, k, w, col }, icon) {
+        return;
+    }
     use std::f32::consts::{FRAC_PI_2, PI};
     let p = |x: f32, y: f32| (ox + x * k, oy + y * k);
     let line = |batch: &mut Batch, pts: &[(f32, f32)]| {

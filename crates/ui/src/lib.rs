@@ -4,6 +4,7 @@
 pub mod draw_ui;
 pub mod palette;
 mod page_slide;
+mod round_icons;
 mod overlay_motion;
 pub(crate) mod grow;
 pub(crate) mod lib_panel_draw;
@@ -60,3 +61,5 @@ mod tab_mark_contrast_tests;
 mod fold_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod wide_screen_tests;
+#[cfg(test)]
+mod icon_style_tests;
