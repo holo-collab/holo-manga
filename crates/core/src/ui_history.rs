@@ -524,7 +524,9 @@ impl AppState {
     /// Where the question's box and its two buttons are: Cancel, then Clear.
     pub fn history_dialog_rects(&self) -> Option<(Rect, [Rect; 2])> {
         self.history_dialog.as_ref()?;
-        Some(gp::dialog(self.width, self.height, 2, self.density))
+        let text = &self.history_dialog.as_ref()?.text;
+        let room = (self.width - 2.0 * gp::DIALOG_SIDE_DP * self.density) / self.density - 2.0 * gp::DIALOG_PAD_DP;
+        Some(gp::dialog(self.width, self.height, gp::alert_lines(text, room), self.density))
     }
 
     /// A tap while the question is up: Clear clears this side, Cancel or anywhere else only

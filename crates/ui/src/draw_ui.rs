@@ -632,6 +632,17 @@ fn draw_close_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     }
 }
 
+/// The mark that removes or clears one thing in Modern, as the kit draws it: a round grey disc
+/// (20 dp) with a small cross cut out of it. Classic keeps its bare cross.
+pub(crate) fn draw_clear_mark(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
+    let r = 10.0 * d;
+    batch.rect(Rect::new(cx - r, cy - r, 2.0 * r, 2.0 * r), Rgba::hex(pal.sub).with_alpha(0.5), r);
+    let k = 3.2 * d;
+    let col = Rgba::hex(pal.card);
+    batch.stroke(cx - k, cy - k, cx + k, cy + k, 1.7 * d, col);
+    batch.stroke(cx + k, cy - k, cx - k, cy + k, 1.7 * d, col);
+}
+
 /// A magnifier: a ring with a straight handle running down to the right.
 pub(crate) fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     let (gx, gy, r) = (cx - 1.8 * d, cy - 1.8 * d, 6.2 * d);
@@ -2773,7 +2784,11 @@ fn draw_main_content(
                 r.text(gl, batch, &sub, cx + 63.0 * d + sh, y + 51.0 * d, pal.px(Role::RowDesc, d), text_w, Rgba::hex(pal.accent), pal.weight(Role::RowDesc));
                 if let Some(xr) = st.history_remove_rect(i) {
                     r.text(gl, batch, &time, xr.x - tw_time - 4.0 * d, y + 40.0 * d, pal.px(Role::RowDesc, d), 60.0 * d, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
-                    draw_close_icon(batch, xr.x + xr.w * 0.5, xr.y + xr.h * 0.5, d, Rgba::hex(pal.sub));
+                    if pal.round {
+                        draw_clear_mark(batch, pal, d, xr.x + xr.w * 0.5, xr.y + xr.h * 0.5);
+                    } else {
+                        draw_close_icon(batch, xr.x + xr.w * 0.5, xr.y + xr.h * 0.5, d, Rgba::hex(pal.sub));
+                    }
                 }
             }
             let bottom = st.content_bottom();
@@ -5599,7 +5614,11 @@ fn draw_categories(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         }
         r.text(gl, batch, &cat.name, fx + 18.0 * d + sh, y + 35.0 * d, pal.px(Role::RowTitle, d), fw - 76.0 * d - 2.0 * sh, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
         // A drawn cross (not the letter): grey in Modern, red in Classic.
-        draw_close_icon(batch, fx + fw - 28.0 * d - sh, y + row_h * 0.5, d, Rgba::hex(if pal.round { pal.sub } else { pal.red }));
+        if pal.round {
+            draw_clear_mark(batch, pal, d, fx + fw - 28.0 * d - sh, y + row_h * 0.5);
+        } else {
+            draw_close_icon(batch, fx + fw - 28.0 * d - sh, y + row_h * 0.5, d, Rgba::hex(pal.red));
+        }
     }
 }
 

@@ -39,6 +39,16 @@ pub(crate) fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut App
     px
 }
 
+/// A picture of a screen whose overlay opens with a motion: the motion is run on to its end
+/// (time is moved by hand, as the motion tests do), then drawn.
+pub(crate) fn settled(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<u8> {
+    shot(gl, r, pages, st);
+    for _ in 0..12 {
+        st.advance_motion_ms(100.0);
+    }
+    shot(gl, r, pages, st)
+}
+
 pub(crate) fn save(name: &str, px: &[u8]) {
     if let Ok(prefix) = std::env::var("KITB_SHOTS") {
         std::fs::write(format!("{prefix}-{name}.rgba"), px).unwrap();
@@ -122,4 +132,43 @@ fn a_pick_list_row_ends_in_a_grey_value_and_pop_up_arrows_and_a_page_row_in_a_ch
         }
     }
     assert!(near(best, pal.sub, 40), "the value's ink is the grey text colour {:06x}, not blue: {best:?}", pal.sub);
+}
+
+#[test]
+fn an_alert_has_a_left_aligned_title_and_message_and_two_capsules_side_by_side() {
+    use crate::pages_screen_tests::history_state;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let (_db, mut st) = history_state(dark, Look::Modern);
+        // One plain frame first, so the question opens over a page the screen has already seen.
+        shot(&gl, &mut r, &mut pages, &mut st);
+        st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 6, title: "Clear manga history?".into(), text: "This removes 6 entries. Your library and downloads stay as they are.".into() });
+        let px = settled(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("alert-{}", if dark { "dark" } else { "light" }), &px);
+        let pal = palette(&st);
+        let d = st.density;
+        let (b, [cancel, clear]) = st.history_dialog_rects().unwrap();
+        assert_eq!(cancel.h, 48.0 * d, "buttons are 48 high");
+        assert!((clear.x - (cancel.x + cancel.w) - 8.0 * d).abs() < 0.5, "8 apart, side by side");
+        // The title's ink starts at the 22 dp padding on the left, not in the middle.
+        let ink_row = |y0: f32, y1: f32| -> Option<f32> {
+            let mut first: Option<f32> = None;
+            let mut y = y0;
+            while y < y1 {
+                let mut x = b.x + 4.0 * d;
+                while x < b.x + b.w - 4.0 * d {
+                    let p = px_at(&px, x, y);
+                    if near(p, pal.text, 70) {
+                        first = Some(first.map_or(x, |f: f32| f.min(x)));
+                        break;
+                    }
+                    x += 1.0;
+                }
+                y += 1.0;
+            }
+            first
+        };
+        let title_left = ink_row(b.y + 22.0 * d, b.y + 44.0 * d).expect("the title is drawn");
+        assert!(title_left < b.x + 30.0 * d, "dark={dark}: the title starts at the left padding, at {} of a box from {}", title_left, b.x);
+    }
 }

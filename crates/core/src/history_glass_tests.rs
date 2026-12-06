@@ -249,9 +249,12 @@ fn the_box_is_the_confirm_boards_dialog() {
     let d = st.density;
     let hb = st.header_rects().boxes[1];
     tap_rect(&mut st, &db, hb, 1000);
-    let (b, [l, r]) = gp::dialog(st.width, st.height, 2, d);
+    // The box is as tall as its message needs (the words are counted from their letters).
+    let text = st.history_dialog.as_ref().unwrap().text.clone();
+    let room = (st.width - 2.0 * gp::DIALOG_SIDE_DP * d) / d - 2.0 * gp::DIALOG_PAD_DP;
+    let (b, [l, r]) = gp::dialog(st.width, st.height, gp::alert_lines(&text, room), d);
     assert_eq!(st.history_dialog_rects(), Some((b, [l, r])));
-    assert_eq!(l.h, 44.0 * d);
+    assert_eq!(l.h, 48.0 * d, "Apple's alert buttons are 48 high");
 }
 
 // ---- remove one row: gone at once, with a pill and Undo ----

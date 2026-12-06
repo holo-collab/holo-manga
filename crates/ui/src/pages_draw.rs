@@ -290,7 +290,7 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
                 draw_two_lines(gl, r, batch, pal, d, &parts, &e.manga_title, &line, false);
                 let ask = missing.then(|| (e.source_id, e.thumbnail_url.clone()));
                 let (cx, cy) = end_centre(parts.end);
-                glass::draw_cross(batch, cx, cy, d * 0.9, col);
+                crate::draw_ui::draw_clear_mark(batch, pal, d, cx, cy);
                 if let Some((sid, url)) = ask {
                     st.request_cover_if_needed(sid, &key, &url);
                 }
@@ -339,35 +339,44 @@ pub(crate) fn draw_pickups(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     st.key_buf = key;
 }
 
-// ---- the box that asks before History clears ----
+// ---- the box that asks before something is cleared or deleted ----
 
-/// The Confirm board's dialog: a dim over the page, the glass box, its title and words
-/// centred, then Cancel and Clear (the red one).
-pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    let Some((b, [cancel, clear])) = st.history_dialog_rects() else { return };
-    let Some(dlg) = st.history_dialog.as_ref() else { return };
+/// An alert as Apple draws it (the kit's 300 by 184): a dim over the page, the glass box with big
+/// corners, the title bold and LEFT aligned, the message under it in grey, and two capsule
+/// buttons side by side, the one that backs out first and the one that goes ahead second. The
+/// History and the add-on questions both draw through this. `go` is the word of the second
+/// button; it is drawn with red words (the destructive call; the kit's red-filled prominent
+/// button belongs to the shared button, see the report).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_alert(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, b: Rect, [cancel, go]: [Rect; 2], title: &str, text: &str, go_label: &str) {
     let pal = palette(st);
     let d = st.density;
-    let fill = control_glass(st);
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
     if pal.round {
-        glass::draw_dialog_frame(batch, pal, d, b, fill, bg(st));
+        glass::draw_dialog_frame(batch, pal, d, b, control_glass(st), bg(st));
     } else {
         batch.rect(b, Rgba::hex(pal.menu), 0.0);
         batch.outline(b, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
     }
-    let ink = glass::glass_ink(pal, false);
-    let (tem, bem) = (pal.px(Role::SubTitle, d), pal.px(Role::Meta, d));
-    let tw = r.measure(&dlg.title, tem, b.w - 40.0 * d, pal.weight(Role::SubTitle));
-    r.text(gl, batch, &dlg.title, b.x + (b.w - tw) * 0.5, label_baseline(b.y + 22.0 * d, 21.0 * d, tem), tem, b.w - 40.0 * d, Rgba::hex(pal.text), pal.weight(Role::SubTitle));
-    let lines = crate::draw_ui::wrap_lines(r, &dlg.text, bem, b.w - 40.0 * d, 2, pal.weight(Role::Meta));
+    let ink = if pal.round { Rgba::hex(pal.sub) } else { glass::glass_ink(pal, false) };
+    let pad = gp::DIALOG_PAD_DP * d;
+    let room = b.w - 2.0 * pad;
+    let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
+    r.text(gl, batch, title, b.x + pad, label_baseline(b.y + pad, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
+    let lines = crate::draw_ui::wrap_lines(r, text, bem, room, 4, pal.weight(Role::Body));
     for (i, line) in lines.iter().enumerate() {
-        let lw = r.measure(line, bem, b.w - 40.0 * d, pal.weight(Role::Meta));
-        let top = b.y + (22.0 + 21.0 + 6.0) * d + i as f32 * gp::ROW_DESC_LINE_DP * d;
-        r.text(gl, batch, line, b.x + (b.w - lw) * 0.5, label_baseline(top, gp::ROW_DESC_LINE_DP * d, bem), bem, b.w - 40.0 * d, ink, pal.weight(Role::Meta));
+        let top = b.y + (gp::DIALOG_PAD_DP + 22.0 + 6.0) * d + i as f32 * gp::ALERT_LINE_DP * d;
+        r.text(gl, batch, line, b.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, ink, pal.weight(Role::Body));
     }
     glass::draw_button(gl, r, batch, pal, d, cancel, "Cancel", manga_core::ui::ui_parts::ButtonKind::Quiet, false);
-    glass::draw_button(gl, r, batch, pal, d, clear, "Clear", manga_core::ui::ui_parts::ButtonKind::Quiet, true);
+    glass::draw_button(gl, r, batch, pal, d, go, go_label, manga_core::ui::ui_parts::ButtonKind::Quiet, true);
+}
+
+/// The box that asks before History clears.
+pub(crate) fn draw_history_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let Some((b, buttons)) = st.history_dialog_rects() else { return };
+    let Some(dlg) = st.history_dialog.as_ref() else { return };
+    draw_alert(gl, r, batch, st, b, buttons, &dlg.title, &dlg.text, "Clear");
 }
 
 // ---- the message pill ----

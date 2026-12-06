@@ -293,7 +293,7 @@ pub(crate) fn draw_downloads_glass(gl: &manga_platform::Gl, r: &mut Renderer, ba
                 if matches!(j.state, DlState::Failed(_)) {
                     glass::draw_line_icon(batch, LineIcon::Retry, ex, ey, 20.0 * d, Rgba::hex(pal.red));
                 } else {
-                    glass::draw_cross(batch, ex, ey, d * 0.9, Rgba::hex(pal.sub));
+                    crate::draw_ui::draw_clear_mark(batch, pal, d, ex, ey);
                 }
             }
         }

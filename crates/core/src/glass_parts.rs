@@ -546,18 +546,34 @@ pub fn sheet_cancel(sheet: Rect, rows_h: f32, d: f32) -> Rect {
 // ---- Dialog ----
 
 pub const DIALOG_SIDE_DP: f32 = 32.0;
-pub const DIALOG_R_DP: f32 = 28.0;
+/// Apple's alert corner: the buttons' radius (24) plus the 14 dp between a button and the edge.
+pub const DIALOG_R_DP: f32 = 38.0;
+/// The words of an alert start 22 dp in; its buttons 14 dp in, 48 high, 8 apart.
+pub const DIALOG_PAD_DP: f32 = 22.0;
+pub const DIALOG_BTN_PAD_DP: f32 = 14.0;
+pub const DIALOG_BTN_GAP_DP: f32 = 8.0;
+/// A line of an alert's message (15 dp grey words).
+pub const ALERT_LINE_DP: f32 = 20.0;
 
-/// A confirmation box, centred a little above the middle: 32 in from the sides; a 17 dp
-/// title, `desc_lines` lines of 13 dp text (18 each), 18 dp, then two 44 dp buttons 10
-/// apart, with padding 22 above and 16 below. Returns `(box, [left button, right button])`.
+/// How many lines an alert's message takes in `room_dp`, from the letters (the draw side wraps
+/// to the same number). 15 dp words average about 7.3 dp a letter.
+pub fn alert_lines(text: &str, room_dp: f32) -> usize {
+    ((text.chars().count() as f32 * 7.3 / room_dp.max(60.0)).ceil() as usize).clamp(1, 4)
+}
+
+/// A confirmation box as Apple draws an alert, centred a little above the middle: 32 in from
+/// the sides; a 22 dp padding, the 17 dp title (22 high), 6, `desc_lines` lines of message
+/// (20 each), 22, then two 48 dp capsule buttons 8 apart, 14 in from the edges and 14 above
+/// the bottom. Returns `(box, [left button, right button])`.
 pub fn dialog(width: f32, height: f32, desc_lines: usize, d: f32) -> (Rect, [Rect; 2]) {
-    let h = (22.0 + 21.0 + 6.0 + desc_lines as f32 * ROW_DESC_LINE_DP + 18.0 + CONTROL_DP + 16.0) * d;
+    let btn = BTN_MAIN_DP;
+    let h = (DIALOG_PAD_DP + 22.0 + 6.0 + desc_lines as f32 * ALERT_LINE_DP + 22.0 + btn + DIALOG_BTN_PAD_DP) * d;
     let w = (width - 2.0 * DIALOG_SIDE_DP * d).max(1.0);
     let b = Rect::new(DIALOG_SIDE_DP * d, height * 0.45 - h * 0.5, w, h);
-    let bw = (w - 40.0 * d - 10.0 * d) * 0.5;
-    let by = b.y + b.h - 16.0 * d - CONTROL_DP * d;
-    (b, [Rect::new(b.x + 20.0 * d, by, bw, CONTROL_DP * d), Rect::new(b.x + 20.0 * d + bw + 10.0 * d, by, bw, CONTROL_DP * d)])
+    let (pad, gap) = (DIALOG_BTN_PAD_DP * d, DIALOG_BTN_GAP_DP * d);
+    let bw = (w - 2.0 * pad - gap) * 0.5;
+    let by = b.y + b.h - pad - btn * d;
+    (b, [Rect::new(b.x + pad, by, bw, btn * d), Rect::new(b.x + pad + bw + gap, by, bw, btn * d)])
 }
 
 // ---- Menu ----
@@ -878,16 +894,19 @@ mod tests {
     }
 
     #[test]
-    fn the_dialog_is_32_in_with_two_44_buttons_10_apart() {
+    fn the_dialog_is_32_in_with_two_48_buttons_8_apart_as_apples_alert() {
         for d in DENSITIES {
             let (b, [l, r]) = dialog(360.0 * d, 720.0 * d, 2, d);
             assert!(near(b.x, 32.0 * d) && near(b.w, 296.0 * d));
-            assert!(near(l.h, 44.0 * d) && near(r.h, 44.0 * d) && near(l.w, r.w));
-            assert!(near(r.x - (l.x + l.w), 10.0 * d));
-            assert!(near(l.x - b.x, 20.0 * d) && near(b.x + b.w - (r.x + r.w), 20.0 * d));
-            assert!(near(b.y + b.h - (l.y + l.h), 16.0 * d));
-            assert!(near(b.h, (22.0 + 21.0 + 6.0 + 36.0 + 18.0 + 44.0 + 16.0) * d));
+            assert!(near(l.h, 48.0 * d) && near(r.h, 48.0 * d) && near(l.w, r.w));
+            assert!(near(r.x - (l.x + l.w), 8.0 * d));
+            assert!(near(l.x - b.x, 14.0 * d) && near(b.x + b.w - (r.x + r.w), 14.0 * d));
+            assert!(near(b.y + b.h - (l.y + l.h), 14.0 * d));
+            assert!(near(b.h, (22.0 + 22.0 + 6.0 + 40.0 + 22.0 + 48.0 + 14.0) * d));
         }
+        assert_eq!(alert_lines("Short.", 252.0), 1);
+        assert_eq!(alert_lines(&"x".repeat(90), 252.0), 3);
+        assert_eq!(alert_lines(&"x".repeat(900), 252.0), 4, "never more than four");
     }
 
     #[test]
