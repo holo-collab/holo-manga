@@ -27,7 +27,7 @@ fn tap_at(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
 
 #[test]
 fn the_chapter_list_flows_into_columns_across_then_down() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         // (window dp, columns)
         for (w, want) in [(900.0_f32, 1), (1280.0, 1), (1600.0, 1), (1800.0, 2), (2000.0, 2), (2300.0, 3), (2560.0, 3)] {
             let (_db, st) = wide(w, look);
@@ -69,7 +69,7 @@ fn the_chapter_list_flows_into_columns_across_then_down() {
 
 #[test]
 fn a_click_on_a_row_in_any_column_reaches_that_row() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         let (_db, st) = wide(2560.0, look);
         assert_eq!(st.title_cols().0, 3);
         for i in 0..N {
@@ -113,7 +113,7 @@ fn the_download_mark_at_a_rows_end_is_that_rows() {
 
 #[test]
 fn the_page_is_as_tall_as_its_lines() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         let (_db, one) = wide(1280.0, look);
         let (_db2, three) = wide(2560.0, look);
         assert!(three.title_cols().0 == 3 && one.title_cols().0 == 1);

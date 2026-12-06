@@ -3815,10 +3815,16 @@ impl AppState {
         )
     }
 
-    /// How far the page's column starts in from the sidebar's edge. A page now starts right
-    /// beside the panel (no centring), so this is always 0; `frame_shift` still adds it.
+    /// How far the page's column starts in from the sidebar's edge: 0 in Modern (a page starts
+    /// right beside the panel); Classic centres its column; `frame_shift` adds it.
     pub fn col_inset(&self) -> f32 {
-        0.0
+        // Modern's pages start beside the panel and use the room. Classic keeps its one
+        // centred column of cards at most 720 dp wide.
+        let side = self.side_frame();
+        if self.modern() || side <= 0.0 || !self.column_screen() {
+            return 0.0;
+        }
+        ui_parts::list_column(self.frame_room(), self.density, false).0
     }
 
     /// The most the page is wide on a computer (dp of cards): the pages that lay their items
@@ -3880,7 +3886,7 @@ impl AppState {
             }
         }
         if self.window_width > 0.0 {
-            self.width = if self.desktop && self.side_frame() > 0.0 && self.column_screen() { self.desk_page_width() } else { (self.frame_room() - 2.0 * self.col_inset() - self.pane_left()).max(1.0) };
+            self.width = if self.desktop && self.modern() && self.side_frame() > 0.0 && self.column_screen() { self.desk_page_width() } else { (self.frame_room() - 2.0 * self.col_inset() - self.pane_left()).max(1.0) };
             if self.desktop {
                 // A value the host set is never lost: the page uses the larger of it and the
                 // Modern desktop's own top pad.
@@ -4172,7 +4178,7 @@ impl AppState {
         if self.modern() {
             ui_parts::desktop_grid_modern(self.content_width(), self.density, pad, gap)
         } else {
-            ui_parts::desktop_grid(self.content_width(), self.density, pad, gap)
+            ui_parts::desktop_grid_classic(self.content_width(), self.density, pad, gap)
         }
     }
 
@@ -9072,6 +9078,9 @@ mod more_two_col_tests;
 #[cfg(test)]
 #[path = "desk_wide_tests.rs"]
 mod desk_wide_tests;
+#[cfg(test)]
+#[path = "classic_desk_tests.rs"]
+mod classic_desk_tests;
 pub use ui_settings_pane::SETTINGS_PANE_W_DP;
 #[cfg(test)]
 #[path = "settings_pane_tests.rs"]

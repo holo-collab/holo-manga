@@ -109,43 +109,6 @@ fn rows_below_a_tall_row_are_hit_where_they_are_drawn() {
 }
 
 #[test]
-fn the_wide_page_cards_grow_with_the_wrapped_rows() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let _ = db;
-    // Classic: Modern's computer has the two-column page instead of these cards.
-    for look in [Look::Classic] {
-        let mut st = AppState::new(1.0);
-        st.desktop = true;
-        st.width = 1400.0;
-        st.height = 900.0;
-        st.settings.look = look;
-        st.settings.setup_done = true;
-        st.settings.new_look_note_seen = true;
-        st.set_window_width(1400.0);
-        st.screen = Screen::Settings;
-        assert!(st.settings_wide());
-        let sec = SettingsSection::Translation;
-        let card_h = |st: &AppState| st.settings_wide_layout().boxes.iter().find(|b| b.sec == sec).unwrap().card.h;
-        let lay = st.settings_wide_layout();
-        let frame_w = lay.col_w + if look == Look::Modern { 2.0 * glass_parts::SIDE_DP } else { 0.0 };
-        let (_, note, kind) = st.settings_rows(sec)[8].clone();
-        let room = st.settings_note_room_px(&kind, 0.0, frame_w);
-        st.set_note_measured(&note, room, 1);
-        let before = card_h(&st);
-        st.set_note_measured(&note, room, 3);
-        let after = card_h(&st);
-        let extra = st.settings_row_h_px(3) - st.settings_row_h_px(1);
-        assert!(extra > 0.0 && (after - before - extra).abs() < 0.5, "{look:?}: {before} -> {after}, expected +{extra}");
-        // The rows' rectangles stay stacked.
-        let b = st.settings_wide_layout().boxes.iter().find(|b| b.sec == sec).unwrap().clone();
-        for w in b.rows.windows(2) {
-            assert!((w[1].y - (w[0].y + w[0].h)).abs() < 0.01);
-        }
-        assert!((b.rows.last().map(|r| r.y + r.h).unwrap() - (b.card.y + b.card.h)).abs() < 0.01);
-    }
-}
-
-#[test]
 fn the_qualcomm_row_where_the_chip_cannot_be_used_is_not_tappable() {
     for look in [Look::Modern, Look::Classic] {
         let (db, mut st) = phone(look, SettingsSection::Reader);

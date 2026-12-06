@@ -481,9 +481,10 @@ impl AppState {
         self.screen == Screen::Settings && self.settings_one_page() && !self.more_two_layout()
     }
 
-    /// A computer's window with the side panel, whatever page is showing.
+    /// A computer's window with the side panel in the Modern look, whatever page is showing
+    /// (Classic keeps Settings as a list of sections).
     pub(crate) fn settings_one_page(&self) -> bool {
-        self.desktop && self.window_width > 0.0 && self.window_width / self.density.max(0.01) >= 900.0
+        self.desktop && self.modern() && self.window_width > 0.0 && self.window_width / self.density.max(0.01) >= 900.0
     }
 
     /// How many columns the sections flow into: as many as fit, each at least 400 dp.

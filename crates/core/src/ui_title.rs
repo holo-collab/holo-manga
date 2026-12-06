@@ -912,7 +912,7 @@ impl AppState {
     /// and the wide touch page's right pane.
     pub(crate) fn chapter_cols_for(&self, room: f32) -> (usize, f32) {
         let d = self.density;
-        if (!self.desktop && !self.title_two_pane()) || self.side_frame() <= 0.0 || room < CHAPTER_COLS_MIN_ROOM_DP * d {
+        if (!self.desktop && !self.title_two_pane()) || (self.desktop && !self.modern()) || self.side_frame() <= 0.0 || room < CHAPTER_COLS_MIN_ROOM_DP * d {
             return (1, room);
         }
         let (cols, w) = ui_flow::flow(room, CHAPTER_COL_MIN_DP * d, ui_flow::GAP_DP * d);

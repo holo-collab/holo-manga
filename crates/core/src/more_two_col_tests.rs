@@ -377,7 +377,7 @@ fn a_page_that_was_open_when_the_window_narrowed_goes_back_to_the_more_page() {
 
 #[test]
 fn classic_a_narrow_window_the_fold_and_a_phone_keep_their_pages() {
-    // Classic on a computer, wide: the More page and the three-column Settings.
+    // Classic on a computer, wide: the More page and the list of Settings sections.
     let (db, mut st) = app(1280.0, 800.0, 1.0, Look::Classic, true);
     st.switch_main_tab(MainTab::More, &db);
     st.fit_frame();
@@ -388,7 +388,7 @@ fn classic_a_narrow_window_the_fold_and_a_phone_keep_their_pages() {
     st.push_screen(Screen::Settings);
     st.fit_frame();
     assert_eq!(st.screen, Screen::Settings);
-    assert!(st.settings_wide(), "Classic keeps the three columns");
+    assert!(!st.settings_wide(), "Classic keeps its list of sections");
     // Modern on a computer of 800 dp: the page of sections and the sections.
     let (db, mut st) = app(800.0, 800.0, 1.0, Look::Modern, true);
     st.switch_main_tab(MainTab::More, &db);
@@ -471,8 +471,7 @@ fn choosing_classic_from_the_look_tile_leaves_the_two_columns_for_the_old_page()
     assert_eq!(st.settings.look, Look::Classic);
     st.fit_frame();
     assert!(!st.more_two_col());
-    assert_eq!(st.screen, Screen::Settings, "Classic's one page of every section, scrolled to Appearance");
-    assert_eq!(st.settings_focus, Some(SettingsSection::Appearance));
+    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Appearance), "Classic's own Appearance page");
     // And back to Modern from there: the two columns again.
     st.set_look(Look::Modern, &db);
     st.fit_frame();

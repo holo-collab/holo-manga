@@ -506,26 +506,6 @@ fn the_chapter_list_buttons_say_what_they_do_and_never_overlap() {
 }
 
 #[test]
-fn computer_appearance_settings_leave_out_the_phone_grid_columns() {
-    let db = MangaDb::open_in_memory().unwrap();
-    let mut st = library(true, 1280.0);
-    st.screen = Screen::Settings;
-    st.scroll_y = 0.0;
-    st.fit_frame();
-    let (cols, badges) = (st.settings.library_columns, st.settings.show_unread_badges);
-    // Appearance's card on the one Settings page: the second row is the badges switch on a
-    // computer (there is no grid-columns row).
-    let rows = st.settings_rows(SettingsSection::Appearance);
-    assert!(rows.iter().all(|(t, _, _)| !t.contains("columns")), "{:?}", rows.iter().map(|r| &r.0).collect::<Vec<_>>());
-    let r = st.settings_wide_row_rect(SettingsSection::Appearance, 1).unwrap();
-    st.on_touch(0, st.frame_shift() + r.x + r.w * 0.6, r.y + r.h * 0.5, 1000, &db);
-    st.on_touch(2, st.frame_shift() + r.x + r.w * 0.6, r.y + r.h * 0.5, 1040, &db);
-    assert_eq!(st.settings.library_columns, cols);
-    assert_ne!(st.settings.show_unread_badges, badges);
-    assert!(!SettingsSection::Appearance.subtitle_for(true).contains("columns"));
-}
-
-#[test]
 fn ctrl_f_opens_the_search_of_the_screen_showing() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = library(true, 1280.0);
@@ -713,7 +693,7 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
         (Screen::Downloads, 1560.0), // jobs are independent: they flow into columns
         (Screen::Languages, 1560.0), // independent items flow into columns (each tile well under 760)
     ];
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         for win in [900.0_f32, 1280.0, 2560.0] {
             // Modern: the panel and its 16 gap, and 16 more at the right; Classic's strip is 232.
             let room = if look == Look::Modern { win - 280.0 } else { win - 232.0 };
@@ -747,34 +727,6 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
     assert_eq!((classic.side_frame(), classic.col_inset(), classic.width), (0.0, 0.0, 2560.0 * 1.5));
     // And a window under 900 points has no sidebar and so no column.
     assert_eq!(column_page(800.0, Screen::Settings, Look::Modern).col_inset(), 0.0);
-}
-
-#[test]
-fn a_tap_on_a_column_page_lands_where_the_page_was_drawn_and_the_strip_past_it_is_empty() {
-    let db = MangaDb::open_in_memory().unwrap();
-    // (Classic: Modern's Settings is the two-column page, tested in more_two_col_tests.)
-    let mut st = column_page(2560.0, Screen::Settings, Look::Classic);
-    let d = st.density;
-    let (side, shift) = (st.side_frame(), st.frame_shift());
-    assert_eq!(shift, side, "the page starts right beside the panel");
-    let y = st.top_ins + 27.0 * d;
-    // Past the page's right edge (at 2560 the page stops at 1560 of cards): nothing there.
-    let past = shift + st.width + 40.0 * d;
-    st.on_touch(0, past, y, 0, &db);
-    st.on_touch(2, past, y, 50, &db);
-    assert_eq!(st.screen, Screen::Settings);
-    // Where the back arrow is drawn: 24 dp into the page.
-    st.on_touch(0, shift + 24.0 * d, y, 100, &db);
-    st.on_touch(2, shift + 24.0 * d, y, 150, &db);
-    assert_ne!(st.screen, Screen::Settings, "back");
-    // A row of the one Settings page is hit where it is drawn: the page's x, not the window's.
-    let mut st = column_page(2560.0, Screen::Settings, Look::Classic);
-    let row = st.settings_wide_row_rect(SettingsSection::Browse, 1).unwrap();
-    let before = st.settings.show_nsfw_sources;
-    let (x, y) = (st.frame_shift() + row.x + 30.0 * d, row.y + row.h * 0.5);
-    st.on_touch(0, x, y, 200, &db);
-    st.on_touch(2, x, y, 250, &db);
-    assert_ne!(st.settings.show_nsfw_sources, before, "the 18+ switch flipped");
 }
 
 #[test]

@@ -92,7 +92,7 @@ fn page_w(w: f32, look: Look, cap: f32) -> f32 {
 
 #[test]
 fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         for w in WIDTHS {
             for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::Main(MainTab::More), Screen::Settings] {
                 // Modern's More and Settings on a computer are the one two-column page now (see
@@ -111,7 +111,7 @@ fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
         }
     }
     // Every other list page keeps its rows to 760.
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         for screen in [Screen::UpdateErrors, Screen::TranslationLog, Screen::SourceFilters, Screen::Extensions, Screen::SettingsSub(SettingsSection::AiService)] {
             let (_db, st) = room(2560.0, look, screen.clone());
             // Modern's Extensions page flows into columns across the whole room now.
@@ -136,7 +136,7 @@ fn updates_items(st: &AppState) -> Vec<(f32, f32, f32, f32)> {
 #[test]
 fn updates_cards_flow_into_equal_columns_of_at_least_360_twelve_apart() {
     // (window, Modern columns, Classic columns)
-    for (w, m, c) in [(900.0_f32, 1, 1), (1100.0, 2, 2), (1280.0, 2, 2), (1600.0, 3, 3), (2000.0, 4, 4), (2560.0, 5, 4)] {
+    for (w, m, c) in [(900.0_f32, 1, 1), (1100.0, 2, 1), (1280.0, 2, 1), (1600.0, 3, 1), (2000.0, 4, 1), (2560.0, 5, 1)] {
         for (look, want) in [(Look::Modern, m), (Look::Classic, c)] {
             let (_db, st) = room(w, look, Screen::Main(MainTab::Updates));
             let tag = format!("{look:?} {w}");
@@ -179,7 +179,7 @@ fn updates_at_900_is_the_single_list_it_was() {
 
 #[test]
 fn a_click_on_a_card_in_any_column_opens_that_title_and_the_gap_does_nothing() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         let (db, mut st) = room(1600.0, look, Screen::Main(MainTab::Updates));
         let cells: Vec<UpdCell> = st.updates_cells(0.0).into_iter().filter(|c| matches!(c.row, UpdatesRow::Item(_))).collect();
         assert_eq!(st.updates_columns().0, 3);
@@ -254,7 +254,7 @@ fn history_shows_the_side_column_only_when_the_page_is_1100_wide() {
 
 #[test]
 fn the_side_column_offers_the_latest_unfinished_titles_and_continue_opens_the_reader() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         let (db, mut st) = room(1600.0, look, Screen::Main(MainTab::History));
         let p = st.history_pickup_layout().expect("the side column");
         assert!(!p.cards.is_empty() && p.cards.len() <= 3, "a few titles: {}", p.cards.len());
@@ -276,7 +276,7 @@ fn the_side_column_offers_the_latest_unfinished_titles_and_continue_opens_the_re
 
 #[test]
 fn a_click_on_a_history_row_beside_the_side_column_still_does_what_it_did() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         let (db, mut st) = room(1600.0, look, Screen::Main(MainTab::History));
         let (list, _, _) = st.history_split().unwrap();
         let (hb, d) = (st.page_top(), st.density);
@@ -303,7 +303,7 @@ fn site_tiles(st: &AppState) -> Vec<(f32, f32, f32, f32)> {
 #[test]
 fn source_tiles_flow_into_columns_of_at_least_300_under_their_labels() {
     // Modern's cards have 16 dp margins in the page; Classic's rows are the page.
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         for w in WIDTHS {
             let (_db, st) = room(w, look, Screen::Main(MainTab::Browse));
             let tag = format!("{look:?} {w}");
@@ -345,7 +345,7 @@ fn source_tiles_flow_into_columns_of_at_least_300_under_their_labels() {
 
 #[test]
 fn a_click_on_a_source_tile_opens_that_site_and_its_buttons_are_inside_it() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         let (db, st) = room(1600.0, look, Screen::Main(MainTab::Browse));
         let cells = st.source_cells();
         let sites: Vec<(usize, SrcCell)> = cells.iter().cloned().enumerate().filter(|(_, c)| matches!(c.row, SourceRow::Site(_))).collect();
@@ -401,7 +401,7 @@ fn ext_room(w: f32, look: Look, n: usize) -> (MangaDb, AppState) {
 
 #[test]
 fn extension_rows_flow_into_columns_too_and_a_click_hits_the_row_it_was_drawn_on() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         for w in WIDTHS {
             let (_db, st) = ext_room(w, look, 12);
             let tag = format!("{look:?} {w}");
@@ -439,7 +439,7 @@ fn extension_rows_flow_into_columns_too_and_a_click_hits_the_row_it_was_drawn_on
 
 #[test]
 fn a_click_on_an_extension_tile_in_a_later_column_installs_that_one() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         let (db, st) = ext_room(1600.0, look, 12);
         let counts = if look == Look::Modern { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
         let list = st.filtered_repo_extensions();
@@ -494,149 +494,7 @@ fn more_groups_sit_side_by_side_as_cards_of_at_least_360() {
     }
 }
 
-#[test]
-fn a_click_on_a_more_row_in_any_column_does_what_it_does() {
-    // Modern's wide More is the two-column page now (see more_two_col_tests); Classic keeps its columns.
-    for look in [Look::Classic] {
-        for (row, check) in [(MoreRow::Settings, Screen::Settings), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Categories, Screen::Categories)] {
-            let (db, mut st) = room(2000.0, look, Screen::Main(MainTab::More));
-            assert!(st.more_columns().0 >= 3);
-            let info = st.more_infos().iter().find(|i| i.row == row).cloned().unwrap();
-            let r = Rect::new(info.fx + if look == Look::Modern { 16.0 } else { 0.0 } + 20.0, st.header_bottom() - st.scroll_y + info.y, 120.0, info.h);
-            tap_page(&mut st, &db, r);
-            assert_eq!(st.screen, check, "{look:?}: {row:?}");
-        }
-        // The switches toggle in place.
-        let (db, mut st) = room(2000.0, look, Screen::Main(MainTab::More));
-        let before = st.settings.downloaded_only;
-        let info = st.more_infos().iter().find(|i| i.row == MoreRow::DownloadedOnly).cloned().unwrap();
-        let r = Rect::new(info.fx + info.fw - 60.0, st.header_bottom() - st.scroll_y + info.y, 40.0, info.h);
-        tap_page(&mut st, &db, r);
-        assert_eq!(st.settings.downloaded_only, !before, "{look:?}");
-    }
-}
-
 // ---- Settings ----
-
-#[test]
-fn settings_is_one_page_of_every_section_in_columns_of_at_least_400() {
-    // Modern's wide Settings is the two-column page now (see more_two_col_tests); Classic keeps its columns.
-    for look in [Look::Classic] {
-        for w in WIDTHS {
-            let (_db, st) = room(w, look, Screen::Settings);
-            let tag = format!("{look:?} {w}");
-            assert!(st.settings_wide(), "{tag}");
-            let inset = if look == Look::Modern { 16.0 } else { 0.0 };
-            let lay = st.settings_wide_layout();
-            assert_eq!(lay.cols, ui_flow::flow(st.width - 2.0 * inset, 400.0, 12.0).0, "{tag}");
-            assert_eq!(lay.boxes.len(), WIDE_SECTIONS.len(), "{tag}: every section on the one page");
-            assert_eq!(lay.boxes.iter().map(|b| b.sec).collect::<Vec<_>>(), WIDE_SECTIONS.to_vec(), "{tag}");
-            if lay.cols > 1 {
-                assert!(lay.col_w >= 400.0 - 0.01, "{tag}: {}", lay.col_w);
-            }
-            // Newspaper columns: down one, then down the next, and each ends about level.
-            assert!(lay.boxes.windows(2).all(|p| p[0].col <= p[1].col), "{tag}: reading order");
-            let mut ends = vec![0.0_f32; lay.cols];
-            for b in &lay.boxes {
-                ends[b.col] = ends[b.col].max(b.card.y + b.card.h);
-            }
-            let (tallest, shortest) = (ends.iter().cloned().fold(0.0, f32::max), ends.iter().cloned().filter(|e| *e > 0.0).fold(f32::MAX, f32::min));
-            assert!(lay.cols == 1 || tallest - shortest < 640.0, "{tag}: columns end about level: {ends:?}");
-            for (i, b) in lay.boxes.iter().enumerate() {
-                // Its name sits above the card, never inside it.
-                assert!(b.label.y + b.label.h <= b.card.y + 0.01 && b.label.x == b.card.x, "{tag}: {:?}", b.sec);
-                assert!(b.card.x + b.card.w <= inset + st.width - 2.0 * inset + 0.01, "{tag}: inside the page");
-                assert_eq!(b.rows.len(), st.settings_rows(b.sec).len(), "{tag}: a row for every row of {:?}", b.sec);
-                for r in &b.rows {
-                    assert!(r.x >= b.card.x - 0.01 && r.x + r.w <= b.card.x + b.card.w + 0.01 && r.y >= b.card.y - 0.01 && r.y + r.h <= b.card.y + b.card.h + 0.01, "{tag}: a row is in its card");
-                }
-                for o in &lay.boxes[i + 1..] {
-                    let (a, c) = (Rect::new(b.label.x, b.label.y, b.card.w, b.card.y + b.card.h - b.label.y), Rect::new(o.label.x, o.label.y, o.card.w, o.card.y + o.card.h - o.label.y));
-                    let apart = a.x + a.w <= c.x + 0.01 || c.x + c.w <= a.x + 0.01 || a.y + a.h <= c.y + 0.01 || c.y + c.h <= a.y + 0.01;
-                    assert!(apart, "{tag}: {:?} overlaps {:?}", b.sec, o.sec);
-                }
-            }
-        }
-    }
-    // Under 900 dp the list of sections is as it was.
-    let (_db, st) = room(800.0, Look::Modern, Screen::Settings);
-    assert!(!st.settings_wide());
-}
-
-#[test]
-fn a_click_on_any_row_of_the_one_page_does_what_it_does_on_its_own_page() {
-    // Modern's wide Settings is the two-column page now (more_two_col_tests walks its rows).
-    for look in [Look::Classic] {
-        let (_db, st) = room(1600.0, look, Screen::Settings);
-        let lay = st.settings_wide_layout();
-        for b in lay.boxes.iter() {
-            for k in 0..b.rows.len() {
-                // On the wide page.
-                let (db, mut wide) = room(1600.0, look, Screen::Settings);
-                let at = wide.settings_wide_row_rect(b.sec, k).unwrap();
-                let y_row = at.y;
-                assert!(y_row >= 0.0);
-                // Scroll so the row is on screen.
-                wide.scroll_y = (b.rows[k].y - 300.0).max(0.0);
-                let at = wide.settings_wide_row_rect(b.sec, k).unwrap();
-                tap_page(&mut wide, &db, Rect::new(at.x + 20.0, at.y, 40.0, at.h));
-                // On the section's own page (the call its click makes).
-                let (db2, mut own) = room(1600.0, look, Screen::Settings);
-                own.settings_row_tap(b.sec, k, &db2);
-                let tag = format!("{look:?} {:?} row {k}", b.sec);
-                assert_eq!(format!("{:?}", wide.settings), format!("{:?}", own.settings), "{tag}: the same setting changes");
-                assert_eq!(wide.screen, own.screen, "{tag}: the same page opens");
-                assert_eq!(wide.choice_menu.map(|c| c.0), own.choice_menu.map(|c| c.0), "{tag}: the same list opens");
-                assert_eq!(wide.cmds.len(), own.cmds.len(), "{tag}: the same things are asked of the app");
-            }
-        }
-    }
-}
-
-#[test]
-fn appearance_keeps_its_look_cards_theme_and_frosted_glass_inside_its_card() {
-    let (db, mut st) = room(1600.0, Look::Classic, Screen::Settings);
-    let lay = st.settings_wide_layout();
-    let app = lay.boxes.iter().find(|b| b.sec == SettingsSection::Appearance).unwrap().clone();
-    let [classic, modern] = app.look.expect("the look cards");
-    assert!(app.card.contains(classic.x, classic.y) && app.card.contains(modern.x + modern.w, modern.y + modern.h));
-    // Choosing the Modern card switches the look.
-    let hb0 = st.header_bottom() - st.scroll_y;
-    tap_page(&mut st, &db, Rect::new(modern.x, modern.y + hb0, modern.w, modern.h));
-    assert_eq!(st.settings.look, Look::Modern);
-    // Modern has the Theme choices and the Frosted glass row in the card too.
-    st.fit_frame();
-    let lay = st.settings_wide_layout();
-    let app = lay.boxes.iter().find(|b| b.sec == SettingsSection::Appearance).unwrap().clone();
-    let (_, opts) = app.theme.expect("Theme");
-    let frosted = app.frosted.expect("Frosted glass");
-    assert!(app.card.contains(opts[2].x + opts[2].w - 1.0, opts[2].y) && app.card.contains(frosted.x + 1.0, frosted.y + frosted.h - 1.0));
-    let hb = st.header_bottom();
-    tap_page(&mut st, &db, Rect::new(opts[1].x, opts[1].y + hb, opts[1].w, opts[1].h));
-    assert_eq!(st.settings.theme_mode, ThemeMode::Light);
-    let before = st.settings.frosted_glass;
-    tap_page(&mut st, &db, Rect::new(frosted.x, frosted.y + hb, frosted.w, frosted.h));
-    assert_eq!(st.settings.frosted_glass, !before);
-}
-
-#[test]
-fn a_link_to_a_section_page_goes_to_that_section_of_the_one_page() {
-    // Classic: Modern's link lands on the two-column page with the section chosen (more_two_col_tests).
-    let (_db, mut st) = room(1600.0, Look::Classic, Screen::Main(MainTab::More));
-    st.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
-    assert_eq!(st.screen, Screen::Settings);
-    assert_eq!(st.settings_focus, Some(SettingsSection::DataStorage));
-    st.settings_apply_focus();
-    let b = st.settings_wide_layout().boxes.iter().find(|b| b.sec == SettingsSection::DataStorage).unwrap().clone();
-    assert!(st.scroll_y <= b.label.y, "scrolled to its section");
-    assert_eq!(st.settings_focus, None, "once");
-    // The AI service form is its own page, and a narrow window keeps the sub pages.
-    st.push_screen(Screen::SettingsSub(SettingsSection::AiService));
-    assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::AiService));
-    let (_db, mut narrow) = room(800.0, Look::Modern, Screen::Main(MainTab::More));
-    narrow.push_screen(Screen::SettingsSub(SettingsSection::About));
-    assert_eq!(narrow.screen, Screen::SettingsSub(SettingsSection::About));
-}
 
 // ---- the deep lists with independent items ----
 
@@ -720,42 +578,6 @@ fn nvidia_room(w: f32, look: Look, files_here: bool) -> (MangaDb, AppState) {
 }
 
 #[test]
-fn one_page_settings_greys_nvidia_rows_and_a_click_opens_add_ons() {
-    // Classic; the two-column page has its own version in more_two_col_tests.
-    for look in [Look::Classic] {
-        let (db, mut st) = nvidia_room(1600.0, look, false);
-        assert!(st.settings_wide());
-        let rows = st.settings_rows(SettingsSection::Player);
-        let hdr = st.player_hdr_row();
-        assert_eq!(rows[hdr].1, "Needs NVIDIA's RTX video files. Get them in Add-ons.", "{look:?}: the note sits under the row");
-        assert!(st.settings_row_blocked(SettingsSection::Player, hdr).is_some(), "{look:?}: greyed");
-        // A click on the HDR row opens Add-ons and changes nothing.
-        let r = st.settings_wide_row_rect(SettingsSection::Player, hdr).expect("the row is on the page");
-        tap_page(&mut st, &db, r);
-        assert_eq!(st.screen, Screen::Addons, "{look:?}");
-        assert!(!st.settings.player_rtx_hdr);
-        assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::GetRtxFiles)).count(), 0, "no silent download");
-        // The upscaler row opens its list; NVIDIA's line is greyed and opens Add-ons too.
-        let (db, mut st) = nvidia_room(1600.0, look, false);
-        let idx = (0..st.settings_rows(SettingsSection::Player).len())
-            .find(|&i| st.setting_choice_at(SettingsSection::Player, i) == Some(Choice::PlayerUpscaler))
-            .expect("the upscaler row");
-        let r = st.settings_wide_row_rect(SettingsSection::Player, idx).unwrap();
-        tap_page(&mut st, &db, r);
-        let names = st.choice_options(Choice::PlayerUpscaler).0;
-        let i = names.iter().position(|n| n == "NVIDIA RTX").unwrap();
-        let rows = st.choice_rows();
-        assert!(rows[i].0.h > rows[0].0.h, "{look:?}: a greyed line is taller: its note sits under it");
-        let c = rows[i].0;
-        let (x, y) = (st.frame_shift() + c.x + c.w * 0.5, c.y + c.h * 0.5);
-        st.on_touch(0, x, y, 5_000, &db);
-        st.on_touch(2, x, y, 5_030, &db);
-        assert_eq!(st.screen, Screen::Addons, "{look:?}");
-        assert_ne!(st.settings.player_upscaler, "rtx");
-    }
-}
-
-#[test]
 fn one_page_settings_with_the_files_has_nothing_greyed() {
     let (_db, st) = nvidia_room(1600.0, Look::Modern, true);
     let hdr = st.player_hdr_row();
@@ -787,7 +609,7 @@ fn more_keeps_add_ons_in_the_group_with_downloads_and_the_groups_still_balance()
 
 #[test]
 fn downloads_flow_into_columns_and_a_click_hits_its_own_card() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         for (w, want) in [(900.0_f32, 1), (1280.0, 2), (1600.0, 3), (2560.0, if look == Look::Modern { 5 } else { 4 })] {
             let (db, mut st) = room(w, look, Screen::Downloads);
             for k in 0..7 {
@@ -879,26 +701,6 @@ fn the_titles_are_not_built_again_while_the_history_has_not_changed() {
     db.remove_history(first.chapter_id).unwrap();
     st.reload_history(&db, 0);
     assert_eq!(st.history_pickup_builds, built + 1, "the history changed");
-}
-
-#[test]
-fn classic_more_on_a_wide_window_has_modern_s_three_groups_side_by_side_with_level_tops() {
-    let (_db, st) = room(1700.0, Look::Classic, Screen::Main(MainTab::More));
-    let (cols, col_w) = st.more_columns();
-    assert!(cols >= 3, "{cols}");
-    let infos = st.more_infos();
-    let at = |r: MoreRow| infos.iter().find(|i| i.row == r).cloned().unwrap();
-    // Switches | library things | Settings and About.
-    let (a, b, c) = (at(MoreRow::DownloadedOnly), at(MoreRow::PrivateLibrary), at(MoreRow::Settings));
-    assert!(a.fx < b.fx && b.fx < c.fx, "left to right");
-    assert_eq!((a.y, b.y), (c.y, c.y), "tops level");
-    assert_eq!(at(MoreRow::Incognito).fx, a.fx);
-    for r in [MoreRow::Categories, MoreRow::Downloads, MoreRow::Addons, MoreRow::Translations] {
-        assert_eq!(at(r).fx, b.fx, "{r:?} is in the library things column");
-    }
-    assert_eq!(at(MoreRow::About).fx, c.fx);
-    // Side by side means close: the gap is the normal gutter, not a spread over the window.
-    assert!((b.fx - a.fx - (col_w + 12.0)).abs() < 0.01 && (c.fx - b.fx - (col_w + 12.0)).abs() < 0.01);
 }
 
 #[test]

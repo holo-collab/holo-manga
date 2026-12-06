@@ -172,7 +172,7 @@ impl AppState {
         if self.wide_touch() && self.screen == Screen::Main(MainTab::Updates) {
             return ui_flow::touch_columns(inner, d);
         }
-        if !self.desktop || self.side_frame() <= 0.0 {
+        if !self.desktop || !self.modern() || self.side_frame() <= 0.0 {
             return (1, inner);
         }
         ui_flow::flow(inner, ui_flow::col_min_dp(self.modern(), ui_flow::UPDATES_COL_MIN_DP) * d, ui_flow::GAP_DP * d)

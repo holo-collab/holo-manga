@@ -18,7 +18,7 @@ fn desk_at(dp: f32, cols: u32, look: Look) -> AppState {
 
 #[test]
 fn covers_fill_the_row_with_the_normal_gutter_at_every_width_and_column_setting() {
-    for look in [Look::Modern, Look::Classic] {
+    for look in [Look::Modern] {
         for dp in [360.0, 411.0, 480.0, 600.0, 720.0, 840.0] {
             for cols in [2, 3, 4] {
                 let st = desk_at(dp, cols, look);

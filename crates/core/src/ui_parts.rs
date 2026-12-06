@@ -60,6 +60,22 @@ pub fn desktop_grid(avail: f32, d: f32, pad: f32, gap: f32) -> (usize, f32, f32)
     (cols, if cols == 1 { w.max(40.0) } else { w }, gap)
 }
 
+/// Classic's computer cover grid, as it always was: covers stay 140 to 160 dp wide, as many
+/// columns as fit at 140, and any room left over beyond 160 is shared evenly between the gaps.
+/// (`desktop_grid` now lets the covers fill the row; only Modern wants that.)
+pub fn desktop_grid_classic(avail: f32, d: f32, pad: f32, gap: f32) -> (usize, f32, f32) {
+    let (min_w, max_w) = (140.0 * d, 160.0 * d);
+    let inner = (avail - 2.0 * pad).max(1.0);
+    let cols = (((inner + gap) / (min_w + gap)).floor() as usize).max(1);
+    let ideal = (inner - gap * (cols as f32 - 1.0)) / cols as f32;
+    if cols == 1 {
+        return (1, ideal.max(40.0), gap);
+    }
+    let w = ideal.min(max_w).max(min_w.min(ideal));
+    let spare = inner - w * cols as f32;
+    (cols, w, spare / (cols as f32 - 1.0))
+}
+
 /// The least width a Modern computer's cover gets (dp), by the room the grid has (dp): 140 in a
 /// window with no room to spare, rising to about 150 at a 1280 window (1000 of room), 185 at 1920,
 /// 225 at 2560, and never more than 230.

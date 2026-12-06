@@ -192,27 +192,6 @@ fn a_tap_on_the_card_the_switch_and_a_cover_land_where_they_are_drawn() {
 
 // ---- the page beside the panel ----
 
-#[test]
-fn settings_starts_right_beside_the_panel_and_takes_the_room_up_to_1560() {
-    // Modern's Settings is the two-column page: the list starts beside the panel, and the
-    // section's column right after it (the page is not centred): at 1280 the cards run from
-    // the list's edge to the window's right gap.
-    let st = desk(1280.0, 800.0, Screen::Settings);
-    assert!(st.more_two_col());
-    assert_eq!(st.frame_shift(), 264.0 + MORE_PANE_W_DP);
-    assert_eq!(st.width, 1280.0 - 264.0 - MORE_PANE_W_DP - 16.0);
-    // At 1920 the column stops at 720 of cards, still beside the list.
-    let wide = desk(1920.0, 1080.0, Screen::Settings);
-    assert_eq!(wide.width - 32.0, 720.0);
-    assert_eq!(wide.frame_shift(), 264.0 + MORE_PANE_W_DP);
-    // Classic keeps its one page of every section, up to 1560, beside its panel.
-    let mut c = desk(1920.0, 1080.0, Screen::Settings);
-    c.settings.look = Look::Classic;
-    c.fit_frame();
-    assert_eq!(c.width, 1560.0);
-    assert_eq!(c.frame_shift(), 232.0);
-}
-
 // ---- the title page ----
 
 fn title_page(w: f32, h: f32) -> (MangaDb, AppState) {
