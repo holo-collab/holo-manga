@@ -397,3 +397,23 @@ fn a_sheet_is_flat_inside_with_a_thin_light_line_round_it() {
         assert!((lum(p.x + dp * d) - deep).abs() <= 5, "{dp} dp in, the sheet is as dark as its middle: {} against {deep}", lum(p.x + dp * d));
     }
 }
+
+/// The sheet's round X is the kit's: a disc a shade lighter than the sheet it sits on (not a
+/// darker hole in it).
+#[test]
+fn a_sheets_x_sits_on_a_disc_lighter_than_the_sheet() {
+    use crate::library_screen_tests::state;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    let (_db, mut st) = state(0, true, Look::Modern);
+    shot(&gl, &mut r, &mut pages, &mut st);
+    st.lib_sheet_open = true;
+    let px = settled(&gl, &mut r, &mut pages, &mut st);
+    let p = st.lib_panel().expect("the glass sheet");
+    let d = st.density;
+    let lum = |x: f32, y: f32| px_at(&px, x, y).iter().map(|c| *c as i32).sum::<i32>() / 3;
+    let c = p.bar.close;
+    let sheet = lum(p.panel.x + 40.0 * d, p.panel.y + p.panel.h * 0.5);
+    // Inside the disc, above the cross.
+    let disc = lum(c.x + c.w * 0.5, c.y + c.h * 0.2);
+    assert!(disc >= sheet + 12, "the disc is lighter than the sheet: {disc} against {sheet}");
+}
