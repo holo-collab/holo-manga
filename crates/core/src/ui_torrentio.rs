@@ -178,6 +178,8 @@ impl AppState {
         s.torrentio_up_kbps = 500;
         s.torrentio_mobile_data = false;
         s.torrentio_link.clear();
+        // The database is told with the next save the host makes after this turn.
+        self.settings_unsaved = true;
     }
 
     // ---- the first-use notice ----

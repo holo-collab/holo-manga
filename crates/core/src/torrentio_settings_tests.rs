@@ -288,3 +288,19 @@ fn the_page_measures_the_same_as_the_other_settings_pages() {
         }
     }
 }
+
+#[test]
+fn removing_the_addon_puts_its_settings_back_in_the_database_too() {
+    let (db, mut st) = with_addon(false, Look::Modern);
+    st.settings.torrentio_store_gb = 50;
+    st.settings.torrentio_up_kbps = 0;
+    st.settings.torrentio_mobile_data = true;
+    st.settings.torrentio_link = "https://torrentio.strem.fun/qualityfilter=4k".into();
+    db.save_settings(&st.settings).unwrap();
+    assert_eq!(db.load_settings().torrentio_store_gb, 50);
+    st.on_addon_deleted(Addon::Torrentio);
+    // What the host does after every turn: keep what changed.
+    st.save_settings_if_changed(&db);
+    let kept = db.load_settings();
+    assert_eq!((kept.torrentio_store_gb, kept.torrentio_up_kbps, kept.torrentio_mobile_data, kept.torrentio_link.as_str()), (0, 500, false, ""), "the database still holds the removed add-on's settings");
+}
