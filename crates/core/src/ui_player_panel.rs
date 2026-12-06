@@ -10,8 +10,9 @@ use crate::player::PlayerPanel;
 pub enum PanelAct {
     Subs(Option<usize>),
     Speed(f32),
-    Episode(usize),
-    /// Modern settings list: go to the quality, speed or episode panel.
+    /// Modern settings list: the episode list panel (the same one the bar's list button opens).
+    OpenEpisodes,
+    /// Modern settings list: go to the quality, speed or other panel.
     Open(PlayerPanel),
     /// Modern settings list: lock the screen against stray touches.
     Lock,
@@ -23,8 +24,6 @@ pub enum PanelAct {
     NeedsAddon(crate::addons::Addon),
     PrevEpisode,
     NextEpisode,
-    /// Modern settings list on a narrow phone: turn the screen (the bar has no room for it).
-    Rotate,
 }
 
 const SPEEDS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
@@ -87,17 +86,17 @@ impl AppState {
                 out.push(("Quality".to_string(), false, Some(PanelAct::Open(PlayerPanel::Quality))));
                 out.push(("Speed".to_string(), false, Some(PanelAct::Open(PlayerPanel::Speed))));
                 out.push(("Picture".to_string(), false, Some(PanelAct::Open(PlayerPanel::Look))));
+                if self.modern() && !self.player_shows_subs_button() {
+                    out.push(("Subtitles".to_string(), false, Some(PanelAct::Open(PlayerPanel::Subtitles))));
+                }
                 if p.episodes.len() > 1 {
-                    out.push(("Episodes".to_string(), false, Some(PanelAct::Open(PlayerPanel::Episodes))));
+                    out.push(("Episodes".to_string(), false, Some(PanelAct::OpenEpisodes)));
                 }
                 if p.has_prev_episode() {
                     out.push(("Previous episode".to_string(), false, Some(PanelAct::PrevEpisode)));
                 }
                 if p.has_next_episode() {
                     out.push(("Next episode".to_string(), false, Some(PanelAct::NextEpisode)));
-                }
-                if self.player_shows_rotate() && !self.player_rotate_on_bar() {
-                    out.push(("Rotate screen".to_string(), false, Some(PanelAct::Rotate)));
                 }
                 if self.player_shows_lock() {
                     out.push(("Lock the screen".to_string(), false, Some(PanelAct::Lock)));
@@ -148,12 +147,6 @@ impl AppState {
                 for s in SPEEDS {
                     let label = if s == 1.0 { "Normal".to_string() } else { speed_label(s) };
                     out.push((label, (p.speed - s).abs() < 0.01, Some(PanelAct::Speed(s))));
-                }
-            }
-            PlayerPanel::Episodes => {
-                out.push(("Episodes".to_string(), false, None));
-                for (i, e) in p.episodes.iter().enumerate() {
-                    out.push((e.name.clone(), i == p.episode_idx, Some(PanelAct::Episode(i))));
                 }
             }
         }
@@ -282,14 +275,9 @@ impl AppState {
         }
         if let Some(PanelAct::Open(panel)) = pick {
             // From the settings list: the next panel opens in place of it.
-            let row_h = self.player_drawer_row_h();
             if let Some(p) = self.player.as_mut() {
                 p.panel = panel;
-                p.drawer_scroll = if panel == PlayerPanel::Episodes {
-                    ((p.episode_idx as f32 + 1.0) * row_h - self.height * 0.5).max(0.0)
-                } else {
-                    0.0
-                };
+                p.drawer_scroll = 0.0;
                 p.osd_until = now + 3_500;
             }
             return;
@@ -299,6 +287,7 @@ impl AppState {
             p.osd_until = now + 3_500;
         }
         match pick {
+            Some(PanelAct::OpenEpisodes) => self.open_jump_list(),
             Some(PanelAct::Lock) => {
                 if let Some(p) = self.player.as_mut() {
                     p.locked = true;
@@ -306,7 +295,6 @@ impl AppState {
                     p.lock_hint_until = now + 2_000;
                 }
             }
-            Some(PanelAct::Rotate) => self.player_rotate(now),
             Some(PanelAct::PrevEpisode) => self.player_prev_episode(db),
             Some(PanelAct::NextEpisode) => self.player_next_episode(db),
             Some(PanelAct::Open(_)) => {}
@@ -323,14 +311,6 @@ impl AppState {
                     p.hud = Some((crate::player::Hud::Speed(s), now + 800));
                 }
                 self.cmds.push(AppCmd::SetPlayerSpeed { speed: s });
-            }
-            Some(PanelAct::Episode(i)) => {
-                if self.player.as_ref().is_some_and(|p| p.episode_idx != i) {
-                    self.player_progress(db, true);
-                    let Some(p) = self.player.as_ref() else { return };
-                    let (m, eps) = (p.manga.clone(), p.episodes.clone());
-                    self.open_player(m, eps, i);
-                }
             }
             None => {}
         }

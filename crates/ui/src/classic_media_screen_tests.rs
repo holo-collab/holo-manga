@@ -63,7 +63,6 @@ pub(crate) fn media_states(gl: &Gl, pages: &mut PagePass, look: Look) -> Vec<(&'
     out.push(("player-nointro", player_state(look, false, None, false), true));
     out.push(("player-drawer", player_state(look, false, Some(PlayerPanel::Menu), false), true));
     out.push(("player-drawer-quality", player_state(look, false, Some(PlayerPanel::Quality), false), true));
-    out.push(("player-drawer-episodes", player_state(look, false, Some(PlayerPanel::Episodes), false), true));
     out.push(("player-error", player_state(look, false, None, true), true));
     out
 }

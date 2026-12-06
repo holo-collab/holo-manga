@@ -185,7 +185,6 @@ fn the_player_in_landscape() {
         ("player-classic", Look::Classic, false, None, false),
         ("player-drawer", Look::Modern, false, Some(PlayerPanel::Menu), false),
         ("player-drawer-quality", Look::Modern, false, Some(PlayerPanel::Quality), false),
-        ("player-drawer-episodes", Look::Modern, false, Some(PlayerPanel::Episodes), false),
         ("player-error", Look::Modern, false, None, true),
         ("player-drawer-classic", Look::Classic, false, Some(PlayerPanel::Menu), false),
     ] {
@@ -279,13 +278,7 @@ fn the_player_with_the_rotate_button_sideways_and_upright() {
                     break;
                 }
             }
-            // On a narrow bar the button lives in the settings list instead ("Rotate screen"), so its
-            // bar box is empty; that move is covered by the core tests.
-            if rr.w == 0.0 {
-                assert!(!st.player_rotate_on_bar(), "{lname}: no bar box but the bar claims the button");
-                save(&format!("player-rot-{lname}-{}", if upright { "upright" } else { "sideways" }), &px);
-                continue;
-            }
+            assert!(rr.w > 0.0, "{lname}: the rotate button stays on the bar, narrow or not");
             // The button is drawn on its box: a good many pixels in it differ from its corner's.
             let at = |x: f32, y: f32| -> [i32; 3] {
                 let i = ((y as usize) * w as usize + x as usize) * 4;

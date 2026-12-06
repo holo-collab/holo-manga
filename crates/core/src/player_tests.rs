@@ -562,8 +562,13 @@ fn speed_button_opens_a_list_of_speeds() {
 fn episodes_button_lists_the_episodes() {
     let (db, mut st) = playing_state();
     tap_menu_line(&mut st, &db, "Episodes", 10_000);
-    assert_eq!(panel_labels(&st), ["Episodes", "Episode 2", "Episode 1 *"]);
-    tap_panel(&mut st, &db, "Episode 2", 12_000);
+    // The row opens the episode list panel (the drawer closes), and a pick there switches.
+    assert!(st.jump_open, "the menu's Episodes row opens the episode list panel");
+    assert!(!st.player.as_ref().unwrap().drawer_open);
+    let rows = st.jump_rows().unwrap().rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(rows, ["Episode 2", "Episode 1"]);
+    let r = st.jump_row_rect(0).unwrap();
+    tap(&mut st, &db, r.x + r.w * 0.5, r.y + r.h * 0.5, 12_000);
     assert_eq!(st.player.as_ref().unwrap().episode().name, "Episode 2");
 }
 

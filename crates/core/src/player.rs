@@ -83,7 +83,6 @@ pub enum PlayerPanel {
     Quality,
     Subtitles,
     Speed,
-    Episodes,
     /// The picture settings: upscaler, smooth motion, its method and RTX HDR.
     Look,
     Upscaler,

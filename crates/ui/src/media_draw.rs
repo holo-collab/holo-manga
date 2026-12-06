@@ -291,12 +291,14 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
         }
         icon(batch, LineIcon::Chapters, l, d, if st.jump_open { Rgba::hex(pal.accent) } else { soft });
     }
-    let c = st.player_subs_rect();
-    let on = p.sub_track.is_some();
-    if on {
-        lit(batch, pal, c, d);
+    if st.player_shows_subs_button() {
+        let c = st.player_subs_rect();
+        let on = p.sub_track.is_some();
+        if on {
+            lit(batch, pal, c, d);
+        }
+        icon(batch, LineIcon::List, c, d, if on { Rgba::hex(pal.accent) } else { soft });
     }
-    icon(batch, LineIcon::List, c, d, if on { Rgba::hex(pal.accent) } else { soft });
     let sets = st.player_settings_rect();
     let open = p.drawer_open && p.panel == manga_core::player::PlayerPanel::Menu;
     if open {

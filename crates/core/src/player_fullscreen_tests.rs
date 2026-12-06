@@ -121,7 +121,7 @@ fn panel_scene(look: Look, panel: Option<PlayerPanel>) -> (MangaDb, AppState) {
     (db, st)
 }
 
-const PANELS: [Option<PlayerPanel>; 9] = [
+const PANELS: [Option<PlayerPanel>; 8] = [
     None,
     Some(PlayerPanel::Menu),
     Some(PlayerPanel::Look),
@@ -130,7 +130,6 @@ const PANELS: [Option<PlayerPanel>; 9] = [
     Some(PlayerPanel::Speed),
     Some(PlayerPanel::Subtitles),
     Some(PlayerPanel::Quality),
-    Some(PlayerPanel::Episodes),
 ];
 
 #[test]

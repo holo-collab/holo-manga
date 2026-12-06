@@ -407,7 +407,7 @@ fn the_menu_has_a_row_for_every_control_that_left_the_bar() {
     let (db, mut st) = player(Look::Modern);
     open_menu(&mut st, &db);
     let acts: Vec<_> = menu_rows(&st).into_iter().filter_map(|(_, _, a)| a).collect();
-    for want in [PanelAct::Open(PlayerPanel::Quality), PanelAct::Open(PlayerPanel::Speed), PanelAct::Open(PlayerPanel::Episodes), PanelAct::Lock, PanelAct::PrevEpisode, PanelAct::NextEpisode] {
+    for want in [PanelAct::Open(PlayerPanel::Quality), PanelAct::Open(PlayerPanel::Speed), PanelAct::OpenEpisodes, PanelAct::Lock, PanelAct::PrevEpisode, PanelAct::NextEpisode] {
         assert!(acts.contains(&want), "the menu lacks {want:?}");
     }
     assert_eq!(menu_rows(&st)[0].2, None, "a section label comes first");
@@ -426,7 +426,6 @@ fn the_menu_rows_open_quality_speed_and_episodes() {
     for (act, panel) in [
         (PanelAct::Open(PlayerPanel::Quality), PlayerPanel::Quality),
         (PanelAct::Open(PlayerPanel::Speed), PlayerPanel::Speed),
-        (PanelAct::Open(PlayerPanel::Episodes), PlayerPanel::Episodes),
     ] {
         let (db, mut st) = player(Look::Modern);
         open_menu(&mut st, &db);
@@ -434,6 +433,15 @@ fn the_menu_rows_open_quality_speed_and_episodes() {
         assert!(pl(&st).drawer_open, "{act:?} keeps the drawer open");
         assert_eq!(pl(&st).panel, panel);
     }
+}
+
+#[test]
+fn the_menu_episodes_row_opens_the_episode_list_panel_and_the_old_drawer_list_is_gone() {
+    let (db, mut st) = player(Look::Modern);
+    open_menu(&mut st, &db);
+    tap_row(&mut st, &db, PanelAct::OpenEpisodes);
+    assert!(st.jump_open && !pl(&st).drawer_open);
+    assert_eq!(st.jump_rows().unwrap().title, "Episodes");
 }
 
 #[test]

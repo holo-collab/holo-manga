@@ -359,7 +359,7 @@ impl AppState {
         } else if self.player_rotate_on_bar() {
             self.player_rotate_rect().x
         } else if self.modern() {
-            self.player_subs_rect().x
+            if self.player_shows_subs_button() { self.player_subs_rect().x } else { self.player_settings_rect().x }
         } else {
             self.player_look_rect().x
         };
@@ -378,7 +378,13 @@ impl AppState {
         if !self.player_shows_list() {
             return Rect::new(0.0, 0.0, 0.0, 0.0);
         }
-        let left = if self.player_rotate_on_bar() { self.player_rotate_rect() } else { self.player_subs_rect() };
+        let left = if self.player_rotate_on_bar() {
+            self.player_rotate_rect()
+        } else if self.player_shows_subs_button() {
+            self.player_subs_rect()
+        } else {
+            self.player_settings_rect()
+        };
         Rect::new(left.x - MEDIA_BTN_DP * self.density, left.y, MEDIA_BTN_DP * self.density, left.h)
     }
 

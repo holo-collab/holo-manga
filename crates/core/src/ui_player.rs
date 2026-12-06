@@ -28,10 +28,10 @@ impl AppState {
         !self.desktop
     }
 
-    /// The rotate button sits on the bar except on a narrow phone, where the bar's four buttons
-    /// would leave the title no room: there it is a row of the settings list ("Rotate screen").
+    /// The rotate button is always on the bar of a phone (an upright phone needs it most). On a
+    /// narrow bar it is the Subtitles button that gives way (see `player_shows_subs_button`).
     pub fn player_rotate_on_bar(&self) -> bool {
-        self.player_shows_rotate() && !self.player_narrow_bar()
+        self.player_shows_rotate()
     }
 
     /// The rotate button: the first of the small buttons, left of subtitles (Classic's old row:
@@ -42,7 +42,7 @@ impl AppState {
         }
         let d = self.density;
         if self.modern() {
-            let s = self.player_subs_rect();
+            let s = if self.player_shows_subs_button() { self.player_subs_rect() } else { self.player_settings_rect() };
             return Rect::new(s.x - MEDIA_BTN_DP * d, s.y, MEDIA_BTN_DP * d, s.h);
         }
         let l = self.player_look_rect();
@@ -135,6 +135,9 @@ impl AppState {
     pub fn player_subs_rect(&self) -> Rect {
         let d = self.density;
         if self.modern() {
+            if !self.player_shows_subs_button() {
+                return Rect::new(0.0, 0.0, 0.0, 0.0);
+            }
             let s = self.player_settings_rect();
             return Rect::new(s.x - MEDIA_BTN_DP * d, s.y, MEDIA_BTN_DP * d, s.h);
         }
@@ -143,8 +146,13 @@ impl AppState {
     }
 
     pub fn player_shows_subs_button(&self) -> bool {
-        // Modern keeps the icon on the bar, as the board does; its list says "Off" alone.
-        self.modern() || self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty())
+        // Modern keeps the icon on the bar, as the board does; its list says "Off" alone. On a
+        // narrow bar there is no room: the settings list has a row "Subtitles" instead.
+        if self.modern() {
+            !self.player_narrow_bar()
+        } else {
+            self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty())
+        }
     }
 
     /// Kotlin's answer to `FetchSubtitle`. Answers for a track no longer chosen are dropped.
@@ -654,6 +662,10 @@ impl AppState {
                 self.open_jump_list();
                 return;
             }
+            if eps_shown && eps_b.contains(x, y) {
+                self.open_jump_list();
+                return;
+            }
             let panel = if subs_shown && subs.contains(x, y) {
                 Some(PlayerPanel::Subtitles)
             } else if modern && settings.contains(x, y) {
@@ -662,23 +674,15 @@ impl AppState {
                 Some(PlayerPanel::Quality)
             } else if speed_b.contains(x, y) {
                 Some(PlayerPanel::Speed)
-            } else if eps_shown && eps_b.contains(x, y) {
-                Some(PlayerPanel::Episodes)
             } else if !modern && look_b.contains(x, y) {
                 Some(PlayerPanel::Look)
             } else {
                 None
             };
             if let Some(panel) = panel {
-                let row_h = if modern { 44.0 } else { 52.0 } * self.density;
                 p.drawer_open = true;
                 p.panel = panel;
-                // The episode list opens with the playing episode in view.
-                p.drawer_scroll = if panel == PlayerPanel::Episodes {
-                    ((p.episode_idx as f32 + 1.0) * row_h - self.height * 0.5).max(0.0)
-                } else {
-                    0.0
-                };
+                p.drawer_scroll = 0.0;
                 return;
             }
             if let (Some(r), Some((_, end))) = (intro, p.intro_ms)
