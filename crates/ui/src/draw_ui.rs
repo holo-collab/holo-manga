@@ -1026,12 +1026,16 @@ fn draw_inline_field(batch: &mut Batch, st: &AppState, m: f32) {
     let band = Rect::new(st.content_left(), 0.0, st.content_width(), st.header_bottom());
     batch.rect(band, Rgba::hex(bar_fill(st, pal)).with_alpha(cover), 0.0);
     let live = manga_draw::glass::Live { materialise: sh.materialise, thickness: sh.thickness, ..Default::default() };
-    glass::glass_surface_live(batch, pal, d, Rect::new(sh.x, sh.y, sh.w, sh.h), sh.radius, control_glass(st), bg(st), false, live);
+    let _ = live;
+    // The kit's search field: a plain filled capsule (it still grows out of its button).
+    glass::draw_search_field(batch, pal, d, Rect::new(sh.x, sh.y, sh.w, sh.h), sh.radius, sh.materialise);
     if sh.words > 0.01 {
         let ink = glass::glass_ink(pal, false).with_alpha(sh.words);
         let cy = f.y + f.h * 0.5;
         glass::draw_back_chevron(batch, f.x + 22.0 * d, cy, d, ink);
-        glass::draw_cross(batch, f.x + f.w - 22.0 * d, cy, d, ink);
+        if sh.words > 0.6 {
+            glass::draw_clear_disc(batch, pal, d, f.x + f.w - 22.0 * d, cy);
+        }
     }
 }
 
@@ -1069,10 +1073,10 @@ fn draw_inline_search_header(gl: &manga_platform::Gl, r: &mut Renderer, batch: &
             batch.rect(Rect::new(cx, 0.0, cw, hb), Rgba::hex(under), 0.0);
             glass::draw_capsule(batch, pal, d, back, fill, under);
             glass::draw_back_chevron(batch, back.x + back.w * 0.5, cy, d, glass::glass_ink(pal, false));
-            glass::draw_capsule(batch, pal, d, field, fill, under);
+            glass::draw_search_field(batch, pal, d, field, field.h * 0.5, 1.0);
             let ink = glass::glass_ink(pal, false);
             draw_search_icon(batch, field.x + 26.0 * d, field.y + field.h * 0.5, d, ink);
-            glass::draw_cross(batch, cross.x + cross.w * 0.5 - 4.0 * d, cross.y + cross.h * 0.5, d, ink);
+            glass::draw_clear_disc(batch, pal, d, cross.x + cross.w * 0.5 - 4.0 * d, cross.y + cross.h * 0.5);
             return;
         }
         let (x0, x1) = (back.x + back.w + 12.0 * d, clear.x - 12.0 * d);
@@ -1808,14 +1812,14 @@ fn draw_search_header_with_lang(
         let back = h.lead.unwrap_or_default();
         glass::draw_capsule(batch, pal, d, back, fill, under);
         glass::draw_back_chevron(batch, back.x + back.w * 0.5, back.y + back.h * 0.5, d, glass::glass_ink(pal, false));
-        glass::draw_capsule(batch, pal, d, field, fill, under);
+        glass::draw_search_field(batch, pal, d, field, field.h * 0.5, 1.0);
         let ink = glass::glass_ink(pal, false);
         draw_search_icon(batch, field.x + 26.0 * d, field.y + field.h * 0.5, d, ink);
         let em = pal.px(Role::Body, d);
         let room = (cross.x - field.x - 50.0 * d).max(20.0 * d);
         let base = manga_core::ui::ui_parts::label_baseline(field.y, field.h, em);
         r.text(gl, batch, &st.global_query, field.x + 50.0 * d, base, em, room, Rgba::hex(pal.text), pal.weight(Role::Body));
-        glass::draw_cross(batch, cross.x + cross.w * 0.5 - 4.0 * d, cross.y + cross.h * 0.5, d, ink);
+        glass::draw_clear_disc(batch, pal, d, cross.x + cross.w * 0.5 - 4.0 * d, cross.y + cross.h * 0.5);
         return;
     }
     if pal.round {

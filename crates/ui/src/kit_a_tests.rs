@@ -53,3 +53,50 @@ fn the_main_round_button_is_filled_with_the_accent_and_has_the_rim() {
         assert!(inst.iter().any(|i| i.params[1] > 0.0), "the rim");
     }
 }
+
+#[test]
+fn the_search_field_is_a_plain_filled_capsule_not_glass_and_its_clear_mark_is_a_grey_disc() {
+    use crate::glass::{draw_clear_disc, draw_search_field};
+    use manga_draw::batch::KIND_GLASS;
+    for (name, p) in [("dark", &MODERN_DARK), ("light", &MODERN_LIGHT)] {
+        let r = Rect::new(10.0, 10.0, 300.0 * D, 44.0 * D);
+        let mut b = Batch::new();
+        draw_search_field(&mut b, p, D, r, r.h * 0.5, 1.0);
+        let inst = b.instances();
+        assert_eq!(inst.len(), 1, "{name}: one flat piece, no shadow, no rim, no bevel");
+        assert!(inst.iter().all(|i| i.params[3] != KIND_GLASS), "{name}: not glass");
+        let q = |v: f32| (v * 255.0).round() as u32;
+        let c = inst[0].color;
+        assert_eq!((q(c[0]) << 16) | (q(c[1]) << 8) | q(c[2]), p.raised, "{name}: Apple's neutral field grey");
+        assert_eq!(inst[0].params[0], r.h * 0.5, "{name}: fully round ends");
+        // The clear mark: a round grey disc with the cross cut out of it.
+        let mut b = Batch::new();
+        draw_clear_disc(&mut b, p, D, 100.0, 100.0);
+        let inst = b.instances();
+        assert!(inst.iter().any(|i| i.rect[2] == i.rect[3] && i.params[0] >= i.rect[2] * 0.5 - 0.01 && i.params[1] == 0.0), "{name}: a disc");
+        assert!(inst.len() >= 3, "{name}: and the cross strokes on it");
+    }
+}
+
+#[test]
+fn the_slider_knob_is_apples_white_capsule_37_by_24_and_the_fill_is_the_accent() {
+    manga_core::motion::set_lens(false);
+    manga_core::motion::set_touch(None);
+    manga_core::motion::set_frame(false, 9100, 0.0);
+    let touch = Rect::new(100.0, 100.0, 300.0 * D, 44.0 * D);
+    let mut b = Batch::new();
+    crate::media_draw::slider(&mut b, D, touch, 0.4, false, false);
+    let inst = b.instances();
+    let knob = inst.iter().find(|i| (i.rect[2] - 37.0 * D).abs() < 0.5 && (i.rect[3] - 24.0 * D).abs() < 0.5).expect("a 37 by 24 knob");
+    assert!(knob.color[0] > 0.99 && knob.color[1] > 0.99 && knob.color[2] > 0.99, "white");
+    assert!((knob.params[0] - 12.0 * D).abs() < 0.5, "a capsule: round ends");
+    let fill = inst.iter().find(|i| i.rect[3] == 4.0 * D && i.color[2] > 0.9 && i.color[0] < 0.1 && i.color[1] > 0.4).expect("the accent fill");
+    assert!((fill.color[1] * 255.0 - 145.0).abs() < 2.0, "0091FF");
+    // At either end the knob stays inside the slider's width.
+    for frac in [0.0, 1.0] {
+        let mut b = Batch::new();
+        crate::media_draw::slider(&mut b, D, touch, frac, false, false);
+        let k = b.instances().iter().find(|i| (i.rect[2] - 37.0 * D).abs() < 0.5).unwrap().rect;
+        assert!(k[0] >= touch.x - 0.5 && k[0] + k[2] <= touch.x + touch.w + 0.5, "frac {frac}: {k:?}");
+    }
+}

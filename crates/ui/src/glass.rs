@@ -185,6 +185,24 @@ pub(crate) fn draw_capsule_formed(batch: &mut Batch, pal: &Palette, d: f32, rect
     glass_surface_live(batch, pal, d, rect, rect.h * 0.5, fill, under, false, live);
 }
 
+/// The kit's search field: a plain capsule in the neutral field grey (no glass, no rim, no
+/// shadow), `strength` 0..1 while it grows out of its button. Its words and magnifier are laid
+/// over it by the caller.
+pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect: Rect, radius: f32, strength: f32) {
+    batch.rect(rect, Rgba::hex(pal.raised).with_alpha(strength), radius);
+}
+
+/// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
+/// own grey, centred at (`cx`, `cy`).
+pub(crate) fn draw_clear_disc(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
+    batch.circle(cx, cy, 9.0 * d, Rgba::hex(pal.sub));
+    let k = 3.2 * d;
+    let w = 1.7 * d;
+    let hole = Rgba::hex(pal.raised);
+    batch.stroke(cx - k, cy - k, cx + k, cy + k, w, hole);
+    batch.stroke(cx + k, cy - k, cx - k, cy + k, w, hole);
+}
+
 // ---- Icons that sit in the 44 dp boxes (20 dp drawn) ----
 
 /// The back chevron: two strokes, like the mockup's `M15 5l-7 7 7 7`.
@@ -391,24 +409,32 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     let t0 = seg.thumbs[0];
     let thumb = Rect::new(t0.x + place * t0.w, t0.y, t0.w, t0.h);
     let mut lens_lift = -1.0f32;
-    if pal.round && manga_core::motion::lens_on() {
-        // Frosted glass on: the thumb is glass. It lifts a little while the pointer is on the
-        // control and while it travels to the other part.
-        let lift = manga_core::motion::lift_at((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)));
-        // White glass on the light page; on the dark page a lighter veil, so the white words stay readable.
-        draw_lens(batch, pal, d, thumb, lens_body(pal), lift, 0.0, fade);
-        lens_lift = lift;
+    // The kit's chosen segment: a lighter round capsule on the dark track. Flat at rest, with its
+    // small shadow; while the pointer is on the control and while it travels it turns to the glass
+    // lens (the same piece as the tab bar's mark), the flat capsule giving way as the lens lifts.
+    let lift = if pal.round && manga_core::motion::lens_on() {
+        manga_core::motion::lift_at((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)))
     } else {
+        0.0
+    };
+    let flat = fade * (1.0 - lift.clamp(0.0, 1.0));
+    if flat > 0.003 {
         // The thumb has a small shadow of its own (the mockup's lift2).
         let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
-        batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * fade), thumb.h * 0.5, blur * d);
-        batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), thumb.h * 0.5);
+        batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * flat), thumb.h * 0.5, blur * d);
+        batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * flat), thumb.h * 0.5);
+    }
+    if lift > 0.003 {
+        // White glass on the light page; on the dark page a lighter veil, so the words stay readable.
+        draw_lens(batch, pal, d, thumb, lens_body(pal), lift, 0.0, fade);
+        lens_lift = lift;
     }
     for (i, label) in labels.iter().enumerate().take(seg.n) {
         let t = seg.thumbs[i];
         // The words take the chosen colour as the thumb arrives under them.
         let near = (1.0 - (place - i as f32).abs()).clamp(0.0, 1.0);
-        let (on_c, off_c) = (Rgba::hex(pal.text), Rgba::hex(pal.sub));
+        // The kit: every label is in the normal text colour; the thumb alone marks the chosen one.
+        let (on_c, off_c) = (Rgba::hex(pal.text), Rgba::hex(if pal.round { pal.text } else { pal.sub }));
         let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * near;
         let room = (t.w - 8.0 * d).max(8.0);
         let tw = r.measure(label, em, room, pal.weight(Role::TabLabel));

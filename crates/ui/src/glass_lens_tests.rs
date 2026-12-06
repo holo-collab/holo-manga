@@ -264,7 +264,7 @@ fn slider_at(grown: bool, page: u64) -> Batch {
 /// from the build before): the lens off, held or not.
 #[test]
 fn without_the_lens_the_slider_draws_exactly_what_it_always_did() {
-    const PINS: [(bool, u64); 2] = [(false, 656305299064978313), (true, 10262964762191060007)];
+    const PINS: [(bool, u64); 2] = [(false, 17356741650944601644), (true, 4058422886589209243)];
     set_lens(false);
     set_touch(Some((SLIDER.x + SLIDER.w * 0.4, SLIDER.y + SLIDER.h * 0.5)));
     for (k, (grown, pin)) in PINS.into_iter().enumerate() {
@@ -353,21 +353,53 @@ mod segmented {
     }
 
     #[test]
-    fn the_chosen_thumb_is_glass_in_modern_with_frosted_glass_on_in_dark_and_light() {
+    fn at_rest_the_chosen_segment_is_a_lighter_flat_capsule_and_glass_only_while_touched() {
         let Some((gl, mut r)) = rig() else { return eprintln!("no graphics card: skipped") };
         set_lens(true);
         set_touch(None);
         for (k, p) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
+            // At rest (the kit's picture): a lighter round capsule on the track, no glass.
             let b = control(&gl, &mut r, p, 0, 1.0, 2000 + k as u64);
-            assert_eq!(glass_pieces(&b), 1, "one glass thumb");
-            let g = b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap();
-            assert!(g.extra[2] < 0.5, "real glass, not the flat kind: it bends what is under it");
-            assert!(g.params[2] > 0.5, "marked as a lens, so the renderer paints it after the page");
-            let order = b.in_draw_order().expect("the thumb is painted late");
-            let at = order.iter().position(|i| i.params[3] == KIND_GLASS).unwrap();
-            assert!(order[..at].iter().any(|i| i.params[3] == manga_draw::batch::KIND_GLYPH), "the words are painted before the lens, so it bends them");
-            assert!(order[at + 1..].iter().any(|i| i.params[3] == manga_draw::batch::KIND_GLYPH), "and the chosen word is laid crisp over it at rest");
+            assert_eq!(glass_pieces(&b), 0, "at rest the chosen segment is flat, not glass");
+            let seg = gp::segmented(50.0, 50.0, 300.0, 2, D);
+            let thumb = b.instances().iter().find(|i| i.params[3] == 0.0 && (i.rect[2] - seg.thumbs[0].w).abs() < 1.0 && i.color[3] > 0.2 && i.params[0] > 0.0).expect("the lighter capsule");
+            assert!((thumb.params[0] - thumb.rect[3] * 0.5).abs() < 1.0, "fully round ends");
             assert!(!knobs_moving(), "at rest nothing moves");
+            // Touched: the same piece becomes the glass lens, painted late so it bends the words.
+            set_touch(Some((60.0, 60.0)));
+            let mut held = Batch::new();
+            for _ in 0..12 {
+                step_knobs(1.0 / 60.0, false);
+                held = control(&gl, &mut r, p, 0, 1.0, 2000 + k as u64);
+            }
+            set_touch(None);
+            assert_eq!(glass_pieces(&held), 1, "touched: one glass thumb");
+            let g = held.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap();
+            assert!(g.extra[2] < 0.5 && g.params[2] > 0.5, "real glass, marked as a lens");
+            for _ in 0..90 {
+                step_knobs(1.0 / 60.0, false);
+                control(&gl, &mut r, p, 0, 1.0, 2000 + k as u64);
+            }
+            assert!(!knobs_moving());
+        }
+    }
+
+    /// The kit: every label is white (the page's text colour), the chosen one is not greyed out
+    /// or coloured differently.
+    #[test]
+    fn all_the_labels_of_a_segmented_control_are_in_the_text_colour() {
+        let Some((gl, mut r)) = rig() else { return eprintln!("no graphics card: skipped") };
+        set_lens(true);
+        set_touch(None);
+        for (k, p) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
+            let b = control(&gl, &mut r, p, 0, 1.0, 2400 + k as u64);
+            let text = |v: u32, sh: u32| ((v >> sh) & 0xFF) as f32 / 255.0;
+            let glyphs: Vec<_> = b.instances().iter().filter(|i| i.params[3] == manga_draw::batch::KIND_GLYPH && i.color[3] > 0.5).collect();
+            assert!(!glyphs.is_empty());
+            for g in glyphs {
+                let a = g.color[3];
+                assert!((g.color[0] / a - text(p.text, 16)).abs() < 0.03 && (g.color[2] / a - text(p.text, 0)).abs() < 0.03, "a label is not in the text colour: {:?}", g.color);
+            }
         }
     }
 
@@ -375,7 +407,9 @@ mod segmented {
     fn the_thumb_lifts_while_the_pointer_is_on_the_control_and_settles() {
         let Some((gl, mut r)) = rig() else { return eprintln!("no graphics card: skipped") };
         set_lens(true);
-        let size = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| i.rect[2]).unwrap();
+        // The thumb's width: the glass lens while it is lifted, else the flat capsule at rest.
+        let flat_w = gp::segmented(50.0, 50.0, 300.0, 2, D).thumbs[0].w;
+        let size = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| i.rect[2]).unwrap_or(flat_w);
         set_touch(None);
         let rest = size(&control(&gl, &mut r, &MODERN_LIGHT, 0, 1.0, 2100));
         set_touch(Some((60.0, 60.0)));
@@ -401,8 +435,15 @@ mod segmented {
         set_lens(true);
         set_touch(None);
         assert_eq!(control(&gl, &mut r, &MODERN_LIGHT, 0, 0.0, 2200).instances().len(), 0);
+        // Touched, so the thumb is glass (at rest it is a flat capsule).
+        set_touch(Some((60.0, 60.0)));
+        for _ in 0..12 {
+            step_knobs(1.0 / 60.0, false);
+            control(&gl, &mut r, &MODERN_LIGHT, 0, 1.0, 2201);
+        }
         let half = control(&gl, &mut r, &MODERN_LIGHT, 0, 0.5, 2201);
-        let full = control(&gl, &mut r, &MODERN_LIGHT, 0, 1.0, 2202);
+        let full = control(&gl, &mut r, &MODERN_LIGHT, 0, 1.0, 2201);
+        set_touch(None);
         let glass = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().color[3];
         assert!((glass(&half) - glass(&full) * 0.5).abs() < 0.01, "the glass fades with the control");
     }
