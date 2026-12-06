@@ -27,6 +27,8 @@ pub mod preset {
     pub const SHEET: (f32, f32) = MENU;
     /// The message pill: the same stiffness, critically damped so it never bounces.
     pub const TOAST: (f32, f32) = (300.0, 34.641_016);
+    /// The reader's and the player's bars: quick and critically damped, so they never bounce.
+    pub const HUD: (f32, f32) = (420.0, 40.987_803);
     pub const TAB_X: (f32, f32) = (420.0, 30.0);
     pub const MINI: (f32, f32) = (300.0, 28.0);
     pub const PRESS: (f32, f32) = (700.0, 34.0);
@@ -95,6 +97,8 @@ pub struct Motion {
     /// A sheet or dialog opening (1) or closing (0), and the message pill.
     pub sheet: Spring,
     pub toast: Spring,
+    /// The reader's or the player's bars showing (1) or hidden (0).
+    pub bars: Spring,
     pub tab_x: Spring,
     pub mini: Spring,
     /// Press light per control slot (0..1), and the slight growth under a press.
@@ -120,6 +124,7 @@ impl Default for Motion {
             page: Spring::new(0.0, preset::PAGE),
             sheet: Spring::new(0.0, preset::SHEET),
             toast: Spring::new(0.0, preset::TOAST),
+            bars: Spring::new(0.0, preset::HUD),
             tab_x: Spring::new(0.0, preset::TAB_X),
             mini: Spring::new(0.0, preset::MINI),
             hover_in: Spring::new(0.0, preset::HOVER),
@@ -145,7 +150,7 @@ pub(crate) fn slowmo_factor(debug: bool, value: Option<&str>) -> f32 {
 
 impl Motion {
     fn all(&mut self) -> impl Iterator<Item = &mut Spring> {
-        [&mut self.menu, &mut self.pop, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
+        [&mut self.menu, &mut self.pop, &mut self.page, &mut self.sheet, &mut self.toast, &mut self.bars, &mut self.tab_x, &mut self.mini, &mut self.hover_in, &mut self.hover_out].into_iter().chain(self.press.iter_mut()).chain(self.scale.iter_mut())
     }
 
     /// Steps every spring by `dt` real seconds. Returns whether anything is still moving.
@@ -182,7 +187,7 @@ impl Motion {
 
     /// True while any spring has not settled: the hosts keep drawing frames while this is so.
     pub fn moving(&self) -> bool {
-        [&self.menu, &self.pop, &self.page, &self.sheet, &self.toast, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
+        [&self.menu, &self.pop, &self.page, &self.sheet, &self.toast, &self.bars, &self.tab_x, &self.mini, &self.hover_in, &self.hover_out].into_iter().chain(self.press.iter()).chain(self.scale.iter()).any(Spring::is_moving) || knobs_moving()
     }
 }
 

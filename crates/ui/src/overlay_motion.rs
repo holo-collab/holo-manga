@@ -81,10 +81,15 @@ fn at_form(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4],
             }
         }
     }
+    fade(i, a)
+}
+
+/// `i` at `a` (0 gone, 1 whole) where it stands. Real glass forms the way glass does: the shader
+/// eases in its bend, tint and light edge (`materialise`) and, for a pane, the blurred body
+/// itself (`params[1]`, how much of the body is held back), so the pane does not pop in whole
+/// on the first frame. Everything else (and flat glass) fades by its colour.
+fn fade(mut i: Instance, a: f32) -> Instance {
     if is_real_glass(&i) {
-        // Real glass forms the way glass does: the shader eases in its bend, tint and light edge
-        // (`materialise`) and, for a pane, the blurred body itself (`params[1]`, how much of the
-        // body is held back), so the pane does not pop in whole on the first frame.
         i.uv[1] *= a;
         if i.params[2] < 0.5 {
             i.params[1] = 1.0 - a;
@@ -95,6 +100,13 @@ fn at_form(mut i: Instance, form: f32, style: Style, reduced: bool, b: [f32; 4],
         *c *= a;
     }
     i
+}
+
+/// What was drawn in `from..to` (a page's bars), forming or leaving in place at `a`.
+pub(crate) fn fade_range(batch: &mut Batch, from: usize, to: usize, a: f32) {
+    if a < 0.999 && to > from {
+        batch.map_range(from, to, |i| fade(i, a));
+    }
 }
 
 /// Glass that bends and blurs the page behind it (not the flat twin, which fades by colour).
@@ -224,6 +236,25 @@ mod tests {
         assert_eq!((whole.uv[1], whole.params[1]), (g.uv[1], g.params[1]), "whole once formed");
         let reduced = at_form(g, 0.5, Style::Form, true, bb, 1080.0, 2400.0);
         assert_eq!((reduced.rect, reduced.uv[1]), (g.rect, 0.5), "reduced motion: no travel, the same ease");
+    }
+
+    #[test]
+    fn bars_drawn_in_a_range_form_in_place_glass_by_materialise_and_the_rest_by_colour() {
+        let mut b = Batch::new();
+        b.rect(Rect::new(0.0, 0.0, 10.0, 10.0), Rgba::hex(0xffffff), 0.0);
+        let from = b.len();
+        b.rect(Rect::new(20.0, 20.0, 10.0, 10.0), Rgba::hex(0xffffff), 0.0);
+        b.glass(Rect::new(40.0, 40.0, 200.0, 60.0), 30.0, [0.1, 0.1, 0.1, 0.4], true, 3.0, manga_draw::glass::Live::default());
+        let before: Vec<Instance> = b.instances().to_vec();
+        let n = b.len();
+        fade_range(&mut b, from, n, 0.5);
+        let after = b.instances();
+        assert_eq!(after[0], before[0], "outside the range nothing changes");
+        assert_eq!(after[1].rect, before[1].rect, "nothing moves");
+        assert!((after[1].color[3] - before[1].color[3] * 0.5).abs() < 1e-6);
+        assert_eq!((after[2].uv[1], after[2].params[1], after[2].color), (0.5, 0.5, before[2].color));
+        fade_range(&mut b, from, n, 1.0);
+        assert_eq!(b.instances()[2].uv[1], 0.5, "whole is a no-op");
     }
 
     #[test]

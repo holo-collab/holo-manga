@@ -5860,8 +5860,13 @@ fn draw_reader_screen(
 
     let modern = st.settings.look == Look::Modern;
     if let Some(reader) = st.reader.as_ref() {
-        if reader.hud_visible && modern {
+        let form = st.bars_form();
+        if modern && (reader.hud_visible || form > 0.003) {
+            // The bars form and leave over a short spring (glass by its own materialise).
+            let from = batch.len();
             crate::media_draw::draw_reader_hud(gl, r, batch, st);
+            let to = batch.len();
+            crate::overlay_motion::fade_range(batch, from, to, form);
         } else if reader.hud_visible {
             let top_h = st.top_ins + 54.0 * d;
             batch.rect(Rect::new(0.0, 0.0, w, top_h), Rgba::hex(0x141414), 0.0);
@@ -6188,10 +6193,14 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     };
 
     let modern = st.settings.look == Look::Modern;
-    if osd && modern {
+    let form = st.bars_form();
+    if modern && (osd || (form > 0.003 && !locked)) {
         let shown = drag_target.unwrap_or(pos);
         st.refresh_player_clock(shown);
+        let from = batch.len();
         crate::media_draw::draw_player_controls(gl, r, batch, st, &title, &ep, busy, error.is_some(), playing, shown);
+        let to = batch.len();
+        crate::overlay_motion::fade_range(batch, from, to, form);
     } else if osd {
         let top = st.top_ins;
         batch.rect(Rect::new(0.0, 0.0, w, top + 64.0 * d), Rgba::hex(0x000000).with_alpha(0.55), 0.0);

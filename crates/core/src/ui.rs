@@ -8719,6 +8719,9 @@ pub fn glide_step(v: f32, dt: f32, density: f32) -> f32 {
 #[path = "look_tests.rs"]
 mod look_tests;
 #[cfg(test)]
+#[path = "bars_motion_tests.rs"]
+mod bars_motion_tests;
+#[cfg(test)]
 #[path = "message_pill_tests.rs"]
 mod message_pill_tests;
 #[cfg(test)]
