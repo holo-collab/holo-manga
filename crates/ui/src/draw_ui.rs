@@ -85,6 +85,7 @@ pub fn draw_app(
     // A new page may have just been opened: its slide starts with this frame.
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
+    crate::grow::idle(st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
     st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && st.floating_bar();
     st.press_over = if modern { r.pressed_glass() } else { None };
@@ -319,7 +320,7 @@ fn draw_app_frame(
     }
 
     let over_from = batch.len();
-    if st.lib_sheet_open {
+    if st.lib_sheet_open && !st.pop_glass() {
         draw_lib_sheet(gl, r, batch, st);
     }
     if st.migrate_confirm.is_some() {
@@ -350,6 +351,7 @@ fn draw_app_frame(
     if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) {
         crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }
+    crate::lib_panel_draw::draw_lib_panel(gl, r, batch, st);
     let pill_from = batch.len();
     draw_toast(gl, r, batch, st);
     let pill_to = batch.len();

@@ -391,6 +391,8 @@ fn modern_lib_sheet_taps_hit_the_drawn_rows() {
     let d = 3.0;
     for (look, first_row) in [(Look::Modern, 56.0), (Look::Classic, 50.0)] {
         let mut st = phone(look);
+        // The flat bottom sheet is what Modern keeps with Frosted glass off (glass has its own panel).
+        st.settings.frosted_glass = false;
         st.lib_sheet_open = true;
         st.lib_sheet_tab = LibSheetTab::Filter;
         let top = lib_sheet_top(&st);
@@ -406,6 +408,7 @@ fn modern_lib_sheet_taps_hit_the_drawn_rows() {
     }
     // Modern's tab chips are drawn down to 46 dp: tapping their bottom edge picks the tab.
     let mut m = phone(Look::Modern);
+    m.settings.frosted_glass = false;
     m.lib_sheet_open = true;
     let top = lib_sheet_top(&m);
     tap(&mut m, &db, 540.0, top + 45.0 * d);

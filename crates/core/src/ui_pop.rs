@@ -32,6 +32,29 @@ pub struct PopCover {
     pub name: Rect,
 }
 
+/// Which panel (not a list of lines) grows out of its button: the Library's filter sheet, the
+/// Download list, the Migrate question, the reader's and the player's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelKind {
+    Library,
+    Download,
+    Migrate,
+    ReaderSettings,
+    PlayerSettings,
+}
+
+/// The Library sheet as a glass panel: where its parts are for the tab that is showing.
+#[derive(Clone, Debug)]
+pub struct LibPanel {
+    pub panel: Rect,
+    /// Filter | Sort | Display.
+    pub tabs: gp::Segmented,
+    /// The lines of the tab that is showing (on Display: the three modes come first, as `modes`).
+    pub rows: Vec<Rect>,
+    /// Display's Compact | Comfort | List control (it sits where the first line would).
+    pub modes: Option<gp::Segmented>,
+}
+
 /// The menu as drawn: what it grew from, its finished place, its lines.
 #[derive(Clone, Debug)]
 pub struct PopView {
@@ -46,9 +69,119 @@ pub struct PopView {
     pub tight_rules: bool,
     /// The page is dimmed behind it (the held cover's menu).
     pub dim: bool,
+    /// Set for a panel: which one. Its content is drawn by the page that owns it.
+    pub panel: Option<PanelKind>,
+    /// Which list inside the panel shows (a tab, a player list): when it changes the old
+    /// content fades out as the new fades in.
+    pub sub: u64,
 }
 
 impl AppState {
+    /// The panel that is open, when it is a glass one.
+    pub(crate) fn panel_kind(&self) -> Option<PanelKind> {
+        if !self.pop_glass() {
+            return None;
+        }
+        if self.lib_sheet_open {
+            return Some(PanelKind::Library);
+        }
+        None
+    }
+
+    /// The filter button the Library's sheet grows out of.
+    fn lib_anchor(&self) -> Rect {
+        let h = self.header_rects();
+        if h.n_boxes > 1 {
+            h.boxes[1]
+        } else {
+            let d = self.density;
+            Rect::new(self.width - 60.0 * d, self.top_ins + 5.0 * d, 44.0 * d, 44.0 * d)
+        }
+    }
+
+    /// The Library sheet's places as a glass panel, hung under the filter button; None unless
+    /// it is open as one.
+    pub fn lib_panel(&self) -> Option<LibPanel> {
+        if self.panel_kind() != Some(PanelKind::Library) {
+            return None;
+        }
+        let d = self.density;
+        let anchor = self.lib_anchor();
+        let side = gp::SIDE_DP * d;
+        let w = (360.0 * d).min(self.width - 2.0 * side);
+        let row_h = gp::MENU_ITEM_H_DP * d;
+        // The tabs, then room for the longest tab (Sort), so the panel does not change size.
+        let head = (12.0 + gp::SEG_H_DP + 8.0) * d;
+        let body = LibrarySort::ALL.len() as f32 * row_h;
+        let h = head + body + gp::MENU_PAD_Y_DP * d;
+        let x_lo = (self.content_left() + 8.0 * d).max(side);
+        let panel = self.place_menu(anchor, anchor.x + anchor.w - w, x_lo, w, h);
+        let tabs = gp::segmented(panel.x + 12.0 * d, panel.y + 12.0 * d, panel.w - 24.0 * d, 3, d);
+        let top = panel.y + head;
+        let n = match self.lib_sheet_tab {
+            LibSheetTab::Filter => 4,
+            LibSheetTab::Sort => LibrarySort::ALL.len(),
+            LibSheetTab::Display => 4,
+        };
+        let mut rows: Vec<Rect> = Vec::with_capacity(n);
+        let mut y = top;
+        for i in 0..n {
+            // On Display the first slot holds the three modes: a little taller.
+            let rh = if self.lib_sheet_tab == LibSheetTab::Display && i == 0 { row_h + 8.0 * d } else { row_h };
+            rows.push(Rect::new(panel.x, y, panel.w, rh));
+            y += rh;
+        }
+        let modes = (self.lib_sheet_tab == LibSheetTab::Display).then(|| gp::segmented(panel.x + 12.0 * d, rows[0].y + 4.0 * d, panel.w - 24.0 * d, 3, d));
+        Some(LibPanel { panel, tabs, rows, modes })
+    }
+
+    /// A tap while the Library's glass panel is open.
+    pub(crate) fn lib_panel_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        let Some(p) = self.lib_panel() else { return };
+        if !p.panel.contains(x, y) {
+            self.lib_sheet_open = false;
+            return;
+        }
+        if let Some(i) = p.tabs.hit(x, y) {
+            self.lib_sheet_tab = LibSheetTab::ALL[i];
+            return;
+        }
+        if let Some(m) = p.modes.and_then(|s| s.hit(x, y)) {
+            self.lib_sheet_row(0, m, db);
+            self.scroll_y = 0.0;
+            return;
+        }
+        if let Some(i) = p.rows.iter().position(|r| r.contains(x, y)) {
+            if self.lib_sheet_tab == LibSheetTab::Display && i == 0 {
+                return;
+            }
+            self.lib_sheet_row(i, 0, db);
+            self.scroll_y = 0.0;
+        }
+    }
+
+    /// The open panel as a view: what it grows from, where it ends, and its lines (for the
+    /// mouse light).
+    fn panel_glass(&self) -> Option<PopView> {
+        let kind = self.panel_kind()?;
+        let (source, rect, rows, dim, sub) = match kind {
+            PanelKind::Library => {
+                let p = self.lib_panel()?;
+                let rows = p.rows.iter().copied().filter(|r| !(self.lib_sheet_tab == LibSheetTab::Display && *r == p.rows[0])).collect::<Vec<_>>();
+                (self.lib_anchor(), p.panel, rows, false, self.lib_sheet_tab as u64 + 1)
+            }
+            _ => return None,
+        };
+        let lines = rows.into_iter().map(|rect| PopLine { rect, label: String::new(), on: false, note: None, act: None, danger: false, rule_before: false }).collect();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            (kind, self.width.to_bits(), self.height.to_bits(), rect.x.to_bits(), rect.y.to_bits()).hash(&mut hs);
+            hs.finish()
+        };
+        Some(PopView { key, source, rect, lines, cover: None, tight_rules: false, dim, panel: Some(kind), sub })
+    }
+
     /// Lists from a control are glass in Modern with Frosted glass on; Classic and Frosted glass
     /// off keep their plain lists (and their dim).
     pub fn pop_glass(&self) -> bool {
@@ -57,7 +190,7 @@ impl AppState {
 
     /// A glass list is open (a Settings row's list).
     fn pop_open(&self) -> bool {
-        self.pop_glass() && (self.choice_menu.is_some() || self.cover_menu.is_some())
+        self.pop_glass() && (self.choice_menu.is_some() || self.cover_menu.is_some() || self.panel_kind().is_some())
     }
 
     /// Where the glass list is heading: open (1) or not (0).
@@ -126,15 +259,17 @@ impl AppState {
             (c as u32, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
-        Some(PopView { key, source, rect, lines, cover: None, tight_rules: true, dim: false })
+        Some(PopView { key, source, rect, lines, cover: None, tight_rules: true, dim: false, panel: None, sub: 0 })
     }
 
     /// The open glass menu, whoever opened it.
     fn pop_live(&self) -> Option<PopView> {
         if self.choice_menu.is_some() {
             self.choice_glass()
-        } else {
+        } else if self.cover_menu.is_some() {
             self.cover_glass()
+        } else {
+            self.panel_glass()
         }
     }
 
@@ -172,7 +307,7 @@ impl AppState {
             (1u8, menu.from.x.to_bits(), menu.from.y.to_bits(), menu.categories, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
-        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: true })
+        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: true, panel: None, sub: 0 })
     }
 
     /// The lifted cover as it is now: from its grid place to the preview place with the menu's
@@ -218,6 +353,20 @@ impl AppState {
                 g.lines = v.lines;
             }
         }
+    }
+
+    /// A panel's inside changed to another list (a tab, a player list): the old fades out as
+    /// the new fades in.
+    pub(crate) fn note_panel_list(&mut self) {
+        let now = if self.pop_open() { self.panel_glass().map(|v| (v.key, v.sub)) } else { None };
+        if let (Some(a), Some(b)) = (self.pop_sub_seen, now) {
+            if a.0 == b.0 && a.1 != b.1 {
+                self.motion.swap.x = 0.0;
+                self.motion.swap.v = 0.0;
+                self.motion.swap.go(1.0);
+            }
+        }
+        self.pop_sub_seen = now;
     }
 
     /// The shrinking list is gone once its spring has come home.

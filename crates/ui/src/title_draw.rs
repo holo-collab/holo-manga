@@ -544,7 +544,7 @@ pub(crate) fn draw_title_overlays(gl: &manga_platform::Gl, r: &mut Renderer, bat
 /// How a sheet or menu lying over the page is filled: with Frosted glass on, the page behind
 /// it is blurred into it (captured now, for this one piece, and only while it is open);
 /// otherwise the plain glass colour.
-fn frost_over_page(st: &AppState) -> glass::Fill {
+pub(crate) fn frost_over_page(st: &AppState) -> glass::Fill {
     control_glass(st)
 }
 
@@ -696,6 +696,9 @@ pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch:
 /// between each.
 pub(crate) fn draw_pop_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let Some(view) = st.pop_view() else { return };
+    if view.panel.is_some() {
+        return;
+    }
     let shape = st.pop_shape(&view);
     let pal = palette(st);
     // The dim comes in and goes out with the spring (the page itself is not blurred or washed).

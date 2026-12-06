@@ -1172,6 +1172,9 @@ pub struct AppState {
     pub menu_ghost: Option<MenuView>,
     /// The glass list from a control (a Settings row's) as it was, shrinking back after it closed.
     pub pop_ghost: Option<PopView>,
+    /// The panel and the list inside it as of the last frame (told apart so a change of list
+    /// starts a cross-fade).
+    pub(crate) pop_sub_seen: Option<(u64, u64)>,
     /// The tab bar was on screen last frame (so the tab mark slides rather than jumps).
     pub bar_seen: bool,
     /// The page drawn last frame (see `page_change_seen`), and how the page change now under
@@ -1568,6 +1571,7 @@ impl AppState {
             system_reduced: false,
             menu_ghost: None,
             pop_ghost: None,
+            pop_sub_seen: None,
             bar_seen: false,
             page_seen: None,
             page_back_hint: false,
@@ -7056,6 +7060,10 @@ impl AppState {
     }
 
     fn handle_lib_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
+        if self.pop_glass() {
+            self.lib_panel_tap(x, y, db);
+            return;
+        }
         let d = self.density;
         let sheet_h = 372.0 * d + self.bot_ins;
         let sheet_top = self.height - sheet_h;
@@ -7077,6 +7085,13 @@ impl AppState {
         }
         let row_h = 48.0 * d;
         let idx = (body_y / row_h) as usize;
+        let third = self.width / 3.0;
+        self.lib_sheet_row(idx, ((x / third).floor() as usize).min(2), db);
+    }
+
+    /// One line of the Library sheet was tapped: line `idx` of the tab that shows. On Display's
+    /// first line `mode` is the one of the three display modes that was tapped.
+    pub(crate) fn lib_sheet_row(&mut self, idx: usize, mode: usize, db: &MangaDb) {
         match self.lib_sheet_tab {
             LibSheetTab::Filter => match idx {
                 0 => self.library_filter.unread_only = !self.library_filter.unread_only,
@@ -7099,9 +7114,7 @@ impl AppState {
             LibSheetTab::Display => match idx {
                 0 => {
                     // Display mode 3 chips
-                    let third = self.width / 3.0;
-                    let ci = ((x / third).floor() as usize).min(2);
-                    self.settings.library_display = LibraryDisplay::ALL[ci];
+                    self.settings.library_display = LibraryDisplay::ALL[mode.min(2)];
                     let _ = db.save_settings(&self.settings);
                 }
                 1 => {
@@ -8465,10 +8478,13 @@ mod media_bars_tests;
 mod ui_motion;
 #[path = "ui_pop.rs"]
 mod ui_pop;
-pub use ui_pop::{PopCover, PopLine, PopView};
+pub use ui_pop::{LibPanel, PanelKind, PopCover, PopLine, PopView};
 #[cfg(test)]
 #[path = "pop_menu_tests.rs"]
 mod pop_menu_tests;
+#[cfg(test)]
+#[path = "panel_grow_tests.rs"]
+mod panel_grow_tests;
 #[cfg(test)]
 #[path = "motion_ui_tests.rs"]
 mod motion_ui_tests;
