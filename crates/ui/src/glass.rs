@@ -705,7 +705,7 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
 /// the knob becomes a clear glass lens, bigger than the track (it stands out of the track's
 /// height), the track's colour showing through and bending at its rim; then it settles back to the
 /// white capsule. The white capsule and the lens share one outline all the way, so there is only
-/// ever one edge. With the glass off the same shapes are drawn in the plain material (no lens).
+/// ever one edge. With the glass off the knob swells and settles the same way, staying white.
 fn draw_modern_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32, track_c: Rgba, lens: bool) {
     let th = gp::GLASS_SWITCH_TRACK_H_DP * d;
     let cy = sw.y + sw.h * 0.5;
@@ -727,11 +727,13 @@ fn draw_modern_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, t: f32
         batch.outline(Rect::new(cx - s * 0.5, cy - s * 0.5, s, s), Rgba::hex(pal.sub).with_alpha(0.9 * (1.0 - t)), s * 0.5, 1.6 * d);
     }
     let m = 6.0 * d;
-    let lift = if lens { manga_core::motion::lift_at((sw.x - m, sw.y - m, sw.w + 2.0 * m, sw.h + 2.0 * m), Some((sw.x, sw.y))) } else { 0.0 };
+    // The swell is the switch's own motion, with or without Frosted glass (Reduce motion stops it).
+    let lift = manga_core::motion::lift_free((sw.x - m, sw.y - m, sw.w + 2.0 * m, sw.h + 2.0 * m), Some((sw.x, sw.y)), false);
     // The knob's rectangle grows into the lens's: wider, and taller than the track.
     let (lw, lh) = (kw + (gp::GLASS_LENS_W_DP * d - kw) * lift, kh + (gp::GLASS_LENS_H_DP * d - kh) * lift);
     let r = Rect::new(kx - lw * 0.5, cy - lh * 0.5, lw, lh);
-    let white = 1.0 - manga_core::motion::sstep(0.1, 0.6, lift);
+    // With the lens the white knob gives way to clear glass as it lifts; without, it stays white.
+    let white = if lens { 1.0 - manga_core::motion::sstep(0.1, 0.6, lift) } else { 1.0 };
     if white > 0.002 {
         batch.glow(Rect::new(r.x, r.y + 2.0 * d, r.w, r.h), Rgba::hex(0x000000).with_alpha(knob_shadow(pal) * white), r.h * 0.5, 4.0 * d);
         batch.rect(r, Rgba::hex(0xFFFFFF).with_alpha(white), r.h * 0.5);

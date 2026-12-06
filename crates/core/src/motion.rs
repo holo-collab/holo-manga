@@ -393,8 +393,18 @@ pub fn lift_at(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>) -> f32 {
 /// `lift_at`, and also up while `moving` (a piece that travels by its own spring, such as the
 /// tab bar's mark, tells it so here).
 pub fn lift_with(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool) -> f32 {
+    if !lens_on() {
+        return 0.0;
+    }
+    lift_free(r, follow, moving)
+}
+
+/// `lift_with` for a motion that does not need the lens (a switch's knob swells under a finger
+/// and on its way whether Frosted glass is on or not; only what it is made of differs). Still 0
+/// with Reduce motion.
+pub fn lift_free(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool) -> f32 {
     let f = FRAME.with(|f| f.get());
-    if f.reduced || !lens_on() {
+    if f.reduced {
         return 0.0;
     }
     let held = moving || DOWN.with(|d| d.get()).is_some_and(|(px, py)| px >= r.0 && px <= r.0 + r.2 && py >= r.1 && py <= r.1 + r.3);

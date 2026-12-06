@@ -69,6 +69,48 @@ fn without_the_lens_a_switch_draws_exactly_what_it_always_did() {
     }
 }
 
+/// The owner, 2026-12-06: "why motion on the switch locked behind frosted glass?" With Frosted
+/// glass off the knob slid but no longer swelled under the finger and on its way. The motion is
+/// the switch's own; only the see-through glass needs Frosted glass.
+#[test]
+fn with_frosted_glass_off_the_knob_still_swells_while_held_in_plain_white_and_settles_back() {
+    set_lens(false);
+    // The tallest white capsule of the switch: its knob.
+    let knob_h = |b: &Batch| b.instances().iter().filter(|i| i.params[3] != KIND_GLASS && i.params[1] == 0.0 && i.color[0] > 0.9 && i.color[2] > 0.9 && i.color[3] > 0.9 && i.rect[2] > i.rect[3] * 1.1).map(|i| i.rect[3]).fold(0.0, f32::max);
+    for (k, p) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
+        let page = 1200 + k as u64;
+        set_touch(None);
+        let rest = knob_h(&at_rest(p, false, page));
+        assert!(rest > 0.0, "the knob is found");
+        press_on_switch();
+        let mut b = Batch::new();
+        for _ in 0..40 {
+            step_knobs(1.0 / 60.0, false);
+            set_frame(false, page, 0.0);
+            b = switch(p, false);
+        }
+        assert_eq!(glass_pieces(&b), 0, "no glass without Frosted glass");
+        assert!(knob_h(&b) > rest * 1.2, "held, the white knob has swelled: {} against {rest}", knob_h(&b));
+        set_touch(None);
+        for _ in 0..180 {
+            step_knobs(1.0 / 60.0, false);
+            set_frame(false, page, 0.0);
+            b = switch(p, false);
+        }
+        assert!((knob_h(&b) - rest).abs() < 0.01, "let go, it settles back");
+        assert!(!knobs_moving(), "and nothing asks for frames");
+        // Reduce motion: no swelling at all.
+        press_on_switch();
+        for _ in 0..40 {
+            step_knobs(1.0 / 60.0, true);
+            set_frame(true, page + 50, 0.0);
+            b = switch(p, false);
+        }
+        assert!((knob_h(&b) - rest).abs() < 0.01, "Reduce motion keeps it still");
+        set_touch(None);
+    }
+}
+
 #[test]
 fn at_rest_a_switch_is_plain_with_no_glass_in_modern() {
     set_lens(true);
