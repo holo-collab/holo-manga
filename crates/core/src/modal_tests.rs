@@ -642,3 +642,49 @@ fn the_wheel_does_not_turn_a_page_under_the_readers_settings_list() {
     assert!(st.reader_wheel(-300.0, 1000, &db), "the list keeps the wheel");
     assert_eq!(page(&st), 4);
 }
+
+// ---- round 2: levels, hover spots ----
+
+#[test]
+fn a_brightness_or_volume_drag_the_system_cancels_goes_back_to_where_it_started() {
+    for left in [true, false] {
+        let (db, mut st) = super::player_tests::playing_state();
+        let x = if left { 300.0 } else { st.width - 300.0 };
+        st.on_touch(0, x, 1200.0, 1000, &db);
+        for i in 1..12 {
+            st.on_touch(1, x, 1200.0 - 60.0 * i as f32, 1000 + i as u64 * 10, &db);
+        }
+        let p = st.player.as_ref().unwrap();
+        let (b0, v0) = (0.4, 0.5);
+        assert!(if left { p.brightness > b0 + 0.05 } else { p.volume > v0 + 0.05 }, "the drag moved it (left {left})");
+        st.cmds.clear();
+        st.on_touch(3, x, 500.0, 1200, &db);
+        let p = st.player.as_ref().unwrap();
+        assert!((p.brightness - b0).abs() < 1e-4 && (p.volume - v0).abs() < 1e-4, "back at the start: {} {}", p.brightness, p.volume);
+        assert!(p.hud.is_none());
+        let sent = st.cmds.iter().any(|c| matches!(c, AppCmd::SetBrightness { .. } | AppCmd::SetVolume { .. }));
+        assert!(sent, "the phone is told the old level");
+    }
+}
+
+#[test]
+fn the_migrate_hover_spots_stay_inside_the_panel() {
+    for (look, frosted) in looks() {
+        let (_db, mut st) = library(look, frosted, 3);
+        st.migrate_confirm = Some(MigrateConfirmState { from: Rect::new(600.0, 1500.0, 300.0, 440.0), ..Default::default() });
+        let panel = st.migrate_panel();
+        for s in st.hover_spots() {
+            assert!(s.rect.x >= panel.x - 0.5 && s.rect.x + s.rect.w <= panel.x + panel.w + 0.5, "{look:?}/{frosted}: {:?} is wider than {:?}", s.rect, panel);
+        }
+    }
+}
+
+#[test]
+fn the_library_sheets_close_button_lights_under_the_pointer() {
+    for (look, frosted) in looks() {
+        let (_db, mut st) = library(look, frosted, 3);
+        st.lib_sheet_open = true;
+        let b = st.lib_panel().unwrap().bar.expect("a phone sheet has its round X");
+        assert!(st.hover_spots().iter().any(|s| s.rect == b.close), "{look:?}/{frosted}");
+    }
+}

@@ -277,6 +277,10 @@ impl AppState {
         }
         if self.lib_sheet_open && self.modern() {
             if let Some(p) = self.lib_panel() {
+                // A phone's sheet has its round X.
+                if let Some(b) = p.bar {
+                    out.push(HoverSpot { rect: b.close, tip: "" });
+                }
                 for (i, t) in LibSheetTab::ALL.iter().enumerate() {
                     if *t != self.lib_sheet_tab {
                         out.push(HoverSpot { rect: p.tabs.taps[i], tip: "" });
@@ -327,8 +331,11 @@ impl AppState {
         }
         if self.migrate_confirm.is_some() {
             let (_, body_top, row_h, btn_top, btn_h) = self.migrate_confirm_layout();
+            // The option lines run the width of their panel (the glass panel is inset).
+            let panel = self.migrate_panel();
+            let (lx, lw) = if self.pop_glass() { (panel.x, panel.w) } else { (0.0, self.width) };
             for i in 0..3 {
-                out.push(HoverSpot { rect: Rect::new(0.0, body_top + i as f32 * row_h, self.width, row_h), tip: "" });
+                out.push(HoverSpot { rect: Rect::new(lx, body_top + i as f32 * row_h, lw, row_h), tip: "" });
             }
             if self.pop_glass() {
                 let (cancel, go) = self.migrate_confirm_buttons();

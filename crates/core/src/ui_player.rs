@@ -376,6 +376,20 @@ impl AppState {
                     if matches!(p.drag, Drag::Seek { .. } | Drag::SeekBar) && matches!(p.hud, Some((Hud::Seek { .. }, _))) {
                         p.hud = None;
                     }
+                    // A brightness or volume drag the system took away goes back to where it began.
+                    match p.drag {
+                        Drag::Brightness { start } => {
+                            p.brightness = start;
+                            p.hud = None;
+                            self.cmds.push(AppCmd::SetBrightness { frac: start });
+                        }
+                        Drag::Volume { start } => {
+                            p.volume = start;
+                            p.hud = None;
+                            self.cmds.push(AppCmd::SetVolume { frac: start });
+                        }
+                        _ => {}
+                    }
                     p.drag = Drag::None;
                     if p.boosted {
                         p.boosted = false;
