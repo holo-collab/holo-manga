@@ -53,12 +53,10 @@ fn fold(dark: bool, look: Look, titles: usize, cats: usize) -> (MangaDb, AppStat
 
 fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, name: &str) -> Batch {
     let mut batch = Batch::new();
-    for _ in 0..40 {
+    // Long enough for every slide and spring to have settled.
+    for _ in 0..30 {
         st.advance_motion_ms(100.0);
         draw_app(gl, r, pages, &mut batch, st);
-        if !r.wants_redraw() {
-            break;
-        }
     }
     if let Ok(prefix) = std::env::var("FOLD_SHOTS") {
         std::fs::write(format!("{prefix}-{name}.rgba"), gl.capture((W, H))).unwrap();
@@ -112,5 +110,41 @@ fn the_fold_in_classic_and_flat_modern_draws() {
                 let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("{tag}-c{cats}-{tab:?}"));
             }
         }
+    }
+}
+
+/// Layout A (the phone's pages and floating bar on the open Fold) for a look: set by flipping
+/// `unfolded_rail`, the one choice `UNFOLDED_RAIL` starts.
+#[test]
+fn the_fold_with_the_floating_bar_instead_of_the_rail_draws() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = fold(dark, Look::Modern, 12, 0);
+        st.unfolded_rail = false;
+        for tab in [MainTab::Library, MainTab::Updates, MainTab::More] {
+            st.switch_main_tab(tab, &db);
+            let b = shot(&gl, &mut r, &mut pages, &mut st, &format!("A-{tag}-{tab:?}"));
+            assert_eq!(st.content_left(), 0.0);
+            assert!(b.instances().iter().any(|i| i.params[3] == KIND_GLASS), "the floating bar is glass");
+        }
+        st.push_screen(Screen::Settings);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("A-{tag}-Settings"));
+        st.back_stack.clear();
+        st.screen = Screen::Main(MainTab::Library);
+        let m = st.library[0].clone();
+        st.open_manga_detail(m, &db);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("A-{tag}-Title"));
+    }
+}
+
+/// The same title page and Settings beside the rail (layout B), for a look.
+#[test]
+fn the_fold_title_page_with_the_rail_choice_draws() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, tag) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = fold(dark, Look::Modern, 12, 0);
+        let m = st.library[0].clone();
+        st.open_manga_detail(m, &db);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st, &format!("B-{tag}-Title"));
     }
 }
