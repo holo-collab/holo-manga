@@ -72,7 +72,8 @@ fn a_tap_on_a_panel_row_picks_that_tab_and_the_margin_and_gap_do_not() {
     for (i, tab) in MainTab::ALL.iter().enumerate() {
         let mut s = desk(1280.0, 800.0, Screen::Main(MainTab::Library));
         tap(&mut s, &db, 100.0, start + i as f32 * item + 22.0);
-        assert_eq!(s.screen, Screen::Main(*tab), "row {i}");
+        // (Modern's More tab is the two-column page: the tab stays lit.)
+        assert_eq!(s.home_tab(), *tab, "row {i}");
     }
     tap(&mut st, &db, 6.0, start + 3.0 * item + 22.0);
     tap(&mut st, &db, 256.0, start + 3.0 * item + 22.0);
@@ -193,19 +194,23 @@ fn a_tap_on_the_card_the_switch_and_a_cover_land_where_they_are_drawn() {
 
 #[test]
 fn settings_starts_right_beside_the_panel_and_takes_the_room_up_to_1560() {
-    // The page is no longer centred (the 720 column is gone): at 1280 the cards run from 280
-    // to the window's right gap.
+    // Modern's Settings is the two-column page: the list starts beside the panel, and the
+    // section's column right after it (the page is not centred): at 1280 the cards run from
+    // the list's edge to the window's right gap.
     let st = desk(1280.0, 800.0, Screen::Settings);
-    let cards_left = st.frame_shift() + 16.0;
-    assert_eq!(cards_left, 280.0);
-    assert_eq!(st.width, 1280.0 - 264.0 - 16.0);
-    // At 1920 it stops at 1560 of cards, still beside the panel.
+    assert!(st.more_two_col());
+    assert_eq!(st.frame_shift(), 264.0 + MORE_PANE_W_DP);
+    assert_eq!(st.width, 1280.0 - 264.0 - MORE_PANE_W_DP - 16.0);
+    // At 1920 the column stops at 720 of cards, still beside the list.
     let wide = desk(1920.0, 1080.0, Screen::Settings);
-    assert_eq!(wide.width - 32.0, 1560.0);
-    assert_eq!(wide.frame_shift(), 264.0);
-    // The header's Back is the column's first part, and its title comes next.
-    let h = wide.header_rects();
-    assert_eq!(h.lead.unwrap().x, 16.0);
+    assert_eq!(wide.width - 32.0, 720.0);
+    assert_eq!(wide.frame_shift(), 264.0 + MORE_PANE_W_DP);
+    // Classic keeps its one page of every section, up to 1560, beside its panel.
+    let mut c = desk(1920.0, 1080.0, Screen::Settings);
+    c.settings.look = Look::Classic;
+    c.fit_frame();
+    assert_eq!(c.width, 1560.0);
+    assert_eq!(c.frame_shift(), 232.0);
 }
 
 // ---- the title page ----
@@ -462,7 +467,8 @@ fn with_frosted_glass_off_the_wide_library_still_scrolls_under_the_header() {
 
 #[test]
 fn on_a_wide_window_the_five_tabs_titles_and_switch_go_up_with_the_page() {
-    let tabs = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse, MainTab::More];
+    // (More is the two-column page here: it keeps the section's name where it is, below.)
+    let tabs = [MainTab::Library, MainTab::Updates, MainTab::History, MainTab::Browse];
     for tab in tabs {
         let mut st = desk(1700.0, 800.0, Screen::Main(tab));
         st.max_scroll = 100_000.0;
@@ -477,10 +483,13 @@ fn on_a_wide_window_the_five_tabs_titles_and_switch_go_up_with_the_page() {
         }
         assert!(st.header_edge_on());
     }
-    // An opened page keeps its name where it is.
+    // An opened page keeps its name where it is, and so does the two-column More page.
     let mut st = desk(1700.0, 800.0, Screen::Settings);
     st.scroll_y = 30.0;
     assert!(!st.title_scrolls() && st.big_title_dy() == 0.0);
+    let mut st = desk(1700.0, 800.0, Screen::Main(MainTab::More));
+    st.scroll_y = 30.0;
+    assert!(st.more_two_col() && !st.title_scrolls() && st.big_title_dy() == 0.0);
 }
 
 #[test]

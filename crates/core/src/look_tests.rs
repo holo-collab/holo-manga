@@ -333,9 +333,9 @@ fn taps_in_the_sidebar_margin_do_nothing_in_modern() {
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
     tap(&mut st, &db, 256.0, row);
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
-    // Inside the panel the same row is a tab.
+    // Inside the panel the same row is a tab (More is the two-column page: the tab is lit).
     tap(&mut st, &db, 100.0, row);
-    assert_eq!(st.screen, Screen::Main(MainTab::ALL[4]));
+    assert_eq!(st.home_tab(), MainTab::ALL[4]);
     // Classic still takes the whole strip.
     let mut c = AppState::new(1.0);
     c.desktop = true;

@@ -478,7 +478,7 @@ impl AppState {
     }
 
     pub fn settings_wide(&self) -> bool {
-        self.screen == Screen::Settings && self.settings_one_page()
+        self.screen == Screen::Settings && self.settings_one_page() && !self.more_two_layout()
     }
 
     /// A computer's window with the side panel, whatever page is showing.

@@ -6,9 +6,13 @@ use super::ui_settings_wide::WIDE_SECTIONS;
 
 /// A computer window `w` dp wide showing `screen`, in Modern.
 fn desk(w: f32, screen: Screen) -> AppState {
+    desk_in(w, screen, Look::Modern)
+}
+
+fn desk_in(w: f32, screen: Screen, look: Look) -> AppState {
     let mut st = AppState::new(1.0);
     st.desktop = true;
-    st.settings.look = Look::Modern;
+    st.settings.look = look;
     st.settings.setup_done = true;
     st.settings.new_look_note_seen = true;
     st.height = 900.0;
@@ -59,16 +63,17 @@ fn every_row_of_every_narrow_section_is_on_the_wide_page_and_does_the_same() {
     let db = MangaDb::open_in_memory().unwrap();
     for sec in WIDE_SECTIONS {
         let narrow = desk(480.0, Screen::SettingsSub(sec));
-        let wide = desk(1700.0, Screen::Settings);
+        // Classic's one page of every section (Modern's computer has the two-column page).
+        let wide = desk_in(1700.0, Screen::Settings, Look::Classic);
         let (nrows, wrows) = (narrow.settings_rows(sec), wide.settings_rows(sec));
         assert_eq!(nrows, wrows, "{sec:?}: same names, notes and kinds");
         let lay = wide.settings_wide_layout();
         let b = lay.boxes.iter().find(|b| b.sec == sec).unwrap();
         assert_eq!(b.rows.len(), nrows.len(), "{sec:?}: a place for every row");
         for (i, rc) in b.rows.iter().enumerate() {
-            let mut n = desk(480.0, Screen::SettingsSub(sec));
+            let mut n = desk_in(480.0, Screen::SettingsSub(sec), Look::Classic);
             n.settings_row_tap(sec, i, &db);
-            let mut w = desk(1700.0, Screen::Settings);
+            let mut w = desk_in(1700.0, Screen::Settings, Look::Classic);
             let (x, y) = (rc.x + rc.w * 0.5, rc.y + rc.h * 0.5);
             // `settings_wide_tap` takes page positions relative to the header.
             w.scroll_y = 0.0;

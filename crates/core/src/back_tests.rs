@@ -91,6 +91,11 @@ fn every_opened_page_has_a_back_button_that_goes_back() {
         for (name, screen) in opened_pages() {
             let (db, mut st) = app(w, look);
             open(&mut st, screen.clone());
+            // Modern's two-column page on a computer is a tab's page: no Back on it (Esc leaves).
+            if st.more_two_col() && matches!(screen, Screen::SettingsSub(s) if AppState::in_more_list(s)) {
+                assert!(st.back_rect().is_none(), "{name} in {look_name}: the two-column page has no Back");
+                continue;
+            }
             let b = st.back_rect().unwrap_or_else(|| panic!("{name} has no Back in {look_name}"));
             assert!(b.w > 0.0 && b.h > 0.0, "{name} in {look_name}: empty Back");
             let fx = st.frame_shift();

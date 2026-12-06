@@ -45,12 +45,20 @@ impl AppState {
 
     /// How much of the page's left the list of sections takes (pixels), 0 when it is not there.
     pub fn pane_left(&self) -> f32 {
-        if self.settings_two_pane() { SETTINGS_PANE_W_DP * self.density } else { 0.0 }
+        if self.more_two_col() {
+            MORE_PANE_W_DP * self.density
+        } else if self.settings_two_pane() {
+            SETTINGS_PANE_W_DP * self.density
+        } else {
+            0.0
+        }
     }
 
     /// Settings, on a screen that can show two panes, is the open section; a section of the
     /// list remembers itself, so Settings opens on the last one shown.
     pub(crate) fn settings_pane_sync(&mut self) {
+        // A computer's two-column More page has its own rule.
+        self.more_page_sync();
         if self.screen == Screen::Settings && self.rail_on() && self.pane_room_ok() {
             self.screen = Screen::SettingsSub(self.settings_pane);
         }
@@ -85,6 +93,9 @@ impl AppState {
 
     /// How far the list can be scrolled (0 when all of it fits).
     pub fn settings_list_max_scroll(&self) -> f32 {
+        if self.more_two_col() {
+            return self.more_list_max_scroll();
+        }
         if !self.settings_two_pane() {
             return 0.0;
         }
@@ -98,7 +109,7 @@ impl AppState {
 
     /// The touch began on the list or its header (left of the section's page).
     pub(crate) fn touch_on_settings_list(&self, x: f32) -> bool {
-        self.settings_two_pane() && x < 0.0
+        (self.settings_two_pane() || self.more_two_col()) && x < 0.0
     }
 
     /// A tap on the list at page position (x, y): that section opens on the right.
@@ -121,6 +132,9 @@ impl AppState {
     /// The header of the list: the Back button and the page's name ("Settings"), in page
     /// positions (left of 0).
     pub fn settings_list_header(&self) -> gp::HeaderRects {
+        if self.more_two_col() {
+            return self.more_list_header();
+        }
         let d = self.density;
         gp::header(HeaderKind::Opened, -SETTINGS_PANE_W_DP * d, SETTINGS_PANE_W_DP * d, gp::header_cy(self.top_ins, d), d, Trailing::None)
     }

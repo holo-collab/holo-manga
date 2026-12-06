@@ -91,6 +91,11 @@ fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
     for look in [Look::Modern, Look::Classic] {
         for w in WIDTHS {
             for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::Main(MainTab::More), Screen::Settings] {
+                // Modern's More and Settings on a computer are the one two-column page now (see
+                // more_two_col_tests); Classic keeps this.
+                if look == Look::Modern && matches!(screen, Screen::Main(MainTab::More) | Screen::Settings) {
+                    continue;
+                }
                 let (_db, st) = room(w, look, screen.clone());
                 let tag = format!("{look:?} {w} {screen:?}");
                 assert_eq!(st.col_inset(), 0.0, "{tag}: not centred");
@@ -106,8 +111,10 @@ fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
         for screen in [Screen::UpdateErrors, Screen::TranslationLog, Screen::SourceFilters, Screen::Extensions, Screen::SettingsSub(SettingsSection::AiService)] {
             let (_db, st) = room(2560.0, look, screen.clone());
             let cards = st.width - if look == Look::Modern { 32.0 } else { 0.0 };
-            assert_eq!(cards, 760.0, "{look:?} {screen:?}");
-            assert_eq!(st.frame_shift(), if look == Look::Modern { 264.0 } else { 232.0 }, "left-aligned");
+            // Modern's AI service form shows beside the two-column page's list (720 of cards).
+            let two_col = look == Look::Modern && screen == Screen::SettingsSub(SettingsSection::AiService);
+            assert_eq!(cards, if two_col { 720.0 } else { 760.0 }, "{look:?} {screen:?}");
+            assert_eq!(st.frame_shift(), if look == Look::Modern { 264.0 + if two_col { MORE_PANE_W_DP } else { 0.0 } } else { 232.0 }, "left-aligned");
         }
     }
 }
@@ -466,7 +473,8 @@ fn more_groups_sit_side_by_side_as_cards_of_at_least_360() {
 
 #[test]
 fn a_click_on_a_more_row_in_any_column_does_what_it_does() {
-    for look in [Look::Modern, Look::Classic] {
+    // Modern's wide More is the two-column page now (see more_two_col_tests); Classic keeps its columns.
+    for look in [Look::Classic] {
         for (row, check) in [(MoreRow::Settings, Screen::Settings), (MoreRow::Downloads, Screen::Downloads), (MoreRow::Categories, Screen::Categories)] {
             let (db, mut st) = room(2000.0, look, Screen::Main(MainTab::More));
             assert!(st.more_columns().0 >= 3);
@@ -489,7 +497,8 @@ fn a_click_on_a_more_row_in_any_column_does_what_it_does() {
 
 #[test]
 fn settings_is_one_page_of_every_section_in_columns_of_at_least_400() {
-    for look in [Look::Modern, Look::Classic] {
+    // Modern's wide Settings is the two-column page now (see more_two_col_tests); Classic keeps its columns.
+    for look in [Look::Classic] {
         for w in WIDTHS {
             let (_db, st) = room(w, look, Screen::Settings);
             let tag = format!("{look:?} {w}");
@@ -533,7 +542,8 @@ fn settings_is_one_page_of_every_section_in_columns_of_at_least_400() {
 
 #[test]
 fn a_click_on_any_row_of_the_one_page_does_what_it_does_on_its_own_page() {
-    for look in [Look::Modern, Look::Classic] {
+    // Modern's wide Settings is the two-column page now (more_two_col_tests walks its rows).
+    for look in [Look::Classic] {
         let (_db, st) = room(1600.0, look, Screen::Settings);
         let lay = st.settings_wide_layout();
         for b in lay.boxes.iter() {
@@ -588,7 +598,8 @@ fn appearance_keeps_its_look_cards_theme_and_frosted_glass_inside_its_card() {
 
 #[test]
 fn a_link_to_a_section_page_goes_to_that_section_of_the_one_page() {
-    let (_db, mut st) = room(1600.0, Look::Modern, Screen::Main(MainTab::More));
+    // Classic: Modern's link lands on the two-column page with the section chosen (more_two_col_tests).
+    let (_db, mut st) = room(1600.0, Look::Classic, Screen::Main(MainTab::More));
     st.push_screen(Screen::SettingsSub(SettingsSection::DataStorage));
     assert_eq!(st.screen, Screen::Settings);
     assert_eq!(st.settings_focus, Some(SettingsSection::DataStorage));
@@ -687,7 +698,8 @@ fn nvidia_room(w: f32, look: Look, files_here: bool) -> (MangaDb, AppState) {
 
 #[test]
 fn one_page_settings_greys_nvidia_rows_and_a_click_opens_add_ons() {
-    for look in [Look::Modern, Look::Classic] {
+    // Classic; the two-column page has its own version in more_two_col_tests.
+    for look in [Look::Classic] {
         let (db, mut st) = nvidia_room(1600.0, look, false);
         assert!(st.settings_wide());
         let rows = st.settings_rows(SettingsSection::Player);

@@ -3799,6 +3799,10 @@ impl AppState {
 
     /// The page's width beside the sidebar: the room, up to `desk_page_cap_dp`.
     fn desk_page_width(&self) -> f32 {
+        // The two-column More page: the section's column is what the list leaves, capped.
+        if self.more_two_col() {
+            return self.more_column_width(self.frame_room());
+        }
         ui_flow::page_width(self.frame_room(), self.density, self.modern(), self.desk_page_cap_dp())
     }
 
@@ -3814,7 +3818,7 @@ impl AppState {
         self.settings_pane_sync();
         // A section's page in a window that became wide is the one Settings page, scrolled there.
         if let Screen::SettingsSub(sec) = self.screen {
-            if sec != SettingsSection::AiService && self.settings_one_page() {
+            if sec != SettingsSection::AiService && self.settings_one_page() && !self.more_two_layout() {
                 self.screen = Screen::Settings;
                 self.settings_focus = Some(sec);
             }
@@ -3835,6 +3839,10 @@ impl AppState {
 
     /// The tab a page was opened from, which the sidebar beside it shows as current.
     pub fn home_tab(&self) -> MainTab {
+        // The two-column page is the More tab, whichever way it was opened.
+        if self.more_two_col() {
+            return MainTab::More;
+        }
         if let Screen::Main(t) = self.screen {
             return t;
         }
@@ -4138,8 +4146,27 @@ impl AppState {
     pub fn push_screen(&mut self, next: Screen) {
         // A computer's window has one Settings page of every section: a link to a section's
         // page scrolls there. (The AI service form is its own page.)
+        // The two-column More page shows every section itself: a link to one chooses it there
+        // (in place when the page is already showing), and Settings is the last one looked at.
         let next = match next {
-            Screen::SettingsSub(sec) if sec != SettingsSection::AiService && self.settings_one_page() => {
+            Screen::Settings if self.more_two_layout() => Screen::SettingsSub(self.settings_pane),
+            other => other,
+        };
+        if let Screen::SettingsSub(sec) = next {
+            if self.more_two_col() && Self::in_more_list(sec) && matches!(self.screen, Screen::SettingsSub(_)) {
+                if self.screen == Screen::SettingsSub(SettingsSection::AiService) && matches!(self.back_stack.last(), Some((Screen::SettingsSub(_), _))) {
+                    self.back_stack.pop();
+                }
+                self.screen = next;
+                self.settings_pane = sec;
+                self.scroll_y = 0.0;
+                self.fling_vel = 0.0;
+                self.close_inline_search();
+                return;
+            }
+        }
+        let next = match next {
+            Screen::SettingsSub(sec) if sec != SettingsSection::AiService && self.settings_one_page() && !self.more_two_layout() => {
                 self.settings_focus = Some(sec);
                 Screen::Settings
             }
@@ -4223,6 +4250,8 @@ impl AppState {
                 self.private_count = db.count_private_library(self.kind());
             }
         }
+        // On a computer's two-column More page the tab is that page.
+        self.settings_pane_sync();
         self.refresh_secure_screen();
         self.sync_inline_search();
     }
@@ -5927,6 +5956,11 @@ impl AppState {
             self.private_count = db.count_private_library(self.kind());
             self.reload_history(db, self.kind());
         }
+        // The two-column page, with only the tab under it: Back leaves the tab.
+        if self.more_page_is_root() {
+            self.switch_main_tab(MainTab::Library, db);
+            return;
+        }
         let mut popped = self.back_stack.pop();
         // The wide touch layout has no page of sections to go back to: Settings is left whole.
         if matches!(popped, Some((Screen::Settings, _))) && self.pane_room_ok() {
@@ -6500,7 +6534,9 @@ impl AppState {
         // The wide touch layout's list of sections, left of the section's page: its Back
         // button (the page's) and its rows.
         if self.touch_on_settings_list(x) {
-            if y < hb {
+            if self.more_two_col() {
+                self.more_list_tap(x, y, db);
+            } else if y < hb {
                 if self.settings_list_back().contains(x, y) || x < self.back_zone_right() {
                     self.handle_back(db);
                 }
@@ -8923,6 +8959,12 @@ mod ui_deep;
 mod ui_settings_wide;
 #[path = "ui_settings_pane.rs"]
 mod ui_settings_pane;
+#[path = "ui_more_two.rs"]
+mod ui_more_two;
+pub use ui_more_two::{MoreItem, MoreListRow, MORE_COLUMN_MAX_DP, MORE_PANE_W_DP};
+#[cfg(test)]
+#[path = "more_two_col_tests.rs"]
+mod more_two_col_tests;
 pub use ui_settings_pane::SETTINGS_PANE_W_DP;
 #[cfg(test)]
 #[path = "settings_pane_tests.rs"]

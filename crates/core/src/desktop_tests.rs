@@ -722,9 +722,14 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
                 let st = column_page(win, page.clone(), look);
                 let tag = format!("{look:?} {win} {page:?}");
                 assert_eq!(st.side_frame(), if look == Look::Modern { 264.0 } else { 232.0 } * 1.5, "{tag}");
+                // Modern's More and Settings are the one two-column page: its list sits beside the
+                // panel and the section's column (up to 720 of cards) beside the list.
+                let two_col = look == Look::Modern && matches!(page, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_));
+                let pane = if two_col { MORE_PANE_W_DP * 1.5 } else { 0.0 };
+                let (room, cap) = if two_col { (room - MORE_PANE_W_DP, 720.0) } else { (room, *cap) };
                 assert_eq!(st.width, (room * 1.5).min(cap * 1.5 + margins), "{tag}: the room, up to the page's widest");
                 assert_eq!(st.col_inset(), 0.0, "{tag}: right beside the panel, not centred");
-                assert_eq!(st.frame_shift(), st.side_frame(), "{tag}");
+                assert_eq!(st.frame_shift(), st.side_frame() + pane, "{tag}");
                 assert_eq!(st.content_left(), 0.0, "{tag}: the page starts at its own left");
             }
         }
@@ -745,7 +750,8 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
 #[test]
 fn a_tap_on_a_column_page_lands_where_the_page_was_drawn_and_the_strip_past_it_is_empty() {
     let db = MangaDb::open_in_memory().unwrap();
-    let mut st = column_page(2560.0, Screen::Settings, Look::Modern);
+    // (Classic: Modern's Settings is the two-column page, tested in more_two_col_tests.)
+    let mut st = column_page(2560.0, Screen::Settings, Look::Classic);
     let d = st.density;
     let (side, shift) = (st.side_frame(), st.frame_shift());
     assert_eq!(shift, side, "the page starts right beside the panel");
@@ -760,7 +766,7 @@ fn a_tap_on_a_column_page_lands_where_the_page_was_drawn_and_the_strip_past_it_i
     st.on_touch(2, shift + 24.0 * d, y, 150, &db);
     assert_ne!(st.screen, Screen::Settings, "back");
     // A row of the one Settings page is hit where it is drawn: the page's x, not the window's.
-    let mut st = column_page(2560.0, Screen::Settings, Look::Modern);
+    let mut st = column_page(2560.0, Screen::Settings, Look::Classic);
     let row = st.settings_wide_row_rect(SettingsSection::Browse, 1).unwrap();
     let before = st.settings.show_nsfw_sources;
     let (x, y) = (st.frame_shift() + row.x + 30.0 * d, row.y + row.h * 0.5);
@@ -779,8 +785,8 @@ fn a_tab_in_the_column_still_answers_the_sidebar_and_its_own_rows() {
     st.on_touch(0, 60.0 * d, y, 0, &db);
     st.on_touch(2, 60.0 * d, y, 50, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::Browse));
-    // A More row, at the middle of the column.
-    let mut st = column_page(1920.0, Screen::Main(MainTab::More), Look::Modern);
+    // A More row, at the middle of the column (Classic: Modern's More is the two-column page).
+    let mut st = column_page(1920.0, Screen::Main(MainTab::More), Look::Classic);
     st.settings.new_look_note_seen = true;
     let (top, h) = st.more_row_y(MoreRow::Downloads);
     let y = top + h * 0.5;

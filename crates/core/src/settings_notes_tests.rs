@@ -110,7 +110,8 @@ fn rows_below_a_tall_row_are_hit_where_they_are_drawn() {
 fn the_wide_page_cards_grow_with_the_wrapped_rows() {
     let db = MangaDb::open_in_memory().unwrap();
     let _ = db;
-    for look in [Look::Modern, Look::Classic] {
+    // Classic: Modern's computer has the two-column page instead of these cards.
+    for look in [Look::Classic] {
         let mut st = AppState::new(1.0);
         st.desktop = true;
         st.width = 1400.0;

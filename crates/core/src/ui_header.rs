@@ -53,6 +53,9 @@ impl AppState {
             Screen::Reader | Screen::Player | Screen::Setup(_) => return None,
             // The two-pane Settings: the section's name over its page. Back is above the list.
             Screen::SettingsSub(_) if self.settings_two_pane() => (HeaderKind::Tab, Trailing::None),
+            // The two-column More page: the section's name over its column; the form of the AI
+            // service is an opened page with its Back.
+            Screen::SettingsSub(sec) if self.more_two_col() && Self::in_more_list(*sec) => (HeaderKind::Tab, Trailing::None),
             _ => (HeaderKind::Opened, Trailing::None),
         })
     }

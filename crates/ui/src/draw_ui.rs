@@ -332,7 +332,9 @@ fn draw_app_frame(
                 draw_settings_sub(gl, r, batch, st, sec);
             }
             draw_sub_header(gl, r, batch, st, sec.title(), &[]);
-            if st.settings_two_pane() {
+            if st.more_two_col() {
+                crate::settings_draw::draw_more_list(gl, r, batch, st);
+            } else if st.settings_two_pane() {
                 crate::settings_draw::draw_settings_list(gl, r, batch, st);
             }
             draw_subpage_bar(gl, r, batch, st, screen);
@@ -494,14 +496,18 @@ fn draw_hover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             if !st.hover_light_allowed(rect) {
                 continue;
             }
-            let rr = wash_r(pal, d, rect);
+            // A row of the two-column page's list is lit as a capsule, more faintly than the
+            // chosen one.
+            let in_list = st.is_more_list_spot(rect);
+            let rr = if in_list { rect.h * 0.5 } else { wash_r(pal, d, rect) };
             // The light is in window positions; the menu's lines are in the page's own.
             let shift = st.frame_shift();
             let (page_rect, gate) = st.menu_light(Rect::new(rect.x - shift, rect.y, rect.w, rect.h));
             let rect = Rect::new(page_rect.x + shift, page_rect.y, page_rect.w, page_rect.h);
             let a = a * gate;
             if a > 0.003 {
-                batch.rect_tb(rect, Rgba::hex(pal.text).with_alpha(0.08 * a.clamp(0.0, 1.0)), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
+                let strength = if in_list { 0.05 } else { 0.08 };
+                batch.rect_tb(rect, Rgba::hex(pal.text).with_alpha(strength * a.clamp(0.0, 1.0)), if top { rr } else { 0.0 }, if bottom { rr } else { 0.0 });
             }
         }
         if !st.motion.hover_out.is_moving() {
@@ -636,7 +642,7 @@ pub(crate) fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col:
 }
 
 /// A small ">" pointing right, centred on (cx, cy).
-fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
+pub(crate) fn draw_chevron_right(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.stroke(cx - 2.5 * d, cy - 5.5 * d, cx + 3.0 * d, cy, 2.2 * d, col);
     batch.stroke(cx + 3.0 * d, cy, cx - 2.5 * d, cy + 5.5 * d, 2.2 * d, col);
 }
@@ -3230,7 +3236,7 @@ fn shifted(r: Rect, dy: f32) -> Rect {
 /// Draws the parts of a Modern row that the grid places: the icon in its 24 dp box, then,
 /// in the end part, a switch (`switch` is its state) or a chevron. The words are the
 /// caller's (they start at `g.text_x` and are `g.text_w` wide). Taps use the same grid.
-fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::RowGrid, icon: Option<LineIcon>, switch: Option<bool>) {
+pub(crate) fn draw_grid_ends(batch: &mut Batch, pal: &Palette, d: f32, g: &gp::RowGrid, icon: Option<LineIcon>, switch: Option<bool>) {
     if let (Some(l), Some(icon)) = (g.lead, icon) {
         glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, Rgba::hex(pal.text));
     }

@@ -534,35 +534,7 @@ impl AppState {
         // Side by side, groups' frames overlap by their margins: the card is what a click lands on.
         let inset = if self.more_columns().0 > 1 { ui_parts::card_inset_dp(self.modern()) * self.density } else { 0.0 };
         let Some(row) = self.more_infos().iter().find(|i| rel_y >= i.y && rel_y < i.y + i.h && x >= i.fx + inset && x < i.fx + i.fw - inset).map(|i| i.row) else { return };
-        match row {
-            MoreRow::DownloadedOnly => {
-                self.settings.downloaded_only = !self.settings.downloaded_only;
-                let _ = db.save_settings(&self.settings);
-            }
-            MoreRow::Incognito => {
-                self.settings.incognito_mode = !self.settings.incognito_mode;
-                let _ = db.save_settings(&self.settings);
-                self.toast(if self.settings.incognito_mode { "Incognito mode enabled (history paused)" } else { "Incognito mode disabled" });
-            }
-            MoreRow::PrivateLibrary => {
-                if self.private_unlocked {
-                    self.reload_private_library(db);
-                    self.private_count = self.private_library.len();
-                    self.push_screen(Screen::PrivateLibrary);
-                } else {
-                    self.request_private_unlock(PendingPrivateAction::OpenPrivateLibrary);
-                }
-            }
-            MoreRow::Categories => {
-                self.categories = db.list_categories().unwrap_or_default();
-                self.push_screen(Screen::Categories);
-            }
-            MoreRow::Downloads => self.open_downloads(),
-            MoreRow::Addons => self.open_addons(),
-            MoreRow::Translations => self.open_translations(db),
-            MoreRow::Settings => self.push_screen(Screen::Settings),
-            MoreRow::About => self.push_screen(Screen::SettingsSub(SettingsSection::About)),
-        }
+        self.more_row_act(row, db);
     }
 
     /// Settings > Data and storage > "Move library to another source": the sources your library uses.

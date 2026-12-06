@@ -479,3 +479,104 @@ pub(crate) fn draw_settings_list(gl: &manga_platform::Gl, r: &mut Renderer, batc
     let em = crate::draw_ui::sub_title_px(r, st, pal, "Settings", h.title_room);
     glass::draw_header_title(gl, r, batch, pal, d, &h, "Settings", Role::SubTitle, em, Rgba::hex(pal.text));
 }
+
+/// The icon of a More row in the list of the two-column page.
+fn more_row_line_icon(row: manga_core::ui::MoreRow) -> LineIcon {
+    use manga_core::ui::MoreRow as M;
+    match row {
+        M::DownloadedOnly => LineIcon::PhoneDown,
+        M::Incognito => LineIcon::EyeOff,
+        M::PrivateLibrary => LineIcon::Lock,
+        M::Categories => LineIcon::Tag,
+        M::Downloads => LineIcon::Down,
+        M::Addons => LineIcon::Puzzle,
+        M::Translations => LineIcon::Translate,
+        M::Settings => LineIcon::Gear,
+        M::About => LineIcon::Info,
+    }
+}
+
+/// `a` moved `t` of the way to `b`, both 0xRRGGBB.
+fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
+    let m = |sh: u32| (((a >> sh) & 0xFF) as f32 * (1.0 - t) + ((b >> sh) & 0xFF) as f32 * t).round() as u32;
+    (m(16) << 16) | (m(8) << 8) | m(0)
+}
+
+/// The two-column More page's list, left of the section's column (at negative page positions,
+/// which the page shift moves beside the side panel). As Apple's sidebar: its own flat surface
+/// from the top to the bottom of the window, a shade off the page's (lighter on a dark page,
+/// greyer on a light one), a hairline where it meets the section. Rows are an accent outline
+/// icon, the name in the text colour and the note under it or at the end, a switch or a grey
+/// chevron at the right; the chosen section is a neutral capsule the row's height. No cards, no
+/// glass, no shadow, space between the groups, and a grey "Settings" heading over the sections.
+pub(crate) fn draw_more_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
+    use manga_core::ui::{MoreItem, MORE_PANE_W_DP};
+    let pal = palette(st);
+    let d = st.density;
+    let max = st.settings_list_max_scroll();
+    st.settings_list_scroll = st.settings_list_scroll.clamp(0.0, max);
+    let tone = mix_rgb(bg(st), pal.text, 0.05);
+    let capsule = mix_rgb(tone, pal.text, 0.09);
+    let rows = st.more_list_rows();
+    let (hb, bottom) = (st.header_bottom(), st.page_bottom());
+    // The surface runs one pixel into the section's column (the two meet inside a pixel on
+    // most screens); the hairline is the last whole pixel of the strip, so it is drawn on
+    // pixels, never between them.
+    let x0 = -MORE_PANE_W_DP * d;
+    let line_w = d.round().max(1.0);
+    batch.rect(Rect::new(x0, 0.0, -x0 + 1.0, st.height), Rgba::hex(tone), 0.0);
+    batch.rect(Rect::new(-line_w, 0.0, line_w, st.height), Rgba::hex(pal.row_div), 0.0);
+    let (ink, accent) = (Rgba::hex(pal.text), Rgba::hex(pal.accent));
+    for row in rows.iter() {
+        let rc = row.rect;
+        if rc.y + rc.h < hb || rc.y > bottom {
+            continue;
+        }
+        match row.item {
+            MoreItem::Switch(m) | MoreItem::Page(m) => {
+                let on = match m {
+                    manga_core::ui::MoreRow::DownloadedOnly => Some(st.settings.downloaded_only),
+                    manga_core::ui::MoreRow::Incognito => Some(st.settings.incognito_mode),
+                    _ => None,
+                };
+                let end = if on.is_some() { gp::RowEnd::Switch } else { gp::RowEnd::Glyph };
+                let g = AppState::more_list_grid(rc, end, d);
+                if let Some(l) = g.lead {
+                    glass::draw_line_icon(batch, more_row_line_icon(m), l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, accent);
+                }
+                if let Some(e) = g.end {
+                    match on {
+                        Some(on) => glass::draw_switch(batch, pal, d, e, on),
+                        None => crate::draw_ui::draw_chevron_right(batch, e.x + e.w * 0.5, e.y + e.h * 0.5, d, Rgba::hex(pal.sub)),
+                    }
+                }
+                let (title, note) = st.more_row_text(m);
+                crate::parts::draw_row_text(gl, r, batch, pal, d, g.text_x, rc.y, g.text_w, title, &note, 1, 0);
+            }
+            MoreItem::Section(sec) => {
+                if st.settings_pane == sec {
+                    batch.rect(rc, Rgba::hex(capsule), rc.h * 0.5);
+                }
+                let g = AppState::more_list_grid(rc, gp::RowEnd::None, d);
+                if let Some(l) = g.lead {
+                    glass::draw_line_icon(batch, section_line_icon(sec), l.x + l.w * 0.5, l.y + l.h * 0.5, 24.0 * d, accent);
+                }
+                let em = pal.px(Role::RowTitle, d);
+                r.text(gl, batch, sec.title(), g.text_x, label_baseline(rc.y, rc.h, em), em, g.text_w, ink, pal.weight(Role::RowTitle));
+            }
+        }
+    }
+    if let Some(h) = st.more_list_heading() {
+        if h.y + h.h > hb && h.y < bottom {
+            let em = pal.px(Role::SectionLabel, d);
+            r.text(gl, batch, "Settings", h.x, label_baseline(h.y, h.h, em), em, h.w, Rgba::hex(pal.sub), pal.weight(Role::SectionLabel));
+        }
+    }
+    // The header covers rows scrolled under it.
+    let h = st.settings_list_header();
+    batch.mark_controls();
+    batch.rect(Rect::new(x0, 0.0, -x0 - line_w, hb), Rgba::hex(tone), 0.0);
+    let title = st.more_list_title();
+    let em = crate::draw_ui::sub_title_px(r, st, pal, title, h.title_room);
+    glass::draw_header_title(gl, r, batch, pal, d, &h, title, Role::SubTitle, em, Rgba::hex(pal.text));
+}
