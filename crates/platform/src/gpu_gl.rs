@@ -170,11 +170,16 @@ vec4 glass(vec2 p, vec2 half_size) {
     float dens = max(v_extra.w, 0.01);
     float thick = v_live.x;
     float mat_ = v_live.y;
-    float press = v_live.z;
+    // A tab mark (v_params.z of 2) is ONE shape from the flat capsule to the lens: its live
+    // materialise is how much lens it is (0 the capsule, 1 the lens), its press slot carries how
+    // strongly it is drawn at all, and the capsule's own look is in v_extra.xy (see below).
+    bool mark = v_params.z > 1.5;
+    float press = mark ? G_MARK_PRESS * mat_ : v_live.z;
     bool dark = v_live.w > 0.5;
     float rad = min(v_params.x, min(half_size.x, half_size.y));
     float d = sd_round_rect(p, half_size, rad);
-    float inside = 1.0 - smoothstep(-0.75, 0.75, d);
+    // The capsule's edge is a plain shape's (one pixel), the glass's a little wider.
+    float inside = mark ? clamp(0.5 - d, 0.0, 1.0) : 1.0 - smoothstep(-0.75, 0.75, d);
     if (inside < 0.003) return vec4(0.0);
     vec2 n = normalize(vec2(
         sd_round_rect(p + vec2(1.0, 0.0), half_size, rad) - sd_round_rect(p - vec2(1.0, 0.0), half_size, rad),
@@ -210,8 +215,18 @@ vec4 glass(vec2 p, vec2 half_size) {
         }
         // A lens (v_params.z) keeps what is under it readable: its own, smaller share of blur (v_params.y).
         g = mix(sharp, soft, mix((G_BLUR_MIX - G_BLUR_RIM * bend) * ((v_params.z > 0.5) ? v_params.y : 1.0), 1.0, bigx));
+        vec3 page_c = g;
         g = sat(g, G_SAT);
-        g = mix(g, v_color.rgb, mix(min(v_color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, bigx) * (1.0 - G_TINT_RIM * bend) * mat_);
+        float tint_k = mix(min(v_color.a * (1.0 + G_TINT_BIG * big), G_TINT_CAP), G_BIG_TINT, bigx) * (1.0 - G_TINT_RIM * bend);
+        if (mark) {
+            // A tab mark is its resting capsule (the page under it, tinted by the capsule's own
+            // colour at its own strength) where it is not a lens, and the lens as it becomes one:
+            // the tint, the bend and the light edge all come in with its lens amount.
+            vec3 rest_c = mix(page_c, v_color.rgb * (1.0 - v_extra.x), v_extra.y);
+            g = mix(rest_c, mix(g, v_color.rgb, tint_k), mat_);
+        } else {
+            g = mix(g, v_color.rgb, tint_k * mat_);
+        }
         a_out = 1.0;
     }
     // Glass at rest is flat inside, as in Apple's kit: its edge light reaches only G_RIM_REACH
@@ -224,8 +239,17 @@ vec4 glass(vec2 p, vec2 half_size) {
     if (!dark) {
         light -= G_DARK_EDGE * pow(1.0 - t, G_DARK_EDGE_POW) * max(-lit, 0.0) * mat_;
     }
-    float glow = exp(-length(p + half_size - v_extra.xy) / ((G_PRESS_REACH + G_PRESS_REACH_THICK * thick) * dens));
+    vec2 touch = mark ? half_size : v_extra.xy;
+    float glow = exp(-length(p + half_size - touch) / ((G_PRESS_REACH + G_PRESS_REACH_THICK * thick) * dens));
     light += press * (G_PRESS_BASE + G_PRESS_GLOW * glow * G_K);
+    if (mark) {
+        // The capsule at rest: the tint, darkened by v_extra.x toward black, at v_extra.y of its
+        // strength. The lens: what is above. One continuous change between them, drawn at v_live.z.
+        float lens = clamp(mat_, 0.0, 1.0);
+        vec4 lens_pm = vec4(clamp(g + vec3(light), 0.0, 1.0), 1.0);
+        vec4 rest_pm = vec4(v_color.rgb * (1.0 - v_extra.x) * v_extra.y, v_extra.y);
+        return mix(rest_pm, lens_pm, lens) * (inside * v_live.z);
+    }
     if (flat_) {
         // Premultiplied: the colour at its strength, the light added on top of it.
         float add = max(light, 0.0);

@@ -35,6 +35,10 @@ pub mod preset {
     pub const SCALE: (f32, f32) = (520.0, 22.0);
     /// A mouse's light: quick and never bouncing (the damping is critical).
     pub const HOVER: (f32, f32) = (1000.0, 63.0);
+    /// A tab mark swelling into its lens and settling back: critically damped and a little slower
+    /// than a mouse's light, so the whole change (size, tint, light edge) goes by a small step a
+    /// frame and never overshoots.
+    pub const MARK_LIFT: (f32, f32) = (300.0, 34.641_016);
 }
 
 /// One value chasing a target: `x` is where it is, `v` how fast it is going, `to` where it heads.
@@ -403,6 +407,24 @@ pub fn lift_with(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bo
 /// and on its way whether Frosted glass is on or not; only what it is made of differs). Still 0
 /// with Reduce motion.
 pub fn lift_free(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool) -> f32 {
+    lift_spring(r, follow, moving, preset::HOVER)
+}
+
+/// `lift_with` for a tab mark or a segmented control's thumb: the same lift, on its own gentler
+/// spring (`preset::MARK_LIFT`). `follow` is as for `lift_at`.
+pub fn lift_mark_follow(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool) -> f32 {
+    if !lens_on() {
+        return 0.0;
+    }
+    lift_spring(r, follow, moving, preset::MARK_LIFT)
+}
+
+/// `lift_mark_follow` for a mark that is told by its owner when it moves (no follower).
+pub fn lift_mark(r: (f32, f32, f32, f32), moving: bool) -> f32 {
+    lift_mark_follow(r, None, moving)
+}
+
+fn lift_spring(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bool, spring: (f32, f32)) -> f32 {
     let f = FRAME.with(|f| f.get());
     if f.reduced {
         return 0.0;
@@ -426,7 +448,7 @@ pub fn lift_free(r: (f32, f32, f32, f32), follow: Option<(f32, f32)>, moving: bo
                     let at = k.iter().position(|n| !n.spring.is_moving()).unwrap_or(0);
                     k.remove(at);
                 }
-                k.push(Lift { key, spring: Spring::new(0.0, preset::HOVER), held, follow });
+                k.push(Lift { key, spring: Spring::new(0.0, spring), held, follow });
                 k.len() - 1
             }
         };
@@ -935,6 +957,33 @@ mod slowmo_tests {
         step_knobs(1.0 / 60.0, false);
         assert!(lift_with(r, None, false) < 0.01, "back down after");
         assert!(!knobs_moving());
+    }
+
+    #[test]
+    fn a_marks_lift_rises_and_falls_by_small_steps_and_never_overshoots() {
+        use crate::motion::{knobs_moving, lift_mark, set_frame, set_lens, set_touch, step_knobs};
+        set_lens(true);
+        set_touch(None);
+        set_frame(false, 9200, 0.0);
+        let r = (10.0, 10.0, 200.0, 60.0);
+        let mut up = vec![0.0];
+        for _ in 0..90 {
+            step_knobs(1.0 / 60.0, false);
+            up.push(lift_mark(r, true));
+        }
+        let mut down = vec![*up.last().unwrap()];
+        for _ in 0..180 {
+            step_knobs(1.0 / 60.0, false);
+            down.push(lift_mark(r, false));
+        }
+        assert!(up.windows(2).all(|w| w[1] >= w[0] && w[1] - w[0] < 0.14), "up in small steps: {up:?}");
+        assert!(down.windows(2).all(|w| w[1] <= w[0] && w[0] - w[1] < 0.14), "down in small steps: {down:?}");
+        assert!(up.iter().chain(&down).all(|l| (0.0..=1.0).contains(l)), "never past either end");
+        assert!(*up.last().unwrap() > 0.99 && *down.last().unwrap() == 0.0);
+        step_knobs(1.0 / 60.0, false);
+        assert!(!knobs_moving(), "and at rest nothing steps");
+        set_frame(true, 9201, 0.0);
+        assert_eq!(lift_mark(r, true), 0.0, "Reduce motion: no lift");
     }
 
     #[test]

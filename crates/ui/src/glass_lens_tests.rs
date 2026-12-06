@@ -257,6 +257,114 @@ fn the_tab_mark_stays_lifted_all_the_way_across_the_bar() {
     assert!(last < 0.06, "the lens is nearly gone before it is dropped: {last}");
 }
 
+fn rail_mark_at_rest(pal: &Palette, page: u64) -> Batch {
+    set_frame(false, page, 0.0);
+    let mut b = Batch::new();
+    let zone = Rect { x: 40.0, y: 40.0, w: 70.0 * D, h: 5.0 * 56.0 * D };
+    let mark = Rect { x: 40.0 + 12.0 * D, y: 40.0 + 56.0 * D, w: 45.0 * D, h: 64.0 * D };
+    crate::glass::draw_rail_mark(&mut b, pal, D, mark, zone, false);
+    b
+}
+
+/// The mark at rest, with the lens on, is the flat capsule it always was (pinned from the build
+/// before the mark became one continuous shape): the tab bar's and the side rail's, both themes.
+#[test]
+fn at_rest_with_the_lens_on_the_marks_are_the_flat_capsules_they_always_were() {
+    const PINS: [(&str, u64, u64); 2] = [("light", 5996270198968346385, 4272662055098104037), ("dark", 5145756112345900067, 2119073821071911213)];
+    set_lens(true);
+    set_touch(None);
+    for (k, (name, tab_pin, rail_pin)) in PINS.into_iter().enumerate() {
+        let pal = if name == "light" { &MODERN_LIGHT } else { &MODERN_DARK };
+        let tab = tab_mark(pal, 1.0, false, 5400 + k as u64);
+        let rail = rail_mark_at_rest(pal, 5410 + k as u64);
+        assert_eq!((glass_pieces(&tab), glass_pieces(&rail)), (0, 0), "{name}: flat at rest");
+        assert_eq!(hash(&tab), tab_pin, "{name}: the tab bar's capsule");
+        assert_eq!(hash(&rail), rail_pin, "{name}: the rail's capsule");
+    }
+}
+
+/// How many capsule-sized pieces (not shadows) a mark is drawn with this frame.
+fn mark_shapes(b: &Batch, w: f32, h: f32) -> usize {
+    b.instances().iter().filter(|i| i.rect[2] > w * 0.9 && i.rect[3] > h * 0.9 && !(i.params[3] == manga_draw::batch::KIND_SHAPE && i.params[2] > 0.0)).count()
+}
+
+/// The owner's phone, 2026-12-06, after the first fix: the mark was still two shapes while it
+/// travelled (the flat capsule faded out under a lens that faded in, and the lens at half
+/// strength was darker than both), and at the end the lens dropped out in one frame. Now it is
+/// one shape from rest to lens and back: one piece in every frame, its lens amount (the shader's
+/// own `materialise`) only rising on the way out and only falling on the way back, by small steps.
+#[test]
+fn the_tab_mark_is_one_shape_in_every_frame_from_rest_to_lens_and_back() {
+    use manga_draw::batch::GLASS_MARK;
+    set_lens(true);
+    set_touch(None);
+    for (k, pal) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
+        let page = 5500 + k as u64;
+        let rest = tab_mark(pal, 1.0, false, page);
+        assert_eq!(mark_shapes(&rest, MARK.w, MARK.h), 1, "at rest: the capsule");
+        let (mut amounts, mut x) = (Vec::new(), MARK.x);
+        for f in 0..40 {
+            step_knobs(1.0 / 60.0, false);
+            x += 6.0;
+            let b = tab_mark_at(pal, x, 1.0, true, page);
+            assert_eq!(mark_shapes(&b, MARK.w, MARK.h), 1, "{k}: one shape while it travels (frame {f})");
+            amounts.push(b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map(|i| (i.uv[1], i.params[2])));
+        }
+        let up: Vec<f32> = amounts.iter().map(|a| a.map_or(0.0, |(l, z)| { assert_eq!(z, GLASS_MARK, "the lens is the mark's own shape"); l })).collect();
+        assert!(up.windows(2).all(|w| w[1] >= w[0] - 1e-5 && w[1] - w[0] <= 0.2), "{k}: the lens amount rises by small steps: {up:?}");
+        assert!(*up.last().unwrap() > 0.95, "{k}: and reaches the whole lens: {up:?}");
+        let mut down = Vec::new();
+        for f in 0..120 {
+            step_knobs(1.0 / 60.0, false);
+            let b = tab_mark_at(pal, x, 1.0, false, page);
+            assert_eq!(mark_shapes(&b, MARK.w, MARK.h), 1, "{k}: one shape while it settles (frame {f})");
+            down.push(b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map_or(0.0, |i| i.uv[1]));
+        }
+        assert!(down.windows(2).all(|w| w[1] <= w[0] + 1e-5 && w[0] - w[1] <= 0.2), "{k}: it falls by small steps: {down:?}");
+        assert!(*down.iter().find(|l| **l > 0.0).unwrap() > 0.5 && down.iter().rev().take_while(|l| **l == 0.0).count() > 20, "{k}: it ends at the capsule: {down:?}");
+        // The last piece before the capsule is all but the capsule already.
+        let last = down.iter().copied().filter(|l| *l > 0.0).last().unwrap();
+        assert!(last <= 0.006, "{k}: the lens is a few thousandths when it is dropped: {last}");
+        let end = tab_mark_at(pal, MARK.x, 1.0, false, page);
+        assert_eq!(glass_pieces(&end), 0, "{k}: settled: flat again");
+    }
+}
+
+/// The side rail's mark is the same single shape.
+#[test]
+fn the_rails_mark_is_one_shape_in_every_frame_from_rest_to_lens_and_back() {
+    set_lens(true);
+    set_touch(None);
+    let zone = Rect { x: 40.0, y: 40.0, w: 70.0 * D, h: 5.0 * 56.0 * D };
+    for (k, pal) in [&MODERN_LIGHT, &MODERN_DARK].into_iter().enumerate() {
+        let page = 5600 + k as u64;
+        let mark_at = |y: f32, moving: bool| {
+            set_frame(false, page, 0.0);
+            let mut b = Batch::new();
+            crate::glass::draw_rail_mark(&mut b, pal, D, Rect { x: 40.0 + 12.0 * D, y, w: 45.0 * D, h: 64.0 * D }, zone, moving);
+            b
+        };
+        let (mut y, mut seen) = (zone.y + 56.0 * D, Vec::new());
+        for _ in 0..40 {
+            step_knobs(1.0 / 60.0, false);
+            y += 6.0;
+            let b = mark_at(y, true);
+            assert_eq!(mark_shapes(&b, 45.0 * D, 64.0 * D), 1, "{k}: one shape while it travels");
+            seen.push(b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map_or(0.0, |i| i.uv[1]));
+        }
+        assert!(seen.windows(2).all(|w| w[1] >= w[0] - 1e-5 && w[1] - w[0] <= 0.2) && *seen.last().unwrap() > 0.95, "{k}: {seen:?}");
+        let mut down = Vec::new();
+        for _ in 0..120 {
+            step_knobs(1.0 / 60.0, false);
+            let b = mark_at(y, false);
+            assert_eq!(mark_shapes(&b, 45.0 * D, 64.0 * D), 1, "{k}: one shape while it settles");
+            down.push(b.instances().iter().find(|i| i.params[3] == KIND_GLASS).map_or(0.0, |i| i.uv[1]));
+        }
+        assert!(down.windows(2).all(|w| w[1] <= w[0] + 1e-5 && w[0] - w[1] <= 0.2), "{k}: {down:?}");
+        assert!(down.iter().copied().filter(|l| *l > 0.0).last().unwrap() <= 0.006, "{k}: the lens is a few thousandths when it is dropped");
+    }
+}
+
 /// What the tab bar's mark drew before it was glass (pinned from the build before): Classic and
 /// Modern with Frosted glass off.
 #[test]
@@ -345,8 +453,9 @@ fn a_half_faded_tab_mark_takes_its_glass_with_it() {
         a = tab_mark(&MODERN_DARK, 0.5, true, 5300);
         b = tab_mark(&MODERN_DARK, 1.0, true, 5300);
     }
-    let c = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().color[3];
-    assert!((c(&a) - c(&b) * 0.5).abs() < 0.01);
+    // The mark is drawn at half strength as a whole (its live press slot says how strongly).
+    let c = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().uv[2];
+    assert!((c(&a) - c(&b) * 0.5).abs() < 0.01 && c(&b) > 0.99);
     assert_eq!(tab_mark(&MODERN_DARK, 0.0, false, 5302).instances().len(), 0);
 }
 
@@ -543,8 +652,9 @@ mod segmented {
         let half = control(&gl, &mut r, &MODERN_LIGHT, 0, 0.5, 2201);
         let full = control(&gl, &mut r, &MODERN_LIGHT, 0, 1.0, 2201);
         set_touch(None);
-        let glass = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().color[3];
-        assert!((glass(&half) - glass(&full) * 0.5).abs() < 0.01, "the glass fades with the control");
+        // The thumb is drawn at half strength as a whole (its live press slot says how strongly).
+        let glass = |b: &Batch| b.instances().iter().find(|i| i.params[3] == KIND_GLASS).unwrap().uv[2];
+        assert!((glass(&half) - glass(&full) * 0.5).abs() < 0.01 && glass(&full) > 0.99, "the glass fades with the control");
     }
 
     /// What the control drew before it had glass (pinned from the build before): Classic and

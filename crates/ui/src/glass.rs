@@ -306,23 +306,15 @@ const LENS_THICK: f32 = 0.3;
 /// the middle clear.
 const LENS_BASE: f32 = 0.85;
 
-/// The one small glass piece of a control, used by the segmented control's thumb and by the
-/// switch knob while it is held or on its way: real glass (it bends and shows what is under it,
-/// the control's own track and words), with the shared glass table's rim light and shadow.
-/// `body` is its tint (colour and strength). `lift` 0..1 grows it a little and thickens it (the
-/// bend and rim read stronger), `clear` 0..1 makes the body more see-through (a switch knob is
-/// clear glass), `fade` 0..1 takes the whole piece away by the shader's own materialise (bend,
-/// tint and rim together), so no flat ghost is left. It is drawn as a lens: the renderer paints
-/// it after the whole page and before the header, so it sees all of the page and the header's
-/// own fade still sees the page it needs (see `Batch::defer`).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_lens(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, body: Rgba, lift: f32, clear: f32, fade: f32) {
-    let grow = LENS_GROW * lift;
-    let r = Rect::new(rect.x - rect.w * grow * 0.5, rect.y - rect.h * grow * 0.5, rect.w * (1.0 + grow), rect.h * (1.0 + grow));
-    draw_lens_rect(batch, pal, d, r, body, lift, clear, fade);
-}
-
-/// The lens exactly at `r`.
+/// The one small glass piece of a control that is not a tab mark or a thumb, the switch knob
+/// while it is held or on its way (a slider's too): real glass (it bends and shows what is
+/// under it, the control's own track and words), with the shared glass table's rim light and
+/// shadow. `body` is its tint (colour and strength). `lift` 0..1 thickens it (the bend and rim
+/// read stronger), `clear` 0..1 makes the body more see-through (a switch knob is clear glass),
+/// `fade` 0..1 takes the whole piece away by the shader's own materialise (bend, tint and rim
+/// together), so no flat ghost is left. It is drawn as a lens: the renderer paints it after the
+/// whole page and before the header, so it sees all of the page and the header's own fade still
+/// sees the page it needs (see `Batch::defer`). The lens is exactly `r`: the caller sizes it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_lens_rect(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, body: Rgba, lift: f32, clear: f32, fade: f32) {
     draw_lens_rect_blur(batch, pal, d, r, body, lift, clear, fade, manga_draw::batch::LENS_BLUR);
@@ -377,28 +369,77 @@ pub(crate) fn draw_tab_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect
         }
         // The lift is remembered by the bar, which stays put, not by the mark, which moves: one
         // lift then lasts the mark's whole trip (and a finger anywhere on the bar raises it).
-        let lift = manga_core::motion::lift_with((zone.x, zone.y, zone.w, zone.h), None, moving);
+        let lift = manga_core::motion::lift_mark((zone.x, zone.y, zone.w, zone.h), moving);
         // At rest the kit's capsule: flat, neutral and solid (so the chosen word keeps its contrast
-        // over any page). While a finger is on the bar and while the mark travels it turns to the
-        // glass lens, the flat capsule giving way as the lens lifts.
-        batch.rect(mark, chosen_capsule(pal).with_alpha(fade * (1.0 - lift)), mark.h * 0.5);
-        if lift > 0.003 {
-            // The lens comes and goes with its lift, trading places with the flat capsule.
-            draw_tab_mark_lifted(batch, pal, d, mark, fade * lift, lift);
-        }
+        // over any page). While a finger is on the bar and while the mark travels the SAME shape
+        // turns to the glass lens: it swells, bends the page, takes its light edge, all by `lift`.
+        let capsule = chosen_capsule(pal);
+        draw_mark(batch, pal, d, mark, lift, fade, lens_body_on_glass(pal), &MarkRest { colour: capsule.with_alpha(fade), dark: 0.0, alpha: 1.0, blur: 1.0, shadow: None });
         return;
     }
     let fill = if pal.round { chosen_capsule(pal).with_alpha(fade) } else { on_fill(pal).with_alpha(on_fill(pal).0[3] * fade) };
     batch.rect(mark, fill, mark.h * 0.5);
 }
 
-/// The mark's glass lens, lifted `lift` (0 at rest, 1 held or travelling).
-fn draw_tab_mark_lifted(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, fade: f32, lift: f32) {
-    // It sits on the bar's own glass: it takes the whole blur, so it shows the page as the bar does.
+/// How a mark looks at rest and what shadow it has there (see `draw_mark`).
+struct MarkRest {
+    /// The flat capsule exactly as it is drawn at rest.
+    colour: Rgba,
+    /// Its colour darkened toward black by this much (0 none, 1 black), and its strength: what the
+    /// shader needs to be the same capsule at lens amount 0 (the lens's tint colour is the base).
+    dark: f32,
+    alpha: f32,
+    /// The lens's share of the blur (the page under a mark on a bar's glass is all blurred).
+    blur: f32,
+    /// The small shadow the flat capsule has: (strength, down in dp, softness in dp), None if it has none.
+    shadow: Option<(f32, f32, f32)>,
+}
+
+/// A mark (a tab bar's or side rail's chosen capsule, a segmented control's thumb), ONE shape
+/// from its resting capsule (`lift` 0: exactly the flat capsule it always was) to the glass lens
+/// (`lift` 1). Between, size, body, bend, light edge and shadow all change a little at a time:
+/// nothing is cross-faded, nothing changes in one frame. The shader gets the capsule's look too
+/// (see `Batch::glass_mark`) and turns from one to the other by `lift`.
+fn draw_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, lift: f32, fade: f32, body: Rgba, rest: &MarkRest) {
+    // A capsule is round at its short side (the tab bar's is wide, the side rail's is tall).
+    let round = |r: Rect| r.w.min(r.h) * 0.5;
+    if lift <= MARK_LIFT_MIN {
+        if let Some((a, dy, blur)) = rest.shadow {
+            batch.glow(Rect::new(mark.x, mark.y + dy * d, mark.w, mark.h), Rgba::hex(pal.shadow).with_alpha(a * fade), round(mark), blur * d);
+        }
+        batch.rect(mark, rest.colour, round(mark));
+        return;
+    }
     let grow = LENS_GROW * lift;
     let r = Rect::new(mark.x - mark.w * grow * 0.5, mark.y - mark.h * grow * 0.5, mark.w * (1.0 + grow), mark.h * (1.0 + grow));
-    draw_lens_rect_blur(batch, pal, d, r, lens_body_on_glass(pal), lift, 0.0, fade, 1.0);
+    let from = batch.len();
+    mark_shadow(batch, pal, d, r, lift, fade, rest.shadow);
+    batch.glass_mark(r, round(r), body.0, rest.dark, rest.alpha, is_dark(pal), d, LENS_BASE + LENS_THICK * lift, lift, fade, rest.blur);
+    batch.defer(from);
 }
+
+/// The mark's shadow: the flat capsule's own (if it has one) turning into the lens's by `lift`,
+/// one glow whose strength, drop and softness each move a little at a time.
+fn mark_shadow(batch: &mut Batch, pal: &Palette, d: f32, r: Rect, lift: f32, fade: f32, flat: Option<(f32, f32, f32)>) {
+    if !pal.round || (pal.shadow_small <= 0.0 && pal.shadow_big <= 0.0) {
+        return;
+    }
+    let lerp = manga_core::motion::lerp;
+    let (down, soft, a) = manga_draw::glass::shadow(r.h / d, is_dark(pal));
+    let lens_a = a * (1.0 + 0.5 * lift);
+    let (a, down, soft) = match flat {
+        Some((fa, fdy, fsoft)) => (lerp(fa, lens_a, lift), lerp(fdy, down, lift), lerp(fsoft, soft, lift)),
+        None => (lens_a * lift, down, soft),
+    };
+    if a * fade <= 0.002 {
+        return;
+    }
+    batch.glow(Rect::new(r.x, r.y + down * d, r.w, r.h), Rgba::hex(pal.shadow).with_alpha(a * fade), r.w.min(r.h) * 0.5, soft * d);
+}
+
+/// Under this much lift the mark is drawn as the plain capsule (the lens is a few thousandths
+/// of itself there: the same picture, without the glass pass).
+const MARK_LIFT_MIN: f32 = 0.003;
 
 /// How much darker the upright tab bar's chosen capsule is than the bar at rest (black laid over
 /// it): Apple's drawing has it a clear shade darker in dark and a faint one darker in light.
@@ -409,15 +450,15 @@ pub(crate) fn rail_mark_shade(pal: &Palette) -> f32 {
 /// The chosen tab's capsule in the upright tab bar. At rest it is a flat capsule a shade darker
 /// than the bar, as in Apple's drawing. While a finger is on the bar and while the capsule
 /// travels between tabs it becomes the glass lens (the same one as the tab bar's mark and the
-/// segmented control's thumb), the lens taking over from the flat capsule as it lifts. Without
-/// the lens (Frosted glass off, Reduce motion) it stays the flat capsule.
+/// segmented control's thumb), the one shape turning from the flat capsule to the lens as it
+/// lifts. Without the lens (Frosted glass off, Reduce motion) it stays the flat capsule.
 pub(crate) fn draw_rail_mark(batch: &mut Batch, pal: &Palette, d: f32, mark: Rect, zone: Rect, moving: bool) {
     // Remembered by the rail (see `draw_tab_mark`).
-    let lift = if pal.round && manga_core::motion::lens_on() { manga_core::motion::lift_with((zone.x, zone.y, zone.w, zone.h), None, moving) } else { 0.0 };
-    batch.rect(mark, Rgba::hex(0x000000).with_alpha(rail_mark_shade(pal) * (1.0 - lift)), mark.w * 0.5);
-    if lift > 0.003 {
-        draw_tab_mark_lifted(batch, pal, d, mark, lift, lift);
-    }
+    let lift = if pal.round && !pal.square { manga_core::motion::lift_mark((zone.x, zone.y, zone.w, zone.h), moving) } else { 0.0 };
+    // The capsule at rest is black at a share of its strength laid on the bar; the lens it turns
+    // into is the tab bar's.
+    let shade = rail_mark_shade(pal);
+    draw_mark(batch, pal, d, mark, lift, 1.0, lens_body_on_glass(pal), &MarkRest { colour: Rgba::hex(0x000000).with_alpha(shade), dark: 1.0, alpha: shade, blur: 1.0, shadow: None });
 }
 
 // ---- Segmented control ----
@@ -448,23 +489,22 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     // The kit's chosen segment: a lighter round capsule on the dark track. Flat at rest, with its
     // small shadow; while the pointer is on the control and while it travels it turns to the glass
     // lens (the same piece as the tab bar's mark), the flat capsule giving way as the lens lifts.
-    let lift = if pal.round && manga_core::motion::lens_on() {
-        manga_core::motion::lift_at((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)))
+    let lift = if pal.round && !pal.square && manga_core::motion::lens_on() {
+        manga_core::motion::lift_mark_follow((seg.track.x, seg.track.y, seg.track.w, seg.track.h), Some((seg.track.x, seg.track.y)), false)
     } else {
         0.0
     };
-    let flat = fade * (1.0 - lift.clamp(0.0, 1.0));
-    if flat > 0.003 {
-        // The thumb has a small shadow of its own (the mockup's lift2).
-        let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
-        if !pal.square {
-            batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * flat), thumb.h * 0.5, blur * d);
-        }
-        batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * flat), thumb.h * 0.5);
+    if fade > 0.003 {
+        // The thumb has a small shadow of its own (the mockup's lift2). White glass on the light
+        // page; on the dark page a lighter veil, so the words stay readable. It is one shape:
+        // the same capsule swelling into the lens and settling back (see `draw_mark`).
+        let shadow = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
+        // Classic on a computer is square and flat: no shadow under the thumb.
+        let shadow = if pal.square { None } else { Some(shadow) };
+        let rest = MarkRest { colour: Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * fade), dark: 0.0, alpha: pal.thumb_alpha, blur: manga_draw::batch::LENS_BLUR, shadow };
+        draw_mark(batch, pal, d, thumb, lift, fade, lens_body(pal), &rest);
     }
-    if lift > 0.003 {
-        // White glass on the light page; on the dark page a lighter veil, so the words stay readable.
-        draw_lens(batch, pal, d, thumb, lens_body(pal), lift, 0.0, fade);
+    if lift > MARK_LIFT_MIN {
         lens_lift = lift;
     }
     for (i, label) in labels.iter().enumerate().take(seg.n) {
