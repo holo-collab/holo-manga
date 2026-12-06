@@ -77,7 +77,7 @@ impl Addon {
             Addon::NvidiaRtx => "For RTX upscaling of video and pages, RTX HDR and smooth motion.",
             Addon::QualcommAi => "Runs sharpening and translation on the AI chip, which is faster.",
             Addon::TranslationPack => "Finds and reads the text on manga pages so a chapter can be translated.",
-            Addon::Torrentio => "Watch anime from torrents: pick a version and it plays while it downloads.",
+            Addon::Torrentio => "Watch anime, films and series from torrents: pick a version and it plays while it downloads.",
         }
     }
 
@@ -97,7 +97,7 @@ impl Addon {
             Addon::NvidiaRtx => "RTX upscaling, RTX HDR and RTX frame generation will stop working until you download them again.",
             Addon::QualcommAi => "Sharpening and translation use the graphics chip until you download them again.",
             Addon::TranslationPack => "Translating chapters will stop working until you download it again.",
-            Addon::Torrentio => "Torrentio's anime will leave Browse and Search until you download it again.",
+            Addon::Torrentio => "Torrentio's anime, films and series will leave Browse and Search until you download it again.",
         };
         (title, text)
     }

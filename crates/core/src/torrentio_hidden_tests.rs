@@ -94,7 +94,7 @@ fn without_the_addon_the_only_trace_is_its_row() {
     assert_eq!(Addon::Torrentio.name(), "Torrentio");
     assert_eq!(st.addon_state(Addon::Torrentio), AddonState::Missing);
     assert_eq!(st.addon_state(Addon::Torrentio).buttons(), [AddonButton::Download]);
-    assert_eq!(Addon::Torrentio.what(), "Watch anime from torrents: pick a version and it plays while it downloads.");
+    assert_eq!(Addon::Torrentio.what(), "Watch anime, films and series from torrents: pick a version and it plays while it downloads.");
     assert_eq!(Addon::Torrentio.code(), "torrentio");
     assert_eq!(Addon::from_code("torrentio"), Some(Addon::Torrentio));
     // Nothing else on the page's host side: no torrent command was asked for by looking.
@@ -231,4 +231,10 @@ fn without_the_addon_films_and_series_are_not_listed_either() {
         assert!(!labels.iter().any(|l| l == "Films" || l == "Series"), "{look:?}: {labels:?}");
         assert!(st.all_searchable_sources().iter().all(|s| !is_torrentio_source(s.id)));
     }
+}
+
+#[test]
+fn the_row_and_the_delete_question_name_all_three_kinds() {
+    assert!(Addon::Torrentio.what().contains("anime, films and series"));
+    assert!(Addon::Torrentio.delete_question().1.contains("anime, films and series"));
 }
