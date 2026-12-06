@@ -151,7 +151,7 @@ impl AppState {
         if self.modern() {
             !self.player_narrow_bar()
         } else {
-            self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty())
+            self.player.as_ref().and_then(|p| p.current_video()).is_some_and(|v| !v.subtitles.is_empty()) || self.player_file_has_choices()
         }
     }
 
@@ -589,6 +589,7 @@ impl AppState {
             (0..n).map(|i| self.player_drawer_row_rect(i)).map(|r| if self.player_drawer_row_shown(r) { r } else { Rect::new(0.0, 0.0, 0.0, 0.0) }).collect()
         };
         let (desktop, show_lock) = (self.desktop, self.player_shows_lock());
+        let skip_hidden = self.player_skip_hidden();
         let Some(p) = self.player.as_mut() else { return };
 
         if p.locked {
@@ -671,9 +672,11 @@ impl AppState {
                 self.open_jump_list();
                 return;
             }
-            let panel = if subs_shown && subs.contains(x, y) {
-                Some(PlayerPanel::Subtitles)
-            } else if modern && settings.contains(x, y) {
+            if subs_shown && subs.contains(x, y) {
+                self.open_subtitles_list();
+                return;
+            }
+            let panel = if modern && settings.contains(x, y) {
                 Some(PlayerPanel::Menu)
             } else if quality.contains(x, y) {
                 Some(PlayerPanel::Quality)
@@ -706,7 +709,7 @@ impl AppState {
                 return;
             }
             for (r, s) in [(skip_b, -1i64), (skip_f, 1)] {
-                if r.contains(x, y) {
+                if r.contains(x, y) && !skip_hidden {
                     let target = (p.position_ms + s * skip_ms).clamp(0, p.duration_ms.max(0));
                     p.position_ms = target;
                     p.hud = Some((Hud::Seek { target_ms: target, delta_ms: s * skip_ms }, now + 800));

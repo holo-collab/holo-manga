@@ -65,6 +65,13 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("androidx.media3:media3-exoplayer:1.9.2")
     implementation("androidx.media3:media3-exoplayer-hls:1.9.2")
+    // Sound decoder for ac3, eac3, dts and truehd (Media3's own FFmpeg module, LGPL build).
+    // Built by tools/build-ffmpeg-decoder.sh; the AAR is a build product and is not in git.
+    val ffmpegDecoder = file("libs/media3-decoder-ffmpeg-lgpl.aar")
+    if (!ffmpegDecoder.exists()) {
+        throw GradleException("Missing android/app/libs/media3-decoder-ffmpeg-lgpl.aar: run tools/build-ffmpeg-decoder.sh")
+    }
+    implementation(files(ffmpegDecoder))
     implementation("io.reactivex:rxjava:1.3.8")
     implementation("uy.kohesive.injekt:injekt-core:1.16.1")
     implementation("androidx.preference:preference-ktx:1.2.1")

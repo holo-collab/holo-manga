@@ -147,6 +147,34 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// A player whose video has a source's subtitle file and, inside the file, two subtitle tracks and
+/// two sound tracks (Japanese playing), as a torrent's video usually has.
+pub fn file_tracks_player(s: SampleSetup) -> (MangaDb, AppState) {
+    use crate::player::{FileTrack, TrackKind};
+    let (db, mut st) = player(s);
+    let p = st.player.as_mut().unwrap();
+    let video = crate::player::VideoOption {
+        token: "9|0|0".into(),
+        title: "1080p".into(),
+        url: "https://v/1080.mkv".into(),
+        subtitles: vec![crate::player::Track { url: "https://v/en.vtt".into(), lang: "English".into() }],
+        ..Default::default()
+    };
+    p.servers = vec![crate::player::Server { name: "S".into(), token: "9|0".into(), lazy: false, videos: vec![video] }];
+    p.current = Some((0, 0));
+    p.started = true;
+    let t = |id, kind, lang: &str, label: &str| FileTrack { id, kind, lang: lang.into(), label: label.into() };
+    p.file_tracks = vec![
+        t(1, TrackKind::Sub, "eng", ""),
+        t(2, TrackKind::Sub, "kor", "Signs and songs"),
+        t(1, TrackKind::Audio, "kor", ""),
+        t(2, TrackKind::Audio, "eng", "Dub"),
+    ];
+    p.file_sub = Some(1);
+    p.file_audio = Some(1);
+    (db, st)
+}
+
 /// A state with `kind` open. Reader and player samples are the chapter list over a reader
 /// (or the episode list over a player) for `Jump`; the player's own panel is its Speed list.
 pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
@@ -169,6 +197,11 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
         ModalKind::Versions => {
             let (db, mut st) = versions_player(s);
             st.open_versions_list();
+            (db, st)
+        }
+        ModalKind::Subtitles => {
+            let (db, mut st) = file_tracks_player(s);
+            st.open_subtitles_list();
             (db, st)
         }
         ModalKind::PlayerPanel => {

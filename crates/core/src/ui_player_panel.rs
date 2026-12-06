@@ -8,7 +8,8 @@ use crate::player::PlayerPanel;
 /// What a line of the panel does when picked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PanelAct {
-    Subs(Option<usize>),
+    /// Modern settings list: the subtitle list (subtitles and spoken languages).
+    OpenSubtitles,
     Speed(f32),
     /// Modern settings list: the episode list panel (the same one the bar's list button opens).
     OpenEpisodes,
@@ -87,7 +88,7 @@ impl AppState {
                 out.push(("Speed".to_string(), false, Some(PanelAct::Open(PlayerPanel::Speed))));
                 out.push(("Picture".to_string(), false, Some(PanelAct::Open(PlayerPanel::Look))));
                 if self.modern() && !self.player_shows_subs_button() {
-                    out.push(("Subtitles".to_string(), false, Some(PanelAct::Open(PlayerPanel::Subtitles))));
+                    out.push(("Subtitles".to_string(), false, Some(PanelAct::OpenSubtitles)));
                 }
                 if p.episodes.len() > 1 {
                     out.push(("Episodes".to_string(), false, Some(PanelAct::OpenEpisodes)));
@@ -129,16 +130,6 @@ impl AppState {
                     if let Some(a) = self.choice_blocked(c, i) {
                         // The line under a greyed choice: it says what is missing, and a click opens Add-ons.
                         out.push((a.needs_line(), false, Some(PanelAct::NeedsAddon(a))));
-                    }
-                }
-            }
-            PlayerPanel::Subtitles => {
-                out.push(("Subtitles".to_string(), false, None));
-                out.push(("Off".to_string(), p.sub_track.is_none(), Some(PanelAct::Subs(None))));
-                if let Some(v) = p.current_video() {
-                    for (i, t) in v.subtitles.iter().enumerate() {
-                        let name = if t.lang.is_empty() { format!("Track {}", i + 1) } else { t.lang.clone() };
-                        out.push((name, p.sub_track == Some(i), Some(PanelAct::Subs(Some(i)))));
                     }
                 }
             }
@@ -313,7 +304,7 @@ impl AppState {
                 self.toggle_rtx_hdr(db);
                 self.player_look_changed();
             }
-            Some(PanelAct::Subs(t)) => self.player_set_subs(t, now),
+            Some(PanelAct::OpenSubtitles) => self.open_subtitles_list(),
             Some(PanelAct::Speed(s)) => {
                 if let Some(p) = self.player.as_mut() {
                     p.speed = s;

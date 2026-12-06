@@ -353,8 +353,8 @@ fn the_top_bar_opens_the_subtitles_panel_and_the_settings_menu() {
     let (db, mut st) = player(Look::Modern);
     let r = st.player_subs_rect();
     tap(&mut st, &db, r);
-    assert!(pl(&st).drawer_open);
-    assert_eq!(pl(&st).panel, PlayerPanel::Subtitles);
+    assert!(!pl(&st).drawer_open && st.jump_open);
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Subtitles));
 
     let (db, mut st) = player(Look::Modern);
     let r = st.player_settings_rect();

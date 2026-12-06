@@ -40,6 +40,10 @@ enum Msg {
     VideoFrame,
     HosterLoaded { token: String, json: String, error: String },
     SubtitleLoaded { url: String, text: String, error: String },
+    /// The subtitle and sound tracks inside the playing file (JSON), from the player.
+    FileTracks(String),
+    /// The text of the subtitle cue on screen ("" for none), from the player.
+    CueText(String),
     PipMode(bool),
     Av1Mode(bool),
     Av1FrameReady,
@@ -667,6 +671,14 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::SubtitleLoaded { url, text, error } => {
                     state.on_subtitle_loaded(&url, &text, &error);
+                    dirty = true;
+                }
+                Msg::FileTracks(json) => {
+                    state.on_file_tracks_json(&json);
+                    dirty = true;
+                }
+                Msg::CueText(text) => {
+                    state.on_cue_text(Some(text));
                     dirty = true;
                 }
                 Msg::HosterLoaded { token, json, error } => {
@@ -1575,6 +1587,10 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             }
             AppCmd::SeekPlayer { ms } => {
                 env.call_method(obj, jni_str!("onSeekPlayer"), jni_sig!("(J)V"), &[JValue::Long(ms)])?;
+            }
+            AppCmd::SetFileTrack { kind, id } => {
+                let k = if kind == manga_core::player::TrackKind::Sub { 0 } else { 1 };
+                env.call_method(obj, jni_str!("onSetFileTrack"), jni_sig!("(IJ)V"), &[JValue::Int(k), JValue::Long(id.unwrap_or(-1))])?;
             }
             AppCmd::SetPlayerSpeed { speed } => {
                 env.call_method(obj, jni_str!("onSetPlayerSpeed"), jni_sig!("(F)V"), &[JValue::Float(speed)])?;
@@ -2990,6 +3006,22 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeSubtitleLoade
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::SubtitleLoaded { url: jstr(env, &url), text: jstr(env, &text), error: jstr(env, &error) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeFileTracks(mut env: EnvUnowned<'_>, _cls: JClass<'_>, json: JString<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::FileTracks(jstr(env, &json)));
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCueText(mut env: EnvUnowned<'_>, _cls: JClass<'_>, text: JString<'_>) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::CueText(jstr(env, &text)));
         Ok(())
     });
 }

@@ -6858,7 +6858,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         }
         if subs_shown {
             let c = st.player_subs_rect();
-            let on = st.player.as_ref().is_some_and(|p| p.sub_track.is_some());
+            let on = st.player.as_ref().is_some_and(|p| p.sub_track.is_some() || p.file_sub.is_some());
             let col = if on { Rgba::hex(0x33B5E5) } else { Rgba::hex(0x9A9A9A) };
             batch.outline(Rect::new(c.x + 6.0 * d, c.y + 8.0 * d, c.w - 12.0 * d, c.h - 16.0 * d), col, 0.0, 1.5 * d);
             let cw = r.measure("CC", 12.0 * d, c.w, Weight::Bold);
@@ -6957,7 +6957,9 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
 
     if busy {
         let ph = st.spin_phase();
-        draw_spinner(batch, crate::palette::reader_content_palette(st), &mut st.spinner_drawn, ph, w * 0.5, h * 0.5, crate::loading::LARGE_DP * d);
+        if !st.player_torrent_replaces() {
+            draw_spinner(batch, crate::palette::reader_content_palette(st), &mut st.spinner_drawn, ph, w * 0.5, h * 0.5, crate::loading::LARGE_DP * d);
+        }
         crate::media_draw::draw_torrent_status(gl, r, batch, st);
     }
     if let Some(err) = error {

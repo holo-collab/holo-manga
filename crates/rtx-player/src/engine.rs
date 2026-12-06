@@ -72,6 +72,50 @@ pub enum Note {
     Failed(String),
     /// Something worth a line in the log.
     Said(String),
+    /// The subtitle and sound tracks inside the file, and which of them play now. Sent when the
+    /// list or the choice changes.
+    Tracks(Vec<TrackInfo>),
+}
+
+/// What kind of track inside the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrackKind {
+    Sub,
+    Audio,
+}
+
+/// One subtitle or sound track inside the playing file, from mpv's `track-list`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackInfo {
+    /// mpv's own number for it (counted per kind, from 1).
+    pub id: i64,
+    pub kind: TrackKind,
+    /// The language tag the file gives it ("jpn"); empty when it has none.
+    pub lang: String,
+    /// The title the file gives it; empty when it has none.
+    pub title: String,
+    pub selected: bool,
+}
+
+/// The file's own subtitle and sound tracks from mpv's `track-list` (as JSON text). The video
+/// track and subtitles the app added itself (`external`) are left out. Empty for anything that
+/// is not a track list.
+pub fn parse_track_list(json: &str) -> Vec<TrackInfo> {
+    let Ok(serde_json::Value::Array(all)) = serde_json::from_str::<serde_json::Value>(json) else { return Vec::new() };
+    all.iter()
+        .filter_map(|t| {
+            let kind = match t.get("type")?.as_str()? {
+                "sub" => TrackKind::Sub,
+                "audio" => TrackKind::Audio,
+                _ => return None,
+            };
+            if t.get("external").and_then(|v| v.as_bool()).unwrap_or(false) {
+                return None;
+            }
+            let text = |k: &str| t.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+            Some(TrackInfo { id: t.get("id")?.as_i64()?, kind, lang: text("lang"), title: text("title"), selected: t.get("selected").and_then(|v| v.as_bool()).unwrap_or(false) })
+        })
+        .collect()
 }
 
 /// Requests from the app.
@@ -84,6 +128,9 @@ pub enum Ctl {
     Volume(f32),
     /// A subtitle file to show, or none.
     Subtitle(Option<PathBuf>),
+    /// Show (or, with None, turn off) one of the file's own subtitle tracks, or play one of its
+    /// sound tracks; the number is `TrackInfo::id`.
+    Track(TrackKind, Option<i64>),
     /// The video area's new size in pixels.
     Size(u32, u32),
     /// The picture settings changed while it plays.
@@ -756,6 +803,8 @@ struct Player<'a> {
     log_stats: bool,
     /// The stages last written to the log: upscaler size, frames each, HDR.
     told_stages: Option<(Option<(u32, u32)>, u32, bool)>,
+    /// The file's tracks as last told to the app.
+    tracks: Vec<TrackInfo>,
     /// Formats the player library can't decode (see unplayable_formats).
     missing: Vec<&'static str>,
     /// Smooth motion: how often the screen refreshes, and when the last picture went out.
@@ -880,6 +929,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         ("estimated-vf-fps", Kind::Double),
         ("speed", Kind::Double),
         ("current-tracks/video/codec", Kind::Str),
+        ("track-list", Kind::Str),
     ] {
         mpv.observe(name, kind);
     }
@@ -927,6 +977,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         stats: Default::default(),
         log_stats: std::env::var_os("HOLO_FRAME_LOG").is_some(),
         told_stages: None,
+        tracks: Vec::new(),
         redraw: false,
     };
     p.pace = screen_pace(&p.opts.set);
@@ -968,6 +1019,11 @@ impl Player<'_> {
             Ctl::Volume(v) => m.command(&["set", "volume", &format!("{}", (v.clamp(0.0, 1.0) * 100.0).round())]),
             Ctl::Subtitle(Some(f)) => m.command(&["sub-add", &f.to_string_lossy(), "select"]),
             Ctl::Subtitle(None) => m.command(&["set", "sid", "no"]),
+            Ctl::Track(kind, id) => {
+                let (prop, value) = (if kind == TrackKind::Sub { "sid" } else { "aid" }, id.map_or("no".to_string(), |i| i.to_string()));
+                (self.note)(Note::Said(format!("track: set {prop} {value}")));
+                m.command(&["set", prop, &value])
+            }
             Ctl::Size(w, h) => {
                 // A different size is a real change: the card gets another try at the full set.
                 if self.opts.size != (w.max(2), h.max(2)) {
@@ -1070,6 +1126,14 @@ impl Player<'_> {
                     ("container-fps", Value::Double(f)) if f > 0.0 => self.fps = f,
                     ("estimated-vf-fps", Value::Double(f)) if self.fps <= 0.0 => self.fps = f,
                     ("speed", Value::Double(s)) => self.speed = s,
+                    ("track-list", Value::Str(json)) => {
+                        let tracks = parse_track_list(&json);
+                        if tracks != self.tracks {
+                            (self.note)(Note::Said(format!("tracks in the file: {tracks:?}")));
+                            self.tracks = tracks.clone();
+                            (self.note)(Note::Tracks(tracks));
+                        }
+                    }
                     _ => {}
                 },
                 Event::Seek => {
@@ -1510,6 +1574,44 @@ fn wait_until(t: Instant) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// What mpv said for `tracks.mkv` (one video, two sound tracks, one ASS subtitle track).
+    const TRACKS_MKV: &str = r#"[{"id":1,"type":"video","src-id":1,"image":false,"albumart":false,"default":false,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":true,"main-selection":0,"ff-index":0,"decoder":"h264","decoder-desc":"H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10","codec":"h264","codec-desc":"H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10","codec-profile":"High","demux-w":1280,"demux-h":720,"demux-fps":24.000000,"demux-par":1.000000,"metadata":{"ENCODER":"Lavc61.19.101 libx264","DURATION":"00:00:10.000000000"}},{"id":1,"type":"audio","src-id":2,"lang":"jpn","audio-channels":1,"image":false,"albumart":false,"default":true,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":true,"main-selection":0,"ff-index":1,"decoder":"aac","decoder-desc":"AAC (Advanced Audio Coding)","codec":"aac","codec-desc":"AAC (Advanced Audio Coding)","codec-profile":"LC","demux-channel-count":1,"demux-channels":"mono","demux-samplerate":48000,"metadata":{"ENCODER":"Lavc61.19.101 aac","DURATION":"00:00:10.021000000"}},{"id":2,"type":"audio","src-id":3,"lang":"eng","audio-channels":1,"image":false,"albumart":false,"default":false,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":false,"ff-index":2,"codec":"aac","demux-channel-count":1,"demux-channels":"unknown1","demux-samplerate":48000,"metadata":{"ENCODER":"Lavc61.19.101 aac","DURATION":"00:00:10.021000000"}},{"id":1,"type":"sub","src-id":4,"lang":"eng","image":false,"albumart":false,"default":false,"forced":false,"dependent":false,"visual-impaired":false,"hearing-impaired":false,"external":false,"selected":false,"ff-index":3,"codec":"ass","metadata":{"ENCODER":"Lavc61.19.101 ass","DURATION":"00:00:09.000000000"}}]"#;
+
+    #[test]
+    fn mpvs_track_list_gives_the_files_sound_and_subtitle_tracks() {
+        use super::{TrackInfo, TrackKind, parse_track_list};
+        let t = parse_track_list(TRACKS_MKV);
+        assert_eq!(
+            t,
+            vec![
+                TrackInfo { id: 1, kind: TrackKind::Audio, lang: "jpn".into(), title: String::new(), selected: true },
+                TrackInfo { id: 2, kind: TrackKind::Audio, lang: "eng".into(), title: String::new(), selected: false },
+                TrackInfo { id: 1, kind: TrackKind::Sub, lang: "eng".into(), title: String::new(), selected: false },
+            ],
+            "the video track is not one of them"
+        );
+    }
+
+    #[test]
+    fn a_subtitle_the_app_added_is_not_one_of_the_files_tracks() {
+        use super::{TrackKind, parse_track_list};
+        let json = r#"[{"id":1,"type":"sub","lang":"fre","title":"Signs","external":false,"selected":false},
+            {"id":2,"type":"sub","external":true,"selected":true,"title":"x.srt"},
+            {"id":3,"type":"sub","external":false,"selected":true}]"#;
+        let t = parse_track_list(json);
+        assert_eq!(t.iter().map(|t| t.id).collect::<Vec<_>>(), vec![1, 3]);
+        assert_eq!((t[0].kind, t[0].title.as_str(), t[0].lang.as_str()), (TrackKind::Sub, "Signs", "fre"));
+        assert!(t[1].lang.is_empty() && t[1].selected, "a track with no tag has no language");
+    }
+
+    #[test]
+    fn nothing_or_nonsense_gives_no_tracks() {
+        use super::parse_track_list;
+        assert!(parse_track_list("[]").is_empty());
+        assert!(parse_track_list("").is_empty());
+        assert!(parse_track_list("not json").is_empty());
+        assert!(parse_track_list(r#"{"a":1}"#).is_empty());
+    }
     #[test]
     fn the_stats_line_waits_for_the_frame_log_switch_and_five_seconds() {
         use super::Stats;

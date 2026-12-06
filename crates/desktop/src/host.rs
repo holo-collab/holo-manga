@@ -978,6 +978,7 @@ impl Host {
                         sharers: v["sharers"].as_u64().unwrap_or(0) as u32,
                         have_bytes: v["have_bytes"].as_u64().unwrap_or(0),
                         waited_ms: v["waited_ms"].as_u64().unwrap_or(0),
+                        since_last_byte_ms: v["since_last_byte_ms"].as_u64().unwrap_or(0),
                         blocked: v["state"] == "blocked",
                     }));
                 }
@@ -1440,7 +1441,7 @@ mod tests {
         assert!(matches!(next_not_sources(&rx), Msg::Resolved { .. }));
         host.handle(AppCmd::PollTorrentStats { hash: "a".repeat(40) });
         let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
-        assert_eq!(got, TorrentStats { down_bps: 2048, sharers: 3, have_bytes: 4096, waited_ms: 1500, blocked: false });
+        assert_eq!(got, TorrentStats { down_bps: 2048, sharers: 3, have_bytes: 4096, waited_ms: 1500, blocked: false, since_last_byte_ms: 40 });
         host.handle(AppCmd::PollTorrentStats { hash: "b".repeat(40) });
         let Msg::TorrentStats(got) = next_not_sources(&rx) else { panic!("not stats") };
         assert!(got.blocked, "a metered connection with mobile data off says blocked");

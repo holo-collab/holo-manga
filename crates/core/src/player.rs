@@ -46,6 +46,28 @@ pub struct VideoOption {
     pub sharers: u32,
 }
 
+/// What a track inside the playing file is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackKind {
+    /// A subtitle track.
+    Sub,
+    /// A sound track (a spoken language).
+    Audio,
+}
+
+/// A subtitle or sound track found inside the playing file, as its player lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileTrack {
+    /// The player's own number for it (mpv's track id; on the phone, a number the host made up
+    /// and understands again).
+    pub id: i64,
+    pub kind: TrackKind,
+    /// The language the file tags it with ("jpn", "en"); empty when it has no tag.
+    pub lang: String,
+    /// The title the file gives it ("Signs and songs"); empty when it has none.
+    pub label: String,
+}
+
 /// What the Torrentio add-on says about the version being loaded (one answer of its `/stats`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TorrentStats {
@@ -55,6 +77,9 @@ pub struct TorrentStats {
     pub waited_ms: u64,
     /// The phone is on mobile data and the add-on may not use it.
     pub blocked: bool,
+    /// How long ago a byte of the chosen file last arrived; 0 while nothing is chosen, for a
+    /// complete file and on error. Over 30 seconds with the player waiting is a video that dried up.
+    pub since_last_byte_ms: u64,
 }
 
 /// A server ("hoster") and its videos. A lazy server has no videos until loaded.
@@ -97,7 +122,6 @@ pub enum Hud {
 pub enum PlayerPanel {
     #[default]
     Quality,
-    Subtitles,
     Speed,
     /// The picture settings: upscaler, smooth motion, its method and RTX HDR.
     Look,
@@ -165,6 +189,17 @@ pub struct PlayerState {
     pub sub_text: Option<String>,
     /// Bumped whenever `sub_text` changes, so the app re-parses only then.
     pub sub_gen: u64,
+    /// The subtitle and sound tracks inside the playing file, as its player listed them.
+    pub file_tracks: Vec<FileTrack>,
+    /// The file's subtitle track being shown (`FileTrack::id`), None = none of the file's.
+    pub file_sub: Option<i64>,
+    /// The file's sound track being heard.
+    pub file_audio: Option<i64>,
+    /// The person (or the setting) has chosen the file's subtitles: the player's own pick no
+    /// longer decides.
+    pub file_sub_decided: bool,
+    /// The same for the sound track.
+    pub file_audio_decided: bool,
     /// Shown in Android's picture-in-picture window: no controls, no touches.
     pub pip: bool,
     /// The video list was asked for a second time after coming back empty.
@@ -238,6 +273,11 @@ impl PlayerState {
             sub_track: None,
             sub_text: None,
             sub_gen: 0,
+            file_tracks: Vec::new(),
+            file_sub: None,
+            file_audio: None,
+            file_sub_decided: false,
+            file_audio_decided: false,
             pip: false,
             refetched: false,
             tried_hosters: Vec::new(),

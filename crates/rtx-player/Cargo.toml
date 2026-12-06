@@ -6,6 +6,7 @@ description = "The desktop app's video engine (mpv's engine inside), with NVIDIA
 
 [dependencies]
 libloading = "0.8"
+serde_json = "1"
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
 glow = "0.16"

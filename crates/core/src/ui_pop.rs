@@ -292,9 +292,7 @@ impl AppState {
             }
             PanelKind::PlayerSettings => {
                 let p = self.player.as_ref()?;
-                // The panel that opened from the subtitles button grows out of that one; every
-                // other list comes from the settings button.
-                let source = if p.panel == crate::player::PlayerPanel::Subtitles && self.player_shows_subs_button() { self.player_subs_rect() } else { self.player_settings_rect() };
+                let source = self.player_settings_rect();
                 (source, self.player_drawer_rect(), Vec::new(), false, p.panel as u64 + 1)
             }
             _ => return None,

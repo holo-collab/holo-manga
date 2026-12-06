@@ -279,6 +279,9 @@ pub enum AppCmd {
     PollTorrentStats { hash: String },
     /// The player closed: tell the Torrentio add-on (`POST /close`).
     CloseTorrent,
+    /// Show (or, with None, turn off) a subtitle track inside the playing file, or play one of
+    /// its sound tracks. `id` is `FileTrack::id`.
+    SetFileTrack { kind: crate::player::TrackKind, id: Option<i64> },
     FetchSourceFeed {
         source_id: i64,
         feed: BrowseFeed,
@@ -1514,6 +1517,8 @@ pub struct AppState {
     pub rtx_files_needed: bool,
     /// The Torrentio add-on is on this device (the host says so); its sources are listed only then.
     pub torrentio_ready: bool,
+    /// How many players have been opened; each starts its subtitle numbers where the last stopped.
+    pub(crate) player_sessions: u64,
     /// The computer can sharpen pages with NVIDIA's RTX Video Super Resolution.
     pub rtx_pages: bool,
     /// The video player makes in-between frames with NVIDIA's RTX Video Frame Generation.
@@ -1853,6 +1858,7 @@ impl AppState {
             window_full: false,
             rtx_files_needed: false,
             torrentio_ready: false,
+            player_sessions: 0,
             rtx_pages: false,
             rtx_frames: false,
             metalfx: false,
@@ -5208,7 +5214,12 @@ impl AppState {
         } else {
             self.cmds.push(AppCmd::PlayerScreen { on: true });
         }
-        self.player = Some(crate::player::PlayerState::new(manga, episodes, idx, back));
+        let mut player = crate::player::PlayerState::new(manga, episodes, idx, back);
+        // The drawing keeps the last subtitle it parsed under its number: a new player must not
+        // count its numbers from zero again and meet one it still holds.
+        self.player_sessions += 1;
+        player.sub_gen = self.player_sessions << 32;
+        self.player = Some(player);
         if let Some(p) = self.player.as_mut() {
             p.pip = was_pip;
             p.upright_lock = upright_lock;
@@ -5387,6 +5398,9 @@ impl AppState {
         p.sub_track = if self.settings.player_subs_on { crate::player::default_sub_track(&video.subtitles) } else { None };
         p.sub_text = None;
         p.sub_gen += 1;
+        // What the last file held is not what this one holds: its player will say.
+        p.file_tracks.clear();
+        (p.file_sub, p.file_audio, p.file_sub_decided, p.file_audio_decided) = (None, None, false, false);
         if let Some(t) = p.sub_track.and_then(|i| video.subtitles.get(i)) {
             self.cmds.push(AppCmd::FetchSubtitle { url: t.url.clone(), headers: video.headers.clone() });
         }
@@ -5422,6 +5436,14 @@ impl AppState {
             return;
         }
         p.playing = playing;
+        // Numbers from an earlier stall are not today's: the next poll brings fresh ones.
+        if p.buffering && !buffering && p.torrent.is_some() {
+            p.torrent = None;
+            p.torrent_line.clear();
+            p.torrent_poll_at = 0;
+            self.needs_redraw = true;
+        }
+        let Some(p) = self.player.as_mut() else { return };
         p.buffering = buffering;
         if pos_ms >= 0 {
             p.position_ms = pos_ms;
@@ -6217,7 +6239,7 @@ impl AppState {
             return;
         }
         if self.jump_open {
-            self.close_jump_list();
+            self.dismiss_jump_list(db);
             return;
         }
         if self.reader_sheet_open {
@@ -9288,6 +9310,9 @@ mod torrentio_hidden_tests;
 mod versions_tests;
 #[path = "ui_versions.rs"]
 mod ui_versions;
+#[path = "ui_file_tracks.rs"]
+mod ui_file_tracks;
+pub use ui_file_tracks::SubtitleRow;
 pub use ui_versions::VersionRow;
 #[cfg(test)]
 #[path = "settings_notes_tests.rs"]
@@ -9521,6 +9546,9 @@ mod secure_screen_tests;
 #[cfg(test)]
 #[path = "player_fullscreen_tests.rs"]
 mod player_fullscreen_tests;
+#[cfg(test)]
+#[path = "file_tracks_tests.rs"]
+mod file_tracks_tests;
 
 /// The speed a list glides at after a finger lifts. `vel` is the finger's speed at the lift and
 /// `prev` the glide it put its finger down on. Below Android's usual minimum fling speed (50 dp/s)

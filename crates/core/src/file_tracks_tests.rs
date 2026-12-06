@@ -1,0 +1,324 @@
+//! Subtitle and spoken-language tracks inside the playing file: the player's subtitle button
+//! lists them with the separate subtitle files a source hands over, and picking one sends it to
+//! the player. A video without such tracks lists exactly what it did before.
+
+use super::media_bars_tests::player;
+use super::*;
+use crate::player::{FileTrack, TrackKind};
+
+fn track(id: i64, kind: TrackKind, lang: &str, label: &str) -> FileTrack {
+    FileTrack { id, kind, lang: lang.into(), label: label.into() }
+}
+
+/// Two sound tracks (Japanese first) and one English subtitle track, as `tracks.mkv` has them.
+fn mkv() -> Vec<FileTrack> {
+    vec![track(1, TrackKind::Audio, "jpn", ""), track(2, TrackKind::Audio, "eng", ""), track(1, TrackKind::Sub, "eng", "")]
+}
+
+/// The phone sideways with the source's English file and no subtitle chosen yet.
+fn fresh() -> (MangaDb, AppState) {
+    let (db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = false;
+    st.player.as_mut().unwrap().sub_track = None;
+    (db, st)
+}
+
+fn names(st: &AppState) -> Vec<String> {
+    st.subtitle_rows().into_iter().map(|r| r.name).collect()
+}
+
+fn sent(st: &AppState) -> Vec<(TrackKind, Option<i64>)> {
+    st.cmds.iter().filter_map(|c| if let AppCmd::SetFileTrack { kind, id } = c { Some((*kind, *id)) } else { None }).collect()
+}
+
+#[test]
+fn a_video_without_tracks_lists_exactly_what_it_did_before() {
+    let (_db, mut st) = player(Look::Modern);
+    // The fetched English file, then Off first: the same lines in the same order.
+    assert_eq!(names(&st), vec!["Off".to_string(), "English".to_string()]);
+    let words: Vec<String> = st.subtitle_rows().into_iter().map(|r| r.detail).collect();
+    assert_eq!(words, vec!["No subtitles".to_string(), "Subtitle file".to_string()]);
+    // The player still says there is nothing in the file.
+    st.on_file_tracks(Vec::new(), None, None);
+    assert_eq!(names(&st), vec!["Off".to_string(), "English".to_string()]);
+    // Picking the fetched file works as before and sends nothing to the player's own tracks.
+    st.cmds.clear();
+    st.pick_subtitle_row(0);
+    assert_eq!(st.player.as_ref().unwrap().sub_track, None);
+    st.pick_subtitle_row(1);
+    assert_eq!(st.player.as_ref().unwrap().sub_track, Some(0));
+    assert!(sent(&st).is_empty());
+    // Opening shows Off and the file, drawn by the shared list.
+    st.open_subtitles_list();
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Subtitles));
+    assert_eq!(st.jump_rows().unwrap().rows.len(), 2);
+}
+
+#[test]
+fn the_subtitle_list_adds_the_files_own_tracks() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", ""), track(2, TrackKind::Sub, "jpn", "Signs and songs")], None, None);
+    // Off, the fetched file, then the file's own, named by language.
+    assert_eq!(names(&st), vec!["Off", "English", "English", "Japanese"]);
+    let rows = st.subtitle_rows();
+    assert_eq!(rows[1].detail, "Subtitle file", "the source's file keeps its place and name");
+    assert_eq!(rows[2].detail, "In the video");
+    assert_eq!(rows[3].detail, "In the video · Signs and songs");
+    // A track with no language tag is numbered.
+    st.on_file_tracks(vec![track(5, TrackKind::Sub, "", "")], None, None);
+    assert_eq!(names(&st)[2], "Track 1");
+    // The one the player shows is marked; Off is marked only when nothing is.
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "")], Some(1), None);
+    let cur: Vec<bool> = st.subtitle_rows().iter().map(|r| r.current).collect();
+    assert_eq!(cur, vec![false, false, true]);
+    st.on_file_tracks(vec![track(1, TrackKind::Sub, "eng", "")], None, None);
+    assert!(st.subtitle_rows()[0].current);
+    // The list that opens has those rows (the shared list part draws it).
+    st.open_subtitles_list();
+    let l = st.jump_rows().unwrap();
+    assert_eq!(l.rows.len(), 3);
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Subtitles));
+}
+
+#[test]
+fn sound_tracks_show_only_when_there_are_two_or_more() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(vec![track(1, TrackKind::Audio, "jpn", "")], None, Some(1));
+    assert_eq!(names(&st), vec!["Off", "English"], "one sound track is no choice");
+    st.on_file_tracks(mkv(), Some(1), Some(1));
+    assert_eq!(names(&st), vec!["Off", "English", "English", "Japanese", "English"]);
+    let rows = st.subtitle_rows();
+    assert_eq!(rows[3].detail, "Spoken language");
+    assert_eq!(rows[4].detail, "Spoken language");
+    // The playing one is marked among the sound tracks.
+    let cur: Vec<bool> = rows.iter().map(|r| r.current).collect();
+    assert_eq!(cur, vec![false, false, true, true, false]);
+    // A file with two sound tracks and no subtitle track still has the button.
+    st.on_file_tracks(vec![track(1, TrackKind::Audio, "jpn", ""), track(2, TrackKind::Audio, "eng", "")], None, Some(1));
+    assert!(st.player_shows_subs_button());
+}
+
+#[test]
+fn picking_a_file_track_sends_it_to_the_player() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.cmds.clear();
+    // Rows: Off, fetched English, file English, Japanese sound, English sound.
+    st.pick_subtitle_row(2);
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, Some(1))]);
+    let p = st.player.as_ref().unwrap();
+    assert_eq!((p.file_sub, p.sub_track), (Some(1), None));
+    // Another language changes the sound track.
+    st.cmds.clear();
+    st.pick_subtitle_row(4);
+    assert_eq!(sent(&st), vec![(TrackKind::Audio, Some(2))]);
+    assert_eq!(st.player.as_ref().unwrap().file_audio, Some(2));
+    // Off turns the file's subtitles off.
+    st.cmds.clear();
+    st.pick_subtitle_row(0);
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, None)]);
+    let p = st.player.as_ref().unwrap();
+    assert_eq!((p.file_sub, p.sub_track), (None, None));
+    // The fetched file replaces the file's own, and tells the player to let go of it.
+    st.pick_subtitle_row(2);
+    st.cmds.clear();
+    st.pick_subtitle_row(1);
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, None)]);
+    let p = st.player.as_ref().unwrap();
+    assert_eq!((p.file_sub, p.sub_track), (None, Some(0)));
+    // Out of range does nothing.
+    st.cmds.clear();
+    st.pick_subtitle_row(40);
+    assert!(st.cmds.is_empty());
+}
+
+#[test]
+fn the_list_picks_through_a_tap_and_closes() {
+    let (db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.cmds.clear();
+    st.open_subtitles_list();
+    let r = st.jump_row_rect(3).unwrap();
+    let (x, y) = (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    st.on_touch(0, x, y, 1_000, &db);
+    st.on_touch(2, x, y, 1_050, &db);
+    assert!(!st.jump_open, "the list closes");
+    assert_eq!(sent(&st), vec![(TrackKind::Audio, Some(1))]);
+}
+
+#[test]
+fn the_subtitle_button_and_the_menu_row_open_that_list() {
+    let (db, mut st) = player(Look::Modern);
+    let b = st.player_subs_rect();
+    assert!(b.w > 0.0);
+    st.player.as_mut().unwrap().osd_until = u64::MAX;
+    st.on_touch(0, b.x + b.w * 0.5, b.y + b.h * 0.5, 1_000, &db);
+    st.on_touch(2, b.x + b.w * 0.5, b.y + b.h * 0.5, 1_050, &db);
+    assert!(st.jump_open && !st.player.as_ref().unwrap().drawer_open);
+    assert_eq!(st.modal_shape().map(|(k, _)| k), Some(ModalKind::Subtitles));
+    assert_eq!(st.jump_rows().unwrap().title, "Subtitles");
+    // Back puts it away without leaving the player.
+    st.close_jump_list();
+    assert!(st.player.is_some());
+}
+
+#[test]
+fn a_new_video_forgets_the_old_files_tracks() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), Some(1), Some(2));
+    st.on_video_resolved(r#"{"token":"9|0|0","title":"720p","url":"https://v/720.m3u8","headers":{},"subtitles":[]}"#, "");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.file_tracks.is_empty() && p.file_sub.is_none() && p.file_audio.is_none());
+}
+
+#[test]
+fn a_subtitle_setting_on_shows_the_first_track_of_the_file_once() {
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = true;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(vec![track(3, TrackKind::Sub, "eng", "")], None, None);
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, Some(3))]);
+    assert_eq!(st.player.as_ref().unwrap().file_sub, Some(3));
+    // Turned off by the person, it is not turned on again by the next report.
+    st.pick_subtitle_row(0);
+    st.cmds.clear();
+    st.on_file_tracks(vec![track(3, TrackKind::Sub, "eng", "")], None, None);
+    assert!(sent(&st).is_empty());
+    // With the setting off nothing is turned on.
+    let (_db, mut st) = player(Look::Modern);
+    st.settings.player_subs_on = false;
+    st.player.as_mut().unwrap().sub_track = None;
+    st.cmds.clear();
+    st.on_file_tracks(vec![track(3, TrackKind::Sub, "eng", "")], None, None);
+    assert!(sent(&st).is_empty());
+}
+
+#[test]
+fn a_player_that_starts_again_gets_the_persons_choice_back() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    st.pick_subtitle_row(4);
+    st.cmds.clear();
+    // The new player says it chose its own: first sound track, no subtitles.
+    st.on_file_tracks(mkv(), None, Some(1));
+    assert_eq!(sent(&st), vec![(TrackKind::Sub, Some(1)), (TrackKind::Audio, Some(2))]);
+    // Once it agrees nothing more is sent.
+    st.cmds.clear();
+    st.on_file_tracks(mkv(), Some(1), Some(2));
+    assert!(sent(&st).is_empty());
+    // The same when a fetched file took the place of the file's own: nothing is asked.
+    st.pick_subtitle_row(1);
+    st.cmds.clear();
+    st.on_file_tracks(mkv(), None, Some(2));
+    assert!(sent(&st).is_empty());
+}
+
+// ---- Android: the player hands over the cue on screen; the app draws it ----
+
+#[test]
+fn a_cue_from_the_file_is_drawn_like_a_fetched_subtitle() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    let gen0 = st.player.as_ref().unwrap().sub_gen;
+    st.on_cue_text(Some("First test line".into()));
+    let p = st.player.as_ref().unwrap();
+    // The same place a fetched file's text goes, so the same drawing shows it.
+    let text = p.sub_text.as_deref().expect("the cue is the subtitle text");
+    assert!(text.contains("First test line"));
+    assert!(p.sub_gen > gen0, "the drawing re-reads it");
+    // It is a plain one-cue subtitle text that shows from the start to the end of the video.
+    assert!(text.starts_with("1\n00:00:00,000 --> 99:59:59,000\n"), "{text:?}");
+    // A new cue replaces it.
+    let gen1 = p.sub_gen;
+    st.on_cue_text(Some("Second test line".into()));
+    let p = st.player.as_ref().unwrap();
+    assert!(p.sub_text.as_deref().unwrap().contains("Second test line") && !p.sub_text.as_deref().unwrap().contains("First"));
+    assert!(p.sub_gen > gen1);
+}
+
+#[test]
+fn off_clears_the_cue() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    st.on_cue_text(Some("First test line".into()));
+    // The player ends the cue.
+    st.on_cue_text(None);
+    assert!(st.player.as_ref().unwrap().sub_text.is_none());
+    // Off clears one that is showing, and a late cue from the player does not bring it back.
+    st.on_cue_text(Some("Second test line".into()));
+    st.pick_subtitle_row(0);
+    assert!(st.player.as_ref().unwrap().sub_text.is_none());
+    st.on_cue_text(Some("Second test line".into()));
+    assert!(st.player.as_ref().unwrap().sub_text.is_none(), "no file track is chosen");
+    // A cue with nothing in it is no cue.
+    st.pick_subtitle_row(2);
+    st.on_cue_text(Some("  ".into()));
+    assert!(st.player.as_ref().unwrap().sub_text.is_none());
+}
+
+#[test]
+fn a_cue_with_markup_shows_as_plain_words() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    st.on_cue_text(Some("Line one\nLine two".into()));
+    let text = st.player.as_ref().unwrap().sub_text.clone().unwrap();
+    assert!(text.contains("Line one") && text.contains("Line two"));
+}
+
+#[test]
+fn the_phones_track_list_is_read_as_the_player_wrote_it() {
+    let (_db, mut st) = fresh();
+    st.on_file_tracks_json(
+        r#"{"sub":null,"audio":1,"tracks":[{"id":1,"kind":"audio","lang":"ja","label":""},{"id":2,"kind":"audio","lang":"en","label":"Dub \"x\""},{"id":100,"kind":"sub","lang":"en","label":"Full"}]}"#,
+    );
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(
+        p.file_tracks,
+        vec![track(1, TrackKind::Audio, "ja", ""), track(2, TrackKind::Audio, "en", "Dub \"x\""), track(100, TrackKind::Sub, "en", "Full")]
+    );
+    assert_eq!((p.file_sub, p.file_audio), (None, Some(1)));
+    assert_eq!(names(&st), vec!["Off", "English", "English", "Japanese", "English"]);
+    // A selected subtitle is the one shown.
+    st.on_file_tracks_json(r#"{"sub":100,"audio":2,"tracks":[{"id":2,"kind":"audio","lang":"en","label":""},{"id":100,"kind":"sub","lang":"en","label":""}]}"#);
+    let p = st.player.as_ref().unwrap();
+    assert_eq!((p.file_sub, p.file_audio), (Some(100), Some(2)));
+    // Nonsense is no tracks, and does not stop the player.
+    st.on_file_tracks_json("not json");
+    assert!(st.player.as_ref().unwrap().file_tracks.is_empty());
+    st.on_file_tracks_json(r#"{"tracks":[{"id":"x"}]}"#);
+    assert!(st.player.as_ref().unwrap().file_tracks.is_empty());
+}
+
+#[test]
+fn a_new_player_never_reuses_a_subtitle_number_the_drawing_may_still_hold() {
+    // The drawing keeps the last parsed subtitle under its number and re-reads only when the
+    // number changes; a player that started counting again from zero could show the old one.
+    let (_db, mut st) = fresh();
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    let mut seen = std::collections::HashSet::new();
+    for i in 0..5 {
+        st.on_cue_text(Some(format!("Line {i}")));
+        seen.insert(st.player.as_ref().unwrap().sub_gen);
+        st.on_cue_text(None);
+        seen.insert(st.player.as_ref().unwrap().sub_gen);
+    }
+    // Another video in the same app run.
+    let m = st.player.as_ref().unwrap().manga.clone();
+    let eps = st.player.as_ref().unwrap().episodes.clone();
+    st.open_player(m, eps, 0);
+    let mut later = vec![st.player.as_ref().unwrap().sub_gen];
+    st.on_videos_loaded(r#"[{"name":"S","lazy":false,"token":"9|0","videos":[{"token":"9|0|0","title":"1080p","url":"","preferred":false}]}]"#, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","title":"1080p","url":"https://v/1.mkv","headers":{},"subtitles":[]}"#, "");
+    later.push(st.player.as_ref().unwrap().sub_gen);
+    st.on_file_tracks(mkv(), None, Some(1));
+    st.pick_subtitle_row(2);
+    st.on_cue_text(Some("Line".into()));
+    later.push(st.player.as_ref().unwrap().sub_gen);
+    assert!(later.iter().all(|g| !seen.contains(g)), "{later:?} met {seen:?}");
+}

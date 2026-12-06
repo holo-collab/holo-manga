@@ -286,7 +286,7 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     }
     if st.player_shows_list() {
         let l = st.player_list_rect();
-        let episodes_open = st.jump_open && !st.versions_open();
+        let episodes_open = st.jump_open && !st.versions_open() && !st.subtitles_open();
         if episodes_open {
             lit(batch, pal, l, d);
         }
@@ -294,7 +294,7 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     }
     if st.player_shows_subs_button() {
         let c = st.player_subs_rect();
-        let on = p.sub_track.is_some();
+        let on = p.sub_track.is_some() || p.file_sub.is_some();
         if on {
             lit(batch, pal, c, d);
         }
@@ -315,7 +315,7 @@ pub(crate) fn draw_player_controls(gl: &manga_platform::Gl, r: &mut Renderer, ba
     // Middle: back some seconds, play or pause, forward. The seconds are written in the
     // two small buttons, under the glyph.
     // The "can't play" card takes the middle, so the buttons step aside for it.
-    for dir in [-1, 1].into_iter().filter(|_| !failed) {
+    for dir in [-1, 1].into_iter().filter(|_| !failed && !st.player_skip_hidden()) {
         let b = st.player_skip_rect(dir);
         glass::draw_capsule(batch, pal, d, b, fill, 0);
         let (cx, cy) = mid(b);

@@ -1,0 +1,75 @@
+package dev.mangareader.app
+
+/**
+ * The subtitle and sound tracks inside a playing file, in the shape the app's Rust side reads
+ * (`AppState::on_file_tracks_json`), and the small rules the phone's player follows to list them.
+ * Plain functions, so they are tested without a player.
+ */
+object FileTracks {
+    const val SUB = 0
+    const val AUDIO = 1
+
+    /** One track as ExoPlayer lists it. [id] is [id] of its group and its place in the group. */
+    data class Raw(
+        val kind: Int,
+        val id: Long,
+        val lang: String,
+        val label: String,
+        val selected: Boolean,
+        val mime: String,
+        /** The phone can play or decode it. */
+        val supported: Boolean,
+    )
+
+    /** Subtitles that are pictures (the app draws text only) and tracks the phone cannot play are left out. */
+    fun listable(t: Raw): Boolean {
+        if (!t.supported) return false
+        if (t.kind == SUB && t.mime in PICTURE_SUBTITLES) return false
+        return true
+    }
+
+    private val PICTURE_SUBTITLES = setOf("application/pgs", "application/dvbsubs", "application/vobsub")
+
+    /** A track's number: its group, and its place in it (a group holds fewer than 100). */
+    fun id(group: Int, track: Int): Long = group * 100L + track
+
+    fun groupOf(id: Long): Int = (id / 100).toInt()
+
+    fun trackOf(id: Long): Int = (id % 100).toInt()
+
+    fun kindOf(fromApp: Int): Int = if (fromApp == 0) SUB else AUDIO
+
+    /** The app sends -1 for "none". */
+    fun idOrNull(fromApp: Long): Long? = fromApp.takeIf { it >= 0 }
+
+    /** `{"sub":id|null,"audio":id|null,"tracks":[{"id":..,"kind":"sub"|"audio","lang":"..","label":".."}]}` */
+    fun json(all: List<Raw>): String {
+        val tracks = all.filter(::listable)
+        val sub = tracks.firstOrNull { it.kind == SUB && it.selected }?.id
+        val audio = tracks.firstOrNull { it.kind == AUDIO && it.selected }?.id
+        val list = tracks.joinToString(",") {
+            """{"id":${it.id},"kind":"${if (it.kind == SUB) "sub" else "audio"}","lang":${quote(it.lang)},"label":${quote(it.label)}}"""
+        }
+        return """{"sub":${sub ?: "null"},"audio":${audio ?: "null"},"tracks":[$list]}"""
+    }
+
+    private fun quote(s: String): String {
+        val sb = StringBuilder("\"")
+        for (c in s) {
+            when {
+                c == '"' -> sb.append("\\\"")
+                c == '\\' -> sb.append("\\\\")
+                c == '\n' -> sb.append("\\n")
+                c == '\r' -> sb.append("\\r")
+                c == '\t' -> sb.append("\\t")
+                c < ' ' -> sb.append(String.format("\\u%04x", c.code))
+                else -> sb.append(c)
+            }
+        }
+        return sb.append('"').toString()
+    }
+
+    /** The words of the cue on screen: its texts one under the other, empty when there is none. */
+    fun cueText(texts: List<CharSequence?>): String =
+        texts.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }.joinToString("\n")
+}

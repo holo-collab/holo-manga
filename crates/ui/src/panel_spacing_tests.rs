@@ -31,7 +31,7 @@ const KNOWN: &[(ModalKind, &str)] = &[];
 
 /// The chapter and episode list, and the version list: one panel with other rows.
 fn is_list(kind: ModalKind) -> bool {
-    matches!(kind, ModalKind::Jump | ModalKind::Versions)
+    matches!(kind, ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles)
 }
 
 fn setup(look: Look, size: (&str, f32, f32, f32, bool)) -> SampleSetup {
@@ -245,7 +245,7 @@ fn every_panel_sheet_and_menu_keeps_the_shared_spacing_rules() {
 /// The same state with the panel closed (the page as it is behind).
 fn close_it(st: &mut AppState, kind: ModalKind) {
     match kind {
-        ModalKind::Jump | ModalKind::Versions => st.close_jump_list(),
+        ModalKind::Jump | ModalKind::Versions | ModalKind::Subtitles => st.close_jump_list(),
         ModalKind::PlayerPanel => {
             if let Some(p) = st.player.as_mut() {
                 p.drawer_open = false;
@@ -253,4 +253,93 @@ fn close_it(st: &mut AppState, kind: ModalKind) {
         }
         _ => st.close_modals_for_sample(),
     }
+}
+
+/// The 30-second message of an add-on version that loads, measured from what is drawn: its card
+/// stands the shared gap (12 dp) from both bars and from the skip buttons, is centred in the free
+/// area, keeps 16 dp round its words and its button, and draws nothing into its corner curve.
+#[test]
+fn the_thirty_second_message_keeps_its_place_and_gaps() {
+    use manga_core::player::TorrentStats;
+    use manga_core::ui::glass_parts as gp;
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let mut rows = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for look in [Look::Modern, Look::Classic] {
+        for size in SIZES {
+            let d = size.3;
+            let (_db, mut st) = manga_core::ui::modal_samples::versions_player(setup(look, size));
+            st.pick_version(0);
+            st.on_torrent_stats(TorrentStats { down_bps: 0, sharers: 2, have_bytes: 0, waited_ms: 31_000, blocked: false, ..Default::default() });
+            assert!(st.player_torrent_message());
+            let all = draw_rest(&gl, &mut r, &mut pages, &mut st);
+            let (card, btn) = (st.player_torrent_card(), st.player_torrent_button());
+            let (top, bottom) = (st.player_top_bar(), st.player_bottom_bar());
+            let capsule = st.player_top_capsule();
+            let near = |i: &Instance, a: Rect| seen(i) && (i.rect[0] - a.x).abs() < 1.5 && (i.rect[1] - a.y).abs() < 1.5 && (i.rect[2] - a.w).abs() < 1.5 && (i.rect[3] - a.h).abs() < 1.5;
+            let mut put = |name: &str, v: f32, ok: bool| {
+                rows.push(format!("{look:?} | {} | {name} | {v:.1} dp | {}", size.0, if ok { "pass" } else { "FAIL" }));
+                if !ok {
+                    failures.push(format!("{look:?} {}: {name} {v:.1} dp", size.0));
+                }
+            };
+            // The card itself, as drawn.
+            let drawn = all.iter().find(|i| near(i, card));
+            put("card drawn at its place", drawn.is_some() as u8 as f32, drawn.is_some());
+            let bars: Vec<&Instance> = all.iter().filter(|i| near(i, capsule) || near(i, bottom)).collect();
+            let (top_i, bot_i) = (all.iter().find(|i| near(i, capsule)), all.iter().find(|i| near(i, bottom)));
+            if let (Some(t), Some(b)) = (top_i, bot_i) {
+                let gap_top = (card.y - (t.rect[1] + t.rect[3])) / d;
+                let gap_bot = (b.rect[1] - (card.y + card.h)) / d;
+                put("gap to the top bar", gap_top, gap_top >= 11.5);
+                put("gap to the bottom bar", gap_bot, gap_bot >= 11.5);
+            } else {
+                put("both bars drawn", bars.len() as f32, false);
+            }
+            // Clear of the skip buttons (they are not drawn when the card stands in their place).
+            let skips: Vec<Rect> = [-1, 1].iter().map(|s| st.player_skip_rect(*s)).collect();
+            for s in &skips {
+                let shown = all.iter().any(|i| near(i, *s));
+                if st.player_torrent_replaces() {
+                    put("skip button hidden under the card", shown as u8 as f32, !shown);
+                } else {
+                    let gap = (card.y - (s.y + s.h)) / d;
+                    put("gap to the skip buttons", gap, shown && gap >= 11.5);
+                }
+            }
+            // Centred in the free area.
+            let (a, b) = if st.player_torrent_replaces() { (top.y + top.h + 12.0 * d, bottom.y - 12.0 * d) } else { (skips[0].y + skips[0].h + 12.0 * d, bottom.y - 12.0 * d) };
+            let off = ((card.y + card.h * 0.5) - (a + b) * 0.5).abs() / d;
+            put("centred in the free area (offset)", off, off <= 1.0);
+            // The words keep the shared gap from the card's sides, top and foot; the button too.
+            let g: Vec<&Instance> = glyphs(&all, card).into_iter().filter(|i| i.rect[1] < btn.y || i.rect[1] > btn.y + btn.h).collect();
+            let left = g.iter().map(|i| i.rect[0]).fold(f32::MAX, f32::min) - card.x;
+            let top_w = g.iter().map(|i| i.rect[1]).fold(f32::MAX, f32::min) - card.y;
+            put("words from the card's left edge", left / d, left / d >= 15.0);
+            put("words from the card's top edge", top_w / d, top_w / d >= 15.0);
+            let bl = (btn.x - card.x) / d;
+            let br = (card.x + card.w - btn.x - btn.w) / d;
+            let bb = (card.y + card.h - btn.y - btn.h) / d;
+            put("button from the card's left edge", bl, (bl - gp::CORNER_G_DP).abs() < 0.5);
+            put("button from the card's right edge", br, (br - gp::CORNER_G_DP).abs() < 0.5);
+            put("button from the card's foot", bb, (bb - gp::CORNER_G_DP).abs() < 0.5);
+            let rad = if look == Look::Classic { 0.0 } else { gp::CARD_R_DP * d };
+            let bad = all.iter().filter(|i| seen(i) && inside(i, card) && !near(i, card)).find_map(|i| {
+                let ir = if i.params[3] == KIND_SHAPE { i.params[0] } else { 0.0 };
+                into_the_curve(Rect::new(i.rect[0], i.rect[1], i.rect[2], i.rect[3]), ir, card, rad)
+            });
+            put("nothing in the corner curve", bad.is_some() as u8 as f32, bad.is_none());
+            if look == Look::Classic {
+                let sq = drawn.map_or(false, |c| c.params[0] == 0.0);
+                put("Classic card is square", sq as u8 as f32, sq);
+            }
+        }
+    }
+    if let Ok(path) = std::env::var("MESSAGE_TABLE") {
+        std::fs::write(path, rows.join("\n")).unwrap();
+    }
+    assert!(failures.is_empty(), "{} measures fail:\n{}", failures.len(), failures.join("\n"));
 }

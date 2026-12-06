@@ -47,7 +47,7 @@ fn loading(look: Look, light: bool, glass: bool, size: (&str, f32, f32, f32, boo
 }
 
 fn quiet() -> TorrentStats {
-    TorrentStats { down_bps: 0, sharers: 2, have_bytes: 0, waited_ms: 31_000, blocked: false }
+    TorrentStats { down_bps: 0, sharers: 2, have_bytes: 0, waited_ms: 31_000, blocked: false, ..Default::default() }
 }
 
 fn glyphs_in(shapes: &[Instance], area: Rect) -> Vec<Instance> {
@@ -104,7 +104,7 @@ fn the_loading_line_and_the_thirty_second_message_in_each_look_and_size() {
             let mut bare = loading(look, light, glass, size, None);
             let (none, _) = rest(&gl, &mut r, &mut pages, &mut bare, true);
             // The line.
-            let mut st = loading(look, light, glass, size, Some(TorrentStats { down_bps: 2_400_000, sharers: 37, have_bytes: 1_000, waited_ms: 4_000, blocked: false }));
+            let mut st = loading(look, light, glass, size, Some(TorrentStats { down_bps: 2_400_000, sharers: 37, have_bytes: 1_000, waited_ms: 4_000, blocked: false, ..Default::default() }));
             assert_eq!(st.player_torrent_line().as_deref(), Some("2.4 MB/s · 37 sharers"));
             let (px, shapes) = rest(&gl, &mut r, &mut pages, &mut st, true);
             let name = format!("loading-{}-{tag}", size.0);
@@ -150,7 +150,7 @@ fn the_message_goes_when_bytes_arrive_and_the_paused_line_reads() {
     let size = SIZES[0];
     let mut st = loading(Look::Modern, false, true, size, Some(quiet()));
     let (with, _) = rest(&gl, &mut r, &mut pages, &mut st, true);
-    st.on_torrent_stats(TorrentStats { down_bps: 500_000, sharers: 3, have_bytes: 400_000, waited_ms: 32_000, blocked: false });
+    st.on_torrent_stats(TorrentStats { down_bps: 500_000, sharers: 3, have_bytes: 400_000, waited_ms: 32_000, blocked: false, ..Default::default() });
     assert!(!st.player_torrent_message());
     let (without, _) = rest(&gl, &mut r, &mut pages, &mut st, true);
     assert!(differ(&with, &without, st.width as u32, st.player_torrent_card()) > 0.05, "the card is gone");
