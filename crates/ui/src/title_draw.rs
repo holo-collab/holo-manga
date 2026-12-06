@@ -310,7 +310,7 @@ pub(crate) fn draw_end_glyph(batch: &mut Batch, pal: &Palette, d: f32, end: Chap
             // A ring: the track, then the share downloaded from the top, clockwise.
             let r = 8.5 * d;
             let w = 2.0 * d;
-            batch.outline(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), track(pal), r, w);
+            batch.outline_raw(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), track(pal), r, w);
             if p > 0 {
                 let n = ((p as usize * 36) / 100).max(2);
                 let col = Rgba::hex(pal.main);

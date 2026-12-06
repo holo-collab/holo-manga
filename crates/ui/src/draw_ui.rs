@@ -674,7 +674,7 @@ pub(crate) fn draw_clear_mark(batch: &mut Batch, pal: &Palette, d: f32, cx: f32,
 /// A magnifier: a ring with a straight handle running down to the right.
 pub(crate) fn draw_search_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     let (gx, gy, r) = (cx - 1.8 * d, cy - 1.8 * d, 6.2 * d);
-    batch.outline(Rect::new(gx - r, gy - r, r * 2.0, r * 2.0), col, r, 2.0 * d);
+    batch.outline_raw(Rect::new(gx - r, gy - r, r * 2.0, r * 2.0), col, r, 2.0 * d);
     let k = std::f32::consts::FRAC_1_SQRT_2;
     let (a, b) = (r + 0.4 * d, r + 6.4 * d);
     batch.stroke(gx + a * k, gy + a * k, gx + b * k, gy + b * k, 2.4 * d, col);
@@ -746,7 +746,7 @@ pub(crate) fn draw_refresh_icon(batch: &mut Batch, pal: &Palette, cx: f32, cy: f
 pub(crate) fn draw_sync_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba, bg: Rgba) {
     // Classic Dark Holo dual-arc circular sync/refresh icon
     let r = 7.4 * d;
-    batch.outline(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), col, r, 1.9 * d);
+    batch.outline_raw(Rect::new(cx - r, cy - r, r * 2.0, r * 2.0), col, r, 1.9 * d);
     // Cleanly break the ring into two opposing clockwise arcs
     batch.rect(Rect::new(cx + 4.2 * d, cy - 1.5 * d, 4.8 * d, 4.2 * d), bg, 0.0);
     batch.rect(Rect::new(cx - 9.0 * d, cy - 2.7 * d, 4.8 * d, 4.2 * d), bg, 0.0);
@@ -838,41 +838,41 @@ fn draw_menu_icon(batch: &mut Batch, pal: &Palette, cx: f32, cy: f32, d: f32, ki
             // Classic incognito hat brim + crown + dual circular glasses
             batch.rect(Rect::new(cx - 5.2 * d, cy - 8.5 * d, 10.4 * d, 5.5 * d), col, 1.5 * d);
             batch.rect(Rect::new(cx - 9.5 * d, cy - 3.2 * d, 19.0 * d, 2.2 * d), col, 0.8 * d);
-            batch.outline(Rect::new(cx - 8.2 * d, cy + 1.0 * d, 6.8 * d, 6.8 * d), col, 3.4 * d, 1.7 * d);
-            batch.outline(Rect::new(cx + 1.4 * d, cy + 1.0 * d, 6.8 * d, 6.8 * d), col, 3.4 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx - 8.2 * d, cy + 1.0 * d, 6.8 * d, 6.8 * d), col, 3.4 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx + 1.4 * d, cy + 1.0 * d, 6.8 * d, 6.8 * d), col, 3.4 * d, 1.7 * d);
             batch.rect(Rect::new(cx - 1.6 * d, cy + 3.4 * d, 3.2 * d, 1.8 * d), col, 0.5 * d);
         }
         MenuIcon::Lock => {
             // Crisp Dark Holo padlock: shackle arch + rectangular lock body + keyhole
-            batch.outline(Rect::new(cx - 4.8 * d, cy - 8.5 * d, 9.6 * d, 9.5 * d), col, 4.8 * d, 1.8 * d);
+            batch.outline_raw(Rect::new(cx - 4.8 * d, cy - 8.5 * d, 9.6 * d, 9.5 * d), col, 4.8 * d, 1.8 * d);
             batch.rect(Rect::new(cx - 7.5 * d, cy - 1.5 * d, 15.0 * d, 10.5 * d), Rgba::hex(pal.bg), 2.0 * d);
-            batch.outline(Rect::new(cx - 7.5 * d, cy - 1.5 * d, 15.0 * d, 10.5 * d), col, 2.0 * d, 1.8 * d);
+            batch.outline_raw(Rect::new(cx - 7.5 * d, cy - 1.5 * d, 15.0 * d, 10.5 * d), col, 2.0 * d, 1.8 * d);
             batch.circle(cx, cy + 3.0 * d, 1.6 * d, col);
             batch.rect(Rect::new(cx - 0.9 * d, cy + 3.8 * d, 1.8 * d, 2.8 * d), col, 0.4 * d);
         }
         MenuIcon::Categories => {
             // Tag / stacked category tabs
-            batch.outline(Rect::new(cx - 8.5 * d, cy - 7.5 * d, 17.0 * d, 15.0 * d), col, 2.5 * d, 1.8 * d);
+            batch.outline_raw(Rect::new(cx - 8.5 * d, cy - 7.5 * d, 17.0 * d, 15.0 * d), col, 2.5 * d, 1.8 * d);
             batch.rect(Rect::new(cx - 8.5 * d, cy - 2.5 * d, 17.0 * d, 1.8 * d), col, 0.0);
             batch.rect(Rect::new(cx - 5.0 * d, cy + 2.0 * d, 10.0 * d, 2.0 * d), col, 0.6 * d);
         }
         MenuIcon::Storage => {
             // Dual stacked drive / backup trays
-            batch.outline(Rect::new(cx - 8.5 * d, cy - 7.5 * d, 17.0 * d, 6.8 * d), col, 2.0 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx - 8.5 * d, cy - 7.5 * d, 17.0 * d, 6.8 * d), col, 2.0 * d, 1.7 * d);
             batch.rect(Rect::new(cx + 3.5 * d, cy - 5.0 * d, 2.4 * d, 2.0 * d), col, 0.8 * d);
-            batch.outline(Rect::new(cx - 8.5 * d, cy + 1.2 * d, 17.0 * d, 6.8 * d), col, 2.0 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx - 8.5 * d, cy + 1.2 * d, 17.0 * d, 6.8 * d), col, 2.0 * d, 1.7 * d);
             batch.rect(Rect::new(cx + 3.5 * d, cy + 3.6 * d, 2.4 * d, 2.0 * d), col, 0.8 * d);
         }
         MenuIcon::Settings => draw_cog(batch, cx, cy, d, col),
         MenuIcon::About => {
             // Info circle with dot & stem
-            batch.outline(Rect::new(cx - 8.2 * d, cy - 8.2 * d, 16.4 * d, 16.4 * d), col, 8.2 * d, 1.8 * d);
+            batch.outline_raw(Rect::new(cx - 8.2 * d, cy - 8.2 * d, 16.4 * d, 16.4 * d), col, 8.2 * d, 1.8 * d);
             batch.circle(cx, cy - 3.6 * d, 1.3 * d, col);
             batch.rect(Rect::new(cx - 1.1 * d, cy - 0.8 * d, 2.2 * d, 5.8 * d), col, 0.6 * d);
         }
         MenuIcon::Appearance => {
             // Color swatch / display frame icon
-            batch.outline(Rect::new(cx - 8.5 * d, cy - 7.5 * d, 17.0 * d, 15.0 * d), col, 2.5 * d, 1.8 * d);
+            batch.outline_raw(Rect::new(cx - 8.5 * d, cy - 7.5 * d, 17.0 * d, 15.0 * d), col, 2.5 * d, 1.8 * d);
             batch.rect(Rect::new(cx - 5.2 * d, cy - 4.2 * d, 4.4 * d, 4.4 * d), col, 1.0 * d);
             batch.rect(Rect::new(cx + 0.8 * d, cy - 4.2 * d, 4.4 * d, 4.4 * d), col.with_alpha(0.55), 1.0 * d);
             batch.rect(Rect::new(cx - 5.2 * d, cy + 1.8 * d, 10.4 * d, 2.4 * d), col, 0.8 * d);
@@ -885,12 +885,12 @@ fn draw_menu_icon(batch: &mut Batch, pal: &Palette, cx: f32, cy: f32, d: f32, ki
         }
         MenuIcon::Reader => {
             // Open dual-page book icon
-            batch.outline(Rect::new(cx - 9.0 * d, cy - 6.8 * d, 9.5 * d, 13.6 * d), col, 1.5 * d, 1.7 * d);
-            batch.outline(Rect::new(cx - 0.5 * d, cy - 6.8 * d, 9.5 * d, 13.6 * d), col, 1.5 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx - 9.0 * d, cy - 6.8 * d, 9.5 * d, 13.6 * d), col, 1.5 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx - 0.5 * d, cy - 6.8 * d, 9.5 * d, 13.6 * d), col, 1.5 * d, 1.7 * d);
         }
         MenuIcon::Player => {
             // A screen with a play arrow in it.
-            batch.outline(Rect::new(cx - 9.5 * d, cy - 7.0 * d, 19.0 * d, 14.0 * d), col, 2.0 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx - 9.5 * d, cy - 7.0 * d, 19.0 * d, 14.0 * d), col, 2.0 * d, 1.7 * d);
             for k in 0..6 {
                 let t = k as f32 / 5.0;
                 let half = 4.2 * d * (1.0 - t);
@@ -900,7 +900,7 @@ fn draw_menu_icon(batch: &mut Batch, pal: &Palette, cx: f32, cy: f32, d: f32, ki
         }
         MenuIcon::Translate => {
             // Two speech bubbles, one over the other.
-            batch.outline(Rect::new(cx - 9.5 * d, cy - 8.0 * d, 12.0 * d, 9.0 * d), col, 2.0 * d, 1.7 * d);
+            batch.outline_raw(Rect::new(cx - 9.5 * d, cy - 8.0 * d, 12.0 * d, 9.0 * d), col, 2.0 * d, 1.7 * d);
             batch.rect(Rect::new(cx - 1.5 * d, cy - 2.0 * d, 11.0 * d, 9.0 * d), col, 2.0 * d);
             batch.rect(Rect::new(cx + 5.0 * d, cy + 6.5 * d, 2.4 * d, 2.6 * d), col, 0.4 * d);
         }
@@ -909,7 +909,7 @@ fn draw_menu_icon(batch: &mut Batch, pal: &Palette, cx: f32, cy: f32, d: f32, ki
             batch.rect(Rect::new(cx - 7.5 * d, cy - 7.5 * d, 6.2 * d, 6.2 * d), col, 1.2 * d);
             batch.rect(Rect::new(cx + 1.3 * d, cy - 7.5 * d, 6.2 * d, 6.2 * d), col, 1.2 * d);
             batch.rect(Rect::new(cx - 7.5 * d, cy + 1.3 * d, 6.2 * d, 6.2 * d), col, 1.2 * d);
-            batch.outline(Rect::new(cx + 1.3 * d, cy + 1.3 * d, 6.2 * d, 6.2 * d), col, 1.2 * d, 1.6 * d);
+            batch.outline_raw(Rect::new(cx + 1.3 * d, cy + 1.3 * d, 6.2 * d, 6.2 * d), col, 1.2 * d, 1.6 * d);
         }
     }
 }
@@ -1990,8 +1990,8 @@ fn draw_heart_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba, fille
             batch.rect(Rect::new(cx - hw, cy - 1.2 * d + s * 1.55 * d, hw * 2.0, 2.0 * d), col, 0.5 * d);
         }
     } else {
-        batch.outline(Rect::new(cx - 8.4 * d, cy - 7.0 * d, 8.8 * d, 8.8 * d), col, 4.4 * d, 1.7 * d);
-        batch.outline(Rect::new(cx - 0.4 * d, cy - 7.0 * d, 8.8 * d, 8.8 * d), col, 4.4 * d, 1.7 * d);
+        batch.outline_raw(Rect::new(cx - 8.4 * d, cy - 7.0 * d, 8.8 * d, 8.8 * d), col, 4.4 * d, 1.7 * d);
+        batch.outline_raw(Rect::new(cx - 0.4 * d, cy - 7.0 * d, 8.8 * d, 8.8 * d), col, 4.4 * d, 1.7 * d);
         for step in 0..5 {
             let s = step as f32 * 1.45 * d;
             batch.rect(Rect::new(cx - 7.0 * d + s, cy + 0.5 * d + s, 2.1 * d, 2.1 * d), col, 0.5 * d);
@@ -2007,7 +2007,7 @@ fn draw_person_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
 
 pub(crate) fn draw_check_circle_icon(batch: &mut Batch, cx: f32, cy: f32, d: f32, col: Rgba) {
     batch.rect(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col.with_alpha(0.18), 10.5 * d);
-    batch.outline(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
+    batch.outline_raw(Rect::new(cx - 10.5 * d, cy - 10.5 * d, 21.0 * d, 21.0 * d), col, 10.5 * d, 1.6 * d);
     // Crisp Dark Holo checkmark
     for step in 0..4 {
         let s = step as f32 * 1.1 * d;
