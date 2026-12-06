@@ -56,7 +56,7 @@ pub fn secure_dns_mode_label(mode: u8) -> &'static str {
     match mode {
         0 => "Off",
         2 => "Always",
-        _ => "When the normal lookup fails",
+        _ => "On failure",
     }
 }
 
@@ -322,7 +322,11 @@ impl AppState {
                 ("Automatic updates: charging only", "Waits for the charger".into(), SetRowKind::Toggle(self.settings.auto_update_charging)),
                 (
                     "Secure address lookup",
-                    "Finds a site's address another way when the normal lookup fails".into(),
+                    match self.settings.secure_dns_mode {
+                        0 => "Never asks a secure lookup service".into(),
+                        2 => "Always asks a secure lookup service".into(),
+                        _ => "Asks one only when the normal lookup fails".into(),
+                    },
                     SetRowKind::Value(secure_dns_mode_label(self.settings.secure_dns_mode).into()),
                 ),
                 ("Secure lookup service", "Who answers the secure lookup".into(), SetRowKind::Value(secure_dns_provider_label(self.settings.secure_dns_provider).into())),
