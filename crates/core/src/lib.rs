@@ -1,5 +1,6 @@
 pub mod addons;
 pub mod backup;
+pub mod budget;
 pub mod db;
 pub mod local;
 pub mod motion;

@@ -407,6 +407,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut page_pass: Option<PagePass> = None;
     let mut batch = Batch::new();
     let mut dirty = false;
+    // Covers that arrived and wait for their turn into the graphics store.
+    let mut pending_covers: std::collections::VecDeque<(String, u32, u32, Vec<u8>)> = std::collections::VecDeque::new();
     // Player: the OES texture Android's player draws into, and its latest transform.
     let mut video_pass: Option<VideoPass> = None;
     // Subtitles: the parsed document for the player's current text (by generation),
@@ -755,18 +757,10 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                     dirty = true;
                 }
                 Msg::CoverLoaded { cover_key, w, h, rgba } => {
-                    // Either way it is no longer in flight. A cover with nowhere to
-                    // go now (no surface, atlas busy) or pushed out of the atlas later
-                    // is asked for again when next drawn; the host reads it from disk.
-                    let ok = w > 0 && h > 0;
-                    match (ok, gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
-                        (true, Some(g), Some(rend)) => {
-                            // Scale cover into a square 192x192 slot for the GPU cover atlas
-                            let sq = manga_draw::shape::fit_cover_square(&rgba, w, h, 192);
-                            manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, 192, 192, &sq, false);
-                        }
-                        _ => state.on_cover_result(&cover_key, ok),
-                    }
+                    // The picture was already made square on the cover pool's thread; it waits
+                    // here and goes to the graphics store a few at a time (see below), so a burst
+                    // of covers never lands in one frame.
+                    pending_covers.push_back((cover_key, w, h, rgba));
                     dirty = true;
                 }
                 Msg::RepoMetaLoaded { url, json } => {
@@ -1001,6 +995,21 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         // Dispatch outbound commands (handle LOCAL_SOURCE_ID directly in Rust; Mihon sources via JNI!)
         flush_cmds(&mut state, activity.as_ref());
 
+        // Covers go into the graphics store within a small budget per frame (the rest next frame).
+        if !pending_covers.is_empty() {
+            manga_core::budget::drain_within(&mut pending_covers, COVER_BUDGET, |(cover_key, w, h, rgba)| {
+                let ok = w > 0 && h > 0;
+                match (ok, gfx.as_ref().filter(|g| g.has_surface()), renderer.as_mut()) {
+                    (true, Some(g), Some(rend)) => {
+                        manga_ui::covers::deliver_cover(g.gl(), rend, &mut state, &cover_key, w, h, &rgba, false);
+                    }
+                    _ => state.on_cover_result(&cover_key, ok),
+                }
+            });
+            if !pending_covers.is_empty() {
+                dirty = true;
+            }
+        }
         if state.needs_scroll_frame() {
             state.step_scroll();
             dirty = true;
@@ -1236,6 +1245,9 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
         }
     }
 }
+
+/// How long one frame may spend putting arrived covers into the graphics store.
+const COVER_BUDGET: Duration = Duration::from_micros(1500);
 
 fn flush_cmds(state: &mut AppState, activity: Option<&Global<JObject<'static>>>) {
     state.note_bars();
@@ -2221,12 +2233,10 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeCoverLoaded(
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         let key = jstr(env, &cover_key);
         let bytes = env.convert_byte_array(&rgba)?;
-        send(Msg::CoverLoaded {
-            cover_key: key,
-            w: w.max(0) as u32,
-            h: h.max(0) as u32,
-            rgba: bytes,
-        });
+        let (w, h) = (w.max(0) as u32, h.max(0) as u32);
+        // Made square here, on the cover pool's thread, not on the drawing thread.
+        let (w, h, bytes) = if w > 0 && h > 0 { (192, 192, manga_draw::shape::fit_cover_square(&bytes, w, h, 192)) } else { (0, 0, Vec::new()) };
+        send(Msg::CoverLoaded { cover_key: key, w, h, rgba: bytes });
         Ok(())
     });
 }
