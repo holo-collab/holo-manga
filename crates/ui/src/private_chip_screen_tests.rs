@@ -144,3 +144,83 @@ fn private_chip_room_never_falls_short_of_the_word() {
     }
     assert_eq!(short, 0, "the word on the Private chip would be cut with dots");
 }
+
+fn desk(st: &mut AppState, w_dp: f32, h_dp: f32) {
+    st.desktop = true;
+    st.height = h_dp * st.density;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    st.set_window_width(w_dp * st.density);
+}
+
+/// The colour of one pixel of a picture `w` pixels wide.
+fn pixel(px: &[u8], w: usize, x: f32, y: f32) -> [u8; 4] {
+    let i = (y as usize * w + x as usize) * 4;
+    [px[i], px[i + 1], px[i + 2], px[i + 3]]
+}
+
+/// Draws until the motion has ended and takes the picture.
+fn settle(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, size: (u32, u32)) -> Vec<u8> {
+    let mut batch = Batch::new();
+    let mut px = Vec::new();
+    for _ in 0..14 {
+        st.advance_motion_ms(100.0);
+        draw_app(gl, r, pages, &mut batch, st);
+        px = gl.capture(size);
+    }
+    px
+}
+
+/// The Private chip is made like its neighbours: the same fill under its padlock as the chip
+/// before it has under its word, in both Frosted settings, dark and light, on a phone and on a
+/// computer's window; and on a computer's window it is there in Classic too (a tab with a lock).
+#[test]
+fn the_private_chip_matches_its_neighbours_on_a_phone_and_a_computer_window() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for desk_window in [false, true] {
+        for (name, dark, look, frosted) in [("dark", true, Look::Modern, true), ("light", false, Look::Modern, true), ("dark-flat", true, Look::Modern, false), ("light-flat", false, Look::Modern, false), ("classic", true, Look::Classic, true)] {
+            let (db, mut st) = with_private(5, dark, look, frosted, true);
+            if desk_window {
+                desk(&mut st, 1280.0, 800.0);
+            }
+            paint_private(&gl, &mut r, &st);
+            let size = (if desk_window { st.window_w() } else { st.width } as u32, st.height as u32);
+            let tag = format!("{}-{name}", if desk_window { "desk" } else { "phone" });
+            // The row slid to its end, so the last two chips are both in it.
+            settle(&gl, &mut r, &mut pages, &mut st, size);
+            st.cat_scroll = f32::MAX;
+            let locked = settle(&gl, &mut r, &mut pages, &mut st, size);
+            save(&format!("chip-locked-{tag}"), &locked);
+            let n = st.chip_count();
+            if look == Look::Modern {
+                let (last, before) = (st.cat_tab_hits[n - 1], st.cat_tab_hits[n - 2]);
+                assert!(last.w > 0.0 && before.w > 0.0, "{tag}: both chips are in the row");
+                let d = st.density;
+                let sx = if desk_window { st.frame_shift() } else { 0.0 };
+                // Left of the content and right of it, in the middle of the chip's height: the
+                // chip's own colour (no word, no padlock there).
+                let (a, b) = (
+                    pixel(&locked, size.0 as usize, last.x + sx + 7.0 * d, last.y + last.h * 0.5),
+                    pixel(&locked, size.0 as usize, before.x + sx + 7.0 * d, before.y + before.h * 0.5),
+                );
+                assert_eq!(a, b, "{tag}: the Private chip's fill is its neighbour's");
+                let (a, b) = (
+                    pixel(&locked, size.0 as usize, last.x + sx + last.w - 7.0 * d, last.y + last.h * 0.5),
+                    pixel(&locked, size.0 as usize, before.x + sx + before.w - 7.0 * d, before.y + before.h * 0.5),
+                );
+                assert_eq!(a, b, "{tag}: and at its other end");
+            }
+            // Chosen, with the lock button in the header.
+            st.choose_chip(n - 1);
+            st.on_private_password_submit(2, "pass1234".into(), "".into(), &db);
+            assert!(st.private_view(), "{tag}");
+            paint_private(&gl, &mut r, &st);
+            let chosen = settle(&gl, &mut r, &mut pages, &mut st, size);
+            save(&format!("chip-chosen-{tag}"), &chosen);
+            assert!(chosen != locked, "{tag}");
+        }
+    }
+}
