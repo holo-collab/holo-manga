@@ -282,11 +282,22 @@ impl AppState {
 
     /// True while the player needs periodic ticks (controls timer, long press, gesture label).
     pub fn player_wants_tick(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.osd_visible || p.down.is_some() || p.hud.is_some() || p.locked)
+        self.player.as_ref().is_some_and(|p| p.osd_visible || p.down.is_some() || p.hud.is_some() || p.note.is_some() || p.locked)
+    }
+
+    /// The player tells the person something in a sentence on the video (a few seconds).
+    pub fn on_player_note(&mut self, text: &str) {
+        let now = self.clock_ms;
+        if let Some(p) = self.player.as_mut() {
+            p.note = Some((text.to_string(), now + 6_000));
+        }
     }
 
     pub fn player_tick(&mut self, now: u64) {
         let Some(p) = self.player.as_mut() else { return };
+        if p.note.as_ref().is_some_and(|(_, until)| now >= *until) {
+            p.note = None;
+        }
         if let Some((_, until)) = p.hud
             && now >= until
             && p.down.is_none()

@@ -125,6 +125,9 @@ pub struct PlayerState {
     pub panel: PlayerPanel,
     pub drag: Drag,
     pub hud: Option<(Hud, u64)>,
+    /// A sentence the player tells the person (the card couldn't keep up and something was
+    /// lowered), and when it goes away.
+    pub note: Option<(String, u64)>,
     /// Finger down: x, y, time.
     pub down: Option<(f32, f32, u64)>,
     pub moved: bool,
@@ -196,6 +199,7 @@ impl PlayerState {
             panel: PlayerPanel::Quality,
             drag: Drag::None,
             hud: None,
+            note: None,
             down: None,
             moved: false,
             last_tap: None,

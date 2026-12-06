@@ -1303,3 +1303,20 @@ fn picking_what_gives_way_is_saved() {
     st.apply_choice(Choice::PlayerGivesWay, 0, &db);
     assert_eq!(db.load_settings().player_gives_way, GiveWay::Sharpness);
 }
+
+#[test]
+fn a_note_from_the_player_shows_once_and_goes_away_by_itself() {
+    let (_db, mut st) = playing_state();
+    st.clock_ms = 10_000;
+    st.on_player_note("Upscaling lowered to 1440p to keep 4x smooth motion.");
+    let shown = st.player.as_ref().unwrap().note.clone();
+    assert_eq!(shown.as_ref().map(|n| n.0.as_str()), Some("Upscaling lowered to 1440p to keep 4x smooth motion."));
+    assert!(st.player_wants_tick(), "it needs ticks to go away");
+    st.player_tick(11_000);
+    assert!(st.player.as_ref().unwrap().note.is_some(), "still there a second later");
+    st.player_tick(shown.unwrap().1 + 1);
+    assert!(st.player.as_ref().unwrap().note.is_none(), "gone after its time");
+    // With no video playing there is nothing to tell.
+    st.player = None;
+    st.on_player_note("anything");
+}

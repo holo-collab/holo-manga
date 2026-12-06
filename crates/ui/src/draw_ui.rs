@@ -6148,6 +6148,7 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
     let playing = p.playing;
     let (pos, dur) = (p.position_ms, p.duration_ms);
     let hud = p.hud.map(|(h, _)| h);
+    let note = p.note.as_ref().filter(|(_, until)| now < *until).map(|(t, _)| t.clone());
     let mut quality = p.current_video().map(|v| v.title.clone()).unwrap_or_else(|| "Server".into());
     if st.player_narrow_bar() {
         quality = quality.split_whitespace().next().unwrap_or("Server").to_string();
@@ -6298,6 +6299,15 @@ fn draw_player_overlay(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Ba
         let hr = Rect::new((w - tw) * 0.5, h * 0.22, tw, 44.0 * d);
         batch.rect(hr, Rgba::hex(0x000000).with_alpha(0.65), if modern { 22.0 * d } else { 0.0 });
         r.text(gl, batch, &text, hr.x + 16.0 * d, hr.y + 29.0 * d, 16.0 * d, tw, Rgba::hex(0xF5F5F5), Weight::Bold);
+    }
+
+    if let Some(text) = note {
+        // The player's own sentence about what it lowered, under the gesture label's place.
+        let room = w * 0.9;
+        let tw = (r.measure(&text, 15.0 * d, room, Weight::Bold) + 32.0 * d).min(room);
+        let nr = Rect::new((w - tw) * 0.5, h * 0.22 + 56.0 * d, tw, 40.0 * d);
+        batch.rect(nr, Rgba::hex(0x000000).with_alpha(0.65), if modern { 20.0 * d } else { 0.0 });
+        r.text(gl, batch, &text, nr.x + 16.0 * d, nr.y + 26.0 * d, 15.0 * d, tw - 24.0 * d, Rgba::hex(0xF5F5F5), Weight::Bold);
     }
 
     if busy {
