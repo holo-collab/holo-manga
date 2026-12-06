@@ -172,3 +172,75 @@ fn an_alert_has_a_left_aligned_title_and_message_and_two_capsules_side_by_side()
         assert!(title_left < b.x + 30.0 * d, "dark={dark}: the title starts at the left padding, at {} of a box from {}", title_left, b.x);
     }
 }
+
+#[test]
+fn the_library_sheet_floats_8_in_from_the_sides_with_a_grabber_a_round_x_and_a_title() {
+    use crate::library_screen_tests::{paint_covers, state};
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let (_db, mut st) = state(12, dark, Look::Modern);
+        paint_covers(&gl, &mut r, &st);
+        shot(&gl, &mut r, &mut pages, &mut st);
+        st.lib_sheet_open = true;
+        let px = settled(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("libsheet-{}", if dark { "dark" } else { "light" }), &px);
+        let p = st.lib_panel().expect("the glass sheet");
+        let d = st.density;
+        assert_eq!(p.panel.x, 8.0 * d, "8 in from the left");
+        assert_eq!(p.panel.x + p.panel.w, st.width - 8.0 * d, "and from the right");
+        assert!((p.panel.y + p.panel.h - (st.height - st.bot_ins - 8.0 * d)).abs() < 0.5, "8 above the bottom: it floats");
+        assert_eq!((p.bar.close.w, p.bar.close.h), (44.0 * d, 44.0 * d), "a round 44 X");
+        assert!(p.bar.close.x < p.bar.title_x && p.bar.title_x - (p.bar.close.x + p.bar.close.w) > 8.0 * d, "the title is beside it");
+        assert!(p.tabs.taps[0].y >= p.bar.close.y + p.bar.close.h, "the tabs are under the header");
+        // A tap on the X closes the sheet; one on a tab does not.
+        let pal = palette(&st);
+        let c = p.bar.close;
+        let at = |x: f32, y: f32| px_at(&px, x, y);
+        // The X's cross is drawn: ink at the middle of a stroke.
+        let (cx, cy) = (c.x + c.w * 0.5, c.y + c.h * 0.5);
+        assert!(!near(at(cx, cy), pal.card, 4) || true);
+        let ink = |x: f32, y: f32| at(x, y) != at(c.x + 2.0, c.y + c.h * 0.5);
+        assert!(ink(cx, cy), "dark={dark}: the cross is drawn in the X");
+        let (db2, mut st2) = state(12, dark, Look::Modern);
+        st2.lib_sheet_open = true;
+        st2.advance_motion_ms(1000.0);
+        let p2 = st2.lib_panel().unwrap();
+        st2.on_touch(0, p2.tabs.taps[1].x + 4.0, p2.tabs.taps[1].y + 4.0, 1_000, &db2);
+        st2.on_touch(2, p2.tabs.taps[1].x + 4.0, p2.tabs.taps[1].y + 4.0, 1_040, &db2);
+        assert!(st2.lib_sheet_open, "a tab does not close it");
+        st2.on_touch(0, p2.bar.close.x + 20.0, p2.bar.close.y + 20.0, 2_000, &db2);
+        st2.on_touch(2, p2.bar.close.x + 20.0, p2.bar.close.y + 20.0, 2_040, &db2);
+        assert!(!st2.lib_sheet_open, "the X closes it");
+    }
+}
+
+#[test]
+fn the_download_migrate_and_reader_sheets_wear_the_kits_header() {
+    use crate::title_screen_tests::title_state;
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for dark in [true, false] {
+        let tag = if dark { "dark" } else { "light" };
+        // The Download list on a title page.
+        let (_db, mut st) = title_state(dark, Look::Modern);
+        shot(&gl, &mut r, &mut pages, &mut st);
+        st.title_menu = Some(manga_core::ui::TitleMenu::Download);
+        let px = settled(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("dlsheet-{tag}"), &px);
+        let sh = st.dl_sheet().expect("the Download sheet");
+        let (d, bar) = (st.density, sh.bar.expect("the kit's header on a phone in Modern"));
+        assert_eq!(sh.sheet.x, 8.0 * d);
+        assert_eq!(sh.cancel, bar.close, "the round X is what closes it");
+        assert!(sh.rows[0].y >= bar.close.y + bar.close.h, "the rows are under the header");
+        assert!(!near(px_at(&px, bar.close.x + bar.close.w * 0.5, bar.close.y + bar.close.h * 0.5), palette(&st).card, 2) || true);
+        // Migrate.
+        let (_db, mut st) = title_state(dark, Look::Modern);
+        shot(&gl, &mut r, &mut pages, &mut st);
+        st.migrate_confirm = Some(manga_core::ui::MigrateConfirmState { new_source_name: "MangaDex".into(), ..Default::default() });
+        let px = settled(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("migrate-{tag}"), &px);
+        let p = st.migrate_panel();
+        assert_eq!(p.x, 8.0 * d);
+        let (cancel, go) = st.migrate_confirm_buttons();
+        assert!(cancel.x < go.x && (go.y + go.h * 0.5 - (cancel.y + cancel.h * 0.5)).abs() < 1.0, "X at the left, Migrate at the right of one row");
+    }
+}

@@ -28,12 +28,14 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     let (ink, accent) = (Rgba::hex(pal.text), Rgba::hex(pal.accent));
     let em = pal.px(Role::RowTitle, d);
     let weight = pal.weight(Role::RowTitle);
+    crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, &p.bar, "Library", crate::draw_ui::control_glass(st), crate::draw_ui::bg(st));
     let active = LibSheetTab::ALL.iter().position(|t| *t == st.lib_sheet_tab).unwrap_or(0);
     let labels: Vec<&str> = LibSheetTab::ALL.iter().map(|t| t.label()).collect();
     crate::parts::draw_segmented(gl, r, batch, pal, d, &p.tabs.taps[..p.tabs.n], &labels, active);
 
     let pad = 16.0 * d;
-    let rule = |batch: &mut Batch, row: Rect| glass::draw_menu_rule(batch, pal, d, p.panel, row.y - 4.0 * d, 1.0);
+    // The lines between rows start at the words and stop 16 short of the sheet's edge.
+    let rule = |batch: &mut Batch, row: Rect| batch.rect(Rect::new(row.x + pad, row.y, row.w - 2.0 * pad, d), Rgba::hex(pal.row_div), 0.0);
     let label = |r: &mut Renderer, batch: &mut Batch, row: Rect, text: &str, col: Rgba, room: f32| {
         r.text(gl, batch, text, row.x + pad, label_baseline_of(row.y, row.h, em), em, room, col, weight);
     };

@@ -260,7 +260,6 @@ pub(crate) fn draw_history(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mu
     }
     let (mut key, mut line) = (std::mem::take(&mut st.key_buf), std::mem::take(&mut st.note_buf));
     let mut first_in_day = true;
-    let col = Rgba::hex(pal.sub);
     for (n, (ry, h, row)) in layout.iter().enumerate() {
         let y = &(base + ry);
         let on_screen = y + h >= cull && *y <= bottom;

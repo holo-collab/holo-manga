@@ -143,7 +143,11 @@ pub struct DlChoiceRow {
 pub struct DlSheet {
     pub sheet: Rect,
     pub rows: [Rect; 5],
+    /// The Cancel button (Classic and the computer's list); in Modern's sheet on a phone it is
+    /// the round X of the header, `bar`.
     pub cancel: Rect,
+    /// Modern's sheet on a phone has the kit's header: grabber, round X and the title beside it.
+    pub bar: Option<gp::SheetBar>,
 }
 
 /// Where the parts of the page are, in screen positions for the current scroll.
@@ -1256,6 +1260,17 @@ impl AppState {
         // (over 32 dp) is cleared in full: the sheet lifts by the whole bar, keeping its 8 dp
         // margin above it, so the Cancel button is never under the system buttons.
         let lift = if self.bot_ins > 32.0 * d { self.bot_ins } else { 0.0 };
+        if self.modern() && !self.desk_title() {
+            // Modern on a phone: the kit's sheet, 8 in from the sides with its header on top.
+            let sheet = gp::bottom_sheet(self.width, self.height - lift - gp::SHEET_BOTTOM_DP * d, rows_h + 8.0 * d, 520.0, d);
+            let bar = gp::sheet_bar(sheet, d);
+            let top = sheet.y + gp::SHEET_BAR_DP * d;
+            let mut rows = [Rect::default(); 5];
+            for (i, r) in rows.iter_mut().enumerate() {
+                *r = Rect::new(sheet.x, top + i as f32 * row_h, sheet.w, row_h);
+            }
+            return Some(DlSheet { sheet, rows, cancel: bar.close, bar: Some(bar) });
+        }
         let mut sheet = gp::sheet(self.width, self.height - lift, rows_h, d);
         if self.desk_title() || self.pop_glass() {
             // A computer, or the glass look on a phone: the same list, hung from the Download
@@ -1279,7 +1294,7 @@ impl AppState {
         for (i, r) in rows.iter_mut().enumerate() {
             *r = Rect::new(sheet.x, top + i as f32 * row_h, sheet.w, row_h);
         }
-        Some(DlSheet { sheet, rows, cancel: gp::sheet_cancel(sheet, rows_h, d) })
+        Some(DlSheet { sheet, rows, cancel: gp::sheet_cancel(sheet, rows_h, d), bar: None })
     }
 
     /// The choices as they were when the sheet opened (what is drawn and what a tap means).

@@ -543,6 +543,40 @@ pub fn sheet_cancel(sheet: Rect, rows_h: f32, d: f32) -> Rect {
     Rect::new(sheet.x + 16.0 * d, sheet_rows_top(sheet, d) + rows_h + 8.0 * d, sheet.w - 32.0 * d, c)
 }
 
+/// The header of a sheet as the kit draws it: a short grabber 6 dp from the top, under it a round
+/// 44 dp X at the left with the sheet's title beside it. The words under the header start
+/// `SHEET_BAR_DP` from the sheet's top.
+pub const SHEET_BAR_DP: f32 = 14.0 + CONTROL_DP + 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct SheetBar {
+    pub grab: Rect,
+    /// The round X that closes the sheet.
+    pub close: Rect,
+    /// The title's left edge and room, and the middle of the X's row.
+    pub title_x: f32,
+    pub title_w: f32,
+    pub cy: f32,
+}
+
+/// Where the parts of the header of `sheet` go.
+pub fn sheet_bar(sheet: Rect, d: f32) -> SheetBar {
+    let (w, h) = (GRAB_W_DP * d, GRAB_H_DP * d);
+    let grab = Rect::new(sheet.x + (sheet.w - w) * 0.5, sheet.y + 6.0 * d, w, h);
+    let s = CONTROL_DP * d;
+    let close = Rect::new(sheet.x + 12.0 * d, sheet.y + 14.0 * d, s, s);
+    let title_x = close.x + close.w + 12.0 * d;
+    SheetBar { grab, close, title_x, title_w: (sheet.x + sheet.w - 16.0 * d - title_x).max(1.0), cy: close.y + close.h * 0.5 }
+}
+
+/// A sheet along the bottom with `body_h` pixels of words under its header: 8 dp in from the
+/// sides (at most `max_w_dp` wide, centred on a wide screen) and its foot at `bottom`.
+pub fn bottom_sheet(width: f32, bottom: f32, body_h: f32, max_w_dp: f32, d: f32) -> Rect {
+    let w = (width - 2.0 * SHEET_SIDE_DP * d).min(max_w_dp * d).max(1.0);
+    let h = SHEET_BAR_DP * d + body_h;
+    Rect::new((width - w) * 0.5, bottom - h, w, h)
+}
+
 // ---- Dialog ----
 
 pub const DIALOG_SIDE_DP: f32 = 32.0;

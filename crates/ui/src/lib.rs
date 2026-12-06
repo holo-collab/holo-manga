@@ -5,6 +5,7 @@ pub mod draw_ui;
 pub mod palette;
 mod page_slide;
 mod round_icons;
+mod sheet_bar;
 mod overlay_motion;
 pub(crate) mod grow;
 pub(crate) mod lib_panel_draw;

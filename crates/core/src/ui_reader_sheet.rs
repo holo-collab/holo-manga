@@ -52,10 +52,21 @@ impl AppState {
     }
 
     /// The whole list's panel, title included.
+    /// The height of the sheet's header: Modern's is the kit's (grabber, round X, title), Classic's
+    /// one line of words.
+    pub fn reader_sheet_head(&self) -> f32 {
+        if self.modern() { glass_parts::SHEET_BAR_DP * self.density } else { 44.0 * self.density }
+    }
+
+    /// The header's parts in Modern (the round X closes the sheet).
+    pub fn reader_sheet_bar(&self) -> glass_parts::SheetBar {
+        glass_parts::sheet_bar(self.reader_sheet_rect(), self.density)
+    }
+
     pub fn reader_sheet_rect(&self) -> Rect {
         let d = self.density;
         let rows = self.reader_sheet_rows_list();
-        let h = 44.0 * d + rows.iter().map(|&r| self.sheet_row_h(r)).sum::<f32>() + 12.0 * d + 8.0 * d;
+        let h = self.reader_sheet_head() + rows.iter().map(|&r| self.sheet_row_h(r)).sum::<f32>() + 12.0 * d + 8.0 * d;
         let w = (self.width - 16.0 * d).min(440.0 * d);
         let bottom = self.height - self.bot_ins - 8.0 * d;
         Rect::new((self.width - w) * 0.5, bottom - h, w, h)
@@ -65,7 +76,7 @@ impl AppState {
     pub fn reader_sheet_rows(&self) -> Vec<(Rect, SheetRow)> {
         let d = self.density;
         let p = self.reader_sheet_rect();
-        let mut y = p.y + 44.0 * d;
+        let mut y = p.y + self.reader_sheet_head();
         let mut out = Vec::new();
         for row in self.reader_sheet_rows_list() {
             if row == SheetRow::Sharpen {
@@ -84,7 +95,7 @@ impl AppState {
 
     /// A tap anywhere while the list is open: a line does its thing, outside closes it.
     pub(crate) fn reader_sheet_tap(&mut self, x: f32, y: f32, db: &MangaDb) {
-        if !self.reader_sheet_rect().contains(x, y) {
+        if !self.reader_sheet_rect().contains(x, y) || (self.modern() && self.reader_sheet_bar().close.contains(x, y)) {
             self.reader_sheet_open = false;
             return;
         }

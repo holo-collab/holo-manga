@@ -70,10 +70,11 @@ fn the_library_sheet_grows_out_of_the_filter_button_and_shrinks_back() {
         assert!(!v.dim, "a list that hangs from a button does not dim the page");
         run_to_rest(&mut st);
         assert_eq!(shape_box(&st.pop_shape(&v)), box_of(v.rect), "last frame: the panel");
-        // It is inside the page's side margins and clear of the tab bar.
-        let side = gp::SIDE_DP * st.density;
+        // It is the kit's sheet: 8 in from the sides, floating 8 above the bottom of the screen.
+        let side = gp::SHEET_SIDE_DP * st.density;
         assert!(v.rect.x >= side - 0.5 && v.rect.x + v.rect.w <= st.width - side + 0.5, "inside the margins: {:?}", v.rect);
-        assert!(v.rect.y >= st.top_ins && v.rect.y + v.rect.h <= st.bottom_bar_top(), "clear of the tab bar: {:?}", v.rect);
+        assert!((v.rect.y + v.rect.h - (st.height - st.bot_ins - 8.0 * st.density)).abs() < 0.5, "floating along the bottom: {:?}", v.rect);
+        assert!(v.rect.y >= st.top_ins, "below the top: {:?}", v.rect);
         // Back shrinks it into the button again.
         st.handle_back(&db);
         assert!(!st.lib_sheet_open);
@@ -173,9 +174,9 @@ fn the_migrate_question_grows_out_of_the_tapped_result_and_shrinks_back() {
     assert!(v.dim, "a question dims the page behind it");
     let s = st.pop_shape(&v);
     assert_eq!([s.x, s.y, s.w, s.h], box_of(from), "first frame: the result");
-    let side = gp::SIDE_DP * st.density;
+    let side = gp::SHEET_SIDE_DP * st.density;
     assert!(v.rect.x >= side - 0.5 && v.rect.x + v.rect.w <= st.width - side + 0.5, "inset from the sides: {:?}", v.rect);
-    assert!(v.rect.y + v.rect.h < st.height - st.bot_ins - 8.0 * st.density, "an inset panel, not a bottom sheet: {:?}", v.rect);
+    assert!((v.rect.y + v.rect.h - (st.height - st.bot_ins - 8.0 * st.density)).abs() < 0.5, "the kit's sheet, floating 8 above the bottom: {:?}", v.rect);
     run_to_rest(&mut st);
     assert_eq!(shape_box(&st.pop_shape(&v)), box_of(v.rect));
     st.handle_back(&db);
@@ -195,14 +196,14 @@ fn the_migrate_questions_options_and_buttons_still_answer_taps() {
     assert!(body > p.y && btn_y + btn_h <= p.y + p.h, "rows and buttons are inside the panel");
     tap(&mut st, &db, Rect::new(p.x + 40.0, body + row_h * 0.5, 10.0, 2.0));
     assert!(st.migrate_confirm.as_ref().unwrap().migrate_chapters, "first option");
-    let m = Rect::new(p.x + p.w * 0.8, btn_y + btn_h * 0.5, 4.0, 2.0);
+    let (_, go) = st.migrate_confirm_buttons();
+    let m = Rect::new(go.x + go.w * 0.5, go.y + go.h * 0.5, 4.0, 2.0);
     tap(&mut st, &db, m);
     assert!(st.migrate_confirm.as_ref().unwrap().migrating, "Migrate");
     let (_, mut st) = asking(Rect::new(600.0, 1500.0, 300.0, 440.0));
-    let (_, _, _, btn_y, btn_h) = st.migrate_confirm_layout();
-    let p = st.migrate_panel();
-    tap(&mut st, &db, Rect::new(p.x + p.w * 0.2, btn_y + btn_h * 0.5, 4.0, 2.0));
-    assert!(st.migrate_confirm.is_none(), "Cancel");
+    let (cancel, _) = st.migrate_confirm_buttons();
+    tap(&mut st, &db, Rect::new(cancel.x + cancel.w * 0.5, cancel.y + cancel.h * 0.5, 4.0, 2.0));
+    assert!(st.migrate_confirm.is_none(), "the round X cancels");
     let (_, mut st) = asking(Rect::new(600.0, 1500.0, 300.0, 440.0));
     tap(&mut st, &db, Rect::new(10.0, 10.0, 4.0, 4.0));
     assert!(st.migrate_confirm.is_none(), "a tap outside the panel closes it");

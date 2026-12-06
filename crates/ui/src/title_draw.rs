@@ -569,7 +569,12 @@ fn draw_dl_sheet(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, s
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
     if pal.round {
         let fill = frost_over_page(st);
-        glass::draw_sheet_frame(batch, pal, d, sh.sheet, fill, bg(st));
+        if sh.bar.is_some() {
+            // The header draws its own grabber.
+            glass::glass_surface(batch, pal, d, sh.sheet, gp::SHEET_R_DP * d, fill, bg(st), true);
+        } else {
+            glass::draw_sheet_frame(batch, pal, d, sh.sheet, fill, bg(st));
+        }
     } else {
         batch.rect(sh.sheet, Rgba::hex(pal.menu), 0.0);
         batch.outline(sh.sheet, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
@@ -585,7 +590,11 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let ink = Rgba::hex(pal.text);
     let gink = glass::glass_ink(pal, false);
     let em = pal.px(Role::SubTitle, d);
-    r.text(gl, batch, "Download", sh.sheet.x + 20.0 * d, label_baseline(sh.sheet.y + (8.0 + gp::GRAB_H_DP + 8.0 + 4.0) * d, 21.0 * d, em), em, sh.sheet.w - 40.0 * d, ink, pal.weight(Role::SubTitle));
+    if let Some(bar) = &sh.bar {
+        crate::sheet_bar::draw_sheet_bar(gl, r, batch, st, pal, bar, "Download", control_glass(st), bg(st));
+    } else {
+        r.text(gl, batch, "Download", sh.sheet.x + 20.0 * d, label_baseline(sh.sheet.y + (8.0 + gp::GRAB_H_DP + 8.0 + 4.0) * d, 21.0 * d, em), em, sh.sheet.w - 40.0 * d, ink, pal.weight(Role::SubTitle));
+    }
     let rows = st.dl_rows();
     let (tem, dem) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     for (i, (row, c)) in sh.rows.iter().zip(rows.iter()).enumerate() {
@@ -593,14 +602,23 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         let g = gp::row_grid(*row, gp::RowLead::Icon, if pick { gp::RowEnd::Glyph } else { gp::RowEnd::None }, d);
         let alpha = if c.enabled { 1.0 } else { 0.4 };
         if i > 0 {
-            batch.rect(Rect::new(row.x, row.y, row.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
+            if sh.bar.is_some() {
+                // The kit's line: from the words to 16 short of the sheet's edge.
+                crate::settings_draw::rule_from(batch, pal, d, *row, row.y, g.text_x);
+            } else {
+                batch.rect(Rect::new(row.x, row.y, row.w, d), Rgba::hex(pal.text).with_alpha(0.08), 0.0);
+            }
         }
         if let Some(l) = g.lead {
             let icon = if pick { LineIcon::Select } else { LineIcon::Down };
             glass::draw_line_icon(batch, icon, l.x + l.w * 0.5, l.y + l.h * 0.5, 22.0 * d, ink.with_alpha(alpha));
         }
         if let Some(e) = g.end {
-            glass::draw_line_icon(batch, LineIcon::Chev, e.x + e.w * 0.5, e.y + e.h * 0.5, 18.0 * d, gink);
+            if sh.bar.is_some() {
+                crate::draw_ui::draw_row_chevron(batch, pal, d, e);
+            } else {
+                glass::draw_line_icon(batch, LineIcon::Chev, e.x + e.w * 0.5, e.y + e.h * 0.5, 18.0 * d, gink);
+            }
         }
         if c.sub.is_empty() {
             let (t, _) = gp::row_baselines_dp(gp::ROW_MIN_TWO_DP, 0);
@@ -611,7 +629,9 @@ fn draw_dl_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             r.text(gl, batch, &c.sub, g.text_x, row.y + ds * d, dem, g.text_w, gink.with_alpha(alpha), pal.weight(Role::RowDesc));
         }
     }
-    crate::parts::draw_button(gl, r, batch, pal, d, sh.cancel, "Cancel", ButtonKind::Quiet, false);
+    if sh.bar.is_none() {
+        crate::parts::draw_button(gl, r, batch, pal, d, sh.cancel, "Cancel", ButtonKind::Quiet, false);
+    }
 }
 
 fn menu_icon(act: TitleAct) -> Option<LineIcon> {
