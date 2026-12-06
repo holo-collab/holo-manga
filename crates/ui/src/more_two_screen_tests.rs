@@ -23,6 +23,11 @@ fn gpu() -> Option<(Gl, Renderer, PagePass)> {
 
 /// The More tab in a computer's window of `w_dp` by `h_dp` at `d` pixels per dp.
 fn page(dark: bool, w_dp: f32, h_dp: f32, d: f32, sec: SettingsSection) -> (MangaDb, AppState) {
+    page_look(dark, w_dp, h_dp, d, sec, Look::Modern)
+}
+
+/// The same in either look.
+pub(crate) fn page_look(dark: bool, w_dp: f32, h_dp: f32, d: f32, sec: SettingsSection, look: Look) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = AppState::new(d);
     st.desktop = true;
@@ -32,7 +37,7 @@ fn page(dark: bool, w_dp: f32, h_dp: f32, d: f32, sec: SettingsSection) -> (Mang
     st.bot_ins = 0.0;
     st.clock_ms = 1_796_328_000_000;
     st.load_from_db(&db);
-    st.settings.look = Look::Modern;
+    st.settings.look = look;
     st.settings.setup_done = true;
     st.settings.reader_hint_seen = true;
     st.settings.new_look_note_seen = true;
@@ -191,7 +196,12 @@ fn the_narrowest_window_with_two_columns_still_draws_both() {
 
 /// The five pages of the list, opened in the right column with the list beside them.
 fn page_in_col(dark: bool, w_dp: f32, h_dp: f32, row: MoreRow) -> (MangaDb, AppState) {
-    let (db, mut st) = page(dark, w_dp, h_dp, 1.0, SettingsSection::Appearance);
+    page_in_col_look(dark, w_dp, h_dp, row, Look::Modern)
+}
+
+/// The same in either look.
+pub(crate) fn page_in_col_look(dark: bool, w_dp: f32, h_dp: f32, row: MoreRow, look: Look) -> (MangaDb, AppState) {
+    let (db, mut st) = page_look(dark, w_dp, h_dp, 1.0, SettingsSection::Appearance, look);
     st.private_unlocked = true;
     let rc = st.more_list_rows().into_iter().find(|r| r.item == MoreItem::Page(row)).unwrap().rect;
     let (x, y) = (rc.x + rc.w * 0.5 + st.frame_shift(), rc.y + rc.h * 0.5);

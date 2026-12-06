@@ -79,7 +79,8 @@ pub fn draw_app(
 ) {
     // Modern: a press on a small piece of glass lights it and grows it (the springs are in
     // `st.motion`; the renderer finds which glass the pointer is on).
-    let modern = palette(st).round;
+    // (Classic in a computer's window has no glass to press: nothing grows or lights.)
+    let modern = palette(st).round && !palette(st).square;
     let down = modern && st.touch.active && !st.touch.moved;
     r.press = manga_platform::render::GlassPress {
         down,
@@ -97,9 +98,11 @@ pub fn draw_app(
     manga_core::motion::set_lens(glass_on(st));
     // Modern draws its small icons rounded; Classic keeps its own.
     glass::set_round_icons(modern);
+    manga_draw::batch::set_square(palette(st).square);
     // A new page may have just been opened: its slide starts with this frame.
     st.page_change_seen();
     draw_app_frame(gl, r, page_pass, batch, st);
+    manga_draw::batch::set_square(false);
     crate::grow::idle(st);
     // The tab mark slides only if the bar was already on screen (not after the reader, say).
     st.bar_seen = !matches!(st.screen, Screen::Reader | Screen::Player) && (st.floating_bar() || st.rail_on());
@@ -462,7 +465,7 @@ fn fill_gutters(batch: &mut Batch, st: &AppState, side: f32, inset: f32) {
             continue;
         }
         batch.rect(Rect::new(x, 0.0, w, st.height), Rgba::hex(bg(st)), 0.0);
-        if st.settings.look == Look::Classic {
+        if st.settings.look == Look::Classic && !pal.round {
             batch.rect(Rect::new(x, 0.0, w, hb), Rgba::hex(bar_fill(st, pal)), 0.0);
             if st.framed_main() {
                 batch.rect(Rect::new(x, hb - d, w, d), Rgba::hex(pal.div), 0.0);
@@ -555,7 +558,7 @@ pub(crate) fn draw_spinner(batch: &mut Batch, pal: &Palette, animating: &mut boo
     *animating = true;
     let t = START.get_or_init(std::time::Instant::now).elapsed().as_secs_f32();
     let head = (t * 12.0 * 1.25) as usize % 12;
-    if pal.round {
+    if pal.round && !pal.square {
         // The kit's spinner: twelve thin grey spokes, the brightest at the head, fading behind it.
         for i in 0..12usize {
             let a = i as f32 / 12.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
@@ -992,7 +995,9 @@ fn draw_row_cards_at(
 fn draw_popup_panel(batch: &mut Batch, pal: &Palette, d: f32, b: Rect) {
     if pal.round {
         let r = pal.r_sheet * d;
-        batch.glow(b, Rgba::hex(0x000000).with_alpha(0.30), r, 14.0 * d);
+        if !pal.square {
+            batch.glow(b, Rgba::hex(0x000000).with_alpha(0.30), r, 14.0 * d);
+        }
         batch.rect(b, Rgba::hex(pal.menu), r);
         batch.outline(b, Rgba::hex(pal.text).with_alpha(0.08), r, d);
     } else {
@@ -1007,7 +1012,9 @@ fn draw_popup_panel(batch: &mut Batch, pal: &Palette, d: f32, b: Rect) {
 fn draw_sheet_panel(batch: &mut Batch, pal: &Palette, d: f32, w: f32, top: f32, h: f32) {
     if pal.round {
         let r = pal.r_sheet * d;
-        batch.glow(Rect::new(0.0, top, w, h), Rgba::hex(0x000000).with_alpha(0.25), r, 14.0 * d);
+        if !pal.square {
+            batch.glow(Rect::new(0.0, top, w, h), Rgba::hex(0x000000).with_alpha(0.25), r, 14.0 * d);
+        }
         // Drawn taller than the screen so only the top corners show as round.
         batch.rect(Rect::new(0.0, top, w, h + r), Rgba::hex(pal.bar), r);
         batch.rect(Rect::new((w - 36.0 * d) * 0.5, top + 8.0 * d, 36.0 * d, 4.0 * d), Rgba::hex(pal.dim).with_alpha(0.6), 2.0 * d);
@@ -2079,9 +2086,16 @@ fn ui_parts_side_inset(d: f32) -> f32 {
 fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, active: MainTab, w: f32) {
     let pal = palette(st);
     let d = st.density;
-    let modern = st.settings.look != Look::Classic;
+    // The Modern places (Classic in a computer's window has them too, drawn square and flat).
+    let modern = pal.round;
+    let square = pal.square;
     let panel = st.sidebar_rect();
-    if modern {
+    if square {
+        // Classic's own panel colour and line, in the column the Modern layout leaves for it.
+        let edge = panel.w.ceil();
+        batch.rect(Rect::new(0.0, 0.0, edge, st.height), Rgba::hex(pal.bar), 0.0);
+        batch.rect(Rect::new(edge - d.round().max(1.0), 0.0, d.round().max(1.0), st.height), Rgba::hex(pal.div), 0.0);
+    } else if modern {
         // Apple's sidebar: a flat column from the top of the window to the bottom in its own
         // tone, a hairline where it meets the page. No card, no rounded corners, no shadow, no
         // glass. It runs to the next whole pixel (the page starts at a fraction of one on most
@@ -2099,12 +2113,16 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
     // across, 16 in from the panel's edge; the name 12 past it).
     let (lx, ly) = if modern { (panel.x + ui_parts_side_inset(d), panel.y + 20.0 * d) } else { (20.0 * d, 22.0 * d) };
     if modern {
-        batch.rect(Rect::new(lx, ly, 44.0 * d, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
+        if !square {
+            batch.rect(Rect::new(lx, ly, 44.0 * d, 44.0 * d), Rgba::hex(pal.accent).with_alpha(0.16), 12.0 * d);
+        }
         let (mx, my) = (lx + 9.0 * d, ly + 8.0 * d);
         batch.outline(Rect::new(mx + 3.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
         batch.rect(Rect::new(mx + 15.0 * d, my + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
         let wem = pal.px(Role::Wordmark, d);
-        r.text(gl, batch, "Holo Manga", lx + 56.0 * d, label_baseline(ly, 44.0 * d, wem), wem, panel.w - 88.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
+        // (Classic has no tile round its mark, so its name sits closer.)
+        let name_x = if square { lx + 49.0 * d } else { lx + 56.0 * d };
+        r.text(gl, batch, "Holo Manga", name_x, label_baseline(ly, 44.0 * d, wem), wem, panel.w - 88.0 * d, Rgba::hex(pal.text), pal.weight(Role::Wordmark));
     } else {
         batch.outline(Rect::new(lx + 3.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0, 2.0 * d);
         batch.rect(Rect::new(lx + 15.0 * d, ly + 4.0 * d, 10.0 * d, 20.0 * d), Rgba::hex(pal.accent), 0.0);
@@ -2120,6 +2138,19 @@ fn draw_sidebar(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
             // stays the normal text colour (Apple's sidebar).
             let _ = y0;
             let row = st.side_row(i);
+            if square {
+                // Classic: a flat accent wash on the chosen row, accent icon and name on it,
+                // the others in the idle grey; the row is the same rectangle as Modern's.
+                if on {
+                    batch.rect(row, Rgba::hex(pal.accent).with_alpha(0.12), 0.0);
+                }
+                let col = if on { Rgba::hex(pal.accent) } else { Rgba::hex(pal.nav_idle) };
+                let role = if on { Role::SideItemOn } else { Role::SideItem };
+                draw_tab_icon(batch, *t, row.x + 23.0 * d, row.y + (row.h - 16.0 * d) * 0.5, d, col, false);
+                let em = pal.px(role, d);
+                r.text(gl, batch, t.label(), row.x + 46.0 * d, label_baseline(row.y, row.h, em), em, row.w - 58.0 * d, col, pal.weight(role));
+                continue;
+            }
             if on {
                 let tone = crate::settings_draw::side_tone(pal, bg(st));
                 batch.rect(row, Rgba::hex(crate::settings_draw::side_capsule(pal, tone)), row.h * 0.5);
@@ -2405,7 +2436,10 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     // The chips have the row less the Continue card (and its gaps) at the right.
     let cw = full_w - st.continue_reserve();
     let cat_h = st.cat_strip_h();
-    let classic = st.settings.look == Look::Classic;
+    // Classic's underline tabs (capitals, a line under the chosen one), on the phone's old strip
+    // or, in a computer's window, in the row where Modern's chips sit.
+    let underline = st.settings.look == Look::Classic;
+    let classic = underline && !pal.round;
     if classic {
         batch.rect(Rect::new(cx, hb, full_w, cat_h), Rgba::hex(bar_fill(st, pal)), 0.0);
         batch.rect(Rect::new(cx, hb + cat_h - d, full_w, d), Rgba::hex(pal.div), 0.0);
@@ -2430,11 +2464,11 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     let chip_y = if flow { hb + (cat_h - gp::SEG_H_DP * d) * 0.5 } else { hb + st.strip_top_pad() + (st.strip_row_h() - gp::SEG_H_DP * d) * 0.5 };
     let chip_y = if classic { hb + (cat_h - gp::SEG_H_DP * d) * 0.5 } else { chip_y };
     let arrow_w = 36.0 * d;
-    let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, pal.px(Role::TabLabel, d)) } else { (28.0 * d, 8.0 * d, 16.0 * d, pal.px(Role::Chip, d)) };
+    let (pad, gap, margin, em) = if classic { (28.0 * d, 0.0, 0.0, pal.px(Role::TabLabel, d)) } else if underline { (28.0 * d, 0.0, 16.0 * d, pal.px(Role::TabLabel, d)) } else { (28.0 * d, 8.0 * d, 16.0 * d, pal.px(Role::Chip, d)) };
     let mut label = String::new();
     let upper = |dst: &mut String, src: &str| {
         dst.clear();
-        if classic {
+        if underline {
             dst.extend(src.chars().flat_map(char::to_uppercase));
         } else {
             dst.push_str(src);
@@ -2448,14 +2482,14 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
         for (_, n) in &tabs {
             n.hash(&mut h);
         }
-        (cw.to_bits(), d.to_bits(), classic).hash(&mut h);
+        (cw.to_bits(), d.to_bits(), underline, classic).hash(&mut h);
         h.finish()
     };
     if st.cat_label_widths.0 != key || st.cat_label_widths.1.len() != tabs.len() {
         let mut widths = Vec::with_capacity(tabs.len());
         for (_, name) in tabs.iter() {
             upper(&mut label, name);
-            widths.push(r.measure(&label, em, cw, pal.weight(if classic { Role::TabLabel } else { Role::Chip })));
+            widths.push(r.measure(&label, em, cw, pal.weight(if underline { Role::TabLabel } else { Role::Chip })));
         }
         st.cat_label_widths = (key, widths);
     }
@@ -2493,6 +2527,10 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
     hits.clear();
     hits.resize(tabs.len(), Rect::new(0.0, 0.0, 0.0, 0.0));
     st.cat_strip_overflow = overflow;
+    if underline && pal.round {
+        // The line the tabs stand on, along the row's foot between the page's margins.
+        batch.rect(Rect::new(cx + 16.0 * d, chip_y + gp::SEG_H_DP * d - d, (cw - 32.0 * d).max(1.0), d), Rgba::hex(pal.div), 0.0);
+    }
     {
         // Classic: capitals, each tab as wide as its word, with a 2 dp accent
         // line under the active one. Modern: pill chips, 8 dp apart.
@@ -2522,6 +2560,15 @@ pub(crate) fn draw_category_strip(gl: &manga_platform::Gl, r: &mut Renderer, bat
                 }
                 let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
                 r.text(gl, batch, &label, x + 14.0 * d, hb + 24.0 * d, em, (limit - x - 14.0 * d).max(8.0), col, pal.weight(Role::TabLabel));
+            } else if underline {
+                // A computer's window: the same box the chip has, the tab's words in it and the
+                // line under them along the foot of the box.
+                let tab = Rect::new(x, chip_y, w, gp::SEG_H_DP * d);
+                if act {
+                    batch.rect(Rect::new(tab.x, tab.y + tab.h - 2.0 * d, tab.w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+                }
+                let col = if act { Rgba::hex(pal.accent) } else { Rgba::hex(pal.sub) };
+                r.text(gl, batch, &label, x + 14.0 * d, label_baseline(tab.y, tab.h, em), em, w.max(8.0), col, pal.weight(Role::TabLabel));
             } else {
                 // 36 high, grey on its track fill or tinted when chosen.
                 let chip = Rect::new(x, chip_y, w, gp::SEG_H_DP * d);
@@ -3483,7 +3530,7 @@ pub(crate) fn draw_manga_grid(
         let title_role = if st.desktop { Role::CoverTitleWide } else { Role::CoverTitle };
         if phone_modern {
             crate::library_draw::draw_cover_name(gl, r, batch, st, pal, rect, &item.title);
-        } else if comfortable || st.settings.look != Look::Classic {
+        } else if comfortable || pal.round {
             // Clean cover with a two-line title below: the phone's 12.5 text under 14.5 lines,
             // the computer's board 13 text under 17 lines, a little further from the cover.
             let (first, line) = if st.desktop { (21.0, 17.0) } else { (14.0, 14.5) };
@@ -3531,11 +3578,11 @@ pub(crate) fn draw_manga_grid(
             let badge = item.unread_count.to_string();
             let bw = (r.measure(&badge, pal.px(Role::Badge, d), 48.0 * d, pal.weight(Role::Badge)) + 12.0 * d).max(22.0 * d);
             // Classic: flush in the cover's top-left corner.
-            let inset = if st.settings.look == Look::Classic { 0.0 } else { 7.0 * d };
+            let inset = if pal.round { 7.0 * d } else { 0.0 };
             batch.rect(Rect::new(rect.x + inset, rect.y + inset, bw, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
             r.text(gl, batch, &badge, rect.x + inset + 6.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), bw, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
         } else if show_in_lib_badge && item.in_library {
-            let inset = if st.settings.look == Look::Classic { 0.0 } else { 7.0 * d };
+            let inset = if pal.round { 7.0 * d } else { 0.0 };
             batch.rect(Rect::new(rect.x + inset, rect.y + inset, 72.0 * d, 20.0 * d), Rgba::hex(pal.main), if pal.round { 10.0 * d } else { 0.0 });
             r.text(gl, batch, "In library", rect.x + inset + 5.0 * d, rect.y + inset + 14.0 * d, pal.px(Role::Badge, d), 64.0 * d, Rgba::hex(pal.on_main), pal.weight(Role::Badge));
         }
@@ -6544,7 +6591,7 @@ fn draw_toast(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     let bx = cx + (cw - bw) * 0.5;
     let by = st.toast_bottom() - bh;
     let rad = if pal.round { (pal.r_card * d).min(bh * 0.5) } else { 0.0 };
-    if pal.round {
+    if pal.round && !pal.square {
         batch.glow(Rect::new(bx, by + 3.0 * d, bw, bh), Rgba::hex(0x000000).with_alpha(0.22), rad, 10.0 * d);
     }
     batch.rect(Rect::new(bx, by, bw, bh), Rgba::hex(pal.toast).with_alpha(0.95), rad);

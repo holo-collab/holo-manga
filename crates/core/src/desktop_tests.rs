@@ -8,36 +8,38 @@ fn library(desktop: bool, width_pts: f32) -> AppState {
     st.width = width_pts * 1.5;
     st.height = 820.0 * 1.5;
     if desktop {
-        // The window's width, as the host tells it: Modern frames the page beside the panel.
+        // The window's width, as the host tells it: the computer layout frames the page beside
+        // the panel (Classic has the same layout as Modern, see classic_desk_tests).
         st.set_window_width(width_pts * 1.5);
+        st.settings.look = Look::Modern;
     }
     st
 }
 
 #[test]
 fn desktop_covers_are_140_to_160_points_wide_so_a_wider_window_shows_more() {
-    // The window less the 232-point sidebar, in Classic (8 point margin and gaps) ...
     let cols = |look: Look, win: f32| {
         let mut st = library(true, win);
         st.settings.look = look;
         st.fit_frame();
         st.grid_cols()
     };
-    assert_eq!(cols(Look::Classic, 1280.0), 7, "the Classic board's seven");
-    assert_eq!(cols(Look::Classic, 1920.0), 11);
-    assert_eq!(cols(Look::Classic, 500.0), 3, "a narrow window still fits what it can");
-    // ... and Modern (beside the 264 point panel, 16 point margins and gaps): 3, 6, 10 and 14
-    // across at four sizes.
+    // Beside the 264 point panel, 16 point margins and gaps: 3, 5, 8 and 9 across at four sizes,
+    // in Classic too (a computer window has one layout; Classic only draws it its own way).
     for (win, want) in [(900.0, 3), (1280.0, 5), (1920.0, 8), (2560.0, 9)] {
+        for look in [Look::Modern, Look::Classic] {
+            assert_eq!(cols(look, win), want, "{look:?} {win}");
+        }
         let mut st = library(true, win);
         st.settings.look = Look::Modern;
         st.fit_frame();
-        assert_eq!(st.grid_cols(), want, "{win}");
         let g = st.grid_metrics(false);
         let w = g.card_w / 1.5;
         // At least 140; a row with room left makes the covers wider, never the gap.
         assert!((140.0..=250.0).contains(&w), "{win}: a cover {w} wide");
     }
+    // A window too narrow for the panel keeps what it can; the phone is its own.
+    assert_eq!(cols(Look::Classic, 500.0), 3, "a narrow window still fits what it can");
 }
 
 #[test]
@@ -48,15 +50,26 @@ fn the_phone_keeps_its_own_column_setting() {
 
 #[test]
 fn a_wide_desktop_window_has_the_labelled_sidebar_and_a_narrower_one_the_rail() {
-    assert_eq!(library(true, 1280.0).nav_rail_width(), 232.0 * 1.5);
-    assert_eq!(library(true, 800.0).nav_rail_width(), 80.0 * 1.5, "too narrow for labels beside icons");
+    // The labelled side panel is the page's frame (264 wide), whichever look is chosen.
+    for look in [Look::Modern, Look::Classic] {
+        let mut st = library(true, 1280.0);
+        st.settings.look = look;
+        assert_eq!(st.side_frame(), 264.0 * 1.5, "{look:?}");
+        assert_eq!(st.nav_rail_width(), 0.0, "{look:?}: the panel is the frame, not a rail");
+    }
+    for look in [Look::Modern, Look::Classic] {
+        let mut st = library(true, 800.0);
+        st.settings.look = look;
+        // Too narrow for labels beside icons: Classic keeps its rail, Modern the phone's layout.
+        assert_eq!(st.nav_rail_width(), if look == Look::Classic { 80.0 * 1.5 } else { 0.0 }, "{look:?}");
+    }
     assert_eq!(library(false, 1280.0).nav_rail_width(), 80.0 * 1.5, "the phone keeps its rail");
 }
 
 #[test]
 fn the_sidebar_lists_its_tabs_from_under_the_app_name() {
     let (start, item) = library(true, 1280.0).nav_rail_layout();
-    assert_eq!((start, item), (72.0 * 1.5, 48.0 * 1.5));
+    assert_eq!((start, item), (ui_parts::DESK_ROWS_TOP_DP * 1.5, 48.0 * 1.5));
 }
 
 #[test]
@@ -75,11 +88,17 @@ fn desktop_covers_sit_on_the_boards_grid_with_room_for_two_title_lines() {
     let want_x = 16.0 * 1.5 + g.card_w + g.gap_x;
     assert!((r.x - want_x).abs() < 0.01, "second column");
     assert!((r.y - (100.0 + 16.0 * 1.5 + g.cover_h + g.below + 20.0 * 1.5)).abs() < 0.01, "second row");
-    // Classic: names are on a band over the cover, unless the comfortable layout is chosen.
+    // Classic in a computer window has the very same grid ...
+    let modern = st.grid_metrics(false);
     st.settings.look = Look::Classic;
-    assert_eq!(st.grid_metrics(false).below, 0.0);
-    assert_eq!(st.grid_metrics(true).below, 44.0 * 1.5);
-    assert_eq!((st.grid_metrics(false).pad, st.grid_metrics(false).gap_x.max(8.0 * 1.5)), (8.0 * 1.5, st.grid_metrics(false).gap_x.max(8.0 * 1.5)));
+    let classic = st.grid_metrics(false);
+    assert_eq!((classic.card_w, classic.cover_h, classic.pad, classic.gap_x, classic.gap_y, classic.below), (modern.card_w, modern.cover_h, modern.pad, modern.gap_x, modern.gap_y, modern.below));
+    // ... and on a phone its names are still on a band over the cover, unless the comfortable layout is chosen.
+    let mut phone = library(false, 412.0);
+    phone.settings.look = Look::Classic;
+    assert_eq!(phone.grid_metrics(false).below, 0.0);
+    assert_eq!(phone.grid_metrics(true).below, 36.0 * 1.5);
+    assert_eq!(phone.grid_metrics(false).pad, 6.0 * 1.5);
 }
 
 #[test]
@@ -145,11 +164,15 @@ fn tap_more_row(desktop: bool, row: MoreRow) -> Screen {
     st.fit_frame();
     let d = st.density;
     let _ = d;
-    let (top, h) = st.more_row_y(row);
-    let y = top + h * 0.5;
-    // In the middle of the row's own column (a wide window puts the groups side by side).
-    let info = st.more_infos().iter().find(|i| i.row == row).cloned().unwrap();
-    let x = st.frame_shift() + info.fx + info.fw * 0.5;
+    let (x, y) = if st.more_two_col() {
+        // A computer window: the list is the left column of the one More page.
+        let rc = st.more_list_rows().into_iter().find(|r| r.item == MoreItem::Page(row)).expect("the row").rect;
+        (rc.x + st.frame_shift() + rc.w * 0.5, rc.y + rc.h * 0.5)
+    } else {
+        let (top, h) = st.more_row_y(row);
+        let info = st.more_infos().iter().find(|i| i.row == row).cloned().unwrap();
+        (st.frame_shift() + info.fx + info.fw * 0.5, top + h * 0.5)
+    };
     st.on_touch(0, x, y, 0, &db);
     st.on_touch(2, x, y, 40, &db);
     st.screen.clone()
@@ -419,8 +442,8 @@ fn on_a_page(width_pts: f32, screen: Screen) -> AppState {
 #[test]
 fn on_the_desktop_pages_opened_from_a_tab_keep_the_sidebar() {
     let st = on_a_page(1280.0, Screen::MangaDetail);
-    assert_eq!(st.side_frame(), 232.0 * 1.5);
-    assert_eq!(st.width, (1280.0 - 232.0) * 1.5, "the page lays itself out beside it");
+    assert_eq!(st.side_frame(), 264.0 * 1.5);
+    assert_eq!(st.width, (1280.0 - 280.0) * 1.5, "the page lays itself out beside it and its right gap");
     for full in [Screen::Reader, Screen::Player] {
         let st = on_a_page(1280.0, full.clone());
         assert_eq!((st.side_frame(), st.width), (0.0, 1280.0 * 1.5), "{full:?} keeps the whole window");
@@ -436,17 +459,20 @@ fn on_the_desktop_pages_opened_from_a_tab_keep_the_sidebar() {
 fn a_click_on_the_sidebar_of_a_page_opens_that_tab() {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = on_a_page(1280.0, Screen::Settings);
-    let y = 72.0 * 1.5 + 48.0 * 1.5 * 2.5; // the third tab: History
-    st.on_touch(0, 40.0, y, 0, &db);
-    st.on_touch(2, 40.0, y, 50, &db);
+    let row = st.side_row(2); // the third tab: History
+    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    st.on_touch(0, x, y, 0, &db);
+    st.on_touch(2, x, y, 50, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::History));
     st.fit_frame();
-    assert_eq!(st.width, (1280.0 - 232.0) * 1.5 - 2.0 * st.col_inset(), "a list tab sits in the column beside the sidebar");
-    st.on_touch(0, 40.0, 72.0 * 1.5 + 24.0, 100, &db);
-    st.on_touch(2, 40.0, 72.0 * 1.5 + 24.0, 150, &db);
+    assert_eq!(st.width, (1280.0 - 280.0) * 1.5, "a list tab sits beside the sidebar and its right gap");
+    let row = st.side_row(0);
+    let (x, y) = (row.x + row.w * 0.5, row.y + row.h * 0.5);
+    st.on_touch(0, x, y, 100, &db);
+    st.on_touch(2, x, y, 150, &db);
     st.fit_frame();
     assert_eq!(st.screen, Screen::Main(MainTab::Library));
-    assert_eq!(st.width, 1280.0 * 1.5, "the Library gets the whole window back");
+    assert_eq!(st.width, (1280.0 - 280.0) * 1.5, "the Library is framed beside the panel too");
 }
 
 #[test]
@@ -541,12 +567,17 @@ fn hovering_an_icon_button_names_it() {
     let mut st = library(true, 1280.0);
     st.screen = Screen::Main(MainTab::Library);
     let d = st.density;
-    let icy = st.top_ins + 27.0 * d;
-    let s = st.hover_spot_at(st.width - 132.0 * d, icy).expect("the magnifier");
+    let h = st.header_rects();
+    let centre = |r: Rect| (r.x + r.w * 0.5, r.y + r.h * 0.5);
+    let (sx, icy) = centre(h.boxes[0]);
+    let (rx, _) = centre(h.boxes[2]);
+    let shift = st.frame_shift();
+    let s = st.hover_spot_at(sx + shift, icy).expect("the magnifier");
     assert_eq!(s.tip, if cfg!(target_os = "macos") { "Search library (⌘F)" } else { "Search library (Ctrl+F)" });
     assert!(st.hover_spot_at(st.width * 0.6, st.height * 0.6).is_none(), "empty space");
-    assert!(st.on_pointer_hover(st.width - 28.0 * d, icy, 1_000), "a change to draw");
-    assert!(!st.on_pointer_hover(st.width - 29.0 * d, icy, 1_050), "same button, nothing new");
+    let _ = d;
+    assert!(st.on_pointer_hover(rx + shift, icy, 1_000), "a change to draw");
+    assert!(!st.on_pointer_hover(rx + shift - 1.0, icy, 1_050), "same button, nothing new");
     assert_eq!(st.hover_tip(1_100), None, "the tip waits a moment");
     assert_eq!(st.hover_tip(1_600).map(|t| t.0), Some("Check for new chapters (F5)"));
 }
@@ -557,12 +588,13 @@ fn the_back_arrow_beside_the_sidebar_is_found_where_it_is_drawn() {
     let mut st = library(true, 1280.0);
     st.window_width = st.width;
     st.switch_main_tab(MainTab::More, &db);
-    st.push_screen(Screen::SettingsSub(SettingsSection::Appearance));
+    st.push_screen(Screen::Languages);
     st.fit_frame();
     let side = st.side_frame();
     assert!(side > 0.0);
     let d = st.density;
-    let s = st.hover_spot_at(st.frame_shift() + 20.0 * d, st.top_ins + 27.0 * d).expect("back arrow");
+    let back = st.back_rect().expect("a back button");
+    let s = st.hover_spot_at(st.frame_shift() + back.x + back.w * 0.5, back.y + back.h * 0.5).expect("back arrow");
     assert_eq!(s.tip, "Back (Esc)");
     assert!(s.rect.x >= st.frame_shift(), "in window positions");
     let tab = st.hover_spot_at(40.0 * d, st.sidebar_layout().0 + 10.0 * d).expect("a sidebar tab");
@@ -693,22 +725,22 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
         (Screen::Downloads, 1560.0), // jobs are independent: they flow into columns
         (Screen::Languages, 1560.0), // independent items flow into columns (each tile well under 760)
     ];
-    for look in [Look::Modern] {
+    for look in [Look::Modern, Look::Classic] {
         for win in [900.0_f32, 1280.0, 2560.0] {
-            // Modern: the panel and its 16 gap, and 16 more at the right; Classic's strip is 232.
-            let room = if look == Look::Modern { win - 280.0 } else { win - 232.0 };
-            let margins = if look == Look::Modern { 2.0 * 16.0 * 1.5 } else { 0.0 };
+            // The panel and its 16 gap, and 16 more at the right: the same in both looks.
+            let room = win - 280.0;
+            let margins = 2.0 * 16.0 * 1.5;
             for (page, cap) in &pages {
                 let st = column_page(win, page.clone(), look);
                 let tag = format!("{look:?} {win} {page:?}");
-                assert_eq!(st.side_frame(), if look == Look::Modern { 264.0 } else { 232.0 } * 1.5, "{tag}");
+                assert_eq!(st.side_frame(), 264.0 * 1.5, "{tag}");
                 // Modern's More and Settings are the one two-column page: its list sits beside the
                 // panel and the section's column (up to 720 of cards) beside the list.
-                let two_col = look == Look::Modern && win >= 984.0 && matches!(page, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_));
+                let two_col = true && win >= 984.0 && matches!(page, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_));
                 let pane = if two_col { MORE_PANE_W_DP * 1.5 } else { 0.0 };
                 let (room, cap) = if two_col { (room - MORE_PANE_W_DP, 720.0) } else { (room, *cap) };
                 // Modern's pages of columns use the whole room; Classic keeps its cap.
-                let cap = if look == Look::Modern && cap >= 1560.0 && !two_col { 1.0e6 } else { cap };
+                let cap = if true && cap >= 1560.0 && !two_col { 1.0e6 } else { cap };
                 assert_eq!(st.width, (room * 1.5).min(cap * 1.5 + margins), "{tag}: the room, up to the page's widest");
                 assert_eq!(st.col_inset(), 0.0, "{tag}: right beside the panel, not centred");
                 assert_eq!(st.frame_shift(), st.side_frame() + pane, "{tag}");
@@ -719,12 +751,11 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
     // Not list pages: a title's page and the Library use the room as before.
     let detail = column_page(2560.0, Screen::MangaDetail, Look::Modern);
     assert_eq!((detail.col_inset(), detail.width), (0.0, (2560.0 - 280.0) * 1.5));
-    // Modern's Library is framed like every page, but never in the column; Classic's keeps
-    // the sidebar inside its own layout.
-    let lib = column_page(2560.0, Screen::Main(MainTab::Library), Look::Modern);
-    assert_eq!((lib.side_frame(), lib.col_inset(), lib.width), (264.0 * 1.5, 0.0, (2560.0 - 280.0) * 1.5));
-    let classic = column_page(2560.0, Screen::Main(MainTab::Library), Look::Classic);
-    assert_eq!((classic.side_frame(), classic.col_inset(), classic.width), (0.0, 0.0, 2560.0 * 1.5));
+    // The Library is framed like every page, but never in the column, in both looks.
+    for look in [Look::Modern, Look::Classic] {
+        let lib = column_page(2560.0, Screen::Main(MainTab::Library), look);
+        assert_eq!((lib.side_frame(), lib.col_inset(), lib.width), (264.0 * 1.5, 0.0, (2560.0 - 280.0) * 1.5), "{look:?}");
+    }
     // And a window under 900 points has no sidebar and so no column.
     assert_eq!(column_page(800.0, Screen::Settings, Look::Modern).col_inset(), 0.0);
 }
@@ -739,13 +770,11 @@ fn a_tab_in_the_column_still_answers_the_sidebar_and_its_own_rows() {
     st.on_touch(0, 60.0 * d, y, 0, &db);
     st.on_touch(2, 60.0 * d, y, 50, &db);
     assert_eq!(st.screen, Screen::Main(MainTab::Browse));
-    // A More row, at the middle of the column (Classic: Modern's More is the two-column page).
+    // A More row, in the list column (Classic has the same two-column page).
     let mut st = column_page(1920.0, Screen::Main(MainTab::More), Look::Classic);
     st.settings.new_look_note_seen = true;
-    let (top, h) = st.more_row_y(MoreRow::Downloads);
-    let y = top + h * 0.5;
-    let info = st.more_infos().iter().find(|i| i.row == MoreRow::Downloads).cloned().unwrap();
-    let x = st.frame_shift() + info.fx + info.fw * 0.5;
+    let rc = st.more_list_rows().into_iter().find(|r| r.item == MoreItem::Page(MoreRow::Downloads)).expect("the row").rect;
+    let (x, y) = (rc.x + st.frame_shift() + rc.w * 0.5, rc.y + rc.h * 0.5);
     st.on_touch(0, x, y, 100, &db);
     st.on_touch(2, x, y, 140, &db);
     assert!(matches!(st.screen, Screen::Downloads), "{:?}", st.screen);

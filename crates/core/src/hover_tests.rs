@@ -215,6 +215,12 @@ fn click_changes(sc: Scene, w: f32, look: Look, spot: HoverSpot) -> bool {
     fingerprint(&st) != before
 }
 
+/// The rectangle is the card of the look the app is in now.
+fn look_card_is_chosen(st: &AppState, r: Rect) -> bool {
+    let [classic, modern] = st.look_card_rects();
+    (r == classic && st.settings.look == Look::Classic) || (r == modern && st.settings.look == Look::Modern)
+}
+
 #[test]
 fn a_click_at_the_middle_of_every_spot_does_something() {
     let mut checked = 0;
@@ -223,6 +229,10 @@ fn a_click_at_the_middle_of_every_spot_does_something() {
         for sc in SCENES {
             let (_db, st) = scene(sc, w, look);
             for (i, spot) in st.hover_spots().into_iter().enumerate() {
+                // The look card of the look already chosen: a click there rightly changes nothing.
+                if st.look_card_rects().iter().any(|c| *c == spot.rect) && look_card_is_chosen(&st, spot.rect) {
+                    continue;
+                }
                 checked += 1;
                 if !click_changes(sc, w, look, spot) {
                     bad.push(format!("{look_name}, {sc:?}: spot {i} {:?} {:?}", spot.rect, spot.tip));

@@ -57,11 +57,11 @@ fn the_side_panel_is_a_flat_264_wide_column_and_the_page_starts_where_it_ends() 
         assert_eq!((start, item), (100.0, 48.0));
         assert!(start + 4.0 * item + 44.0 < p.y + p.h);
     }
-    // Classic keeps its full-height strip.
+    // Classic's panel is the same column.
     let mut c = desk(1280.0, 800.0, Screen::Settings);
     c.settings.look = Look::Classic;
     c.fit_frame();
-    assert_eq!((c.sidebar_rect().w, c.side_frame()), (232.0, 232.0));
+    assert_eq!((c.sidebar_rect().w, c.side_frame()), (264.0, 264.0));
 }
 
 #[test]
@@ -194,7 +194,7 @@ fn a_tap_on_the_card_the_switch_and_a_cover_land_where_they_are_drawn() {
 
 // ---- the title page ----
 
-fn title_page(w: f32, h: f32) -> (MangaDb, AppState) {
+pub(crate) fn title_page(w: f32, h: f32) -> (MangaDb, AppState) {
     let db = MangaDb::open_in_memory().unwrap();
     let mut st = desk(w, h, Screen::Main(MainTab::Library));
     st.sources = vec![SourceInfo { id: 5, name: "MangaDex".into(), lang: "en".into(), base_url: "https://s.example".into(), ..Default::default() }];
@@ -321,12 +321,19 @@ fn picking_chapters_keeps_both_columns_and_floats_the_tray_in_the_middle() {
 }
 
 #[test]
-fn classic_keeps_its_own_title_page_on_a_computer() {
+fn classic_has_the_same_title_page_on_a_computer() {
+    let (_db, mut m) = title_page(1280.0, 800.0);
+    m.fit_frame();
     let (_db, mut st) = title_page(1280.0, 800.0);
     st.settings.look = Look::Classic;
     st.fit_frame();
-    assert!(!st.desk_title() && !st.title_flow_on());
-    assert_eq!(st.top_ins, 0.0, "Classic's header row starts at the top");
+    assert!(st.desk_title() && st.title_flow_on(), "the two-pane title page");
+    assert_eq!((st.top_ins, st.width, st.frame_shift()), (m.top_ins, m.width, m.frame_shift()), "the same top, width and place");
+    // A narrow window and a phone keep the Classic title page.
+    let (_db, mut narrow) = title_page(800.0, 800.0);
+    narrow.settings.look = Look::Classic;
+    narrow.fit_frame();
+    assert!(!narrow.desk_title() && !narrow.title_flow_on());
 }
 
 // ---- the page's top and the right margin ----

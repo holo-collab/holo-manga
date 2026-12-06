@@ -444,7 +444,9 @@ pub(crate) fn draw_lifted_cover(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let pal = palette(st);
     let d = st.density;
     let (down, soft, strength) = crate::glass::lifted_shadow(crate::glass::is_dark(pal));
-    batch.glow(Rect::new(c.x, c.y + down * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(strength * shadow), 12.0 * d, soft * d);
+    if !pal.square {
+        batch.glow(Rect::new(c.x, c.y + down * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(strength * shadow), 12.0 * d, soft * d);
+    }
     batch.rect(c, Rgba::hex(pal.card), pal.r_cover * d);
     draw_book_mark(batch, pal, c);
     let key = m.cover_key();

@@ -94,13 +94,12 @@ fn the_covers_stay_inside_the_room_and_a_tap_finds_the_one_drawn() {
 
 #[test]
 fn classic_the_phone_and_the_fold_keep_their_grids() {
-    // Classic on a computer: today's rule (140 least, 8 margins and gaps).
-    for (w, want) in [(900.0f32, 5usize), (1280.0, 7), (1920.0, 11), (2560.0, 16)] {
-        let st = library(w, Look::Classic);
-        let (cols, cw, gap) = ui_parts::desktop_grid(st.content_width(), 1.0, 8.0, 8.0);
-        assert_eq!(st.grid_cols(), cols, "{w}");
-        assert!((st.grid_metrics(false).card_w - cw).abs() < 0.01 && gap == 8.0, "{w}");
-        assert!(want > 0);
+    // Classic on a computer has Modern's grid: the same columns, covers and gaps.
+    for w in SIZES {
+        let (m, c) = (library(w, Look::Modern), library(w, Look::Classic));
+        assert_eq!(c.grid_cols(), m.grid_cols(), "{w}");
+        let (gm, gc) = (m.grid_metrics(false), c.grid_metrics(false));
+        assert_eq!((gc.card_w, gc.cover_h, gc.pad, gc.gap_x, gc.gap_y, gc.below), (gm.card_w, gm.cover_h, gm.pad, gm.gap_x, gm.gap_y, gm.below), "{w}");
     }
     // The old function itself is unchanged.
     assert_eq!(ui_parts::desktop_grid(1280.0 - 232.0, 1.0, 8.0, 8.0).0, 7);
@@ -276,12 +275,13 @@ fn a_page_that_is_one_form_or_log_keeps_its_rows_to_a_list_at_the_left() {
 }
 
 #[test]
-fn classic_keeps_its_caps_and_narrow_windows_their_layouts() {
+fn classic_has_the_same_caps_and_narrow_windows_their_layouts() {
     for w in SIZES {
-        let (_db, st) = room(w, Look::Classic, Screen::Main(MainTab::Updates));
-        assert!(st.width <= 1560.0 + 0.01, "Classic Updates still ends at 1560: {}", st.width);
-        let (_db, st) = room(w, Look::Classic, Screen::UpdateErrors);
-        assert!(st.width <= 760.0 + 0.01, "Classic list pages still 760");
+        for screen in [Screen::Main(MainTab::Updates), Screen::UpdateErrors] {
+            let (_db, m) = room(w, Look::Modern, screen.clone());
+            let (_db, c) = room(w, Look::Classic, screen.clone());
+            assert_eq!((c.width, c.side_frame(), c.frame_shift(), c.updates_columns()), (m.width, m.side_frame(), m.frame_shift(), m.updates_columns()), "{w} {screen:?}");
+        }
     }
     // A window just over the panel's threshold: one or two columns as before, full room.
     for (w, cols) in [(900.0f32, 1usize), (1100.0, 2)] {
@@ -306,10 +306,10 @@ fn the_side_panel_is_a_flat_column_from_the_top_of_the_window_to_the_bottom() {
         assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 264.0, st.height), "{w}: no inset, no card");
         assert_eq!(p.w, st.side_frame(), "{w}: the page starts where the column ends");
     }
-    // Classic's strip is as it was.
+    // Classic's panel is the same column.
     let (_db, st) = room(1280.0, Look::Classic, Screen::Main(MainTab::Updates));
     let p = st.sidebar_rect();
-    assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 232.0, st.height));
+    assert_eq!((p.x, p.y, p.w, p.h), (0.0, 0.0, 264.0, st.height));
 }
 
 #[test]

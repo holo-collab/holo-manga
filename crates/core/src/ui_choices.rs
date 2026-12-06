@@ -304,7 +304,10 @@ impl AppState {
             self.set_look(Look::Modern, db);
             return true;
         }
-        if self.settings.look == Look::Modern {
+        // Theme, Frosted glass and Reduce motion are rows of the computer layout (Classic has
+        // them there too; they take effect in Modern, which is what Classic's light theme and
+        // glass would look like).
+        if self.modern() {
             let modes = [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System];
             for (r, m) in self.theme_option_rects().into_iter().zip(modes) {
                 if r.contains(x, y) {

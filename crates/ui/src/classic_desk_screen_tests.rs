@@ -1,0 +1,389 @@
+//! Classic on a computer's window, drawn by the real screen code: every page has Modern's places,
+//! sizes and arrangement and is drawn in Classic's own square, flat style.
+//! `VK_DRIVER_FILES=... cargo test -p manga-ui --features wgpu classic_desk`. With
+//! `CLASSIC_DESK_SHOTS=/path/prefix` each page of both looks is saved as raw RGBA
+//! (`prefix-<look>-<page>-<size>-<theme>.rgba`, 2560 x 1600 or 3840 x 2160).
+
+use manga_core::model::Look;
+use manga_core::ui::{AppState, MainTab, Screen, SettingsSection};
+use manga_draw::batch::Batch;
+use manga_platform::gpu::Gl;
+use manga_platform::page_pass::PagePass;
+use manga_platform::render::{Renderer, RendererConfig};
+
+use crate::draw_ui::draw_app;
+use crate::library_screen_tests::{paint_covers, reload, state};
+use crate::more_two_screen_tests as m2;
+use crate::pages_screen_tests as pg;
+use manga_core::ui::MoreRow;
+use crate::settings_screen_tests as se;
+use crate::title_screen_tests::{paint, title_state};
+
+const D: f32 = 2.0;
+
+fn desk(st: &mut AppState, w_dp: f32, h_dp: f32) {
+    st.desktop = true;
+    st.height = h_dp * D;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    st.set_window_width(w_dp * D);
+}
+
+fn shot(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<u8> {
+    let mut batch = Batch::new();
+    let mut px = Vec::new();
+    let size = (st.window_w() as u32, st.height as u32);
+    for _ in 0..40 {
+        st.advance_motion_ms(100.0);
+        draw_app(gl, r, pages, &mut batch, st);
+        px = gl.capture(size);
+        if !r.wants_redraw() && !st.spinner_drawn {
+            break;
+        }
+    }
+    px
+}
+
+fn save(name: &str, px: &[u8]) {
+    assert!(px.iter().any(|&b| b != 0), "{name} drew nothing");
+    if let Ok(prefix) = std::env::var("CLASSIC_DESK_SHOTS") {
+        std::fs::write(format!("{prefix}-{name}.rgba"), px).unwrap();
+    }
+}
+
+
+/// Every page of the list below, in the look, at the window size (dp) and theme: the one place
+/// that builds the states, for the pictures and the checks.
+pub(crate) fn pages_for(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, dark: bool, w: f32, h: f32) -> Vec<(&'static str, AppState)> {
+    let mut out: Vec<(&'static str, AppState)> = Vec::new();
+    macro_rules! add {
+        ($n:expr, $st:expr) => {{
+            let mut s: AppState = $st;
+            desk(&mut s, w, h);
+            out.push(($n, s));
+        }};
+    }
+    let (db, mut st) = state(21, dark, look);
+    paint_covers(gl, r, &st);
+    let m = db.get_manga_by_source_url(5, "/m/4").unwrap().unwrap();
+    let c = db.list_chapters(m.id).unwrap().into_iter().find(|c| c.name == "Chapter 106").unwrap();
+    db.update_chapter_progress(c.id, m.id, 2, 20, false, 10, true).unwrap();
+    for name in ["Reading", "Plan to read", "Finished", "On hold"] {
+        db.add_category(name).unwrap();
+    }
+    reload(&mut st, &db, dark);
+    st.settings.look = look;
+    add!("library", st);
+    // Some titles picked.
+    let (db, mut st) = state(21, dark, look);
+    paint_covers(gl, r, &st);
+    reload(&mut st, &db, dark);
+    st.settings.look = look;
+    st.lib_selection = Some(st.library.iter().take(2).map(|m| m.id).collect());
+    add!("library-picked", st);
+    let (_d, t) = title_state(dark, look);
+    paint(gl, r, &t);
+    add!("title", t);
+    let (_d, s) = pg::updates_state(dark, look);
+    pg::paint(gl, r, &s);
+    add!("updates", s);
+    let (_d, s) = pg::history_state(dark, look);
+    pg::paint(gl, r, &s);
+    add!("history", s);
+    let (_d, s) = pg::browse_state(dark, look, false);
+    add!("browse", s);
+    let (_d, s) = pg::browse_state(dark, look, true);
+    add!("browse-ext", s);
+    let (_d, mut s) = pg::browse_state(dark, look, false);
+    s.sources[0].supports_latest = true;
+    let s0 = s.sources[0].clone();
+    s.open_source_with_feed(s0, manga_core::ui::BrowseFeed::Popular);
+    s.browse_items = pg::items(0, 30);
+    s.browse_loading = false;
+    pg::paint_items(gl, r, &s.browse_items.clone(), 0);
+    add!("source", s);
+    let (_d, mut s) = pg::browse_state(dark, look, false);
+    s.screen = Screen::GlobalSearch;
+    s.global_query = "frieren".into();
+    let (g1, g2) = (pg::items(4, 8), pg::items(8, 3));
+    pg::paint_items(gl, r, &g1, 4);
+    pg::paint_items(gl, r, &g2, 8);
+    s.global_results = vec![
+        manga_core::ui::SearchGroup { source_id: 1, name: "MangaDex".into(), loading: false, items: g1, error: None },
+        manga_core::ui::SearchGroup { source_id: 2, name: "Weeb Central".into(), loading: false, items: g2, error: None },
+    ];
+    add!("search", s);
+    let (_d, s) = se::more_state(dark, look);
+    add!("more", s);
+    // An old library (Classic, the note about the new look not closed yet) opens More.
+    let (_d, mut s) = se::more_state(dark, look);
+    s.settings.new_look_note_seen = false;
+    add!("more-note", s);
+    // Pages with nothing to show.
+    let (db0, mut e) = state(0, dark, look);
+    reload(&mut e, &db0, dark);
+    e.settings.look = look;
+    add!("library-empty", e);
+    let (_d, mut s) = pg::updates_state(dark, look);
+    s.updates.clear();
+    add!("updates-empty", s);
+    let (_d, mut s) = pg::history_state(dark, look);
+    s.history.clear();
+    add!("history-empty", s);
+    let (_d, s) = se::settings_state(dark, look, None);
+    add!("settings", s);
+    for (sec, name) in [(SettingsSection::Appearance, "set-appearance"), (SettingsSection::Library, "set-library"), (SettingsSection::Reader, "set-reader"), (SettingsSection::DataStorage, "set-data")] {
+        let (_d, s) = se::settings_state(dark, look, Some(sec));
+        add!(name, s);
+    }
+    let (_d, mut s) = se::downloads_state(dark, look);
+    se::paint_jobs(gl, r, &s);
+    s.back_stack.push((Screen::Main(MainTab::More), 0.0));
+    add!("downloads", s);
+    let (_d, mut s) = se::base(dark, look);
+    s.screen = Screen::Main(MainTab::More);
+    s.open_addons();
+    add!("addons", s);
+    let (_d, mut s) = se::more_state(dark, look);
+    s.push_screen(Screen::Categories);
+    add!("categories", s);
+    let _ = pages;
+    out
+}
+
+/// The five pages of More's list in the right column, in the look (1280 x 800 dp at 1x).
+pub(crate) fn column_pages_for(look: Look, dark: bool, w: f32, h: f32) -> Vec<(&'static str, AppState)> {
+    [(MoreRow::PrivateLibrary, "col-private"), (MoreRow::Categories, "col-categories"), (MoreRow::Downloads, "col-downloads"), (MoreRow::Addons, "col-addons"), (MoreRow::Translations, "col-translations")]
+        .into_iter()
+        .map(|(row, name)| (name, m2::page_in_col_look(dark, w, h, row, look).1))
+        .collect()
+}
+
+/// Moves the pop-ups' motion to its end, drawing as it goes.
+fn settle(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<u8> {
+    let mut batch = Batch::new();
+    for _ in 0..24 {
+        st.advance_motion_ms(100.0);
+        draw_app(gl, r, pages, &mut batch, st);
+    }
+    shot(gl, r, pages, st)
+}
+
+/// The pop-ups on a computer's window, in the look: a Settings row's list, the Library's filter
+/// panel, a held cover's menu and an alert. Each is a picture taken once the motion has ended.
+pub(crate) fn popup_states(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, look: Look, dark: bool, w: f32, h: f32) -> Vec<(&'static str, AppState)> {
+    let mut out: Vec<(&'static str, AppState)> = Vec::new();
+    // A Settings row's list.
+    let (db, mut st) = se::settings_state(dark, look, Some(SettingsSection::Player));
+    desk(&mut st, w, h);
+    let _ = shot(gl, r, pages, &mut st);
+    let row = st.settings_row_rect(SettingsSection::Player, 1);
+    let (tx, ty) = (row.x + st.frame_shift() + row.w * 0.5, row.y + row.h * 0.5);
+    st.on_touch(0, tx, ty, 1_000, &db);
+    st.on_touch(2, tx, ty, 1_030, &db);
+    assert!(st.choice_menu.is_some(), "{look:?}: the tap opened the list");
+    let _ = settle(gl, r, pages, &mut st);
+    out.push(("pop-list", st));
+    // The Library's filter panel.
+    let (db, mut st) = state(21, dark, look);
+    paint_covers(gl, r, &st);
+    reload(&mut st, &db, dark);
+    st.settings.look = look;
+    desk(&mut st, w, h);
+    let _ = shot(gl, r, pages, &mut st);
+    st.lib_sheet_open = true;
+    let _ = settle(gl, r, pages, &mut st);
+    out.push(("pop-sheet", st));
+    // A held cover's menu.
+    let (db, mut st) = state(21, dark, look);
+    paint_covers(gl, r, &st);
+    reload(&mut st, &db, dark);
+    st.settings.look = look;
+    desk(&mut st, w, h);
+    let _ = shot(gl, r, pages, &mut st);
+    let cell = st.grid_card_rect(2, st.library_grid_top(), false);
+    let (x, y) = (cell.x + st.frame_shift() + cell.w * 0.5, cell.y + cell.h * 0.5);
+    st.on_touch(0, x, y, 5_000, &db);
+    st.tick_taps(5_000 + manga_core::ui::LONG_PRESS_MS + 10);
+    st.on_touch_up_with_vel(x, y, 0.0, 0.0, 5_000 + manga_core::ui::LONG_PRESS_MS + 20, &db);
+    let _ = settle(gl, r, pages, &mut st);
+    out.push(("pop-cover", st));
+    // An alert over History.
+    let (_d, mut st) = pg::history_state(dark, look);
+    pg::paint(gl, r, &st);
+    desk(&mut st, w, h);
+    let _ = shot(gl, r, pages, &mut st);
+    st.history_dialog = Some(manga_core::ui::HistoryDialog { count: 6, title: "Clear manga history?".into(), text: "This removes 6 entries. Your library and downloads stay as they are.".into() });
+    let _ = settle(gl, r, pages, &mut st);
+    out.push(("pop-alert", st));
+    // A message at the foot of the page.
+    let (_d, mut st) = pg::history_state(dark, look);
+    pg::paint(gl, r, &st);
+    desk(&mut st, w, h);
+    let _ = shot(gl, r, pages, &mut st);
+    st.toast_with("Removed from history", manga_core::ui::ToastAction::UndoHistory);
+    let _ = settle(gl, r, pages, &mut st);
+    out.push(("pop-toast", st));
+    out
+}
+
+#[test]
+fn pictures_of_every_page_in_both_looks() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+        for look in [Look::Modern, Look::Classic] {
+            for dark in [true, false] {
+                if look == Look::Classic && !dark {
+                    continue;
+                }
+                let tag = format!("{}-{}", if look == Look::Classic { "classic" } else { "modern" }, if dark { "dark" } else { "light" });
+                for (name, mut st) in pages_for(&gl, &mut r, &mut pages, look, dark, w, h) {
+                    let px = shot(&gl, &mut r, &mut pages, &mut st);
+                    save(&format!("{tag}-{name}-{wname}"), &px);
+                }
+                if wname == "1280" {
+                    for (name, mut st) in popup_states(&gl, &mut r, &mut pages, look, dark, w, h) {
+                        let px = settle(&gl, &mut r, &mut pages, &mut st);
+                        save(&format!("{tag}-{name}-{wname}"), &px);
+                    }
+                    for (name, mut st) in column_pages_for(look, dark, w, h) {
+                        let px = shot(&gl, &mut r, &mut pages, &mut st);
+                        save(&format!("{tag}-{name}-{wname}"), &px);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The shapes of the last frame drawn for `st`, once its motion has ended.
+fn frame_shapes(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState) -> Vec<manga_draw::batch::Instance> {
+    let mut batch = Batch::new();
+    for _ in 0..30 {
+        st.advance_motion_ms(100.0);
+        draw_app(gl, r, pages, &mut batch, st);
+    }
+    batch.instances().to_vec()
+}
+
+/// What Classic must not draw on a computer's window: a rounded corner, glass, a frosted pane, a
+/// soft shadow. Dots (a status dot, a spinner's spokes) are the only round things, and small.
+fn bad_shapes(shapes: &[manga_draw::batch::Instance], d: f32) -> Vec<String> {
+    use manga_draw::batch::{KIND_FROST, KIND_GLASS, KIND_SHAPE};
+    let mut bad = Vec::new();
+    for s in shapes {
+        let [x, y, w, h] = s.rect;
+        let (radius, kind, soft) = (s.params[0], s.params[3], s.params[2]);
+        if kind == KIND_GLASS || kind == KIND_FROST {
+            bad.push(format!("glass or frost at {x:.0},{y:.0} {w:.0}x{h:.0}"));
+        } else if kind == KIND_SHAPE {
+            let dot = (w - h).abs() < 0.6 && (radius * 2.0 - w).abs() < 0.6 && w <= 14.0 * d;
+            if radius > 0.01 && !dot && s.extra[3] == 0.0 {
+                bad.push(format!("rounded ({radius:.1}) at {x:.0},{y:.0} {w:.0}x{h:.0}"));
+            }
+            if soft > 0.01 {
+                bad.push(format!("a soft shadow at {x:.0},{y:.0} {w:.0}x{h:.0}"));
+            }
+        }
+        if kind == manga_draw::batch::KIND_IMAGE && s.extra[0] > 0.01 {
+            bad.push(format!("a rounded picture at {x:.0},{y:.0} {w:.0}x{h:.0}"));
+        }
+    }
+    bad
+}
+
+#[test]
+fn classic_on_a_computer_window_has_no_rounded_glass_or_shadowed_part() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+        let mut all = pages_for(&gl, &mut r, &mut pages, Look::Classic, true, w, h);
+        if wname == "1280" {
+            all.extend(column_pages_for(Look::Classic, true, w, h));
+            all.extend(popup_states(&gl, &mut r, &mut pages, Look::Classic, true, w, h));
+        }
+        for (name, mut st) in all {
+            let shapes = frame_shapes(&gl, &mut r, &mut pages, &mut st);
+            assert!(shapes.len() > 20, "{name} at {wname} drew {} shapes", shapes.len());
+            let bad = bad_shapes(&shapes, st.density);
+            assert!(bad.is_empty(), "{name} at {wname}: {} parts Classic must not draw: {:?}", bad.len(), &bad[..bad.len().min(6)]);
+        }
+        // The same check finds Modern's rounded and glass parts, so it cannot pass by looking at nothing.
+        let (_d, mut m) = pg::updates_state(true, Look::Modern);
+        pg::paint(&gl, &mut r, &m);
+        desk(&mut m, w, h);
+        let shapes = frame_shapes(&gl, &mut r, &mut pages, &mut m);
+        assert!(!bad_shapes(&shapes, m.density).is_empty(), "Modern's updates page has rounded parts");
+    }
+}
+
+#[test]
+fn classic_pop_ups_hang_from_their_button_in_the_same_place_as_modern() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    let rects = |look: Look, r: &mut Renderer, pages: &mut PagePass| {
+        let (db, mut st) = state(21, true, look);
+        paint_covers(&gl, r, &st);
+        reload(&mut st, &db, true);
+        st.settings.look = look;
+        desk(&mut st, 1280.0, 800.0);
+        let _ = shot(&gl, r, pages, &mut st);
+        st.lib_sheet_open = true;
+        let _ = settle(&gl, r, pages, &mut st);
+        st.pop_view().expect("the filter panel").rect
+    };
+    let (m, c) = (rects(Look::Modern, &mut r, &mut pages), rects(Look::Classic, &mut r, &mut pages));
+    assert_eq!(m, c, "the filter panel is in the same place");
+}
+
+/// The tab row of the Library: Classic's underline tabs sit in the row Modern's chips have, with the
+/// chosen tab's accent line along that row's foot.
+#[test]
+fn classics_category_tabs_are_underlined_words_in_the_chips_row() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (wname, w, h) in [("1280", 1280.0, 800.0), ("1920", 1920.0, 1080.0)] {
+        let mut by_look = Vec::new();
+        for look in [Look::Modern, Look::Classic] {
+            let all = pages_for(&gl, &mut r, &mut pages, look, true, w, h);
+            let (_, mut st) = all.into_iter().find(|(n, _)| *n == "library").unwrap();
+            let px = shot(&gl, &mut r, &mut pages, &mut st);
+            let strip = st.category_strip();
+            let (ww, d) = (st.window_w() as usize, st.density);
+            // A horizontal run of at least 20 dp of the accent colour inside the tab row's band.
+            let accent = crate::palette::CLASSIC.accent;
+            let want = [(accent >> 16) as u8, (accent >> 8) as u8, accent as u8];
+            let shift = st.frame_shift();
+            let (y0, y1) = (st.header_bottom() as usize, st.library_grid_top() as usize);
+            let mut run_at = None;
+            for y in y0..y1 {
+                let mut run = 0;
+                for x in (shift as usize)..ww {
+                    let p = &px[(y * ww + x) * 4..];
+                    if [p[0], p[1], p[2]] == want {
+                        run += 1;
+                        if run as f32 >= 20.0 * d {
+                            run_at = Some(y);
+                            break;
+                        }
+                    } else {
+                        run = 0;
+                    }
+                }
+            }
+            by_look.push((look, run_at, format!("{strip:?}")));
+        }
+        let (m, c) = (&by_look[0], &by_look[1]);
+        assert!(c.1.is_some(), "{wname}: Classic's chosen tab has its accent line");
+        assert_eq!(m.2, c.2, "{wname}: the tab row is the same rectangle in both looks");
+    }
+}

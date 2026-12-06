@@ -130,9 +130,11 @@ pub(crate) fn glass_surface(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, radius: f32, fill: Fill, under: u32, big: bool, live: manga_draw::glass::Live) {
     shadow_a(batch, pal, d, rect, radius, live.materialise);
-    if !pal.round {
-        // Classic: square and flat, as it always was.
+    if !pal.round || pal.square {
+        // Classic (on a phone and in a computer's window): square and flat, as it always was.
         match fill {
+            // (Classic in a computer's window has no glass to see through: plain colour.)
+            Fill::Frost if pal.square => batch.rect(rect, Rgba::hex(pal.glass), radius),
             Fill::Frost => batch.frost(rect, radius, glass_rgba(pal)),
             Fill::Tint => {
                 batch.rect(rect, Rgba::hex(under), radius);
@@ -175,7 +177,7 @@ pub(crate) fn glass_surface_live(batch: &mut Batch, pal: &Palette, d: f32, rect:
 /// A capsule (or round button): a glass pill the height of the rectangle.
 pub(crate) fn draw_capsule(batch: &mut Batch, pal: &Palette, d: f32, rect: Rect, fill: Fill, under: u32) {
     glass_surface(batch, pal, d, rect, rect.h * 0.5, fill, under, false);
-    if pal.round {
+    if pal.round && !pal.square {
         batch.outline(rect, rim_colour(pal), rect.h * 0.5, d);
     }
 }
@@ -197,7 +199,7 @@ pub(crate) fn draw_capsule_formed(batch: &mut Batch, pal: &Palette, d: f32, rect
     }
     let live = manga_draw::glass::Live { materialise: form, ..Default::default() };
     glass_surface_live(batch, pal, d, rect, rect.h * 0.5, fill, under, false, live);
-    if pal.round {
+    if pal.round && !pal.square {
         // The rim line comes in with the glass (drawn only once whole, it appeared in one frame).
         let c = rim_colour(pal);
         batch.outline(rect, Rgba([c.0[0], c.0[1], c.0[2], c.0[3] * form.clamp(0.0, 1.0)]), rect.h * 0.5, d);
@@ -214,7 +216,11 @@ pub(crate) fn draw_search_field(batch: &mut Batch, pal: &Palette, _d: f32, rect:
 /// The kit's clear mark: a round grey disc (18 dp) with a small cross cut out of it in the field's
 /// own grey, centred at (`cx`, `cy`).
 pub(crate) fn draw_clear_disc(batch: &mut Batch, pal: &Palette, d: f32, cx: f32, cy: f32) {
-    batch.circle(cx, cy, 9.0 * d, Rgba::hex(pal.sub));
+    if pal.square {
+        batch.rect(Rect::new(cx - 9.0 * d, cy - 9.0 * d, 18.0 * d, 18.0 * d), Rgba::hex(pal.sub), 0.0);
+    } else {
+        batch.circle(cx, cy, 9.0 * d, Rgba::hex(pal.sub));
+    }
     let k = 3.2 * d;
     let w = 1.7 * d;
     let hole = Rgba::hex(pal.raised);
@@ -451,7 +457,9 @@ pub(crate) fn draw_segmented_faded(gl: &manga_platform::Gl, r: &mut Renderer, ba
     if flat > 0.003 {
         // The thumb has a small shadow of its own (the mockup's lift2).
         let (a, dy, blur) = (if pal.shadow_small > 0.2 { 0.30 } else { 0.14 }, 2.0, 8.0);
-        batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * flat), thumb.h * 0.5, blur * d);
+        if !pal.square {
+            batch.glow(Rect::new(thumb.x, thumb.y + dy * d, thumb.w, thumb.h), Rgba::hex(pal.shadow).with_alpha(a * flat), thumb.h * 0.5, blur * d);
+        }
         batch.rect(thumb, Rgba::hex(pal.thumb).with_alpha(pal.thumb_alpha * flat), thumb.h * 0.5);
     }
     if lift > 0.003 {
@@ -683,6 +691,22 @@ pub(crate) fn draw_switch(batch: &mut Batch, pal: &Palette, d: f32, sw: Rect, on
     let (on_c, off_c) = (Rgba::hex(pal.switch_on), Rgba::hex(pal.off).with_alpha(pal.off_alpha));
     let mix = |k: usize| off_c.0[k] + (on_c.0[k] - off_c.0[k]) * t.clamp(0.0, 1.0);
     let track_c = Rgba([mix(0), mix(1), mix(2), mix(3)]);
+    if pal.square {
+        // Classic's switch in the box Modern's has: a flat track with a thin edge, and a square
+        // half-width knob that sits at the free end (accent when on, grey when off).
+        let on_t = t.clamp(0.0, 1.0);
+        batch.rect(sw, Rgba::hex(pal.placeholder), 0.0);
+        let edge = Rgba::hex(pal.switch_off);
+        let acc = Rgba::hex(pal.accent);
+        let line = Rgba([edge.0[0] + (acc.0[0] - edge.0[0]) * on_t, edge.0[1] + (acc.0[1] - edge.0[1]) * on_t, edge.0[2] + (acc.0[2] - edge.0[2]) * on_t, 1.0]);
+        batch.outline(sw, line, 0.0, 1.2 * d);
+        let (kw, pad) = (sw.w * 0.5 - 2.0 * d, 2.0 * d);
+        let kx = sw.x + pad + (sw.w - kw - 2.0 * pad) * on_t;
+        let knob_off = Rgba::hex(pal.switch_off_knob);
+        let kc = Rgba([knob_off.0[0] + (acc.0[0] - knob_off.0[0]) * on_t, knob_off.0[1] + (acc.0[1] - knob_off.0[1]) * on_t, knob_off.0[2] + (acc.0[2] - knob_off.0[2]) * on_t, 1.0]);
+        batch.rect(Rect::new(kx, sw.y + pad, kw, sw.h - 2.0 * pad), kc, 0.0);
+        return;
+    }
     if pal.round {
         draw_modern_switch(batch, pal, d, sw, t, track_c, manga_core::motion::lens_on());
         return;

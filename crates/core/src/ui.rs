@@ -3931,8 +3931,27 @@ impl AppState {
         (72.0 * self.density, 48.0 * self.density)
     }
 
+    /// The Modern layout is in use: the Modern look anywhere, and the Classic look in a computer's
+    /// window wide enough for the side panel, where it takes the very same places, sizes and
+    /// arrangement and only draws them in its own square, flat style. Every place that asks where
+    /// something goes asks this; the look itself (round or square, glass or flat) is `modern_look`.
     pub fn modern(&self) -> bool {
+        self.settings.look == Look::Modern || self.classic_desk()
+    }
+
+    /// The Modern look is chosen (round shapes, glass), whatever the window.
+    pub fn modern_look(&self) -> bool {
         self.settings.look == Look::Modern
+    }
+
+    /// Classic in a computer's window of 900 dp or more, on a page that has the window's chrome
+    /// (not the reader, the player or setup): it uses Modern's computer layout.
+    pub fn classic_desk(&self) -> bool {
+        self.desktop
+            && self.settings.look == Look::Classic
+            && self.window_width > 0.0
+            && self.window_width / self.density.max(0.01) >= 900.0
+            && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_))
     }
 
     /// The glass pages: Modern on a phone, where Updates, History, Browse, Extensions and the

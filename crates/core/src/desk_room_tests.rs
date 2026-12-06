@@ -9,6 +9,12 @@ const NOW: i64 = 1_700_000_000_000;
 /// The window widths the pages are checked at.
 pub(crate) const WIDTHS: [f32; 6] = [900.0, 1100.0, 1280.0, 1600.0, 2000.0, 2560.0];
 
+/// Classic in a computer's window has Modern's layout (it differs in what it draws, not in
+/// where anything goes), so every layout expectation here holds for both looks.
+fn modern_layout(_look: Look) -> bool {
+    true
+}
+
 fn tap(st: &mut AppState, db: &MangaDb, x: f32, y: f32) {
     st.on_touch(0, x, y, 1000, db);
     st.on_touch(2, x, y, 1030, db);
@@ -81,7 +87,7 @@ pub(crate) fn room(w: f32, look: Look, screen: Screen) -> (MangaDb, AppState) {
 /// The page's width in dp for a window `w` dp wide: the room beside the panel (and Modern's
 /// right gap), up to its cap.
 fn page_w(w: f32, look: Look, cap: f32) -> f32 {
-    let modern = look == Look::Modern;
+    let modern = modern_layout(look);
     let room = if modern { w - 264.0 - 16.0 } else { w - 232.0 };
     // Modern's pages of columns use the whole room; every cap here is Classic's.
     if modern && cap >= 1560.0 {
@@ -97,7 +103,7 @@ fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
             for screen in [Screen::Main(MainTab::Updates), Screen::Main(MainTab::History), Screen::Main(MainTab::Browse), Screen::Main(MainTab::More), Screen::Settings] {
                 // Modern's More and Settings on a computer are the one two-column page now (see
                 // more_two_col_tests); Classic keeps this.
-                if look == Look::Modern && matches!(screen, Screen::Main(MainTab::More) | Screen::Settings) {
+                if modern_layout(look) && matches!(screen, Screen::Main(MainTab::More) | Screen::Settings) {
                     continue;
                 }
                 let (_db, st) = room(w, look, screen.clone());
@@ -105,7 +111,7 @@ fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
                 assert_eq!(st.col_inset(), 0.0, "{tag}: not centred");
                 assert_eq!(st.content_left(), 0.0, "{tag}");
                 assert!((st.width - page_w(w, look, 1560.0)).abs() < 0.01, "{tag}: width {}", st.width);
-                let side = if look == Look::Modern { 264.0 } else { 232.0 };
+                let side = if modern_layout(look) { 264.0 } else { 232.0 };
                 assert_eq!(st.frame_shift(), side, "{tag}: right beside the panel");
             }
         }
@@ -115,15 +121,15 @@ fn a_page_of_columns_starts_beside_the_panel_and_takes_the_room_up_to_1560() {
         for screen in [Screen::UpdateErrors, Screen::TranslationLog, Screen::SourceFilters, Screen::Extensions, Screen::SettingsSub(SettingsSection::AiService)] {
             let (_db, st) = room(2560.0, look, screen.clone());
             // Modern's Extensions page flows into columns across the whole room now.
-            if look == Look::Modern && screen == Screen::Extensions {
+            if modern_layout(look) && screen == Screen::Extensions {
                 assert_eq!(st.width, 2560.0 - 264.0 - 16.0);
                 continue;
             }
-            let cards = st.width - if look == Look::Modern { 32.0 } else { 0.0 };
+            let cards = st.width - if modern_layout(look) { 32.0 } else { 0.0 };
             // Modern's AI service form shows beside the two-column page's list (720 of cards).
-            let two_col = look == Look::Modern && screen == Screen::SettingsSub(SettingsSection::AiService);
+            let two_col = modern_layout(look) && screen == Screen::SettingsSub(SettingsSection::AiService);
             assert_eq!(cards, if two_col { 720.0 } else { 760.0 }, "{look:?} {screen:?}");
-            assert_eq!(st.frame_shift(), if look == Look::Modern { 264.0 + if two_col { MORE_PANE_W_DP } else { 0.0 } } else { 232.0 }, "left-aligned");
+            assert_eq!(st.frame_shift(), if modern_layout(look) { 264.0 + if two_col { MORE_PANE_W_DP } else { 0.0 } } else { 232.0 }, "left-aligned");
         }
     }
 }
@@ -135,15 +141,15 @@ fn updates_items(st: &AppState) -> Vec<(f32, f32, f32, f32)> {
 
 #[test]
 fn updates_cards_flow_into_equal_columns_of_at_least_360_twelve_apart() {
-    // (window, Modern columns, Classic columns)
-    for (w, m, c) in [(900.0_f32, 1, 1), (1100.0, 2, 1), (1280.0, 2, 1), (1600.0, 3, 1), (2000.0, 4, 1), (2560.0, 5, 1)] {
+    // (window, Modern columns, Classic columns): the same, Classic has Modern's layout.
+    for (w, m, c) in [(900.0_f32, 1, 1), (1100.0, 2, 2), (1280.0, 2, 2), (1600.0, 3, 3), (2000.0, 4, 4), (2560.0, 5, 5)] {
         for (look, want) in [(Look::Modern, m), (Look::Classic, c)] {
             let (_db, st) = room(w, look, Screen::Main(MainTab::Updates));
             let tag = format!("{look:?} {w}");
             assert_eq!(st.updates_columns().0, want, "{tag}");
             let items = updates_items(&st);
             assert_eq!(items.len(), 8, "{tag}: one card per series");
-            let (x0, inner) = if look == Look::Modern { (16.0, st.width - 32.0) } else { (0.0, st.width) };
+            let (x0, inner) = if modern_layout(look) { (16.0, st.width - 32.0) } else { (0.0, st.width) };
             let cw = st.updates_columns().1;
             if want > 1 {
                 assert!(cw >= fl::UPDATES_COL_MIN_DP - 0.01, "{tag}: column {cw}");
@@ -210,15 +216,15 @@ fn history_shows_the_side_column_only_when_the_page_is_1100_wide() {
     for look in [Look::Modern, Look::Classic] {
         for w in WIDTHS {
             let (_db, st) = room(w, look, Screen::Main(MainTab::History));
-            let inner = if look == Look::Modern { st.width - 32.0 } else { st.width };
+            let inner = if modern_layout(look) { st.width - 32.0 } else { st.width };
             let tag = format!("{look:?} {w} (cards {inner})");
             // Modern's pick-up column is one comfortable column (380) once the rows have room for
             // two columns beside it (1172); Classic's side column is its 38% from 1100.
-            let from = if look == Look::Modern { 1172.0 } else { 1100.0 };
+            let from = if modern_layout(look) { 1172.0 } else { 1100.0 };
             assert_eq!(st.history_split().is_some(), inner >= from, "{tag}");
             assert_eq!(st.history_pickup_layout().is_some(), inner >= from, "{tag}");
             if let Some((list, gap, side)) = st.history_split() {
-                if look == Look::Modern {
+                if modern_layout(look) {
                     assert_eq!((gap, side), (20.0, 380.0), "{tag}");
                 } else {
                     assert!((list / inner - 0.62).abs() < 0.02, "{tag}: the list is about 62%: {}", list / inner);
@@ -227,12 +233,12 @@ fn history_shows_the_side_column_only_when_the_page_is_1100_wide() {
                 assert!((list + gap + side - inner).abs() < 0.01, "{tag}");
                 // The list's rows are the list's width; the cards sit right of it.
                 let first = st.history.iter().position(|h| st.history_matches(h)).unwrap();
-                let card_w = if look == Look::Modern { st.history_row_parts(first).unwrap().row.w } else { st.history_row_w() };
+                let card_w = if modern_layout(look) { st.history_row_parts(first).unwrap().row.w } else { st.history_row_w() };
                 // Modern's rows flow into columns of the list; Classic's row is the list.
-                let want_w = if look == Look::Modern { st.history_columns().1 } else { list };
+                let want_w = if modern_layout(look) { st.history_columns().1 } else { list };
                 assert!((card_w - want_w).abs() < 0.01, "{tag}: row {card_w} vs {want_w}");
                 let p = st.history_pickup_layout().unwrap();
-                let x0 = if look == Look::Modern { 16.0 } else { 0.0 };
+                let x0 = if modern_layout(look) { 16.0 } else { 0.0 };
                 for c in &p.cards {
                     assert!((c.card.x - (x0 + list + gap)).abs() < 0.01, "{tag}");
                     assert!((c.card.w - side).abs() < 0.01, "{tag}");
@@ -244,7 +250,7 @@ fn history_shows_the_side_column_only_when_the_page_is_1100_wide() {
                 // rows flow into columns in the whole room instead).
                 let rw = st.history_row_w();
                 assert!(rw <= st.width, "{tag}");
-                if look == Look::Classic || st.history_columns().0 < 2 {
+                if !modern_layout(look) || st.history_columns().0 < 2 {
                     assert!(rw <= 820.0 + 0.01, "{tag}");
                 }
             }
@@ -286,7 +292,7 @@ fn a_click_on_a_history_row_beside_the_side_column_still_does_what_it_did() {
         // The cross at the row's end removes the entry.
         let before = st.history.len();
         let cross = st.history_remove_rect(i).unwrap();
-        assert!(cross.x + cross.w <= (if look == Look::Modern { 16.0 } else { 0.0 }) + list + 0.01, "{look:?}: the cross is inside the list");
+        assert!(cross.x + cross.w <= (if modern_layout(look) { 16.0 } else { 0.0 }) + list + 0.01, "{look:?}: the cross is inside the list");
         tap_page(&mut st, &db, cross);
         assert_eq!(st.history.len(), before - 1, "{look:?}");
         let _ = (y, h);
@@ -307,10 +313,10 @@ fn source_tiles_flow_into_columns_of_at_least_300_under_their_labels() {
         for w in WIDTHS {
             let (_db, st) = room(w, look, Screen::Main(MainTab::Browse));
             let tag = format!("{look:?} {w}");
-            let inset = if look == Look::Modern { 16.0 } else { 0.0 };
+            let inset = if modern_layout(look) { 16.0 } else { 0.0 };
             let inner = st.width - 2.0 * inset;
             let (cols, col_w) = st.source_columns();
-            let least = if look == Look::Modern { 380.0 } else { 300.0 };
+            let least = if modern_layout(look) { 380.0 } else { 300.0 };
             assert_eq!(cols, ui_flow::flow(inner, least, 12.0).0, "{tag}");
             let tiles = site_tiles(&st);
             assert_eq!(tiles.len(), st.filtered_sources().len(), "{tag}: every site shown");
@@ -355,7 +361,7 @@ fn a_click_on_a_source_tile_opens_that_site_and_its_buttons_are_inside_it() {
             let (_d2, mut s) = room(1600.0, look, Screen::Main(MainTab::Browse));
             let top = s.sources_list_top();
             // The tile's left part (its icon) opens the site.
-            let inset = if look == Look::Modern { 16.0 } else { 0.0 };
+            let inset = if modern_layout(look) { 16.0 } else { 0.0 };
             tap_page(&mut s, &db, Rect::new(c.fx + inset + 10.0, top + c.y, 40.0, c.h));
             assert_eq!(s.screen, Screen::SourceBrowse, "{look:?}: tile {i}");
             assert_eq!(s.active_source.as_ref().map(|a| a.id), Some(s.site_main(ids)), "{look:?}: the site tapped");
@@ -405,10 +411,10 @@ fn extension_rows_flow_into_columns_too_and_a_click_hits_the_row_it_was_drawn_on
         for w in WIDTHS {
             let (_db, st) = ext_room(w, look, 12);
             let tag = format!("{look:?} {w}");
-            let inset = if look == Look::Modern { 16.0 } else { 0.0 };
+            let inset = if modern_layout(look) { 16.0 } else { 0.0 };
             let (cols, col_w) = st.ext_columns();
-            assert_eq!(cols, ui_flow::flow(st.width - 2.0 * inset, if look == Look::Modern { 380.0 } else { 300.0 }, 12.0).0, "{tag}");
-            let counts = if look == Look::Modern { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+            assert_eq!(cols, ui_flow::flow(st.width - 2.0 * inset, if modern_layout(look) { 380.0 } else { 300.0 }, 12.0).0, "{tag}");
+            let counts = if modern_layout(look) { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
             let n = st.filtered_repo_extensions().len();
             assert_eq!(n, 12);
             let rects: Vec<Rect> = (0..n)
@@ -430,7 +436,7 @@ fn extension_rows_flow_into_columns_too_and_a_click_hits_the_row_it_was_drawn_on
                 assert_eq!(st.ext_item_at_xy(a.x + a.w * 0.5, a.y + 32.0, n, counts), Some(i), "{tag}");
             }
             // The first grid row (the first group's first `cols` rows) shares a top.
-            let group0 = if look == Look::Modern { counts.0 } else { n };
+            let group0 = if modern_layout(look) { counts.0 } else { n };
             let first = st.ext_item_y(0, counts);
             assert_eq!((0..n).filter(|i| (st.ext_item_y(*i, counts) - first).abs() < 0.01).count(), cols.min(group0), "{tag}");
         }
@@ -441,7 +447,7 @@ fn extension_rows_flow_into_columns_too_and_a_click_hits_the_row_it_was_drawn_on
 fn a_click_on_an_extension_tile_in_a_later_column_installs_that_one() {
     for look in [Look::Modern] {
         let (db, st) = ext_room(1600.0, look, 12);
-        let counts = if look == Look::Modern { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
+        let counts = if modern_layout(look) { AppState::ext_group_counts(&st.filtered_repo_extensions_counted()) } else { (0, 0) };
         let list = st.filtered_repo_extensions();
         assert!(st.ext_columns().0 >= 3);
         // The last available (not installed) tile.
@@ -463,7 +469,7 @@ fn more_groups_sit_side_by_side_as_cards_of_at_least_360() {
         for w in WIDTHS {
             let (_db, st) = room(w, look, Screen::Main(MainTab::More));
             let tag = format!("{look:?} {w}");
-            let inset = if look == Look::Modern { 16.0 } else { 0.0 };
+            let inset = if modern_layout(look) { 16.0 } else { 0.0 };
             let inner = st.width - 2.0 * inset;
             let (cols, col_w) = st.more_columns();
             assert_eq!(cols, ui_flow::flow(inner, 360.0, 12.0).0, "{tag}");
@@ -508,7 +514,7 @@ fn languages_and_categories_flow_into_columns_and_a_click_hits_its_own_tile() {
                 st.categories = (0..9).map(|i| Category { id: i + 1, name: format!("Shelf {i}"), ..Default::default() }).collect();
                 st.fit_frame();
                 let tag = format!("{look:?} {w} {screen:?}");
-                let inset = if look == Look::Modern { 16.0 } else { 0.0 };
+                let inset = if modern_layout(look) { 16.0 } else { 0.0 };
                 let (cols, col_w) = st.deep_columns();
                 assert_eq!(cols, ui_flow::flow(st.width - 2.0 * inset, 380.0, 12.0).0, "{tag}");
                 if cols > 1 {
@@ -598,7 +604,7 @@ fn more_keeps_add_ons_in_the_group_with_downloads_and_the_groups_still_balance()
             // No two rows overlap.
             for (i, a) in infos.iter().enumerate() {
                 for b in &infos[i + 1..] {
-                    let (ia, ib) = (ui_parts::card_inset_dp(look == Look::Modern), ui_parts::card_inset_dp(look == Look::Modern));
+                    let (ia, ib) = (ui_parts::card_inset_dp(modern_layout(look)), ui_parts::card_inset_dp(modern_layout(look)));
                     let apart = a.fx + a.fw - ia <= b.fx + ib + 0.01 || b.fx + b.fw - ib <= a.fx + ia + 0.01 || a.y + a.h <= b.y + 0.01 || b.y + b.h <= a.y + 0.01;
                     assert!(apart, "{look:?} {w}: {:?} overlaps {:?}", a.row, b.row);
                 }
@@ -610,7 +616,7 @@ fn more_keeps_add_ons_in_the_group_with_downloads_and_the_groups_still_balance()
 #[test]
 fn downloads_flow_into_columns_and_a_click_hits_its_own_card() {
     for look in [Look::Modern] {
-        for (w, want) in [(900.0_f32, 1), (1280.0, 2), (1600.0, 3), (2560.0, if look == Look::Modern { 5 } else { 4 })] {
+        for (w, want) in [(900.0_f32, 1), (1280.0, 2), (1600.0, 3), (2560.0, if modern_layout(look) { 5 } else { 4 })] {
             let (db, mut st) = room(w, look, Screen::Downloads);
             for k in 0..7 {
                 let m = MangaItem { id: 50 + k, source_id: 5, url: format!("/d{k}"), title: format!("Series {k}"), ..Default::default() };

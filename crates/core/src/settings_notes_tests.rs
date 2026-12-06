@@ -194,7 +194,7 @@ fn the_wide_page_cards_grow_with_a_two_line_name() {
         let sec = SettingsSection::Translation;
         let card_h = |st: &AppState| st.settings_wide_layout().boxes.iter().find(|b| b.sec == sec).unwrap().card.h;
         let lay = st.settings_wide_layout();
-        let frame_w = lay.col_w + if look == Look::Modern { 2.0 * glass_parts::SIDE_DP } else { 0.0 };
+        let frame_w = lay.col_w + 2.0 * glass_parts::SIDE_DP; // Classic has the same layout
         let (title, _, kind) = st.settings_rows(sec)[4].clone();
         let room = st.settings_name_room_px(&kind, 0.0, frame_w);
         st.set_name_measured(&title, room, 1);

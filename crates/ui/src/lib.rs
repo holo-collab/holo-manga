@@ -81,6 +81,6 @@ mod desk2_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod kitb_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
-mod classic_desktop_screen_tests;
+mod classic_desk_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod frostless_screen_tests;

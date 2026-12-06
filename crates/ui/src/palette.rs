@@ -96,8 +96,12 @@ pub struct Palette {
     pub r_card: f32,
     pub r_button: f32,
     pub r_sheet: f32,
-    /// Chips, pills and icon buttons are fully round.
+    /// Chips, pills and icon buttons are fully round, and the Modern layouts' drawing is used.
     pub round: bool,
+    /// Every shape is drawn with square corners: Classic in a computer's window, which has
+    /// Modern's places and sizes in Classic's flat style. (`round` is on there so the same
+    /// drawing runs; this turns the rounding off.)
+    pub square: bool,
     /// The size and weight of every kind of text in this look.
     pub ty: &'static TypeScale,
 }
@@ -305,7 +309,16 @@ pub const CLASSIC: Palette = Palette {
     r_button: 0.0,
     r_sheet: 0.0,
     round: false,
+    square: false,
     ty: &CLASSIC_TYPE,
+};
+
+/// Classic in a computer's window: Classic's colours, type and flat fills on Modern's layout.
+pub const CLASSIC_DESK: Palette = Palette {
+    on_alpha: 0.18,
+    round: true,
+    square: true,
+    ..CLASSIC
 };
 
 pub const MODERN_DARK: Palette = Palette {
@@ -369,6 +382,7 @@ pub const MODERN_DARK: Palette = Palette {
     r_button: 27.0,
     r_sheet: 32.0,
     round: true,
+    square: false,
     ty: &MODERN_TYPE,
 };
 
@@ -433,6 +447,7 @@ pub const MODERN_LIGHT: Palette = Palette {
     r_button: 27.0,
     r_sheet: 32.0,
     round: true,
+    square: false,
     ty: &MODERN_TYPE,
 };
 
@@ -474,7 +489,7 @@ pub fn reader_content_palette(st: &AppState) -> &'static Palette {
 /// The palette the screens draw with right now.
 pub fn palette(st: &AppState) -> &'static Palette {
     if st.settings.look == Look::Classic {
-        &CLASSIC
+        if st.classic_desk() { &CLASSIC_DESK } else { &CLASSIC }
     } else if st.dark() {
         &MODERN_DARK
     } else {

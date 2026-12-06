@@ -41,6 +41,22 @@ fn moved_faded(mut i: Instance, dx: f32, a: f32) -> Instance {
     i
 }
 
+thread_local! {
+    /// Square mode: every rounded shape is drawn with square corners. Classic in a computer's
+    /// window draws Modern's places in its own flat, square style; the screen code turns this on
+    /// for that frame. Dots and strokes (`circle`, `stroke`) stay round: they are icon parts.
+    static SQUARE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Turns square mode on or off for the frames drawn on this thread.
+pub fn set_square(on: bool) {
+    SQUARE.with(|s| s.set(on));
+}
+
+fn sq(radius: f32) -> f32 {
+    if SQUARE.with(|s| s.get()) { 0.0 } else { radius }
+}
+
 #[derive(Default)]
 pub struct Batch {
     items: Vec<Instance>,
@@ -210,22 +226,22 @@ impl Batch {
     }
 
     pub fn rect(&mut self, r: Rect, color: Rgba, radius: f32) {
-        self.push(r, color.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
+        self.push(r, color.premul(), [0.0; 4], [sq(radius), 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
     }
 
     /// A rectangle with one radius on its top corners and another on its bottom ones: a row
     /// in the middle of a card is square, the first and last carry the card's corners.
     pub fn rect_tb(&mut self, r: Rect, color: Rgba, top: f32, bottom: f32) {
-        self.push(r, color.premul(), [0.0; 4], [top, 0.0, 0.0, KIND_SHAPE], [0.0, 0.0, bottom, 1.0]);
+        self.push(r, color.premul(), [0.0; 4], [sq(top), 0.0, 0.0, KIND_SHAPE], [0.0, 0.0, sq(bottom), 1.0]);
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, radius: f32, color: Rgba) {
         let r = Rect::new(cx - radius, cy - radius, radius * 2.0, radius * 2.0);
-        self.rect(r, color, radius);
+        self.push(r, color.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
     }
 
     pub fn outline(&mut self, r: Rect, color: Rgba, radius: f32, width: f32) {
-        self.push(r, color.premul(), [0.0; 4], [radius, width, 0.0, KIND_SHAPE], [0.0; 4]);
+        self.push(r, color.premul(), [0.0; 4], [sq(radius), width, 0.0, KIND_SHAPE], [0.0; 4]);
     }
 
     /// Axis-aligned lines only.
@@ -248,24 +264,25 @@ impl Batch {
         for i in 0..=steps {
             let t = i as f32 / steps as f32;
             let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
-            self.rect(Rect::new(x - width / 2.0, y - width / 2.0, width, width), color, width / 2.0);
+            let dot = Rect::new(x - width / 2.0, y - width / 2.0, width, width);
+            self.push(dot, color.premul(), [0.0; 4], [width / 2.0, 0.0, 0.0, KIND_SHAPE], [0.0; 4]);
         }
     }
 
     /// A soft halo `spread` px wide around `r`.
     pub fn glow(&mut self, r: Rect, color: Rgba, radius: f32, spread: f32) {
         let g = Rect::new(r.x - spread, r.y - spread, r.w + spread * 2.0, r.h + spread * 2.0);
-        self.push(g, color.premul(), [0.0; 4], [radius + spread, 0.0, spread, KIND_SHAPE], [0.0; 4]);
+        self.push(g, color.premul(), [0.0; 4], [sq(radius) + spread, 0.0, spread, KIND_SHAPE], [0.0; 4]);
     }
 
     /// An icon from the icon atlas, optionally masked to a rounded shape.
     pub fn image(&mut self, r: Rect, uv: [f32; 4], mask_radius: f32, opacity: f32) {
-        self.push(r, [opacity; 4], uv, [0.0, 0.0, 0.0, KIND_IMAGE], [mask_radius, 0.0, 0.0, 0.0]);
+        self.push(r, [opacity; 4], uv, [0.0, 0.0, 0.0, KIND_IMAGE], [sq(mask_radius), 0.0, 0.0, 0.0]);
     }
 
     /// Frosted glass: the blurred screen behind `r`, under `tint`, clipped to the rounded rect.
     pub fn frost(&mut self, r: Rect, radius: f32, tint: Rgba) {
-        self.push(r, tint.premul(), [0.0; 4], [radius, 0.0, 0.0, KIND_FROST], [0.0; 4]);
+        self.push(r, tint.premul(), [0.0; 4], [sq(radius), 0.0, 0.0, KIND_FROST], [0.0; 4]);
     }
 
     /// Real glass over the page behind it (see `glass`): `tint` is the glass colour (its alpha the
@@ -276,7 +293,7 @@ impl Batch {
             r,
             tint,
             [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
-            [radius, 0.0, 0.0, KIND_GLASS],
+            [sq(radius), 0.0, 0.0, KIND_GLASS],
             [live.touch.0, live.touch.1, 0.0, density],
         );
     }
@@ -297,7 +314,7 @@ impl Batch {
             r,
             tint,
             [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
-            [radius, blur, 1.0, KIND_GLASS],
+            [sq(radius), blur, 1.0, KIND_GLASS],
             [live.touch.0, live.touch.1, 0.0, density],
         );
     }
@@ -309,7 +326,7 @@ impl Batch {
             r,
             color,
             [live.thickness, live.materialise, live.press, if dark { 1.0 } else { 0.0 }],
-            [radius, 0.0, 0.0, KIND_GLASS],
+            [sq(radius), 0.0, 0.0, KIND_GLASS],
             [live.touch.0, live.touch.1, 1.0, density],
         );
     }

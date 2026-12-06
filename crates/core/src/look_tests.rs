@@ -295,7 +295,7 @@ fn the_desktop_sidebar_is_a_flat_column_in_modern() {
     assert!(start > p.y && start + item_h * 5.0 < p.y + p.h);
     st.settings.look = Look::Classic;
     let c = st.sidebar_rect();
-    assert_eq!((c.x, c.y, c.w, c.h), (0.0, 0.0, 232.0, 900.0));
+    assert_eq!((c.x, c.y, c.w, c.h), (0.0, 0.0, 264.0, 900.0), "Classic has the same panel in a computer window");
 }
 
 #[test]
@@ -336,7 +336,7 @@ fn taps_in_the_sidebar_margin_do_nothing_in_modern() {
     // Inside the panel the same row is a tab (More is the two-column page: the tab is lit).
     tap(&mut st, &db, 100.0, row);
     assert_eq!(st.home_tab(), MainTab::ALL[4]);
-    // Classic still takes the whole strip.
+    // Classic has the same inset rows: a tap in the margin does nothing, one on a row picks it.
     let mut c = AppState::new(1.0);
     c.desktop = true;
     c.width = 1400.0;
@@ -344,9 +344,12 @@ fn taps_in_the_sidebar_margin_do_nothing_in_modern() {
     c.height = 900.0;
     c.screen = Screen::Main(MainTab::Library);
     c.settings.look = Look::Classic;
+    c.fit_frame();
     let (cs, ch) = c.sidebar_layout();
     tap(&mut c, &db, 4.0, cs + ch * 4.5);
-    assert_eq!(c.screen, Screen::Main(MainTab::ALL[4]));
+    assert_eq!(c.screen, Screen::Main(MainTab::Library));
+    tap(&mut c, &db, 100.0, cs + ch * 4.5);
+    assert_eq!(c.home_tab(), MainTab::ALL[4]);
 }
 
 #[test]
@@ -381,7 +384,7 @@ fn the_sidebar_hover_follows_the_inset_rows_in_modern() {
     let p = st.sidebar_rect();
     assert!(spot.rect.x >= p.x && spot.rect.x + spot.rect.w <= p.x + p.w, "the wash stays inside the panel");
     st.settings.look = Look::Classic;
-    assert!(st.hover_spot_at(4.0, y).is_some(), "Classic keeps its full strip");
+    assert!(st.hover_spot_at(4.0, y).is_none(), "Classic has the same inset rows");
 }
 
 fn lib_sheet_top(st: &AppState) -> f32 {

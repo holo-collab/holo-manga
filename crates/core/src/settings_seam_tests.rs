@@ -63,8 +63,9 @@ fn every_row_of_every_narrow_section_is_on_the_wide_page_and_does_the_same() {
     let db = MangaDb::open_in_memory().unwrap();
     for sec in WIDE_SECTIONS {
         let narrow = desk(480.0, Screen::SettingsSub(sec));
-        // Classic's one page of every section (Modern's computer has the two-column page).
-        let wide = desk_in(1700.0, Screen::Settings, Look::Classic);
+        // The one page of every section: a computer window under 984 dp (from there the
+        // two-column More page takes over), in either look.
+        let wide = desk_in(940.0, Screen::Settings, Look::Classic);
         let (nrows, wrows) = (narrow.settings_rows(sec), wide.settings_rows(sec));
         assert_eq!(nrows, wrows, "{sec:?}: same names, notes and kinds");
         let lay = wide.settings_wide_layout();
@@ -73,7 +74,7 @@ fn every_row_of_every_narrow_section_is_on_the_wide_page_and_does_the_same() {
         for (i, rc) in b.rows.iter().enumerate() {
             let mut n = desk_in(480.0, Screen::SettingsSub(sec), Look::Classic);
             n.settings_row_tap(sec, i, &db);
-            let mut w = desk_in(1700.0, Screen::Settings, Look::Classic);
+            let mut w = desk_in(940.0, Screen::Settings, Look::Classic);
             let (x, y) = (rc.x + rc.w * 0.5, rc.y + rc.h * 0.5);
             // `settings_wide_tap` takes page positions relative to the header.
             w.scroll_y = 0.0;
