@@ -223,4 +223,15 @@ class TorrentioRouteTest {
         TorrentioRoute({ base }, { false }, peek = { null }).closeTorrent()
         assertTrue(seen.isEmpty())
     }
+
+    @Test
+    fun the_app_waits_longer_than_the_add_on_does_so_its_own_sentence_arrives() {
+        // The add-on waits up to 90 s for a version's details and the client 100 s; the player's
+        // step must outlast both, or "The site did not answer" hides the real reason.
+        assertTrue(TorrentioRoute.resolveWaitS("tio|a|1", 10) * 1000 > TorrentioClient.RESOLVE_MS)
+        assertTrue(TorrentioRoute.videosWaitS(7_340_000_002L, 10) * 1000 > TorrentioClient.CATALOGUE_MS)
+        // Every other source keeps the ordinary step.
+        assertEquals(10L, TorrentioRoute.resolveWaitS("123|a|1", 10))
+        assertEquals(10L, TorrentioRoute.videosWaitS(1234L, 10))
+    }
 }

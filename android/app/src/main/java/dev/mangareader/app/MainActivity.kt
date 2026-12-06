@@ -886,12 +886,12 @@ class MainActivity : Activity() {
      */
     private val openPool = Executors.newCachedThreadPool()
 
-    private fun <T> withDeadline(what: String, timedOut: T, block: () -> T): T {
+    private fun <T> withDeadline(what: String, timedOut: T, limitS: Long = EPISODE_STEP_S, block: () -> T): T {
         val job = openPool.submit(java.util.concurrent.Callable { block() })
         return try {
-            job.get(EPISODE_STEP_S, java.util.concurrent.TimeUnit.SECONDS)
+            job.get(limitS, java.util.concurrent.TimeUnit.SECONDS)
         } catch (e: java.util.concurrent.TimeoutException) {
-            android.util.Log.w("HoloMangaExt", "$what got no answer in ${EPISODE_STEP_S}s; stuck here:")
+            android.util.Log.w("HoloMangaExt", "$what got no answer in ${limitS}s; stuck here:")
             logStuckThreads()
             job.cancel(true)
             timedOut
@@ -915,7 +915,7 @@ class MainActivity : Activity() {
 
     fun onFetchVideos(sourceId: Long, episodeUrl: String) {
         openPool.execute {
-            val (json, err) = withDeadline("Loading the episode's servers", Pair("[]", NO_ANSWER)) {
+            val (json, err) = withDeadline("Loading the episode's servers", Pair("[]", NO_ANSWER), TorrentioRoute.videosWaitS(sourceId, EPISODE_STEP_S)) {
                 extHost.fetchVideos(sourceId, episodeUrl)
             }
             nativeVideosLoaded(json, err)
@@ -924,7 +924,7 @@ class MainActivity : Activity() {
 
     fun onResolveVideo(token: String) {
         openPool.execute {
-            val (json, err) = withDeadline("Getting the video address", Pair("{}", NO_ANSWER)) {
+            val (json, err) = withDeadline("Getting the video address", Pair("{}", NO_ANSWER), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
                 extHost.resolveVideo(token)
             }
             nativeVideoResolved(json, err)

@@ -24,6 +24,16 @@ class TorrentioRoute(
         /** How long the player waits on a read from the add-on (a part that has not arrived yet). */
         const val READ_LIMIT_MS = 120_000
 
+        /** How long the player's step waits for the add-on's own answer (longer than the client waits). */
+        const val VIDEOS_WAIT_S = 30L
+        const val RESOLVE_WAIT_S = 110L
+
+        /** The wait for a list of versions: the add-on's own, or the ordinary step for other sources. */
+        fun videosWaitS(sourceId: Long, normal: Long) = if (ownsSource(sourceId)) VIDEOS_WAIT_S else normal
+
+        /** The wait for a version's address: it may be looking for sharers for a minute and a half. */
+        fun resolveWaitS(token: String, normal: Long) = if (token.startsWith(TOKEN)) RESOLVE_WAIT_S else normal
+
         @Volatile private var shared: TorrentioRoute? = null
 
         /** The app's route: starts the add-on on first use, never before. */
