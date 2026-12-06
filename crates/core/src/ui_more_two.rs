@@ -14,6 +14,8 @@ use super::*;
 /// The list's strip, margins included, in dp. Wide enough for "Reading isn't added to
 /// history" (196 dp of words, the longest note in it) beside its switch, with a little over.
 pub const MORE_PANE_W_DP: f32 = 344.0;
+/// The least the section's column is wide for the two-column page to be used.
+pub const MORE_COLUMN_MIN_DP: f32 = 360.0;
 /// The most the section's column is wide: 720 dp of cards (plus the page's own margins).
 pub const MORE_COLUMN_MAX_DP: f32 = 720.0;
 /// A switch or page row of the list (a name and a note), and a section row (a name).
@@ -63,10 +65,17 @@ fn items() -> impl Iterator<Item = (MoreItem, u8)> {
 }
 
 impl AppState {
-    /// A computer's window in the Modern look with the room for the side panel: where More and
-    /// Settings are one page. (Whatever screen is showing.)
+    /// A computer's window in the Modern look with the room for the side panel, the list and a
+    /// section's column at least 360 dp wide (a window from 984 dp): where More and Settings are
+    /// one page. (Whatever screen is showing.) Between 900 and 984 dp the old pages stay: a
+    /// column that narrow cut the look tiles and the notes.
     pub fn more_two_layout(&self) -> bool {
-        self.desktop && self.modern() && self.settings_one_page()
+        if !(self.desktop && self.modern() && self.settings_one_page()) {
+            return false;
+        }
+        let d = self.density.max(0.01);
+        let room = self.window_width / d - ui_parts::DESK_SIDE_DP - ui_parts::MARGIN_DP - MORE_PANE_W_DP;
+        room >= MORE_COLUMN_MIN_DP
     }
 
     /// The two-column page is showing: the layout has it, and the screen is the More tab, the

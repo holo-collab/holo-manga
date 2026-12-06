@@ -423,8 +423,12 @@ fn a_lit_row_is_square_in_the_middle_of_a_card_and_round_at_its_ends() {
     r.load_fonts();
     let mut pages = PagePass::new(&gl);
     let (_db, mut st) = pg::base(true, Look::Modern);
+    // The More tab is the two-column page now: its Library section is one card of many rows.
     st.screen = Screen::Main(MainTab::More);
     desk(&mut st, 1280.0, 800.0);
+    st.fit_frame();
+    st.screen = Screen::SettingsSub(manga_core::ui::SettingsSection::Library);
+    st.fit_frame();
     let size = (st.window_w() as u32, st.height as u32);
     let plain = shot(&gl, &mut r, &mut pages, &mut st);
     // The page's rows, found by asking what is lit at each height.

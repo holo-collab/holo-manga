@@ -724,7 +724,7 @@ fn every_list_page_starts_beside_the_panel_and_shares_its_width_rule_at_every_wi
                 assert_eq!(st.side_frame(), if look == Look::Modern { 264.0 } else { 232.0 } * 1.5, "{tag}");
                 // Modern's More and Settings are the one two-column page: its list sits beside the
                 // panel and the section's column (up to 720 of cards) beside the list.
-                let two_col = look == Look::Modern && matches!(page, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_));
+                let two_col = look == Look::Modern && win >= 984.0 && matches!(page, Screen::Main(MainTab::More) | Screen::Settings | Screen::SettingsSub(_));
                 let pane = if two_col { MORE_PANE_W_DP * 1.5 } else { 0.0 };
                 let (room, cap) = if two_col { (room - MORE_PANE_W_DP, 720.0) } else { (room, *cap) };
                 assert_eq!(st.width, (room * 1.5).min(cap * 1.5 + margins), "{tag}: the room, up to the page's widest");

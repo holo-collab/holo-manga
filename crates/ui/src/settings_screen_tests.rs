@@ -290,8 +290,9 @@ fn the_wide_page_toggle_notes_are_never_cut() {
                 st.width = wide * dens;
                 st.height = 900.0 * dens;
                 st.set_window_width(wide * dens);
+                // (Modern's computer shows these two rows on the two-column page now; the wide
+                // page's own layout is still built the same way, and is what this checks.)
                 st.screen = Screen::Settings;
-                assert!(st.settings_wide(), "{wide}");
                 let pal = palette(&st);
                 let (em, wt) = (pal.px(Role::RowDesc, dens), pal.weight(Role::RowDesc));
                 let rows = st.appearance_toggle_rows();

@@ -588,3 +588,20 @@ fn a_pick_list_opens_at_its_own_row_inside_the_window_and_a_choice_is_taken() {
         assert_eq!(st.screen, Screen::SettingsSub(SettingsSection::Library));
     }
 }
+
+#[test]
+fn between_900_and_984_dp_the_old_pages_stay_because_the_column_would_be_too_narrow() {
+    for w in [900.0, 960.0, 983.0] {
+        let (db, mut st) = app(w, 800.0, 1.0, Look::Modern, true);
+        st.switch_main_tab(MainTab::More, &db);
+        st.fit_frame();
+        assert!(!st.more_two_col(), "{w} dp");
+        assert_eq!(st.screen, Screen::Main(MainTab::More));
+        st.push_screen(Screen::Settings);
+        st.fit_frame();
+        assert!(st.settings_wide(), "{w} dp keeps the one page of every section");
+    }
+    let (_db, st) = more(984.0, 800.0, 1.0);
+    assert!(st.more_two_col(), "984 dp is the least");
+    assert!(st.width >= 360.0, "the column is at least 360 dp: {}", st.width);
+}

@@ -173,3 +173,14 @@ fn nothing_in_the_list_is_cut() {
         }
     }
 }
+
+#[test]
+fn the_narrowest_window_with_two_columns_still_draws_both() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for (dark, sec, tag) in [(true, SettingsSection::Appearance, "984-appearance"), (false, SettingsSection::DataStorage, "984-data")] {
+        let (_db, mut st) = page(dark, 984.0, 700.0, 1.0, sec);
+        assert!(st.more_two_col());
+        let px = shot(&gl, &mut r, &mut pages, &mut st, tag);
+        assert_eq!(px.len(), (st.window_w() as usize) * (st.height as usize) * 4);
+    }
+}

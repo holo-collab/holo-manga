@@ -129,7 +129,8 @@ impl AppState {
 
     /// The Frosted glass row has a second line to read in full, so it is marked two-line.
     pub fn frosted_row_two(&self) -> bool {
-        !self.desktop
+        // (A computer's two-column page has a narrower column than its one wide page.)
+        !self.desktop || self.more_two_col()
     }
 
     fn frosted_row_h(&self) -> f32 {
