@@ -39,6 +39,22 @@ pub struct VideoOption {
     pub headers: Vec<(String, String)>,
     pub subtitles: Vec<Track>,
     pub audio: Vec<Track>,
+    /// The grey line under a version's title (the release name). Empty for other sources.
+    pub detail: String,
+    /// The size of a version in bytes, and how many are sharing it; 0 when not told.
+    pub bytes: u64,
+    pub sharers: u32,
+}
+
+/// What the Torrentio add-on says about the version being loaded (one answer of its `/stats`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TorrentStats {
+    pub down_bps: u64,
+    pub sharers: u32,
+    pub have_bytes: u64,
+    pub waited_ms: u64,
+    /// The phone is on mobile data and the add-on may not use it.
+    pub blocked: bool,
 }
 
 /// A server ("hoster") and its videos. A lazy server has no videos until loaded.
@@ -168,6 +184,12 @@ pub struct PlayerState {
     /// `Some(true)` upright, `Some(false)` sideways, `None` as the player opened. It is kept
     /// from one episode to the next and dropped when the player closes.
     pub upright_lock: Option<bool>,
+    /// The torrent being loaded or played (its hash), the last numbers the add-on gave, the
+    /// words made from them, and when the numbers are asked for next.
+    pub torrent_hash: Option<String>,
+    pub torrent: Option<TorrentStats>,
+    pub torrent_line: String,
+    pub torrent_poll_at: u64,
 }
 
 impl PlayerState {
@@ -224,6 +246,10 @@ impl PlayerState {
             upright_lock: None,
             clock_text: (String::new(), String::new()),
             clock_key: (-1, -1),
+            torrent_hash: None,
+            torrent: None,
+            torrent_line: String::new(),
+            torrent_poll_at: 0,
         }
     }
 
@@ -341,6 +367,9 @@ pub fn parse_video(v: &serde_json::Value) -> VideoOption {
         headers: json_headers(v),
         subtitles: json_tracks(v, "subtitles"),
         audio: json_tracks(v, "audio"),
+        detail: s("detail"),
+        bytes: v.get("bytes").and_then(|x| x.as_u64()).unwrap_or(0),
+        sharers: v.get("sharers").and_then(|x| x.as_u64()).unwrap_or(0).min(u32::MAX as u64) as u32,
     }
 }
 

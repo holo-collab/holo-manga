@@ -26,10 +26,12 @@ pub enum ModalKind {
     CoverMenu,
     LibraryPanel,
     Migrate,
+    /// The Torrentio add-on's version list (the episode list's panel with other rows).
+    Versions,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 11] = [
+    pub const ALL: [ModalKind; 12] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::Jump,
@@ -41,6 +43,7 @@ impl ModalKind {
         ModalKind::CoverMenu,
         ModalKind::LibraryPanel,
         ModalKind::Migrate,
+        ModalKind::Versions,
     ];
 }
 
@@ -64,7 +67,7 @@ impl AppState {
         // The chapter and episode list over the reader or the player.
         if self.jump_open {
             if let Some(l) = self.jump_layout() {
-                return Some((ModalKind::Jump, l.panel));
+                return Some((if self.versions_open() { ModalKind::Versions } else { ModalKind::Jump }, l.panel));
             }
         }
         match self.screen {

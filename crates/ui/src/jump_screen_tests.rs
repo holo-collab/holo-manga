@@ -124,7 +124,7 @@ pub(crate) fn player_with_list(look: Look, glass: bool, size: (&str, f32, f32, f
     st
 }
 
-fn rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, player: bool) -> (Vec<u8>, Vec<manga_draw::batch::Instance>) {
+pub(crate) fn rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, player: bool) -> (Vec<u8>, Vec<manga_draw::batch::Instance>) {
     let size = (st.width as u32, st.height as u32);
     let mut batch = Batch::new();
     let mut px = Vec::new();
@@ -145,7 +145,7 @@ fn rest(gl: &Gl, r: &mut Renderer, pages: &mut PagePass, st: &mut AppState, play
     (px, batch.instances().to_vec())
 }
 
-fn differ(a: &[u8], b: &[u8], w: u32, area: manga_draw::Rect) -> f32 {
+pub(crate) fn differ(a: &[u8], b: &[u8], w: u32, area: manga_draw::Rect) -> f32 {
     let (x0, y0, x1, y1) = (area.x.max(0.0) as u32, area.y.max(0.0) as u32, (area.x + area.w) as u32, (area.y + area.h) as u32);
     let (mut n, mut total) = (0usize, 0usize);
     for y in y0..y1 {

@@ -40,6 +40,8 @@ pub struct JumpList {
     pub count: String,
     /// The open chapter's place in `rows`.
     pub current: Option<usize>,
+    /// The Torrentio add-on's versions, not chapters or episodes.
+    pub versions: bool,
 }
 
 /// Where the parts of the open panel are.
@@ -139,7 +141,7 @@ impl AppState {
         let unit = if anime { "episode" } else { "chapter" };
         let count = format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
         let current = rows.iter().position(|r| r.current);
-        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current })
+        Some(JumpList { rows, title: if anime { "Episodes" } else { "Chapters" }, count, current, versions: false })
     }
 
     /// The list now open, if one is.
@@ -149,6 +151,10 @@ impl AppState {
 
     /// The button the panel opens from.
     pub fn jump_anchor(&self) -> Rect {
+        // The version list grows out of the settings button, where "Quality" lives.
+        if self.versions_open() {
+            return self.player_settings_rect();
+        }
         match self.screen {
             Screen::Player => self.player_list_rect(),
             _ => self.reader_list_button(),
@@ -158,6 +164,11 @@ impl AppState {
     /// Opens the panel with the open chapter in view.
     pub fn open_jump_list(&mut self) {
         let Some(list) = self.jump_build() else { return };
+        self.open_jump_with(list);
+    }
+
+    /// Opens the panel with the rows it is given (chapters, episodes or versions).
+    pub(crate) fn open_jump_with(&mut self, list: JumpList) {
         self.jump_list = Some(Arc::new(list));
         self.jump_open = true;
         self.jump_vel = 0.0;
@@ -372,7 +383,12 @@ impl AppState {
     /// and that chapter (or episode) opens in place. Picking the open one only closes.
     pub fn jump_pick(&mut self, pos: usize, now_ms: u64, db: &MangaDb) {
         let Some(row) = self.jump_rows().and_then(|l| l.rows.get(pos)).cloned() else { return };
+        let versions = self.versions_open();
         self.close_jump_list();
+        if versions {
+            self.pick_version(row.idx);
+            return;
+        }
         if row.current {
             return;
         }

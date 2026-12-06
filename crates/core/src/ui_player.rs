@@ -335,7 +335,7 @@ impl AppState {
 
     /// True while the player needs periodic ticks (controls timer, long press, gesture label).
     pub fn player_wants_tick(&self) -> bool {
-        self.player.as_ref().is_some_and(|p| p.osd_visible || p.down.is_some() || p.hud.is_some() || p.note.is_some() || p.locked)
+        self.player.as_ref().is_some_and(|p| p.osd_visible || p.down.is_some() || p.hud.is_some() || p.note.is_some() || p.locked || (p.torrent_hash.is_some() && (p.loading || p.buffering)))
     }
 
     /// The player tells the person something in a sentence on the video (a few seconds).
@@ -347,6 +347,7 @@ impl AppState {
     }
 
     pub fn player_tick(&mut self, now: u64) {
+        self.torrent_poll(now);
         let jump = self.jump_open;
         let Some(p) = self.player.as_mut() else { return };
         if p.note.as_ref().is_some_and(|(_, until)| now >= *until) {
@@ -542,6 +543,10 @@ impl AppState {
     }
 
     fn player_tap(&mut self, x: f32, y: f32, now: u64, db: &MangaDb) {
+        // The 30-second message's button: the version list again.
+        if self.player.as_ref().is_some_and(|p| !p.drawer_open && !p.locked) && self.player_torrent_tap(x, y) {
+            return;
+        }
         let w = self.width;
         let back = self.player_back_rect();
         let lock = self.player_lock_rect();

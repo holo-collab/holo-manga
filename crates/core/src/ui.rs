@@ -273,6 +273,12 @@ pub enum AppCmd {
     ReloadExtensions,
     /// Download the Torrentio add-on (its row's Download button).
     GetTorrentio,
+    /// Ask the Torrentio add-on how the version being loaded is doing (`GET /stats?hash=`) and
+    /// answer with `on_torrent_stats`. The core asks about once a second while a version loads
+    /// or buffers and stops when it plays smoothly.
+    PollTorrentStats { hash: String },
+    /// The player closed: tell the Torrentio add-on (`POST /close`).
+    CloseTorrent,
     FetchSourceFeed {
         source_id: i64,
         feed: BrowseFeed,
@@ -5251,6 +5257,15 @@ impl AppState {
     /// tried, else asks for the list once more (sites hide their own failures behind an
     /// empty list), else says so and waits for a tap on the message.
     pub(crate) fn play_or_look_further(&mut self) {
+        // The Torrentio add-on's episodes list the versions first and wait for a pick.
+        if self.versions_first() && !self.version_rows().is_empty() {
+            if let Some(p) = self.player.as_mut() {
+                p.error = None;
+                p.loading = false;
+            }
+            self.open_versions_list();
+            return;
+        }
         let quality = self.settings.player_quality.clone();
         let Some(p) = self.player.as_mut() else { return };
         if let Some((s, v)) = crate::player::pick_video(&p.servers, &quality) {
@@ -5333,6 +5348,11 @@ impl AppState {
         }
         let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
         let video = crate::player::parse_video(&v);
+        // A version that was picked and then left for another: its answer is not wanted.
+        if Self::is_addon_token(&video.token) && p.current_video().is_some_and(|c| c.token != video.token) {
+            p.loading = true;
+            return;
+        }
         self.start_video(video);
     }
 
@@ -5347,6 +5367,14 @@ impl AppState {
         let pos = p.servers.iter().enumerate().find_map(|(si, s)| {
             s.videos.iter().position(|x| x.token == video.token).map(|vi| (si, vi))
         });
+        // The add-on names the file; the list keeps the row's own words (quality, size, sharers).
+        let mut video = video;
+        if Self::is_addon_token(&video.token)
+            && let Some((si, vi)) = pos
+        {
+            let row = &p.servers[si].videos[vi];
+            (video.title, video.detail, video.bytes, video.sharers) = (row.title.clone(), row.detail.clone(), row.bytes, row.sharers);
+        }
         if let Some((si, vi)) = pos {
             p.servers[si].videos[vi] = video.clone();
             p.current = Some((si, vi));
@@ -5362,7 +5390,9 @@ impl AppState {
         if let Some(t) = p.sub_track.and_then(|i| video.subtitles.get(i)) {
             self.cmds.push(AppCmd::FetchSubtitle { url: t.url.clone(), headers: video.headers.clone() });
         }
+        // An add-on's address is good for this run of the add-on only: it is never kept.
         if !video.token.starts_with(crate::player::LOCAL_TOKEN)
+            && !Self::is_addon_token(&video.token)
             && let Some(current) = p.current
         {
             let key = (p.manga.source_id, p.episode().url.clone());
@@ -5458,6 +5488,7 @@ impl AppState {
 
     pub fn close_player(&mut self, db: &MangaDb) {
         self.close_jump_list();
+        self.torrent_close();
         self.player_progress(db, true);
         if let Some(p) = self.player.take() {
             self.screen = p.return_to;
@@ -9251,6 +9282,13 @@ mod addons_tests;
 #[cfg(test)]
 #[path = "torrentio_hidden_tests.rs"]
 mod torrentio_hidden_tests;
+
+#[cfg(test)]
+#[path = "versions_tests.rs"]
+mod versions_tests;
+#[path = "ui_versions.rs"]
+mod ui_versions;
+pub use ui_versions::VersionRow;
 #[cfg(test)]
 #[path = "settings_notes_tests.rs"]
 mod settings_notes_tests;
