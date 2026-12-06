@@ -94,3 +94,5 @@ mod chapter_row_screen_tests;
 mod frostless_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod corner_gap_tests;
+#[cfg(all(test, feature = "wgpu"))]
+mod prompt_phone_screen_tests;

@@ -16,23 +16,61 @@ use crate::palette::{palette, Role};
 /// under it when there is one (why the last try failed), the field, Cancel and OK. Returns where
 /// they are.
 pub fn draw_text_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, title: &str, message: &str) -> gp::TextDialog {
+    let t = gp::text_dialog(st.window_w(), st.height, !message.is_empty(), st.density);
+    draw_text_dialog_at(gl, r, batch, st, t, title, message, true);
+    t
+}
+
+/// The phone's own question box (an open `st.phone_prompt`), over everything else: the same
+/// parts as the computer's, placed above the keyboard. The letters are the phone's own typing
+/// line laid over the field, so none are drawn here.
+pub fn draw_phone_prompt(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+    let (Some(p), Some(t)) = (st.phone_prompt.as_ref(), st.phone_prompt_rects()) else { return };
+    draw_text_dialog_at(gl, r, batch, st, t, p.title(), p.message(), p.is_error());
+}
+
+/// The box in the places `t` gives. `error`: the message line is red (why the last try failed),
+/// otherwise it is the grey hint under the title. Modern's alert is rounded glass colour with a
+/// filled rounded field, a grey Cancel and a filled OK; Classic's is square and flat: its panel
+/// and edge, a flat field with the accent line under it, square flat buttons.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_dialog_at(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState, t: gp::TextDialog, title: &str, message: &str, error: bool) {
     let pal = palette(st);
     let d = st.density;
-    let t = gp::text_dialog(st.window_w(), st.height, !message.is_empty(), d);
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.window_w(), st.height));
-    // This layer is drawn over the finished window, with nothing captured behind it: the panel
-    // is the glass colour, solid, with Frosted glass on or off.
-    glass::draw_dialog_frame(batch, pal, d, t.panel, glass::Fill::Solid, crate::draw_ui::bg(st));
+    if pal.round {
+        // This layer is drawn over the finished window, with nothing captured behind it: the panel
+        // is the glass colour, solid, with Frosted glass on or off.
+        glass::draw_dialog_frame(batch, pal, d, t.panel, glass::Fill::Solid, crate::draw_ui::bg(st));
+    } else {
+        batch.rect(t.panel, Rgba::hex(pal.menu), 0.0);
+        batch.outline(t.panel, Rgba::hex(pal.accent).with_alpha(0.55), 0.0, d);
+    }
     let pad = gp::DIALOG_PAD_DP * d;
     let room = t.panel.w - 2.0 * pad;
     let (tem, bem) = (pal.px(Role::Heading, d), pal.px(Role::Body, d));
     r.text(gl, batch, title, t.panel.x + pad, label_baseline(t.panel.y + pad, 22.0 * d, tem), tem, room, Rgba::hex(pal.text), pal.weight(Role::Heading));
     if !message.is_empty() {
         let top = t.panel.y + (gp::DIALOG_PAD_DP + 22.0 + 6.0) * d;
-        r.text(gl, batch, message, t.panel.x + pad, label_baseline(top, gp::ALERT_LINE_DP * d, bem), bem, room, Rgba::hex(pal.error_text), pal.weight(Role::Body));
+        let ink = if error { pal.error_text } else { pal.sub };
+        let lines = crate::draw_ui::wrap_lines(r, message, bem, room, 2, pal.weight(Role::Body));
+        for (i, line) in lines.iter().enumerate() {
+            let y = top + i as f32 * gp::ALERT_LINE_DP * d;
+            r.text(gl, batch, line, t.panel.x + pad, label_baseline(y, gp::ALERT_LINE_DP * d, bem), bem, room, Rgba::hex(ink), pal.weight(Role::Body));
+        }
     }
-    glass::draw_search_field(batch, pal, d, t.field, t.field.h * 0.5, 1.0);
-    glass::draw_secondary_button(gl, r, batch, pal, d, t.cancel, "Cancel");
-    crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));
-    t
+    if pal.round {
+        glass::draw_search_field(batch, pal, d, t.field, t.field.h * 0.5, 1.0);
+        glass::draw_secondary_button(gl, r, batch, pal, d, t.cancel, "Cancel");
+        crate::grow::flat_lenses(|| glass::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false));
+    } else {
+        // A dark well with the accent line under it; Cancel a flat lighter square.
+        batch.rect(t.field, Rgba::hex(pal.bg), 0.0);
+        batch.rect(Rect::new(t.field.x, t.field.y + t.field.h - 2.0 * d, t.field.w, 2.0 * d), Rgba::hex(pal.accent), 0.0);
+        batch.rect(t.cancel, Rgba::hex(pal.div), 0.0);
+        let em = pal.px(Role::Button, d);
+        let lw = r.measure("Cancel", em, t.cancel.w, pal.weight(Role::Button));
+        r.text(gl, batch, "Cancel", t.cancel.x + (t.cancel.w - lw) * 0.5, label_baseline(t.cancel.y, t.cancel.h, em), em, t.cancel.w, Rgba::hex(pal.text), pal.weight(Role::Button));
+        crate::parts::draw_button(gl, r, batch, pal, d, t.ok, "OK", manga_core::ui::ui_parts::ButtonKind::Primary, false);
+    }
 }
