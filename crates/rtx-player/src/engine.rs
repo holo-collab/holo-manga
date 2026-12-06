@@ -737,6 +737,14 @@ struct State {
     h: u32,
 }
 
+/// Is the person waiting for the picture? From the pick until the first frame, after a seek
+/// until the new picture, and whenever mpv waits for the network. A paused video is not waiting
+/// (mpv's `core-idle` is true then too). Without this a window that has the address but no
+/// frame yet is plain black, with no spinner and no add-on numbers.
+pub fn is_waiting(paused: bool, cache_wait: bool, core_idle: bool) -> bool {
+    cache_wait || (core_idle && !paused)
+}
+
 /// Video formats this computer's player library can't decode, from mpv's "decoder-list".
 /// OpenH264 alone doesn't count: it can't play the H.264 that streams use. Fedora's own
 /// library ships without H.264 and HEVC, and lists only OpenH264.
@@ -825,6 +833,11 @@ struct Player<'a> {
     fps: f64,
     speed: f64,
     paused: bool,
+    /// mpv says it waits for the network cache.
+    cache_wait: bool,
+    /// mpv's `core-idle`: nothing is being shown or played yet (at the start, after a seek, or
+    /// while it waits). True before the first property arrives.
+    core_idle: bool,
     live_frames: u32,
     late_streak: u32,
     /// How far the upscaler enlarges now (lowered when the card is out of time, and the
@@ -924,6 +937,7 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         ("duration", Kind::Double),
         ("pause", Kind::Flag),
         ("paused-for-cache", Kind::Flag),
+        ("core-idle", Kind::Flag),
         ("seeking", Kind::Flag),
         ("container-fps", Kind::Double),
         ("estimated-vf-fps", Kind::Double),
@@ -963,6 +977,8 @@ fn run(opts: Options, tx: Sender<In>, rx: Receiver<In>, shared: Arc<Shared>, not
         fps: 0.0,
         speed: 1.0,
         paused: false,
+        cache_wait: false,
+        core_idle: true,
         live_frames,
         late_streak: 0,
         up_size: UpSize::Screen,
@@ -1122,7 +1138,8 @@ impl Player<'_> {
                     ("time-pos", Value::Double(t)) => self.state.pos_ms = (t * 1000.0) as i64,
                     ("duration", Value::Double(t)) => self.state.dur_ms = (t * 1000.0) as i64,
                     ("pause", Value::Flag(p)) => self.paused = p,
-                    ("paused-for-cache", Value::Flag(b)) => self.state.buffering = b,
+                    ("paused-for-cache", Value::Flag(b)) => self.cache_wait = b,
+                    ("core-idle", Value::Flag(b)) => self.core_idle = b,
                     ("container-fps", Value::Double(f)) if f > 0.0 => self.fps = f,
                     ("estimated-vf-fps", Value::Double(f)) if self.fps <= 0.0 => self.fps = f,
                     ("speed", Value::Double(s)) => self.speed = s,
@@ -1145,6 +1162,7 @@ impl Player<'_> {
             }
         }
         self.state.playing = !self.paused;
+        self.state.buffering = is_waiting(self.paused, self.cache_wait, self.core_idle);
         self.state.w = self.video.0;
         self.state.h = self.video.1;
         self.tell();
@@ -1633,6 +1651,19 @@ mod tests {
         assert_eq!(unplayable_formats(FEDORA), vec!["h264", "hevc"], "OpenH264 can't play what streams use");
         assert!(unplayable_formats(FULL).is_empty());
         assert!(unplayable_formats("").is_empty(), "no list: don't guess");
+    }
+
+    #[test]
+    fn the_window_waits_from_the_start_until_the_first_picture() {
+        use super::is_waiting;
+        // The address is known, no frame yet (mpv: core-idle, not paused, no cache wait): waiting.
+        assert!(is_waiting(false, false, true), "the black window before the first frame is a wait");
+        // Playing: not waiting. Paused by the person: not waiting either.
+        assert!(!is_waiting(false, false, false));
+        assert!(!is_waiting(true, false, true));
+        // The network cache ran dry: waiting, as before.
+        assert!(is_waiting(false, true, true));
+        assert!(is_waiting(true, true, true));
     }
 
     #[test]
