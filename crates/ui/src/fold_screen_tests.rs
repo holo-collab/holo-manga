@@ -249,6 +249,32 @@ fn the_rails_shadow_in_light_is_faint_but_there() {
     }
 }
 
+/// On a light page the rail is the same flat white glass as the bottom bar: nothing scrolls under
+/// it, so it has nothing to bend, and it must not come out grey or shaded like a tube.
+#[test]
+fn the_rail_on_a_light_page_is_flat_white_glass() {
+    let Some((gl, mut r, mut pages)) = gpu() else { return eprintln!("no graphics card: skipped") };
+    for tab in [MainTab::Library, MainTab::More] {
+        let (db, mut st) = fold_at(false, Look::Modern, 12, 0, D, W as f32, H as f32);
+        st.switch_main_tab(tab, &db);
+        let mut b = Batch::new();
+        for _ in 0..30 {
+            st.advance_motion_ms(100.0);
+            draw_app(&gl, &mut r, &mut pages, &mut b, &mut st);
+        }
+        let img = gl.capture((W, H));
+        let lum = |x: f32, y: f32| -> f32 { let i = ((y as u32 * W + x as u32) * 4) as usize; (img[i] as f32 + img[i + 1] as f32 + img[i + 2] as f32) / 3.0 };
+        let p = st.rail_panel_rect();
+        // Between two tabs that are not chosen (History and Browse), clear of the icons.
+        let (a, c) = (st.rail_tab_rect(2), st.rail_tab_rect(3));
+        let y = (a.y + a.h + c.y) * 0.5;
+        let across: Vec<f32> = [0.2, 0.35, 0.5, 0.65, 0.8].iter().map(|f| lum(p.x + p.w * f, y)).collect();
+        assert!(across.iter().all(|v| *v >= 240.0), "{tab:?}: the rail is white glass: {across:?}");
+        let (lo, hi) = (across.iter().cloned().fold(f32::MAX, f32::min), across.iter().cloned().fold(f32::MIN, f32::max));
+        assert!(hi - lo <= 4.0, "{tab:?}: and flat from side to side: {across:?}");
+    }
+}
+
 /// Above and below the rail's short panel the strip is the page's own colour: no leftover
 /// strip, tint or line (a little way off the panel, where its shadow has gone).
 #[test]

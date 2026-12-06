@@ -2157,7 +2157,13 @@ fn draw_glass_rail(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
         // screen shows a shadow far more than a small control's rounded one does.
         let strength = if glass::is_dark(pal) { 1.0 } else { 0.4 };
         glass::shadow_sized(batch, pal, d, panel, radius, strength, panel.w / d);
-        batch.glass(panel, radius, manga_draw::glass::tint(glass::is_dark(pal)), glass::is_dark(pal), d, glass::live());
+        // Nothing scrolls under the rail (pages start beside it), so it has nothing to blur or
+        // bend: the glass colour itself, flat, with the panel's thin line, as the bottom bar looks
+        // over a plain page. (Real glass here saw the empty screen behind the strip and came out
+        // grey and shaded on a light page.)
+        let dark = glass::is_dark(pal);
+        batch.glass_flat(panel, radius, Rgba::hex(pal.glass).0, dark, d, glass::live());
+        batch.outline(panel, if dark { Rgba::hex(0xFFFFFF).with_alpha(0.16) } else { Rgba::hex(0x000000).with_alpha(0.06) }, radius, d);
     } else {
         batch.rect(panel, Rgba::hex(pal.card), radius);
     }
