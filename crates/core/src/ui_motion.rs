@@ -184,6 +184,11 @@ impl AppState {
         if pg2 != self.motion.pick.to {
             self.motion.pick.go(pg2);
         }
+        if self.search_wait.is_some() && (self.motion.search.x >= 0.55 || self.motion.reduced || !self.search_active) {
+            if let Some(c) = self.search_wait.take().filter(|_| self.search_active) {
+                self.cmds.push(c);
+            }
+        }
         let sg = self.search_goal();
         if sg != self.motion.search.to {
             self.motion.search.go(sg);
@@ -236,6 +241,7 @@ impl AppState {
             || self.toast_goal() != self.motion.toast.to
             || self.mini_goal() != self.motion.mini.to
             || self.search_goal() != self.motion.search.to
+            || self.search_wait.is_some()
             || (if self.tray_on() { 1.0 } else { 0.0 }) != self.motion.pick.to
             || (self.floating_bar() && self.tab_goal().is_some_and(|g| g != self.motion.tab_x.to))
     }

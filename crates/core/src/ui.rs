@@ -1170,6 +1170,9 @@ pub struct AppState {
     pub search_from: Option<Rect>,
     /// The next close of the inline search shrinks its field back into the button.
     pub(crate) search_shrink: bool,
+    /// The typing box's command, held while the field grows (the native box would show at its
+    /// final place over the growing glass); sent when the field has mostly grown.
+    pub(crate) search_wait: Option<AppCmd>,
     /// The device asks for less motion (told by the host); the Appearance switch can override it.
     pub system_reduced: bool,
     /// The title menu that is shrinking back into its button after a tap closed it.
@@ -1571,6 +1574,7 @@ impl AppState {
             press_over: None,
             search_from: None,
             search_shrink: false,
+            search_wait: None,
             system_reduced: false,
             menu_ghost: None,
             pop_ghost: None,
@@ -2596,7 +2600,7 @@ impl AppState {
     /// Shows the box over the top bar; `focus` raises the keyboard into it.
     fn show_inline_search(&mut self, initial: String, hint: &str, focus: bool) {
         let d = self.density;
-        self.begin_search_motion(focus);
+        let growing = self.begin_search_motion(focus);
         self.search_active = true;
         self.search_text = initial.clone();
         let (top_px, height_px, left_px, right_px) = match (self.search_field_rect(), self.search_clear_rect()) {
@@ -2610,7 +2614,13 @@ impl AppState {
                 (if self.modern() { 72.0 } else { 48.0 } * d + self.col_inset()).round() as i32,
             ),
         };
-        self.cmds.push(AppCmd::ShowInlineSearch { show: true, focus, initial, hint: hint.to_string(), top_px, height_px, left_px, right_px });
+        let cmd = AppCmd::ShowInlineSearch { show: true, focus, initial, hint: hint.to_string(), top_px, height_px, left_px, right_px };
+        if growing && !self.motion.reduced {
+            self.search_wait = Some(cmd);
+        } else {
+            self.search_wait = None;
+            self.cmds.push(cmd);
+        }
     }
 
     /// The search applied to the screen showing now, and the box's hint
@@ -2706,9 +2716,9 @@ impl AppState {
     /// Starts the field's growth out of the search button the finger just tapped (a tap that
     /// opens the box); any other way in (a page that arrives with its search applied) has the
     /// field whole at once.
-    fn begin_search_motion(&mut self, tapped: bool) {
+    fn begin_search_motion(&mut self, tapped: bool) -> bool {
         if self.search_active || self.inline_field_rect().is_none() {
-            return;
+            return false;
         }
         let at = (self.touch.start_x, self.touch.start_y);
         let from = if tapped { self.header_rects().boxes.iter().take(self.header_rects().n_boxes).find(|b| b.contains(at.0, at.1)).copied() } else { None };
@@ -2717,8 +2727,12 @@ impl AppState {
             Some(b) => {
                 self.search_from = Some(b);
                 (m.x, m.v, m.to) = (0.0, 0.0, 0.0);
+                true
             }
-            None => (m.x, m.v, m.to) = (1.0, 0.0, 1.0),
+            None => {
+                (m.x, m.v, m.to) = (1.0, 0.0, 1.0);
+                false
+            }
         }
     }
 
@@ -2728,6 +2742,7 @@ impl AppState {
             let m = &mut self.motion.search;
             (m.x, m.v, m.to) = (0.0, 0.0, 0.0);
         }
+        self.search_wait = None;
         if self.search_active {
             self.search_active = false;
             self.cmds.push(AppCmd::ShowInlineSearch {

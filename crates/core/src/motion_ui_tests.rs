@@ -708,6 +708,44 @@ fn a_tap_on_the_search_button_grows_the_field_out_of_it_and_back_shrinks_it_into
     assert!(!st.needs_scroll_frame(), "nothing runs at rest");
 }
 
+fn box_shown(st: &AppState) -> bool {
+    st.cmds.iter().any(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. }))
+}
+
+#[test]
+fn the_typing_box_and_keyboard_come_when_the_field_has_mostly_grown_not_before() {
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.cmds.clear();
+    open_search_by_tap(&mut st, &db);
+    assert!(!box_shown(&st), "the native box would sit over the growing field at its final place");
+    st.advance_motion_ms(16.0);
+    assert!(!box_shown(&st));
+    for _ in 0..25 {
+        st.advance_motion_ms(16.0);
+    }
+    assert!(box_shown(&st), "it comes once the field is most of the way");
+    let n = st.cmds.iter().filter(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).count();
+    st.advance_motion_ms(1000.0);
+    assert_eq!(st.cmds.iter().filter(|c| matches!(c, AppCmd::ShowInlineSearch { show: true, .. })).count(), n, "once only");
+    // Opened with the same tap and closed again before it came: nothing is shown late.
+    let (db, mut st) = base(Look::Modern);
+    st.settings.frosted_glass = true;
+    st.cmds.clear();
+    open_search_by_tap(&mut st, &db);
+    let cl = st.content_left();
+    tap(&mut st, &db, cl + 30.0, 100.0);
+    for _ in 0..60 {
+        st.advance_motion_ms(16.0);
+    }
+    assert!(!box_shown(&st), "closed before it came: it never shows");
+    // A programmatic open (no finger on a button) shows it at once, as before.
+    let (_db, mut st) = base(Look::Modern);
+    st.cmds.clear();
+    st.open_inline_search(String::new(), "Search...");
+    assert!(box_shown(&st));
+}
+
 #[test]
 fn leaving_the_page_with_the_search_open_or_arriving_with_one_applied_has_no_growth() {
     let (db, mut st) = base(Look::Modern);
