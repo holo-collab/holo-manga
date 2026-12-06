@@ -41,6 +41,29 @@ impl SelAction {
 }
 
 impl SelAction {
+    /// `label` in an anime's words: an episode is watched, not read.
+    pub fn label_for(self, desktop: bool, anime: bool) -> &'static str {
+        match self {
+            SelAction::MarkRead if anime => "Mark watched",
+            SelAction::MarkUnread if anime => "Mark unwatched",
+            SelAction::EarlierRead if anime && desktop => "Mark earlier watched",
+            SelAction::EarlierRead if anime => "Earlier watched",
+            _ => self.label(desktop),
+        }
+    }
+
+    /// `tray_label` in an anime's words.
+    pub fn tray_label_for(self, desktop: bool, anime: bool) -> &'static str {
+        if desktop {
+            return self.label_for(true, anime);
+        }
+        match self {
+            SelAction::MarkRead if anime => "Watched",
+            SelAction::MarkUnread if anime => "Unwatched",
+            _ => self.tray_label(false),
+        }
+    }
+
     /// The word under the icon in the bottom tray: short enough for one line in a fifth of a
     /// 360 dp phone (the full `label` is the computer's, where columns are wide).
     pub fn tray_label(self, desktop: bool) -> &'static str {

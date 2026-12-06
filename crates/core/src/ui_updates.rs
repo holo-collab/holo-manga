@@ -453,7 +453,13 @@ impl AppState {
             let u = &self.updates[newest];
             if self.glass_page() {
                 // The boards' second line: the chapter, then where it stands.
-                let state = if u.downloaded { "Downloaded" } else if u.read { "Read" } else { "New" };
+                let state = if u.downloaded {
+                    "Downloaded"
+                } else if u.read {
+                    if self.kind() == 1 { "Watched" } else { "Read" }
+                } else {
+                    "New"
+                };
                 let _ = write!(buf, "{} · {state}", u.chapter_name);
             } else {
                 buf.push_str(&u.chapter_name);

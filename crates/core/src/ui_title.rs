@@ -66,6 +66,8 @@ pub enum RowStatus {
     /// Left part way through: the page it stopped on, from 1.
     Page(i32),
     Read,
+    /// An episode seen to the end (an anime's word for `Read`).
+    Watched,
     None,
 }
 
@@ -84,6 +86,7 @@ impl RowStatus {
                 let _ = write!(out, "Page {p}");
             }
             RowStatus::Read => out.push_str("Read"),
+            RowStatus::Watched => out.push_str("Watched"),
             RowStatus::None => {}
         }
     }
@@ -355,7 +358,7 @@ impl AppState {
         } else if !ch.read && ch.last_page_read > 0 {
             RowStatus::Page(ch.last_page_read + 1)
         } else if ch.read {
-            RowStatus::Read
+            if self.detail_manga.as_ref().is_some_and(|m| m.kind == 1) { RowStatus::Watched } else { RowStatus::Read }
         } else {
             RowStatus::None
         }

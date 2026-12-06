@@ -564,3 +564,27 @@ fn continue_carries_on_the_chapter_left_part_way_too() {
     assert_eq!(chs[i].name, "8");
     assert!(st.detail_fab_label().ends_with(", page 4"), "{}", st.detail_fab_label());
 }
+
+#[test]
+fn an_episode_is_watched_where_a_chapter_is_read() {
+    let (db, mut st) = ui_state();
+    let a = add_title(&db, 9, "/anime", 1);
+    st.open_manga_detail(a, &db);
+    let mut ep = ten_episodes().remove(0);
+    ep.read = true;
+    assert_eq!(st.chapter_status(&ep).words(), "Watched");
+    let m = add_title(&db, 5, "/manga", 0);
+    st.open_manga_detail(m, &db);
+    assert_eq!(st.chapter_status(&ep).words(), "Read");
+
+    // The picking tray says the same.
+    use crate::ui::SelAction;
+    assert_eq!(SelAction::MarkRead.tray_label_for(false, true), "Watched");
+    assert_eq!(SelAction::MarkUnread.tray_label_for(false, true), "Unwatched");
+    assert_eq!(SelAction::EarlierRead.tray_label_for(false, true), "Earlier");
+    assert_eq!(SelAction::MarkRead.tray_label_for(true, true), "Mark watched");
+    assert_eq!(SelAction::MarkUnread.tray_label_for(true, true), "Mark unwatched");
+    assert_eq!(SelAction::EarlierRead.tray_label_for(true, true), "Mark earlier watched");
+    assert_eq!(SelAction::MarkRead.tray_label_for(false, false), "Mark read");
+    assert_eq!(SelAction::MarkUnread.tray_label_for(true, false), "Mark unread");
+}

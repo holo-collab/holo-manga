@@ -513,7 +513,7 @@ pub(crate) fn draw_title_tray(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
         let danger = act == SelAction::DeleteDownloads;
         let ink = if danger { Rgba::hex(pal.red) } else { glass::glass_ink(pal, false) };
         let ink = if on { ink } else { ink.with_alpha(0.38) };
-        let label = act.tray_label(st.desk_title());
+        let label = act.tray_label_for(st.desk_title(), st.detail_manga.as_ref().is_some_and(|m| m.kind == 1));
         let room = (item.w - 4.0 * d).max(8.0);
         let lines: [&str; 2] = if r.measure(label, em, room * 4.0, weight) > room { label.split_once(' ').map_or([label, ""], |(a, b)| [a, b]) } else { [label, ""] };
         let n = if lines[1].is_empty() { 1.0 } else { 2.0 };

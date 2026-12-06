@@ -377,6 +377,10 @@ fn a_row_says_the_chapter_and_whether_it_is_new_downloaded_or_read() {
     assert_eq!(st.updates_summary(0), "Chapter 107 · Downloaded");
     assert_eq!(st.updates_summary(1), "Chapter 171 · Read");
     assert_eq!(st.updates_summary(2), "Chapter 112 · New");
+    // In the Anime half an episode is watched, not read.
+    st.settings.media_kind = crate::model::MediaKind::Anime;
+    assert_eq!(st.updates_summary(1), "Chapter 171 · Watched");
+    st.settings.media_kind = crate::model::MediaKind::Manga;
     // A card of several: how many, and the range.
     assert_eq!(st.updates_summary(3), "3 new chapters · Chapter 5 to Chapter 7");
 }
