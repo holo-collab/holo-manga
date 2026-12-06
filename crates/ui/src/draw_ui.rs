@@ -329,7 +329,7 @@ fn draw_app_frame(
     if st.choice_menu.is_some() && !st.pop_glass() {
         draw_choice_list(gl, r, batch, st);
     }
-    if st.cover_menu.is_some() {
+    if st.cover_menu.is_some() && !st.pop_glass() {
         crate::library_draw::draw_cover_menu(gl, r, batch, st);
     }
     if st.history_dialog.is_some() {
@@ -347,7 +347,7 @@ fn draw_app_frame(
         }
     }
     // A glass list from a control moves on its own (it is not part of the rising sheets).
-    if st.pop_glass() && (st.choice_menu.is_some() || st.pop_ghost.is_some()) {
+    if st.pop_glass() && (st.choice_menu.is_some() || st.cover_menu.is_some() || st.pop_ghost.is_some()) {
         crate::title_draw::draw_pop_menu(gl, r, batch, st);
     }
     let pill_from = batch.len();

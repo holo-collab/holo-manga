@@ -16,16 +16,36 @@ pub struct PopLine {
     pub on: bool,
     /// A greyed line: what it needs, written under it.
     pub note: Option<String>,
+    /// What the line does (picks its icon), for the held cover's menu.
+    pub act: Option<CoverAct>,
+    pub danger: bool,
+    /// A rule sits above it, with a gap for it.
+    pub rule_before: bool,
+}
+
+/// The cover a held-cover menu lifts: where it was, where it ends, its name.
+#[derive(Clone, Debug)]
+pub struct PopCover {
+    pub item: MangaItem,
+    pub from: Rect,
+    pub to: Rect,
+    pub name: Rect,
 }
 
 /// The menu as drawn: what it grew from, its finished place, its lines.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct PopView {
     /// Which list this is (told apart so a reopened list is made again).
     pub key: u64,
     pub source: Rect,
     pub rect: Rect,
     pub lines: Vec<PopLine>,
+    /// Set for a held cover's menu.
+    pub cover: Option<PopCover>,
+    /// A thin rule between every two lines (a Settings list); the cover menu has its own.
+    pub tight_rules: bool,
+    /// The page is dimmed behind it (the held cover's menu).
+    pub dim: bool,
 }
 
 impl AppState {
@@ -37,7 +57,7 @@ impl AppState {
 
     /// A glass list is open (a Settings row's list).
     fn pop_open(&self) -> bool {
-        self.pop_glass() && self.choice_menu.is_some()
+        self.pop_glass() && (self.choice_menu.is_some() || self.cover_menu.is_some())
     }
 
     /// Where the glass list is heading: open (1) or not (0).
@@ -97,7 +117,7 @@ impl AppState {
             .map(|(i, (label, note))| {
                 let r = Rect::new(rect.x, top, rect.w, heights[i]);
                 top += heights[i];
-                PopLine { rect: r, label, on: i == cur, note }
+                PopLine { rect: r, label, on: i == cur, note, act: None, danger: false, rule_before: false }
             })
             .collect();
         let key = {
@@ -106,13 +126,65 @@ impl AppState {
             (c as u32, row.y.to_bits(), self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             hs.finish()
         };
-        Some(PopView { key, source, rect, lines })
+        Some(PopView { key, source, rect, lines, cover: None, tight_rules: true, dim: false })
     }
 
-    /// The glass list to draw: the open one, or the one that is closing.
+    /// The open glass menu, whoever opened it.
+    fn pop_live(&self) -> Option<PopView> {
+        if self.choice_menu.is_some() {
+            self.choice_glass()
+        } else {
+            self.cover_glass()
+        }
+    }
+
+    /// The held cover's menu as the shared glass menu: it grows out of the cover's edge nearest
+    /// to it, while the cover itself lifts from its grid place to the preview place.
+    pub(crate) fn cover_glass(&self) -> Option<PopView> {
+        let menu = self.cover_menu.as_ref()?;
+        let l = &menu.layout;
+        let d = self.density;
+        let (cover, source) = match &menu.target {
+            MenuFor::Title(m) => {
+                let c = l.cover;
+                let edge = if l.menu_above { c.y } else { c.y + c.h };
+                let src = Rect::new(c.x + c.w * 0.1, edge - 2.0 * d, c.w * 0.8, 4.0 * d);
+                (Some(PopCover { item: m.clone(), from: menu.from, to: c, name: l.name }), src)
+            }
+            // The tray's category list grows out of the tray's own button.
+            MenuFor::Picked => (None, menu.from),
+        };
+        let lines = l
+            .items
+            .iter()
+            .zip(&menu.entries)
+            .map(|((rect, act), e)| PopLine { rect: *rect, label: e.label.clone(), on: e.tick, note: None, act: Some(*act), danger: e.danger, rule_before: e.rule_before })
+            .collect();
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hs = std::collections::hash_map::DefaultHasher::new();
+            (1u8, menu.from.x.to_bits(), menu.from.y.to_bits(), menu.categories, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
+            hs.finish()
+        };
+        Some(PopView { key, source, rect: l.menu, lines, cover, tight_rules: false, dim: true })
+    }
+
+    /// The lifted cover as it is now: from its grid place to the preview place with the menu's
+    /// spring (a little past it on the way, as the menu is). Reduce motion has it in place.
+    pub fn pop_cover_now(&self, v: &PopView) -> Option<Rect> {
+        let c = v.cover.as_ref()?;
+        if self.motion.reduced {
+            return Some(c.to);
+        }
+        let p = self.motion.pop.x.max(0.0);
+        let l = |a: f32, b: f32| a + (b - a) * p;
+        Some(Rect::new(l(c.from.x, c.to.x), l(c.from.y, c.to.y), l(c.from.w, c.to.w), l(c.from.h, c.to.h)))
+    }
+
+    /// The glass menu to draw: the open one, or the one that is closing.
     pub fn pop_view(&self) -> Option<PopView> {
         if self.pop_open() {
-            return self.choice_glass();
+            return self.pop_live();
         }
         if !self.pop_glass() {
             return None;
@@ -132,7 +204,7 @@ impl AppState {
         if !self.pop_open() {
             return;
         }
-        if let Some(v) = self.choice_glass() {
+        if let Some(v) = self.pop_live() {
             if self.pop_ghost.as_ref().is_none_or(|g| g.key != v.key || g.rect != v.rect) {
                 self.pop_ghost = Some(v);
             } else if let Some(g) = self.pop_ghost.as_mut() {
@@ -169,4 +241,5 @@ impl AppState {
         let inside = (y1 - y0) / moved.h.max(1.0);
         Some((Rect::new(x0, y0, x1 - x0, y1 - y0), motion::sstep(0.9, 1.0, inside) * motion::sstep(0.55, 1.0, self.motion.pop.x)))
     }
+
 }

@@ -179,6 +179,8 @@ pub struct CoverMenuLayout {
     pub name: Rect,
     pub menu: Rect,
     pub items: Vec<(Rect, CoverAct)>,
+    /// The glass menu sits above the cover (there was no room below it).
+    pub menu_above: bool,
 }
 
 /// An open hold menu. The layout is made when it opens (or turns to its categories), not
@@ -1010,6 +1012,38 @@ impl AppState {
         let (top_min, bottom_max) = (self.top_ins + 16.0 * d, self.height - self.bot_ins - 16.0 * d);
         let mut layout = CoverMenuLayout::default();
         match &menu.target {
+            MenuFor::Title(_) if self.pop_glass() => {
+                // The glass menu: the cover lifts to 150 wide with its name under it, the menu
+                // below, or above when there is no room below; everything inside the side
+                // margins, under the header and over the tab bar.
+                let side = gp::SIDE_DP * d;
+                let (lw, name_gap, name_h, gap) = ((LIFT_W_DP * d).max(menu.from.w), 8.0 * d, 22.0 * d, 12.0 * d);
+                let lh = lw * 1.5;
+                let nb = name_gap + name_h;
+                let top_lim = self.header_bottom() + 8.0 * d;
+                let bot_lim = if self.floating_bar() { self.bottom_bar_top() } else { self.height - self.bot_ins } - 8.0 * d;
+                let want = menu.from.y + (menu.from.h - lh) * 0.5;
+                let block = lh + nb + gap + h;
+                let below_fits = want >= top_lim && want + block <= bot_lim;
+                let above_top = want.min(bot_lim - lh - nb);
+                let above_fits = above_top - gap - h >= top_lim;
+                let (top, above) = if below_fits {
+                    (want, false)
+                } else if above_fits {
+                    (above_top, true)
+                } else {
+                    (want.clamp(top_lim, (bot_lim - block).max(top_lim)), false)
+                };
+                let x_lo = (self.content_left() + 8.0 * d).max(side);
+                let x_hi = (self.width - side - lw).max(x_lo);
+                let x = (menu.from.x + (menu.from.w - lw) * 0.5).clamp(x_lo, x_hi);
+                layout.cover = Rect::new(x, top, lw, lh);
+                layout.name = Rect::new(x, top + lh + name_gap, lw, name_h);
+                let mx = x.clamp(x_lo, (self.width - side - w).max(x_lo));
+                let my = if above { top - gap - h } else { top + lh + nb + gap };
+                layout.menu = gp::menu(mx, my, w, n, rules, d);
+                layout.menu_above = above;
+            }
             MenuFor::Title(_) => {
                 // The held cover lifts to 150 wide with its name under it, the menu under that.
                 let lw = (LIFT_W_DP * d).max(menu.from.w);

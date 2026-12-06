@@ -85,3 +85,59 @@ fn the_list_is_glass_over_an_undimmed_page_in_modern_and_a_dimmed_panel_in_class
         }
     }
 }
+
+/// A phone Library with covers, a cover held, and five moments of the opening and of the closing.
+#[test]
+fn the_held_cover_lifts_and_its_glass_menu_grows_out_of_it_in_five_moments() {
+    use manga_core::db::MangaDb;
+    use manga_core::model::{ChapterItem, MangaItem};
+    use manga_core::ui::{MainTab, Screen};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (dark, name) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = base(dark, Look::Modern);
+        let db2 = MangaDb::open_in_memory().unwrap();
+        let _ = db;
+        for i in 0..12 {
+            let m = db2.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("Title {i}"), in_library: true, unread_count: 3, ..Default::default() }).unwrap();
+            let chs: Vec<ChapterItem> = (1..=3).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Ch {c}"), chapter_number: c as f32, ..Default::default() }).collect();
+            db2.sync_chapters(m.id, &chs, 100).unwrap();
+        }
+        st.load_from_db(&db2);
+        st.settings.look = Look::Modern;
+        st.settings.setup_done = true;
+        st.settings.frosted_glass = true;
+        st.settings.theme_mode = if dark { manga_core::model::ThemeMode::Dark } else { manga_core::model::ThemeMode::Light };
+        st.screen = Screen::Main(MainTab::Library);
+        st.bar_seen = true;
+        st.motion.slow = 1.0;
+        st.motion.frozen = true;
+        let (closed, size) = shot(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("cover-{name}-closed"), &closed);
+        let cell = st.grid_card_rect(4, st.library_grid_top(), false);
+        let (x, y) = (cell.x + cell.w * 0.5, cell.y + cell.h * 0.5);
+        assert!(st.library_flow(), "flow before: {:?} {} {} desk {} phone {} rail {}", st.screen, st.width, st.density, st.desktop, st.phone_layout(), st.use_nav_rail());
+        assert!(st.library_cover_at(x, y).is_some(), "cover at {x},{y} cell {cell:?}");
+        st.on_touch(0, x, y, 0, &db2);
+        st.tick_taps(manga_core::ui::LONG_PRESS_MS + 10);
+        st.on_touch_up_with_vel(x, y, 0.0, 0.0, manga_core::ui::LONG_PRESS_MS + 20, &db2);
+        assert!(st.cover_menu.is_some(), "screen {:?} flow {} cover_at {:?} cell {:?} n {} bar {}", st.screen, st.library_flow(), st.library_cover_at(x, y), cell, st.visible_library_count(), st.header_bottom());
+        let mut dim = Vec::new();
+        for (k, ms) in [0.0, 50.0, 70.0, 100.0, 600.0].into_iter().enumerate() {
+            st.advance_motion_ms(ms);
+            let (px, _) = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("cover-{name}-open-{k}"), &px);
+            dim.push(at(&px, size, 4.0, size.1 as f32 * 0.5));
+        }
+        assert!(dim[4][0] < dim[0][0] || dim[4][0] > dim[0][0], "the dim comes in over the page: {dim:?}");
+        st.handle_back(&db2);
+        for (k, ms) in [0.0, 30.0, 40.0, 60.0, 600.0].into_iter().enumerate() {
+            st.advance_motion_ms(ms);
+            let (px, _) = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("cover-{name}-close-{k}"), &px);
+        }
+        assert!(st.pop_view().is_none());
+    }
+}

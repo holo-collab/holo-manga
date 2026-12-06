@@ -424,7 +424,7 @@ pub(crate) fn draw_pill(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
 
 // ---- the hold menu ----
 
-fn menu_icon(act: CoverAct) -> Option<LineIcon> {
+pub(crate) fn menu_icon(act: CoverAct) -> Option<LineIcon> {
     Some(match act {
         CoverAct::Open => LineIcon::Book,
         CoverAct::Select => LineIcon::Select,
@@ -434,6 +434,37 @@ fn menu_icon(act: CoverAct) -> Option<LineIcon> {
         CoverAct::Remove => LineIcon::Trash,
         CoverAct::Category(_) => return None,
     })
+}
+
+/// The held cover lifted at `c` with its name under it. `shadow` and `words` (0 to 1) fade its
+/// shadow and its name in or out while it moves.
+pub(crate) fn draw_lifted_cover(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState, m: &manga_core::model::MangaItem, c: Rect, name: Rect, shadow: f32, words: f32) {
+    let pal = palette(st);
+    let d = st.density;
+    batch.glow(Rect::new(c.x, c.y + 18.0 * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(0.45 * shadow), 12.0 * d, 20.0 * d);
+    batch.rect(c, Rgba::hex(pal.card), pal.r_cover * d);
+    draw_book_mark(batch, pal, c);
+    let key = m.cover_key();
+    if let Some(uv) = r.icon_uv(&key) {
+        batch.image(c, uv, pal.r_cover * d, 1.0);
+    }
+    if st.settings.show_unread_badges && m.unread_count > 0 {
+        draw_cover_badge(gl, r, batch, st, pal, c, m.unread_count);
+    }
+    if words <= 0.004 {
+        return;
+    }
+    let l = name;
+    let em = pal.px(Role::RowTitle, d);
+    if pal.name_plate > 0.0 {
+        // On a light page the dimmed page and the cover's shadow are too pale for white words:
+        // a plate in the scrim's colour sits behind them.
+        let tw = r.measure(&m.title, em, l.w, pal.weight(Role::RowTitle));
+        let pad = 8.0 * d;
+        batch.rect(Rect::new(l.x - pad, l.y, tw + 2.0 * pad, l.h), Rgba::hex(pal.scrim).with_alpha(pal.name_plate * words), l.h * 0.5);
+    }
+    let ink = Rgba::hex(pal.cover_menu_name());
+    r.text(gl, batch, &m.title, l.x, label_baseline(l.y, l.h, em), em, l.w, ink.with_alpha(ink.0[3] * words), pal.weight(Role::RowTitle));
 }
 
 /// A held cover lifted over a dim page with its menu under it (or the category list over the
@@ -446,26 +477,7 @@ pub(crate) fn draw_cover_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: 
     glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
     let l = &menu.layout;
     if let MenuFor::Title(m) = &menu.target {
-        let c = l.cover;
-        batch.glow(Rect::new(c.x, c.y + 18.0 * d, c.w, c.h), Rgba::hex(0x000000).with_alpha(0.45), 12.0 * d, 20.0 * d);
-        batch.rect(c, Rgba::hex(pal.card), pal.r_cover * d);
-        draw_book_mark(batch, pal, c);
-        let key = m.cover_key();
-        if let Some(uv) = r.icon_uv(&key) {
-            batch.image(c, uv, pal.r_cover * d, 1.0);
-        }
-        if st.settings.show_unread_badges && m.unread_count > 0 {
-            draw_cover_badge(gl, r, batch, st, pal, c, m.unread_count);
-        }
-        let em = pal.px(Role::RowTitle, d);
-        if pal.name_plate > 0.0 {
-            // On a light page the dimmed page and the cover's shadow are too pale for white words:
-            // a plate in the scrim's colour sits behind them.
-            let tw = r.measure(&m.title, em, l.name.w, pal.weight(Role::RowTitle));
-            let pad = 8.0 * d;
-            batch.rect(Rect::new(l.name.x - pad, l.name.y, tw + 2.0 * pad, l.name.h), Rgba::hex(pal.scrim).with_alpha(pal.name_plate), l.name.h * 0.5);
-        }
-        r.text(gl, batch, &m.title, l.name.x, label_baseline(l.name.y, l.name.h, em), em, l.name.w, Rgba::hex(pal.cover_menu_name()), pal.weight(Role::RowTitle));
+        draw_lifted_cover(gl, r, batch, st, &m.clone(), l.cover, l.name, 1.0, 1.0);
     }
     let fill = control_glass(st);
     glass::draw_menu_frame(batch, pal, d, l.menu, fill, bg(st));

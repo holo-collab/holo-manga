@@ -694,14 +694,53 @@ pub(crate) fn draw_glass_lines(gl: &manga_platform::Gl, r: &mut Renderer, batch:
 
 /// A glass list from a control (a Settings row's value): its lines for the shared menu, a rule
 /// between each.
-pub(crate) fn draw_pop_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
+pub(crate) fn draw_pop_menu(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &mut AppState) {
     let Some(view) = st.pop_view() else { return };
     let shape = st.pop_shape(&view);
+    let pal = palette(st);
+    // The dim comes in and goes out with the spring (the page itself is not blurred or washed).
+    if view.dim {
+        let from = batch.len();
+        glass::draw_scrim(batch, pal, Rect::new(0.0, 0.0, st.width, st.height));
+        let a = st.motion.pop.x.clamp(0.0, 1.0);
+        batch.map_range(from, batch.len(), |mut i| {
+            for c in &mut i.color {
+                *c *= a;
+            }
+            i
+        });
+    }
+    // The held cover lifts from its place in the grid to the preview place with the menu's spring.
+    if let (Some(c), Some(now)) = (view.cover.as_ref(), st.pop_cover_now(&view)) {
+        let p = st.motion.pop.x.clamp(0.0, 1.0);
+        let from = batch.len();
+        crate::library_draw::draw_lifted_cover(gl, r, batch, st, &c.item, now, c.name, p, shape.words);
+        if st.motion.reduced {
+            let a = p;
+            batch.map_range(from, batch.len(), |mut i| {
+                for ch in &mut i.color {
+                    *ch *= a;
+                }
+                i
+            });
+        }
+    }
     let lines: Vec<GlassLine> = view
         .lines
         .iter()
         .enumerate()
-        .map(|(i, l)| GlassLine { rect: l.rect, label: l.label.clone(), icon: None, lock: false, danger: false, heading: false, tick: Some(l.on), rule_before: false, rule_tight: i > 0, note: l.note.clone() })
+        .map(|(i, l)| GlassLine {
+            rect: l.rect,
+            label: l.label.clone(),
+            icon: l.act.and_then(crate::library_draw::menu_icon),
+            lock: false,
+            danger: l.danger,
+            heading: false,
+            tick: if view.tight_rules || l.on { Some(l.on) } else { None },
+            rule_before: l.rule_before,
+            rule_tight: view.tight_rules && i > 0,
+            note: l.note.clone(),
+        })
         .collect();
     draw_glass_lines(gl, r, batch, st, view.rect, &shape, &lines);
 }
