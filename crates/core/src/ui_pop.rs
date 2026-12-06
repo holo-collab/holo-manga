@@ -147,8 +147,14 @@ impl AppState {
         let (cover, source) = match &menu.target {
             MenuFor::Title(m) => {
                 let c = l.cover;
-                let edge = if l.menu_above { c.y } else { c.y + c.h };
-                let src = Rect::new(c.x + c.w * 0.1, edge - 2.0 * d, c.w * 0.8, 4.0 * d);
+                let src = match l.menu_beside {
+                    // A thin upright strip on the cover's right or left edge.
+                    Some(right) => Rect::new(if right { c.x + c.w } else { c.x } - 2.0 * d, c.y + c.h * 0.1, 4.0 * d, c.h * 0.8),
+                    None => {
+                        let edge = if l.menu_above { c.y } else { c.y + c.h };
+                        Rect::new(c.x + c.w * 0.1, edge - 2.0 * d, c.w * 0.8, 4.0 * d)
+                    }
+                };
                 (Some(PopCover { item: m.clone(), from: menu.from, to: c, name: l.name }), src)
             }
             // The tray's category list grows out of the tray's own button.

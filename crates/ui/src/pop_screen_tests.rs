@@ -141,3 +141,60 @@ fn the_held_cover_lifts_and_its_glass_menu_grows_out_of_it_in_five_moments() {
         assert!(st.pop_view().is_none());
     }
 }
+
+/// A computer window: the Player list and a held cover, as pictures (`POP_SHOTS`).
+#[test]
+fn the_glass_menus_on_a_computer_window() {
+    use manga_core::db::MangaDb;
+    use manga_core::model::{ChapterItem, MangaItem};
+    use manga_core::ui::{MainTab, Screen};
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for (dark, name) in [(true, "dark"), (false, "light")] {
+        let (db, mut st) = base(dark, Look::Modern);
+        let db2 = MangaDb::open_in_memory().unwrap();
+        let _ = db;
+        for i in 0..12 {
+            let m = db2.upsert_manga(&MangaItem { source_id: 5, url: format!("/m/{i}"), title: format!("Title {i}"), in_library: true, unread_count: 3, ..Default::default() }).unwrap();
+            let chs: Vec<ChapterItem> = (1..=3).rev().map(|c| ChapterItem { url: format!("/m/{i}/{c}"), name: format!("Ch {c}"), chapter_number: c as f32, ..Default::default() }).collect();
+            db2.sync_chapters(m.id, &chs, 100).unwrap();
+        }
+        st.load_from_db(&db2);
+        st.settings.look = Look::Modern;
+        st.settings.setup_done = true;
+        st.settings.frosted_glass = true;
+        st.settings.theme_mode = if dark { manga_core::model::ThemeMode::Dark } else { manga_core::model::ThemeMode::Light };
+        st.desktop = true;
+        st.density = 1.25;
+        st.height = 820.0;
+        st.top_ins = 0.0;
+        st.bot_ins = 0.0;
+        st.set_window_width(1280.0);
+        st.screen = Screen::SettingsSub(SettingsSection::Player);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st);
+        let row = st.settings_row_rect(SettingsSection::Player, 1);
+        let (tx, ty) = (row.x + st.frame_shift() + row.w * 0.5, row.y + row.h * 0.5);
+        st.on_touch(0, tx, ty, 1_000, &db2);
+        st.on_touch(2, tx, ty, 1_030, &db2);
+        assert!(st.choice_menu.is_some(), "the tap opened the list on a computer window: row {row:?}");
+        settle(&mut st);
+        let (px, _) = shot(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("wide-list-{name}"), &px);
+        st.handle_back(&db2);
+        settle(&mut st);
+        st.screen = Screen::Main(MainTab::Library);
+        let _ = shot(&gl, &mut r, &mut pages, &mut st);
+        let cell = st.grid_card_rect(7, st.library_grid_top(), false);
+        let (x, y) = (cell.x + st.frame_shift() + cell.w * 0.5, cell.y + cell.h * 0.5);
+        st.on_touch(0, x, y, 5_000, &db2);
+        st.tick_taps(5_000 + manga_core::ui::LONG_PRESS_MS + 10);
+        st.on_touch_up_with_vel(x, y, 0.0, 0.0, 5_000 + manga_core::ui::LONG_PRESS_MS + 20, &db2);
+        settle(&mut st);
+        let v = st.pop_view().expect("glass menu");
+        assert!(v.rect.y + v.rect.h <= st.height - 8.0 * st.density + 0.5, "above the window's bottom: {:?} in {}", v.rect, st.height);
+        let (px, _) = shot(&gl, &mut r, &mut pages, &mut st);
+        save(&format!("wide-cover-{name}"), &px);
+    }
+}

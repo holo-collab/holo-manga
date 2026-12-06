@@ -258,8 +258,10 @@ fn reduce_motion_fades_the_held_cover_menu_with_no_travel() {
 
 #[test]
 fn the_cover_and_its_menu_stay_inside_the_margins_and_clear_of_the_bars_in_all_four_corners() {
-    for phone in [true, false] {
+    for (phone, height) in [(true, 2400.0), (true, 2160.0), (false, 1100.0), (false, 820.0)] {
         let (db, mut st) = library(phone, Look::Modern, true);
+        st.height = height;
+        st.bot_ins = if phone { 0.0 } else { st.bot_ins };
         let d = st.density;
         let side = gp::SIDE_DP * d;
         let corners = corner_covers(&st);
@@ -275,7 +277,7 @@ fn the_cover_and_its_menu_stay_inside_the_margins_and_clear_of_the_bars_in_all_f
                 assert!(b.x >= side - 0.5 && b.x + b.w <= st.width - side + 0.5, "{what} of {i} inside the side margins, phone {phone}: {b:?}");
                 assert!(b.y >= top && b.y + b.h <= bottom, "{what} of {i} clear of header and tab bar, phone {phone}: {b:?} between {top} and {bottom}");
             }
-            assert!(v.rect.y + v.rect.h <= c.y || v.rect.y >= c.y + c.h, "the menu does not cover the cover");
+            assert!(v.rect.y + v.rect.h <= c.y || v.rect.y >= c.y + c.h || v.rect.x + v.rect.w <= c.x || v.rect.x >= c.x + c.w, "the menu does not cover the cover: {c:?} {:?}", v.rect);
             above_seen |= v.rect.y + v.rect.h <= c.y;
             for l in &v.lines {
                 assert!(l.rect.x >= v.rect.x && l.rect.x + l.rect.w <= v.rect.x + v.rect.w + 0.5);
@@ -283,7 +285,8 @@ fn the_cover_and_its_menu_stay_inside_the_margins_and_clear_of_the_bars_in_all_f
             st.handle_back(&db);
             st.advance_motion_ms(1000.0);
         }
-        assert!(above_seen, "a low cover gets its menu above it (phone {phone})");
+        // On the short phone the cover lifts a little less and the menu always fits below it.
+        assert!(above_seen || height == 2160.0 || height == 820.0, "a low cover gets its menu above it (phone {phone})");
     }
 }
 
