@@ -554,3 +554,16 @@ fn a_skipped_lines_reason_is_plain_and_only_a_failures_is_in_the_error_colour() 
     let r = &st.tracking_page_rows()[0];
     assert!(r.sub_bad.is_empty() && r.keep_bad.is_empty() && r.sub.ends_with("the list is already further"), "{r:?}");
 }
+
+#[cfg(feature = "samples")]
+#[test]
+fn the_header_button_has_a_place_on_a_computer_too() {
+    use super::modal_samples::{tracking_page_scene, SampleSetup};
+    for desktop in [false, true] {
+        let s = SampleSetup { look: Look::Modern, frosted: true, width: if desktop { 2560.0 } else { 780.0 }, height: 1640.0, density: 2.0, desktop };
+        let (_db, st) = tracking_page_scene(s, Screen::TrackingLinkLibrary, 2);
+        let h = st.header_rects();
+        assert_eq!(st.header_words(), "Start over");
+        assert!(h.n_boxes >= 1 && h.boxes[0].w > 0.0 && h.boxes[0].x + h.boxes[0].w <= st.width + st.side_frame() + 1.0, "{desktop}: {:?} of {}", h.boxes[0], st.width);
+    }
+}

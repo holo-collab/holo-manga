@@ -4114,7 +4114,7 @@ impl AppState {
     /// even where its rows are kept to a list at the left, so the buttons are always in the same
     /// place.
     pub fn desk_wide_top(&self) -> bool {
-        self.desktop && self.modern() && self.side_frame() > 0.0 && self.column_screen() && !self.more_two_col()
+        self.desktop && self.modern() && self.side_frame() > 0.0 && self.column_screen() && !self.more_two_col() && !matches!(self.screen, Screen::TrackingLog | Screen::TrackingLinkLibrary)
     }
 
     /// How wide the header's row is: the page, or the whole room when the page's rows are kept

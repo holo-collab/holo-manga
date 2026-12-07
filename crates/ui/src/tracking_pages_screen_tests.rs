@@ -259,3 +259,30 @@ fn the_tracking_page_rows_are_one_height_at_every_size() {
         }
     }
 }
+
+#[test]
+fn the_header_button_is_drawn_on_a_computer_too() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let (mut r, mut pages) = renderer(&gl);
+    for size in SIZES {
+        for (look, dark, l) in LOOKS {
+            let (_db, mut st) = state(look, dark, size, Scene::LibReview);
+            let (_, _, inst) = shot(&gl, &mut r, &mut pages, &mut st);
+            let b = st.header_rects().boxes[0];
+            let shift = st.frame_shift();
+            let n = words(&inst, 0.0, st.header_bottom()).into_iter().filter(|w| w.0 >= b.x + shift - 2.0 && w.1 <= b.x + b.w + shift + 2.0).count();
+            let (px, dims, _) = shot(&gl, &mut r, &mut pages, &mut st);
+            let mut lit = 0;
+            for y in (b.y as u32)..((b.y + b.h) as u32) {
+                for x in ((b.x + shift) as u32)..((b.x + b.w + shift).min(dims.0 as f32 - 1.0) as u32) {
+                    let i = ((y * dims.0 + x) * 4) as usize;
+                    if px[i] as u32 + px[i + 1] as u32 + px[i + 2] as u32 > 30 {
+                        lit += 1;
+                    }
+                }
+            }
+            assert!(lit > 500, "{l} {}: the button shows on the screen ({lit} lit pixels)", size.0);
+            assert!(n >= 5, "{l} {}: Start over is drawn in its box {b:?} (shift {shift}): {n} letters", size.0);
+        }
+    }
+}
