@@ -103,7 +103,7 @@ fn cut(r: &mut Renderer, s: &str, px: f32, spacing: f32, max_w: f32, w: Weight) 
 
 /// `s` over at most `max_lines` lines no wider than `max_w`: broken at spaces where it can,
 /// inside a word (or a Japanese sentence) where it must, the last line cut with "…".
-fn wrap(r: &mut Renderer, s: &str, px: f32, w: Weight, max_w: f32, max_lines: usize) -> Vec<String> {
+pub(crate) fn wrap(r: &mut Renderer, s: &str, px: f32, w: Weight, max_w: f32, max_lines: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut rest: Vec<char> = s.chars().collect();
     while !rest.is_empty() {
@@ -203,7 +203,7 @@ fn cover_fill(key: &str) -> u32 {
 }
 
 /// A cover's picture in `rect` (or its stand-in), asking for it when it is not here yet.
-fn cover_picture(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, rect: Rect, item_key: &str, source_id: i64, url: &str) {
+pub(crate) fn cover_picture(r: &mut Renderer, batch: &mut Batch, st: &mut AppState, rect: Rect, item_key: &str, source_id: i64, url: &str) {
     if let Some(uv) = r.icon_uv(item_key) {
         batch.image(rect, uv, 0.0, 1.0);
     } else {
@@ -335,6 +335,9 @@ fn row_icon(batch: &mut Batch, s: f32, cx: f32, cy: f32, icon: RowIcon, focused:
                 dy += 1.0f32.max(s * 0.5);
             }
         }
+        RowIcon::Todo => {
+            batch.outline_raw(Rect::new(cx - rad, cy - rad, 2.0 * rad, 2.0 * rad), col(if focused { BG } else { SHOULDER_LINE }), rad, 3.0 * s);
+        }
         RowIcon::Downloaded => {
             ring(batch);
             batch.stroke(cx, cy - 8.0 * s, cx, cy + 7.0 * s, 3.0 * s, col(ink));
@@ -366,9 +369,9 @@ pub(crate) fn list_row(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut Ap
         let right = rect.x + rect.w - hl - l.pad_right;
         let end_x = right - l.end_w;
         let px = BsText::RowEnd.px(s);
-        let ew = r.measure(row.end, px, f32::MAX, Weight::Bold);
+        let ew = r.measure(&row.end, px, f32::MAX, Weight::Bold);
         let cell = Rect::new(end_x, rect.y + hl, l.end_w, rect.h - 2.0 * hl);
-        put(gl, r, batch, s, Line::new(BsText::RowEnd, row.end, right - ew, centred(cy, px), l.end_w, end_ink).in_part(cell));
+        put(gl, r, batch, s, Line::new(BsText::RowEnd, &row.end, right - ew, centred(cy, px), l.end_w, end_ink).in_part(cell));
         let mut edge = end_x - l.inner_gap;
         if let Some(kind) = row.kind {
             edge = small_box(gl, r, batch, s, edge, cy, &kind.to_uppercase(), None, Some(if focused { BG } else { KIND_LINE }), if focused { BG } else { TEXT_SOFT }) - l.inner_gap;
@@ -392,9 +395,9 @@ pub(crate) fn list_row(gl: &Gl, r: &mut Renderer, batch: &mut Batch, st: &mut Ap
         }
         let right = rect.x + rect.w - t.ep_pad_right;
         let px = BsText::EpEnd.px(s);
-        let ew = r.measure(row.end, px, f32::MAX, Weight::Regular);
+        let ew = r.measure(&row.end, px, f32::MAX, Weight::Regular);
         let end_cell = Rect::new(right - ew - 2.0, rect.y, ew + 2.0, rect.h);
-        put(gl, r, batch, s, Line::new(BsText::EpEnd, row.end, right - ew, centred(cy, px), ew + 2.0, end_ink).in_part(end_cell));
+        put(gl, r, batch, s, Line::new(BsText::EpEnd, &row.end, right - ew, centred(cy, px), ew + 2.0, end_ink).in_part(end_cell));
         let room = (right - ew - t.ep_inner_gap - text_x).max(0.0);
         let cell = Rect::new(text_x, rect.y, room, rect.h);
         put(gl, r, batch, s, Line::new(BsText::EpTitle, &row.title, text_x, cy - 4.0 * s, room, title_ink).in_part(cell));

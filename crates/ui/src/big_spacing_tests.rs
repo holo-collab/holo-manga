@@ -276,7 +276,7 @@ fn item(title: &str, unread: i32, total: i32) -> manga_core::model::MangaItem {
 }
 
 fn row(title: &str, sub: &str, cover: bool, new: bool, kind: Option<&'static str>, end: &'static str, icon: RowIcon, progress: Option<f32>) -> RowContent {
-    RowContent { cover_key: cover.then(|| format!("cov:5:/{title}")), title: title.into(), sub: sub.into(), new, kind, end, progress, icon }
+    RowContent { cover_key: cover.then(|| format!("cov:5:/{title}")), title: title.into(), sub: sub.into(), new, kind, end: end.to_string(), progress, icon }
 }
 
 type Pass = fn(&Gl, &mut Renderer, &mut AppState, Option<&str>) -> (Frame, Rect);

@@ -48,7 +48,7 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             sub: row.sub,
             new: row.new,
             kind: Some(if row.kind == 1 { "Anime" } else { "Manga" }),
-            end: if row.kind == 1 { "Watch" } else { "Read" },
+            end: if row.kind == 1 { "Watch" } else { "Read" }.to_string(),
             progress: None,
             icon: RowIcon::None,
         };
