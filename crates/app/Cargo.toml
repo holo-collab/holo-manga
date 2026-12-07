@@ -28,4 +28,5 @@ android_logger = "0.15"
 serde_json = "1"
 
 [dev-dependencies]
+holo-media = { git = "https://github.com/adiirfan/holo-player", tag = "v0.4.0" }
 serde_json = "1"

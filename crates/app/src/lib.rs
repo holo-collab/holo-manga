@@ -3,6 +3,7 @@
 #![cfg(target_os = "android")]
 
 use manga_ui::draw_ui;
+mod sub_draw;
 mod torrentio;
 mod translate;
 mod upscale;
@@ -432,6 +433,8 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
     let mut av1_frame_pending = false;
     let mut sub_doc: Option<(u64, holo_media::ass::SubtitleDoc)> = None;
     let mut ass_comp: Option<holo_media::ass_render::AssCompositor> = None;
+    // The document was just replaced: the compositor lets go of what it kept for the old one.
+    let mut new_sub_doc = false;
     let mut sub_anchor: (i64, std::time::Instant) = (0, std::time::Instant::now());
     let mut st_matrix = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
     // Anime4K upscaler: built on first use; runs once per new frame.
@@ -1313,6 +1316,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                         // Subtitles over the picture.
                         if sub_doc.as_ref().map(|(g, _)| *g) != Some(p.sub_gen) {
                             vp.clear_subtitle();
+                            new_sub_doc = true;
                             sub_doc = Some((p.sub_gen, match p.sub_text.as_deref() {
                                 Some(t) => holo_media::ass::SubtitleDoc::parse_auto(t),
                                 None => holo_media::ass::SubtitleDoc::default(),
@@ -1331,7 +1335,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                             };
                             let comp = ass_comp.get_or_insert_with(holo_media::ass_render::AssCompositor::new);
                             if let Some((sw, sh, rgba, changed)) =
-                                comp.render(doc, live, 0, rect.2.max(1.0) as u32, rect.3.max(1.0) as u32, 100)
+                                sub_draw::render(comp, doc, new_sub_doc, live, rect.2.max(1.0) as u32, rect.3.max(1.0) as u32)
                                 && changed
                             {
                                 if sw == 0 {
@@ -1340,6 +1344,7 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                                     vp.upload_subtitle(g.gl(), sw, sh, rgba);
                                 }
                             }
+                            new_sub_doc = false;
                             vp.draw_subtitle(g.gl(), rect, screen);
                         }
                     }
