@@ -365,6 +365,16 @@ pub fn next_wake_ms(conn: &Connection) -> R<Option<i64>> {
     )
 }
 
+/// For each site with something that could be sent, when its first item is ready (never counting
+/// stuck or paused items).
+pub fn wake_by_tracker(conn: &Connection) -> R<Vec<(i32, i64)>> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT tracker_id, MIN(MAX(next_ms, not_before_ms)) FROM track_queue WHERE stuck = 0 AND paused = 0 GROUP BY tracker_id",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i32>(0)?, r.get::<_, i64>(1)?)))?;
+    rows.collect()
+}
+
 /// Everything waiting, stuck and paused ones included.
 pub fn waiting(conn: &Connection) -> R<usize> {
     conn.query_row("SELECT COUNT(*) FROM track_queue", [], |r| r.get::<_, i64>(0)).map(|n| n as usize)

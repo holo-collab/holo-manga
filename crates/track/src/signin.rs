@@ -191,6 +191,23 @@ pub fn take_return(data_dir: &Path, address: &str, now_ms: i64) -> Result<Return
     }
 }
 
+/// Whether a request the desktop listener got belongs to the sign-in waiting now: the path its
+/// own site returns on, and the check value of this attempt. Reads only; nothing is ended here
+/// (`take_return` does that) and nothing from the address is kept or logged.
+pub(crate) fn return_matches(data_dir: &Path, tracker: i32, path_and_query: &str) -> bool {
+    let want = match tracker {
+        ANILIST => "/anilist/token",
+        MYANIMELIST => "/myanimelist",
+        _ => return false,
+    };
+    let Some(p) = load_pending(data_dir) else { return false };
+    let path = path_and_query.split(['?', '#']).next().unwrap_or("");
+    if path != want || p.tracker != tracker {
+        return false;
+    }
+    params(path_and_query).iter().any(|(k, v)| k == "state" && same(v, &p.state))
+}
+
 /// Drops a waiting sign-in.
 pub fn cancel(data_dir: &Path) {
     let _ = std::fs::remove_file(pending_path(data_dir));
@@ -358,6 +375,23 @@ mod tests {
         let back = format!("holomanga://anilist-auth#access_token=tok-9&expires_in=60&state={st}");
         assert!(take_return(&d, &back, T0 + 9 * 60_000).is_ok());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_listener_only_takes_this_attempts_return() {
+        let d = test_dir("lm");
+        let c = Client { id: "test-client", redirect: "http://127.0.0.1:47821/myanimelist" };
+        let st = state_of(begin(&d, MYANIMELIST, Platform::Desktop, &c, T0).unwrap().expose());
+        assert!(return_matches(&d, MYANIMELIST, &format!("/myanimelist?code=c&state={st}")));
+        assert!(!return_matches(&d, MYANIMELIST, "/myanimelist?code=c&state=nope"));
+        assert!(!return_matches(&d, MYANIMELIST, "/myanimelist?code=c"));
+        assert!(!return_matches(&d, MYANIMELIST, &format!("/anilist/token?access_token=t&state={st}")));
+        assert!(!return_matches(&d, ANILIST, &format!("/myanimelist?code=c&state={st}")));
+        assert!(!return_matches(&d, 99, &format!("/myanimelist?state={st}")));
+        // reading does not end the attempt
+        assert!(return_matches(&d, MYANIMELIST, &format!("/myanimelist?code=c&state={st}")));
+        cancel(&d);
+        assert!(!return_matches(&d, MYANIMELIST, &format!("/myanimelist?code=c&state={st}")));
     }
 
     #[test]

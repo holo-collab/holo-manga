@@ -1,0 +1,747 @@
+//! The thread that owns sending. It keeps its own connection to the app's database, reads the
+//! waiting updates, and sends them one title at a time at each site's pace. It also runs the
+//! sign-in steps. Nothing here starts by itself: a shell starts it on the first tracking command.
+
+use crate::accounts::{Account, load_accounts, remove_account, save_account};
+use crate::api::{Api, api};
+use crate::clients::Client;
+use crate::entry::{Found, ListEntry};
+use crate::error::{TrackError, sort_reply};
+use crate::http::{HttpReply, HttpRequest, Net};
+use crate::link::TrackLink;
+use crate::loopback::{LOOPBACK_PORT, LOOPBACK_WAIT, Loopback};
+use crate::queue::{Plan, STUCK_AFTER_MS, plan};
+use crate::secret::Token;
+use crate::signin::{self, ReturnError, Returned};
+use crate::store::{self, Connection, Field, LogResult, LogRow, QueueItem, Wish};
+use crate::trackers::{MYANIMELIST, Media, Platform, ScoreFormat, status_code, status_of, status_word, tracker};
+use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::Duration;
+
+#[derive(Clone, Debug)]
+pub enum Job {
+    /// Look at the waiting list now.
+    Poke,
+    SignIn { tracker: i32 },
+    /// The address a sign-in ended on (from the phone's hand-off, the listener, or a paste).
+    Returned { address: Token },
+    CancelSignIn,
+    SignOut { tracker: i32 },
+    Search { tracker: i32, media: Media, query: String, ticket: u64 },
+    Look { manga_id: i64, tracker: i32, media: Media, found: Found },
+    RetryNow,
+    DropItem { id: i64 },
+    MatchLibrary { tracker: i32, media: Media, titles: Vec<(i64, String)> },
+    Stop,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    OpenAddress { tracker: i32, address: Token },
+    SignedIn { tracker: i32, name: String, score: ScoreFormat },
+    SignInFailed { tracker: i32, why: String },
+    NeedsSignIn { tracker: i32 },
+    SignedOut { tracker: i32, dropped: usize },
+    Found { ticket: u64, tracker: i32, results: Result<Vec<Found>, String> },
+    Looked { manga_id: i64, tracker: i32, found: Found, entry: Option<ListEntry> },
+    /// A `Look` that could not be read (not the same as a title that is not on the list).
+    LookFailed { manga_id: i64, tracker: i32, why: String },
+    Changed { manga_id: i64 },
+    Waiting { count: usize },
+    Idle,
+    Matched { manga_id: i64, results: Vec<Found> },
+    MatchDone,
+}
+
+pub struct WorkerConfig {
+    pub data_dir: PathBuf,
+    pub db_path: PathBuf,
+    pub on: Platform,
+    pub net: Box<dyn Net>,
+    pub clients: fn(i32, Platform) -> Option<Client>,
+    pub clock: fn() -> i64,
+    /// The sign-in listener's port on a computer (the shipped one is `LOOPBACK_PORT`; 0 picks any).
+    pub loopback_port: u16,
+}
+
+pub struct Worker {
+    tx: Sender<Job>,
+}
+
+impl Worker {
+    pub fn spawn(cfg: WorkerConfig, events: impl Fn(Event) + Send + 'static) -> Worker {
+        let (tx, rx) = channel();
+        let own = tx.clone();
+        let started = std::thread::Builder::new().name("tracker-worker".into()).spawn(move || {
+            let mut core = Core::new(cfg, Box::new(events), own);
+            core.run(rx);
+        });
+        if started.is_err() {
+            log::warn!("the tracker worker could not start");
+        }
+        Worker { tx }
+    }
+
+    pub fn send(&self, job: Job) {
+        let _ = self.tx.send(job);
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Job::Stop);
+    }
+}
+
+/// Why a step of a send stopped.
+enum Halt {
+    Fail(TrackError),
+    /// The site's pace is used up for now; nothing was changed.
+    Rate,
+}
+
+impl From<TrackError> for Halt {
+    fn from(e: TrackError) -> Halt {
+        Halt::Fail(e)
+    }
+}
+
+enum Outcome {
+    Done,
+    Rate,
+    SignedOut,
+}
+
+struct Core {
+    cfg: WorkerConfig,
+    conn: Option<Connection>,
+    events: Box<dyn Fn(Event) + Send>,
+    own: Sender<Job>,
+    loopback: Option<Loopback>,
+    /// The port the listener is really on (the shipped one unless a test asked for another).
+    listener_port: u16,
+    signing_in: Option<i32>,
+    /// When each site was last asked, for its pace.
+    window: HashMap<i32, VecDeque<i64>>,
+    /// After a database trouble, do not try again before this.
+    cool_until: i64,
+}
+
+fn plain(e: &TrackError) -> String {
+    match e {
+        TrackError::SignedOut => "Sign in again.".to_string(),
+        other => {
+            let mut w = other.words();
+            if let Some(c) = w.get_mut(0..1) {
+                c.make_ascii_uppercase();
+            }
+            w + "."
+        }
+    }
+}
+
+fn describe(w: &Wish) -> String {
+    match w.field {
+        Field::Progress => format!("progress {}", w.value as i64),
+        Field::Status => match status_of(w.tracker, w.value as i32) {
+            Some(s) => format!("status {}", status_word(s, w.media)),
+            None => "status".to_string(),
+        },
+        Field::Score => format!("score {}", w.value),
+        Field::Start => "start date".to_string(),
+        Field::Finish => "finish date".to_string(),
+        Field::Private => "private".to_string(),
+        Field::Add => "added to the list".to_string(),
+        Field::Remove => "removed from the list".to_string(),
+    }
+}
+
+impl Core {
+    fn new(cfg: WorkerConfig, events: Box<dyn Fn(Event) + Send>, own: Sender<Job>) -> Core {
+        let mut c = Core { cfg, conn: None, events, own, loopback: None, listener_port: LOOPBACK_PORT, signing_in: None, window: HashMap::new(), cool_until: 0 };
+        c.open();
+        c
+    }
+
+    fn open(&mut self) {
+        if self.conn.is_some() {
+            return;
+        }
+        match Connection::open(&self.cfg.db_path) {
+            Ok(c) => {
+                let _ = c.busy_timeout(Duration::from_secs(5));
+                let _ = c.execute_batch("PRAGMA foreign_keys = ON;");
+                self.conn = Some(c);
+            }
+            Err(_) => log::warn!("the tracker worker could not open the database"),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        (self.cfg.clock)()
+    }
+
+    fn say(&self, e: Event) {
+        (self.events)(e);
+    }
+
+    fn run(&mut self, rx: Receiver<Job>) {
+        self.round();
+        loop {
+            let now = self.now();
+            let wait_ms = self.next_wake(now).map_or(60_000, |t| (t - now).clamp(0, 60_000));
+            match rx.recv_timeout(Duration::from_millis(wait_ms.max(20) as u64)) {
+                Ok(Job::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+                Ok(job) => {
+                    let mut stop = self.handle(job);
+                    while !stop {
+                        match rx.try_recv() {
+                            Ok(j) => stop = self.handle(j),
+                            Err(_) => break,
+                        }
+                    }
+                    if stop {
+                        break;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            self.round();
+        }
+        self.loopback = None;
+    }
+
+    /// Returns true to stop.
+    fn handle(&mut self, job: Job) -> bool {
+        match job {
+            Job::Stop => return true,
+            Job::Poke => {}
+            Job::SignIn { tracker } => self.sign_in(tracker),
+            Job::Returned { address } => self.returned(address),
+            Job::CancelSignIn => {
+                signin::cancel(&self.cfg.data_dir);
+                self.loopback = None;
+                self.signing_in = None;
+            }
+            Job::SignOut { tracker } => self.sign_out(tracker),
+            Job::Search { tracker, media, query, ticket } => self.search(tracker, media, &query, ticket),
+            Job::Look { manga_id, tracker, media, found } => self.look(manga_id, tracker, media, found),
+            Job::RetryNow => {
+                if let Some(c) = &self.conn {
+                    let _ = store::retry_now(c, (self.cfg.clock)());
+                }
+            }
+            Job::DropItem { id } => {
+                if let Some(c) = &self.conn {
+                    let _ = store::drop_item(c, id);
+                }
+            }
+            // Link library arrives with its page.
+            Job::MatchLibrary { .. } => self.say(Event::MatchDone),
+        }
+        false
+    }
+
+    // ---- pace ----
+
+    /// Asks the site, counting the request against its pace. `limited` requests are refused when
+    /// the pace is used up; the others (sign-in, search) are counted but never held back.
+    fn raw(&mut self, tracker: i32, req: &HttpRequest, limited: bool) -> Result<HttpReply, Halt> {
+        let now = self.now();
+        let per = tracker_per_minute(tracker);
+        let w = self.window.entry(tracker).or_default();
+        while w.front().is_some_and(|&t| now - t >= 60_000) {
+            w.pop_front();
+        }
+        if limited && w.len() >= per {
+            return Err(Halt::Rate);
+        }
+        w.push_back(now);
+        self.cfg.net.send(req).map_err(|m| Halt::Fail(TrackError::Temporary(m)))
+    }
+
+    /// Whether this many more requests fit in the site's pace right now.
+    fn room(&mut self, tracker: i32, need: usize) -> bool {
+        let now = self.now();
+        let per = tracker_per_minute(tracker);
+        let w = self.window.entry(tracker).or_default();
+        while w.front().is_some_and(|&t| now - t >= 60_000) {
+            w.pop_front();
+        }
+        w.len() + need <= per
+    }
+
+    /// When the site's pace frees up a place.
+    fn release(&self, tracker: i32) -> Option<i64> {
+        self.window.get(&tracker).and_then(|w| w.front()).map(|t| t + 60_000)
+    }
+
+    // ---- authorised calls ----
+
+    /// Swaps the renewal token for a new access token (MyAnimeList).
+    fn renew(&mut self, acct: &mut Account) -> Result<(), Halt> {
+        let (Some(c), Some(old)) = ((self.cfg.clients)(acct.tracker, self.cfg.on), acct.renew.clone()) else {
+            return Err(TrackError::SignedOut.into());
+        };
+        let Some(req) = signin::renew(acct.tracker, &c, &old) else { return Err(TrackError::SignedOut.into()) };
+        let reply = self.raw(acct.tracker, &req, false)?;
+        let new = self.read_token_reply(acct.tracker, &reply)?;
+        acct.token = new.token;
+        acct.renew = new.renew.or(Some(old));
+        acct.expires_ms = new.expires_ms;
+        acct.expired = false;
+        if save_account(&self.cfg.data_dir, acct).is_err() {
+            log::warn!("a renewed sign-in could not be saved");
+        }
+        Ok(())
+    }
+
+    /// Reads the reply of a token request. A refusal comes with a body that says why.
+    fn read_token_reply(&self, tracker: i32, reply: &HttpReply) -> Result<Account, TrackError> {
+        match reply.status {
+            200..=299 | 400 | 401 => signin::read_tokens(tracker, &reply.body, self.now()),
+            _ => Err(sort_reply(reply).err().unwrap_or(TrackError::Temporary("the site answered oddly".into()))),
+        }
+    }
+
+    /// One request with the account's token. A site that takes renewal tokens gets one renewal
+    /// and one more try when it says the token is no good.
+    fn authed(&mut self, acct: &mut Account, limited: bool, renewed: &mut bool, build: &dyn Fn(&Token) -> HttpRequest) -> Result<HttpReply, Halt> {
+        let tracker = acct.tracker;
+        if !*renewed && acct.renew.is_some() && acct.expires_ms != 0 && acct.expires_ms <= self.now() {
+            *renewed = true;
+            self.renew(acct)?;
+        }
+        let first = self.raw(tracker, &build(&acct.token), limited)?;
+        match sort_reply(&first) {
+            Ok(()) => Ok(first),
+            Err(TrackError::SignedOut) if !*renewed && acct.renew.is_some() => {
+                *renewed = true;
+                self.renew(acct)?;
+                let again = self.raw(tracker, &build(&acct.token), limited)?;
+                sort_reply(&again)?;
+                Ok(again)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn mark_signed_out(&mut self, acct: &mut Account) {
+        acct.expired = true;
+        let _ = save_account(&self.cfg.data_dir, acct);
+        self.say(Event::NeedsSignIn { tracker: acct.tracker });
+    }
+
+    // ---- the waiting list ----
+
+    fn round(&mut self) {
+        self.open();
+        let Some(conn) = self.conn.take() else {
+            self.say(Event::Idle);
+            return;
+        };
+        let now = self.now();
+        let ok = self.send_due(&conn, now);
+        if !ok {
+            self.cool_until = now + 5_000;
+        }
+        if let Ok(n) = store::waiting(&conn) {
+            self.say(Event::Waiting { count: n });
+        }
+        self.conn = Some(conn);
+        self.say(Event::Idle);
+    }
+
+    /// Sends what is due. False when the database misbehaved.
+    fn send_due(&mut self, conn: &Connection, now: i64) -> bool {
+        let Ok(due) = store::due(conn, now) else { return false };
+        if due.is_empty() {
+            return true;
+        }
+        let mut accounts = load_accounts(&self.cfg.data_dir);
+        // One group per title per site, in the order of the oldest wish in it.
+        let mut groups: Vec<((i32, i64), Vec<QueueItem>)> = Vec::new();
+        for it in due {
+            let key = (it.wish.tracker, it.wish.manga_id);
+            match groups.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, v)) => v.push(it),
+                None => groups.push((key, vec![it])),
+            }
+        }
+        let mut halted: Vec<i32> = Vec::new();
+        for ((tracker, _), items) in groups {
+            if halted.contains(&tracker) {
+                continue;
+            }
+            let Some(acct) = accounts.iter_mut().find(|a| a.tracker == tracker && !a.expired) else { continue };
+            match self.send_group(conn, acct, &items, now) {
+                Ok(Outcome::Done) => {}
+                Ok(Outcome::Rate | Outcome::SignedOut) => halted.push(tracker),
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    /// When the worker should next wake by itself, or None for no hurry. Sites with no usable
+    /// sign-in and items that are stuck or paused never wake it.
+    fn next_wake(&self, now: i64) -> Option<i64> {
+        if now < self.cool_until {
+            return Some(self.cool_until);
+        }
+        let conn = self.conn.as_ref()?;
+        let wakes = store::wake_by_tracker(conn).ok()?;
+        if wakes.is_empty() {
+            return None;
+        }
+        let accounts = load_accounts(&self.cfg.data_dir);
+        wakes
+            .into_iter()
+            .filter(|(t, _)| accounts.iter().any(|a| a.tracker == *t && !a.expired))
+            .map(|(t, at)| if at <= now { self.release(t).filter(|_| self.pace_full(t, now)).unwrap_or(at) } else { at })
+            .min()
+    }
+
+    fn pace_full(&self, tracker: i32, now: i64) -> bool {
+        self.window.get(&tracker).is_some_and(|w| w.iter().filter(|&&t| now - t < 60_000).count() + 2 > tracker_per_minute(tracker))
+    }
+
+    fn log(&self, conn: &Connection, tracker: i32, w: &Wish, result: LogResult, why: &str) {
+        let row = LogRow { at_ms: self.now(), tracker, title: w.title.clone(), what: describe(w), result, why: why.to_string() };
+        let _ = store::log(conn, &row);
+    }
+
+    /// Sends everything waiting for one title on one site.
+    fn send_group(&mut self, conn: &Connection, acct: &mut Account, items: &[QueueItem], now: i64) -> Result<Outcome, rusqlite::Error> {
+        let tracker = acct.tracker;
+        let manga_id = items[0].wish.manga_id;
+        let media = items[0].wish.media;
+        let Some(site) = api(tracker) else { return Ok(Outcome::Done) };
+        let wishes: Vec<Wish> = items.iter().map(|i| i.wish.clone()).collect();
+        let link = store::get_link(conn, manga_id, tracker)?;
+        let removing = wishes.iter().find(|w| w.field == Field::Remove);
+        let remote_id = match (&link, removing) {
+            (Some(l), _) => l.remote_id,
+            // A remove carries the site's own number, so it still works once the link is gone.
+            (None, Some(r)) => r.value as i64,
+            (None, None) => {
+                for it in items {
+                    store::done(conn, it.id)?;
+                    self.log(conn, tracker, &it.wish, LogResult::Skipped, "the title is not linked to this site any more");
+                }
+                return Ok(Outcome::Done);
+            }
+        };
+        if !self.room(tracker, 2) {
+            return Ok(Outcome::Rate);
+        }
+        match self.group_requests(conn, acct, site, &wishes, link.as_ref(), remote_id, media, now) {
+            Ok(done) => {
+                for it in items {
+                    store::done(conn, it.id)?;
+                }
+                for (w, result, why) in done.log {
+                    self.log(conn, tracker, &w, result, &why);
+                }
+                if done.changed {
+                    self.say(Event::Changed { manga_id });
+                }
+                Ok(Outcome::Done)
+            }
+            Err(Halt::Rate) => Ok(Outcome::Rate),
+            Err(Halt::Fail(e)) => {
+                for it in items {
+                    store::failed(conn, it.id, &e, now)?;
+                    let stuck = now - it.made_ms >= STUCK_AFTER_MS;
+                    self.log(conn, tracker, &it.wish, if stuck { LogResult::Stuck } else { LogResult::Waiting }, &e.words());
+                }
+                if e == TrackError::SignedOut {
+                    self.mark_signed_out(acct);
+                    return Ok(Outcome::SignedOut);
+                }
+                Ok(Outcome::Done)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn group_requests(
+        &mut self,
+        conn: &Connection,
+        acct: &mut Account,
+        site: &dyn Api,
+        wishes: &[Wish],
+        link: Option<&TrackLink>,
+        remote_id: i64,
+        media: Media,
+        now: i64,
+    ) -> Result<GroupDone, Halt> {
+        let tracker = acct.tracker;
+        let mut renewed = false;
+        let reply = self.authed(acct, true, &mut renewed, &|t| site.get_entry(remote_id, media, t))?;
+        let entry = site.read_entry(&reply.body, media)?;
+        let mut out = GroupDone { log: Vec::new(), changed: false };
+
+        if wishes.iter().any(|w| w.field == Field::Remove) {
+            match &entry {
+                None => {
+                    for w in wishes {
+                        out.log.push((w.clone(), LogResult::Skipped, "it was not on the list".into()));
+                    }
+                }
+                Some(e) => {
+                    let entry_id = e.entry_id;
+                    self.authed(acct, true, &mut renewed, &|t| site.remove(remote_id, entry_id, media, t))?;
+                    for w in wishes {
+                        let (r, why) = if w.field == Field::Remove { (LogResult::Sent, "") } else { (LogResult::Skipped, "the entry was removed") };
+                        out.log.push((w.clone(), r, why.to_string()));
+                    }
+                }
+            }
+            return Ok(out);
+        }
+
+        let link = link.cloned().unwrap_or_default();
+        let planned = plan(wishes, &link, entry.as_ref(), now);
+        let (write, adding) = match planned {
+            Plan::Nothing(reason) => {
+                if let Some(e) = &entry {
+                    let fresh = refreshed(&link, e, tracker, false, now);
+                    if fresh != link && store::save_link(conn, wishes[0].manga_id, &fresh).is_ok() {
+                        out.changed = true;
+                    }
+                }
+                for w in wishes {
+                    out.log.push((w.clone(), LogResult::Skipped, reason.into()));
+                }
+                return Ok(out);
+            }
+            Plan::Send(w) => (w, false),
+            Plan::Add(w) => (w, true),
+        };
+        let entry_id = if adding { 0 } else { entry.as_ref().map_or(0, |e| e.entry_id) };
+        let tz = wishes[0].tz_offset_ms;
+        let reply = self.authed(acct, true, &mut renewed, &|t| site.save(remote_id, entry_id, media, &write, tz, t))?;
+        let saved = site.read_saved(&reply.body, media)?;
+        let fresh = refreshed(&link, &saved, tracker, true, now);
+        if store::save_link(conn, wishes[0].manga_id, &fresh).is_ok() {
+            out.changed = true;
+        }
+        for w in wishes {
+            let held_back = w.field == Field::Progress && write.progress.is_none();
+            if held_back {
+                out.log.push((w.clone(), LogResult::Skipped, "the list is already further".into()));
+            } else {
+                out.log.push((w.clone(), LogResult::Sent, String::new()));
+            }
+        }
+        Ok(out)
+    }
+
+    // ---- signing in and out ----
+
+    fn sign_in(&mut self, tracker: i32) {
+        self.loopback = None;
+        let Some(client) = (self.cfg.clients)(tracker, self.cfg.on) else {
+            self.say(Event::SignInFailed { tracker, why: "This build cannot sign in to that site yet.".into() });
+            return;
+        };
+        let address = match signin::begin(&self.cfg.data_dir, tracker, self.cfg.on, &client, self.now()) {
+            Ok(a) => a,
+            Err(_) => {
+                self.say(Event::SignInFailed { tracker, why: "The sign-in could not be started.".into() });
+                return;
+            }
+        };
+        self.signing_in = Some(tracker);
+        if self.cfg.on == Platform::Desktop {
+            let dir = self.cfg.data_dir.clone();
+            let accept = Box::new(move |p: &str| signin::return_matches(&dir, tracker, p));
+            match Loopback::start(self.cfg.loopback_port, LOOPBACK_WAIT, accept) {
+                Ok((lb, rx)) => {
+                    self.listener_port = lb.port();
+                    self.loopback = Some(lb);
+                    let own = self.own.clone();
+                    let _ = std::thread::Builder::new().name("tracker-signin-forward".into()).spawn(move || {
+                        for t in rx {
+                            if own.send(Job::Returned { address: t }).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                // The person can paste the address instead.
+                Err(_) => log::info!("the sign-in listener could not open; the paste row is the way"),
+            }
+        }
+        self.say(Event::OpenAddress { tracker, address });
+    }
+
+    fn fail_sign_in(&mut self, why: &str) {
+        let tracker = self.signing_in.take().unwrap_or(0);
+        self.loopback = None;
+        self.say(Event::SignInFailed { tracker, why: why.to_string() });
+    }
+
+    fn returned(&mut self, address: Token) {
+        let now = self.now();
+        // The listener's own address carries the port it is on; the registered address has the shipped one.
+        let own = format!("http://127.0.0.1:{}/", self.listener_port);
+        let text = match address.expose().trim().strip_prefix(own.as_str()) {
+            Some(rest) if self.listener_port != LOOPBACK_PORT => Token::new(format!("http://127.0.0.1:{LOOPBACK_PORT}/{rest}")),
+            _ => address,
+        };
+        let got = match signin::take_return(&self.cfg.data_dir, text.expose(), now) {
+            Ok(g) => g,
+            Err(e) => {
+                let why = match e {
+                    ReturnError::NotAReturn => "That is not the address the sign-in ended on.".to_string(),
+                    ReturnError::NoPending => "No sign-in is waiting. Start again.".to_string(),
+                    ReturnError::Expired => "The sign-in took too long. Start again.".to_string(),
+                    ReturnError::WrongState => "That sign-in did not match. Start again.".to_string(),
+                    ReturnError::Refused(w) => format!("The site did not allow it ({w})."),
+                };
+                self.fail_sign_in(&why);
+                return;
+            }
+        };
+        let (tracker, account) = match got {
+            Returned::Token { tracker, token, expires_ms } => (tracker, Account { tracker, token, renew: None, expires_ms, expired: false }),
+            Returned::Code { tracker, code, verifier, on } => {
+                let Some(client) = (self.cfg.clients)(tracker, on) else {
+                    self.fail_sign_in("This build cannot sign in to that site yet.");
+                    return;
+                };
+                let Some(req) = signin::exchange(tracker, &client, &code, &verifier) else {
+                    self.fail_sign_in("The sign-in could not be finished.");
+                    return;
+                };
+                let reply = match self.raw(tracker, &req, false) {
+                    Ok(r) => r,
+                    Err(Halt::Fail(e)) => {
+                        self.fail_sign_in(&plain(&e));
+                        return;
+                    }
+                    Err(Halt::Rate) => return,
+                };
+                match self.read_token_reply(tracker, &reply) {
+                    Ok(a) => (tracker, a),
+                    Err(e) => {
+                        self.fail_sign_in(&plain(&e));
+                        return;
+                    }
+                }
+            }
+        };
+        let Some(site) = api(tracker) else {
+            self.fail_sign_in("The sign-in could not be finished.");
+            return;
+        };
+        let who = match self.raw(tracker, &site.whoami(&account.token), false) {
+            Ok(r) => sort_reply(&r).and_then(|_| site.read_whoami(&r.body)),
+            Err(Halt::Fail(e)) => Err(e),
+            Err(Halt::Rate) => return,
+        };
+        let (name, score) = match who {
+            Ok(w) => w,
+            Err(e) => {
+                self.fail_sign_in(&plain(&e));
+                return;
+            }
+        };
+        if save_account(&self.cfg.data_dir, &account).is_err() {
+            self.fail_sign_in("The sign-in could not be saved.");
+            return;
+        }
+        self.signing_in = None;
+        self.loopback = None;
+        if let Some(c) = &self.conn {
+            let _ = store::resume_tracker(c, tracker, now);
+        }
+        self.say(Event::SignedIn { tracker, name, score });
+    }
+
+    fn sign_out(&mut self, tracker: i32) {
+        let _ = remove_account(&self.cfg.data_dir, tracker);
+        let dropped = self.conn.as_ref().and_then(|c| store::drop_tracker(c, tracker).ok()).unwrap_or(0);
+        self.say(Event::SignedOut { tracker, dropped });
+    }
+
+    // ---- search and look ----
+
+    /// A call for the sheet. A refused sign-in marks the account and asks for a new one.
+    fn asked(&mut self, tracker: i32, build: &dyn Fn(&dyn Api, &Token) -> HttpRequest) -> Result<(HttpReply, &'static dyn Api), TrackError> {
+        let Some(site) = api(tracker) else { return Err(TrackError::Permanent("no such site".into())) };
+        let mut accounts = load_accounts(&self.cfg.data_dir);
+        let Some(i) = accounts.iter().position(|a| a.tracker == tracker && !a.expired) else { return Err(TrackError::SignedOut) };
+        let mut renewed = false;
+        match self.authed(&mut accounts[i], false, &mut renewed, &|t| build(site, t)) {
+            Ok(r) => Ok((r, site)),
+            Err(Halt::Fail(e)) => {
+                if e == TrackError::SignedOut {
+                    self.mark_signed_out(&mut accounts[i]);
+                }
+                Err(e)
+            }
+            Err(Halt::Rate) => Err(TrackError::Temporary("slow down".into())),
+        }
+    }
+
+    fn search(&mut self, tracker: i32, media: Media, query: &str, ticket: u64) {
+        let q = query.trim().to_string();
+        let by_id = q.strip_prefix("id:").and_then(|d| d.trim().parse::<i64>().ok());
+        let res = self.asked(tracker, &|s, t| match by_id {
+            Some(id) => s.by_id(id, media, t),
+            None => s.search(&q, media, t),
+        });
+        let results = res.and_then(|(r, s)| s.read_found(&r.body, media)).map_err(|e| plain(&e));
+        self.say(Event::Found { ticket, tracker, results });
+    }
+
+    fn look(&mut self, manga_id: i64, tracker: i32, media: Media, found: Found) {
+        let id = found.remote_id;
+        let res = self.asked(tracker, &|s, t| s.get_entry(id, media, t));
+        match res.and_then(|(r, s)| s.read_entry(&r.body, media)) {
+            Ok(entry) => self.say(Event::Looked { manga_id, tracker, found, entry }),
+            Err(e) => self.say(Event::LookFailed { manga_id, tracker, why: plain(&e) }),
+        }
+    }
+}
+
+struct GroupDone {
+    log: Vec<(Wish, LogResult, String)>,
+    changed: bool,
+}
+
+fn tracker_per_minute(id: i32) -> usize {
+    tracker(id).map_or(30, |t| t.per_minute as usize)
+}
+
+/// The link as the list now holds it. `sent` also stamps the time of the send.
+fn refreshed(link: &TrackLink, e: &ListEntry, tracker: i32, sent: bool, now: i64) -> TrackLink {
+    let mut l = link.clone();
+    l.last_chapter_read = e.progress as f32;
+    if let Some(code) = e.status.and_then(|s| status_code(tracker, s)) {
+        l.status = code;
+    }
+    l.score = e.score;
+    l.start_date = e.start_ms;
+    l.finish_date = e.finish_ms;
+    l.private = e.private;
+    if e.total > 0 {
+        l.total_chapters = e.total;
+    }
+    if tracker != MYANIMELIST && e.entry_id != 0 {
+        l.library_id = e.entry_id;
+    }
+    if sent {
+        l.synced_at = now;
+    }
+    l
+}
+
+#[cfg(test)]
+#[path = "worker_tests.rs"]
+mod tests;

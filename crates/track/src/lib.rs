@@ -8,6 +8,8 @@ pub mod clients;
 pub mod date;
 pub mod entry;
 pub mod error;
+#[cfg(any(test, feature = "fakes"))]
+pub mod fake_site;
 pub mod http;
 pub mod link;
 pub mod loopback;
@@ -18,10 +20,12 @@ pub mod score;
 pub mod secret;
 pub mod signin;
 pub mod trackers;
+pub mod worker;
 
 pub use clients::{Client, client, usable};
 pub use entry::{Found, ListEntry, Write};
 pub use link::TrackLink;
+pub use worker::{Event, Job, Worker, WorkerConfig};
 pub use error::{TrackError, sort_reply};
 pub use http::{HttpReply, HttpRequest, Net, UreqNet};
 pub use secret::Token;

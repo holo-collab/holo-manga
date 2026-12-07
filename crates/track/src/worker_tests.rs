@@ -1,0 +1,739 @@
+use super::*;
+use crate::accounts::{Account, load_accounts, save_account, test_dir};
+use crate::date::from_ymd;
+use crate::fake_site::{FakeAnswer, FakeSite};
+use crate::http::{CountingNet, HttpReply, HttpRequest, RedirectNet};
+use crate::link::TrackLink;
+use crate::queue::STUCK_AFTER_MS;
+use crate::store::{self, Field, LogResult, Wish};
+use crate::trackers::{ANILIST, MYANIMELIST};
+use rusqlite::Connection;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::{Arc, Mutex, Once};
+use std::time::Duration;
+
+/// 2025-03-12 12:00 UTC.
+const T0: i64 = 1_741_780_800_000;
+const DAY: i64 = 86_400_000;
+
+const ENTRY_5: &str = r#"{"data":{"Media":{"id":1001,"chapters":120,"episodes":null,"mediaListEntry":{"id":5001,"status":"CURRENT","progress":5,"scoreRaw":0,"private":false,"startedAt":{"year":2025,"month":3,"day":1},"completedAt":{"year":null,"month":null,"day":null}}}}}"#;
+const ENTRY_50: &str = r#"{"data":{"Media":{"id":1001,"chapters":120,"episodes":null,"mediaListEntry":{"id":5001,"status":"CURRENT","progress":50,"scoreRaw":0,"private":false,"startedAt":{"year":2025,"month":3,"day":1},"completedAt":{"year":null,"month":null,"day":null}}}}}"#;
+const ENTRY_100: &str = r#"{"data":{"Media":{"id":1001,"chapters":120,"episodes":null,"mediaListEntry":{"id":5001,"status":"CURRENT","progress":100,"scoreRaw":0,"private":false,"startedAt":{"year":2025,"month":3,"day":1},"completedAt":{"year":null,"month":null,"day":null}}}}}"#;
+const ENTRY_REPEATING: &str = r#"{"data":{"Media":{"id":1001,"chapters":120,"episodes":null,"mediaListEntry":{"id":5001,"status":"REPEATING","progress":60,"scoreRaw":0,"private":false,"startedAt":{"year":2025,"month":3,"day":1},"completedAt":{"year":2024,"month":1,"day":1}}}}}"#;
+const ENTRY_PLANNED: &str = r#"{"data":{"Media":{"id":1001,"chapters":120,"episodes":null,"mediaListEntry":{"id":5001,"status":"PLANNING","progress":0,"scoreRaw":0,"private":false,"startedAt":{"year":null,"month":null,"day":null},"completedAt":{"year":null,"month":null,"day":null}}}}}"#;
+const ENTRY_NONE: &str = include_str!("../testdata/anilist_entry_none.json");
+const SAVED: &str = include_str!("../testdata/anilist_saved.json");
+const VIEWER: &str = include_str!("../testdata/anilist_viewer.json");
+const MAL_ENTRY: &str = include_str!("../testdata/mal_entry_manga.json");
+const MAL_SAVED: &str = include_str!("../testdata/mal_saved_manga.json");
+const MAL_TOKENS: &str = include_str!("../testdata/mal_tokens.json");
+const MAL_ME: &str = include_str!("../testdata/mal_me.json");
+/// Reads as a list entry and as a saved entry, so one repeated answer serves a whole run.
+const ANI_BOTH: &str = r#"{"data":{"Media":{"id":1001,"chapters":120,"episodes":null,"mediaListEntry":{"id":5001,"status":"CURRENT","progress":5,"scoreRaw":0,"private":false,"startedAt":{"year":2025,"month":3,"day":1},"completedAt":{"year":null,"month":null,"day":null}}},"SaveMediaListEntry":{"id":5001,"status":"CURRENT","progress":10,"scoreRaw":0,"private":false,"startedAt":{"year":2025,"month":3,"day":1},"completedAt":{"year":null,"month":null,"day":null},"media":{"chapters":120,"episodes":null}}}}"#;
+
+#[derive(Clone, Copy)]
+struct Clk {
+    now: fn() -> i64,
+    set: fn(i64),
+}
+
+/// A clock of the test's own that only the test moves.
+macro_rules! clk {
+    () => {{
+        static T: AtomicI64 = AtomicI64::new(T0);
+        fn now() -> i64 {
+            T.load(Ordering::SeqCst)
+        }
+        fn set(v: i64) {
+            T.store(v, Ordering::SeqCst)
+        }
+        Clk { now, set }
+    }};
+}
+
+fn test_clients(t: i32, on: Platform) -> Option<Client> {
+    let (id, redirect) = match (t, on) {
+        (ANILIST, Platform::Phone) => ("test-client", "holomanga://anilist-auth"),
+        (ANILIST, Platform::Desktop) => ("test-client", "http://127.0.0.1:47821/anilist"),
+        (MYANIMELIST, Platform::Phone) => ("test-client", "holomanga://myanimelist-auth"),
+        (MYANIMELIST, Platform::Desktop) => ("test-client", "http://127.0.0.1:47821/myanimelist"),
+        _ => return None,
+    };
+    Some(Client { id, redirect })
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+}
+
+struct Shared(Arc<CountingNet>);
+impl Net for Shared {
+    fn send(&self, r: &HttpRequest) -> Result<HttpReply, String> {
+        self.0.send(r)
+    }
+}
+
+struct H {
+    dir: std::path::PathBuf,
+    site: FakeSite,
+    conn: Connection,
+    w: Option<Worker>,
+    rx: Receiver<Event>,
+    clk: Clk,
+    on: Platform,
+    port: u16,
+    counting: Option<Arc<CountingNet>>,
+}
+
+impl H {
+    fn new(clk: Clk, answers: Vec<FakeAnswer>) -> H {
+        H::build(clk, answers, Platform::Phone, 0, None)
+    }
+
+    fn build(clk: Clk, answers: Vec<FakeAnswer>, on: Platform, port: u16, counting: Option<Arc<CountingNet>>) -> H {
+        let dir = test_dir("worker");
+        let conn = store::test_support::open(Some(&dir.join("manga.db")));
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut h = H { dir, site: FakeSite::start(answers), conn, w: None, rx, clk, on, port, counting };
+        (h.clk.set)(T0);
+        h.spawn();
+        h
+    }
+
+    /// Starts a worker on the same files and waits for its first round; gives back what it said.
+    fn spawn(&mut self) -> Vec<Event> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let net: Box<dyn Net> = match &self.counting {
+            Some(c) => Box::new(Shared(c.clone())),
+            None => Box::new(RedirectNet { to: self.site.addr }),
+        };
+        let cfg = WorkerConfig {
+            data_dir: self.dir.clone(),
+            db_path: self.dir.join("manga.db"),
+            on: self.on,
+            net,
+            clients: test_clients,
+            clock: self.clk.now,
+            loopback_port: self.port,
+        };
+        self.w = Some(Worker::spawn(cfg, move |e| {
+            let _ = tx.send(e);
+        }));
+        self.rx = rx;
+        self.until_idle()
+    }
+
+    fn until_idle(&self) -> Vec<Event> {
+        let mut out = Vec::new();
+        loop {
+            match self.rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(Event::Idle) => return out,
+                Ok(e) => out.push(e),
+                Err(RecvTimeoutError::Timeout) => panic!("the worker never went idle; it said {out:?}"),
+                Err(RecvTimeoutError::Disconnected) => panic!("the worker stopped; it said {out:?}"),
+            }
+        }
+    }
+
+    fn wait_for(&self, what: &str, pred: impl Fn(&Event) -> bool) -> Event {
+        loop {
+            match self.rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(e) if pred(&e) => return e,
+                Ok(_) => {}
+                Err(_) => panic!("never saw {what}"),
+            }
+        }
+    }
+
+    /// Sends a job and gives back everything the worker said until it was idle again.
+    fn job(&mut self, j: Job) -> Vec<Event> {
+        while self.rx.try_recv().is_ok() {}
+        self.w.as_ref().unwrap().send(j);
+        self.until_idle()
+    }
+
+    fn poke(&mut self) -> Vec<Event> {
+        self.job(Job::Poke)
+    }
+
+    fn account(&self, tracker: i32, token: &str) {
+        let renew = (tracker == MYANIMELIST).then(|| Token::new("ren-1".into()));
+        save_account(&self.dir, &Account { tracker, token: Token::new(token.into()), renew, expires_ms: 0, expired: false }).unwrap();
+    }
+
+    fn link(&self, manga: i64, tracker: i32, total: i32) {
+        let l = TrackLink { tracker_id: tracker, remote_id: 1001, title: "Frieren".into(), total_chapters: total, ..Default::default() };
+        store::save_link(&self.conn, manga, &l).unwrap();
+    }
+
+    fn wish(&self, manga: i64, tracker: i32, field: Field, value: f64, at: i64) -> Wish {
+        let w = Wish {
+            manga_id: manga,
+            tracker,
+            media: Media::Manga,
+            field,
+            value,
+            by_hand: false,
+            title: "Frieren".into(),
+            not_before_ms: 0,
+            first_read_ms: 0,
+            tz_offset_ms: 0,
+        };
+        store::put_wish(&self.conn, &w, at).unwrap();
+        w
+    }
+
+    fn put(&self, w: &Wish, at: i64) {
+        store::put_wish(&self.conn, w, at).unwrap();
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.site.bodies.lock().unwrap().clone()
+    }
+
+    fn seen(&self) -> Vec<String> {
+        self.site.seen.lock().unwrap().clone()
+    }
+
+    fn log(&self) -> Vec<store::LogRow> {
+        store::log_rows(&self.conn, 100).unwrap()
+    }
+}
+
+impl Drop for H {
+    fn drop(&mut self) {
+        self.w = None;
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn has(evs: &[Event], f: impl Fn(&Event) -> bool) -> bool {
+    evs.iter().any(f)
+}
+
+fn state_of(address: &str) -> String {
+    address.split("state=").nth(1).unwrap().split('&').next().unwrap().to_string()
+}
+
+#[test]
+fn a_worker_with_no_account_sends_nothing() {
+    let net = Arc::new(CountingNet::default());
+    let mut h = H::build(clk!(), vec![], Platform::Phone, 0, Some(net.clone()));
+    for m in 1..=3 {
+        h.link(m, ANILIST, 120);
+        h.wish(m, ANILIST, Field::Progress, 10.0, T0);
+    }
+    let evs = h.poke();
+    assert_eq!(net.count(), 0);
+    assert_eq!(h.site.count(), 0);
+    assert!(has(&evs, |e| matches!(e, Event::Waiting { count: 3 })), "{evs:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 3, "nothing is dropped");
+}
+
+#[test]
+fn offline_then_online_sends_once_it_can() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Offline, FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 43.0, T0);
+    let evs = h.poke();
+    assert!(has(&evs, |e| matches!(e, Event::Waiting { count: 1 })), "{evs:?}");
+    assert_eq!(h.log()[0].result, LogResult::Waiting);
+    assert_eq!(h.log()[0].why, "no connection or the site had a problem");
+    assert_eq!(h.site.count(), 1);
+    // too early: still waiting its minute
+    assert!(h.poke().iter().all(|e| !matches!(e, Event::Changed { .. })));
+    assert_eq!(h.site.count(), 1);
+    (clk.set)(T0 + 60_001);
+    let evs = h.poke();
+    assert!(has(&evs, |e| matches!(e, Event::Waiting { count: 0 })), "{evs:?}");
+    assert!(has(&evs, |e| matches!(e, Event::Changed { manga_id: 1 })));
+    assert_eq!(h.seen(), vec!["POST /", "POST /", "POST /"]);
+    assert!(h.bodies()[2].contains("SaveMediaListEntry") && h.bodies()[2].contains("\"progress\":43"), "{}", h.bodies()[2]);
+    assert_eq!(h.log()[0].result, LogResult::Sent);
+    let l = store::get_link(&h.conn, 1, ANILIST).unwrap().unwrap();
+    assert_eq!((l.last_chapter_read, l.synced_at), (43.0, T0 + 60_001));
+}
+
+#[test]
+fn too_many_requests_waits_what_the_site_says() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::TooMany(42)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(store::queue_items(&h.conn).unwrap()[0].next_ms, T0 + 42_000);
+    assert_eq!(h.log()[0].why, "the site asked to slow down");
+}
+
+#[test]
+fn signed_out_pauses_one_tracker_not_the_other() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(401, "{}"), FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.account(MYANIMELIST, "tok-m");
+    h.link(1, ANILIST, 120);
+    h.link(2, MYANIMELIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 43.0, T0);
+    h.wish(2, MYANIMELIST, Field::Progress, 43.0, T0 + 1);
+    let evs = h.poke();
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker: 2 })), "{evs:?}");
+    assert_eq!(h.seen().len(), 3);
+    assert!(h.seen()[2].starts_with("PUT /v2/manga/1001/my_list_status"), "{:?}", h.seen());
+    let items = store::queue_items(&h.conn).unwrap();
+    assert_eq!(items.len(), 1, "the other tracker's was sent");
+    assert_eq!(items[0].wish.tracker, ANILIST);
+    assert!(store::due(&h.conn, T0 + 100 * DAY).unwrap().is_empty(), "the signed-out tracker is paused");
+    let accts = load_accounts(&h.dir);
+    assert!(accts.iter().find(|a| a.tracker == ANILIST).unwrap().expired);
+    assert!(!accts.iter().find(|a| a.tracker == MYANIMELIST).unwrap().expired);
+}
+
+#[test]
+fn a_list_ahead_of_the_app_is_never_lowered() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_50)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 42.0, T0);
+    h.poke();
+    assert_eq!(h.site.count(), 1, "only the read, no save");
+    let row = &h.log()[0];
+    assert_eq!((row.result, row.why.as_str()), (LogResult::Skipped, "the list is already further"));
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+    assert_eq!(store::get_link(&h.conn, 1, ANILIST).unwrap().unwrap().last_chapter_read, 50.0, "the link shows where the list is");
+}
+
+#[test]
+fn a_typed_lower_number_is_sent() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_50), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    let mut w = h.wish(1, ANILIST, Field::Progress, 42.0, T0);
+    w.by_hand = true;
+    h.put(&w, T0);
+    h.poke();
+    assert_eq!(h.site.count(), 2);
+    assert!(h.bodies()[1].contains("\"progress\":42"), "{}", h.bodies()[1]);
+}
+
+#[test]
+fn a_restart_keeps_waiting_items() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    let mut w = h.wish(1, ANILIST, Field::Progress, 43.0, T0);
+    w.not_before_ms = T0 + 10_000;
+    h.put(&w, T0);
+    h.poke();
+    assert_eq!(h.site.count(), 0);
+    h.w = None; // stops it
+    (clk.set)(T0 + 10_001);
+    let evs = h.spawn();
+    assert_eq!(h.site.count(), 2, "{evs:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn the_same_field_twice_sends_once() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 10.0, T0);
+    h.wish(1, ANILIST, Field::Progress, 12.0, T0 + 1);
+    h.poke();
+    assert_eq!(h.seen().len(), 2);
+    assert!(h.bodies()[1].contains("\"progress\":12"), "{}", h.bodies()[1]);
+}
+
+#[test]
+fn first_progress_starts_reading_and_sets_the_start_date() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_PLANNED), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    let mut w = h.wish(1, ANILIST, Field::Progress, 1.0, T0);
+    w.first_read_ms = from_ymd(2025, 3, 5, 0) + 3_600_000;
+    h.put(&w, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"status\":\"CURRENT\""), "{body}");
+    assert!(body.contains("\"startedAt\":{\"year\":2025,\"month\":3,\"day\":5}"), "{body}");
+}
+
+#[test]
+fn a_start_date_set_by_progress_is_the_local_day() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_PLANNED), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    let mut w = h.wish(1, ANILIST, Field::Progress, 1.0, T0);
+    // 17:30 on 11 March in UTC is 00:30 on 12 March at +7 hours
+    w.first_read_ms = from_ymd(2025, 3, 11, 0) + 17 * 3_600_000 + 1_800_000;
+    w.tz_offset_ms = 7 * 3_600_000;
+    h.put(&w, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"startedAt\":{\"year\":2025,\"month\":3,\"day\":12}"), "{body}");
+}
+
+#[test]
+fn reaching_the_total_completes_and_sets_the_finish_date() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_100), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 120.0, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"status\":\"COMPLETED\""), "{body}");
+    assert!(body.contains("\"completedAt\":{\"year\":2025,\"month\":3,\"day\":12}"), "{body}");
+
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_REPEATING), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 120.0, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("\"status\":\"COMPLETED\""), "{body}");
+    assert!(!body.contains("completedAt\":{\"year\":2025"), "a finish date that is already there stays: {body}");
+}
+
+#[test]
+fn a_film_is_one_episode() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_NONE), FakeAnswer::Json(200, SAVED)]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 1);
+    let mut w = h.wish(1, ANILIST, Field::Progress, 1.0, T0);
+    w.media = Media::Anime;
+    h.put(&w, T0);
+    h.poke();
+    let body = &h.bodies()[1];
+    assert!(body.contains("mediaId") && body.contains("\"status\":\"COMPLETED\""), "{body}");
+}
+
+#[test]
+fn stuck_after_fourteen_days_stays_visible() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Offline]);
+    h.account(ANILIST, "tok-a");
+    h.link(1, ANILIST, 120);
+    h.wish(1, ANILIST, Field::Progress, 12.0, T0);
+    (clk.set)(T0 + STUCK_AFTER_MS);
+    let evs = h.poke();
+    let item = &store::queue_items(&h.conn).unwrap()[0];
+    assert!(item.stuck);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1);
+    assert!(has(&evs, |e| matches!(e, Event::Waiting { count: 1 })), "{evs:?}");
+    assert_eq!(h.log()[0].result, LogResult::Stuck);
+    // it is not tried again by itself, but a hand retry sends it
+    let n = h.site.count();
+    (clk.set)(T0 + STUCK_AFTER_MS + 30 * DAY);
+    h.poke();
+    assert_eq!(h.site.count(), n);
+    h.job(Job::RetryNow);
+    assert!(h.site.count() > n);
+    h.job(Job::DropItem { id: item.id });
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn signing_out_drops_that_trackers_items() {
+    let net = Arc::new(CountingNet::default());
+    let mut h = H::build(clk!(), vec![], Platform::Phone, 0, Some(net.clone()));
+    h.account(ANILIST, "tok-a");
+    for m in 1..=3 {
+        h.link(m, ANILIST, 120);
+        let mut w = h.wish(m, ANILIST, Field::Progress, 10.0, T0);
+        w.not_before_ms = T0 + 100 * DAY; // held, so nothing is sent before the sign-out
+        h.put(&w, T0);
+    }
+    h.wish(4, MYANIMELIST, Field::Progress, 10.0, T0 + 100 * DAY);
+    let evs = h.job(Job::SignOut { tracker: ANILIST });
+    assert!(has(&evs, |e| matches!(e, Event::SignedOut { tracker: 2, dropped: 3 })), "{evs:?}");
+    assert!(load_accounts(&h.dir).is_empty(), "the account file is gone");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1, "the other site's item stays");
+    assert_eq!(net.count(), 0);
+}
+
+#[test]
+fn a_phone_sign_in_ends_signed_in() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, VIEWER)]);
+    let evs = h.job(Job::SignIn { tracker: ANILIST });
+    let address = evs
+        .iter()
+        .find_map(|e| match e {
+            Event::OpenAddress { tracker: 2, address } => Some(address.expose().to_string()),
+            _ => None,
+        })
+        .expect("an address to open");
+    assert!(address.starts_with("https://anilist.co/api/v2/oauth/authorize?client_id=test-client"));
+    let back = format!("holomanga://anilist-auth#access_token=tok-9&token_type=Bearer&expires_in=31536000&state={}", state_of(&address));
+    let evs = h.job(Job::Returned { address: Token::new(back) });
+    match evs.iter().find(|e| matches!(e, Event::SignedIn { .. })) {
+        Some(Event::SignedIn { tracker, name, score }) => assert_eq!((*tracker, name.as_str(), *score), (2, "Holo Tester", crate::trackers::ScoreFormat::Point10Decimal)),
+        _ => panic!("not signed in: {evs:?}"),
+    }
+    let accts = load_accounts(&h.dir);
+    assert_eq!(accts.len(), 1);
+    assert_eq!(accts[0].token.expose(), "tok-9");
+    assert_eq!(accts[0].expires_ms, T0 + 31_536_000_000);
+}
+
+#[test]
+fn a_return_that_does_not_match_fails_in_plain_words() {
+    let mut h = H::new(clk!(), vec![]);
+    h.job(Job::SignIn { tracker: ANILIST });
+    let evs = h.job(Job::Returned { address: Token::new("holomanga://anilist-auth#access_token=tok-9&state=wrong".into()) });
+    match evs.iter().find(|e| matches!(e, Event::SignInFailed { .. })) {
+        Some(Event::SignInFailed { tracker, why }) => {
+            assert_eq!(*tracker, 2);
+            assert!(!why.is_empty() && !why.contains("tok-9") && !why.contains("wrong") && !why.contains("://"), "{why}");
+        }
+        _ => panic!("{evs:?}"),
+    }
+    assert!(load_accounts(&h.dir).is_empty());
+    assert_eq!(h.site.count(), 0);
+}
+
+#[test]
+fn a_desktop_sign_in_comes_back_through_the_listener() {
+    let port = free_port();
+    let mut h = H::build(clk!(), vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, MAL_ME)], Platform::Desktop, port, None);
+    let evs = h.job(Job::SignIn { tracker: MYANIMELIST });
+    let address = evs
+        .iter()
+        .find_map(|e| match e {
+            Event::OpenAddress { address, .. } => Some(address.expose().to_string()),
+            _ => None,
+        })
+        .expect("an address to open");
+    let st = state_of(&address);
+    let mut s = TcpStream::connect(("127.0.0.1", port)).expect("the listener is open during a sign-in");
+    s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    write!(s, "GET /myanimelist?code=code-1&state={st} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+    let mut page = String::new();
+    let _ = s.read_to_string(&mut page);
+    assert!(page.contains(crate::loopback::SIGNED_IN_PAGE_WORDS), "{page}");
+    match h.wait_for("a sign-in", |e| matches!(e, Event::SignedIn { .. })) {
+        Event::SignedIn { tracker, name, .. } => assert_eq!((tracker, name.as_str()), (1, "Holo Tester")),
+        _ => unreachable!(),
+    }
+    assert_eq!(load_accounts(&h.dir)[0].token.expose(), "tok-mal-1");
+    assert!(h.seen()[0].starts_with("POST /v1/oauth2/token"), "{:?}", h.seen());
+    // it closed after the return
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn the_listener_is_not_opened_on_the_phone_and_not_without_a_sign_in() {
+    let port = free_port();
+    let mut h = H::build(clk!(), vec![], Platform::Desktop, port, None);
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "nothing listens before a sign-in");
+    h.job(Job::SignIn { tracker: MYANIMELIST });
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    h.job(Job::CancelSignIn);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err(), "cancelling closes it");
+
+    let port = free_port();
+    let mut p = H::build(clk!(), vec![], Platform::Phone, port, None);
+    p.job(Job::SignIn { tracker: MYANIMELIST });
+    assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+#[test]
+fn a_taken_port_still_gives_the_address_for_pasting() {
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let mut h = H::build(clk!(), vec![], Platform::Desktop, port, None);
+    let evs = h.job(Job::SignIn { tracker: MYANIMELIST });
+    assert!(has(&evs, |e| matches!(e, Event::OpenAddress { tracker: 1, .. })), "{evs:?}");
+}
+
+#[test]
+fn mal_renews_once_then_sends() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, MAL_TOKENS), FakeAnswer::Json(200, MAL_ENTRY), FakeAnswer::Json(200, MAL_SAVED)]);
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false }).unwrap();
+    h.link(1, MYANIMELIST, 120);
+    h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
+    h.poke();
+    assert_eq!(h.seen().len(), 3, "{:?}", h.seen());
+    assert!(h.seen()[0].starts_with("POST /v1/oauth2/token"));
+    assert!(h.seen()[2].starts_with("PUT /v2/manga/1001/my_list_status"));
+    assert!(h.bodies()[0].contains("grant_type=refresh_token"));
+    let a = &load_accounts(&h.dir)[0];
+    assert_eq!(a.token.expose(), "tok-mal-1");
+    assert!(a.expires_ms > T0);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_refused_renewal_asks_for_a_new_sign_in() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(400, r#"{"error":"invalid_grant"}"#)]);
+    save_account(&h.dir, &Account { tracker: MYANIMELIST, token: Token::new("tok-old".into()), renew: Some(Token::new("ren-1".into())), expires_ms: T0 - 1000, expired: false }).unwrap();
+    h.link(1, MYANIMELIST, 120);
+    h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
+    let evs = h.poke();
+    assert!(has(&evs, |e| matches!(e, Event::NeedsSignIn { tracker: 1 })), "{evs:?}");
+    assert_eq!(store::waiting(&h.conn).unwrap(), 1, "kept");
+    assert!(load_accounts(&h.dir)[0].expired);
+}
+
+#[test]
+fn a_search_by_id_asks_for_that_one() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/anilist_search_manga.json"))]);
+    h.account(ANILIST, "tok-a");
+    let evs = h.job(Job::Search { tracker: ANILIST, media: Media::Manga, query: "id:1001".into(), ticket: 7 });
+    match evs.iter().find(|e| matches!(e, Event::Found { .. })) {
+        Some(Event::Found { ticket, tracker, results }) => {
+            assert_eq!((*ticket, *tracker), (7, 2));
+            assert!(!results.as_ref().unwrap().is_empty());
+        }
+        _ => panic!("{evs:?}"),
+    }
+    assert!(h.bodies()[0].contains("1001") && !h.bodies()[0].contains("\"search\""), "{}", h.bodies()[0]);
+}
+
+#[test]
+fn a_search_by_words_asks_with_the_words_and_not_signed_in_says_so() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, include_str!("../testdata/anilist_search_manga.json"))]);
+    let evs = h.job(Job::Search { tracker: ANILIST, media: Media::Manga, query: "frieren".into(), ticket: 1 });
+    assert!(has(&evs, |e| matches!(e, Event::Found { results: Err(_), .. })), "{evs:?}");
+    assert_eq!(h.site.count(), 0);
+    h.account(ANILIST, "tok-a");
+    h.job(Job::Search { tracker: ANILIST, media: Media::Manga, query: "frieren".into(), ticket: 2 });
+    assert!(h.bodies()[0].contains("frieren"));
+}
+
+#[test]
+fn looking_at_a_title_reads_its_entry() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(500, "{}")]);
+    h.account(ANILIST, "tok-a");
+    let found = Found { remote_id: 1001, title: "Frieren".into(), ..Default::default() };
+    let evs = h.job(Job::Look { manga_id: 1, tracker: ANILIST, media: Media::Manga, found: found.clone() });
+    match evs.iter().find(|e| matches!(e, Event::Looked { .. })) {
+        Some(Event::Looked { manga_id, entry, .. }) => assert_eq!((*manga_id, entry.as_ref().unwrap().progress), (1, 5)),
+        _ => panic!("{evs:?}"),
+    }
+    let evs = h.job(Job::Look { manga_id: 1, tracker: ANILIST, media: Media::Manga, found });
+    assert!(has(&evs, |e| matches!(e, Event::LookFailed { manga_id: 1, tracker: 2, .. })), "{evs:?}");
+}
+
+#[test]
+fn a_remove_wish_removes_the_entry_even_after_the_link_is_gone() {
+    let mut h = H::new(clk!(), vec![FakeAnswer::Json(200, ENTRY_5), FakeAnswer::Json(200, r#"{"data":{"DeleteMediaListEntry":{"deleted":true}}}"#)]);
+    h.account(ANILIST, "tok-a");
+    // no link row: the wish carries the site's own number
+    h.wish(1, ANILIST, Field::Remove, 1001.0, T0);
+    h.poke();
+    assert!(h.bodies()[1].contains("DeleteMediaListEntry") && h.bodies()[1].contains("5001"), "{}", h.bodies()[1]);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+}
+
+#[test]
+fn a_wish_for_a_link_that_is_gone_is_logged_not_lost_silently() {
+    let mut h = H::new(clk!(), vec![]);
+    h.account(ANILIST, "tok-a");
+    h.wish(1, ANILIST, Field::Progress, 10.0, T0);
+    h.poke();
+    assert_eq!(h.site.count(), 0);
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0);
+    assert_eq!(h.log()[0].result, LogResult::Skipped);
+}
+
+#[test]
+fn sends_keep_to_the_trackers_rate() {
+    let clk = clk!();
+    let mut h = H::new(clk, vec![FakeAnswer::Json(200, ANI_BOTH)]);
+    h.account(ANILIST, "tok-a");
+    for m in 1..=30 {
+        h.link(m, ANILIST, 120);
+        h.wish(m, ANILIST, Field::Progress, 10.0, T0 + m);
+    }
+    h.poke();
+    let first = h.site.count();
+    assert!((20..=25).contains(&first), "sent {first} in a minute");
+    let saves = h.bodies().iter().filter(|b| b.contains("SaveMediaListEntry")).count();
+    assert_eq!(saves * 2, first);
+    assert!(store::waiting(&h.conn).unwrap() > 0, "the rest wait");
+    (clk.set)(T0 + 60_001);
+    h.poke();
+    assert!(h.site.count() > first);
+    (clk.set)(T0 + 130_000);
+    h.poke();
+    assert_eq!(store::waiting(&h.conn).unwrap(), 0, "everything went in the end");
+}
+
+struct Capture;
+static LOGS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+impl log::Log for Capture {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+    fn log(&self, r: &log::Record) {
+        LOGS.lock().unwrap().push(format!("{} {}", r.target(), r.args()));
+    }
+    fn flush(&self) {}
+}
+
+#[test]
+fn no_log_line_carries_a_token() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let _ = log::set_logger(&Capture);
+        // Debug, not Trace: the network library prints the bytes of every request at Trace, which
+        // includes the bearer token. The app's own loggers run at Info unless a developer asks.
+        log::set_max_level(log::LevelFilter::Debug);
+    });
+    let clk = clk!();
+    let mut h = H::new(
+        clk,
+        vec![
+            FakeAnswer::Json(200, MAL_TOKENS), // the code swapped for tokens
+            FakeAnswer::Json(200, MAL_ME),
+            FakeAnswer::Json(200, MAL_ENTRY), // a send
+            FakeAnswer::Json(200, MAL_SAVED),
+            FakeAnswer::Json(200, MAL_TOKENS), // a renewal
+            FakeAnswer::Json(200, MAL_ENTRY),
+            FakeAnswer::Json(200, MAL_SAVED),
+            FakeAnswer::Json(401, "{}"), // and a refusal
+        ],
+    );
+    let evs = h.job(Job::SignIn { tracker: MYANIMELIST });
+    let address = evs
+        .iter()
+        .find_map(|e| match e {
+            Event::OpenAddress { address, .. } => Some(address.expose().to_string()),
+            _ => None,
+        })
+        .unwrap();
+    let st = state_of(&address);
+    let pending = std::fs::read_to_string(h.dir.join("secrets/trackers/pending.json")).unwrap();
+    let verifier = serde_json::from_str::<serde_json::Value>(&pending).unwrap()["verifier"].as_str().unwrap().to_string();
+    h.job(Job::Returned { address: Token::new(format!("holomanga://myanimelist-auth?code=code-secret-1&state={st}")) });
+    h.link(1, MYANIMELIST, 120);
+    h.wish(1, MYANIMELIST, Field::Progress, 43.0, T0);
+    h.poke();
+    (clk.set)(T0 + 40 * DAY); // the access token has run out
+    h.wish(1, MYANIMELIST, Field::Progress, 44.0, T0 + 40 * DAY);
+    h.poke();
+    h.wish(1, MYANIMELIST, Field::Progress, 45.0, T0 + 40 * DAY);
+    h.poke();
+    assert!(h.site.count() >= 7, "the whole run happened: {:?}", h.seen());
+    let logs = LOGS.lock().unwrap().join("\n");
+    for secret in ["tok-mal-1", "ref-mal-1", "code-secret-1", verifier.as_str(), st.as_str(), "tok-a"] {
+        if let Some(l) = logs.lines().find(|l| l.contains(secret)) {
+            let shown: String = l.chars().take(60).collect();
+            panic!("a log line carried a secret (starts: {shown})");
+        }
+    }
+}
+
+#[test]
+fn the_events_and_jobs_print_no_token() {
+    let j = Job::Returned { address: Token::new("holomanga://x?code=tok-leak".into()) };
+    let e = Event::OpenAddress { tracker: 1, address: Token::new("https://x/?state=tok-leak".into()) };
+    assert!(!format!("{j:?} {e:?}").contains("tok-leak"));
+}
