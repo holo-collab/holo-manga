@@ -390,7 +390,7 @@ fn the_source_card_has_the_state_line_and_its_button_on_one_row_at_360_and_390_d
             let em = pal.px(crate::palette::Role::RowDesc, st.density);
             let words = crate::addons_draw::middle_cut(&mut r, &st.addon_source_words(), em, row.status.w, pal.weight(crate::palette::Role::RowDesc));
             assert!(r.measure(&words, em, row.status.w * 4.0, pal.weight(crate::palette::Role::RowDesc)) <= row.status.w, "{tag}: the words fit");
-            assert!(words.starts_with("Built-in: ") && words.ends_with("torrentio") || words.contains('…'), "{tag}: {words}");
+            assert_eq!(words, "Built-in", "{tag}: the built-in source says only that, whole");
             st.settings.addon_source = format!("{}/{}", "someone-with-a-long-name", "and-a-very-long-repository-name-too");
             save(&format!("source-row-custom-{l}-{dp}"), &shot(&gl, &mut r, &mut pages, &mut st));
             let row = st.addon_source_row().unwrap();

@@ -165,6 +165,16 @@ fn every_installed_extension_has_a_reachable_remove_behind_its_more_button_in_bo
             assert_eq!(labels, if update { vec!["Open", "Remove"] } else { vec!["Remove"] }, "{tag}");
             assert!(m.entries.last().unwrap().danger, "Remove is red");
             assert!(st.modal_shape().is_some_and(|(k, _)| k == ModalKind::ExtMenu));
+            // The menu grows from the three dots: its right edge is the row's right inset (where the
+            // text button ends), its top is just under the dots (or its bottom just over them), and it
+            // is only as wide as a short line needs.
+            let dots_y = st.ext_body_top() + more.y;
+            let lay = m.layout.menu;
+            assert!((lay.x + lay.w - (main.x + main.w)).abs() <= 3.0 * d, "{tag}: the menu's right edge {} is not the row's right inset {}", lay.x + lay.w, main.x + main.w);
+            let below = lay.y - (dots_y + more.h);
+            let above = dots_y - (lay.y + lay.h);
+            assert!((0.0..=12.0 * d).contains(&below) || (0.0..=12.0 * d).contains(&above), "{tag}: the menu is not next to the dots (below {below}, above {above})");
+            assert!(lay.w <= 200.0 * d && lay.x >= st.content_left(), "{tag}: width {}", lay.w);
             let (r, _) = *m.layout.items.last().unwrap();
             st.handle_tap(r.x + r.w * 0.5, r.y + r.h * 0.5, 0, &db);
             assert!(st.cover_menu.is_none());

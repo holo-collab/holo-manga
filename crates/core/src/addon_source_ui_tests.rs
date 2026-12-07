@@ -50,7 +50,7 @@ fn the_row_shows_the_built_in_source_with_one_button() {
         assert!(!st.addon_source_custom());
         let row = st.addon_source_row().unwrap();
         assert_eq!(row.buttons.iter().map(|b| b.1).collect::<Vec<_>>(), [AddonSourceButton::Change], "{look:?}");
-        assert!(st.addon_source_words().contains(ADDON_SOURCE));
+        assert_eq!(st.addon_source_words(), "Built-in");
         // It sits below the add-on rows and never over them.
         let last = st.addon_rows().last().unwrap().card;
         assert!(row.card.y >= last.y + last.h, "{look:?}");

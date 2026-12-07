@@ -333,6 +333,14 @@ impl AppState {
         (main, more)
     }
 
+    /// Where the right edge of the menu that grows from an installed row's three dots (`dots`,
+    /// in page positions) is: the right edge of the row's text button, the row's right inset.
+    pub fn ext_menu_right(&self, dots: Rect) -> f32 {
+        let d = self.density;
+        let w = if self.glass_page() { 68.0 } else { 80.0 } * d;
+        dots.x + dots.w + EXT_MORE_GAP_DP * d + w
+    }
+
     /// The card an extension row sits in, as the drawing puts it.
     pub fn ext_row_card(&self, cx: f32, cw: f32, row_top: f32) -> Rect {
         let d = self.density;

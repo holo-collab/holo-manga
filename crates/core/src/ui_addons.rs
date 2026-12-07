@@ -663,7 +663,7 @@ impl AppState {
 
     /// The source's own line on the row.
     pub fn addon_source_words(&self) -> String {
-        if self.addon_source_custom() { self.settings.addon_source.clone() } else { format!("Built-in: {}", self.addon_source()) }
+        if self.addon_source_custom() { self.settings.addon_source.clone() } else { "Built-in".to_string() }
     }
 
     /// The row, below the add-ons.

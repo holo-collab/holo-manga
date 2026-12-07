@@ -41,6 +41,8 @@ pub const EMPTY_TEXT: &str = "Find something on Browse and tap Add to library. I
 /// How far the lifted cover of the hold menu is wide, and the menu.
 const LIFT_W_DP: f32 = 150.0;
 const MENU_W_DP: f32 = 250.0;
+/// An extension row's menu: its icon, "Remove" or "Open" and the padding.
+const EXT_MENU_W_DP: f32 = 168.0;
 
 /// What a badge on a cover says: the count, or "99+" past 99. Written into `buf`, so
 /// drawing a frame allocates nothing.
@@ -1073,7 +1075,18 @@ impl AppState {
         let (top_min, bottom_max) = (self.top_ins + 16.0 * d, self.height - self.bot_ins - 16.0 * d);
         let mut layout = CoverMenuLayout::default();
         match &menu.target {
-            MenuFor::Title(_) | MenuFor::Extension(_) if menu.on_page => {
+            MenuFor::Extension(_) => {
+                // From an extension row: the list grows from the three dots, as wide as its
+                // longest line needs, its right edge in line with the row's right inset, below
+                // the dots (above when there is no room below).
+                let w = (EXT_MENU_W_DP * d).min(self.width - 48.0 * d);
+                let h = gp::menu(0.0, 0.0, w, n, rules, d).h;
+                let x_lo = (self.content_left() + 8.0 * d).max(gp::SIDE_DP * d);
+                let right = self.ext_menu_right(menu.from);
+                layout.menu = self.place_menu(menu.from, right - w, x_lo, w, h);
+                layout.menu = gp::menu(layout.menu.x, layout.menu.y, w, n, rules, d);
+            }
+            MenuFor::Title(_) if menu.on_page => {
                 // From a title's page: the list hangs from the control that offered it.
                 let side = gp::SIDE_DP * d;
                 let x_lo = (self.content_left() + 8.0 * d).max(side);
