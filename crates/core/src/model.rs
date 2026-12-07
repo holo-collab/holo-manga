@@ -397,6 +397,9 @@ pub struct RepoExtension {
     pub nsfw: i32,
     pub repo_base_url: String,
     pub installed_code: i64,
+    /// The installed file's own version name, when the app could read it (the computer does).
+    #[serde(default)]
+    pub installed_version: String,
     #[serde(default)]
     pub source_ids: Vec<i64>,
     /// 0 manga, 1 anime.
@@ -882,4 +885,95 @@ pub struct TranslateRun {
     pub finished_ms: i64,
     /// One line per step, each starting with the time.
     pub log: String,
+}
+
+/// Turns HTML character references (`&#x2019;`, `&#39;`, `&amp;`, `&quot;`, ...) in text an
+/// extension handed over into the characters themselves. A bare `&` or an unknown name stays.
+pub fn decode_html_text(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let decoded = rest[1..].find(';').filter(|&n| n <= 10).and_then(|n| {
+            let name = &rest[1..1 + n];
+            let ch = if let Some(num) = name.strip_prefix('#') {
+                let code = match num.strip_prefix(['x', 'X']) {
+                    Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                    None => num.parse::<u32>().ok(),
+                };
+                code.and_then(char::from_u32)
+            } else {
+                match name {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some('\u{a0}'),
+                    "ndash" => Some('\u{2013}'),
+                    "mdash" => Some('\u{2014}'),
+                    "hellip" => Some('\u{2026}'),
+                    "lsquo" => Some('\u{2018}'),
+                    "rsquo" => Some('\u{2019}'),
+                    "ldquo" => Some('\u{201c}'),
+                    "rdquo" => Some('\u{201d}'),
+                    _ => None,
+                }
+            };
+            ch.map(|c| (c, n + 2))
+        });
+        match decoded {
+            Some((c, used)) => {
+                out.push(c);
+                rest = &rest[used..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+impl MangaItem {
+    /// Plain text for every word that came from the site.
+    pub fn decode_site_text(&mut self) {
+        for f in [&mut self.title, &mut self.author, &mut self.artist, &mut self.description, &mut self.genre] {
+            if f.contains('&') {
+                *f = decode_html_text(f);
+            }
+        }
+    }
+}
+
+impl ChapterItem {
+    pub fn decode_site_text(&mut self) {
+        for f in [&mut self.name, &mut self.scanlator] {
+            if f.contains('&') {
+                *f = decode_html_text(f);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod html_text_tests {
+    use super::*;
+
+    #[test]
+    fn character_references_become_characters_and_a_bare_ampersand_stays() {
+        assert_eq!(decode_html_text("It&#x2019;s"), "It\u{2019}s");
+        assert_eq!(decode_html_text("Tom &amp; Jerry"), "Tom & Jerry");
+        assert_eq!(decode_html_text("&quot;Hi&quot;"), "\"Hi\"");
+        assert_eq!(decode_html_text("don&#39;t"), "don't");
+        assert_eq!(decode_html_text("R & D; fish & chips &"), "R & D; fish & chips &");
+        assert_eq!(decode_html_text("&unknown; &#xZZ; &#;"), "&unknown; &#xZZ; &#;");
+        assert_eq!(decode_html_text("&amp;amp;"), "&amp;");
+    }
 }

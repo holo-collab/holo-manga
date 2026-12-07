@@ -72,6 +72,7 @@ pub fn repo_extension(e: &RepoEntry, installed: &HashMap<String, i64>) -> RepoEx
         nsfw: e.nsfw,
         repo_base_url: e.repo_base_url.clone(),
         installed_code: installed.get(&e.pkg).copied().unwrap_or(0),
+        installed_version: String::new(),
         source_ids: e.source_ids.clone(),
         kind: e.kind,
     }

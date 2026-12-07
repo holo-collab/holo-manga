@@ -423,7 +423,7 @@ impl AppState {
                     }
                 }
                 started += 1;
-                if self.ext_installing.insert(ext.pkg.clone()) {
+                if self.begin_install(&ext) {
                     let apk_url = Self::extension_apk_url(&ext);
                     self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
                 }

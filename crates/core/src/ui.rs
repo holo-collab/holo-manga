@@ -1502,10 +1502,13 @@ pub struct AppState {
     pub toast_msg: String,
     /// Extensions being downloaded right now, by package name.
     pub ext_installing: HashSet<String>,
+    /// Of those, the ones that were installed when asked: an update, not a first install.
+    pub ext_updating: HashSet<String>,
     /// Extensions being removed right now.
     pub ext_removing: HashSet<String>,
     /// The extension versions really loaded right now, as the phone or computer last reported them; None until then.
     pub installed_versions: Option<HashMap<String, i64>>,
+    pub installed_version_names: HashMap<String, String>,
     /// The screen's own scale; `density` is this times the interface size.
     pub base_density: f32,
     /// The phone's text size setting, 1.0 when it is the default.
@@ -1513,6 +1516,8 @@ pub struct AppState {
     /// The settings changed without a tap (see `save_settings_if_changed`).
     pub settings_unsaved: bool,
     pub toast_until: Option<Instant>,
+    /// When the "updates ready" row last appeared on a page that was already showing.
+    pub ext_banner_since: Option<Instant>,
     /// What the button on the current message does, if it has one.
     pub toast_action: Option<ToastAction>,
     /// A finger came down on the message's button.
@@ -1576,6 +1581,8 @@ impl Fingerprint {
         self.num(tail);
     }
 }
+
+const EXT_BANNER_SETTLE: Duration = Duration::from_millis(600);
 
 impl AppState {
     pub fn new(density: f32) -> Self {
@@ -1873,12 +1880,15 @@ impl AppState {
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
+            ext_updating: HashSet::new(),
             ext_removing: HashSet::new(),
             installed_versions: None,
+            installed_version_names: HashMap::new(),
             base_density: density,
             system_text_scale: 1.0,
             settings_unsaved: false,
             toast_until: None,
+            ext_banner_since: None,
             toast_action: None,
             toast_pressed: false,
             cmds: Vec::new(),
@@ -2624,6 +2634,7 @@ impl AppState {
 
     /// Merges extensions from multiple repos (e.g. Keiyoushi + Yuzono) by package name.
     pub fn merge_repo_extensions(&mut self, incoming: Vec<RepoExtension>) {
+        let had_updates = !self.extension_updates().is_empty();
         let mut by_pkg: HashMap<String, RepoExtension> = self
             .repo_extensions
             .drain(..)
@@ -2639,12 +2650,31 @@ impl AppState {
         }
         self.repo_extensions = by_pkg.into_values().collect();
         self.sync_installed_flags();
+        self.note_banner_appeared(had_updates);
+    }
+
+    /// The "updates ready" row just came into a page that was showing: it moves the rows under
+    /// the pointer, so taps on it wait a moment (see `EXT_BANNER_SETTLE`).
+    fn note_banner_appeared(&mut self, had_updates: bool) {
+        if !had_updates && !self.extension_updates().is_empty() {
+            self.ext_banner_since = Some(Instant::now());
+        }
     }
 
     /// The versions of the extensions really loaded: the page's Installed marks follow them.
     pub fn on_installed_versions(&mut self, versions: HashMap<String, i64>) {
+        let had_updates = !self.extension_updates().is_empty();
         self.installed_versions = Some(versions);
         self.sync_installed_flags();
+        self.note_banner_appeared(had_updates);
+    }
+
+    /// The computer reads each installed file's own version name: kept for the rows.
+    pub fn on_installed_version_names(&mut self, names: HashMap<String, String>) {
+        for e in &mut self.repo_extensions {
+            e.installed_version = names.get(&e.pkg).cloned().unwrap_or_default();
+        }
+        self.installed_version_names = names;
     }
 
     pub fn sync_installed_flags(&mut self) {
@@ -2652,6 +2682,7 @@ impl AppState {
         let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
         let real = self.installed_versions.as_ref();
         for ext in &mut self.repo_extensions {
+            ext.installed_version = self.installed_version_names.get(&ext.pkg).cloned().unwrap_or_default();
             let pkg_match = installed_pkgs.contains(ext.pkg.as_str());
             let sid_match = !ext.source_ids.is_empty() && ext.source_ids.iter().any(|id| installed_sids.contains(id));
             if let Some(v) = real {
@@ -2743,7 +2774,7 @@ impl AppState {
         }
         let n = missing.len();
         for (ext, _) in missing {
-            if self.ext_installing.insert(ext.pkg.clone()) {
+            if self.begin_install(&ext) {
                 let apk_url = Self::extension_apk_url(&ext);
                 self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
             }
@@ -3848,7 +3879,7 @@ impl AppState {
     /// Desktop: where sharpening runs, as (short value, sentence).
     pub fn sharpen_where(&self) -> (String, String) {
         match self.sharpen_device.as_deref() {
-            None => ("Graphics card".into(), "Found when the first page is sharpened".into()),
+            None => ("Graphics card".into(), String::new()),
             Some("") => ("None".into(), "No graphics card found, so pages aren't sharpened".into()),
             Some(card) => ("GPU".into(), format!("On the graphics card: {card}")),
         }
@@ -4729,11 +4760,12 @@ impl AppState {
         &mut self,
         source_id: i64,
         page: i32,
-        items: Vec<MangaItem>,
+        mut items: Vec<MangaItem>,
         has_next: bool,
         error: Option<String>,
         db: &MangaDb,
     ) {
+        items.iter_mut().for_each(MangaItem::decode_site_text);
         if self.active_source.as_ref().map(|s| s.id) != Some(source_id) {
             return;
         }
@@ -4798,7 +4830,8 @@ impl AppState {
         self.maybe_show_select_tip(db);
     }
 
-    pub fn on_manga_details_loaded(&mut self, manga: MangaItem, error: Option<String>, db: &MangaDb) {
+    pub fn on_manga_details_loaded(&mut self, mut manga: MangaItem, error: Option<String>, db: &MangaDb) {
+        manga.decode_site_text();
         if let Some(err) = error {
             self.detail_error = Some(err);
             return;
@@ -4815,11 +4848,12 @@ impl AppState {
         &mut self,
         source_id: i64,
         manga_url: &str,
-        chapters: Vec<ChapterItem>,
+        mut chapters: Vec<ChapterItem>,
         error: Option<String>,
         now_ms: i64,
         db: &MangaDb,
     ) {
+        chapters.iter_mut().for_each(ChapterItem::decode_site_text);
         if self.bulk_on_chapters(source_id, manga_url, &chapters, &error, now_ms, db) {
             return;
         }
@@ -8085,6 +8119,11 @@ impl AppState {
                     self.scroll_y = 0.0;
                 }
                 ExtRow::Updates => {
+                    // The row has just come in and pushed the list down under the pointer: this
+                    // tap was meant for what was there a moment ago.
+                    if self.ext_banner_since.is_some_and(|t| t.elapsed() < EXT_BANNER_SETTLE) {
+                        return;
+                    }
                     if self.ext_banner_button(ry).contains(x, ry + rh * 0.5) || x > self.width - 134.0 * d {
                         self.update_all_extensions();
                     } else if self.glass_page() && self.ext_lang_filter == "INST" && !self.missing_extensions().is_empty() {
@@ -8265,7 +8304,7 @@ impl AppState {
             4 => self.cycle_page_upscaler(db),
             5 if self.desktop => {
                 let t = self.sharpen_where().1;
-                self.toast(t)
+                self.toast(if t.is_empty() { "Not checked yet".to_string() } else { t })
             }
             5 => {
                 // The files are managed on the Add-ons page: downloading, cancelling, deleting.
@@ -8380,7 +8419,7 @@ impl AppState {
             }
             return;
         }
-        if !self.ext_installing.insert(ext.pkg.clone()) {
+        if !self.begin_install(&ext) {
             self.toast(format!("{} is still installing", ext.name));
             return;
         }
@@ -8393,9 +8432,22 @@ impl AppState {
     /// The phone finished (or gave up on) installing `pkg`. On success `why` may carry the version
     /// code now in use (the phone reads it back from the file it loaded); the row then reads as
     /// installed at that version. A success note only appears when that version is the one asked for.
+    /// Marks an install or update as started; false when one is already running for it.
+    pub fn begin_install(&mut self, ext: &RepoExtension) -> bool {
+        if !self.ext_installing.insert(ext.pkg.clone()) {
+            return false;
+        }
+        if ext.installed_code > 0 {
+            self.ext_updating.insert(ext.pkg.clone());
+        }
+        true
+    }
+
     pub fn on_extension_installed(&mut self, pkg: &str, ok: bool, why: &str) {
-        self.ext_installing.remove(pkg);
-        let was_installed = self.repo_extensions.iter().any(|e| e.pkg == pkg && e.installed_code > 0);
+        // Judged when it was asked: by now the app may already know the new file is there.
+        let asked = self.ext_installing.remove(pkg);
+        let kept_mark = self.ext_updating.remove(pkg);
+        let was_installed = if asked { kept_mark } else { self.repo_extensions.iter().any(|e| e.pkg == pkg && e.installed_code > 0) };
         let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
         if !ok {
             let verb = if was_installed { "update" } else { "install" };
