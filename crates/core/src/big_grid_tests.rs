@@ -105,7 +105,7 @@ fn moving_below_the_screen_scrolls_the_cover_fully_into_view() {
 }
 
 #[test]
-fn b_returns_to_the_first_cover_then_opens_the_menu() {
+fn b_returns_to_the_first_cover_then_does_nothing() {
     let (db, mut st) = sample(BigKind::GridManga);
     for _ in 0..2 {
         st.big_press(PadButton::Pad(Dir::Down), 0, &db);
@@ -117,8 +117,9 @@ fn b_returns_to_the_first_cover_then_opens_the_menu() {
     assert_eq!(focus_index(&mut st), 0);
     assert_eq!(st.big.scroll_to, 0.0);
     assert!(st.big.menu.is_none(), "the first B only went back to the first cover");
-    assert!(st.big_press(PadButton::B, 0, &db));
-    assert!(st.big.menu.is_some(), "the second B opens the menu");
+    assert!(!st.big_press(PadButton::B, 0, &db), "the second B does nothing");
+    assert!(st.big.menu.is_none(), "and opens no menu");
+    assert_eq!(st.big_tab(), Some(BigTab::Manga));
 }
 
 #[test]

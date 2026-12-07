@@ -6573,9 +6573,9 @@ fn draw_reader_screen(
                 }
             }
             let more = match (st.reader.as_ref().map(|r| r.mode), bar_rtl) {
-                (Some(ReaderMode::Webtoon), _) => format!("Scroll down to read. {} anywhere to start", st.click_word()),
-                (_, true) => format!("This manga reads right to left. {} anywhere to start", st.click_word()),
-                _ => format!("This manga reads left to right. {} anywhere to start", st.click_word()),
+                (Some(ReaderMode::Webtoon), _) => format!("Scroll down to read. {}", st.reader_start_phrase()),
+                (_, true) => format!("This manga reads right to left. {}", st.reader_start_phrase()),
+                _ => format!("This manga reads left to right. {}", st.reader_start_phrase()),
             };
             // In a dark pill like the zone names, so it isn't missed.
             let mw = r.measure(&more, 13.0 * d, w - 32.0 * d, hint_weight);

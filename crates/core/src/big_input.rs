@@ -240,6 +240,9 @@ impl AppState {
     /// first controller press of a first start, which turns the mode on); with it on, a
     /// press goes to the page. Returns whether the screen needs drawing.
     pub fn big_input(&mut self, ev: PadEvent, now_ms: u64, db: &MangaDb) -> bool {
+        if matches!(ev, PadEvent::Down(_)) {
+            self.big.last_input = BigInput::Pad;
+        }
         let actions = self.big.input.on_event(ev, now_ms);
         let mut dirty = self.big_apply(actions, now_ms, db);
         if matches!(ev, PadEvent::Down(_)) && !self.big.on {

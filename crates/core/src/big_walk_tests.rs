@@ -102,7 +102,11 @@ fn problems(st: &mut AppState, db: &MangaDb) -> Vec<String> {
             st.big.scroll = scroll0;
         }
     }
-    // B always leads somewhere.
+    // B always leads somewhere; on a home tab with nothing open it deliberately does nothing
+    // (it never changes the tab).
+    if matches!(st.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse)) && st.big_layer().is_none() {
+        return bad;
+    }
     let _ = st.big_focus_target();
     let before = (st.screen.clone(), st.back_stack.len(), st.big_layer(), st.big.focus_page);
     st.big_press(PadButton::B, 1000, db);

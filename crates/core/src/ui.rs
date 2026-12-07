@@ -8183,7 +8183,7 @@ impl AppState {
                 let _ = db.save_settings(&self.settings);
             }
             Some(AppearanceRow::Size) => self.cycle_ui_scale(db),
-            Some(AppearanceRow::BigScreen) => self.set_big_screen(!self.settings.big_screen, true, db),
+            Some(AppearanceRow::BigScreen) => self.set_big_screen(!self.big.on, true, db),
             None => {}
         },
         SettingsSection::Library => match idx {
@@ -8552,7 +8552,11 @@ impl AppState {
         let Some(r) = self.reader.as_ref().filter(|r| r.hint) else { return Vec::new() };
         let (w, h) = (self.width, self.height);
         if r.mode == ReaderMode::Webtoon {
-            let line = format!("Scroll to read. {} for the menu", self.click_word());
+            let line = match (self.big_on(), self.big.last_input) {
+                (true, BigInput::Pad) => "Scroll to read. Press A for the menu".to_string(),
+                (true, BigInput::Key) => "Scroll to read. Press Enter for the menu".to_string(),
+                _ => format!("Scroll to read. {} for the menu", self.click_word()),
+            };
             return vec![(Rect::new(0.0, 0.0, w, h), line)];
         }
         let (fwd, back) = ("Next page".to_string(), "Previous page".to_string());

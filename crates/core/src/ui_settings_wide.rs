@@ -295,7 +295,7 @@ impl AppState {
                 ];
                 if self.desktop {
                     rows.remove(1);
-                    rows.push((BIG_ROW_NAME, BIG_ROW_NOTE.into(), SetRowKind::Toggle(self.settings.big_screen)));
+                    rows.push((BIG_ROW_NAME, BIG_ROW_NOTE.into(), SetRowKind::Toggle(self.big.on)));
                 }
                 // Big-screen mode has its own sizes: the size choice is not offered in it.
                 if self.big_on() {

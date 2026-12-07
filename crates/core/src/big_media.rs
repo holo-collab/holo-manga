@@ -26,6 +26,16 @@ pub struct MediaState {
 }
 
 impl AppState {
+    /// What the one-time reader guide asks for: a click or tap, or the button the person has
+    /// been using in big-screen mode.
+    pub fn reader_start_phrase(&self) -> String {
+        match (self.big_on(), self.big.last_input) {
+            (true, BigInput::Pad) => "Press A to start".to_string(),
+            (true, BigInput::Key) => "Press Enter to start".to_string(),
+            _ => format!("{} anywhere to start", self.click_word()),
+        }
+    }
+
     /// The bars are showing now.
     fn media_bars_shown(&self) -> bool {
         match self.big_page() {
@@ -198,6 +208,8 @@ impl AppState {
         let lit = self.media_bars_lit();
         match b {
             PadButton::A => {
+                // The first-run guide goes away with the first A.
+                self.dismiss_reader_hint(db);
                 if lit {
                     self.media_press_focused(now_ms, db)
                 } else {

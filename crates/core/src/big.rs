@@ -137,8 +137,18 @@ pub struct BigStatus {
     pub wifi: Option<bool>,
 }
 
+/// What the person last used: the words on screen name the right thing to press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum BigInput {
+    #[default]
+    Pointer,
+    Pad,
+    Key,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BigState {
+    pub last_input: BigInput,
     pub on: bool,
     pub focus: Option<u64>,
     pub focus_rect: Rect,
@@ -192,6 +202,9 @@ impl AppState {
         Some(match self.screen {
             Screen::Main(MainTab::Library) => BigPage::Grid,
             Screen::Main(MainTab::Updates) => BigPage::Updates,
+            // The Extensions page of Browse (where an extension is installed) is the normal
+            // interface's page, driven by the highlight.
+            Screen::Main(MainTab::Browse) if self.ext_page_open() => BigPage::Kept,
             Screen::Main(MainTab::Browse) => BigPage::Browse,
             Screen::SourceBrowse => BigPage::Site,
             Screen::GlobalSearch => BigPage::Search,
@@ -281,7 +294,7 @@ impl AppState {
                 self.sync_inline_search();
             }
         }
-        if on && !was_on && !matches!(self.screen, Screen::Reader | Screen::Player) {
+        if on && !was_on && !matches!(self.screen, Screen::Reader | Screen::Player | Screen::Setup(_)) {
             self.back_stack.clear();
             self.screen = Screen::Main(MainTab::Library);
         }

@@ -40,7 +40,7 @@ impl AppState {
         self.big_scroll_room()
     }
 
-    fn big_focus_on(&mut self, t: Target) {
+    pub(crate) fn big_focus_on(&mut self, t: Target) {
         self.big.focus = Some(t.id);
         self.big.focus_rect = t.rect;
         self.big.focus_page = self.big_focus_key();
@@ -188,6 +188,7 @@ impl AppState {
         if !self.big_on() {
             return false;
         }
+        self.big.last_input = BigInput::Pointer;
         let Some(t) = self.big_targets().into_iter().find(|t| t.rect.contains(x, y)) else { return false };
         self.big_focus_on(t);
         self.big_press(PadButton::A, now_ms, db)

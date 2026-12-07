@@ -170,11 +170,17 @@ impl AppState {
     }
 
     /// B: goes back one step. Coming back from a page the side menu opened reopens the menu;
-    /// on a home page with nowhere to go, opens the menu. True when something changed,
+    /// on a home tab with nothing open, does nothing. True when something changed,
     /// including when it only closed a panel, a question or a list.
     pub(crate) fn big_back(&mut self, db: &MangaDb) -> bool {
         let before = (self.screen.clone(), self.back_stack.len());
         let marks = self.big_back_marks();
+        // On a home tab B never changes the tab (the normal back would step through the tabs
+        // visited): it only closes what is open over the page, else it does nothing.
+        let home = matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse));
+        if home && !marks.iter().any(|m| *m) {
+            return false;
+        }
         self.handle_back(db);
         if marks[0] && !self.modal_open() {
             self.kept_after_panel(true, Target { id: 0, rect: Rect::new(0.0, 0.0, 0.0, 0.0) });
@@ -192,10 +198,6 @@ impl AppState {
             }
         }
         if before != (self.screen.clone(), depth) || marks != self.big_back_marks() {
-            return true;
-        }
-        if matches!(self.big_page(), Some(BigPage::Grid | BigPage::Updates | BigPage::Browse)) {
-            self.big.menu = Some(MenuEntry::Search);
             return true;
         }
         false

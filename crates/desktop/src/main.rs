@@ -951,6 +951,7 @@ impl App {
                 use manga_core::ui::PadEvent;
                 self.pad_event(PadEvent::Down(b));
                 self.pad_event(PadEvent::Up(b));
+                self.state.big.last_input = manga_core::ui::BigInput::Key;
                 self.pad_hides_pointer = true;
                 self.log_pad();
                 return;

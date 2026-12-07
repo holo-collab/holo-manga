@@ -172,7 +172,7 @@ pub(crate) fn draw_appearance_glass(gl: &manga_platform::Gl, r: &mut Renderer, b
         if let Some(e) = rg.end {
             match kind {
                 AppearanceRow::Badges => glass::draw_switch(batch, pal, d, e, st.settings.show_unread_badges),
-                AppearanceRow::BigScreen => glass::draw_switch(batch, pal, d, e, st.settings.big_screen),
+                AppearanceRow::BigScreen => glass::draw_switch(batch, pal, d, e, st.big.on),
                 _ if st.setting_choice_at(Appearance, i).is_some() => crate::draw_ui::draw_row_updown(batch, pal, d, e),
                 _ => crate::draw_ui::draw_row_chevron(batch, pal, d, e),
             }

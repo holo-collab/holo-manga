@@ -158,12 +158,25 @@ fn b_from_a_menu_page_returns_to_the_open_menu() {
 }
 
 #[test]
-fn b_on_the_home_with_nothing_behind_opens_the_menu() {
+fn b_on_a_home_tab_does_nothing_and_never_changes_the_tab() {
     let (db, mut st) = on();
     assert_eq!(st.big_page(), Some(BigPage::Grid));
-    assert!(st.back_stack.is_empty());
-    assert!(st.big_press(PadButton::B, 0, &db));
-    assert_eq!(st.big.menu, Some(MenuEntry::Search));
+    assert!(!st.big_press(PadButton::B, 0, &db));
+    assert!(st.big.menu.is_none());
+    // Walk to every tab with the shoulder buttons: B on each stays on it.
+    for want in [BigTab::Anime, BigTab::Updates, BigTab::Browse] {
+        assert!(st.big_press(PadButton::RB, 0, &db));
+        assert_eq!(st.big_tab(), Some(want));
+        st.big_press(PadButton::B, 0, &db);
+        assert_eq!(st.big_tab(), Some(want), "B stayed on {want:?}");
+        assert!(st.big.menu.is_none());
+    }
+    // And back down the tabs, the same.
+    for want in [BigTab::Updates, BigTab::Anime, BigTab::Manga] {
+        assert!(st.big_press(PadButton::LB, 0, &db));
+        st.big_press(PadButton::B, 0, &db);
+        assert_eq!(st.big_tab(), Some(want));
+    }
 }
 
 #[test]
@@ -338,6 +351,18 @@ mod appearance_row {
     }
 
     #[test]
+    fn the_switch_shows_the_mode_even_when_only_the_start_option_turned_it_on() {
+        let (db, mut st) = page(true, Look::Modern);
+        st.big_start_choice(Some(true), false, true, &db);
+        assert!(st.big_on() && !st.settings.big_screen, "started by the option, nothing saved");
+        let rows = st.settings_rows(Appearance);
+        assert_eq!(rows.last().unwrap().2, SetRowKind::Toggle(true), "the switch shows on");
+        // Tapping it turns the mode off (it does not say "on" again).
+        st.settings_row_tap(Appearance, rows.len() - 1, &db);
+        assert!(!st.big_on());
+    }
+
+    #[test]
     fn appearance_has_the_big_screen_row_on_a_computer_only() {
         for look in [Look::Modern, Look::Classic] {
             let (_db, st) = page(true, look);
@@ -469,4 +494,50 @@ fn the_host_never_owns_the_buttons_with_the_mode_off() {
     st.big.host_owns = true;
     assert!(!st.big_press(PadButton::A, 0, &db));
     assert!(st.big.host_presses.is_empty());
+}
+
+#[test]
+fn the_first_controller_press_of_a_first_start_keeps_the_setup_welcome_and_it_is_walkable() {
+    let db = MangaDb::open_in_memory().unwrap();
+    let mut st = AppState::new(1.0);
+    st.desktop = true;
+    st.height = 800.0;
+    st.top_ins = 0.0;
+    st.bot_ins = 0.0;
+    st.width = 1280.0;
+    st.set_window_width(1280.0);
+    st.screen = Screen::Setup(SetupPage::Welcome);
+    st.fit_frame();
+    st.big_start_choice(None, false, true, &db);
+    assert!(!st.big_on());
+    assert!(st.big_note_input(true, &db), "the first press switches the mode on");
+    assert!(st.big_on());
+    st.fit_frame();
+    assert_eq!(st.screen, Screen::Setup(SetupPage::Welcome), "and the welcome is still the page");
+    assert_eq!(st.big_page(), Some(BigPage::Kept));
+    // The highlight sits on one of its buttons; Down and A walk on to the next setup page.
+    assert!(!st.big_targets().is_empty());
+    let first = st.big_focus_target().expect("something is highlighted").id;
+    let mut moved = false;
+    for _ in 0..4 {
+        st.big_press(PadButton::Pad(Dir::Down), 0, &db);
+        if st.big_focus_target().map(|t| t.id) != Some(first) {
+            moved = true;
+        }
+    }
+    assert!(moved, "the highlight moves between the welcome's buttons");
+    // The highlight can get to "Get started" by moving, and A there leads on.
+    let next = st.setup_hits().into_iter().find(|h| h.1 == crate::ui::SetupHit::Next).map(|h| h.0).expect("a Get started button");
+    let rects: Vec<Rect> = st.big_targets().iter().map(|t| t.rect).collect();
+    assert!(super::big_nav::reachable(0, &rects).iter().all(|r| *r), "every welcome control is reachable");
+    let target = st.big_targets().into_iter().find(|t| t.rect.x == next.x && t.rect.y == next.y).expect("Get started is a target");
+    st.big_focus_on(target);
+    // (A page that has not been drawn yet may need a second press in a test; the window draws first.)
+    for _ in 0..2 {
+        if st.screen == Screen::Setup(SetupPage::Welcome) {
+            st.big_press(PadButton::A, 1000, &db);
+        }
+    }
+    let left = st.screen == Screen::Setup(SetupPage::Storage);
+    assert!(left, "A on Get started leads on to the next setup page");
 }
