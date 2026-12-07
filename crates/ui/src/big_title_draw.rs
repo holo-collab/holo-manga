@@ -142,6 +142,10 @@ pub(crate) fn draw(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
             parts::list_row(gl, r, batch, st, *rect, &content, focus == Some(*id));
         }
     }
+    // A title whose list came back empty says so, in the list's room.
+    if let Some(words) = st.bs_title_empty_words() {
+        parts::state_block(gl, r, batch, st, lay.area, words, "", None);
+    }
     let top = st.big_content_rect().y;
     batch.rect(Rect::new(g.list.x, top, g.list.w, lay.area.y - top), col(BG), 0.0);
     let head = st.bs_title_head();

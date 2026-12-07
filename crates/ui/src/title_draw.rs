@@ -229,7 +229,7 @@ fn draw_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st
         batch.rect(f.card, Rgba::hex(pal.card), pal.r_card * d);
     }
     if view.rows.is_empty() {
-        let msg = if st.kind() == 1 { "No episodes yet. Pull down to load them." } else { "No chapters yet. Pull down to load them." };
+        let msg = st.title_empty_words();
         let em = pal.px(Role::Body, d);
         let w = r.measure(msg, em, f.card.w - 32.0 * d, pal.weight(Role::Body));
         r.text(gl, batch, msg, f.card.x + (f.card.w - w) * 0.5, label_baseline(f.card.y, f.card.h, em), em, f.card.w - 32.0 * d, sub, pal.weight(Role::Body));

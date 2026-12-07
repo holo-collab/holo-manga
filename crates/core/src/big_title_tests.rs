@@ -425,3 +425,35 @@ fn the_library_button_ends_clear_of_the_hints_strip() {
         }
     }
 }
+
+#[test]
+fn a_title_with_no_chapters_says_so_in_the_normal_apps_words() {
+    let (db, mut st) = sample(BigKind::TitleNoChapters);
+    assert_eq!(st.big_page(), Some(BigPage::Title));
+    assert_eq!(st.title_body(), TitleBody::Content);
+    assert_eq!(st.bs_title_empty_words(), Some("No chapters yet. Pull down to load them."));
+    assert_eq!(st.bs_title_empty_words(), Some(st.title_empty_words()), "the same words the normal page has");
+    // The head still counts: nothing read of nothing.
+    assert_eq!(st.bs_title_head().count, "0 of 0 read");
+    // No Continue or Start (the normal page has none either); the library button is lit.
+    assert!(st.bs_title_left().unwrap().primary.is_none());
+    assert_eq!(st.big_targets().iter().map(|t| t.id).collect::<Vec<_>>(), [LIBRARY_ID]);
+    assert_eq!(on(&mut st), LIBRARY_ID);
+    // A page that has chapters, or is still loading, has no such words.
+    assert_eq!(sample(BigKind::Title).1.bs_title_empty_words(), None);
+    assert_eq!(sample(BigKind::TitleLoading).1.bs_title_empty_words(), None);
+    assert_eq!(sample(BigKind::TitleFailed).1.bs_title_empty_words(), None);
+    // B still goes back.
+    press(&mut st, &db, PadButton::B);
+    assert_ne!(st.screen, Screen::MangaDetail);
+}
+
+#[test]
+fn an_anime_with_no_episodes_says_episodes() {
+    let (_db, mut st) = title_page(
+        big_setup(1280.0, 800.0),
+        &PageSpec { title: "A placeholder anime", description: "", anime: true, source_id: 5, in_library: false, chapters: 0 },
+    );
+    st.detail_loading = false;
+    assert_eq!(st.bs_title_empty_words(), Some("No episodes yet. Pull down to load them."));
+}

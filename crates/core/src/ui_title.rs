@@ -316,6 +316,16 @@ impl AppState {
         if key == self.title_name_key() { n.clamp(1, TITLE_NAME_MAX_LINES) } else { 2 }
     }
 
+    /// What the list says when the title has no chapters (or episodes): the normal page's
+    /// words, shared with the big-screen page.
+    pub fn title_empty_words(&self) -> &'static str {
+        Self::empty_list_words(self.kind() == 1)
+    }
+
+    pub(crate) fn empty_list_words(anime: bool) -> &'static str {
+        if anime { "No episodes yet. Pull down to load them." } else { "No chapters yet. Pull down to load them." }
+    }
+
     pub fn title_body(&self) -> TitleBody {
         if !self.detail_chapters.is_empty() {
             TitleBody::Content

@@ -1156,3 +1156,25 @@ fn a_normal_panel_over_a_big_page_is_drawn_and_lit() {
         }
     }
 }
+
+/// A title with no chapters shows the normal page's words in the list's room, and a title with
+/// chapters shows no such block; the highlight is on the library button, fully drawn.
+#[test]
+fn a_title_with_no_chapters_shows_its_message_in_the_list_room() {
+    let Some((gl, mut r, mut pages)) = renderer() else { return eprintln!("no graphics card: skipped") };
+    for (w, h) in SIZES.into_iter().chain([(3840.0, 2160.0)]) {
+        let (_db, mut st) = big_sample(BigKind::TitleNoChapters, big_setup(w, h)).unwrap();
+        let area = st.bs_title_layout().area;
+        let f = draw_rest(&gl, &mut r, &mut pages, &mut st, Some(&format!("TitleNoChapters_{w}x{h}")));
+        let blocks = parts_named(&f, "state_block");
+        assert_eq!(blocks.len(), 1, "{w}x{h}: one message block");
+        assert!(rect_near(blocks[0], area), "{w}x{h}: the message fills the list's room {:?} vs {area:?}", blocks[0]);
+        let lines = f.log.iter().filter(|i| matches!(i, BigLogItem::Text { role: BsText::StateLine, part, .. } if rect_near(*part, area))).count();
+        assert_eq!(lines, 1, "{w}x{h}: the message's line is drawn in the list's room");
+        let lit = st.big_focus_rect().expect("something is lit");
+        assert!(rect_near(lit, st.bs_title_geom().library), "{w}x{h}: the library button is lit");
+        let (_db, mut full) = big_sample(BigKind::Title, big_setup(w, h)).unwrap();
+        let f = draw_rest(&gl, &mut r, &mut pages, &mut full, None);
+        assert!(parts_named(&f, "state_block").is_empty(), "{w}x{h}: a title with chapters shows no message block");
+    }
+}

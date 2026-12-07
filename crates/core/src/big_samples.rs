@@ -30,6 +30,8 @@ pub enum BigKind {
     TitleAnime,
     TitleLoading,
     TitleFailed,
+    /// A title whose list of chapters came back empty.
+    TitleNoChapters,
     VersionsLoading,
     VersionsList,
     VersionsFailed,
@@ -63,7 +65,7 @@ pub enum BigKind {
 }
 
 impl BigKind {
-    pub const ALL: [BigKind; 39] = [
+    pub const ALL: [BigKind; 40] = [
         BigKind::GridManga,
         BigKind::GridAnime,
         BigKind::GridEmpty,
@@ -81,6 +83,7 @@ impl BigKind {
         BigKind::TitleAnime,
         BigKind::TitleLoading,
         BigKind::TitleFailed,
+        BigKind::TitleNoChapters,
         BigKind::VersionsLoading,
         BigKind::VersionsList,
         BigKind::VersionsFailed,
@@ -130,7 +133,7 @@ pub fn big_sample(kind: BigKind, s: SampleSetup) -> Option<(MangaDb, AppState)> 
         GridManga | GridAnime | GridEmpty | GridOne | GridLongTitle => big_grid::grid_sample(kind, s),
         Updates | UpdatesEmpty => big_updates::updates_sample(kind, s),
         Browse | BrowseNoSites | Site | SiteLoading | SiteFailed | SiteEmpty => big_browse::browse_sample(kind, s),
-        Title | TitleAnime | TitleLoading | TitleFailed | VersionsLoading | VersionsList | VersionsFailed => big_title::title_sample(kind, s),
+        Title | TitleAnime | TitleLoading | TitleFailed | TitleNoChapters | VersionsLoading | VersionsList | VersionsFailed => big_title::title_sample(kind, s),
         Menu | MenuAnime | MenuUpdates | MenuBrowse | MenuNoAddon | Options | OptionsAnime | OptionsAddon | OptionsChapter | OptionsSite | OptionsDescription => big_menu::menu_sample(kind, s),
         Search | SearchTyped | SearchSymbols | SearchPassword | SearchResults | SearchLoading | SearchEmpty => big_search::search_sample(kind, s),
         Message => Some(message_sample(s)),

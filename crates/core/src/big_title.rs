@@ -234,6 +234,13 @@ impl AppState {
         })
     }
 
+    /// The words that fill the list's room when the title has no chapters: the normal page's
+    /// own, or None when there are rows or the page is waiting or failed.
+    pub fn bs_title_empty_words(&self) -> Option<&'static str> {
+        let empty = self.detail_manga.is_some() && self.title_body() == TitleBody::Content && self.title_rows().is_empty();
+        empty.then(|| Self::empty_list_words(self.bs_title_anime()))
+    }
+
     /// "Episodes" and how many are watched.
     pub fn bs_title_head(&self) -> TitleHead {
         let anime = self.bs_title_anime();
@@ -738,6 +745,11 @@ pub(crate) fn title_sample(kind: super::big_samples::BigKind, s: super::modal_sa
             let (db, mut st) = title_page(s, &PageSpec { title: "A placeholder title", description: "", anime: false, source_id: 5, in_library: false, chapters: 0 });
             st.detail_loading = false;
             st.detail_error = Some("HTTP 503 from the placeholder site".into());
+            (db, st)
+        }
+        TitleNoChapters => {
+            let (db, mut st) = title_page(s, &PageSpec { title: "A placeholder title", description: "", anime: false, source_id: 5, in_library: false, chapters: 0 });
+            st.detail_loading = false;
             (db, st)
         }
         VersionsLoading | VersionsList | VersionsFailed => {
