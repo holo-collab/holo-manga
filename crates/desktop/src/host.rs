@@ -713,9 +713,20 @@ impl Host {
                 let fetch = torrentio::fetcher(&base, base_pin.asset);
                 torrentio::download(&s.data, &base_pin, &fetch, &say, &s.tio_stop)
             };
-            let over = s.tio_base.lock().unwrap().is_some();
-            let r = if over {
-                old()
+            let over = s.tio_base.lock().unwrap().clone();
+            // The tester's address or folder replaces the source: the list and the file are both read from there.
+            let r = if let Some(base) = over {
+                torrentio::get_from_source(
+                    &s.data,
+                    &source,
+                    &keys,
+                    &|url, limit| torrentio::base_get(&base, url.rsplit('/').next().unwrap_or(""), limit),
+                    &|name| torrentio::base_file(&base, name),
+                    &say,
+                    &s.tio_stop,
+                    &|src, key| s.send(Msg::Addon(AddonNews::SourceKey(src.to_string(), key.to_string()))),
+                    &old,
+                )
             } else if torrentio::present(&s.data, &torrentio::pinned_in(&s.data, base_pin)) && torrentio::recorded_source(&s.data).as_deref() == Some(source.as_str()) {
                 Ok(())
             } else {

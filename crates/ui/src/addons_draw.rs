@@ -62,7 +62,7 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
     }
 }
 
-/// The "Add-on source" row: the same card, words and buttons as the add-on rows.
+/// The "Torrentio source" row: the same card, words and buttons as the add-on rows.
 fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
     let Some(row) = st.addon_source_row() else { return };
     let pal = palette(st);
@@ -72,8 +72,8 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     }
     let (em_t, em_d) = (pal.px(Role::RowTitle, d), pal.px(Role::RowDesc, d));
     batch.rect(row.card, Rgba::hex(pal.card), pal.r_card * d);
-    r.text(gl, batch, "Add-on source", row.text_x, label_baseline(row.card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-    let desc = wrap_lines(r, manga_core::ui::SOURCE_WHAT, em_d, row.text_w, 2, pal.weight(Role::RowDesc));
+    r.text(gl, batch, manga_core::ui::SOURCE_TITLE, row.text_x, label_baseline(row.card.y + 12.0 * d, 22.0 * d, em_t), em_t, row.text_w, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
+    let desc = wrap_lines(r, manga_core::ui::SOURCE_WHAT, em_d, row.text_w, 3, pal.weight(Role::RowDesc));
     for (i, line) in desc.iter().enumerate() {
         let top = row.card.y + (36.0 + i as f32 * gp::ROW_DESC_LINE_DP) * d;
         r.text(gl, batch, line, row.text_x, label_baseline(top, gp::ROW_DESC_LINE_DP * d, em_d), em_d, row.text_w, Rgba::hex(pal.sub), pal.weight(Role::RowDesc));
@@ -126,9 +126,9 @@ pub(crate) fn draw_addon_dialog(gl: &manga_platform::Gl, r: &mut Renderer, batch
     let Some((title, text, go)) = st.addon_dialog_words() else { return };
     // Delete is the red one; Add is an ordinary choice.
     if st.addons.asking_source.is_some() {
-        crate::pages_draw::draw_alert_with(gl, r, batch, st, b, Some(buttons[0]), buttons[1], &title, text, go, 4, false);
+        crate::pages_draw::draw_alert_with(gl, r, batch, st, b, Some(buttons[0]), buttons[1], &title, &text, go, 4, false);
     } else {
-        crate::pages_draw::draw_alert(gl, r, batch, st, b, buttons, &title, text, go);
+        crate::pages_draw::draw_alert(gl, r, batch, st, b, buttons, &title, &text, go);
     }
 }
 

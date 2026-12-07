@@ -305,3 +305,36 @@ fn the_add_on_source_row_and_its_question_in_both_looks_and_themes() {
         }
     }
 }
+
+/// A phone 320 dp wide: the two buttons of a custom source stand in two rows and fit, and the
+/// question with a very long page name stays inside its box.
+#[test]
+fn the_source_row_at_320_dp_and_a_very_long_name_in_both_looks_and_themes() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            let t = if dark { "dark" } else { "light" };
+            let (_db, mut st) = base(dark, look);
+            st.width = 640.0;
+            st.addons.qualcomm_chip = true;
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            st.settings.addon_source = "someone/else".into();
+            save(&format!("n320-custom-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let row = st.addon_source_row().unwrap();
+            let [(a, _), (b, _)] = row.buttons[..] else { panic!() };
+            assert!(a.y + a.h <= b.y, "{l} {t}: two rows");
+            assert!(row.card.y + row.card.h <= st.height, "{l} {t}: the row is on the page");
+            st.addons.asking_source = Some(format!("{}/{}", "o".repeat(39), "r".repeat(100)));
+            for _ in 0..10 {
+                st.advance_motion_ms(100.0);
+            }
+            save(&format!("n320-long-ask-{l}-{t}"), &shot(&gl, &mut r, &mut pages, &mut st));
+            let (boxr, _) = st.addon_dialog_rects().unwrap();
+            assert!(boxr.x >= 0.0 && boxr.x + boxr.w <= st.width, "{l} {t}: the box is on the screen");
+        }
+    }
+}

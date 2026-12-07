@@ -24,8 +24,20 @@ pub const FILE_LIMIT: u64 = 64 * 1024 * 1024;
 pub const KEY_CHANGED: &str = "This page's add-on is signed by a different key than when you added it. Remove the page and add it again if you trust the change.";
 /// Said when a source names a key but its list does not match it.
 pub const KEY_MISMATCH: &str = "This page's add-on list does not match the key the page gave, so it was not installed.";
-/// What the app asks once when a source is added.
-pub const ADD_QUESTION: &str = "Add-ons from this page run on your device. Add it?";
+/// What the app asks once when a source is added. A very long name is cut in the middle so the box holds it.
+pub fn add_question(source: &str) -> String {
+    format!("Add-ons from {} run on your device. Add it?", shown_name(source))
+}
+
+/// The page's name as it is shown: whole, or (over 28 letters, which a line of the box holds on the narrowest phone)
+/// cut in the middle with an ellipsis.
+pub fn shown_name(source: &str) -> String {
+    let c: Vec<char> = source.chars().collect();
+    if c.len() <= 28 {
+        return source.to_string();
+    }
+    format!("{}\u{2026}{}", c[..13].iter().collect::<String>(), c[c.len() - 14..].iter().collect::<String>())
+}
 
 /// This device's name in the list file.
 pub const fn platform() -> &'static str {

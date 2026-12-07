@@ -2,7 +2,7 @@
 //! asked when a page is added, and what the app remembers of a page's key.
 
 use super::*;
-use crate::addon_source::{self, ADDON_SOURCE, ADD_QUESTION};
+use crate::addon_source::{self, ADDON_SOURCE};
 use crate::addons::*;
 
 fn page(look: Look) -> (MangaDb, AppState) {
@@ -59,12 +59,58 @@ fn the_row_shows_the_built_in_source_with_one_button() {
 }
 
 #[test]
-fn the_row_never_mentions_torrents() {
-    let (_, mut st) = page(Look::Modern);
-    st.settings.addon_source = "someone/else".into();
-    let all = format!("{} {} {:?}", st.addon_source_words(), AddonSourceButton::Change.label(), AddonSourceButton::UseBuiltin.label()).to_lowercase();
-    assert!(!all.contains("torrent"), "{all}");
-    assert!(!ADD_QUESTION.to_lowercase().contains("torrent"));
+fn the_row_says_it_is_the_torrentio_source_and_nothing_wider() {
+    let (db, mut st) = page(Look::Modern);
+    assert_eq!(SOURCE_TITLE, "Torrentio source");
+    assert_eq!(SOURCE_WHAT, "Where the Torrentio add-on is downloaded from. One already downloaded stays when you change it.");
+    press(&mut st, &db, AddonSourceButton::Change);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ShowTextPrompt { title, .. } if title == "Torrentio source")), "{:?}", st.cmds);
+    // Only the Torrentio download uses it: the other two add-ons never get a source.
+    st.cmds.clear();
+    st.addon_get(Addon::QualcommAi);
+    st.addon_get(Addon::TranslationPack);
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::GetTorrentio { .. })));
+}
+
+#[test]
+fn the_question_names_the_page_being_added() {
+    let (db, mut st) = page(Look::Modern);
+    typed(&mut st, &db, "someone/else");
+    let (title, text, go) = st.addon_dialog_words().unwrap();
+    assert_eq!((title.as_str(), text.as_str(), go), ("Torrentio source", "Add-ons from someone/else run on your device. Add it?", "Add"));
+    // A very long name is cut in the middle with an ellipsis, so the box holds it.
+    st.addons.asking_source = None;
+    let long = format!("{}/{}", "o".repeat(39), "r".repeat(100));
+    typed(&mut st, &db, &long);
+    let (_, text, _) = st.addon_dialog_words().unwrap();
+    assert!(text.contains('\u{2026}'), "{text}");
+    assert!(text.chars().count() < 80, "{text}");
+    assert!(text.starts_with("Add-ons from ooo") && text.ends_with("run on your device. Add it?"), "{text}");
+    // The page is added whole, whatever was shown.
+    let (_, [_, add]) = st.addon_dialog_rects().unwrap();
+    st.addon_dialog_tap(add.x + add.w * 0.5, add.y + add.h * 0.5, &db);
+    assert_eq!(st.settings.addon_source, long);
+}
+
+#[test]
+fn on_a_narrow_phone_the_two_buttons_stack_and_never_overlap() {
+    for width in [640.0f32, 780.0, 1200.0] {
+        let (_, mut st) = page(Look::Modern);
+        st.width = width;
+        st.settings.addon_source = "someone/else".into();
+        let row = st.addon_source_row().unwrap();
+        let dp = row.card.w / st.density;
+        let [(a, _), (b, _)] = row.buttons[..] else { panic!() };
+        for r in [a, b] {
+            assert!(r.x >= row.card.x && r.x + r.w <= row.card.x + row.card.w && r.y + r.h <= row.card.y + row.card.h, "{width}: inside the card");
+        }
+        let apart = a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+        assert!(apart, "{width}: {a:?} {b:?}");
+        if dp < 300.0 {
+            assert!(a.y + a.h <= b.y || b.y + b.h <= a.y, "{width}: narrow means two rows");
+            assert!(a.w >= 150.0 * st.density, "{width}: room for the words");
+        }
+    }
 }
 
 #[test]

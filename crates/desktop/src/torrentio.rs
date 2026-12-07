@@ -508,6 +508,39 @@ pub fn http_get(url: &str, limit: u64) -> manga_core::addon_source::Fetched {
     }
 }
 
+/// The tester's override (`HOLO_TORRENTIO_BASE`, a folder or an address): a small file of the list read from there, by its name.
+pub fn base_get(base: &str, name: &str, limit: u64) -> manga_core::addon_source::Fetched {
+    use manga_core::addon_source::Fetched;
+    if base.starts_with("http://") || base.starts_with("https://") {
+        return http_get(&format!("{}{name}", if base.ends_with('/') { base.to_string() } else { format!("{base}/") }), limit);
+    }
+    let path = Path::new(base).join(name);
+    match std::fs::File::open(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Fetched::Missing,
+        Err(e) => Fetched::Failed(format!("Couldn't open {}: {e}", path.display())),
+        Ok(f) => {
+            let mut body = Vec::new();
+            match f.take(limit + 1).read_to_end(&mut body) {
+                Ok(_) if body.len() as u64 > limit => Fetched::Failed("The file is too big.".into()),
+                Ok(_) => Fetched::Got(body),
+                Err(e) => Fetched::Failed(e.to_string()),
+            }
+        }
+    }
+}
+
+/// The tester's override: the add-on file, read from the same folder or address as the list.
+pub fn base_file(base: &str, name: &str) -> Result<Box<dyn Read>, String> {
+    if base.starts_with("http://") || base.starts_with("https://") {
+        let url = format!("{}{name}", if base.ends_with('/') { base.to_string() } else { format!("{base}/") });
+        let agent: ureq::Agent = ureq::Agent::config_builder().timeout_connect(Some(Duration::from_secs(15))).timeout_recv_response(Some(Duration::from_secs(30))).build().into();
+        let resp = agent.get(&url).call().map_err(|e| format!("couldn't reach the download: {e}"))?;
+        return Ok(Box::new(resp.into_body().into_reader()) as Box<dyn Read>);
+    }
+    let path = Path::new(base).join(name);
+    std::fs::File::open(&path).map(|f| Box::new(f) as Box<dyn Read>).map_err(|e| format!("couldn't open {}: {e}", path.display()))
+}
+
 /// A reader of a file of the source's latest release.
 pub fn source_fetcher(source: &str, name: &str) -> impl Fn(&str) -> Result<Box<dyn Read>, String> + use<> {
     let url = manga_core::addon_source::file_url(source, name);
@@ -935,6 +968,46 @@ mod tests {
             assert!(r.unwrap_err().contains("no add-on list"));
             assert!(asked.iter().all(|u| u.contains("someone/else")));
             let _ = std::fs::remove_dir_all(&d);
+        }
+
+        #[test]
+        fn the_testers_folder_gives_both_the_list_and_the_file() {
+            let d = data("src-override");
+            let folder = data("src-override-folder");
+            std::fs::create_dir_all(&folder).unwrap();
+            let body = b"from the folder".to_vec();
+            std::fs::write(folder.join("addon.json"), list_for(&body, &sum(&body))).unwrap();
+            std::fs::write(folder.join("the-file"), &body).unwrap();
+            let base = folder.to_str().unwrap().to_string();
+            let old_ran = std::cell::Cell::new(0);
+            let r = get_from_source(
+                &d,
+                ADDON_SOURCE,
+                "",
+                &|url, limit| base_get(&base, url.rsplit('/').next().unwrap(), limit),
+                &|name| base_file(&base, name),
+                &|_, _| {},
+                &crate::addons::Stop::default(),
+                &|_, _| {},
+                &|| {
+                    old_ran.set(old_ran.get() + 1);
+                    Ok(())
+                },
+            );
+            assert_eq!((r, old_ran.get()), (Ok(()), 0));
+            assert_eq!(pinned_in(&d, release_pin()).sha256, sum(&body));
+            // A folder with no list: the built-in source falls back to the old way, as before.
+            let empty = data("src-override-empty");
+            std::fs::create_dir_all(&empty).unwrap();
+            let e = empty.to_str().unwrap().to_string();
+            let r = get_from_source(&d, ADDON_SOURCE, "", &|u, l| base_get(&e, u.rsplit('/').next().unwrap(), l), &|n| base_file(&e, n), &|_, _| {}, &crate::addons::Stop::default(), &|_, _| {}, &|| {
+                old_ran.set(old_ran.get() + 1);
+                Ok(())
+            });
+            assert_eq!((r, old_ran.get()), (Ok(()), 1));
+            for p in [&d, &folder, &empty] {
+                let _ = std::fs::remove_dir_all(p);
+            }
         }
 
         #[test]
