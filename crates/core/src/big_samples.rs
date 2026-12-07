@@ -108,7 +108,7 @@ impl BigKind {
 
 /// True when every kind above has a sample; the join task sets it, and from then on the
 /// measuring test fails on a kind without one.
-pub const ALL_BUILT: bool = false;
+pub const ALL_BUILT: bool = true;
 
 /// The setup every big-screen sample uses: a computer window `w` by `h`, Modern saved (the
 /// mode shows Classic itself), glass on, and the size kept pages are drawn at for that height.
