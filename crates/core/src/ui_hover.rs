@@ -256,7 +256,7 @@ impl AppState {
             out.push(HoverSpot { rect: delete, tip: "" });
             return true;
         }
-        if self.jump_open && self.pre_pick.is_some() {
+        if self.jump_open && self.over_page_pick() {
             self.jump_spots(out);
             return true;
         }

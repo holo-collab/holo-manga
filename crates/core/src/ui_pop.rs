@@ -154,7 +154,7 @@ impl AppState {
         if self.migrate_confirm.is_some() {
             return Some(PanelKind::Migrate);
         }
-        if self.jump_open && (matches!(self.screen, Screen::Reader | Screen::Player) || self.pre_pick.is_some()) {
+        if self.jump_open && (matches!(self.screen, Screen::Reader | Screen::Player) || self.over_page_pick()) {
             return Some(PanelKind::Jump);
         }
         if self.reader_sheet_open && self.screen == Screen::Reader {
@@ -301,7 +301,7 @@ impl AppState {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut hs = std::collections::hash_map::DefaultHasher::new();
-            if self.pre_pick.is_some() {
+            if self.over_page_pick() {
                 // The pick's panel changes height as the versions arrive: still the same panel.
                 (kind, self.width.to_bits(), self.height.to_bits()).hash(&mut hs);
             } else {

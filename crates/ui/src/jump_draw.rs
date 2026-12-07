@@ -58,7 +58,7 @@ fn draw_jump_content(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
     let wrap = list.note;
     let line = |i: usize| {
         let c = &rows[i];
-        ListLine { name: &c.name, sub: &c.sub, current: c.current, read: c.read, downloaded: c.downloaded, heading: c.heading, wrap: wrap && c.heading }
+        ListLine { name: &c.name, sub: &c.sub, current: c.current, read: c.read, downloaded: c.downloaded, heading: c.heading, wrap: wrap && c.heading, lang: &c.lang }
     };
     let spec = ListSpec {
         title: list.title,

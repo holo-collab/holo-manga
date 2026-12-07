@@ -102,6 +102,19 @@ fn player(s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// The marks a sample version has: none, one, two, or many languages in turn.
+fn sample_languages(i: usize) -> Vec<String> {
+    let l: &[&str] = match i % 6 {
+        0 => &["ja"],
+        1 => &["ja", "en"],
+        2 => &[],
+        3 => &["en", "fr", "de", "es"],
+        4 => &[],
+        _ => &["id", "en"],
+    };
+    l.iter().map(|c| c.to_string()).collect()
+}
+
 /// A player on one of the Torrentio add-on's episodes that has twelve versions on offer, the
 /// third of them playing.
 pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
@@ -129,6 +142,8 @@ pub fn versions_player(s: SampleSetup) -> (MangaDb, AppState) {
                 },
                 bytes: 1_400_000_000,
                 sharers,
+                languages: sample_languages(i),
+                audio_kind: if i % 5 == 4 { "dual".into() } else { "unknown".into() },
                 ..Default::default()
             }
         })
@@ -179,6 +194,8 @@ pub fn pick_page(s: SampleSetup, phase: ModalKind) -> (MangaDb, AppState) {
                         title: format!("{q} · {}.{} GB · {sharers} sharers", 1 + (i % 3), i % 10),
                         detail: format!("Big.Buck.Bunny.2008.{q}.BluRay.x265-GROUP{i}.mkv"),
                         sharers,
+                        languages: sample_languages(i),
+                        audio_kind: if i % 5 == 4 { "dual".into() } else { "unknown".into() },
                         ..Default::default()
                     }
                 })
@@ -203,7 +220,10 @@ impl AppState {
                 let vs: Vec<String> = s
                     .videos
                     .iter()
-                    .map(|v| format!(r#"{{"token":"{}","title":"{}","detail":"{}","sharers":{}}}"#, v.token, v.title, v.detail, v.sharers))
+                    .map(|v| {
+                        let l: Vec<String> = v.languages.iter().map(|c| format!("\"{c}\"")).collect();
+                        format!(r#"{{"token":"{}","title":"{}","detail":"{}","sharers":{},"languages":[{}],"audio_kind":"{}"}}"#, v.token, v.title, v.detail, v.sharers, l.join(","), v.audio_kind)
+                    })
                     .collect();
                 format!(r#"{{"name":"{}","token":"{}","lazy":false,"videos":[{}]}}"#, s.name, s.token, vs.join(","))
             })
@@ -240,6 +260,19 @@ pub fn file_tracks_player(s: SampleSetup) -> (MangaDb, AppState) {
     (db, st)
 }
 
+/// The add-on's settings page (downloaded), with two languages ticked in "Show versions in".
+pub fn language_settings(s: SampleSetup) -> (MangaDb, AppState) {
+    let (db, mut st) = base(s);
+    st.settings.media_kind = MediaKind::Anime;
+    st.settings.new_look_note_seen = true;
+    st.on_torrentio_present(true);
+    st.settings.torrentio_show_langs = "en,ja".into();
+    st.settings.torrentio_sound_lang = "ja".into();
+    st.open_torrentio_settings();
+    st.cmds.clear();
+    (db, st)
+}
+
 /// A state with `kind` open. Reader and player samples are the chapter list over a reader
 /// (or the episode list over a player) for `Jump`; the player's own panel is its Speed list.
 pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
@@ -271,6 +304,11 @@ pub fn modal_sample(kind: ModalKind, s: SampleSetup) -> (MangaDb, AppState) {
             (db, st)
         }
         ModalKind::PickLoading | ModalKind::PickList | ModalKind::PickFailed => pick_page(s, kind),
+        ModalKind::LanguageList => {
+            let (db, mut st) = language_settings(s);
+            st.on_language_row(crate::ui::ui_tio_lang::ROW_SHOW);
+            (db, st)
+        }
         ModalKind::Subtitles => {
             let (db, mut st) = file_tracks_player(s);
             st.open_subtitles_list();

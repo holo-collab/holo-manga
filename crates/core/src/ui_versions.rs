@@ -54,6 +54,8 @@ pub struct VersionRow {
     pub detail: String,
     /// The one playing (or being loaded).
     pub current: bool,
+    /// The spoken language in words ("Japanese + English"); empty when the add-on said nothing.
+    pub lang: String,
 }
 
 /// "2.4 MB/s", "310 KB/s", "80 B/s" (decimal units, as the add-on writes sizes).
@@ -89,7 +91,7 @@ impl AppState {
             .iter()
             .enumerate()
             .flat_map(|(si, s)| s.videos.iter().enumerate().map(move |(vi, v)| (si, vi, v)))
-            .map(|(si, vi, v)| VersionRow { title: v.title.clone(), detail: v.detail.clone(), current: p.current == Some((si, vi)) })
+            .map(|(si, vi, v)| VersionRow { title: v.title.clone(), detail: v.detail.clone(), current: p.current == Some((si, vi)), lang: crate::ui::row_language_text(&v.languages, &v.audio_kind) })
             .collect()
     }
 
@@ -125,18 +127,20 @@ impl AppState {
 
     /// Opens the version list (with the playing one in view).
     pub fn open_versions_list(&mut self) {
-        let rows = self.version_rows();
-        if rows.is_empty() {
+        let Some(p) = self.player.as_ref().filter(|_| self.versions_first()) else { return };
+        let items: Vec<(usize, &crate::player::VideoOption, bool)> = p
+            .servers
+            .iter()
+            .enumerate()
+            .flat_map(|(si, s)| s.videos.iter().enumerate().map(move |(vi, v)| (si, vi, v)))
+            .enumerate()
+            .map(|(i, (si, vi, v))| (i, v, p.current == Some((si, vi))))
+            .collect();
+        if items.is_empty() {
             return;
         }
-        let n = rows.len();
+        let (rows, count) = self.version_rows_for(&items);
         let current = rows.iter().position(|r| r.current);
-        let rows = rows
-            .into_iter()
-            .enumerate()
-            .map(|(i, r)| JumpRow { idx: i, name: r.title, sub: r.detail, read: false, current: r.current, downloaded: false, heading: false })
-            .collect();
-        let count = format!("{n} version{}", if n == 1 { "" } else { "s" });
         self.open_jump_with(JumpList { rows, title: "Versions", count, current, versions: true, subs: false, waiting: None, note: false });
     }
 
@@ -206,6 +210,7 @@ impl AppState {
             return;
         }
         self.on_torrent_stats(TorrentStats {
+            stage: crate::player::TorrentStage::from_word(v.get("stage").and_then(|x| x.as_str()).unwrap_or("")),
             down_bps: n("down_bps"),
             sharers: n("sharers") as u32,
             have_bytes: n("have_bytes"),
@@ -242,8 +247,15 @@ impl AppState {
     }
 
     fn line_words(s: &TorrentStats) -> String {
+        use crate::player::TorrentStage;
         if s.blocked {
             "Paused on mobile data".to_string()
+        } else if s.stage == TorrentStage::Finding {
+            "Finding sharers".to_string()
+        } else if s.stage == TorrentStage::FileList {
+            "Getting the file list".to_string()
+        } else if s.stage == TorrentStage::Connecting {
+            "Connecting".to_string()
         } else if s.sharers == 0 && s.down_bps == 0 {
             // Only while there is truly nothing to read: some of the file on disk (a replay, or
             // a seek into what is there) is not "looking".
@@ -382,10 +394,10 @@ impl AppState {
     }
 
     /// The panel as the pick stands: the wait, the versions, or the sentence and Retry.
-    fn show_pre_pick(&mut self) {
+    pub(crate) fn show_pre_pick(&mut self) {
         let Some(pp) = self.pre_pick.as_ref() else { return };
         let mut list = JumpList { rows: Vec::new(), title: "Versions", count: String::new(), current: None, versions: true, subs: false, waiting: None, note: false };
-        let row = |idx: usize, name: String, sub: String, heading: bool| JumpRow { idx, name, sub, read: false, current: false, downloaded: false, heading };
+        let row = |idx: usize, name: String, sub: String, heading: bool| JumpRow { idx, name, sub, read: false, current: false, downloaded: false, heading, lang: String::new() };
         match &pp.phase {
             PickPhase::Loading => list.waiting = Some(PICK_WAITING),
             PickPhase::Failed(said) => {
@@ -393,9 +405,8 @@ impl AppState {
                 list.rows = vec![row(0, said.clone(), String::new(), true), row(1, PICK_RETRY.into(), String::new(), false)];
             }
             PickPhase::List(servers) => {
-                let all: Vec<&crate::player::VideoOption> = servers.iter().flat_map(|s| s.videos.iter()).collect();
-                list.count = format!("{} version{}", all.len(), if all.len() == 1 { "" } else { "s" });
-                list.rows = all.iter().enumerate().map(|(i, v)| row(i, v.title.clone(), v.detail.clone(), false)).collect();
+                let items: Vec<(usize, &crate::player::VideoOption, bool)> = servers.iter().flat_map(|s| s.videos.iter()).enumerate().map(|(i, v)| (i, v, false)).collect();
+                (list.rows, list.count) = self.version_rows_for(&items);
             }
         }
         self.open_jump_with(list);
@@ -404,8 +415,11 @@ impl AppState {
 
     /// The panel's kind while a pick is over a page.
     pub(crate) fn pick_kind(&self) -> Option<ModalKind> {
-        self.pre_pick.as_ref()?;
         let l = self.jump_rows()?;
+        if self.lang_pick.is_some() {
+            return Some(ModalKind::LanguageList);
+        }
+        self.pre_pick.as_ref()?;
         Some(if l.waiting.is_some() {
             ModalKind::PickLoading
         } else if l.note {
@@ -423,7 +437,7 @@ impl AppState {
 
     /// The pick is open (over a page, nothing playing).
     pub fn pick_open(&self) -> bool {
-        self.pre_pick.is_some() && self.jump_open
+        self.over_page_pick() && self.jump_open
     }
 
     /// The answer to `FetchVideos` while the pick waits for it. True when it was taken.

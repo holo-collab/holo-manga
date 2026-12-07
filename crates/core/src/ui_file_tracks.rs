@@ -136,7 +136,7 @@ impl AppState {
         // Two sections (subtitles, spoken languages) get a heading each; a list of subtitles
         // alone is already titled by the panel. A heading is a row that is not a choice.
         let two = sounds > 0;
-        let heading = |name: &str| JumpRow { idx: 0, name: name.into(), sub: String::new(), read: false, current: false, downloaded: false, heading: true };
+        let heading = |name: &str| JumpRow { idx: 0, name: name.into(), sub: String::new(), read: false, current: false, downloaded: false, heading: true, lang: String::new() };
         let mut rows = Vec::new();
         if two {
             rows.push(heading("Subtitles"));
@@ -147,7 +147,7 @@ impl AppState {
                 sound_started = true;
                 rows.push(heading("Spoken language"));
             }
-            rows.push(JumpRow { idx: i, name: r.name, sub: r.detail, read: false, current: r.current, downloaded: false, heading: false });
+            rows.push(JumpRow { idx: i, name: r.name, sub: r.detail, read: false, current: r.current, downloaded: false, heading: false, lang: String::new() });
         }
         let current = rows.iter().position(|r| r.current);
         let mut count = match subs {
@@ -230,6 +230,7 @@ impl AppState {
     /// The player says what the file holds, and which of those it shows and plays now.
     pub fn on_file_tracks(&mut self, tracks: Vec<FileTrack>, sub: Option<i64>, audio: Option<i64>) {
         let setting_on = self.settings.player_subs_on;
+        let (want_sound, want_subs) = self.start_languages();
         let Some(p) = self.player.as_mut() else { return };
         let had = p.file_tracks.clone();
         let (had_sub, had_audio) = (p.file_sub, p.file_audio);
@@ -251,6 +252,28 @@ impl AppState {
         if p.sub_track.is_some() && p.file_sub.is_some() {
             p.file_sub = None;
             cmds.push(AppCmd::SetFileTrack { kind: TrackKind::Sub, id: None });
+        }
+        // An add-on video starts on the chosen sound and subtitles, once (the person's own pick
+        // is never undone: a pick by hand sets "decided"). A language the file lacks changes nothing.
+        if !p.file_audio_decided
+            && !want_sound.is_empty()
+            && let Some(id) = crate::ui::start_track(&p.file_tracks, TrackKind::Audio, &want_sound)
+        {
+            p.file_audio = Some(id);
+            p.file_audio_decided = true;
+            if audio != Some(id) {
+                cmds.push(AppCmd::SetFileTrack { kind: TrackKind::Audio, id: Some(id) });
+            }
+        }
+        if !p.file_sub_decided && p.sub_track.is_none() && !p.file_tracks.is_empty() && !want_subs.is_empty() {
+            let pick = if want_subs == "off" { Some(None) } else { crate::ui::start_track(&p.file_tracks, TrackKind::Sub, &want_subs).map(Some) };
+            if let Some(id) = pick {
+                p.file_sub_decided = true;
+                if p.file_sub != id || sub != id {
+                    cmds.push(AppCmd::SetFileTrack { kind: TrackKind::Sub, id });
+                }
+                p.file_sub = id;
+            }
         }
         // The setting "Subtitles by default": the file's first track, once.
         if setting_on

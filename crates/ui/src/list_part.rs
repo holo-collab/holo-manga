@@ -25,6 +25,9 @@ pub(crate) struct ListLine<'a> {
     pub heading: bool,
     /// A heading that is a sentence: it wraps (two lines at most) and stands centred in its row.
     pub wrap: bool,
+    /// A version's spoken language: after the first line when that fits the row, else at the
+    /// start of the second line (measured here, in the row's own words and width).
+    pub lang: &'a str,
 }
 
 /// What the list draws, and where it is scrolled to.
@@ -117,11 +120,21 @@ pub(crate) fn draw_list(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut B
             glass::draw_downloaded_mark(batch, pal, d, g.mark.x + g.mark.w * 0.5, g.mark.y + g.mark.h * 0.5);
         }
         let name_ink = if item.current { Rgba::hex(pal.accent) } else if item.read { soft } else { ink };
-        let name_y = if item.sub.is_empty() { label_baseline(row.y, row.h, tem) } else { row.y + t_off * d };
-        r.text(gl, batch, item.name, g.text_x, name_y, tem, g.text_w, name_ink, tw);
-        if !item.sub.is_empty() {
-            r.text(gl, batch, item.sub, g.text_x, row.y + d_off * d, dem, g.text_w, soft, dw);
+        let (first, second) = if item.lang.is_empty() {
+            (item.name.to_string(), item.sub.to_string())
+        } else {
+            let rr = std::cell::RefCell::new(&mut *r);
+            gp_place(&item, |s| rr.borrow_mut().measure(s, tem, 1.0e6, tw) <= g.text_w)
+        };
+        let name_y = if second.is_empty() { label_baseline(row.y, row.h, tem) } else { row.y + t_off * d };
+        r.text(gl, batch, &first, g.text_x, name_y, tem, g.text_w, name_ink, tw);
+        if !second.is_empty() {
+            r.text(gl, batch, &second, g.text_x, row.y + d_off * d, dem, g.text_w, soft, dw);
         }
         batch.clip_y(from, top, foot);
     }
+}
+
+fn gp_place(item: &ListLine, fits: impl Fn(&str) -> bool) -> (String, String) {
+    manga_core::ui::place_language(item.name, item.lang, item.sub, &fits)
 }

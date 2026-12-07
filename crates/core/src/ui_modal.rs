@@ -39,10 +39,13 @@ pub enum ModalKind {
     PickList,
     /// The version pick over a title's page when nothing came: a sentence and a Retry row.
     PickFailed,
+    /// One of the add-on's language lists over its settings page (the list part, ticks or one
+    /// choice).
+    LanguageList,
 }
 
 impl ModalKind {
-    pub const ALL: [ModalKind; 17] = [
+    pub const ALL: [ModalKind; 18] = [
         ModalKind::History,
         ModalKind::AddonQuestion,
         ModalKind::Jump,
@@ -60,6 +63,7 @@ impl ModalKind {
         ModalKind::PickLoading,
         ModalKind::PickList,
         ModalKind::PickFailed,
+        ModalKind::LanguageList,
     ];
 }
 

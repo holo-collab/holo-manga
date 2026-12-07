@@ -1370,6 +1370,10 @@ pub struct AppState {
     pub(crate) jump_list: Option<std::sync::Arc<JumpList>>,
     /// The version pick of an add-on title over the page that asked for it (no player yet).
     pub(crate) pre_pick: Option<ui_versions::PrePick>,
+    /// A list of the add-on's language settings is open over its settings page.
+    pub(crate) lang_pick: Option<ui_tio_lang::LangPick>,
+    /// "Show hidden versions" was pressed in the open version list.
+    pub(crate) versions_show_all: bool,
     /// The pick's panel height while it eases down to a short list's, and where it is going.
     pub(crate) pick_h: Option<f32>,
     pub(crate) pick_to: f32,
@@ -1798,6 +1802,8 @@ impl AppState {
             jump_open: false,
             jump_list: None,
             pre_pick: None,
+            lang_pick: None,
+            versions_show_all: false,
             pick_h: None,
             pick_to: 0.0,
             jump_scroll: 0.0,
@@ -5451,6 +5457,8 @@ impl AppState {
         {
             let row = &p.servers[si].videos[vi];
             (video.title, video.detail, video.bytes, video.sharers) = (row.title.clone(), row.detail.clone(), row.bytes, row.sharers);
+            // The marks of the row (language, sound, subtitles) are the list's, not the file's.
+            (video.languages, video.audio_kind, video.sub_languages) = (row.languages.clone(), row.audio_kind.clone(), row.sub_languages.clone());
         }
         if let Some((si, vi)) = pos {
             p.servers[si].videos[vi] = video.clone();
@@ -9438,6 +9446,12 @@ mod pick_page_tests;
 mod ui_versions;
 #[path = "ui_file_tracks.rs"]
 mod ui_file_tracks;
+#[path = "ui_tio_lang.rs"]
+mod ui_tio_lang;
+pub use ui_tio_lang::{place_language, row_language_text, start_track, version_hidden};
+#[cfg(test)]
+#[path = "tio_lang_tests.rs"]
+mod tio_lang_tests;
 pub use ui_file_tracks::SubtitleRow;
 pub use ui_versions::VersionRow;
 #[cfg(test)]

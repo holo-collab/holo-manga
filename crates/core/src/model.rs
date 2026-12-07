@@ -703,6 +703,13 @@ pub struct AppSettings {
     pub torrentio_link: String,
     /// Torrentio add-on: the first-use notice has been shown.
     pub torrentio_notice_seen: bool,
+    /// Torrentio add-on: the languages whose versions show, two-letter codes in a comma list
+    /// ("" = all languages).
+    pub torrentio_show_langs: String,
+    /// Torrentio add-on: the sound a video starts in ("" = the video's own choice).
+    pub torrentio_sound_lang: String,
+    /// Torrentio add-on: the subtitles a video starts in ("" = the video's own choice, "off").
+    pub torrentio_sub_lang: String,
     /// Translation service: "openai", "anthropic", "gemini", or "" before one is picked.
     pub translate_kind: String,
     /// Translation service address (OpenAI-compatible services only).
@@ -815,6 +822,9 @@ impl Default for AppSettings {
             torrentio_mobile_data: false,
             torrentio_link: String::new(),
             torrentio_notice_seen: false,
+            torrentio_show_langs: String::new(),
+            torrentio_sound_lang: String::new(),
+            torrentio_sub_lang: String::new(),
             translate_kind: String::new(),
             translate_address: String::new(),
             translate_model: String::new(),
