@@ -1304,6 +1304,42 @@ fn the_first_start_guide_has_its_step_line_in_view_skip_room_and_a_clean_gap() {
                     assert!(!ink(at(x, y)), "{label}: content shows in the gap above the buttons at ({x},{y})");
                 }
             }
+            // Nothing of the content is drawn in the footer between or round the buttons.
+            let btns: Vec<Rect> = std::iter::once(l.primary).chain(l.secondary).chain(l.tertiary).collect();
+            let last = btns.iter().map(|b| b.y + b.h).fold(0.0f32, f32::max).ceil() as usize;
+            for y in (l.view_bottom.ceil() as usize)..last.min(hi) {
+                for x in (l.x as usize)..((l.x + l.w) as usize).min(wi) {
+                    let under = btns.iter().any(|b| b.contains(x as f32 + 0.5, y as f32 + 0.5));
+                    assert!(under || !ink(at(x, y)), "{label}: content shows beside the buttons at ({x},{y})");
+                }
+            }
+            // Welcome's two look cards show whole, each with its name; the chosen one has its tick.
+            if p == SetupPage::Welcome {
+                let on_x = |c: &Rect| ((c.x + c.w * 0.75) as usize, (c.y + c.h * 0.78) as usize);
+                for (i, c) in l.looks.iter().enumerate() {
+                    assert!(c.y + c.h <= l.view_bottom + 0.5, "{label}: look card {i} runs under the buttons");
+                    // The name sits at the card's foot, at the left.
+                    let mut n = 0;
+                    for y in ((c.y + c.h * 0.74) as usize)..((c.y + c.h - 2.0) as usize) {
+                        for x in ((c.x + 6.0) as usize)..((c.x + c.w * 0.5) as usize) {
+                            n += ink(at(x, y)) as usize;
+                        }
+                    }
+                    assert!(n > 60, "{label}: look card {i} shows no name ({n} light pixels)");
+                }
+                // The chosen look's tick: blue pixels at the foot of its card on the right.
+                let blue = |c: &[u8]| (c[0] as i32 - 0x33).abs() < 12 && (c[1] as i32 - 0xB5).abs() < 12 && (c[2] as i32 - 0xE5).abs() < 12;
+                let chosen = if st.settings.look == manga_core::model::Look::Modern { 1 } else { 0 };
+                let c = l.looks[chosen];
+                let _ = on_x(&c);
+                let mut n = 0;
+                for y in ((c.y + c.h * 0.6) as usize)..((c.y + c.h) as usize) {
+                    for x in ((c.x + c.w * 0.8) as usize)..((c.x + c.w) as usize).min(wi) {
+                        n += blue(at(x, y)) as usize;
+                    }
+                }
+                assert!(n > 20, "{label}: the chosen look card shows no tick ({n} blue pixels)");
+            }
             // Skip, lit: the word keeps the frame's thickness and the same black gap from every side.
             if let Some(skip) = l.skip {
                 let frames = lit_frames(&f, h);

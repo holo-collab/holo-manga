@@ -3980,7 +3980,7 @@ fn draw_filter_line(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch
         }
         SourceFilter::Text { name, state } => {
             r.text(gl, batch, name, x, base, pal.px(Role::RowTitle, d), w * 0.45, Rgba::hex(pal.text), pal.weight(Role::RowTitle));
-            let (v, col) = if state.is_empty() { (if st.desktop { "Click to type" } else { "Tap to type" }, pal.dim) } else { (state.as_str(), pal.accent) };
+            let (v, col) = if state.is_empty() { (if st.big_on() { "Press A to type" } else if st.desktop { "Click to type" } else { "Tap to type" }, pal.dim) } else { (state.as_str(), pal.accent) };
             let vw = r.measure(v, pal.px(Role::RowValue, d), w * 0.5, pal.weight(Role::RowValue));
             r.text(gl, batch, v, x + w - vw, base, pal.px(Role::RowValue, d), w * 0.5, Rgba::hex(col), pal.weight(Role::RowValue));
         }
@@ -4239,7 +4239,7 @@ fn draw_bulk_migrate(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batc
             BulkState::NotFound => ("No match".to_string(), says(st, "Tap to search by hand"), pal.error_text),
             BulkState::NoSources(lang) => (
                 format!("No {} source installed", manga_core::ui::language_name(lang)),
-                "Install one, or tap to search by hand".to_string(),
+                says(st, "Install one, or tap to search by hand"),
                 pal.error_text,
             ),
             BulkState::Migrating => ("Moving...".to_string(), String::new(), pal.accent),
@@ -7088,7 +7088,7 @@ fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Bat
         match vi {
             None => {
                 let name = if server.name.is_empty() { "Videos".to_string() } else { server.name.clone() };
-                let lbl = if server.lazy { format!("{name}   (tap to load)") } else { name };
+                let lbl = if server.lazy { st.neutral_words(&format!("{name}   (tap to load)")) } else { name };
                 r.text(gl, batch, &lbl, row.x + 20.0 * d, row.y + 32.0 * d, 13.0 * d, row.w - 32.0 * d, Rgba::hex(0x33B5E5), Weight::Bold);
             }
             Some(v) => {
@@ -7269,7 +7269,13 @@ fn counted(n: i64, one: &str) -> String {
 
 /// Phone wording for a mouse: "Tap" becomes "Click" on the desktop.
 fn says(st: &AppState, phone: &str) -> String {
-    if st.desktop { phone.replace("Tap ", "Click ").replace("tap ", "click ") } else { phone.to_string() }
+    if st.big_on() {
+        st.neutral_words(phone)
+    } else if st.desktop {
+        phone.replace("Tap ", "Click ").replace("tap ", "click ")
+    } else {
+        phone.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -7389,7 +7395,7 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
     if page == SetupPage::Welcome {
         let logo = up(l.logo);
         setup_box(batch, pal, d, logo, glass::on_fill(pal), 24.0);
-        glass::draw_line_icon(batch, LineIcon::Book, logo.x + logo.w * 0.5, logo.y + logo.h * 0.5, 44.0 * d, accent);
+        glass::draw_line_icon(batch, LineIcon::Book, logo.x + logo.w * 0.5, logo.y + logo.h * 0.5, logo.w * 0.5, accent);
     }
     if page == SetupPage::Welcome {
         use crate::palette::{MODERN_DARK, MODERN_LIGHT};
@@ -7643,6 +7649,21 @@ fn draw_setup(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: 
             let dw = if on { 18.0 * d } else { 6.0 * d };
             batch.rect(Rect::new(dx, dots.y, dw, dots.h), if on { accent } else { sub_c.with_alpha(0.45) }, 3.0 * d);
             dx += dw + 6.0 * d;
+        }
+    }
+    // Big-screen mode: a chevron at the edge that has more page beyond it (the buttons are fixed
+    // under the content, so a cut row needs a sign that the page goes on).
+    if st.big_on() && st.max_scroll > 1.0 {
+        let (cx, s, w) = (st.width * 0.5, 9.0 * d, 2.5 * d);
+        if st.scroll_y < st.max_scroll - 1.0 {
+            let cy = l.view_bottom - 14.0 * d;
+            batch.stroke(cx - s, cy - s * 0.5, cx, cy + s * 0.5, w, accent);
+            batch.stroke(cx, cy + s * 0.5, cx + s, cy - s * 0.5, w, accent);
+        }
+        if st.scroll_y > 1.0 {
+            let cy = l.view_top + 14.0 * d;
+            batch.stroke(cx - s, cy + s * 0.5, cx, cy - s * 0.5, w, accent);
+            batch.stroke(cx, cy - s * 0.5, cx + s, cy + s * 0.5, w, accent);
         }
     }
     if let Some(sk) = l.skip {

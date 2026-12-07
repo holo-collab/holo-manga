@@ -2430,7 +2430,42 @@ impl AppState {
     }
 
     pub fn click_word(&self) -> &'static str {
-        if self.desktop { "Click" } else { "Tap" }
+        if self.big_on() {
+            "Press A on"
+        } else if self.desktop {
+            "Click"
+        } else {
+            "Tap"
+        }
+    }
+
+    /// Words written for a finger or a mouse, said for the pad when big-screen mode is on:
+    /// "Tap to retry" becomes "Press A to retry", "tap the bin" becomes "press A on the bin".
+    /// With the mode off the words come back as they were.
+    pub fn neutral_words(&self, s: &str) -> String {
+        if !self.big_on() {
+            return s.to_string();
+        }
+        let mut t = s.replace("right-click", "\u{1}");
+        for (from, to) in [
+            ("Tap to ", "Press A to "),
+            ("tap to ", "press A to "),
+            ("Click to ", "Press A to "),
+            ("click to ", "press A to "),
+            ("Tap again", "Press A again"),
+            ("tap again", "press A again"),
+            ("Click here and ", "Press A and "),
+            ("Tap here and ", "Press A and "),
+            ("Tap ", "Press A on "),
+            ("tap ", "press A on "),
+            ("Click ", "Press A on "),
+            ("click ", "press A on "),
+            ("Press A on again", "Press A again"),
+            ("Press A on to ", "Press A to "),
+        ] {
+            t = t.replace(from, to);
+        }
+        t.replace('\u{1}', "right-click")
     }
 
     /// Clear on the History tab (`everything` false) empties the history it shows, manga or
@@ -3520,7 +3555,8 @@ impl AppState {
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
-        self.toast_msg = msg.into();
+        let msg: String = msg.into();
+        self.toast_msg = self.neutral_words(&msg);
         self.toast_until = Some(Instant::now() + Duration::from_secs(Self::toast_secs(&self.toast_msg)));
         self.toast_action = None;
     }
@@ -8566,7 +8602,7 @@ impl AppState {
             let line = match (self.big_on(), self.big.last_input) {
                 (true, BigInput::Pad) => "Scroll to read. Press A for the menu".to_string(),
                 (true, BigInput::Key) => "Scroll to read. Press Enter for the menu".to_string(),
-                _ => format!("Scroll to read. {} for the menu", self.click_word()),
+                _ => format!("Scroll to read. {} for the menu", if self.desktop { "Click" } else { "Tap" }),
             };
             return vec![(Rect::new(0.0, 0.0, w, h), line)];
         }

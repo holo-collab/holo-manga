@@ -431,8 +431,17 @@ fn a_title_with_no_chapters_says_so_in_the_normal_apps_words() {
     let (db, mut st) = sample(BigKind::TitleNoChapters);
     assert_eq!(st.big_page(), Some(BigPage::Title));
     assert_eq!(st.title_body(), TitleBody::Content);
-    assert_eq!(st.bs_title_empty_words(), Some("No chapters yet. Pull down to load them."));
-    assert_eq!(st.bs_title_empty_words(), Some(st.title_empty_words()), "the same words the normal page has");
+    // A pad cannot pull down, so big mode drops that half of the normal page's sentence.
+    assert_eq!(st.bs_title_empty_words(), Some("No chapters yet."));
+    assert!(st.title_empty_words().starts_with("No chapters yet."), "the normal page keeps its own words");
+    // X checks again, as the normal page's refresh does, and the strip says so.
+    assert!(st.big_hints().contains(&(PadButton::X, "Check again")), "{:?}", st.big_hints());
+    st.take_cmds();
+    press(&mut st, &db, PadButton::X);
+    assert!(st.detail_loading, "X started the check");
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::FetchChapters { .. })), "the chapters are asked for again");
+    let (db, mut st) = sample(BigKind::TitleNoChapters);
+    let _ = on(&mut st);
     // The head still counts: nothing read of nothing.
     assert_eq!(st.bs_title_head().count, "0 of 0 read");
     // No Continue or Start (the normal page has none either); the library button is lit.
@@ -443,6 +452,7 @@ fn a_title_with_no_chapters_says_so_in_the_normal_apps_words() {
     assert_eq!(sample(BigKind::Title).1.bs_title_empty_words(), None);
     assert_eq!(sample(BigKind::TitleLoading).1.bs_title_empty_words(), None);
     assert_eq!(sample(BigKind::TitleFailed).1.bs_title_empty_words(), None);
+    assert!(!sample(BigKind::Title).1.big_hints().iter().any(|h| h.1 == "Check again"));
     // B still goes back.
     press(&mut st, &db, PadButton::B);
     assert_ne!(st.screen, Screen::MangaDetail);
@@ -455,5 +465,5 @@ fn an_anime_with_no_episodes_says_episodes() {
         &PageSpec { title: "A placeholder anime", description: "", anime: true, source_id: 5, in_library: false, chapters: 0 },
     );
     st.detail_loading = false;
-    assert_eq!(st.bs_title_empty_words(), Some("No episodes yet. Pull down to load them."));
+    assert_eq!(st.bs_title_empty_words(), Some("No episodes yet."));
 }

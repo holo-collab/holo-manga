@@ -520,7 +520,8 @@ fn the_first_controller_press_of_a_first_start_keeps_the_setup_welcome_and_it_is
     let first = st.big_focus_target().expect("something is highlighted").id;
     let mut moved = false;
     for _ in 0..4 {
-        st.big_press(PadButton::Pad(Dir::Down), 0, &db);
+        // (The second button sits beside "Get started" in a short window.)
+        st.big_press(PadButton::Pad(Dir::Left), 0, &db);
         if st.big_focus_target().map(|t| t.id) != Some(first) {
             moved = true;
         }

@@ -724,13 +724,14 @@ impl AppState {
     /// The list at `url` arrived (`None`) or could not be fetched (`Some(reason)`): the box
     /// holding that address takes the answer; other addresses are none of the guide's business.
     pub fn on_setup_repo_loaded(&mut self, url: &str, err: Option<String>) {
+        let big = self.big_on();
         let norm = norm_repo_url(url);
         let Some(entry) = self.setup_lists.iter_mut().find(|(_, u, s)| *s == ListStatus::Loading && norm_repo_url(u) == norm) else { return };
         entry.2 = match err {
             None => ListStatus::Loaded,
             Some(e) => {
                 let e: String = e.trim().chars().take(70).collect();
-                ListStatus::Failed(format!("Couldn't load that list ({e}). Tap the box to try another address."))
+                ListStatus::Failed(format!("Couldn't load that list ({e}). {} the box to try another address.", if big { "Press A on" } else { "Tap" }))
             }
         };
         self.needs_redraw = true;
@@ -839,6 +840,19 @@ impl AppState {
         l.secondary = has_second.then(|| Rect::new(x, foot + bh + FOOT_GAP_DP * d, w, bh2));
         l.tertiary = has_third.then(|| Rect::new(x, foot + bh + bh2 + 2.0 * FOOT_GAP_DP * d, w, bh2));
         l.view_bottom = foot - 8.0 * d;
+        if self.big_on() {
+            // The window is short, so the buttons share a row: the second one at the left, the
+            // main one beside it; a third (Read my own files) goes under them. That leaves the
+            // page the room of one button's height instead of two.
+            let gap = FOOT_GAP_DP * d;
+            let sw = if has_second { (w - gap) * 0.4 } else { 0.0 };
+            let third_h = if has_third { gap + bh2 } else { 0.0 };
+            let foot = bottom - bh - third_h;
+            l.primary = if has_second { Rect::new(x + sw + gap, foot, w - sw - gap, bh) } else { Rect::new(x, foot, w, bh) };
+            l.secondary = has_second.then(|| Rect::new(x, foot, sw, bh));
+            l.tertiary = has_third.then(|| Rect::new(x, foot + bh + gap, w, bh2));
+            l.view_bottom = foot - 8.0 * d;
+        }
 
         // The dots and the step line: over the page's content on the three middle pages (with
         // Skip at the right), under the words on Welcome and the last page.
@@ -875,7 +889,9 @@ impl AppState {
         match page {
             SetupPage::Welcome => {
                 y += g(if head { 24.0 } else { 100.0 }) * d;
-                l.logo = Rect::new(centre - 44.0 * d, y, 88.0 * d, 88.0 * d);
+                // A short window (big-screen mode) gets a smaller logo, so Welcome fits whole.
+                let lg = if head { 40.0 } else { 88.0 };
+                l.logo = Rect::new(centre - lg * 0.5 * d, y, lg * d, lg * d);
                 y += l.logo.h + g(28.0) * d;
                 l.title = Rect::new(x, y, w, title_h);
                 y += title_h + 12.0 * d;

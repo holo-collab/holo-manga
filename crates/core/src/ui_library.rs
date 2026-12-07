@@ -464,7 +464,7 @@ impl AppState {
         let m = self.modern();
         if self.private_view() {
             // Today's private page: its words and one button (Restore backup).
-            let lines = empty_text_lines(PRIVATE_EMPTY_TEXT, width - 4.0 * gp::SIDE_DP * d, d);
+            let lines = empty_text_lines(&self.neutral_words(PRIVATE_EMPTY_TEXT), width - 4.0 * gp::SIDE_DP * d, d);
             let h = ui_parts::button_h_dp(ui_parts::ButtonSize::Standard, m);
             return Some(self.empty_build(left, width, top + 96.0 * d, lines, h, 0.0));
         }

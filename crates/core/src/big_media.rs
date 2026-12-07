@@ -32,7 +32,7 @@ impl AppState {
         match (self.big_on(), self.big.last_input) {
             (true, BigInput::Pad) => "Press A to start".to_string(),
             (true, BigInput::Key) => "Press Enter to start".to_string(),
-            _ => format!("{} anywhere to start", self.click_word()),
+            _ => format!("{} anywhere to start", if self.desktop { "Click" } else { "Tap" }),
         }
     }
 

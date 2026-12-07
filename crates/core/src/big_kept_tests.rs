@@ -8,7 +8,7 @@ use super::modal_samples::modal_sample;
 use super::*;
 use std::collections::HashSet;
 
-const SIZES: [(f32, f32); 2] = [(1280.0, 800.0), (1920.0, 1080.0)];
+const SIZES: [(f32, f32); 5] = [(1280.0, 800.0), (1920.0, 1080.0), (1920.0, 1200.0), (2560.0, 1080.0), (3840.0, 2160.0)];
 const DIRS: [Dir; 4] = [Dir::Up, Dir::Down, Dir::Left, Dir::Right];
 const NOW: u64 = 5_000;
 /// Scroll positions closer than this count as one place in the walk.
@@ -83,6 +83,8 @@ fn walk(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>) {
 }
 
 fn walk_with(st: &mut AppState, db: &MangaDb, label: &str, inside: Option<Rect>, may_be_empty: bool) {
+    // The open panel's shape is in page positions; the targets are in window positions.
+    let inside = inside.map(|m| Rect::new(m.x + st.frame_shift(), m.y, m.w, m.h));
     assert_eq!(st.big_page(), Some(BigPage::Kept), "{label}");
     let targets = st.big_targets();
     unique(&targets, label);
@@ -223,7 +225,7 @@ fn every_panel_keeps_the_highlight_inside_until_it_closes() {
             }
             for t in &targets {
                 let (cx, cy) = centre(t.rect);
-                assert!(shape.contains(cx, cy), "{label}: a target outside the panel {:?} vs {shape:?}", t.rect);
+                assert!(Rect::new(shape.x + st.frame_shift(), shape.y, shape.w, shape.h).contains(cx, cy), "{label}: a target outside the panel {:?} vs {shape:?}", t.rect);
             }
             if st.big_page() == Some(BigPage::Kept) {
                 walk(&mut st, &db, &label, Some(shape));
@@ -759,5 +761,83 @@ fn the_setup_pages_and_the_extensions_pages_keep_the_highlight_rules_at_every_si
             let (db, mut st) = extensions_with_search_open(w, h, q);
             walk(&mut st, &db, &format!("extensions search {q:?} {w}x{h}"), None);
         }
+    }
+}
+
+#[test]
+fn the_setup_welcome_shows_whole_above_the_buttons_and_the_buttons_share_a_row() {
+    for (w, h) in ALL_SIZES {
+        for p in SETUP_PAGES {
+            let label = format!("setup {p:?} {w}x{h}");
+            let (_db, st) = kept_sample(KeptPage::Setup(p), kept_setup(w, h));
+            let l = st.setup_layout();
+            if p == SetupPage::Welcome {
+                // Nothing of Welcome is hidden: the look cards (with their names and ticks) end
+                // above the buttons without any scrolling.
+                assert!(l.content_bottom <= l.view_bottom + 0.5, "{label}: the content ends at {} under the buttons that start at {}", l.content_bottom, l.view_bottom);
+                for c in l.looks {
+                    assert!(c.y >= l.view_top && c.y + c.h <= l.view_bottom, "{label}: a look card {c:?} is cut");
+                }
+            }
+            // Two buttons sit side by side, none over another.
+            if let Some(sec) = l.secondary {
+                assert!((sec.y - l.primary.y).abs() < 0.5 && sec.x + sec.w <= l.primary.x, "{label}: the buttons do not share a row");
+            }
+            assert!(l.view_bottom <= l.primary.y.min(l.secondary.map_or(f32::MAX, |r| r.y)), "{label}: content under a button");
+        }
+    }
+}
+
+#[test]
+fn big_mode_says_press_a_where_the_normal_app_says_tap_or_click() {
+    let (db, mut st) = kept_sample(KeptPage::Downloads, kept_setup(1280.0, 800.0));
+    let cases = [
+        ("Tap to retry", "Press A to retry"),
+        ("Tap again", "Press A again"),
+        ("Tap Add repo to add one.", "Press A on Add repo to add one."),
+        ("Couldn't load more  \u{00B7}  Tap to retry", "Couldn't load more  \u{00B7}  Press A to retry"),
+        ("tap WebView to solve Cloudflare", "press A on WebView to solve Cloudflare"),
+        ("Tip: right-click a chapter to select several", "Tip: right-click a chapter to select several"),
+    ];
+    for (from, to) in cases {
+        assert_eq!(st.neutral_words(from), to);
+    }
+    // The questions a second press answers, and the toasts: no tap or click left.
+    assert_eq!(st.click_word(), "Press A on");
+    st.toast(format!("{} again to remove Site", st.click_word()));
+    assert_eq!(st.toast_msg, "Press A again to remove Site");
+    st.toast("The pack is ready · tap again to delete it");
+    assert_eq!(st.toast_msg, "The pack is ready · press A again to delete it");
+    st.toast("Private manga — tap Refresh to fetch chapters");
+    assert_eq!(st.toast_msg, "Private manga — press A on Refresh to fetch chapters");
+    // Words the pad reaches on the kept pages: History's question, Categories' empty page.
+    st.clear_history_asked(&db, true);
+    assert!(!st.toast_msg.to_lowercase().contains("click") && !st.toast_msg.to_lowercase().contains("tap "), "{}", st.toast_msg);
+    assert_eq!(st.categories_empty_words(), format!("Press A on {} above to organize your Library", CATEGORIES_ADD_WORD));
+    // With the mode off the words are exactly the normal app's.
+    st.big.on = false;
+    st.desktop = true;
+    assert_eq!(st.neutral_words("Tap to retry"), "Tap to retry");
+    assert_eq!(st.click_word(), "Click");
+    st.toast("Tap again");
+    assert_eq!(st.toast_msg, "Tap again");
+    st.desktop = false;
+    assert_eq!(st.click_word(), "Tap");
+}
+
+#[test]
+fn no_kept_page_shows_tap_or_click_words_for_the_pad() {
+    // What the pages build themselves (the ones a sample can reach without a network).
+    for (w, h) in [(1280.0, 800.0), (3840.0, 2160.0)] {
+        let (_db, mut st) = kept_sample(KeptPage::Section(SettingsSection::Translation), kept_setup(w, h));
+        for row_text in [st.paste_field_words(true), st.paste_field_words(false), st.reader_start_phrase()] {
+            let t = row_text.to_lowercase();
+            assert!(!t.contains("tap ") && !t.contains("click here"), "{row_text}");
+        }
+        st.setup_lists.push((MediaKind::Manga, "https://x".into(), ListStatus::Loading));
+        st.on_setup_repo_loaded("https://x", Some("boom".into()));
+        let failed = st.setup_lists.iter().find_map(|(_, _, s)| if let ListStatus::Failed(m) = s { Some(m.clone()) } else { None }).expect("a failed list");
+        assert!(failed.contains("Press A on the box"), "{failed}");
+        assert!(!failed.to_lowercase().contains("tap"), "{failed}");
     }
 }

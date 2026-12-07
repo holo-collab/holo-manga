@@ -293,6 +293,9 @@ impl AppState {
         if matches!(self.screen, Screen::Setup(_)) && r.y + r.h > bottom + 0.5 {
             return true;
         }
+        // A list left of the page's own frame (the section list beside a wide window's pane)
+        // stays put while the pane scrolls.
+        r.x + r.w <= 0.5 ||
         r.y < top - 0.5 || (self.modal_shape().is_none() && self.kept_extra_spots().1.iter().any(|b| [*b, self.kept_inset(*b)].iter().any(|b| b.x == r.x && b.y == r.y && b.w == r.w && b.h == r.h)))
     }
 

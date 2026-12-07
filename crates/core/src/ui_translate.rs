@@ -80,7 +80,14 @@ impl AppState {
             (format!("Not downloaded. Needed to read the pages on this {}", self.device_word()), RowEnd::Action("Download"))
         } else {
             let names: Vec<&str> = self.translate_pack.iter().map(|x| script_name(*x)).collect();
-            (format!("Reads {}. {} to add ticked languages, {} twice to delete", names.join(", "), self.click_word(), self.click_word().to_lowercase()), RowEnd::Value("Ready".into()))
+            (
+                if self.big_on() {
+                    format!("Reads {}. Press A to add ticked languages, twice to delete", names.join(", "))
+                } else {
+                    format!("Reads {}. {} to add ticked languages, {} twice to delete", names.join(", "), self.click_word(), self.click_word().to_lowercase())
+                },
+                RowEnd::Value("Ready".into()),
+            )
         };
         let tick = |code: &str, name: &str| {
             (format!("Read {name}"), "Downloads this language's reader with the pack".to_string(), RowEnd::Toggle(self.source_ticked(code)))

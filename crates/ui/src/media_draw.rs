@@ -480,7 +480,7 @@ pub(crate) fn draw_player_drawer(gl: &manga_platform::Gl, r: &mut Renderer, batc
             None => {
                 let name = if server.name.is_empty() { "Videos" } else { server.name.as_str() };
                 if server.lazy {
-                    line(row, &format!("{name}   (tap to load)"), false, None, None, false, false, true);
+                    line(row, &st.neutral_words(&format!("{name}   (tap to load)")), false, None, None, false, false, true);
                 } else {
                     line(row, name, false, None, None, false, false, true);
                 }

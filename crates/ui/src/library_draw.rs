@@ -227,7 +227,7 @@ pub(crate) fn draw_empty(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut 
     if st.private_view() {
         // Today's words of the private page, and its one button.
         let kind = if pal.round { ButtonKind::Primary } else { ButtonKind::Quiet };
-        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, PRIVATE_EMPTY_TITLE, PRIVATE_EMPTY_TEXT, [Some(("Restore backup", kind)), None]);
+        draw_empty_parts(gl, r, batch, st, pal, &e, LineIcon::Lock, PRIVATE_EMPTY_TITLE, &st.neutral_words(PRIVATE_EMPTY_TEXT), [Some(("Restore backup", kind)), None]);
         return;
     }
     let second = if st.other_side_count > 0 { st.empty_second_label() } else { "Restore a backup".to_string() };

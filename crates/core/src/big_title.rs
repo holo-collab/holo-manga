@@ -238,7 +238,8 @@ impl AppState {
     /// own, or None when there are rows or the page is waiting or failed.
     pub fn bs_title_empty_words(&self) -> Option<&'static str> {
         let empty = self.detail_manga.is_some() && self.title_body() == TitleBody::Content && self.title_rows().is_empty();
-        empty.then(|| Self::empty_list_words(self.bs_title_anime()))
+        // The normal page says "Pull down to load them", which a pad cannot do: X checks again.
+        empty.then(|| if self.bs_title_anime() { "No episodes yet." } else { "No chapters yet." })
     }
 
     /// "Episodes" and how many are watched.
@@ -486,6 +487,11 @@ impl AppState {
                     self.bs_title_mark(i, db);
                     true
                 }
+                // With no chapters: the same check the normal page's refresh does.
+                None if self.bs_title_empty_words().is_some() => {
+                    self.refresh_detail_manga();
+                    true
+                }
                 None => false,
             },
             PadButton::Y => {
@@ -518,6 +524,9 @@ impl AppState {
         let mut v = vec![(PadButton::A, a), (PadButton::B, "Back")];
         if on_row {
             v.push((PadButton::X, if anime { "Mark watched" } else { "Mark read" }));
+        }
+        if self.bs_title_empty_words().is_some() {
+            v.push((PadButton::X, "Check again"));
         }
         v.push((PadButton::Y, "Options"));
         v.push((PadButton::Menu, "Menu"));
