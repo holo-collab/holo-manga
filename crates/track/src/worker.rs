@@ -439,8 +439,15 @@ impl Core {
         }
         match self.group_requests(conn, acct, site, &wishes, link.as_ref(), remote_id, media, now) {
             Ok(done) => {
-                for it in items {
-                    store::done(conn, it.id)?;
+                for (i, it) in items.iter().enumerate() {
+                    if done.unsent.contains(&i) {
+                        // Left waiting: a trouble that will pass hurts only itself.
+                        if let Some(e) = &done.error {
+                            store::failed(conn, it.id, e, now)?;
+                        }
+                    } else {
+                        store::done(conn, it.id)?;
+                    }
                 }
                 for (w, result, why) in done.log {
                     self.log(conn, tracker, &w, result, &why);
@@ -448,7 +455,13 @@ impl Core {
                 if done.changed {
                     self.say(Event::Changed { manga_id });
                 }
-                Ok(Outcome::Done)
+                if let Some(e) = done.error {
+                    if e == TrackError::SignedOut {
+                        self.mark_signed_out(acct);
+                        return Ok(Outcome::SignedOut);
+                    }
+                }
+                Ok(if done.rate { Outcome::Rate } else { Outcome::Done })
             }
             Err(Halt::Rate) => Ok(Outcome::Rate),
             Err(Halt::Fail(e)) => {
@@ -482,7 +495,7 @@ impl Core {
         let mut renewed = false;
         let reply = self.authed(acct, true, &mut renewed, &|t| site.get_entry(remote_id, media, t))?;
         let entry = site.read_entry(&reply.body, media)?;
-        let mut out = GroupDone { log: Vec::new(), changed: false };
+        let mut out = GroupDone { log: Vec::new(), changed: false, refused: Vec::new(), unsent: Vec::new(), rate: false, error: None };
 
         if wishes.iter().any(|w| w.field == Field::Remove) {
             match &entry {
@@ -504,12 +517,81 @@ impl Core {
         }
 
         let link = link.cloned().unwrap_or_default();
-        let planned = plan(wishes, &link, entry.as_ref(), now);
-        let (write, adding) = match planned {
+        let tz = wishes[0].tz_offset_ms;
+        match self.write_wishes(conn, acct, site, wishes, &link, entry.as_ref(), remote_id, media, tz, now, &mut renewed) {
+            Ok(Written { log, changed }) => {
+                out.log.extend(log);
+                out.changed |= changed;
+            }
+            // The site refused the whole write for good. With several changes in it, try them one
+            // at a time: the refused one is failed and the others still go out.
+            Err(Halt::Fail(TrackError::Permanent(why))) if wishes.len() == 1 => {
+                log::info!("a {} change was refused for good: {why}", describe(&wishes[0]));
+                out.log.push((wishes[0].clone(), LogResult::Failed, TrackError::Permanent(why).words()));
+                out.refused.push(0);
+            }
+            Err(Halt::Fail(TrackError::Permanent(_))) => {
+                let mut link = link;
+                let mut entry = entry;
+                for (i, w) in wishes.iter().enumerate() {
+                    let one = std::slice::from_ref(w);
+                    match self.write_wishes(conn, acct, site, one, &link, entry.as_ref(), remote_id, media, tz, now, &mut renewed) {
+                        Ok(Written { log, changed }) => {
+                            out.log.extend(log);
+                            out.changed |= changed;
+                            if let Ok(Some(l)) = store::get_link(conn, w.manga_id, tracker) {
+                                link = l;
+                            }
+                            if let Some(e) = entry.as_mut().filter(|_| changed) {
+                                e.progress = link.last_chapter_read as i32;
+                            }
+                        }
+                        Err(Halt::Fail(TrackError::Permanent(why))) => {
+                            log::info!("a {} change was refused for good: {why}", describe(w));
+                            out.log.push((w.clone(), LogResult::Failed, TrackError::Permanent(why).words()));
+                            out.refused.push(i);
+                        }
+                        Err(Halt::Rate) => {
+                            out.unsent.extend(i..wishes.len());
+                            out.rate = true;
+                            break;
+                        }
+                        Err(Halt::Fail(e)) => {
+                            out.unsent.extend(i..wishes.len());
+                            out.error = Some(e);
+                            break;
+                        }
+                    }
+                }
+            }
+            Err(h) => return Err(h),
+        }
+        Ok(out)
+    }
+
+    /// Plans and sends one set of changes for a title that is on the list or about to be.
+    #[allow(clippy::too_many_arguments)]
+    fn write_wishes(
+        &mut self,
+        conn: &Connection,
+        acct: &mut Account,
+        site: &dyn Api,
+        wishes: &[Wish],
+        link: &TrackLink,
+        entry: Option<&ListEntry>,
+        remote_id: i64,
+        media: Media,
+        tz: i64,
+        now: i64,
+        renewed: &mut bool,
+    ) -> Result<Written, Halt> {
+        let tracker = acct.tracker;
+        let mut out = Written { log: Vec::new(), changed: false };
+        let (write, adding) = match plan(wishes, link, entry, now) {
             Plan::Nothing(reason) => {
-                if let Some(e) = &entry {
-                    let fresh = refreshed(&link, e, tracker, false, now);
-                    if fresh != link && store::save_link(conn, wishes[0].manga_id, &fresh).is_ok() {
+                if let Some(e) = entry {
+                    let fresh = refreshed(link, e, tracker, false, now);
+                    if fresh != *link && store::save_link(conn, wishes[0].manga_id, &fresh).is_ok() {
                         out.changed = true;
                     }
                 }
@@ -521,11 +603,10 @@ impl Core {
             Plan::Send(w) => (w, false),
             Plan::Add(w) => (w, true),
         };
-        let entry_id = if adding { 0 } else { entry.as_ref().map_or(0, |e| e.entry_id) };
-        let tz = wishes[0].tz_offset_ms;
-        let reply = self.authed(acct, true, &mut renewed, &|t| site.save(remote_id, entry_id, media, &write, tz, t))?;
+        let entry_id = if adding { 0 } else { entry.map_or(0, |e| e.entry_id) };
+        let reply = self.authed(acct, true, renewed, &|t| site.save(remote_id, entry_id, media, &write, tz, t))?;
         let saved = site.read_saved(&reply.body, media)?;
-        let fresh = refreshed(&link, &saved, tracker, true, now);
+        let fresh = refreshed(link, &saved, tracker, true, now);
         if store::save_link(conn, wishes[0].manga_id, &fresh).is_ok() {
             out.changed = true;
         }
@@ -711,6 +792,18 @@ impl Core {
 }
 
 struct GroupDone {
+    log: Vec<(Wish, LogResult, String)>,
+    changed: bool,
+    /// Wishes (by place in the group) the site refused for good: failed in the log, never retried.
+    refused: Vec<usize>,
+    /// Wishes that could not be sent one by one because of a temporary trouble: still waiting.
+    unsent: Vec<usize>,
+    /// The site's pace ran out during the one-by-one sending.
+    rate: bool,
+    error: Option<TrackError>,
+}
+
+struct Written {
     log: Vec<(Wish, LogResult, String)>,
     changed: bool,
 }

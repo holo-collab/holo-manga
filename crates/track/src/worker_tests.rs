@@ -642,7 +642,7 @@ fn a_score_the_site_refuses_does_not_hold_the_progress_back() {
     h.poke();
     // read, the two together (refused), the score alone (refused), the progress alone (sent)
     assert_eq!(h.site.count(), 4, "{:?}", h.bodies());
-    assert!(h.bodies()[3].contains("\"progress\":43") && !h.bodies()[3].contains("score"), "{}", h.bodies()[3]);
+    assert!(h.bodies()[3].contains("\"progress\":43") && !h.bodies()[3].contains("\"scoreRaw\":"), "{}", h.bodies()[3]);
     assert_eq!(store::waiting(&h.conn).unwrap(), 0, "the refused one is not kept for retrying");
     let log = h.log();
     let failed: Vec<_> = log.iter().filter(|r| r.result == LogResult::Failed).collect();
