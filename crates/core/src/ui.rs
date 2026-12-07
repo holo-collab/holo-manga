@@ -434,6 +434,12 @@ pub enum AppCmd {
     SearchBoxInk { text: u32, hint: u32 },
     /// Media volume, 0..1.
     SetVolume { frac: f32 },
+    /// Take an installed extension off the phone (or the computer).
+    /// Look again at which extensions are really installed (cheap when nothing changed).
+    CheckExtensions,
+    RemoveExtension {
+        pkg_name: String,
+    },
     InstallExtension {
         apk_url: String,
         pkg_name: String,
@@ -1496,6 +1502,10 @@ pub struct AppState {
     pub toast_msg: String,
     /// Extensions being downloaded right now, by package name.
     pub ext_installing: HashSet<String>,
+    /// Extensions being removed right now.
+    pub ext_removing: HashSet<String>,
+    /// The extension versions really loaded right now, as the phone or computer last reported them; None until then.
+    pub installed_versions: Option<HashMap<String, i64>>,
     /// The screen's own scale; `density` is this times the interface size.
     pub base_density: f32,
     /// The phone's text size setting, 1.0 when it is the default.
@@ -1863,6 +1873,8 @@ impl AppState {
             last_secure_screen: false,
             toast_msg: String::new(),
             ext_installing: HashSet::new(),
+            ext_removing: HashSet::new(),
+            installed_versions: None,
             base_density: density,
             system_text_scale: 1.0,
             settings_unsaved: false,
@@ -2629,16 +2641,30 @@ impl AppState {
         self.sync_installed_flags();
     }
 
+    /// The versions of the extensions really loaded: the page's Installed marks follow them.
+    pub fn on_installed_versions(&mut self, versions: HashMap<String, i64>) {
+        self.installed_versions = Some(versions);
+        self.sync_installed_flags();
+    }
+
     pub fn sync_installed_flags(&mut self) {
         let installed_pkgs: HashSet<&str> = self.sources.iter().map(|s| s.pkg_name.as_str()).collect();
         let installed_sids: HashSet<i64> = self.sources.iter().map(|s| s.id).collect();
+        let real = self.installed_versions.as_ref();
         for ext in &mut self.repo_extensions {
             let pkg_match = installed_pkgs.contains(ext.pkg.as_str());
             let sid_match = !ext.source_ids.is_empty() && ext.source_ids.iter().any(|id| installed_sids.contains(id));
-            if pkg_match || sid_match {
-                if ext.installed_code == 0 {
-                    ext.installed_code = ext.code.max(1);
+            if let Some(v) = real {
+                // Reality wins: an extension removed or changed outside the app is noticed here.
+                if let Some(&c) = v.get(&ext.pkg) {
+                    ext.installed_code = c;
+                } else if sid_match {
+                    ext.installed_code = ext.installed_code.max(ext.code.max(1));
+                } else {
+                    ext.installed_code = 0;
                 }
+            } else if (pkg_match || sid_match) && ext.installed_code == 0 {
+                ext.installed_code = ext.code.max(1);
             }
         }
         self.remember_list_ratings();
@@ -2755,7 +2781,7 @@ impl AppState {
         list
     }
 
-    fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
+    pub fn filtered_repo_extensions_counted(&self) -> Vec<(RepoExtension, usize)> {
         let q = self.ext_query.trim().to_ascii_lowercase();
         // The glass page has no chips: it shows what the language choice and the library call for.
         let lang = if self.glass_page() { "LANG" } else { self.ext_lang_filter.as_str() };
@@ -4718,7 +4744,10 @@ impl AppState {
             self.browse_page = page - 1;
             self.browse_has_next = true;
         }
-        self.browse_error = error;
+        // A first page with nothing and no reason is never shown as a blank page: an extension
+        // that was removed or can no longer load looks exactly like that.
+        let blank = source_id != LOCAL_SOURCE_ID && !is_torrentio_source(source_id) && error.is_none() && page <= 1 && items.is_empty() && self.browse_query.trim().is_empty() && self.browse_feed != BrowseFeed::Search;
+        self.browse_error = if blank { Some("gave no titles".to_string()) } else { error };
         if page <= 1 {
             self.browse_items.clear();
         }
@@ -8102,6 +8131,24 @@ impl AppState {
         let counts = if self.glass_page() { Self::ext_group_counts(&self.filtered_repo_extensions_counted()) } else { (0, 0) };
         let Some(idx) = self.ext_item_at_xy(x, rel_y - list_start, filtered.len(), counts) else { return };
         if let Some(ext) = filtered.get(idx).cloned() {
+            if ext.installed_code > 0 {
+                let (fx, fw) = self.ext_item_frame(idx, counts);
+                let row_top = list_start + self.ext_item_y(idx, counts);
+                let (_, more) = self.ext_row_buttons(fx, fw, row_top, true);
+                // A thumb's room round the small button (44 dp at least).
+                let hit = more.map(|m| {
+                    let (px, py) = (((44.0 * self.density - m.w) * 0.5).max(0.0), ((44.0 * self.density - m.h) * 0.5).max(0.0));
+                    Rect::new(m.x - px, m.y - py, m.w + 2.0 * px, m.h + 2.0 * py)
+                });
+                if let (Some(m), Some(h)) = (more, hit) {
+                    if h.contains(x, rel_y) {
+                        // The menu hangs from the button in page positions.
+                        let from = Rect::new(m.x, m.y + top - self.scroll_y, m.w, m.h);
+                        self.open_extension_menu(ext, from);
+                        return;
+                    }
+                }
+            }
             self.tap_repo_extension(ext);
         }
     }
@@ -8343,17 +8390,107 @@ impl AppState {
         self.cmds.push(AppCmd::InstallExtension { apk_url, pkg_name: ext.pkg });
     }
 
-    /// The phone finished (or gave up on) installing `pkg`.
+    /// The phone finished (or gave up on) installing `pkg`. On success `why` may carry the version
+    /// code now in use (the phone reads it back from the file it loaded); the row then reads as
+    /// installed at that version. A success note only appears when that version is the one asked for.
     pub fn on_extension_installed(&mut self, pkg: &str, ok: bool, why: &str) {
         self.ext_installing.remove(pkg);
-        let ext = self.repo_extensions.iter().find(|e| e.pkg == pkg);
-        let name = ext.map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
-        let msg = match (ok, ext) {
-            (true, Some(e)) if e.installed_code > 0 => format!("{name} updated to v{}", e.version),
-            (true, _) => format!("{name} installed"),
-            (false, _) => format!("Couldn't install {name}: {why}"),
-        };
-        self.toast(msg);
+        let was_installed = self.repo_extensions.iter().any(|e| e.pkg == pkg && e.installed_code > 0);
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if !ok {
+            let verb = if was_installed { "update" } else { "install" };
+            // The reason only when it tells a person what to do; never a path or a code.
+            self.toast(match Self::ext_short_reason(why) {
+                Some(r) => format!("Couldn't {verb} {name}: {r}. Nothing changed."),
+                None => format!("Couldn't {verb} {name}. Nothing changed."),
+            });
+            return;
+        }
+        let in_use: Option<i64> = why.trim().parse().ok();
+        let mut stale = false;
+        for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {
+            let now = in_use.unwrap_or(e.code);
+            stale |= now < e.code;
+            e.installed_code = now;
+        }
+        let version = self.repo_extensions.iter().find(|e| e.pkg == pkg).map(|e| e.version.clone()).unwrap_or_default();
+        self.toast(match (stale, was_installed) {
+            (true, _) => format!("{name} is still the older version. Nothing changed."),
+            (false, true) => format!("{name} updated to v{version}"),
+            (false, false) => format!("{name} installed"),
+        });
+    }
+
+    /// The few reasons worth saying: what a person can act on.
+    fn ext_short_reason(why: &str) -> Option<&'static str> {
+        let w = why.to_ascii_lowercase();
+        let has = |ws: &[&str]| ws.iter().any(|x| w.contains(x));
+        if has(&["no room", "enospc", "no space"]) {
+            Some("no storage space")
+        } else if has(&["unable to resolve", "unknownhost", "timeout", "timed out", "failed to connect", "connection", "network", "couldn't download", "broke off"]) {
+            Some("no connection")
+        } else {
+            None
+        }
+    }
+
+    /// The row's more button asks first: "Remove X?" with Cancel and a red Remove. Nothing is
+    /// removed by this call.
+    pub fn ask_remove_extension(&mut self, ext: &RepoExtension) {
+        self.history_dialog = Some(ui_history::HistoryDialog {
+            count: 0,
+            title: format!("Remove {}?", ext.name),
+            text: "Your library stays.".into(),
+            go: "Remove".into(),
+            ext_pkg: Some(ext.pkg.clone()),
+        });
+    }
+
+    /// The red Remove of that question: takes the extension off.
+    pub fn confirm_remove_extension(&mut self, pkg: &str) {
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if self.ext_removing.contains(pkg) || self.ext_installing.contains(pkg) {
+            self.toast(format!("{name} is busy, try again in a moment"));
+            return;
+        }
+        self.ext_removing.insert(pkg.to_string());
+        self.toast(format!("Removing {name}..."));
+        self.cmds.push(AppCmd::RemoveExtension { pkg_name: pkg.to_string() });
+    }
+
+    /// The row's more button: opens the menu (Open when an update waits, and Remove) from it.
+    pub fn open_extension_menu(&mut self, ext: RepoExtension, from: Rect) {
+        let mut menu = CoverMenu { target: MenuFor::Extension(ext), from, categories: false, on_page: true, entries: Vec::new(), layout: CoverMenuLayout::default() };
+        self.fill_menu(&mut menu);
+        self.cover_menu = Some(menu);
+    }
+
+    /// Opens an installed extension's site (the row's Open).
+    pub fn tap_open_extension(&mut self, ext: RepoExtension) {
+        let mine: Vec<SourceInfo> = self.sources.iter().filter(|s| s.pkg_name == ext.pkg).cloned().collect();
+        match mine.iter().find(|s| self.lang_ok(&s.lang)).or(mine.first()) {
+            Some(src) => self.open_source(src.clone()),
+            None => self.toast(format!("{} has no site to open", ext.name)),
+        }
+    }
+
+    /// The phone finished (or gave up on) removing `pkg`.
+    pub fn on_extension_removed(&mut self, pkg: &str, ok: bool, why: &str) {
+        self.ext_removing.remove(pkg);
+        let name = self.repo_extensions.iter().find(|e| e.pkg == pkg).map_or_else(|| pkg.rsplit('.').next().unwrap_or(pkg).to_string(), |e| e.name.clone());
+        if !ok {
+            self.toast(if why.contains("through Android") {
+                format!("{name} came from Android. Remove it in Android's app settings.")
+            } else {
+                format!("Couldn't remove {name}. Nothing changed.")
+            });
+            return;
+        }
+        for e in self.repo_extensions.iter_mut().filter(|e| e.pkg == pkg) {
+            e.installed_code = 0;
+        }
+        self.sources.retain(|s| s.pkg_name != pkg);
+        self.toast(format!("{name} removed"));
     }
 
     pub fn repo_extension_count(&self, repo: &ExtensionRepo) -> usize {

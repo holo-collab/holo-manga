@@ -158,6 +158,14 @@ enum Msg {
         ok: bool,
         msg: String,
     },
+    InstalledVersions {
+        json: String,
+    },
+    ExtensionRemoved {
+        pkg: String,
+        ok: bool,
+        msg: String,
+    },
     GlobalSearchLoaded {
         source_id: i64,
         query: String,
@@ -907,6 +915,15 @@ fn worker_loop(queue: Arc<(Mutex<VecDeque<Msg>>, Condvar)>) {
                 }
                 Msg::ExtensionInstalled { pkg, ok, msg } => {
                     state.on_extension_installed(&pkg, ok, &msg);
+                    dirty = true;
+                }
+                Msg::InstalledVersions { json } => {
+                    let map: std::collections::HashMap<String, i64> = serde_json::from_str(&json).unwrap_or_default();
+                    state.on_installed_versions(map);
+                    dirty = true;
+                }
+                Msg::ExtensionRemoved { pkg, ok, msg } => {
+                    state.on_extension_removed(&pkg, ok, &msg);
                     dirty = true;
                 }
                 Msg::GlobalSearchLoaded { source_id, query, items_json, error } => {
@@ -1795,6 +1812,13 @@ fn dispatch_jni_cmd(activity: &Global<JObject<'static>>, cmd: AppCmd) {
             AppCmd::OpenSourceSettings { source_id } => {
                 env.call_method(obj, jni_str!("onOpenSourceSettings"), jni_sig!("(J)V"), &[JValue::Long(source_id)])?;
             }
+            AppCmd::CheckExtensions => {
+                env.call_method(obj, jni_str!("onCheckExtensions"), jni_sig!("()V"), &[])?;
+            }
+            AppCmd::RemoveExtension { pkg_name } => {
+                let jp = env.new_string(&pkg_name)?;
+                env.call_method(obj, jni_str!("onRemoveExtension"), jni_sig!("(Ljava/lang/String;)V"), &[JValue::Object(&jp)])?;
+            }
             AppCmd::InstallExtension { apk_url, pkg_name } => {
                 let ju = env.new_string(&apk_url)?;
                 let jp = env.new_string(&pkg_name)?;
@@ -2625,6 +2649,32 @@ pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeExtensionInst
 ) {
     let _ = env.with_env(|env| -> jni::errors::Result<()> {
         send(Msg::ExtensionInstalled { pkg: jstr(env, &pkg), ok, msg: jstr(env, &msg) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeInstalledVersions(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    json: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::InstalledVersions { json: jstr(env, &json) });
+        Ok(())
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_mangareader_app_MainActivity_nativeExtensionRemoved(
+    mut env: EnvUnowned<'_>,
+    _cls: JClass<'_>,
+    pkg: JString<'_>,
+    ok: jboolean,
+    msg: JString<'_>,
+) {
+    let _ = env.with_env(|env| -> jni::errors::Result<()> {
+        send(Msg::ExtensionRemoved { pkg: jstr(env, &pkg), ok, msg: jstr(env, &msg) });
         Ok(())
     });
 }

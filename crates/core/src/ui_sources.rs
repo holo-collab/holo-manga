@@ -459,6 +459,8 @@ impl AppState {
         self.sync_inline_search();
         self.scroll_y = 0.0;
         self.fling_vel = 0.0;
+        // An extension removed or updated outside the app is noticed now.
+        self.cmds.push(AppCmd::CheckExtensions);
         if self.repo_extensions.is_empty() {
             for repo in self.repos.clone() {
                 self.cmds.push(AppCmd::FetchRepoIndex { repo_url: repo.url });
