@@ -42,13 +42,10 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             batch.rect(Rect::new(row.bar.x, row.bar.y, row.bar.w * share.max(0.015), row.bar.h), Rgba::hex(bar_on), row.bar.h * 0.5);
         }
         // The bottom line: the state's words on the left, the button on the right.
-        let (words, bad) = st.addon_state_line(a);
-        let line_right = row.buttons.first().map_or(card.x + card.w, |(b, _)| b.x) - 12.0 * d;
-        let room = (line_right - row.text_x).max(20.0 * d);
+        let (_, bad) = st.addon_state_line(a);
+        let (lines, room) = state_lines(r, st, &row);
         let col = if bad { Rgba::hex(pal.red) } else { Rgba::hex(pal.sub) };
         let (btn_top, btn_h) = row.buttons.first().map_or((card.y + card.h - 48.0 * d, 36.0 * d), |(b, _)| (b.y, b.h));
-        // Long words (a reason) take two lines.
-        let lines = wrap_lines(r, &words, em_d, room, 2, pal.weight(Role::RowDesc));
         let block = lines.len() as f32 * gp::ROW_DESC_LINE_DP * d;
         let first = btn_top + (btn_h - block) * 0.5;
         for (i, line) in lines.iter().enumerate() {
@@ -64,6 +61,19 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
             draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, danger);
         }
     }
+}
+
+/// The words of a row's bottom line cut into the lines drawn, and the room they have (left of
+/// the first button). Long words (a reason) take two lines; a line that is wider than the room
+/// would be cut short with dots, so the draw and the tests both ask here.
+pub(crate) fn state_lines(r: &mut Renderer, st: &AppState, row: &manga_core::ui::AddonRowAt) -> (Vec<String>, f32) {
+    let pal = palette(st);
+    let d = st.density;
+    let em_d = pal.px(Role::RowDesc, d);
+    let (words, _) = st.addon_state_line(row.addon);
+    let line_right = row.buttons.first().map_or(row.card.x + row.card.w, |(b, _)| b.x) - 12.0 * d;
+    let room = (line_right - row.text_x).max(20.0 * d);
+    (wrap_lines(r, &words, em_d, room, 2, pal.weight(Role::RowDesc)), room)
 }
 
 /// The box that asks before an add-on is deleted: the title and what will stop working, then

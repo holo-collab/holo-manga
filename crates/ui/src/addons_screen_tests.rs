@@ -160,3 +160,50 @@ fn the_torrentio_row_in_each_state_in_both_looks_and_themes() {
         }
     }
 }
+
+/// The Torrentio row with its two buttons (Settings and Delete) leaves the words at the left
+/// only so much room: "Ready · takes 12 MB" was cut to "takes 12 …" in the Modern look on a
+/// real phone. Every line the draw would put there must fit its room, in both looks and themes,
+/// on a phone and a computer window, with the size the add-on really has.
+#[test]
+fn the_ready_line_beside_two_buttons_is_never_cut_short() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    for dark in [true, false] {
+        for look in [Look::Modern, Look::Classic] {
+            // A phone 390 dp wide at 2x, the test phone 360 dp wide at 3x, and a computer window.
+            for kind in ["phone390", "phone360", "desktop"] {
+                let desktop = kind == "desktop";
+                let (_db, mut st) = base(dark, look);
+                if kind == "phone360" {
+                    st.density = 3.0;
+                    st.width = 1080.0;
+                    st.height = 2160.0;
+                    st.top_ins = 49.0 * 3.0;
+                }
+                if desktop {
+                    st.desktop = true;
+                    st.height = 1640.0;
+                    st.top_ins = 0.0;
+                    st.set_window_width(2560.0);
+                }
+                st.on_torrentio_present(true);
+                st.on_addon_disk(Addon::Torrentio, 11_863_552);
+                st.screen = Screen::Main(MainTab::More);
+                st.open_addons();
+                let row = st.addon_rows().into_iter().find(|r| r.addon == Addon::Torrentio).unwrap();
+                assert_eq!(row.buttons.len(), 2, "Settings and Delete");
+                let (lines, room) = crate::addons_draw::state_lines(&mut r, &st, &row);
+                let em = crate::palette::palette(&st).px(crate::palette::Role::RowDesc, st.density);
+                let weight = crate::palette::palette(&st).weight(crate::palette::Role::RowDesc);
+                let words = st.addon_state_line(Addon::Torrentio).0;
+                assert_eq!(lines.join(" "), words, "{look:?} dark={dark} {kind}: no word is dropped");
+                for l in &lines {
+                    let w = r.measure(l, em, room * 4.0, weight);
+                    assert!(w <= room, "{look:?} dark={dark} {kind}: {l:?} is {w} wide in {room}");
+                }
+            }
+        }
+    }
+}

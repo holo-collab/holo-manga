@@ -363,7 +363,10 @@ impl AppState {
                     s = format!("Ready · reads {}", self.translate_pack_names());
                 }
                 if bytes > 0 {
-                    s.push_str(&format!(" · takes {}", size_words(bytes)));
+                    // The Torrentio row has two buttons, so its words get the least room: the
+                    // bare size says the same in what fits beside them.
+                    let took = if a == Addon::Torrentio { "" } else { "takes " };
+                    s.push_str(&format!(" · {took}{}", size_words(bytes)));
                 }
                 (s, false)
             }
