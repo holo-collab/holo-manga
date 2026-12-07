@@ -34,6 +34,8 @@ mod big_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod big_spacing_tests;
 #[cfg(all(test, feature = "wgpu"))]
+mod big_media_screen_tests;
+#[cfg(all(test, feature = "wgpu"))]
 mod pick_page_screen_tests;
 #[cfg(all(test, feature = "wgpu"))]
 mod file_tracks_screen_tests;
