@@ -139,10 +139,17 @@ class DnsDistrustInterceptor(private val dns: FallbackDns) : okhttp3.Interceptor
     override fun intercept(chain: okhttp3.Interceptor.Chain): okhttp3.Response {
         try {
             return chain.proceed(chain.request())
-        } catch (e: java.net.ConnectException) {
-            if (!dns.distrust(chain.request().url.host)) throw e
+        } catch (e: java.io.IOException) {
+            // A refused connection, or a certificate / handshake error (a block page answers with its own certificate).
+            if (!shouldDistrust(e) || !dns.distrust(chain.request().url.host)) throw e
+            runCatching { android.util.Log.i("HoloDns", "${chain.request().url.host}: ${e.javaClass.simpleName}, asking the secure lookup") }
             return chain.proceed(chain.request())
         }
+    }
+
+    companion object {
+        fun shouldDistrust(e: java.io.IOException): Boolean =
+            e is java.net.ConnectException || e is javax.net.ssl.SSLPeerUnverifiedException || e is javax.net.ssl.SSLHandshakeException
     }
 }
 

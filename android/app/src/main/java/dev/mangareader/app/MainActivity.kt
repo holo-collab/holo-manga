@@ -906,7 +906,9 @@ class MainActivity : Activity() {
     private fun <T> withPatience(what: String, timedOut: T, normalS: Long = EPISODE_STEP_S, block: () -> T): T {
         val waits = Patience.waitsS(normalS)
         for ((i, w) in waits.withIndex()) {
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val r = withDeadline(what, timedOut, w, block)
+            android.util.Log.i("HoloMangaExt", "$what: try ${i + 1} ${if (r === timedOut) "gave up" else "answered"} after ${android.os.SystemClock.elapsedRealtime() - t0} ms")
             if (r !== timedOut || i == waits.lastIndex) return r
             android.util.Log.i("HoloMangaExt", "$what: trying once more")
         }
