@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::model::SmoothMethod;
-use crate::player::{Server, VideoOption, pick_video};
+use crate::player::{Server, VideoOption, next_video, pick_video};
 
 const SERVERS: &str = r#"[
  {"name":"SEV (Sub)","lazy":false,"token":"9|0","videos":[
@@ -141,6 +141,9 @@ fn playback_reports_update_the_player() {
     let p = st.player.as_ref().unwrap();
     assert!(p.playing && !p.buffering);
     assert_eq!((p.position_ms, p.duration_ms, p.video_w, p.video_h), (12_000, 1_440_000, 1920, 1080));
+    st.on_playback_error("Playback error (1/-1004)");
+    assert!(st.player.as_ref().unwrap().loading, "another version is left: it is tried before any failure shows");
+    st.on_video_resolved(r#"{"token":"9|0|1","url":"https://v/720.m3u8"}"#, "");
     st.on_playback_error("Playback error (1/-1004)");
     let p = st.player.as_ref().unwrap();
     assert_eq!(p.error.as_deref(), Some("Playback error (1/-1004)"));
@@ -850,8 +853,10 @@ fn a_saved_link_that_fails_is_replaced_by_a_fresh_one() {
     st.on_video_resolved(RESOLVED, "");
     st.cmds.clear();
     st.on_playback_error("HTTP 403");
-    assert_eq!(fetch_count(&st), 0, "a fresh link that fails is a real error");
-    assert!(st.player.as_ref().unwrap().error.is_some());
+    assert_eq!(fetch_count(&st), 0, "a fresh link that fails is not asked for again");
+    st.on_video_resolved(r#"{"token":"9|0|1","url":"https://v/720.m3u8"}"#, "");
+    st.on_playback_error("HTTP 403");
+    assert!(st.player.as_ref().unwrap().error.is_some(), "with every version tried it is a real error");
 }
 
 #[test]
@@ -1336,4 +1341,41 @@ fn a_note_from_the_player_shows_once_and_goes_away_by_itself() {
     // With no video playing there is nothing to tell.
     st.player = None;
     st.on_player_note("anything");
+}
+
+#[test]
+fn next_video_skips_what_failed_and_keeps_the_pick_order() {
+    let v = |tok: &str, t: &str, pref: bool| VideoOption { token: tok.into(), title: t.into(), preferred: pref, ..Default::default() };
+    let servers = vec![
+        Server { name: "A".into(), videos: vec![v("a0", "1080p", false), v("a1", "720p", false)], ..Default::default() },
+        Server { name: "B".into(), videos: vec![v("b0", "360p", false), v("b1", "720p", true)], ..Default::default() },
+    ];
+    let tried = |t: &[&str]| t.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(next_video(&servers, &tried(&[]), "720p"), Some((1, 1)), "nothing failed yet: the usual pick");
+    assert_eq!(next_video(&servers, &tried(&["b1"]), "720p"), Some((0, 1)), "then the quality setting");
+    assert_eq!(next_video(&servers, &tried(&["b1", "a1"]), "720p"), Some((0, 0)), "then listing order");
+    assert_eq!(next_video(&servers, &tried(&["b1", "a1", "a0"]), "720p"), Some((1, 0)));
+    assert_eq!(next_video(&servers, &tried(&["b1", "a1", "a0", "b0"]), "720p"), None, "all tried: give up");
+}
+
+#[test]
+fn a_video_that_cannot_play_hands_over_to_the_next_one_by_itself() {
+    let (db, mut st, m) = anime_state();
+    open_episode(&mut st, &db, &m, 1);
+    st.on_videos_loaded(SERVERS, "");
+    st.on_video_resolved(r#"{"token":"9|0|0","url":"https://v/1080.m3u8"}"#, "");
+    st.on_playback_state(false, true, 30_000, 1_440_000, 1920, 1080, &db);
+    st.cmds.clear();
+    st.on_playback_error("This site sent a web page, not a video.");
+    let p = st.player.as_ref().unwrap();
+    assert!(p.error.is_none() && p.loading, "no failure card while another version is left");
+    assert_eq!(p.current, Some((0, 1)));
+    assert_eq!(p.resume_ms, 30_000);
+    assert!(st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { token } if token == "9|0|1")));
+    st.on_video_resolved(r#"{"token":"9|0|1","url":"https://v/720.m3u8"}"#, "");
+    st.cmds.clear();
+    st.on_playback_error("This site sent a web page, not a video.");
+    let p = st.player.as_ref().unwrap();
+    assert_eq!(p.error.as_deref(), Some("This site sent a web page, not a video."), "nothing left to try: the plain sentence stays");
+    assert!(!st.cmds.iter().any(|c| matches!(c, AppCmd::ResolveVideo { .. })));
 }

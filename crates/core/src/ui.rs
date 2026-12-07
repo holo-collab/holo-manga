@@ -5338,6 +5338,7 @@ impl AppState {
             p.refetched = true;
             p.loading = true;
             p.tried_hosters.clear();
+            p.tried_videos.clear();
             self.request_episode_videos();
             return;
         }
@@ -5373,6 +5374,7 @@ impl AppState {
         p.loading = true;
         p.refetched = false;
         p.tried_hosters.clear();
+        p.tried_videos.clear();
         self.request_episode_videos();
     }
 
@@ -5494,6 +5496,31 @@ impl AppState {
         if self.player.as_ref().is_some_and(|p| p.from_saved_links) {
             self.replace_saved_links();
             return;
+        }
+        // Another version of this episode may play: try it before showing a failure.
+        let quality = self.settings.player_quality.clone();
+        let addon = self.player.as_ref().is_some_and(|p| p.torrent_hash.is_some() || p.current_video().is_some_and(|v| Self::is_addon_token(&v.token)));
+        if !addon
+            && let Some(p) = self.player.as_mut()
+            && let Some(cur) = p.current_video().map(|v| v.token.clone())
+            && !cur.starts_with(crate::player::LOCAL_TOKEN)
+        {
+            if !p.tried_videos.contains(&cur) {
+                p.tried_videos.push(cur);
+            }
+            if let Some((s, v)) = crate::player::next_video(&p.servers, &p.tried_videos, &quality) {
+                if p.position_ms > 0 {
+                    p.resume_ms = p.position_ms;
+                }
+                p.error = None;
+                p.playing = false;
+                p.buffering = false;
+                p.loading = true;
+                p.current = Some((s, v));
+                let token = p.servers[s].videos[v].token.clone();
+                self.cmds.push(AppCmd::ResolveVideo { token });
+                return;
+            }
         }
         let Some(p) = self.player.as_mut() else { return };
         p.error = Some(msg.to_string());
