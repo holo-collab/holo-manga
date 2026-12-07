@@ -17,6 +17,7 @@ mod torrentio;
 mod translator;
 #[cfg(target_os = "linux")]
 mod menu_entry;
+mod pad;
 mod host;
 mod clipboard;
 mod input;
@@ -759,6 +760,8 @@ struct App {
     script_skew_ms: u64,
     /// When the system's Reduce motion was last looked at.
     reduce_checked: Instant,
+    /// Whether the window has the keyboard focus (controller events only count then).
+    focused: bool,
     /// A glide was stepped since the last picture was drawn (one step per picture, however many events come between).
     stepped: bool,
     /// When the monitor's rate was last read for the glide's time step.
@@ -851,6 +854,13 @@ impl App {
     }
 
     /// A key press: the open prompt takes it first, then going back, full screen and the reader.
+    /// With `HOLO_LOG=debug`, says what the controller reader acted on.
+    fn log_pad(&mut self) {
+        for a in std::mem::take(&mut self.state.big.input.seen) {
+            log::debug!("pad: {a:?}");
+        }
+    }
+
     fn key(&mut self, key: &Key, text: Option<&str>) {
         self.key_inner(key, text);
         // A key may have changed the screen under a resting pointer: look again.
@@ -870,6 +880,23 @@ impl App {
     fn key_inner(&mut self, key: &Key, text: Option<&str>) {
         if self.prompt_key(key, text) {
             return;
+        }
+        // Big-screen mode: the keys are the controller's twin (F10 leaves the mode).
+        match input::big_key_route(self.state.big_on(), key, self.mods.shift_key()) {
+            input::BigKey::Pass => {}
+            input::BigKey::Leave => {
+                self.state.set_big_screen(false, true, &self.db);
+                self.dirty = true;
+                return;
+            }
+            input::BigKey::Press(b) => {
+                use manga_core::ui::PadEvent;
+                let now = now_ms();
+                self.dirty |= self.state.big_input(PadEvent::Down(b), now, &self.db);
+                self.dirty |= self.state.big_input(PadEvent::Up(b), now, &self.db);
+                self.log_pad();
+                return;
+            }
         }
         #[cfg(target_os = "macos")]
         match input::mac_window_key(key, self.mods.super_key(), self.mods.control_key()) {
@@ -1564,6 +1591,8 @@ impl App {
             Msg::Videos { json, err } => st.on_videos_loaded(&json, &err),
             Msg::Toast(t) => st.toast(t),
             Msg::ReduceMotion(on) => st.set_system_reduced(on),
+            // Controller events are taken in `user_event` before this.
+            Msg::Pad(_) => {}
             Msg::TranslatePackChanged => self.translator.pack_changed(),
             Msg::Rtx { video, hdr, card } => {
                 st.rtx_video = video;
@@ -2120,13 +2149,25 @@ impl ApplicationHandler<Msg> for App {
             // The window lost the mouse mid-press (another window came up, Alt+Tab): the press
             // ends with nothing done, as a touch the system takes away does.
             WindowEvent::Focused(false) if self.pressed => {
+                self.focused = false;
+                self.state.big_input(manga_core::ui::PadEvent::ReleaseAll, now_ms(), &self.db);
                 self.pressed = false;
                 self.state.on_touch(3, self.cursor.0, self.cursor.1, now_ms(), &self.db);
                 self.vel.clear();
                 self.dirty = true;
             }
-            WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => self.lock_private(),
+            WindowEvent::Focused(false) if self.gfx.as_ref().and_then(|g| g.window.is_minimized()) == Some(true) => {
+                self.focused = false;
+                self.dirty |= self.state.big_input(manga_core::ui::PadEvent::ReleaseAll, now_ms(), &self.db);
+                self.lock_private()
+            }
+            // Focus gone while a direction is held (Steam's overlay, Alt+Tab): stop moving.
+            WindowEvent::Focused(false) => {
+                self.focused = false;
+                self.dirty |= self.state.big_input(manga_core::ui::PadEvent::ReleaseAll, now_ms(), &self.db);
+            }
             WindowEvent::Focused(true) => {
+                self.focused = true;
                 // The system's Reduce motion may have been changed while the app was behind.
                 if self.reduce_checked.elapsed() > Duration::from_secs(5) {
                     self.reduce_checked = Instant::now();
@@ -2288,6 +2329,13 @@ impl ApplicationHandler<Msg> for App {
     }
 
     fn user_event(&mut self, _el: &ActiveEventLoop, msg: Msg) {
+        if let Msg::Pad(ev) = msg {
+            if self.focused {
+                self.dirty |= self.state.big_input(ev, now_ms(), &self.db);
+                self.log_pad();
+            }
+            return;
+        }
         self.answer(msg);
     }
 
@@ -2302,6 +2350,8 @@ impl ApplicationHandler<Msg> for App {
         if self.gfx.is_some() {
             self.run_script(now);
         }
+        self.dirty |= self.state.big_input_tick(now, &self.db);
+        self.log_pad();
         if self.state.pending_center_tap.is_some() {
             self.state.tick_taps(now);
             self.dirty = true;
@@ -2329,7 +2379,10 @@ impl ApplicationHandler<Msg> for App {
         self.dirty |= checking != self.state.lib_sync.is_some();
         // The reader's bars hide when their time is up: one wake-up, not a steady tick.
         self.dirty |= self.state.reader_hud_tick(now);
-        let hud_wake = self.state.reader_hud_wake();
+        let hud_wake = match (self.state.reader_hud_wake(), self.state.big_input_wake()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let player_ticking = self.state.player_wants_tick();
         if player_ticking {
             let shown = self.state.player_osd_visible();
@@ -2517,9 +2570,11 @@ fn main() {
     });
     let scale = std::env::var("HOLO_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0f32);
     let mut state = AppState::new(scale);
+    state.big.input.trace = log::log_enabled!(log::Level::Debug);
     state.desktop = true;
     state.metalfx = cfg!(target_os = "macos");
     reduce_motion::ask(&window_send);
+    pad::start(window_send.clone());
     state.addons.pack_parts = addons::pack_parts();
     state.on_addon_size(manga_core::addons::Addon::Torrentio, torrentio::pinned().size as u64);
     state.load_from_db(&db);
@@ -2581,6 +2636,7 @@ fn main() {
         next_step_ms: 0,
         script_skew_ms: 0,
         reduce_checked: Instant::now(),
+        focused: true,
         stepped: false,
         rate_read: None,
         clock0: Instant::now(),

@@ -252,8 +252,108 @@ pub fn reader_key_for(key: &winit::keyboard::Key) -> Option<manga_core::ui::Read
     }
 }
 
+/// Big-screen mode's keyboard twin: the keys that act as controller buttons. Arrows move,
+/// Enter is A, Escape and Backspace are B, X and Y are themselves, Tab and Shift+Tab are
+/// the right and left shoulder, Page Up and Page Down are the triggers, M is Menu.
+pub fn big_key_for(key: &winit::keyboard::Key, shift: bool) -> Option<manga_core::ui::PadButton> {
+    use manga_core::ui::{Dir, PadButton as P};
+    use winit::keyboard::{Key, NamedKey};
+    Some(match key {
+        Key::Named(NamedKey::ArrowUp) => P::Pad(Dir::Up),
+        Key::Named(NamedKey::ArrowDown) => P::Pad(Dir::Down),
+        Key::Named(NamedKey::ArrowLeft) => P::Pad(Dir::Left),
+        Key::Named(NamedKey::ArrowRight) => P::Pad(Dir::Right),
+        Key::Named(NamedKey::Enter) => P::A,
+        Key::Named(NamedKey::Escape | NamedKey::Backspace) => P::B,
+        Key::Named(NamedKey::Tab) if shift => P::LB,
+        Key::Named(NamedKey::Tab) => P::RB,
+        Key::Named(NamedKey::PageUp) => P::LT,
+        Key::Named(NamedKey::PageDown) => P::RT,
+        Key::Character(c) if c.eq_ignore_ascii_case("x") => P::X,
+        Key::Character(c) if c.eq_ignore_ascii_case("y") => P::Y,
+        Key::Character(c) if c.eq_ignore_ascii_case("m") => P::Menu,
+        _ => return None,
+    })
+}
+
+/// What a key does while the window is deciding between big-screen mode and the normal
+/// interface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BigKey {
+    /// Not ours: the normal key handling goes on.
+    Pass,
+    /// F10: leave big-screen mode.
+    Leave,
+    /// A controller button's twin.
+    Press(manga_core::ui::PadButton),
+}
+
+/// Routes a key: with the mode off nothing is ours, so the keyboard works exactly as before.
+pub fn big_key_route(big_on: bool, key: &winit::keyboard::Key, shift: bool) -> BigKey {
+    use winit::keyboard::{Key, NamedKey};
+    if !big_on {
+        return BigKey::Pass;
+    }
+    if matches!(key, Key::Named(NamedKey::F10)) {
+        return BigKey::Leave;
+    }
+    big_key_for(key, shift).map_or(BigKey::Pass, BigKey::Press)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn with_the_mode_off_no_key_is_taken() {
+        use winit::keyboard::{Key, NamedKey as N};
+        let keys = [N::ArrowUp, N::ArrowDown, N::ArrowLeft, N::ArrowRight, N::Enter, N::Escape, N::Backspace, N::Tab, N::PageUp, N::PageDown, N::F10, N::F11];
+        for k in keys {
+            for shift in [false, true] {
+                assert_eq!(big_key_route(false, &Key::Named(k), shift), BigKey::Pass, "{k:?}");
+            }
+        }
+        for c in ["x", "y", "m", "X", "a"] {
+            assert_eq!(big_key_route(false, &Key::Character(c.into()), false), BigKey::Pass, "{c}");
+        }
+    }
+
+    #[test]
+    fn with_the_mode_on_f10_leaves_and_twin_keys_press() {
+        use manga_core::ui::PadButton as P;
+        use winit::keyboard::{Key, NamedKey as N};
+        assert_eq!(big_key_route(true, &Key::Named(N::F10), false), BigKey::Leave);
+        assert_eq!(big_key_route(true, &Key::Named(N::Enter), false), BigKey::Press(P::A));
+        assert_eq!(big_key_route(true, &Key::Named(N::Escape), false), BigKey::Press(P::B), "Escape is B, not leave-full-screen");
+        assert_eq!(big_key_route(true, &Key::Named(N::F11), false), BigKey::Pass);
+        assert_eq!(big_key_route(true, &Key::Character("q".into()), false), BigKey::Pass);
+    }
+
+    #[test]
+    fn twin_keys_map_to_pad_buttons() {
+        use manga_core::ui::{Dir, PadButton as P};
+        use winit::keyboard::{Key, NamedKey as N};
+        let n = |k: N| Key::Named(k);
+        let c = |s: &str| Key::Character(s.into());
+        assert_eq!(big_key_for(&n(N::ArrowUp), false), Some(P::Pad(Dir::Up)));
+        assert_eq!(big_key_for(&n(N::ArrowDown), false), Some(P::Pad(Dir::Down)));
+        assert_eq!(big_key_for(&n(N::ArrowLeft), false), Some(P::Pad(Dir::Left)));
+        assert_eq!(big_key_for(&n(N::ArrowRight), false), Some(P::Pad(Dir::Right)));
+        assert_eq!(big_key_for(&n(N::Enter), false), Some(P::A));
+        assert_eq!(big_key_for(&n(N::Escape), false), Some(P::B));
+        assert_eq!(big_key_for(&n(N::Backspace), false), Some(P::B));
+        assert_eq!(big_key_for(&c("x"), false), Some(P::X));
+        assert_eq!(big_key_for(&c("y"), false), Some(P::Y));
+        assert_eq!(big_key_for(&n(N::Tab), false), Some(P::RB));
+        assert_eq!(big_key_for(&n(N::Tab), true), Some(P::LB));
+        assert_eq!(big_key_for(&n(N::PageUp), false), Some(P::LT));
+        assert_eq!(big_key_for(&n(N::PageDown), false), Some(P::RT));
+        assert_eq!(big_key_for(&c("m"), false), Some(P::Menu));
+        for other in ["a", "b", "q", "z", "1", " "] {
+            assert_eq!(big_key_for(&c(other), false), None, "{other}");
+        }
+        assert_eq!(big_key_for(&n(N::F10), false), None, "F10 is the host's");
+        assert_eq!(big_key_for(&n(N::F11), false), None);
+    }
+
     #[test]
     fn window_keys() {
         use manga_core::ui::Shortcut as S;
