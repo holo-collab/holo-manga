@@ -191,8 +191,17 @@ impl AppState {
                 self.big_open_search(site, db);
                 true
             }
+            // On a cover, the same list a home cover gives (with a row for the site's own
+            // list); on the buttons of an empty or failed page, the site's list.
             PadButton::Y => {
-                self.big_open_options(OptionsFor::Site);
+                let item = match (self.bs_site_phase(), self.big_focus_target()) {
+                    (SitePhase::Tiles, Some(t)) => self.browse_items.get(t.id as usize).cloned(),
+                    _ => None,
+                };
+                match item {
+                    Some(m) => self.big_open_options(OptionsFor::Title(m)),
+                    None => self.big_open_options(OptionsFor::Site),
+                }
                 true
             }
             _ => false,

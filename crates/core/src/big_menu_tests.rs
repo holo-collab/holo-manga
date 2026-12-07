@@ -204,10 +204,44 @@ fn title_options_offer_sort_and_filter_on_the_grid_only() {
     let (db, mut st) = sample(BigKind::Options);
     let item = st.visible_library()[0].clone();
     st.big.options = None;
-    st.screen = Screen::MangaDetail;
+    st.screen = Screen::Downloads;
     st.big_open_options(OptionsFor::Title(item));
     assert_eq!(labels(&st), ["Open", "Mark all read", "Download unread", "Remove from library"]);
     let _ = db;
+}
+
+#[test]
+fn y_on_the_title_page_gives_the_covers_options_without_open_and_with_the_description() {
+    let (db, mut st) = big_sample(BigKind::Title, big_setup(1280.0, 800.0)).unwrap();
+    assert_eq!(st.big_page(), Some(BigPage::Title));
+    // The highlight starts on the Continue button, not on a chapter.
+    press(&mut st, &db, PadButton::Y);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    assert_eq!(labels(&st), ["Mark all read", "Download unread", "Remove from library", "Description"]);
+    // The description row opens the whole text.
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    press(&mut st, &db, PadButton::Pad(Dir::Down));
+    press(&mut st, &db, PadButton::A);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    assert!(st.big.options.as_ref().unwrap().text.is_some());
+}
+
+#[test]
+fn y_on_a_sites_cover_gives_the_covers_options_and_a_row_for_the_site() {
+    let (db, mut st) = big_sample(BigKind::Site, big_setup(1280.0, 800.0)).unwrap();
+    assert_eq!(st.big_page(), Some(BigPage::Site));
+    press(&mut st, &db, PadButton::Y);
+    assert_eq!(st.big_layer(), Some(BigLayer::Options));
+    let l = labels(&st);
+    assert_eq!(&l[..2], ["Open", "Mark all read"], "{l:?}");
+    assert_eq!(l.last().map(String::as_str), Some("This site"));
+    // The last row leads to the site's own list.
+    for _ in 0..l.len() - 1 {
+        press(&mut st, &db, PadButton::Pad(Dir::Down));
+    }
+    press(&mut st, &db, PadButton::A);
+    assert!(labels(&st).contains(&"Popular".to_string()));
 }
 
 #[test]

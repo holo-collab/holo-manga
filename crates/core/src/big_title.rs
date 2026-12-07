@@ -475,7 +475,10 @@ impl AppState {
             PadButton::Y => {
                 match row {
                     Some(i) => self.big_open_options(OptionsFor::Chapter(i)),
-                    None => self.big_open_options(OptionsFor::Description),
+                    None => match self.detail_manga.clone() {
+                        Some(m) => self.big_open_options(OptionsFor::Title(m)),
+                        None => self.big_open_options(OptionsFor::Description),
+                    },
                 }
                 true
             }

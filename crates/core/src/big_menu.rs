@@ -16,6 +16,10 @@ pub enum OptAct {
     SearchSite,
     Filters,
     SiteSettings,
+    /// Opens the site's own list (Popular, Latest, search, filters) from a cover's list.
+    SiteOptions,
+    /// Opens the title's whole description from the title page's list.
+    ShowDescription,
     Close,
 }
 
@@ -145,14 +149,23 @@ impl AppState {
         let o = match &of {
             OptionsFor::Title(m) => {
                 let anime = m.kind == 1;
+                let page = self.big_page();
                 let mut rows = vec![
                     ("Open".to_string(), OptAct::Open),
                     ((if anime { "Mark all watched" } else { "Mark all read" }).to_string(), OptAct::MarkAllRead),
                     ((if anime { "Download unwatched" } else { "Download unread" }).to_string(), OptAct::DownloadUnread),
                     ((if m.in_library { "Remove from library" } else { "Add to library" }).to_string(), OptAct::ToggleLibrary),
                 ];
-                if self.big_page() == Some(BigPage::Grid) {
-                    rows.push(("Sort and filter".to_string(), OptAct::SortFilter));
+                match page {
+                    Some(BigPage::Grid) => rows.push(("Sort and filter".to_string(), OptAct::SortFilter)),
+                    // On the title's own page "Open" would open the page it is on; the
+                    // description and the site's list are one row away instead.
+                    Some(BigPage::Title) => {
+                        rows.remove(0);
+                        rows.push(("Description".to_string(), OptAct::ShowDescription));
+                    }
+                    Some(BigPage::Site) if self.active_source.is_some() => rows.push(("This site".to_string(), OptAct::SiteOptions)),
+                    _ => {}
                 }
                 BigOptions { title: m.title.clone(), rows, text: None, of: Some(of.clone()) }
             }
@@ -219,6 +232,8 @@ impl AppState {
         match (act, of) {
             (OptAct::Close, _) => {}
             (OptAct::SortFilter, _) => self.lib_sheet_open = true,
+            (OptAct::SiteOptions, _) => self.big_open_options(OptionsFor::Site),
+            (OptAct::ShowDescription, _) => self.big_open_options(OptionsFor::Description),
             (OptAct::Open, Some(OptionsFor::Title(m))) => self.open_manga_detail(m, db),
             (OptAct::MarkAllRead, Some(OptionsFor::Title(m))) => self.mark_titles_read(&[m], db),
             (OptAct::DownloadUnread, Some(OptionsFor::Title(m))) => self.download_titles_unread(&[m], db),
