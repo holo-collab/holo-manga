@@ -263,3 +263,45 @@ fn a_status_line_is_one_whole_line_and_the_buttons_make_room_for_it() {
         }
     }
 }
+
+/// The "Add-on source" row under the add-on rows: the built-in page, a page the person added, and
+/// the question asked once when a page is added. Both looks, both themes, on a phone.
+#[test]
+fn the_add_on_source_row_and_its_question_in_both_looks_and_themes() {
+    let Some(gl) = Gl::headless() else { return eprintln!("no graphics card: skipped") };
+    let mut r = Renderer::new(&gl, RendererConfig::LAUNCHER);
+    r.load_fonts();
+    let mut pages = PagePass::new(&gl);
+    for dark in [true, false] {
+        for (look, l) in [(Look::Modern, "modern"), (Look::Classic, "classic")] {
+            let t = if dark { "dark" } else { "light" };
+            let (_db, mut st) = base(dark, look);
+            st.addons.qualcomm_chip = true;
+            st.screen = Screen::Main(MainTab::More);
+            st.open_addons();
+            let builtin = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("source-builtin-{l}-{t}"), &builtin);
+            let row = st.addon_source_row().unwrap();
+            let last = st.addon_rows().last().unwrap().card;
+            assert!(row.card.y >= last.y + last.h, "{l} {t}: the row is under the add-ons");
+            assert!(row.card.y + row.card.h <= st.height, "{l} {t}: the row is on the page");
+            st.settings.addon_source = "someone/else".into();
+            let custom = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("source-custom-{l}-{t}"), &custom);
+            let row = st.addon_source_row().unwrap();
+            assert_eq!(row.buttons.len(), 2);
+            for (b, _) in &row.buttons {
+                assert!(b.x >= row.card.x && b.x + b.w <= row.card.x + row.card.w && b.y + b.h <= row.card.y + row.card.h, "{l} {t}: a button stays inside the card");
+            }
+            assert!(row.buttons[0].0.x + row.buttons[0].0.w <= row.buttons[1].0.x, "the buttons do not overlap");
+            assert!(diff(&builtin, &custom) > 1000, "{l} {t}: the custom page changes the row");
+            st.addons.asking_source = Some("someone/else".into());
+            for _ in 0..10 {
+                st.advance_motion_ms(100.0);
+            }
+            let ask = shot(&gl, &mut r, &mut pages, &mut st);
+            save(&format!("source-ask-{l}-{t}"), &ask);
+            assert!(diff(&custom, &ask) > 5000, "{l} {t}: the question is drawn");
+        }
+    }
+}

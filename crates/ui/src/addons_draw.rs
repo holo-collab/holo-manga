@@ -64,7 +64,6 @@ pub(crate) fn draw_addons(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut
 
 /// The "Add-on source" row: the same card, words and buttons as the add-on rows.
 fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch, st: &AppState) {
-    use manga_core::ui::AddonSourceButton;
     let Some(row) = st.addon_source_row() else { return };
     let pal = palette(st);
     let d = st.density;
@@ -82,7 +81,7 @@ fn draw_source_row(gl: &manga_platform::Gl, r: &mut Renderer, batch: &mut Batch,
     let words = st.addon_source_words();
     r.text(gl, batch, &words, row.text_x, label_baseline(row.status.y, row.status.h, em_d), em_d, row.status.w, Rgba::hex(pal.text), pal.weight(Role::RowDesc));
     for (rect, b) in &row.buttons {
-        let kind = if *b == AddonSourceButton::Change { ButtonKind::Tinted } else { ButtonKind::Quiet };
+        let kind = ButtonKind::Tinted;
         draw_button(gl, r, batch, pal, d, *rect, b.label(), kind, false);
     }
 }

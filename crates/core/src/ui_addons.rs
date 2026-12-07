@@ -526,7 +526,7 @@ impl AppState {
 /// The source row is this high, dp: the title, two lines of words, the source's own line, then the buttons.
 pub const SOURCE_ROW_DP: f32 = ADDON_BAND_TOP_DP + gp::ROW_DESC_LINE_DP + ADDON_BTN_GAP_DP + BUTTON_H_DP + CORNER_G_BUTTON_DP;
 /// The words under the row's name.
-pub const SOURCE_WHAT: &str = "Where add-ons are downloaded from. A page you add runs its add-on on this device. One already downloaded stays; the next download or update uses this page.";
+pub const SOURCE_WHAT: &str = "Where add-ons are downloaded from. One already downloaded stays when you change it.";
 /// The widest the "built-in" button gets, dp.
 const SOURCE_BUILTIN_W_DP: f32 = 200.0;
 
