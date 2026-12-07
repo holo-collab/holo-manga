@@ -902,6 +902,17 @@ class MainActivity : Activity() {
         }
     }
 
+    /** [withDeadline] with the patience rule: a slow site gets one longer wait and one more try before the message. */
+    private fun <T> withPatience(what: String, timedOut: T, normalS: Long = EPISODE_STEP_S, block: () -> T): T {
+        val waits = Patience.waitsS(normalS)
+        for ((i, w) in waits.withIndex()) {
+            val r = withDeadline(what, timedOut, w, block)
+            if (r !== timedOut || i == waits.lastIndex) return r
+            android.util.Log.i("HoloMangaExt", "$what: trying once more")
+        }
+        return timedOut
+    }
+
     /** Logs the threads that are inside network or extension code. */
     private fun logStuckThreads() {
         for ((t, stack) in Thread.getAllStackTraces()) {
@@ -917,7 +928,7 @@ class MainActivity : Activity() {
 
     fun onFetchVideos(sourceId: Long, episodeUrl: String) {
         openPool.execute {
-            val (json, err) = withDeadline("Loading the episode's servers", Pair("[]", NO_ANSWER), TorrentioRoute.videosWaitS(sourceId, EPISODE_STEP_S)) {
+            val (json, err) = withPatience("Loading the episode's servers", Pair("[]", NO_ANSWER), TorrentioRoute.videosWaitS(sourceId, EPISODE_STEP_S)) {
                 extHost.fetchVideos(sourceId, episodeUrl)
             }
             nativeVideosLoaded(json, err)
@@ -926,7 +937,7 @@ class MainActivity : Activity() {
 
     fun onResolveVideo(token: String) {
         openPool.execute {
-            val (json, err) = withDeadline("Getting the video address", Pair("{}", NO_ANSWER), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
+            val (json, err) = withPatience("Getting the video address", Pair("{}", NO_ANSWER), TorrentioRoute.resolveWaitS(token, EPISODE_STEP_S)) {
                 extHost.resolveVideo(token)
             }
             nativeVideoResolved(token, json, err)
@@ -964,6 +975,7 @@ class MainActivity : Activity() {
                 .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
                 .build(),
             java.io.File(cacheDir, "read-ahead"),
+            distrust = { host -> SecureDns.dns.distrust(host) },
         )
     }
 
@@ -975,9 +987,18 @@ class MainActivity : Activity() {
             for (k in o.keys()) headers[k] = o.getString(k)
         } catch (_: Exception) {}
         // The add-on's own address (this phone, no relay needed) is played as it is.
-        val target = if (TorrentioRoute.of(this).ownsUrl(url)) url
-        else if (url.startsWith("http://") || url.startsWith("https://")) streamProxy.register(url, headers) else url
-        playerHost.play(target, resumeMs)
+        if (TorrentioRoute.of(this).ownsUrl(url) || !(url.startsWith("http://") || url.startsWith("https://"))) {
+            // The add-on's own address (this phone, no relay needed) is played as it is.
+            playerHost.play(url, resumeMs)
+        } else {
+            // The relay looks at what the site answers first (this waits on the network): off the main thread.
+            val gen = playGen.incrementAndGet()
+            openPool.execute {
+                val prepared = streamProxy.prepare(url, headers)
+                if (playGen.get() != gen) return@execute // the player was left meanwhile
+                if (prepared.problem != null) nativePlaybackError(prepared.problem) else playerHost.play(prepared.target, resumeMs)
+            }
+        }
         reportPlayerLevels()
     }
 
@@ -1009,7 +1030,7 @@ class MainActivity : Activity() {
 
     fun onLoadHoster(token: String) {
         openPool.execute {
-            val (json, err) = withDeadline("Loading a server", Pair("[]", NO_ANSWER)) { extHost.loadHoster(token) }
+            val (json, err) = withPatience("Loading a server", Pair("[]", NO_ANSWER)) { extHost.loadHoster(token) }
             nativeHosterLoaded(token, json, err)
         }
     }
@@ -1106,7 +1127,10 @@ class MainActivity : Activity() {
         }
     }
 
+    private val playGen = java.util.concurrent.atomic.AtomicInteger()
+
     fun onStopPlayer() {
+        playGen.incrementAndGet()
         playerHost.stop()
         streamProxy.clear()
         TorrentioAddon.playerClosed()

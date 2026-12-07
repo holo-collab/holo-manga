@@ -19,6 +19,14 @@ class LogSafeTest {
     }
 
     @Test
+    fun an_address_ending_is_logged_but_never_a_long_path_piece() {
+        org.junit.Assert.assertEquals(".m3u8", LogSafe.ending("https://cdn.example.com/v/KEYKEY/index.m3u8?sig=zzz"))
+        org.junit.Assert.assertEquals(".mp4", LogSafe.ending("https://cdn.example.com/a/b.mp4"))
+        org.junit.Assert.assertEquals("no ending", LogSafe.ending("https://cdn.example.com/v/9f4c0b1d2e3a4f5061728394a5b6c7d8"))
+        org.junit.Assert.assertEquals("no ending", LogSafe.ending("https://cdn.example.com/watch.token.9f4c0b1d2e3a4f50"))
+    }
+
+    @Test
     fun settings_are_logged_by_name_only() {
         val s = LogSafe.settingsKeys("""{"mobile_data":true,"store_limit_bytes":5000000000,"torrentio_base":"$link","up_limit_bps":500000}""")
         assertFalse(s, s.contains("KEY123SECRET") || s.contains("torrentio.strem.fun") || s.contains("5000000000"))

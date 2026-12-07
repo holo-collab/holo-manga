@@ -26,7 +26,15 @@ import java.util.concurrent.Executors
  * rewritten so their pieces, keys and variant playlists also come through the relay.
  * MP4 range requests pass straight through, so seeking works.
  */
-class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: File? = null) {
+class StreamProxy(
+    private val client: OkHttpClient,
+    private val readAheadRoot: File? = null,
+    /** Called with a host whose answer was a web page: true when the next lookup will ask the secure service. */
+    private val distrust: (String) -> Boolean = { false },
+) {
+    /** The local address to play, or the plain words of why this address cannot be played. */
+    class Prepared(val target: String, val problem: String?)
+
     private class Session(val headers: Headers) {
         /** The stream being read ahead, by its playlist address, and each piece's place in it. */
         var ahead: ReadAhead? = null
@@ -40,12 +48,58 @@ class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: F
     @Volatile private var server: ServerSocket? = null
 
     /** Returns the local address MediaPlayer should open for [url]. */
-    fun register(url: String, headers: Map<String, String>): String {
+    fun register(url: String, headers: Map<String, String>): String = prepare(url, headers).target
+
+    /**
+     * Opens the way for [url] and looks at what the site answers (its type and first bytes) before the
+     * player is told anything: a playlist is handed over as a playlist whatever its address ends in, and a
+     * web page (a provider's block page, an expired link) is not handed to the player as a video. Blocking:
+     * call it off the main thread.
+     */
+    fun prepare(url: String, headers: Map<String, String>): Prepared {
         val port = ensureServer()
         clear() // one video at a time
         val id = UUID.randomUUID().toString().replace("-", "")
-        sessions[id] = Session(Headers.Builder().apply { headers.forEach { (k, v) -> add(k, v) } }.build())
-        return localUrl(port, id, url)
+        val session = Session(Headers.Builder().apply { headers.forEach { (k, v) -> add(k, v) } }.build())
+        sessions[id] = session
+        var kind = if (isPlaylistAddress(url)) null else probe(url, session)
+        if (kind == StreamKind.WEB_PAGE) {
+            // A provider that answers for a blocked site hands out its own page: ask the secure lookup and look again.
+            val host = url.toHttpUrlOrNull()?.host
+            if (host != null && distrust(host)) {
+                client.connectionPool.evictAll()
+                kind = probe(url, session)
+            }
+        }
+        if (kind == StreamKind.HLS) sniffedPlaylists.add(url)
+        return Prepared(localUrl(port, id, url), if (kind == StreamKind.WEB_PAGE) PlayWords.WEB_PAGE else null)
+    }
+
+    /** Addresses whose answer turned out to be a playlist although the address does not say so. */
+    private val sniffedPlaylists = ConcurrentHashMap.newKeySet<String>()
+
+    private val probeClient by lazy { client.newBuilder().callTimeout(8, java.util.concurrent.TimeUnit.SECONDS).build() }
+
+    /** What [url] really is, from the first bytes of its answer; null when it did not answer well (the player will say why). */
+    private fun probe(url: String, s: Session): StreamKind? = try {
+        val req = Request.Builder().url(url).headers(s.headers).header("Range", "bytes=0-${StreamKind.HEAD_BYTES - 1}").build()
+        probeClient.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) {
+                Log.i(TAG, "first look at ${LogSafe.address(url)}: HTTP ${r.code}")
+                null
+            } else {
+                val src = r.body.source()
+                src.request(StreamKind.HEAD_BYTES.toLong())
+                val head = src.buffer.snapshot(minOf(StreamKind.HEAD_BYTES.toLong(), src.buffer.size).toInt()).toByteArray()
+                val type = r.header("Content-Type").orEmpty()
+                StreamKind.of(type, head).also {
+                    Log.i(TAG, "first look at ${LogSafe.address(url)}: ${it.name}, type=$type, first bytes ${head.take(8).joinToString("") { b -> "%02x".format(b) }}, ends in ${LogSafe.ending(url)}")
+                }
+            }
+        }
+    } catch (e: Exception) {
+        Log.w(TAG, "first look at ${LogSafe.address(url)} failed: ${e.javaClass.simpleName}")
+        null
     }
 
     fun clear() {
@@ -138,7 +192,7 @@ class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: F
     private fun freshPlaylist(upstream: String): CachedPlaylist? =
         playlists[upstream]?.takeIf { android.os.SystemClock.elapsedRealtime() - it.at < 3_600_000 }
 
-    private fun looksLikePlaylist(u: String): Boolean = isPlaylistAddress(u)
+    private fun looksLikePlaylist(u: String): Boolean = isPlaylistAddress(u) || u in sniffedPlaylists
 
     @Synchronized
     private fun ensureServer(): Int {
@@ -215,7 +269,8 @@ class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: F
         client.newCall(req).execute().use { resp ->
             val body = resp.body
             val type = resp.header("Content-Type").orEmpty()
-            val isPlaylist = looksLikePlaylist(upstream) || type.contains("mpegurl", true)
+            val isPlaylist = looksLikePlaylist(upstream) || type.contains("mpegurl", true) ||
+                (method == "GET" && range == null && resp.isSuccessful && startsLikePlaylist(body))
             if (isPlaylist && resp.isSuccessful && method != "HEAD") {
                 val text = body.string()
                 val base = resp.request.url.toString()
@@ -243,6 +298,13 @@ class StreamProxy(private val client: OkHttpClient, private val readAheadRoot: F
             respond(out, resp.code, resp.message.ifEmpty { "OK" }, headers, if (method == "HEAD") null else body.byteStream())
         }
     }
+
+    /** The answer's first bytes are a playlist's tag (read without taking them from the body). */
+    private fun startsLikePlaylist(body: okhttp3.ResponseBody): Boolean = try {
+        val pk = body.source().peek()
+        pk.request(7)
+        pk.buffer.size >= 7 && pk.readUtf8(7) == "#EXTM3U"
+    } catch (_: Exception) { false }
 
     /** An AES-128 piece: fetched whole, decrypted here, sent as plain MPEG-TS. */
     private fun relayDecrypted(out: OutputStream, method: String, upstream: String, keyUrl: String, ivHex: String, s: Session) {
